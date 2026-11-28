@@ -1,10 +1,10 @@
 # Stage framework: the framework's native libraries built so far, as Android
 # ELF shared objects, and andruna_app_process (docs/plan/phase2/
 # framework-build.md). They link against the ART root's libraries
-# (ANDRUNA_ART_ROOT, made by the art stage): liblog, libbase,
-# libnativehelper and libc++ are the ones already in the process.
+# (ANDRUNA_ART_ROOT, made by the art stage: liblog, libbase,
+# libnativehelper and libc++ are the ones already in the process) and the
+# binder stage's (ANDRUNA_SYSTEM_ROOT: libutils, libcutils, libbinder).
 #
-#   libutils.so             system/core/libutils (with libvndksupport)
 #   libandroidfw.so         resources (AssetManager2, ApkAssets, ResTable)
 #   libandroid_runtime.so   AndroidRuntime and the JNI natives listed in
 #                           aosp/modules/framework_natives.cmake, with
@@ -19,6 +19,16 @@ endif()
 foreach(n log base nativehelper)
   add_library(art_root_${n} SHARED IMPORTED)
   set_target_properties(art_root_${n} PROPERTIES IMPORTED_LOCATION "${ANDRUNA_ART_ROOT}/lib64/lib${n}.so")
+endforeach()
+
+# libutils, libcutils and libbinder of the binder stage (aosp/guest/binder).
+set(ANDRUNA_SYSTEM_ROOT "" CACHE PATH "The system root of the binder stage (out/guest/<arch>/system-root)")
+if(NOT EXISTS "${ANDRUNA_SYSTEM_ROOT}/lib64/libbinder.so")
+  message(FATAL_ERROR "ANDRUNA_SYSTEM_ROOT (${ANDRUNA_SYSTEM_ROOT}) has no lib64/libbinder.so; build the binder stage first")
+endif()
+foreach(n utils cutils binder)
+  add_library(system_root_${n} SHARED IMPORTED)
+  set_target_properties(system_root_${n} PROPERTIES IMPORTED_LOCATION "${ANDRUNA_SYSTEM_ROOT}/lib64/lib${n}.so")
 endforeach()
 
 set(_empty "${CMAKE_CURRENT_BINARY_DIR}/empty.c")
@@ -43,38 +53,35 @@ function(fw_so target soname)
   # The shared objects first, so that the static libbase, liblog and
   # libandroidfw the AOSP targets carry are not linked in again.
   target_link_libraries(${target} PRIVATE art_root_log art_root_base art_root_nativehelper
-    ${shared} ${wl})
+    system_root_utils system_root_cutils ${shared} ${wl})
   set_target_properties(${target} PROPERTIES OUTPUT_NAME "${soname}")
   guest_shared(${target} ${soname})
   target_link_options(${target} PRIVATE -Wl,--no-undefined)
 endfunction()
 
-fw_so(utils_so libutils.so "${SYSLIB}/libdl_android.so" WHOLE libutils_framework)
-target_link_libraries(utils_so PRIVATE libcutils)
+fw_so(androidfw_so libandroidfw.so system_root_binder WHOLE libandroidfw libincfs_utils)
+target_link_libraries(androidfw_so PRIVATE libziparchive libz)
 
-fw_so(androidfw_so libandroidfw.so utils_so WHOLE libandroidfw libincfs_utils)
-target_link_libraries(androidfw_so PRIVATE libziparchive libz libcutils)
-
-fw_so(android_runtime_so libandroid_runtime.so utils_so androidfw_so "${SYSLIB}/libdl_android.so"
+fw_so(android_runtime_so libandroid_runtime.so androidfw_so "${SYSLIB}/libdl_android.so"
   WHOLE libandroid_runtime_jni libserver_configurable_flags)
-target_link_libraries(android_runtime_so PRIVATE libcutils)
 
 add_executable(andruna_app_process "${CMAKE_CURRENT_SOURCE_DIR}/andruna_app_process.cpp")
 # Only the headers of the static libraries: their code is in the .so files.
-foreach(lib libandroid_runtime_jni libutils_framework libcutils libbase liblog)
+foreach(lib libandroid_runtime_jni libutils_framework)
   target_include_directories(andruna_app_process PRIVATE
     $<TARGET_PROPERTY:${lib},INTERFACE_INCLUDE_DIRECTORIES>)
 endforeach()
 target_compile_definitions(andruna_app_process PRIVATE ANDROID_UTILS_REF_BASE_DISABLE_IMPLICIT_CONSTRUCTION)
+target_compile_options(andruna_app_process PRIVATE -fno-rtti)
 target_link_libraries(andruna_app_process PRIVATE aosp_android android_runtime_so androidfw_so
-  utils_so art_root_log art_root_base art_root_nativehelper)
+  system_root_utils system_root_cutils art_root_log art_root_base art_root_nativehelper)
 guest_executable(andruna_app_process)
 
 set(FW_OUT "${CMAKE_BINARY_DIR}/out")
 add_custom_target(framework_install ALL
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${FW_OUT}"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-    $<TARGET_FILE:utils_so> $<TARGET_FILE:androidfw_so> $<TARGET_FILE:android_runtime_so>
+    $<TARGET_FILE:androidfw_so> $<TARGET_FILE:android_runtime_so>
     $<TARGET_FILE:andruna_app_process> "${FW_OUT}"
-  DEPENDS utils_so androidfw_so android_runtime_so andruna_app_process
+  DEPENDS androidfw_so android_runtime_so andruna_app_process
   VERBATIM)

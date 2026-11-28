@@ -34,12 +34,14 @@ Steps (all output in out/guest/<arch>/ of the repository):
   hwui          Skia, libhwui.so and their guest tests, collected in
                 hwui/out (aosp/guest/hwui.cmake; not in the default step
                 list)
-  framework     libutils.so, libandroidfw.so, libandroid_runtime.so and
+  framework     libandroidfw.so, libandroid_runtime.so and
                 andruna_app_process (aosp/guest/framework.cmake) into the
-                ART root's lib64 and bin, and the framework's jars and
+                ART root's lib64 and bin, with the binder stage's libutils,
+                libcutils and libbinder, and the framework's jars and
                 framework-res.apk (out/framework, aosp/framework/build.py)
-                into its framework directory; needs the art step and the
-                frameworks/base patch; not in the default step list
+                into its framework directory; needs the art and binder
+                steps and the frameworks/base patch; not in the default
+                step list
 
 Usage: python aosp/tools/build_guest.py [--arch x64|arm64] [step...]
 
@@ -374,6 +376,8 @@ def check_no_gs_access(lib_dir):
     print("no %gs: access outside nterp")
 
 
+FRAMEWORK_SYSTEM_LIBS = ("libutils.so", "libcutils.so", "libbinder.so", "libvndksupport.so",
+                         "libapexsupport.so")
 FRAMEWORK_FILES = ("framework.jar", "framework-location.jar", "framework-telecom.jar",
                    "framework-res.apk")
 
@@ -383,7 +387,12 @@ def step_framework(arch, out):
     lib64 (the .so files), bin (andruna_app_process) and framework (the
     jars and framework-res.apk, mounted as the guest's /system/framework)."""
     root = out / "art-root"
-    b = stage(arch, out, "framework", [f"-DANDRUNA_ART_ROOT={root}"])
+    system = out / "system-root"
+    b = stage(arch, out, "framework", [f"-DANDRUNA_ART_ROOT={root}",
+                                       f"-DANDRUNA_SYSTEM_ROOT={system}"])
+    # The binder stage's libraries the framework's natives link.
+    for name in FRAMEWORK_SYSTEM_LIBS:
+        shutil.copy2(system / "lib64" / name, root / "lib64" / name)
     for f in (b / "out").iterdir():
         dst = root / ("bin" if f.name == "andruna_app_process" else "lib64") / f.name
         shutil.copy2(f, dst)

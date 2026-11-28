@@ -918,7 +918,7 @@ def main():
     sourcepath = [REPAIRED_SP] + sourcepath
     report["not_built"], report["not_built_unhandled"] = [], []
     secs = 0
-    for rnd in range(12):
+    for rnd in range(40):
         ok, javac_log, s = javac(explicit, sourcepath, classes)
         secs += s
         if ok:
@@ -929,7 +929,7 @@ def main():
             raise SystemExit(f"javac failed with {len(errors)} errors that repair.py does not "
                              f"handle; full log in {OUT / 'javac.log'}")
     else:
-        raise SystemExit("javac still fails after 12 repair rounds")
+        raise SystemExit("javac still fails after 40 repair rounds")
     report["javac_rounds"] = rnd + 1
     jars = split_classes(classes, origin)
     log(f"javac: {sum(len(v) for v in jars.values())} classes in {secs:.0f} s")

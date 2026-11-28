@@ -2,9 +2,8 @@
 # docs/plan/phase2/framework-build.md). Static libraries, linked into the
 # shared objects of aosp/guest/framework.cmake:
 #
-#   libutils_framework      system/core/libutils (libutils_impl and
-#                           libutils_binder: RefBase, String8/16, Looper,
-#                           Threads, FileMap, ...) and libvndksupport
+#   libutils_framework      libutils' and libcutils' headers (the code is
+#                           the binder stage's libutils.so and libcutils.so)
 #   libserver_configurable_flags
 #   libincfs_utils          system/incremental_delivery incfs/util (map_ptr)
 #   libandroidfw            frameworks/base/libs/androidfw, without the PNG
@@ -20,41 +19,43 @@
 set(_fw "${AOSP}/frameworks/base")
 set(_cu "${AOSP}/system/core/libutils")
 
-# --- libutils (full) --------------------------------------------------------
-add_library(libutils_framework STATIC)
-aosp_sources(libutils_framework "${_cu}"
-  FileMap.cpp JenkinsHash.cpp LightRefBase.cpp NativeHandle.cpp Printer.cpp
-  StopWatch.cpp SystemClock.cpp Threads.cpp Timers.cpp Tokenizer.cpp misc.cpp
-  Trace.cpp Looper.cpp
-  binder/Errors.cpp binder/RefBase.cpp binder/SharedBuffer.cpp binder/String16.cpp
-  binder/String8.cpp binder/StrongPointer.cpp binder/Unicode.cpp binder/VectorImpl.cpp)
-target_sources(libutils_framework PRIVATE "${AOSP}/system/core/libvndksupport/linker.cpp")
-target_include_directories(libutils_framework PUBLIC
+# --- libutils, libcutils: headers --------------------------------------------
+# The libraries themselves are the binder stage's shared objects
+# (libutils.so, libcutils.so; aosp/guest/binder), which the framework's
+# natives link against.
+set(_cu "${AOSP}/system/core/libutils")
+add_library(libutils_framework INTERFACE)
+target_include_directories(libutils_framework INTERFACE
   "${_cu}/include" "${_cu}/binder/include"
   "${AOSP}/system/core/libsystem/include"
-  "${AOSP}/system/core/libvndksupport/include")
-target_include_directories(libutils_framework PRIVATE
-  "${AOSP}/system/core/libvndksupport/include/vndksupport")
-# libutils_defaults_nodeps: not exported (libandroidfw constructs sp<> implicitly).
-target_compile_definitions(libutils_framework PRIVATE ANDROID_UTILS_REF_BASE_DISABLE_IMPLICIT_CONSTRUCTION)
-target_compile_options(libutils_framework PRIVATE -fvisibility=protected)
-target_link_libraries(libutils_framework PUBLIC aosp_android libcutils liblog libbase)
-# cutils/trace.h uses <stdatomic.h> from C++, which libc++ accepts from C++23.
-set_target_properties(libutils_framework PROPERTIES CXX_STANDARD 23)
+  "${AOSP}/system/core/libcutils/include")
+target_link_libraries(libutils_framework INTERFACE aosp_android)
+target_include_directories(libutils_framework INTERFACE
+  $<TARGET_PROPERTY:libbase,INTERFACE_INCLUDE_DIRECTORIES>
+  $<TARGET_PROPERTY:liblog,INTERFACE_INCLUDE_DIRECTORIES>)
 
 # --- server_configurable_flags ------------------------------------------------
 add_library(libserver_configurable_flags STATIC
   "${AOSP}/system/server_configurable_flags/libflags/server_configurable_flags.cc")
 target_include_directories(libserver_configurable_flags PUBLIC
   "${AOSP}/system/server_configurable_flags/libflags/include")
-target_link_libraries(libserver_configurable_flags PUBLIC aosp_android libcutils libbase liblog)
+target_link_libraries(libserver_configurable_flags PUBLIC aosp_android libutils_framework)
 
 # --- incfs utils -------------------------------------------------------------
 set(_incfs "${AOSP}/system/incremental_delivery/incfs")
-add_library(libincfs_utils STATIC "${_incfs}/util/map_ptr.cpp")
+add_library(libincfs_utils STATIC "${_incfs}/util/map_ptr.cpp"
+  # Andruna: IncFs_IsIncFsFd and IncFs_IsFullyLoaded without libincfs (no
+  # incfs mounts exist).
+  "${CMAKE_CURRENT_LIST_DIR}/../guest/incfs_unavailable.cpp")
 target_include_directories(libincfs_utils PUBLIC "${_incfs}/util/include")
 target_include_directories(libincfs_utils PRIVATE "${_incfs}/include" "${_incfs}/kernel-headers")
-target_link_libraries(libincfs_utils PUBLIC aosp_android libutils_framework libbase)
+target_link_libraries(libincfs_utils PUBLIC aosp_android libutils_framework)
+# Soong compiles C++ without RTTI unless a module asks for it; libutils.so
+# has no typeinfo for its classes.
+add_library(framework_defaults INTERFACE)
+target_compile_options(framework_defaults INTERFACE $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+target_link_libraries(libincfs_utils PRIVATE framework_defaults)
+target_link_libraries(libserver_configurable_flags PRIVATE framework_defaults)
 
 # --- aconfig flag headers (all flags disabled, aosp/tools/aconfig_cc.py) ------
 aconfig_cc_library(android_content_res_flags_lib "${_fw}/core/java/android/content/res/flags.aconfig")
@@ -80,8 +81,11 @@ target_include_directories(libandroidfw PUBLIC "${_afw}/include" "${_afw}/includ
 # constant; Soong's clang accepts them.
 target_compile_options(libandroidfw PRIVATE -Wno-invalid-constexpr)
 set_target_properties(libandroidfw PROPERTIES CXX_STANDARD 23)
+target_link_libraries(libandroidfw PRIVATE framework_defaults)
 target_link_libraries(libandroidfw PUBLIC aosp_android libutils_framework libincfs_utils
-  libziparchive libz libcutils libbase liblog android_content_res_flags_lib)
+  libziparchive libz android_content_res_flags_lib)
+# ResourceTypes.cpp prints with libbinder's TextOutput.
+target_include_directories(libandroidfw PRIVATE "${AOSP}/frameworks/native/libs/binder/include")
 
 # --- libandroid_runtime: the JNI sources built so far --------------------------
 set(_jni "${_fw}/core/jni")
@@ -139,5 +143,5 @@ target_compile_definitions(libandroid_runtime_jni PRIVATE
 target_compile_options(libandroid_runtime_jni PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
 set_target_properties(libandroid_runtime_jni PROPERTIES CXX_STANDARD 23)
 target_link_libraries(libandroid_runtime_jni PUBLIC aosp_android libnativehelper_headers
-  libandroidfw libutils_framework libserver_configurable_flags libcutils libbase liblog
+  libandroidfw libutils_framework libserver_configurable_flags
   android_os_flags_lib android_content_res_flags_lib)

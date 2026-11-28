@@ -299,6 +299,22 @@ def repair(text, errors):
         if m_init:
             p0 = line_start[line - 1] + col if line - 1 < len(line_start) else 0
             fm = innermost(members, p0)
+            if "default constructor" in msg and fm is not None:
+                # The type's constructors are not built: every blank final
+                # instance field of the type loses `final` at once.
+                owner = next((x for x in all_members(members) if x.kind == "type"
+                              and fm in x.children), None)
+                for f in (owner.children if owner else [fm]):
+                    if f.kind != "field" or f.eq is not None:
+                        continue
+                    head = text[f.start:f.end]
+                    if re.search(r"\bstatic\b", head):
+                        continue
+                    for k in re.finditer(r"\bfinal\b", head):
+                        s = f.start + k.start()
+                        edits[s] = (s, s + 5, "", f"final modifier of {f.name}",
+                                    "the constructors that initialize it are not built")
+                continue
             if fm is not None and fm.kind == "field":
                 # The declaration itself: its `final` goes.
                 for k in re.finditer(r"\bfinal\b", text[fm.start:fm.end]):
