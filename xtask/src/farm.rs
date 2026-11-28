@@ -329,6 +329,85 @@ pub const STAGES: &[Stage] = &[
         ],
     },
     Stage {
+        name: "framework-java",
+        about: "framework.jar, framework-location.jar, framework-telecom.jar, framework-res.apk, their classes and the framework test dex (out/framework, out/framework-tests)",
+        arch_independent: true,
+        wave: 2,
+        deps: &[Dep::Fixed("java", "any"), Dep::Fixed("host", "x64")],
+        projects: &[
+            "external/perfetto",
+            "external/protobuf",
+            "frameworks/base",
+            "frameworks/libs/modules-utils",
+            "frameworks/native",
+            "frameworks/proto_logging",
+            "system/core",
+            "system/server_configurable_flags",
+        ],
+        glue: Glue::Guest,
+        inputs: &["tests/framework", "spikes/s1/java/build_boot.py"],
+        recipe: 1,
+        outputs: &[
+            Out::File("out/framework/framework.jar"),
+            Out::File("out/framework/framework-location.jar"),
+            Out::File("out/framework/framework-telecom.jar"),
+            Out::File("out/framework/framework-res.apk"),
+            Out::File("out/framework/framework-classes.jar"),
+            Out::File("out/framework/framework-location-classes.jar"),
+            Out::File("out/framework/framework-telecom-classes.jar"),
+            Out::File("out/framework/report.json"),
+            Out::Tree("out/framework/boot-module"),
+            Out::File("out/framework-tests/frameworkbasics.dex"),
+        ],
+    },
+    Stage {
+        name: "framework",
+        about: "the framework's natives (libandroidfw, libandroid_runtime, andruna_app_process) with the binder stage's libraries and the framework jars, staged into the ART root",
+        arch_independent: false,
+        wave: 3,
+        deps: &[
+            Dep::Same("sysroot"),
+            Dep::Same("art"),
+            Dep::Fixed("host", "x64"),
+            Dep::Fixed("framework-java", "any"),
+        ],
+        projects: layers![
+            "external/boringssl",
+            "external/conscrypt",
+            "external/cpu_features",
+            "external/dlmalloc",
+            "external/expat",
+            "external/fdlibm",
+            "external/icu",
+            "external/lzma",
+            "external/vixl",
+            "external/xz-embedded",
+            "frameworks/base",
+            "frameworks/native",
+            "libcore",
+            "system/incremental_delivery",
+            "system/libhwbinder",
+            "system/libprocinfo",
+            "system/server_configurable_flags",
+            "system/timezone",
+            "system/unwinding",
+        ],
+        glue: Glue::Guest,
+        inputs: &[],
+        recipe: 1,
+        outputs: &[
+            Out::Tree("out/guest/{arch}/art-root/framework"),
+            Out::File("out/guest/{arch}/art-root/bin/andruna_app_process"),
+            Out::File("out/guest/{arch}/art-root/lib64/libandroidfw.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libandroid_runtime.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libutils.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libcutils.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libbinder.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libvndksupport.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libapexsupport.so"),
+        ],
+    },
+    Stage {
         name: "libcore-tests",
         about: "the selected libcore tests as a dex jar (out/libcore-tests)",
         arch_independent: true,
@@ -881,6 +960,19 @@ pub fn build(s: &Stage, arch: &str) -> Result<()> {
         }
         "java" => run_py(&["spikes/s1/java/build_boot.py", "--skip-verify"], &[]),
         "libcore-tests" => run_py(&["tests/libcore/build.py"], &[]),
+        "framework-java" => {
+            run_py(&["aosp/framework/build.py"], &[])?;
+            run_py(&["tests/framework/build.py"], &[])
+        }
+        // The binder stage again for its generated headers, which its
+        // artifact does not carry, then the framework's natives.
+        "framework" => {
+            let aidl = root.join("out/host/x64/bin/aidl.exe");
+            run_py(
+                &[guest, "--arch", arch, "binder", "framework"],
+                &[("ANDRUNA_AIDL", aidl.display().to_string())],
+            )
+        }
         "host" => run_py(&["aosp/tools/build_host.py", "--arch", arch, "aidl"], &[]),
         "angle" => crate::angle::build(&crate::angle::Options {
             arch: Arch::parse(arch)?,

@@ -826,6 +826,12 @@ def main():
     ap.add_argument("--keep-repairs", action="store_true",
                     help="start from the last build's repaired sources (same inputs only)")
     args = ap.parse_args()
+    if not D8_JAR.is_file() or ("ANDRUNA_AAPT2" not in os.environ and not AAPT2.is_file()):
+        # The pinned, checksummed build-tools download of build_boot.py (a
+        # boot class path from the guest farm comes without it).
+        sys.path.insert(0, str(ROOT / "spikes" / "s1" / "java"))
+        import build_boot  # noqa: E402
+        build_boot.ensure_build_tools()
     for p in [AIDL, AAPT2, D8_JAR, BOOT_CLASSES] + BOOT_JARS:
         if not Path(p).exists():
             raise SystemExit(f"missing input {p} (see the usage notes in this script)")

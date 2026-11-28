@@ -24,7 +24,9 @@ recipes) and `xtask/src/farm_runs.rs` (plan, reuse, summary,
 | gles | x64, arm64 | 2 | sysroot | `out/gles/<arch>/guest` (andruna-gles's guest stubs and test programs) |
 | hwui | x64, arm64 | 2 | sysroot | `out/guest/<arch>/hwui/out` |
 | libcore-tests | any | 2 | java | `out/libcore-tests` |
+| framework-java | any | 2 | java, host (x64) | `out/framework` (the framework jars, framework-res.apk, their classes jars, boot-module, report.json), `out/framework-tests/frameworkbasics.dex` |
 | boot-image | x64, arm64 | 3 | art | `out/guest/<arch>/art-root/javalib/<isa>` |
+| framework | x64, arm64 | 3 | sysroot, art, host (x64), framework-java | the ART root's `framework` directory, `bin/andruna_app_process` and the framework's libraries in `lib64` (docs/plan/phase2/framework-build.md); fetch it after art, whose tree replaces the ART root |
 
 Every leg runs on windows-latest (arm64 is cross-built) except the arm64
 boot image, which runs dex2oat under andruna-app on windows-11-arm. A leg

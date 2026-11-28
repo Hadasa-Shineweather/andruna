@@ -1,11 +1,13 @@
 # The Android framework (x64): docs/plan/phase2/framework-build.md.
 #
-# Builds the AIDL compiler, the boot class path, the guest userland, ART,
-# the binder stage, framework.jar and framework-res.apk, the framework's
-# natives, andruna-app, the boot image and its framework extension, then
-# runs the framework tests of andruna-app
-# (Looper, Handler, SystemClock, Log, SystemProperties, Resources) with
-# ANDRUNA_REQUIRE_FRAMEWORK=1.
+# farm: the guest farm (guest-farm.yml, ADR 0059) builds or reuses the
+#   stages the framework needs: sysroot, java, host, art, boot-image,
+#   framework-java (framework.jar, framework-res.apk, the test dex) and
+#   framework (the natives staged into the ART root).
+# test: andruna-app, the boot image extension with the framework's jars,
+#   then the framework tests of andruna-app (Looper, Handler, SystemClock,
+#   Log, SystemProperties, Resources, AOT code from the extension) with
+#   ANDRUNA_REQUIRE_FRAMEWORK=1.
 
 name: framework
 
@@ -18,19 +20,33 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: framework-${{ github.ref }}
   cancel-in-progress: true
 
 env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
   ANDRUNA_LLVM_MINGW: C:\tools\llvm-mingw
 
 jobs:
-  x64:
-    name: framework (x64)
+  farm:
+    name: guest farm
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/guest-farm.yml
+    with:
+      stages: framework,boot-image
+      arches: x64
+
+  test:
+    name: framework tests (x64)
+    needs: farm
     runs-on: windows-latest
-    timeout-minutes: 330
+    timeout-minutes: 120
     defaults:
       run:
         shell: pwsh
@@ -60,120 +76,50 @@ jobs:
       - name: llvm-mingw
         run: |
           cargo xtask toolchain
+          if ($LASTEXITCODE -ne 0) { throw "toolchain failed" }
           "$env:ANDRUNA_LLVM_MINGW\x86_64-w64-mingw32\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 
-      - name: CMake, Ninja
-        run: |
-          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { python -m pip install ninja }
-          if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) { python -m pip install cmake }
-
-      # bison and flex for the AIDL compiler (build tools, ADR 0026).
-      - name: bison, flex (MSYS2)
-        run: |
-          C:\msys64\usr\bin\pacman.exe -S --noconfirm --needed bison flex m4
-          if ($LASTEXITCODE -ne 0) { throw "pacman failed" }
-
-      - uses: actions/setup-java@v4
+      # In dependency order: the framework stage adds files to the ART root
+      # of the art stage, the boot image its javalib/x86_64.
+      - name: ART root (farm)
+        uses: actions/download-artifact@v4
         with:
-          distribution: temurin
-          java-version: '25'
+          name: guest-art-x64
+          path: .
 
-      - name: Cache AOSP sources (all projects)
-        uses: actions/cache@v4
+      - name: Boot image (farm)
+        uses: actions/download-artifact@v4
         with:
-          path: third_party/aosp
-          key: aosp-all-${{ hashFiles('aosp/aosp.lock') }}
+          name: guest-boot-image-x64
+          path: .
 
-      - name: Fetch and patch AOSP
-        run: |
-          git config --global core.longpaths true
-          cargo xtask fetch
-          if ($LASTEXITCODE -ne 0) { throw "fetch failed" }
-          cargo xtask patch
-          if ($LASTEXITCODE -ne 0) { throw "patch failed" }
-
-      - name: Cache llvm-project
-        uses: actions/cache@v4
+      - name: Framework jars and test dex (farm)
+        uses: actions/download-artifact@v4
         with:
-          path: out/llvm-project
-          key: llvm-project-llvmorg-23.1.6-v1
+          name: guest-framework-java-any
+          path: .
 
-      - name: Fetch llvm-project
-        run: |
-          if (-not (Test-Path out/llvm-project/runtimes)) {
-            git clone --depth 1 --filter=blob:none --sparse --branch llvmorg-23.1.6 https://github.com/llvm/llvm-project out/llvm-project
-            if ($LASTEXITCODE -ne 0) { throw "clone failed" }
-            git -C out/llvm-project sparse-checkout set libcxx libcxxabi libunwind runtimes cmake llvm/cmake llvm/utils/llvm-lit compiler-rt/lib/builtins libc
-            if ($LASTEXITCODE -ne 0) { throw "sparse checkout failed" }
-          }
-
-      - name: AIDL compiler
-        run: |
-          python aosp/tools/build_host.py
-          if ($LASTEXITCODE -ne 0) { throw "host tools failed" }
-
-      - name: Cache guest and boot class path
-        id: guest-cache
-        uses: actions/cache@v4
+      - name: Framework natives (farm)
+        uses: actions/download-artifact@v4
         with:
-          path: |
-            out/guest/x64
-            out/s1/java
-            out/s1/tools
-          key: framework-guest-x64-${{ hashFiles('aosp/aosp.lock', 'aosp/**', 'patches/**', 'spikes/s1/java/**', 'xtask/src/toolchain.rs') }}
-
-      - name: Boot class path
-        if: steps.guest-cache.outputs.cache-hit != 'true'
-        run: |
-          python spikes/s1/java/build_boot.py --skip-verify
-          if ($LASTEXITCODE -ne 0) { throw "boot class path build failed" }
-
-      - name: Guest userland, ART root, binder stage
-        if: steps.guest-cache.outputs.cache-hit != 'true'
-        run: |
-          python aosp/tools/build_guest.py --arch x64 sysroot bionic libcxx aosp art binder
-          if ($LASTEXITCODE -ne 0) { throw "guest build failed" }
-
-      # Directories of other projects (aosp/framework/sources.toml), fetched
-      # from gitiles archives, which throttle repeated downloads.
-      - name: Cache framework sources of other projects
-        uses: actions/cache@v4
-        with:
-          path: out/framework/deps
-          key: framework-deps-${{ hashFiles('aosp/framework/sources.toml') }}
-          restore-keys: framework-deps-
-
-      - name: framework.jar and framework-res.apk
-        run: |
-          python aosp/framework/build.py
-          if ($LASTEXITCODE -ne 0) { throw "framework build failed" }
-
-      - name: Framework natives
-        run: |
-          python aosp/tools/build_guest.py --arch x64 framework
-          if ($LASTEXITCODE -ne 0) { throw "framework natives failed" }
+          name: guest-framework-x64
+          path: .
 
       - name: andruna-app
         run: |
           cargo build -p andruna-app --release --target x86_64-pc-windows-gnullvm
           if ($LASTEXITCODE -ne 0) { throw "andruna-app build failed" }
 
-      - name: Boot image
-        run: |
-          if (-not (Test-Path out/guest/x64/art-root/javalib/x86_64/boot.art)) {
-            target/x86_64-pc-windows-gnullvm/release/andruna-app.exe --art-root out/guest/x64/art-root --compile-boot
-            if ($LASTEXITCODE -ne 0) { throw "boot image failed" }
-          }
-
       - name: Framework boot image extension
         run: |
-          target/x86_64-pc-windows-gnullvm/release/andruna-app.exe --art-root out/guest/x64/art-root --framework --compile-boot
-          if ($LASTEXITCODE -ne 0) { throw "framework boot image extension failed" }
+          Measure-Command {
+            target/x86_64-pc-windows-gnullvm/release/andruna-app.exe --art-root out/guest/x64/art-root --framework --compile-boot
+          } | Select-Object TotalSeconds
+          if (-not (Test-Path out/guest/x64/art-root/framework/x86_64/boot-framework.art)) { throw "framework boot image extension failed" }
+          Get-ChildItem out/guest/x64/art-root/framework/x86_64 | Select-Object Name, Length
 
       - name: Framework tests
         run: |
-          python tests/framework/build.py
-          if ($LASTEXITCODE -ne 0) { throw "test build failed" }
           $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
           cargo test -p andruna-app --release --target x86_64-pc-windows-gnullvm --test run framework -- --nocapture --test-threads 1
           if ($LASTEXITCODE -ne 0) { throw "framework tests failed" }
@@ -181,7 +127,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: framework-x64
-          path: |
-            out/framework/report.json
-            out/framework/javac.log
+          name: framework-report
+          path: out/framework/report.json
