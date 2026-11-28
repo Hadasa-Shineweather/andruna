@@ -139,6 +139,14 @@ impl Selection {
         }
     }
 
+    /// The default lock and checkout directory, only the given projects.
+    pub fn only(projects: Vec<String>) -> Self {
+        Self {
+            only: projects,
+            ..Self::defaults()
+        }
+    }
+
     pub fn from_options(opts: &mut Options) -> Result<Self> {
         let root = util::repo_root();
         Ok(Self {

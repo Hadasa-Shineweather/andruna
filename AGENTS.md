@@ -48,6 +48,13 @@ work in parallel without breaking each other or the product.
 
 - Work toward the exit criteria of the active roadmap phase. Do not start work
   from a later phase without the maintainer's decision.
+- **Do not build guest stages locally when the farm has them.** The ART
+  root, sysroot, boot jars, tests, binder, HWUI, ANGLE and the other stages
+  of [the guest farm](docs/decisions/0059-guest-build-farm.md) come from
+  `cargo xtask fetch-guest` (see [aosp/README.md](aosp/README.md)), not
+  from local builds or from other worktrees. Build a stage locally only when
+  you change its inputs, and prefer running the farm on your branch
+  (`gh workflow run guest-farm.yml --ref <branch>`).
 - Every behavior change comes with tests that exercise the production path.
   Mocks and synthetic devices live only in tests, never in shipped behavior.
 - Measure before claiming a performance gain. Put numbers in the PR.

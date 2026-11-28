@@ -62,6 +62,10 @@ local development only.
   hosted ARM64 Windows runners; otherwise a self-hosted ARM64 runner).
 - GPU tests need a real GPU: a self-hosted reference machine per
   architecture.
+- The guest stages (sysroot, ART root, boot jars, tests, binder, HWUI,
+  ANGLE, host tools) are built by the guest farm, once per input key, and
+  fetched from it by other workflows and by developers
+  (`cargo xtask fetch-guest`; [ADR 0059](../decisions/0059-guest-build-farm.md)).
 - A merge to main requires: build on both architectures, unit and
   conformance tests, the fast AOSP subset, no benchmark regression, license
   check (`cargo deny`), formatting and lints.

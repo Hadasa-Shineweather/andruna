@@ -1,0 +1,212 @@
+# The guest build farm (ADR 0059, docs/plan/ci-build-farm.md).
+#
+# Builds the guest stages of aosp/tools/build_guest.py (and ANGLE, the host
+# AIDL compiler, the boot class path, the libcore test jar and the boot
+# image) once per commit of main, on demand for any branch, and for other
+# workflows that call it. Every stage has an input key (xtask/src/farm.rs);
+# a stage whose key an earlier run already built is copied from that run
+# instead of being built again. Outputs are artifacts named
+# guest-<stage>-<arch> holding repository-relative paths (out/...) and a
+# manifest; `cargo xtask fetch-guest` downloads them into a checkout.
+#
+# Waves: 0 ANGLE; 1 sysroot, java, host; 2 tests, art, binder, hwui,
+# libcore-tests; 3 boot-image. Everything is built on windows-latest (arm64
+# cross-built) except the arm64 boot image, which runs dex2oat natively on
+# windows-11-arm. Legs that reuse an artifact run on ubuntu-latest.
+
+name: Guest farm
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      stages:
+        description: Stages (comma-separated) or all; the stages they are built from are added
+        type: string
+        default: all
+      arches:
+        description: Architectures (comma-separated)
+        type: string
+        default: x64,arm64
+      reuse:
+        description: Reuse artifacts of earlier runs with the same input key
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      stages:
+        type: string
+        default: all
+      arches:
+        type: string
+        default: x64,arm64
+      reuse:
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: read
+
+# One farm run per workflow and ref at a time; a newer one waits instead of
+# cancelling a long build.
+concurrency:
+  group: guest-farm-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    outputs:
+      wave0: ${{ steps.plan.outputs.wave0 }}
+      wave1: ${{ steps.plan.outputs.wave1 }}
+      wave2: ${{ steps.plan.outputs.wave2 }}
+      wave3: ${{ steps.plan.outputs.wave3 }}
+      wave0_count: ${{ steps.plan.outputs.wave0_count }}
+      wave1_count: ${{ steps.plan.outputs.wave1_count }}
+      wave2_count: ${{ steps.plan.outputs.wave2_count }}
+      wave3_count: ${{ steps.plan.outputs.wave3_count }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          cargo xtask farm-plan --github-output
+          --stages "${{ inputs.stages || 'all' }}"
+          --arches "${{ inputs.arches || 'x64,arm64' }}"
+          ${{ format('{0}', inputs.reuse) == 'false' && '--no-reuse' || '' }}
+
+  # The pristine AOSP checkouts of every project, shared by all stages (and
+  # with the other workflows that use the same key).
+  sources:
+    name: AOSP sources
+    needs: plan
+    if: needs.plan.outputs.wave0_count != '0' || needs.plan.outputs.wave1_count != '0'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Look up
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: third_party/aosp
+          key: aosp-all-${{ hashFiles('aosp/aosp.lock') }}
+          lookup-only: true
+
+      - name: Fetch every project
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          git config --global core.longpaths true
+          cargo xtask fetch
+          if ($LASTEXITCODE -ne 0) { throw "fetch failed" }
+
+      - name: Save
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: third_party/aosp
+          key: aosp-all-${{ hashFiles('aosp/aosp.lock') }}
+
+  wave0:
+    name: ${{ matrix.stage }} (${{ matrix.arch }})
+    needs: [plan, sources]
+    if: ${{ !cancelled() && needs.plan.outputs.wave0_count != '0' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.wave0) }}
+    uses: ./.github/workflows/guest-farm-stage.yml
+    with:
+      stage: ${{ matrix.stage }}
+      arch: ${{ matrix.arch }}
+      key: ${{ matrix.key }}
+      reuse: ${{ matrix.reuse }}
+      runner: ${{ matrix.runner }}
+      deps: ${{ matrix.deps }}
+      artifact: ${{ matrix.artifact }}
+      marker: ${{ matrix.marker }}
+
+  wave1:
+    name: ${{ matrix.stage }} (${{ matrix.arch }})
+    needs: [plan, sources]
+    if: ${{ !cancelled() && needs.plan.outputs.wave1_count != '0' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.wave1) }}
+    uses: ./.github/workflows/guest-farm-stage.yml
+    with:
+      stage: ${{ matrix.stage }}
+      arch: ${{ matrix.arch }}
+      key: ${{ matrix.key }}
+      reuse: ${{ matrix.reuse }}
+      runner: ${{ matrix.runner }}
+      deps: ${{ matrix.deps }}
+      artifact: ${{ matrix.artifact }}
+      marker: ${{ matrix.marker }}
+
+  wave2:
+    name: ${{ matrix.stage }} (${{ matrix.arch }})
+    needs: [plan, sources, wave1]
+    if: ${{ !cancelled() && needs.plan.outputs.wave2_count != '0' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.wave2) }}
+    uses: ./.github/workflows/guest-farm-stage.yml
+    with:
+      stage: ${{ matrix.stage }}
+      arch: ${{ matrix.arch }}
+      key: ${{ matrix.key }}
+      reuse: ${{ matrix.reuse }}
+      runner: ${{ matrix.runner }}
+      deps: ${{ matrix.deps }}
+      artifact: ${{ matrix.artifact }}
+      marker: ${{ matrix.marker }}
+
+  wave3:
+    name: ${{ matrix.stage }} (${{ matrix.arch }})
+    needs: [plan, wave2]
+    if: ${{ !cancelled() && needs.plan.outputs.wave3_count != '0' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.wave3) }}
+    uses: ./.github/workflows/guest-farm-stage.yml
+    with:
+      stage: ${{ matrix.stage }}
+      arch: ${{ matrix.arch }}
+      key: ${{ matrix.key }}
+      reuse: ${{ matrix.reuse }}
+      runner: ${{ matrix.runner }}
+      deps: ${{ matrix.deps }}
+      artifact: ${{ matrix.artifact }}
+      marker: ${{ matrix.marker }}
+
+  summary:
+    name: summary
+    needs: [plan, wave0, wave1, wave2, wave3]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: farm-key-*
+          path: farm/markers
+
+      - name: Summary
+        run: |
+          mkdir -p farm/markers
+          cargo xtask farm-summary --dir farm/markers

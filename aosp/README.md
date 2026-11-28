@@ -104,6 +104,41 @@ Skia scene test, linked against andruna-gles' guest GLES libraries.
 `ANDRUNA_JOBS` limits Ninja's parallel jobs. Details, results and next
 steps: [docs/plan/phase3/hwui.md](../docs/plan/phase3/hwui.md).
 
+### Guest stages from the CI build farm
+
+CI builds the guest stages once per input key and keeps them as artifacts
+([ADR 0059](../docs/decisions/0059-guest-build-farm.md),
+[ci-build-farm.md](../docs/plan/ci-build-farm.md)). Fetch them instead of
+building locally:
+
+```
+cargo xtask fetch-guest                         # art (with sysroot and java), host arch
+cargo xtask fetch-guest --arch arm64 --stage art --stage hwui
+cargo xtask fetch-guest --stage all             # every stage
+cargo xtask fetch-guest --branch p3-hwui        # newest farm outputs of a branch
+cargo xtask fetch-guest --run 123456789         # one run; or --commit <sha>
+cargo xtask fetch-guest --dry-run               # show what would be fetched
+```
+
+Stages: `sysroot` (sysroot, libcxx-install, builtins), `java` (out/s1/java:
+boot jars, classes, test dex files), `host` (out/host/<arch>/bin/aidl.exe),
+`angle` (out/angle/<arch>/bin), `tests` (liblog.so, libbase.so,
+libbase_test, bionic_tests), `art` (art-root), `binder` (system-root and
+the binder build's programs), `hwui` (hwui/out), `libcore-tests`
+(out/libcore-tests) and `boot-image` (art-root/javalib/<isa>). A stage
+brings the stages it is built from.
+
+The files land where build_guest.py puts them; a directory a stage owns
+(for example `art-root`) is replaced as a whole. Every file is checked
+against the stage's manifest, which stays in `out/farm/manifests`. By
+default fetch-guest takes a farm run whose key matches HEAD; if there is
+none, one matching the merge base with origin/main, with a warning when
+your branch changes that stage's inputs. With no match it stops and says
+so: run the farm on your branch (`gh workflow run guest-farm.yml --ref
+<branch>`) and fetch when it is done. `cargo xtask farm-key` prints the
+keys; `--material` shows what goes into one. It needs the GitHub CLI
+(`gh auth login`).
+
 ## How AOSP code is compiled
 
 AOSP code is compiled **as Android code for a Windows target**: the clang
