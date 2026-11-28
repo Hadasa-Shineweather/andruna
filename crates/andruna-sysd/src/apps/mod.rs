@@ -8,11 +8,13 @@
 //! 2. `andruna-app --host` is created **suspended** in the package's
 //!    AppContainer and in sysd's kill-on-close job
 //!    ([`crate::appcontainer::launch`]); it inherits exactly its four pipe
-//!    ends; `ANDRUNA_HOST_CHANNEL` tells it the channel's handle values.
+//!    ends and, when the app has a task window, the three handles of the
+//!    window channel; `ANDRUNA_HOST_CHANNEL` tells it the values.
 //! 3. sysd maps the read-only boot image view at the image base into it
 //!    ([`bootimage::BootImage::map_into`]), then resumes it.
 //! 4. On the host's `Hello`, sysd sends `Attach` (package, data directory,
-//!    entry, the view's layout) and waits for `Running` or `Refused`.
+//!    entry, the view's layout, the window channel's values in the host)
+//!    and waits for `Running` or `Refused`.
 //! 5. While it runs, sysd logs its output (keeping the last lines of
 //!    standard error) and stores its missing-function reports.
 //! 6. When it ends, sysd builds an [`ExitReport`]: the host's `Exit`
@@ -265,6 +267,9 @@ pub struct StartContext<'a> {
     pub boot_image: Option<&'a BootImage>,
     /// Called with the missing-function reports of the host.
     pub on_missing: MissingSink,
+    /// The app's task window ([`crate::wm`]), whose channel the host
+    /// inherits.
+    pub window: Option<&'a crate::wm::OpenedTask>,
 }
 
 /// The data directory's guest tree and temporary directory.
@@ -284,6 +289,7 @@ fn attach_for(
     cfg: &HostConfig,
     boot: Option<&BootImage>,
     activity: Option<&str>,
+    window: Option<String>,
 ) -> Attach {
     let entry = match &pkg.launch {
         Launchable::Main { code, class, args } => Entry::Main {
@@ -294,6 +300,10 @@ fn attach_for(
         Launchable::Framework => Entry::Framework {
             activity: activity.map(str::to_string),
         },
+        Launchable::Exec { program, args } => Entry::Exec {
+            program: program.display().to_string(),
+            args: args.clone(),
+        },
     };
     Attach {
         package: pkg.name.clone(),
@@ -303,6 +313,7 @@ fn attach_for(
         mode: pkg.mode.clone(),
         runtime_options: cfg.runtime_options.clone(),
         boot_image: boot.map(BootImage::describe),
+        window,
     }
 }
 
@@ -337,13 +348,17 @@ pub fn start_host(
     let (out_r, out_w) = pipe()?;
     let (err_r, err_w) = pipe()?;
     let args = vec!["--host".to_string()];
+    let mut inherit = vec![host_in_r.as_handle(), host_out_w.as_handle()];
+    if let Some(w) = ctx.window {
+        inherit.extend(w.app_channel().handles());
+    }
     let p = appcontainer::launch(&Launch {
         sandbox: &sandbox,
         capabilities: &caps,
         exe: &ctx.config.exe,
         args: &args,
         stdio: [None, Some(out_w.as_handle()), Some(err_w.as_handle())],
-        inherit: &[host_in_r.as_handle(), host_out_w.as_handle()],
+        inherit: &inherit,
         job: Some(ctx.job),
         environment: Some(&env),
         handle_env: Some(CHANNEL_ENV),
@@ -352,7 +367,10 @@ pub fn start_host(
     })
     .map_err(launch_error)?;
     // Only the child holds these ends now, so reads see its end.
+    drop(inherit);
     drop((host_in_r, host_out_w, out_w, err_w));
+    // The window channel's values in the child follow the two pipe ends.
+    let window = ctx.window.and_then(|w| w.child_arg(p.inherited().get(2..5)?));
     let created = t0.elapsed();
     let mut mapped = Duration::ZERO;
     if let Some(b) = ctx.boot_image {
@@ -400,7 +418,7 @@ pub fn start_host(
         boot_image = ctx.boot_image.is_some()
     );
 
-    let attach = attach_for(pkg, layout, ctx.config, ctx.boot_image, activity);
+    let attach = attach_for(pkg, layout, ctx.config, ctx.boot_image, activity, window);
     let channel = spawn_channel(
         h.clone(),
         File::from(std::os::windows::io::OwnedHandle::from(host_out_r)),

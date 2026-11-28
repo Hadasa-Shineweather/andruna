@@ -18,6 +18,10 @@ path = "src/main.rs"
 [dependencies]
 andruna-binder = { path = "../andruna-binder" }
 andruna-ipc = { path = "../andruna-ipc" }
+# Exit codes of signal deaths (ADR 0040).
+andruna-lx = { path = "../andruna-lx" }
+# Task windows: sysd's compositor thread (ADR 0055).
+andruna-compositor = { path = "../andruna-compositor" }
 andruna-pkg = { path = "../andruna-pkg" }
 
 [dev-dependencies]

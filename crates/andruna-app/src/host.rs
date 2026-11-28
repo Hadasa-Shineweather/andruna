@@ -18,7 +18,13 @@
 //! The app's standard output and error are pipes that sysd reads; this
 //! process does not touch them.
 //!
-//! What runs is [`Entry::Main`] (a class's `main`, as `dalvikvm`). The
+//! When the app has a task window, `Attach` carries the values of the
+//! window channel's handles (inherited, after the two pipe ends in
+//! `ANDRUNA_HOST_CHANNEL`); the host opens it as `--compositor` does, so
+//! the guest's windows are the compositor's surfaces.
+//!
+//! What runs is [`Entry::Main`] (a class's `main`, as `dalvikvm`) or
+//! [`Entry::Exec`] (a native guest program, as `--exec`). The
 //! framework entry ([`Entry::Framework`], `ActivityThread.main` through an
 //! `app_process`-like start) is refused until the framework is part of the
 //! runtime; adding it changes only [`options_for`] (another guest program
@@ -32,7 +38,10 @@ use std::sync::Mutex;
 
 use andruna_ipc::host::{self, Attach, Entry, FromHost, ToHost};
 
-use crate::{ART_APEX, Action, ArtRoot, Layout, Mode, Options, execute, plan};
+use crate::{
+    ART_APEX, Action, ArtRoot, Layout, Mode, Options, connect_compositor, execute,
+    mounted_entries, plan,
+};
 
 /// Environment variable with the channel's handle values.
 pub const CHANNEL_ENV: &str = "ANDRUNA_HOST_CHANNEL";
@@ -67,11 +76,13 @@ fn on_exit(code: i32) {
     let _ = TO_SYSD.lock().map(|mut g| g.as_mut().map(|w| w.flush()));
 }
 
-/// Parses `<read>;<write>` handle values.
+/// Parses `<read>;<write>` handle values. Further values (the window
+/// channel's handles, which `Attach` names) may follow.
 pub fn parse_channel(v: &str) -> Result<(usize, usize), String> {
-    let (a, b) = v
-        .split_once(';')
-        .ok_or_else(|| format!("{CHANNEL_ENV} is not `<read>;<write>`: {v}"))?;
+    let mut it = v.split(';');
+    let (Some(a), Some(b)) = (it.next(), it.next()) else {
+        return Err(format!("{CHANNEL_ENV} is not `<read>;<write>`: {v}"));
+    };
     let p = |s: &str| {
         s.trim()
             .parse::<usize>()
@@ -100,12 +111,20 @@ fn open_channel() -> Result<(File, File), String> {
 
 /// The command-line options equivalent to an assignment.
 pub fn options_for(a: &Attach) -> Result<Options, String> {
-    let (classpath, class, args) = match &a.entry {
+    let action = match &a.entry {
         Entry::Main {
             classpath,
             class,
             args,
-        } => (classpath, class, args),
+        } => Action::Run {
+            classpath: classpath.iter().map(PathBuf::from).collect(),
+            class: class.clone(),
+            args: args.clone(),
+        },
+        Entry::Exec { program, args } => Action::Exec {
+            exe: PathBuf::from(program),
+            args: args.clone(),
+        },
         Entry::Framework { .. } => {
             return Err(
                 "the framework entry is not available: framework.jar is not part of this runtime"
@@ -124,13 +143,8 @@ pub fn options_for(a: &Attach) -> Result<Options, String> {
         mode: Mode::parse(&a.mode)?,
         no_boot_image: false,
         art_options,
-        // The window channel comes with the activity manager (sysd).
-        compositor: None,
-        action: Action::Run {
-            classpath: classpath.iter().map(PathBuf::from).collect(),
-            class: class.clone(),
-            args: args.clone(),
-        },
+        compositor: a.window.clone(),
+        action,
     })
 }
 
@@ -202,14 +216,21 @@ fn start(a: &Attach, mut from_sysd: File) -> Result<std::convert::Infallible, St
     if let Some(b) = &a.boot_image {
         adopt_boot_image(b)?;
     }
-    let art = ArtRoot::locate(opts.art_root.as_deref(), None)?;
-    let layout = Layout::new(art, opts.data.as_deref());
-    let classpath = match &opts.action {
-        Action::Run { classpath, .. } => classpath.clone(),
-        _ => vec![],
+    let art = match ArtRoot::locate(opts.art_root.as_deref(), None) {
+        Ok(a) => a,
+        // A native program needs no ART (as with `--exec`).
+        Err(_) if matches!(opts.action, Action::Exec { .. }) => {
+            ArtRoot::empty_in(opts.data.as_deref())?
+        }
+        Err(e) => return Err(e),
     };
+    let layout = Layout::new(art, opts.data.as_deref());
     let p = plan(&opts, &layout)?;
-    layout.install(&classpath)?;
+    layout.install(&mounted_entries(&opts.action))?;
+    if let Some(h) = &opts.compositor {
+        connect_compositor(h)?;
+        andruna_linker::profile::mark("compositor connected");
+    }
     andruna_linker::process::set_exit_hook(on_exit);
     std::thread::Builder::new()
         .name("sysd-channel".into())
@@ -249,12 +270,14 @@ mod tests {
                 size: 0x1_0000,
                 extents: vec![],
             }),
+            window: None,
         }
     }
 
     #[test]
     fn channel_values() {
         assert_eq!(parse_channel("12;34"), Ok((12, 34)));
+        assert_eq!(parse_channel("12;34;56;78;9a"), Ok((12, 34)));
         assert!(parse_channel("12").is_err());
         assert!(parse_channel("0;3").is_err());
         assert!(parse_channel("a;3").is_err());
@@ -281,6 +304,24 @@ mod tests {
         );
         let o = options_for(&attach(main, false)).unwrap();
         assert_eq!(o.art_options, vec!["-Xmx64m"]);
+        assert_eq!(o.compositor, None);
+        let mut a = attach(
+            Entry::Exec {
+                program: r"C:\app\gles_window".into(),
+                args: vec!["5".into()],
+            },
+            false,
+        );
+        a.window = Some("1a4:10000:1b0:1b4".into());
+        let o = options_for(&a).unwrap();
+        assert_eq!(o.compositor.as_deref(), Some("1a4:10000:1b0:1b4"));
+        assert_eq!(
+            o.action,
+            Action::Exec {
+                exe: PathBuf::from(r"C:\app\gles_window"),
+                args: vec!["5".into()],
+            }
+        );
         let e = options_for(&attach(Entry::Framework { activity: None }, false)).unwrap_err();
         assert!(e.contains("framework"), "{e}");
     }

@@ -242,6 +242,25 @@ impl InputChannel {
         })
     }
 
+    /// This end's handles (section, to_app, to_compositor), borrowed, for
+    /// a launch handle list: a launcher that duplicates them into the
+    /// child as inheritable copies (as sysd's AppContainer launch does)
+    /// passes the child's values with [`InputChannel::capacity`] as
+    /// [`ChannelHandles`], in the same order.
+    pub fn handles(&self) -> [std::os::windows::io::BorrowedHandle<'_>; 3] {
+        use std::os::windows::io::AsHandle;
+        [
+            self.section.handle().as_handle(),
+            self.to_app.handle().as_handle(),
+            self.to_compositor.handle().as_handle(),
+        ]
+    }
+
+    /// The ring capacity in bytes.
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
     /// Posts `msg` to `thread` whenever the peer sends something.
     pub fn watch(&self, thread: u32, msg: u32) -> io::Result<EventWatch> {
         EventWatch::new(self.rx().1, thread, msg)

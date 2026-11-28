@@ -1,0 +1,457 @@
+//! Task windows: sysd's compositor thread and one Windows window per
+//! running app ([ADR 0055](../../../../docs/decisions/0055-compositor-in-sysd.md)).
+//!
+//! [`WindowManager`] owns one andruna-compositor [`Compositor`], started
+//! with the first task window and kept for the life of sysd. A task:
+//!
+//! 1. [`WindowManager::open_task`] opens the window (title, icon,
+//!    AppUserModelID `Andruna.App.<package>`, the icon as splash) and its
+//!    window channel. The app's end ([`OpenedTask::app_channel`]) goes into
+//!    the app process's launch handle list; its values there go into the
+//!    host's `Attach`.
+//! 2. When the app process runs, [`WindowManager::attach_app`] adds the
+//!    task's main surface over the content and hands it to the process
+//!    (the composition surface handle is duplicated into it); the app's
+//!    producer binds a swap chain to it through the surface handshake. Its
+//!    first present ends the splash ([`WindowManager::first_frame`]).
+//! 3. Configuration changes resize the main surface (the compositor sends
+//!    the configuration to the app itself).
+//! 4. A close request from the user calls the close handler (the
+//!    supervisor stops the app) and closes the window; when the app ends,
+//!    the supervisor closes its window ([`WindowManager::close_package`]).
+//!
+//! The window service (activity manager) builds on the same calls: open a
+//! task window for a package and activity, attach surfaces to the process
+//! that draws them, focus, close.
+
+use std::collections::HashMap;
+use std::io;
+use std::os::windows::io::{AsRawHandle, BorrowedHandle};
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use andruna_compositor::channel::{DEFAULT_CAPACITY, InputChannel, InputPublisher};
+use andruna_compositor::compositor::{Compositor, Event, Splash, SurfaceId, WindowId, WindowSpec};
+use andruna_compositor::config::WindowLayout;
+use andruna_compositor::geom::Rect;
+use andruna_compositor::sys::gfx::Image;
+use andruna_compositor::sys::shell;
+
+use crate::{info, warn};
+
+/// Splash icon size in pixels (the compositor scales it to 160 dp).
+const SPLASH_ICON_PX: u32 = 256;
+
+/// What a task window shows.
+#[derive(Clone, Debug, Default)]
+pub struct TaskSpec {
+    pub package: String,
+    /// The activity (`None`: the launcher activity).
+    pub activity: Option<String>,
+    /// The window title (the app's label).
+    pub title: String,
+    /// The app's `.ico` file.
+    pub icon: Option<PathBuf>,
+    /// Client size in pixels instead of the default (tests).
+    pub client_size: Option<andruna_compositor::geom::Size>,
+}
+
+/// A task window opened for an app process that is about to start.
+pub struct OpenedTask {
+    pub window: WindowId,
+    app_end: InputChannel,
+}
+
+impl OpenedTask {
+    /// The app's end of the window channel: its handles go into the
+    /// launch handle list ([`InputChannel::handles`]); dropped once the
+    /// process has its copies.
+    pub fn app_channel(&self) -> &InputChannel {
+        &self.app_end
+    }
+
+    /// The `--compositor` form of the channel for the child, from the
+    /// values its three handles got there (in [`InputChannel::handles`]
+    /// order).
+    pub fn child_arg(&self, values: &[usize]) -> Option<String> {
+        let [section, to_app, to_compositor] = values else {
+            return None;
+        };
+        Some(
+            andruna_compositor::channel::ChannelHandles {
+                section: *section,
+                capacity: self.app_end.capacity(),
+                to_app: *to_app,
+                to_compositor: *to_compositor,
+            }
+            .to_arg(),
+        )
+    }
+}
+
+/// Called when the user closes a task window: (package, app process id).
+pub type CloseHandler = Box<dyn Fn(&str, Option<u32>) + Send + Sync>;
+
+#[derive(Debug)]
+struct Task {
+    package: String,
+    pid: Option<u32>,
+    surface: Option<SurfaceId>,
+    layout: Option<WindowLayout>,
+    opened: Instant,
+    first_frame: Option<Instant>,
+}
+
+#[derive(Default)]
+struct State {
+    tasks: HashMap<WindowId, Task>,
+    /// The window started but did not open (the compositor failed); not
+    /// retried until sysd restarts.
+    failed: Option<String>,
+}
+
+/// sysd's task windows (see the module documentation).
+pub struct WindowManager {
+    compositor: Mutex<Option<Arc<Compositor>>>,
+    state: Mutex<State>,
+    changed: Condvar,
+    on_close: Mutex<Option<Arc<CloseHandler>>>,
+}
+
+fn content_rect(l: &WindowLayout) -> Rect {
+    let b = l.config.window.app_bounds;
+    Rect::new(0, 0, b.width().max(1), b.height().max(1))
+}
+
+impl WindowManager {
+    /// A window manager; the compositor thread starts with the first window.
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            compositor: Mutex::new(None),
+            state: Mutex::new(State::default()),
+            changed: Condvar::new(),
+            on_close: Mutex::new(None),
+        })
+    }
+
+    /// What happens when the user closes a task window (the window closes
+    /// in any case).
+    pub fn set_close_handler(&self, h: CloseHandler) {
+        *self.on_close.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(h));
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The compositor, started on first use.
+    pub fn compositor(self: &Arc<Self>) -> io::Result<Arc<Compositor>> {
+        let mut g = self.compositor.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = g.as_ref() {
+            return Ok(c.clone());
+        }
+        if let Some(e) = &self.state().failed {
+            return Err(io::Error::other(e.clone()));
+        }
+        let t = Instant::now();
+        let (c, events) = Compositor::start().inspect_err(|e| {
+            warn!("compositor_failed", error = e);
+            self.state().failed = Some(format!("the compositor did not start: {e}"));
+        })?;
+        info!(
+            "compositor_started",
+            software = c.software,
+            ms = format!("{:.1}", t.elapsed().as_secs_f64() * 1000.0)
+        );
+        let c = Arc::new(c);
+        let me = Arc::downgrade(self);
+        std::thread::Builder::new()
+            .name("compositor-events".into())
+            .spawn(move || event_loop(me, events))?;
+        *g = Some(c.clone());
+        Ok(c)
+    }
+
+    /// The running compositor, if it was started.
+    fn running(&self) -> Option<Arc<Compositor>> {
+        self.compositor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Opens a task window with its splash and window channel.
+    pub fn open_task(self: &Arc<Self>, spec: &TaskSpec) -> io::Result<OpenedTask> {
+        let c = self.compositor()?;
+        let t = Instant::now();
+        let splash_icon: Option<Image> = spec.icon.as_deref().and_then(|p| {
+            shell::icon_image(p, SPLASH_ICON_PX)
+                .inspect_err(|e| warn!("splash_icon_failed", icon = p.display(), error = e))
+                .ok()
+        });
+        let window = c.create_window(WindowSpec {
+            title: spec.title.clone(),
+            splash: Some(Splash {
+                icon: splash_icon,
+                background: None,
+            }),
+            client_size: spec.client_size,
+            app_user_model_id: Some(andruna_pkg::desktop::app_user_model_id(&spec.package)),
+            icon: spec.icon.clone(),
+            ..Default::default()
+        })?;
+        let (comp_end, app_end) =
+            InputChannel::pair(DEFAULT_CAPACITY).map_err(|e| io::Error::other(e.to_string()))?;
+        if let Err(e) = c.attach_input(window, InputPublisher::new(comp_end)) {
+            let _ = c.close(window);
+            return Err(e);
+        }
+        let layout = c.layout(window).ok().flatten();
+        self.state().tasks.insert(
+            window,
+            Task {
+                package: spec.package.clone(),
+                pid: None,
+                surface: None,
+                layout,
+                opened: t,
+                first_frame: None,
+            },
+        );
+        info!(
+            "task_window_opened",
+            package = spec.package,
+            activity = spec.activity.as_deref().unwrap_or("-"),
+            window = window.0,
+            ms = format!("{:.1}", t.elapsed().as_secs_f64() * 1000.0)
+        );
+        Ok(OpenedTask { window, app_end })
+    }
+
+    /// The app process `pid` (`process`: a handle with
+    /// `PROCESS_DUP_HANDLE`) draws the task: its main surface is added over
+    /// the content and handed to it.
+    pub fn attach_app(
+        self: &Arc<Self>,
+        window: WindowId,
+        pid: u32,
+        process: BorrowedHandle<'_>,
+    ) -> io::Result<SurfaceId> {
+        let c = self.compositor()?;
+        let layout = match self.state().tasks.get(&window) {
+            None => return Err(io::Error::other("no such task window")),
+            Some(t) => t.layout,
+        };
+        let layout = match layout {
+            Some(l) => l,
+            None => c
+                .layout(window)?
+                .ok_or_else(|| io::Error::other("the window has no layout"))?,
+        };
+        let sid = c.add_app_surface(
+            window,
+            0,
+            content_rect(&layout),
+            process.as_raw_handle() as usize,
+        )?;
+        if let Some(t) = self.state().tasks.get_mut(&window) {
+            t.pid = Some(pid);
+            t.surface = Some(sid);
+        }
+        Ok(sid)
+    }
+
+    /// The task window of `package`.
+    pub fn window_of(&self, package: &str) -> Option<WindowId> {
+        self.state()
+            .tasks
+            .iter()
+            .find(|(_, t)| t.package == package)
+            .map(|(w, _)| *w)
+    }
+
+    /// Brings the package's window forward: `None` when it has none.
+    pub fn focus_package(&self, package: &str) -> Option<bool> {
+        let w = self.window_of(package)?;
+        let c = self.running()?;
+        Some(c.focus(w).unwrap_or(false))
+    }
+
+    /// Closes the package's window (its app ended); `pid` limits it to the
+    /// window of that process.
+    pub fn close_package(&self, package: &str, pid: Option<u32>) {
+        let ws: Vec<WindowId> = self
+            .state()
+            .tasks
+            .iter()
+            .filter(|(_, t)| t.package == package && (pid.is_none() || t.pid == pid))
+            .map(|(w, _)| *w)
+            .collect();
+        for w in ws {
+            self.close(w);
+        }
+    }
+
+    /// Closes a task window.
+    pub fn close(&self, window: WindowId) {
+        if let Some(c) = self.running() {
+            let _ = c.close(window);
+        }
+    }
+
+    /// The Windows window handle of a task window.
+    pub fn native_window(&self, window: WindowId) -> Option<isize> {
+        self.running()?.native_window(window).ok().flatten()
+    }
+
+    /// The window as displayed.
+    pub fn screenshot(&self, window: WindowId) -> io::Result<Image> {
+        self.running()
+            .ok_or_else(|| io::Error::other("no compositor"))?
+            .screenshot(window)
+    }
+
+    /// Waits up to `timeout` for the task's first frame; returns when the
+    /// compositor applied it.
+    pub fn first_frame(&self, window: WindowId, timeout: Duration) -> Option<Instant> {
+        let end = Instant::now() + timeout;
+        let mut g = self.state();
+        loop {
+            match g.tasks.get(&window) {
+                None => return None,
+                Some(t) if t.first_frame.is_some() => return t.first_frame,
+                Some(_) => {}
+            }
+            let left = end.checked_duration_since(Instant::now())?;
+            g = self
+                .changed
+                .wait_timeout(g, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    /// Waits up to `timeout` until the window is gone; true when it is.
+    pub fn wait_closed(&self, window: WindowId, timeout: Duration) -> bool {
+        let end = Instant::now() + timeout;
+        let mut g = self.state();
+        loop {
+            if !g.tasks.contains_key(&window) {
+                return true;
+            }
+            let Some(left) = end.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            g = self
+                .changed
+                .wait_timeout(g, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    /// Number of open task windows.
+    pub fn count(&self) -> usize {
+        self.state().tasks.len()
+    }
+
+    /// Closes every window and stops the compositor thread.
+    pub fn shutdown(&self) {
+        let c = self
+            .compositor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        drop(c);
+    }
+
+    fn handle(&self, e: Event) {
+        match e {
+            Event::Configuration {
+                window,
+                layout,
+                changes,
+            } => {
+                let surface = {
+                    let mut g = self.state();
+                    let Some(t) = g.tasks.get_mut(&window) else {
+                        return;
+                    };
+                    t.layout = Some(layout);
+                    t.surface
+                };
+                if let (Some(sid), true, Some(c)) = (surface, changes != 0, self.running()) {
+                    let r = content_rect(&layout);
+                    let _ = c.resize_surface(window, sid, r.width() as u32, r.height() as u32);
+                }
+            }
+            Event::SurfacePresented {
+                window,
+                width,
+                height,
+                ..
+            } => {
+                let mut g = self.state();
+                if let Some(t) = g.tasks.get_mut(&window)
+                    && t.first_frame.is_none()
+                {
+                    let now = Instant::now();
+                    t.first_frame = Some(now);
+                    info!(
+                        "first_frame",
+                        package = t.package,
+                        pid = t.pid.unwrap_or(0),
+                        width = width,
+                        height = height,
+                        ms = format!("{:.1}", (now - t.opened).as_secs_f64() * 1000.0)
+                    );
+                    self.changed.notify_all();
+                }
+            }
+            Event::CloseRequested { window } => {
+                let task = self
+                    .state()
+                    .tasks
+                    .get(&window)
+                    .map(|t| (t.package.clone(), t.pid));
+                if let Some((package, pid)) = task {
+                    info!("task_window_close_requested", package = package, window = window.0);
+                    let h = self
+                        .on_close
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                    if let Some(h) = h {
+                        // The handler may wait for the app to end.
+                        let _ = std::thread::Builder::new()
+                            .name("task-close".into())
+                            .spawn(move || h(&package, pid));
+                    }
+                }
+                self.close(window);
+            }
+            Event::Destroyed { window } => {
+                if let Some(t) = self.state().tasks.remove(&window) {
+                    info!("task_window_closed", package = t.package, window = window.0);
+                }
+                self.changed.notify_all();
+            }
+            _ => {}
+        }
+    }
+}
+
+fn event_loop(wm: Weak<WindowManager>, events: Receiver<Event>) {
+    // Ends when the compositor thread ends (its sender is dropped).
+    for e in events {
+        let Some(wm) = wm.upgrade() else { break };
+        wm.handle(e);
+    }
+    if let Some(wm) = wm.upgrade() {
+        // The compositor is gone: so are its windows.
+        wm.state().tasks.clear();
+        wm.changed.notify_all();
+    }
+}
