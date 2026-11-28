@@ -6,7 +6,9 @@ in the ART root. With main's wall clock, JNI stub and Linux layer fixes the
 pass rate is **98.2% (interpreter) and 98.1% (JIT)**; the providers and the
 time zone data alone took it from 89.8% to 97.4%. The JIT hangs of round 2
 are fixed (branch `p1-jit-hang`, [below](#jit-hang-resolved-mincore)):
-**98.3% in both modes**, no timeouts. First round: branch
+**98.3% in both modes**, no timeouts. On Windows ARM64 (branch
+`p1-arm64-conformance`, [below](#arm64)) the result is the same, test by
+test: **98.3% in both modes**, no arm64-only failure. First round: branch
 `phase1-libcore-tests`. The
 phase 1 exit criterion "selected libcore tests pass" is measured here: a
 subset of libcore's own luni tests, compiled for ART and run in-process on
@@ -210,6 +212,40 @@ with the boot image's AOT code and no JIT (`--mode jit -Xusejit:false`)
 and 1.0 s with the JIT; its profile under `-Xint` shows no system call or
 exception cost (the 22 s are user time).
 
+## ARM64
+
+CI: `.github/workflows/art-arm64.yml`, job `libcore`, run 46188255478
+(branch `p1-arm64-conformance`, on main at `a9de3b4`). The arm64 ART root
+(with Conscrypt, BoringSSL and the time zone data) is cross-built on the
+x64 runner, and so is the test jar: it is dex code, the same file for both
+architectures. andruna-app is built natively
+(`aarch64-pc-windows-gnullvm`, release) on the hosted `windows-11-arm`
+runner (Cobalt 100, 4 logical processors). The runner writes the boot image
+with dex2oat on arm64, then runs `run.py --jobs 2` in both modes, as the
+x64 job does. The x64 column is the x64 CI job of the same harness and
+expectations (`libcore-tests.yml`, run 46092071393, branch `p1-jit-hang`,
+`windows-latest`).
+
+| Mode | Arch | Tests | Pass | Fail | Skip | Timeout | Pass rate | Wall |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| interpreter | **arm64** | 3149 | 3092 | 54 | 3 | 0 | **98.3%** | 116 s |
+| JIT | **arm64** | 3149 | 3092 | 54 | 3 | 0 | **98.3%** | 66 s |
+| interpreter | x64 (CI) | 3149 | 3092 | 54 | 3 | 0 | 98.3% | 101 s |
+| JIT | x64 (CI) | 3149 | 3092 | 54 | 3 | 0 | 98.3% | 66 s |
+
+- Compared test by test (`results.json` of both runs): every test has the
+  same status on both architectures in both modes. No crash, no timeout,
+  no unexpected failure. The four unexpected passes are the same as on
+  x64: `ConsoleTest#testReadPassword`, `#testReadPasswordWithPrompt`,
+  `FileInputStreamTest#test_available_on_nonIOCTL_supported_file` (standard
+  input of the harness) and `OldThreadTest#test_yield` (timing).
+- So no arm64-only expectation line is needed. `expectations.txt` lines
+  can now be limited to an architecture (`x64`, `arm64` in `<only>`,
+  `run.py`) should one appear.
+- `--mode jit` runs the boot image's AOT code (written by dex2oat on
+  arm64) and JIT-compiles the tests, so this run also covers AOT code on
+  arm64.
+
 ## Round 1 results (x64)
 
 | Runner, mode | Tests | Pass | Fail | Crash | Timeout | Not run | Pass rate | Wall |
@@ -399,6 +435,7 @@ test support code are compiled from the fetched AOSP tree, never copied
   libcore's `dalvik`, `json`, `xml` and harmony suites.
 - The first CI run of `.github/workflows/libcore-tests.yml` builds the guest
   from scratch; its cache then keeps the job short.
-- arm64 and AOT modes: the harness supports more modes (`--mode jit0`, other
-  runners), not measured here.
+- arm64 is measured (above); `--mode jit0` and an app odex mode are not.
+  The arm64 job runs in `art-arm64.yml` on its branches and on demand,
+  not nightly.
 - Measured once on a shared machine; wall times are indicative only.

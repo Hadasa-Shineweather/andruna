@@ -5,6 +5,8 @@
 green" is measured here with the suites of S4 round 2 / S8: libbase's gtest
 suite and bionic's own tests (21 files), both built against real bionic
 and run through andruna-linker. Earlier rounds' results follow the third's.
+2026-11-28, branch `p1-arm64-conformance`: the same suites on Windows ARM64
+give the same result as x64, test by test ([ARM64](#arm64-results)).
 
 ## How it is measured
 
@@ -58,6 +60,51 @@ test). Newly passing, by feature:
 libbase is unchanged: its remaining failures are fork, setting properties,
 the test binary outside the guest tree, long link targets and permission
 enforcement (below).
+
+## ARM64 results
+
+CI: `.github/workflows/art-arm64.yml`, run 46188255478 (branch
+`p1-arm64-conformance`, andruna-elf from main at `a9de3b4`, lx round 3).
+The guest objects (bionic, libc++, libbase, `libbase_test`,
+`bionic_tests`) are cross-built by `build_guest.py` on the x64 runner, for
+arm64 (`--arch arm64 sysroot builtins bionic libcxx aosp tests ...`) and for
+x64; andruna-elf is built natively and runs `run_gtest.py --timeout 120`
+on the hosted `windows-11-arm` runner (Cobalt 100, 4 logical processors)
+and, for the comparison on the same kind of machine, on `windows-latest`
+(AMD EPYC 7763, 4 logical processors). Both are release builds,
+`*-pc-windows-gnullvm`.
+
+| Suite | x64 (`windows-latest`) | arm64 (`windows-11-arm`) |
+| --- | --- | --- |
+| libbase (367 tests) | 324 pass, 27 fail, 16 end the process | **324 pass**, 27 fail, 16 end the process |
+| bionic tests (34 death tests excluded) | 1327 listed: 1194 pass, 68 fail, 13 skipped, 13 end the process | 1329 listed: **1194 pass**, 68 fail, 15 skipped, 13 end the process |
+
+Compared test by test (the result files and logs of both runs): the same
+tests pass, fail and end the process on both architectures. The only
+difference is two tests that exist on arm64 only and are skipped there,
+`pthread.pthread_create_with_sme_dormant_state` and
+`pthread_create_with_sme_off` (the runner's CPU has no SME). The x64
+numbers on CI equal the x64 record of round 3 above (a laptop), so there is
+no arm64-only gap to fix and the causes listed below hold for both
+architectures.
+
+Repeated on the rebased branch (run 46190449635, arm64 job run twice):
+the same numbers, except that in one of the two arm64 runs
+`time.timer_create_SIGEV_SIGNAL` failed (1193 pass). So it failed in 1 of
+3 arm64 runs and 0 of 2 x64 runs. The test arms a 1 ns timer that sends
+`SIGUSR1` to the process, sleeps 500 ms with `usleep` and expects the
+handler to have run once. It failed after 0 ms with a count of 0: the
+sleep ended at once and no handler had run on the sleeping thread.
+Reading lx's code gives a likely cause, not yet confirmed by a test. A
+signal sent to the process (`PROCESS_PENDING`) wakes every guest thread
+that does not block it. `timed_sleep` returns `EINTR` when such a signal
+is pending, without claiming it. If another guest thread (one left by an
+earlier test) takes the signal first, the sleeper returns `EINTR` with no
+handler run. On Linux only the thread chosen for the signal is
+interrupted. The fix belongs to andruna-lx: claim a process signal for
+the waking thread before returning `EINTR`, and go back to sleep when
+none is left. It is not architecture-specific; only the timing makes it
+show on the arm64 runner.
 
 ## What lx gained in round 3
 
@@ -369,22 +416,44 @@ restorer) on the alternate stack and resuming the thread at the handler, so
 the faulting stack only carries Windows' own exception dispatch. Measured
 by `signal::tests::stack_overflow_is_delivered_on_the_alternate_stack`
 (ART's layout: committed stack, 16 KiB protected at the bottom, every frame
-probing `GAP` below its stack pointer, `SA_ONSTACK` handler), release,
-three runs each:
+probing `GAP` below its stack pointer, `SA_ONSTACK` handler), three runs
+each. The first rows are the laptop (release); the CI rows are run
+46188255478 (`art-arm64.yml`, job `conformance`, which prints the bytes;
+release and test-profile builds; the ranges cover the three runs):
 
 | Build | Gap | Used below the faulting SP | Left of the gap |
 | --- | ---: | ---: | ---: |
 | x64, `x86_64-pc-windows-msvc` | 8 KiB | 3408 B | 4784 B |
 | x64, `x86_64-pc-windows-gnullvm` | 8 KiB | 3344 B | 4848 B |
 | x64, handler on the faulting stack (comparison) | | 8281 to 8429 B | none |
-| arm64, CI runner (`windows-11-arm`) | 16 KiB | passes (`< 16 KiB` asserted); bytes not printed by CI | |
+| x64 CI, `x86_64-pc-windows-gnullvm` release | 8 KiB | 4608 B | 3584 B |
+| x64 CI, `x86_64-pc-windows-gnullvm` test profile | 8 KiB | 4736 B | 3456 B |
+| x64 CI, `x86_64-pc-windows-msvc` release | 8 KiB | 4152 to 4672 B | 3520 to 4040 B |
+| x64 CI, handler on the faulting stack | | 8273 to 8517 B | none |
+| **arm64 CI, `aarch64-pc-windows-gnullvm` release** | 16 KiB | **3472 B** | 12912 B |
+| arm64 CI, `aarch64-pc-windows-gnullvm` test profile | 16 KiB | 3600 B | 12784 B |
+| arm64 CI, `aarch64-pc-windows-msvc` release | 16 KiB | 3536 B | 12848 B |
+| arm64 CI, handler on the faulting stack | | 11569 to 11649 B | 4735 to 4815 B |
 
 S1 round 4 measured 6944 bytes on the faulting stack with the handler run
 there (1240 bytes left of ART's 8 KiB x64 gap). The difference is ART's
 handler and the ucontext conversion, which now run on the alternate stack;
-bionic gives every thread one (`sigaltstack` at thread start). On arm64
-Windows' dispatch alone uses 7.1 KiB (S1), so ART's arm64 gap still needs
-the 16 KiB patch; the test runs with 16 KiB there.
+bionic gives every thread one (`sigaltstack` at thread start).
+
+On arm64 the handler on the faulting stack takes 11.3 to 11.4 KiB. S1 saw
+7.1 KiB of Windows' dispatch with the 16 KiB gap. With lx's alternate stack
+the faulting stack carries 3.4 to 3.5 KiB: about 12.6 KiB of the 16 KiB
+arm64 gap stays free. The gap is Andruna's build setting
+(`aosp/modules/libartbase.cmake`, `ART_STACK_OVERFLOW_GAP_arm64=16384`;
+Android's value is 8 KiB), chosen in S1 when the handler still ran on the
+faulting stack. With lx's delivery Android's 8 KiB would leave 4.6 KiB,
+more than x64 has left of its own 8 KiB. Going back to 8 KiB would save
+8 KiB of every Java thread's stack. It is not done here: it changes an ART
+build default, and it needs ART's own overflow runs (`Faults` with
+`-Xjitthreshold:0` and AOT, the libcore tests) on arm64 to prove it, not
+only this unit test. The hosted x64 machine uses about 1 KiB more than the
+laptop (a different Windows build of the dispatch code) and still leaves
+3.4 KiB of the 8 KiB gap.
 
 ## What lx gained in round 1
 
@@ -443,11 +512,14 @@ bionic (115 failing, 30 ending the process), largest groups:
 
 ## Not verified
 
-- arm64 guest code through andruna-linker (the suites ran on x64 only);
-  arm64 lx unit tests, including the signal and stack overflow tests, pass
-  natively on the CI runner.
-- The byte count of the arm64 stack overflow measurement (the test only
-  asserts the bound on CI).
+- The same test binaries on Linux. The spec's conformance suite compares
+  Windows results with Linux results (`03-components.md`, `08-build-test-ci.md`).
+  Here the suites run on Windows only, on both architectures, and every
+  failure is explained by a cause listed above. There is no Linux run of
+  the same guest objects.
+- arm64 numbers come from hosted VMs (one run of each suite); the suites
+  are not yet a merge gate (no expectation list, `art-arm64.yml` runs on
+  its branches and on demand).
 - Cross-process behavior: properties, shared file mappings, signals, pipes
   and Unix sockets are per process (a socket bound in another process
   cannot be reached).

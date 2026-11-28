@@ -277,6 +277,11 @@ Results (run 46010734840, ms):
 
 - dex2oat on arm64: boot image 2.1 s wall, hello, bench and faults 0.14
   to 0.15 s each.
+- On main at `a9de3b4` (lx round 3, run 46188255478, same kind of
+  runner) the numbers hold: Hello World 137 to 148 ms (interpreter), 142
+  to 148 (JIT), 120 to 129 (AOT); Bench totals 779 to 781, 66 to 67, 140
+  to 141 (`-Xjitthreshold:0`), 25; `StackOverflowError` caught with
+  `-Xjitthreshold:0` and in AOT code; the wall-clock probe passes.
 - Faults: 2000 `NullPointerException`s from implicit null checks and
   `StackOverflowError` caught, with `-Xjitthreshold:0` (depth 1 536 613)
   and in AOT code (depth 2 614 140): the implicit checks reach ART's
@@ -366,9 +371,11 @@ patcher source in dex2oat (S1 round 5), and lx's arm64 signal frames.
 
 ## Not done, not verified
 
-- arm64 numbers come from one hosted VM (three runs per case); the
-  arm64 bionic and libbase gtest suites were not run through the loader
-  (only the loader's own guest tests).
+- arm64 numbers come from one hosted VM (three runs per case). Since
+  branch `p1-arm64-conformance` the arm64 bionic and libbase gtest suites
+  run through the loader as well (same results as x64, test by test,
+  `lx-conformance.md`), and so do the libcore tests (98.3%,
+  `libcore-tests.md`).
 - nterp on x86_64 is still off (ART patch 0003): the interpreter numbers
   are the switch interpreter's.
 - The boot jars and test dex files were the S1 build's outputs at the same

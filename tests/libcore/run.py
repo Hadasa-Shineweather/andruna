@@ -142,6 +142,12 @@ class AppRunner:
 
 RUNNERS = {"s1": S1Runner, "app": AppRunner}
 
+# The architecture of this machine, which is the guest architecture the
+# runners start (no runner emulates another architecture).
+ARCH = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
+ARCHES = ("x64", "arm64")
+MODES = ("int", "jit", "jit0")
+
 
 # --- expectations ---------------------------------------------------------------
 
@@ -156,12 +162,14 @@ class Expectation:
         self.line = line
         self.used = False
 
-    def matches(self, test_id, mode, runner, reason=""):
-        # "only" holds runner names and mode names; each kind that is
-        # present must match.
+    def matches(self, test_id, mode, runner, reason="", arch=ARCH):
+        # "only" holds runner, mode and architecture names; each kind that
+        # is present must match.
         runners = self.modes & set(RUNNERS)
-        modes = self.modes - set(RUNNERS)
-        if (runners and runner not in runners) or (modes and mode not in modes):
+        arches = self.modes & set(ARCHES)
+        modes = self.modes & set(MODES)
+        if (runners and runner not in runners) or (modes and mode not in modes) or \
+                (arches and arch not in arches):
             return False
         if self.match and self.match not in reason:
             return False
@@ -205,9 +213,9 @@ def load_expectations(path):
         if parts[1] not in CATEGORIES:
             raise SystemExit(f"{path}:{n}: unknown category {parts[1]}")
         modes = set(m.strip() for m in parts[3].split(",")) if len(parts) > 3 and parts[3] else set()
-        unknown = modes - set(RUNNERS) - {"int", "jit", "jit0"}
+        unknown = modes - set(RUNNERS) - set(MODES) - set(ARCHES)
         if unknown:
-            raise SystemExit(f"{path}:{n}: unknown runner or mode {sorted(unknown)}")
+            raise SystemExit(f"{path}:{n}: unknown runner, mode or architecture {sorted(unknown)}")
         match = parts[4] if len(parts) > 4 else ""
         exps.append(Expectation(parts[0], parts[1], parts[2], modes, n, match))
     return exps
@@ -491,7 +499,7 @@ def main():
             by_cat[c] = by_cat.get(c, 0) + 1
 
     summary = {
-        "runner": a.runner, "mode": a.mode, "classes": len(classes), "tests": len(tests),
+        "runner": a.runner, "mode": a.mode, "arch": ARCH, "classes": len(classes), "tests": len(tests),
         "status": status, "pass_rate": round(100.0 * passed / ran, 2) if ran else 0.0,
         "expected_failures_by_category": by_cat,
         "unexpected_failures": len(unexpected), "unexpected_passes": len(upass),
@@ -499,7 +507,7 @@ def main():
     }
     (out / "results.json").write_text(json.dumps({"summary": summary, "tests": tests}, indent=1) + "\n",
                                       encoding="utf-8")
-    lines = [f"libcore tests, runner {a.runner}, mode {a.mode}",
+    lines = [f"libcore tests, runner {a.runner}, mode {a.mode}, {ARCH}",
              f"classes {len(classes)}, tests {len(tests)}, wall {wall:.0f} s",
              "status: " + ", ".join(f"{k} {v}" for k, v in sorted(status.items())),
              f"pass rate (pass / run, skips excluded): {summary['pass_rate']}%",
