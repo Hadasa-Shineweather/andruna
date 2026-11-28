@@ -11,8 +11,11 @@
 //!   itself received.
 //! - A blocked `BINDER_WRITE_READ` is not interrupted by signals.
 //! - File descriptors can be passed when they are regular files (their
-//!   Windows handle is duplicated); other descriptors arrive as `-1` in the
-//!   receiver and the transaction fails in the broker.
+//!   Windows handle is duplicated) or sockets connected to another process
+//!   (`andruna_lx::hostsock`, such as an `InputChannel` end: the pipe is
+//!   duplicated and the receiver gets such a socket again); other
+//!   descriptors arrive as `-1` in the receiver and the transaction fails
+//!   in the broker.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -324,6 +327,11 @@ impl Conn {
 /// The Windows handle of descriptor `fd`, for passing it in a transaction.
 fn fd_handle(fd: i32) -> Option<u32> {
     let f = FDS.get(fd).ok()?;
+    if let Some(h) = andruna_lx::hostsock::host_handle(&f) {
+        // A socket connected to another process (an InputChannel end): its
+        // pipe is passed, and the receiver gets such a socket again.
+        return u32::try_from(h as usize).ok();
+    }
     let any: &dyn Any = f.ops();
     let rf = any.downcast_ref::<RegularFile>()?;
     u32::try_from(rf.raw_handle().0 as usize).ok()
@@ -335,6 +343,11 @@ fn install_fd(h: u32) -> i32 {
         return -1;
     }
     let handle = windows::Win32::Foundation::HANDLE(h as usize as *mut _);
+    if andruna_lx::hostsock::is_host_socket_handle(handle.0) {
+        // SAFETY: as below; the handle is owned from here on.
+        let owned = unsafe { std::os::windows::io::FromRawHandle::from_raw_handle(handle.0) };
+        return andruna_lx::hostsock::adopt_handle(owned, true, 0).unwrap_or(-1);
+    }
     // SAFETY: the broker duplicated the handle into this process for this
     // transaction; nothing else owns it.
     let rf = unsafe { RegularFile::from_raw_handle(handle) };

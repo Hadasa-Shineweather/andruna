@@ -33,6 +33,7 @@ mod ffi;
 pub use ffi::syscall_without_delivery;
 pub mod fs;
 pub mod futex;
+pub mod hostsock;
 pub mod image;
 pub mod linux;
 pub mod mem;

@@ -85,6 +85,7 @@ dependencies = [
 name = "andruna-lx"
 version = "0.1.0"
 dependencies = [
+ "andruna-seqpacket",
  "windows",
 ]
 
@@ -106,6 +107,13 @@ dependencies = [
  "sha1",
  "sha2",
  "tiny-skia",
+ "windows",
+]
+
+[[package]]
+name = "andruna-seqpacket"
+version = "0.1.0"
+dependencies = [
  "windows",
 ]
 
