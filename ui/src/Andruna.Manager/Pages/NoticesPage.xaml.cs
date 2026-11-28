@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Andruna.Manager.Core.ViewModels;
 using Andruna.Manager.Localization;
 using Microsoft.UI.Dispatching;
@@ -80,10 +79,5 @@ public sealed partial class NoticesPage : Page
     {
         args.Handled = true;
         GoBack();
-    }
-
-    private void OnOpenExternallyClick(object sender, RoutedEventArgs e)
-    {
-        Process.Start(new ProcessStartInfo(Vm.FilePath) { UseShellExecute = true });
     }
 }

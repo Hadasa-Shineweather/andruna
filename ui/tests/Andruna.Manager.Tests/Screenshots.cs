@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
 using Andruna.Manager.Core.Sysd;
+using Andruna.Manager.Core.ViewModels;
 
 namespace Andruna.Manager.Tests;
 
@@ -53,6 +54,30 @@ public class Screenshots
         File.WriteAllBytes(apk, [0x50, 0x4B, 5, 6, .. new byte[18]]);
         var transitIcon = WriteIcon(Path.Combine(icons, "transit.png"), 0xC62828);
 
+        // An app that asks for 40 permissions: only the list in the install dialog scrolls.
+        var bigApk = Path.Combine(work, "travel.apk");
+        File.WriteAllBytes(bigApk, [0x50, 0x4B, 5, 6, .. new byte[18]]);
+        var travelIcon = WriteIcon(Path.Combine(icons, "travel.png"), 0x283593);
+        var manyPermissions = Permissions.Known.Keys.Select(k => "android.permission." + k)
+            .Concat(new[] { "ACCESS_WIFI_STATE", "CHANGE_WIFI_STATE", "NFC", "USE_BIOMETRIC", "SCHEDULE_EXACT_ALARM", "REQUEST_INSTALL_PACKAGES",
+                "BLUETOOTH_SCAN", "NEARBY_WIFI_DEVICES", "READ_CALENDAR", "WRITE_CALENDAR", "BODY_SENSORS", "ACTIVITY_RECOGNITION",
+                "USE_FULL_SCREEN_INTENT", "SYSTEM_ALERT_WINDOW", "READ_SYNC_SETTINGS", "WRITE_SYNC_SETTINGS", "GET_ACCOUNTS" }
+                .Select(k => "android.permission." + k))
+            .Concat(new[] { "org.example.travel.permission.C2D_MESSAGE", "com.google.android.c2dm.permission.RECEIVE", "org.example.travel.permission.MAPS_RECEIVE",
+                "com.android.vending.BILLING", "org.example.travel.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" })
+            .ToList();
+
+        // The status sysd gives, by time: About must follow it while it is shown.
+        var statusFlipAt = long.MaxValue;
+        var statusFaultedFirst = false;
+        byte[] Status(uint id)
+        {
+            var faulted = (DateTime.UtcNow.Ticks >= Volatile.Read(ref statusFlipAt)) != Volatile.Read(ref statusFaultedFirst);
+            return faulted
+                ? TestWire.Encode(new SysdResponse.Error(SysdErrorCode.Internal, "status unavailable"), id)
+                : TestWire.Encode(new SysdResponse.StatusReply(new SysdStatus(4120, 3_725_000, 1, 2, 30_000, "0.1.0")), id);
+        }
+
         PackageInfo Info((string Package, string En, string He, uint Color, ulong Size) a, string locale) => new(
             a.Package, locale.StartsWith("he", StringComparison.Ordinal) ? a.He : a.En, 30, "3.2.1", string.Empty,
             WriteIcon(Path.Combine(icons, a.Package + ".png"), a.Color), [a.Package + ".MainActivity"], 1_795_000_000_000, a.Size, "Andruna.App." + a.Package);
@@ -60,7 +85,11 @@ public class Screenshots
         var crashSent = 1;
         byte[]? Handle(uint id, SysdRequest req) => req.Kind switch
         {
-            SysdWire.Kind.Status => TestWire.Encode(new SysdResponse.StatusReply(new SysdStatus(4120, 3_725_000, 1, 2, 30_000, "0.1.0")), id),
+            SysdWire.Kind.Status => Status(id),
+            SysdWire.Kind.InspectPackage when req.Paths is [var p] && p == bigApk => TestWire.Encode(new SysdResponse.Details(new PackageDetails(
+                "org.example.travel", 1207, "12.0.7", req.Locale?.StartsWith("he", StringComparison.Ordinal) == true ? "מסלולי טיול" : "Trip Planner", 26, 35,
+                "7c1e9b04d2a65f38e0b7c9a1d4f2e6b80a3c5d7e9f1b2c4d6e8fa0b1c3d5e7f9", 3,
+                manyPermissions, [], string.Empty, 0, travelIcon)), id),
             SysdWire.Kind.ListPackageInfo => TestWire.Encode(new SysdResponse.PackageInfos(apps.Select(a => Info(a, req.Locale ?? "en")).OrderBy(i => i.Package).ToList()), id),
             SysdWire.Kind.InspectPackage when req.Paths is [var p] && p == apk => TestWire.Encode(new SysdResponse.Details(new PackageDetails(
                 "org.example.transit", 412, "5.0.3", req.Locale?.StartsWith("he", StringComparison.Ordinal) == true ? "תחבורה ציבורית" : "Transit", 26, 35,
@@ -96,11 +125,23 @@ public class Screenshots
                              ("library", ["--page", "library"]),
                              ("app", ["--app", "com.example.notes"]),
                              ("install", ["--install", apk]),
+                             ("install-many", ["--install", bigApk]),
                              ("diagnostics", ["--diagnostics", "com.example.notes"]),
                              ("settings", ["--page", "settings"]),
+                             ("notices", ["--page", "notices"]),
                          })
                 {
                     Run(args, settings, root, "ANDRUNA_MANAGER_SNAPSHOT", Path.Combine(output, $"{name}-{suffix}.png"));
+                }
+
+                // About while sysd changes: running, then failing 2.5 s after start; and the reverse.
+                foreach (var (name, faultedFirst) in new[] { ("settings-live-faulted", false), ("settings-live-recovered", true) })
+                {
+                    Volatile.Write(ref statusFaultedFirst, faultedFirst);
+                    Volatile.Write(ref statusFlipAt, DateTime.UtcNow.AddSeconds(2.5).Ticks);
+                    Run(["--page", "settings"], settings, root, "ANDRUNA_MANAGER_SNAPSHOT", Path.Combine(output, $"{name}-{suffix}.png"));
+                    Volatile.Write(ref statusFlipAt, long.MaxValue);
+                    Volatile.Write(ref statusFaultedFirst, false);
                 }
 
                 Volatile.Write(ref crashSent, 0);
@@ -132,6 +173,15 @@ public class Screenshots
         info.Environment["ANDRUNA_MANAGER_ROOT"] = root;
         info.Environment["ANDRUNA_MANAGER_SETTINGS"] = settings;
         info.Environment[variable] = png;
+
+        // The manager runs once per user and session: a start while the last
+        // one is still ending would hand its request over and draw nothing.
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+        while (Process.GetProcessesByName("Andruna.Manager").Length > 0 && DateTime.UtcNow < deadline)
+        {
+            Thread.Sleep(100);
+        }
+
         using var p = Process.Start(info)!;
         if (!p.WaitForExit(60_000))
         {

@@ -249,9 +249,6 @@
   <data name="NoticesTitle" xml:space="preserve">
     <value>הודעות צד שלישי</value>
   </data>
-  <data name="NoticesOpenExternally" xml:space="preserve">
-    <value>פתיחה בעורך טקסט</value>
-  </data>
   <data name="NoticesLoading" xml:space="preserve">
     <value>טוען את ההודעות</value>
   </data>

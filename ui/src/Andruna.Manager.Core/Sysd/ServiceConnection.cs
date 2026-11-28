@@ -105,6 +105,26 @@ public sealed class ServiceConnection(ISysdClient client, IServiceHost host, Tim
         }
     }
 
+    /// <summary>
+    /// Asks for the status without starting sysd when it does not answer, so a
+    /// view that watches the service shows a stopped sysd as stopped. The kept
+    /// connection is still reopened if sysd closed it.
+    /// </summary>
+    public async Task<ServiceSnapshot> ProbeAsync(CancellationToken ct = default)
+    {
+        await _checkLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var status = await client.GetStatusAsync(ct).ConfigureAwait(false);
+            Last = ToSnapshot(status);
+            return Last;
+        }
+        finally
+        {
+            _checkLock.Release();
+        }
+    }
+
     /// <summary>Checks the service every <paramref name="interval"/> until <see cref="StopKeepAlive"/>.</summary>
     public void StartKeepAlive(TimeSpan interval)
     {
@@ -154,6 +174,11 @@ public sealed class ServiceConnection(ISysdClient client, IServiceHost host, Tim
             while (status.Outcome == SysdOutcome.NotRunning && DateTime.UtcNow < deadline);
         }
 
+        return ToSnapshot(status);
+    }
+
+    private ServiceSnapshot ToSnapshot(SysdResult<SysdStatus> status)
+    {
         return status.Outcome switch
         {
             SysdOutcome.Ok => new ServiceSnapshot(ServiceState.Running, status.Value, null),

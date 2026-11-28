@@ -18,27 +18,13 @@
         </Grid.RowDefinitions>
 
         <!-- Settings > Third-party notices, as in Windows 11 Settings. The first item goes back. -->
-        <Grid ColumnSpacing="16">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <BreadcrumbBar x:Name="Breadcrumb" ItemClicked="OnBreadcrumbItemClicked" VerticalAlignment="Center">
-                <BreadcrumbBar.ItemTemplate>
-                    <DataTemplate x:DataType="x:String">
-                        <TextBlock Text="{x:Bind}" Style="{StaticResource TitleTextBlockStyle}" />
-                    </DataTemplate>
-                </BreadcrumbBar.ItemTemplate>
-            </BreadcrumbBar>
-            <Button Grid.Column="1" VerticalAlignment="Center" Click="OnOpenExternallyClick"
-                    IsEnabled="{x:Bind Vm.IsLoaded, Mode=OneWay}"
-                    AutomationProperties.Name="{l:Str Key=NoticesOpenExternally}">
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                    <FontIcon Glyph="&#xE8A7;" FontSize="16" />
-                    <TextBlock Text="{l:Str Key=NoticesOpenExternally}" />
-                </StackPanel>
-            </Button>
-        </Grid>
+        <BreadcrumbBar x:Name="Breadcrumb" ItemClicked="OnBreadcrumbItemClicked" VerticalAlignment="Center">
+            <BreadcrumbBar.ItemTemplate>
+                <DataTemplate x:DataType="x:String">
+                    <TextBlock Text="{x:Bind}" Style="{StaticResource TitleTextBlockStyle}" />
+                </DataTemplate>
+            </BreadcrumbBar.ItemTemplate>
+        </BreadcrumbBar>
 
         <InfoBar Grid.Row="1"
                  IsOpen="{x:Bind Vm.HasProblem, Mode=OneWay}"

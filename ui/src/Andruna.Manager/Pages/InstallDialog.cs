@@ -1,6 +1,8 @@
 using Andruna.Manager.Core.ViewModels;
 using Andruna.Manager.Localization;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -33,7 +35,8 @@ internal static class InstallDialog
             {
                 XamlRoot = xamlRoot,
                 Title = Loc.Get("InstallDialogTitle"),
-                Content = new ScrollViewer { Content = view.Root, MaxHeight = 480 },
+                // Only the permission list scrolls; the header and the buttons stay in place.
+                Content = view.Root,
                 CloseButtonText = Loc.Get("DialogCancel"),
                 DefaultButton = ContentDialogButton.Primary,
                 FlowDirection = App.FlowDirection,
@@ -53,6 +56,20 @@ internal static class InstallDialog
             }
 
             vm.PropertyChanged += (_, _) => Sync();
+
+            // The primary button is disabled while sysd reads the file, so the
+            // dialog cannot give it the first focus; once the details are shown it
+            // gets it, as it would have, and not the permission list.
+            var focusedPrimary = false;
+            vm.PropertyChanged += (_, _) =>
+            {
+                if (!focusedPrimary && vm.Stage == InstallStage.Confirm && vm.CanInstall)
+                {
+                    focusedPrimary = true;
+                    dialog.DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+                        PrimaryButton(dialog)?.Focus(FocusState.Programmatic));
+                }
+            };
             dialog.PrimaryButtonClick += async (sender, args) =>
             {
                 if (vm.Stage == InstallStage.Done && vm.Outcome is { } o)
@@ -92,6 +109,49 @@ internal static class InstallDialog
         }
     }
 
+    /// <summary>
+    /// The dialog's primary button. An open dialog's template lives in a popup
+    /// of the window, so the popups are searched when the dialog has no children.
+    /// </summary>
+    private static Button? PrimaryButton(ContentDialog dialog)
+    {
+        const string name = "PrimaryButton";
+        if (FindButton(dialog, name) is { } b)
+        {
+            return b;
+        }
+
+        foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(dialog.XamlRoot))
+        {
+            if (popup.Child is { } child && FindButton(child, name) is { } found)
+            {
+                return found;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>A button with the given name below <paramref name="root"/>.</summary>
+    private static Button? FindButton(DependencyObject root, string name)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is Button { Name: var n } b && n == name)
+            {
+                return b;
+            }
+
+            if (FindButton(child, name) is { } found)
+            {
+                return found;
+            }
+        }
+
+        return null;
+    }
+
     private sealed class View
     {
         private readonly InstallViewModel _vm;
@@ -106,6 +166,13 @@ internal static class InstallDialog
         private readonly TextBlock _signer = new() { Style = Style("CaptionTextBlockStyle"), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
         private readonly TextBlock _permissionsHeader = new() { Text = Loc.Get("InstallPermissionsHeader"), Style = Style("BodyStrongTextBlockStyle"), Margin = new Thickness(0, 8, 0, 0) };
         private readonly StackPanel _permissions = new() { Spacing = 6 };
+        private readonly ScrollViewer _permissionsScroll = new()
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            IsTabStop = false,
+            UseSystemFocusVisuals = true,
+        };
         private readonly TextBlock _trust = new() { Text = Loc.Get("InstallTrustNote"), Style = Style("CaptionTextBlockStyle"), TextWrapping = TextWrapping.Wrap, Opacity = 0.8 };
         private readonly StackPanel _busy = new() { Orientation = Orientation.Horizontal, Spacing = 12 };
         private readonly TextBlock _done = new() { TextWrapping = TextWrapping.Wrap };
@@ -130,18 +197,46 @@ internal static class InstallDialog
             _busy.Children.Add(_ring);
             _busy.Children.Add(_status);
 
-            Root.Children.Add(header);
-            Root.Children.Add(_busy);
-            Root.Children.Add(_done);
-            Root.Children.Add(_problem);
-            Root.Children.Add(_signer);
-            Root.Children.Add(_permissionsHeader);
-            Root.Children.Add(_permissions);
+            var top = new StackPanel { Spacing = 12 };
+            top.Children.Add(header);
+            top.Children.Add(_busy);
+            top.Children.Add(_done);
+            top.Children.Add(_problem);
+            top.Children.Add(_signer);
+            top.Children.Add(_permissionsHeader);
+
+            // The list takes the height that is left and scrolls by itself. When
+            // it scrolls, the scroll viewer is a tab stop, so arrows and Page Down
+            // scroll it from the keyboard; it carries the list's name for Narrator. The end
+            // margin keeps the scroll bar off the text (mirrored in Hebrew).
+            _permissions.Margin = new Thickness(0, 0, 16, 0);
+            _permissionsScroll.Content = _permissions;
+
+            // A tab stop only when there is something to scroll, so a short list
+            // adds no empty stop between the header and the buttons.
+            void UpdateTabStop(object sender, SizeChangedEventArgs e) =>
+                _permissionsScroll.IsTabStop = _permissionsScroll.ScrollableHeight > 0;
+            _permissionsScroll.SizeChanged += UpdateTabStop;
+            _permissions.SizeChanged += UpdateTabStop;
+            AutomationProperties.SetName(_permissionsScroll, Loc.Get("InstallPermissionsHeader"));
+
+            Root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            Root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Root.Children.Add(top);
+            Grid.SetRow(_permissionsScroll, 1);
+            Root.Children.Add(_permissionsScroll);
+            Grid.SetRow(_trust, 2);
             Root.Children.Add(_trust);
             Update();
         }
 
-        public StackPanel Root { get; } = new() { Spacing = 12, MinWidth = 420 };
+        /// <summary>
+        /// The dialog content. The dialog's own content area does not scroll, so
+        /// the grid gets a finite height (at most <c>MaxHeight</c>, less in a small
+        /// window) and the star row gives the permission list what is left.
+        /// </summary>
+        public Grid Root { get; } = new() { RowSpacing = 12, MinWidth = 420, MaxHeight = 480 };
 
         public void Update()
         {
@@ -165,7 +260,7 @@ internal static class InstallDialog
             _signer.Visibility = Show(details && _vm.SignerText.Length > 0);
             _permissionsHeader.Visibility = Show(details);
             _trust.Visibility = Show(details);
-            _permissions.Visibility = Show(details);
+            _permissionsScroll.Visibility = Show(details);
             _permissions.Children.Clear();
             if (details)
             {

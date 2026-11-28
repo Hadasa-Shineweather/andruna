@@ -24,6 +24,9 @@ public sealed class SettingsViewModel : ObservableObject
     private string _serviceText;
     private string _serviceDetail = string.Empty;
 
+    /// <summary>How often About asks sysd for its state while the page is visible.</summary>
+    public static readonly TimeSpan ServiceWatchInterval = TimeSpan.FromSeconds(1);
+
     public SettingsViewModel(SettingsStore store, ManagerSettings current, AppLanguage startupLanguage, AppIdentity identity, ServiceConnection service, IStrings strings)
     {
         _store = store;
@@ -112,9 +115,33 @@ public sealed class SettingsViewModel : ObservableObject
 
     public bool HasSaveError => SaveError is not null;
 
-    public async Task LoadServiceInfoAsync()
+    public async Task LoadServiceInfoAsync(CancellationToken ct = default) => Show(await _service.CheckAsync(ct));
+
+    /// <summary>
+    /// Keeps the service state current while About is visible: one check (which
+    /// starts sysd if needed, as the other pages do), then a probe every
+    /// <paramref name="interval"/> that does not start sysd, so a stopped,
+    /// restarted or faulted sysd shows as such. Runs until <paramref name="ct"/>
+    /// is cancelled; the properties change on the caller's context.
+    /// </summary>
+    public async Task WatchServiceAsync(TimeSpan interval, CancellationToken ct)
     {
-        var snapshot = await _service.CheckAsync();
+        try
+        {
+            await LoadServiceInfoAsync(ct);
+            using var timer = new PeriodicTimer(interval);
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                Show(await _service.ProbeAsync(ct));
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+    }
+
+    private void Show(ServiceSnapshot snapshot)
+    {
         if (snapshot.State == ServiceState.Running)
         {
             var status = snapshot.Status!;
