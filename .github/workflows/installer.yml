@@ -295,7 +295,8 @@ jobs:
         if: always()
         run: |
           "## Installer" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
-          Get-ChildItem out/installer -Filter 'Andruna-*-setup-*.exe' -ErrorAction SilentlyContinue |
+          @(Get-ChildItem out/installer -Filter 'Andruna-*-setup-*.exe' -ErrorAction SilentlyContinue) +
+            @(Get-ChildItem out/symbols -Filter 'Andruna-*-symbols-*.zip' -ErrorAction SilentlyContinue) |
             ForEach-Object { "- $($_.Name): $('{0:N1}' -f ($_.Length / 1MB)) MiB" } |
             Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
           if (Test-Path out/installer-build.txt) {
@@ -309,4 +310,12 @@ jobs:
         with:
           name: installer-with-runtime-unsigned
           path: out/installer/Andruna-*-setup-*.exe
+          if-no-files-found: error
+
+      # The symbol archives (installer/README.md): kept with the build,
+      # never part of the installer.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: symbols
+          path: out/symbols/Andruna-*-symbols-*.zip
           if-no-files-found: error

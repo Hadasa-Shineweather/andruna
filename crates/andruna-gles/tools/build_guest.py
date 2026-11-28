@@ -61,7 +61,8 @@ def main():
     a = ap.parse_args()
     out = ROOT / "out" / "gles" / a.arch / "guest"
     out.mkdir(parents=True, exist_ok=True)
-    base = [clang(), f"--target={TRIPLE[a.arch]}", "-fuse-ld=lld", "-O2", "-g", "-fPIC",
+    # --build-id: the key of each object's DWARF in the symbol archive.
+    base = [clang(), f"--target={TRIPLE[a.arch]}", "-fuse-ld=lld", "-Wl,--build-id=sha1", "-O2", "-g", "-fPIC",
             "-ffreestanding", "-fno-stack-protector", "-Wall", "-Werror"]
     for lib in STUBS:
         run(base + ["-shared", "-nostdlib", f"-Wl,-soname,lib{lib}.so", "-Wl,-z,max-page-size=16384",
@@ -83,7 +84,7 @@ def main():
     if not (lib / "crtbegin_dynamic.o").exists() or rt is None:
         print(f"gles_demo skipped: no guest sysroot at {sysroot}")
         return 0
-    demo = [clang(), f"--target={TRIPLE[a.arch]}", "-fuse-ld=lld", "-O2", "-g", "-fPIE", "-pie",
+    demo = [clang(), f"--target={TRIPLE[a.arch]}", "-fuse-ld=lld", "-Wl,--build-id=sha1", "-O2", "-g", "-fPIE", "-pie",
             f"--sysroot={sysroot}", "-nostdlib", "-Wall", "-Werror"] + inc
     run(demo + [lib / "crtbegin_dynamic.o", tests / "gles_demo.c",
                 "-Wl,--dynamic-linker=/system/bin/linker64", "-Wl,--allow-shlib-undefined", f"-L{out}", f"-L{lib}",

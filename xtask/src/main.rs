@@ -5,6 +5,7 @@ mod aosp;
 mod aosp_build;
 mod build_cmd;
 mod sign;
+mod symbols;
 mod toolchain;
 mod util;
 
@@ -52,6 +53,21 @@ Commands:
         in $ANDRUNA_SIGN_THUMBPRINT. Without files, signs the shipped
         executables of `build` for that arch and profile. signtool is
         $ANDRUNA_SIGNTOOL, else the newest Windows SDK's.
+  symbolize <report> [--symbols <zip-or-dir>]...
+        Print function, file and line for every frame of the andruna-linker
+        crash reports in <report> (standard error, sysd.log, or a problem
+        report .zip), with llvm-symbolizer and the symbol archives of the
+        build (default: every out/symbols/*.zip). Frames it cannot resolve
+        say why.
+  symbols add --dir <dir> --root <dir> [--strip] <file>...
+        Split the DWARF of guest ELF files (llvm-objcopy --only-keep-debug,
+        stored by GNU build id), keep PE images that carry DWARF by
+        CodeView id and .NET PDBs, and list every file in
+        <dir>/manifest.tsv (paths relative to --root, the staged install
+        folder). --strip then strips the files' debug sections
+        (llvm-strip --strip-debug; .symtab stays).
+  symbols pack --dir <dir> --out <zip>
+        Write a symbol directory as a zip archive.
   toolchain [--dir <dir>] [--force]
         Download and install the pinned llvm-mingw release, verified by
         SHA-256, into <dir> (default: $ANDRUNA_LLVM_MINGW, else
@@ -102,6 +118,9 @@ fn run(args: &[String]) -> Result<()> {
             files.into_iter().map(PathBuf::from).collect()
         };
         return sign::sign(&files);
+    }
+    if command == "symbols" || command == "symbolize" {
+        return symbols_command(command, rest);
     }
     if command == "libcore-tests" {
         // The options belong to tests/libcore/run.py.
@@ -189,6 +208,79 @@ fn run(args: &[String]) -> Result<()> {
         }
         other => Err(Error::msg(format!(
             "unknown command `{other}`; run `cargo xtask help`"
+        ))),
+    }
+}
+
+/// `symbols add|pack` and `symbolize`, which take file names as well as
+/// options.
+fn symbols_command(command: &str, rest: &[String]) -> Result<()> {
+    let (sub, rest) = if command == "symbols" {
+        match rest.split_first() {
+            Some((s, r)) => (s.as_str(), r),
+            None => return Err(Error::msg("`symbols` needs `add` or `pack`")),
+        }
+    } else {
+        ("symbolize", rest)
+    };
+    let (mut flags, mut files) = (Vec::new(), Vec::new());
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        if a == "--strip" {
+            flags.push(a.clone());
+        } else if a.starts_with("--") {
+            flags.push(a.clone());
+            if !a.contains('=') {
+                flags.extend(it.next().cloned());
+            }
+        } else {
+            files.push(PathBuf::from(a));
+        }
+    }
+    let mut opts = Options::parse(&flags)?;
+    let need = |v: Option<String>, name: &str| {
+        v.map(PathBuf::from)
+            .ok_or_else(|| Error::msg(format!("`{name}` is required")))
+    };
+    match sub {
+        "add" => {
+            let dir = need(opts.value("--dir")?, "--dir")?;
+            let root = need(opts.value("--root")?, "--root")?;
+            let strip = opts.flag("--strip");
+            opts.finish()?;
+            let added = symbols::add(&dir, &root, strip, &files)?;
+            for e in added {
+                println!("  {} {} {} -> {}", e.kind, e.id, e.installed, e.archived);
+            }
+            Ok(())
+        }
+        "pack" => {
+            let dir = need(opts.value("--dir")?, "--dir")?;
+            let out = need(opts.value("--out")?, "--out")?;
+            opts.finish()?;
+            if !files.is_empty() {
+                return Err(Error::msg("`symbols pack` takes no file names"));
+            }
+            symbols::pack(&dir, &out).map(|_| ())
+        }
+        "symbolize" => {
+            let mut sources: Vec<PathBuf> = opts
+                .values("--symbols")?
+                .into_iter()
+                .map(PathBuf::from)
+                .collect();
+            opts.finish()?;
+            let [report] = files.as_slice() else {
+                return Err(Error::msg("`symbolize` takes one report file"));
+            };
+            if sources.is_empty() {
+                sources = symbols::default_archives();
+            }
+            print!("{}", symbols::symbolize(report, &sources)?);
+            Ok(())
+        }
+        other => Err(Error::msg(format!(
+            "unknown command `symbols {other}`; run `cargo xtask help`"
         ))),
     }
 }

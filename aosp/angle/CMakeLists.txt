@@ -102,7 +102,10 @@ target_compile_definitions(angle_flags INTERFACE
 target_compile_options(angle_flags INTERFACE
   -fno-exceptions -fno-rtti
   -fno-strict-aliasing
-  -Wno-everything)
+  -Wno-everything
+  # Line tables in release builds too: the installer build archives them
+  # (symbol archive, docs/plan/phase4/symbols.md) and ships stripped DLLs.
+  $<$<CONFIG:Release>:-gline-tables-only>)
 
 # --- zlib and compression_utils_portable --------------------------------------
 
@@ -184,7 +187,9 @@ set_target_properties(libEGL PROPERTIES PREFIX "" OUTPUT_NAME libEGL)
 # Both DLLs depend only on system DLLs: libc++, libunwind and the mingw-w64
 # runtime are linked statically.
 foreach(t libGLESv2 libEGL)
-  target_link_options(${t} PRIVATE -static -Wl,--no-insert-timestamp)
+  # --build-id: a CodeView record whose id names the DLL's debug
+  # information in the symbol archive.
+  target_link_options(${t} PRIVATE -static -Wl,--no-insert-timestamp -Wl,--build-id)
 endforeach()
 
 install(TARGETS libGLESv2 libEGL RUNTIME DESTINATION bin)

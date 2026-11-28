@@ -65,9 +65,10 @@ the runtime ([ADR 0043](../docs/decisions/0043-runtime-in-the-installer-and-boot
 | `angle\`, `gles\` | ANGLE's DLLs ([ADR 0029](../docs/decisions/0029-angle-build-cmake-llvm-mingw.md)) and andruna-gles's guest stubs (see "Graphics runtime" below): `-AngleDirX64` / `-AngleDirArm64` and `-GlesDirX64` / `-GlesDirArm64`, else `ANDRUNA_ANGLE_DIR_<ARCH>` / `ANDRUNA_GLES_DIR_<ARCH>`, else `out\angle\<arch>\bin` and `out\gles\<arch>\guest` |
 
 The build checks that each ART root has what andruna-app needs and that
-`libart.so`, the stubs and the DLLs are for the architecture, strips the
-DWARF sections of the ELF files (`llvm-strip --strip-debug`; `.symtab`
-stays for crash reports), leaves out any boot image (`javalib\<isa>\`),
+`libart.so`, the stubs and the DLLs are for the architecture, moves the
+DWARF of the ELF files to the symbol archive (below) and strips it from
+the staged copies (`llvm-strip --strip-debug`; `.symtab` stays for crash
+reports), leaves out any boot image (`javalib\<isa>\`),
 and signs the ANGLE DLLs with the rest. A missing or incomplete input fails the
 build with the command that makes it; `-BuildRuntime` runs those commands
 for a missing one. The build prints the staged sizes and the installer
@@ -121,6 +122,28 @@ The build checks with llvm-objdump that the Rust executables import no DLL
 that llvm-mingw ships (libc++, libunwind, libwinpthread and the like): the
 installer does not carry them, so the executables use only Windows system
 DLLs and the UCRT.
+
+## Symbol archive
+
+Every build also writes, per architecture,
+`out\symbols\Andruna-<version>-symbols-<arch>.zip` (`-SymbolsDir` for
+another folder). It is kept with the release and never goes into the
+installer (the build fails if a `.debug` or `.pdb` file is in a staging
+folder). It holds:
+
+| What | Where in the archive | Key |
+| --- | --- | --- |
+| DWARF of every staged guest ELF file (`art\`, `gles\`), split off with `llvm-objcopy --only-keep-debug` before the staged copy is stripped | `.build-id/<xx>/<rest>.debug` | GNU build id (every guest link passes `--build-id=sha1`) |
+| A copy of the Rust executables and of ANGLE's DLLs as built, with their DWARF (release builds keep line tables) | `pe/<name>/<CodeView id>/<name>` | CodeView id (`pdb-id=` in crash reports) |
+| The Manager's PDBs (removed from the staging folder) | `dotnet/<path>` | path |
+| `manifest.tsv`: every staged file with its kind, id, shipped size, debug size, installed path and archive path (`-` when it carries no debug information) | | |
+
+ANGLE's DLLs are stripped in the staging folder only when they are not
+signed yet (stripping breaks a signature); the Rust executables ship as
+built. `cargo xtask symbolize <report> [--symbols <zip-or-dir>]` resolves a
+crash report with it; see
+[docs/plan/phase4/symbols.md](../docs/plan/phase4/symbols.md). CI uploads
+the archives as the `symbols` artifact of the installer workflow.
 
 ## Tests
 
