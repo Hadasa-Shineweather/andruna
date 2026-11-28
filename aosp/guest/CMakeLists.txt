@@ -14,6 +14,8 @@
 #   ANDRUNA_GUEST_STAGE=binder        libbinder.so, libbinder_ndk.so,
 #                                     servicemanager and their libraries
 #                                     (binder/binder.cmake)
+#   ANDRUNA_GUEST_STAGE=hwui          Skia, libhwui.so and their guest tests
+#                                     (hwui.cmake)
 #
 # libc++ is built between the bionic and aosp stages with LLVM's runtimes
 # build (build_guest.py, step libcxx).
@@ -25,7 +27,7 @@ get_filename_component(ANDRUNA_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE
 set(ANDRUNA_AOSP_DIR "${ANDRUNA_ROOT}/third_party/aosp" CACHE PATH "AOSP sources")
 get_filename_component(AOSP "${ANDRUNA_AOSP_DIR}" ABSOLUTE)
 set(ANDRUNA_LLVM_PROJECT "" CACHE PATH "llvm-project sources at the compiler's tag")
-set(ANDRUNA_GUEST_STAGE "bionic" CACHE STRING "bionic, aosp, tests, linker-tests, art or binder")
+set(ANDRUNA_GUEST_STAGE "bionic" CACHE STRING "bionic, aosp, tests, linker-tests, art, binder or hwui")
 set(ANDRUNA_LLD "${ANDRUNA_LLVM_MINGW}/bin/ld.lld${CMAKE_EXECUTABLE_SUFFIX}")
 if(CMAKE_HOST_WIN32)
   set(ANDRUNA_LLD "${ANDRUNA_LLVM_MINGW}/bin/ld.lld.exe")
@@ -81,10 +83,17 @@ endif()
 if(ANDRUNA_GUEST_STAGE STREQUAL "art")
   set(ANDRUNA_AOSP_RUNTIME ON CACHE BOOL "Also compile libart" FORCE)
 endif()
+if(ANDRUNA_GUEST_STAGE STREQUAL "hwui")
+  set(ANDRUNA_AOSP_GRAPHICS ON CACHE BOOL "Also compile Skia and HWUI" FORCE)
+endif()
 add_subdirectory("${ANDRUNA_ROOT}/aosp" aosp EXCLUDE_FROM_ALL)
 
 if(ANDRUNA_GUEST_STAGE STREQUAL "art")
   include("${CMAKE_CURRENT_SOURCE_DIR}/art.cmake")
+  return()
+endif()
+if(ANDRUNA_GUEST_STAGE STREQUAL "hwui")
+  include("${CMAKE_CURRENT_SOURCE_DIR}/hwui.cmake")
   return()
 endif()
 
