@@ -18,7 +18,7 @@ name: Guest farm
 
 on:
   push:
-    branches: [main, ci-build-farm]
+    branches: [main]
   workflow_dispatch:
     inputs:
       stages:
