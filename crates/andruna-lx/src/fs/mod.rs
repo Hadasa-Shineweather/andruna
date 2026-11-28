@@ -18,6 +18,7 @@ pub mod dev;
 pub mod file;
 pub mod modes;
 pub mod mount;
+pub mod mounts;
 mod names;
 pub mod path;
 pub mod proc;
