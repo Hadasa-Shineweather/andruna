@@ -121,6 +121,14 @@ jobs:
             out/s1/tools
           key: art-guest-arm64-v2-${{ hashFiles('aosp/aosp.lock', 'aosp/**', 'patches/**', 'spikes/s1/java/**', 'xtask/src/toolchain.rs') }}
 
+      # build_boot.py compiles Java 21 sources; the runner's default JDK is
+      # older.
+      - uses: actions/setup-java@v4
+        if: steps.guest-cache.outputs.cache-hit != 'true'
+        with:
+          distribution: temurin
+          java-version: '25'
+
       - name: Boot class path
         if: steps.guest-cache.outputs.cache-hit != 'true'
         run: |
