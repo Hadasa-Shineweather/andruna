@@ -23,21 +23,23 @@
 //! `ANDRUNA_HOST_CHANNEL`); the host opens it as `--compositor` does, so
 //! the guest's windows are the compositor's surfaces.
 //!
-//! What runs is [`Entry::Main`] (a class's `main`, as `dalvikvm`) or
-//! [`Entry::Exec`] (a native guest program, as `--exec`). The
-//! framework entry ([`Entry::Framework`], `ActivityThread.main` through an
-//! `app_process`-like start) is refused until the framework is part of the
-//! runtime; adding it changes only [`options_for`] (another guest program
-//! and its arguments) and the `plan` it leads to.
+//! What runs is [`Entry::Main`] (a class's `main`, as `dalvikvm`),
+//! [`Entry::Exec`] (a native guest program, as `--exec`), or the framework
+//! ([`crate::framework`]): [`Entry::Framework`] runs `ActivityThread.main`
+//! for the package and [`Entry::System`] the system server, both through
+//! `andruna_app_process --application` (ADR 0051), with the Binder channel,
+//! uid, mounts and properties of `Attach`. Without the framework in the ART
+//! root the framework entries are refused with what is missing.
 
 use std::fs::File;
 use std::io::Write;
 use std::os::windows::io::{FromRawHandle, OwnedHandle, RawHandle};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use andruna_ipc::host::{self, Attach, Entry, FromHost, ToHost};
 
+use crate::framework::{self, Role, SystemRoot};
 use crate::{
     ART_APEX, Action, ArtRoot, Layout, Mode, Options, connect_compositor, execute, mounted_entries,
     plan,
@@ -109,6 +111,57 @@ fn open_channel() -> Result<(File, File), String> {
     Ok((File::from(r), File::from(w)))
 }
 
+/// Guest directory and Windows directory pairs.
+pub type Mounts = Vec<(String, PathBuf)>;
+
+/// The framework start of an assignment with the framework or system
+/// entry: what runs, the system root, and the mounts besides the
+/// layout's own.
+pub fn framework_for(a: &Attach) -> Result<(framework::Start, Option<SystemRoot>, Mounts), String> {
+    let role = match &a.entry {
+        Entry::Framework { start_seq, .. } => Role::App {
+            package: a.package.clone(),
+            start_seq: *start_seq,
+        },
+        Entry::System => Role::System,
+        Entry::Main { .. } | Entry::Exec { .. } => return Err("not a framework entry".into()),
+    };
+    let system = (!a.system_root.is_empty()).then(|| SystemRoot::new(&a.system_root));
+    let mut art_options = a.runtime_options.clone();
+    if a.boot_image.is_some() {
+        art_options.push("-Xnorelocate".into());
+    }
+    let mut mounts = Mounts::new();
+    for m in &a.mounts {
+        if !m.guest.starts_with('/') || m.guest.split('/').any(|c| c == "." || c == "..") {
+            return Err(format!("invalid guest mount `{}`", m.guest));
+        }
+        mounts.push((m.guest.clone(), PathBuf::from(&m.host)));
+    }
+    Ok((
+        framework::Start {
+            role,
+            mode: Mode::parse(&a.mode)?,
+            art_options,
+            boot_image: true,
+        },
+        system,
+        mounts,
+    ))
+}
+
+/// `name=value` entries as pairs; malformed entries are refused.
+pub fn properties(entries: &[String]) -> Result<Vec<(&str, &str)>, String> {
+    entries
+        .iter()
+        .map(|e| {
+            e.split_once('=')
+                .filter(|(k, _)| !k.is_empty())
+                .ok_or_else(|| format!("invalid property `{e}`"))
+        })
+        .collect()
+}
+
 /// The command-line options equivalent to an assignment.
 pub fn options_for(a: &Attach) -> Result<Options, String> {
     let action = match &a.entry {
@@ -125,11 +178,8 @@ pub fn options_for(a: &Attach) -> Result<Options, String> {
             exe: PathBuf::from(program),
             args: args.clone(),
         },
-        Entry::Framework { .. } => {
-            return Err(
-                "the framework entry is not available: framework.jar is not part of this runtime"
-                    .into(),
-            );
+        Entry::Framework { .. } | Entry::System => {
+            return Err("the framework entry has no command line; see framework_for".into());
         }
     };
     let mut art_options = a.runtime_options.clone();
@@ -212,7 +262,18 @@ pub fn run() -> i32 {
     }
 }
 
-fn start(a: &Attach, mut from_sysd: File) -> Result<std::convert::Infallible, String> {
+fn start(a: &Attach, from_sysd: File) -> Result<std::convert::Infallible, String> {
+    andruna_lx::properties::define(&properties(&a.properties)?);
+    if let Some(b) = a.binder {
+        // SAFETY: the host has not started any thread yet (the channel
+        // thread starts later), so nothing reads the environment
+        // concurrently. The binder device takes the inherited channel from
+        // this variable on its first open (ADR 0036).
+        unsafe { std::env::set_var(andruna_binder::transport::HANDLE_ENV, b.to_string()) };
+    }
+    if matches!(a.entry, Entry::Framework { .. } | Entry::System) {
+        return start_framework(a, from_sysd);
+    }
     let opts = options_for(a)?;
     if let Some(b) = &a.boot_image {
         adopt_boot_image(b)?;
@@ -232,6 +293,32 @@ fn start(a: &Attach, mut from_sysd: File) -> Result<std::convert::Infallible, St
         connect_compositor(h)?;
         andruna_linker::profile::mark("compositor connected");
     }
+    run_attached(p, from_sysd)
+}
+
+fn start_framework(a: &Attach, from_sysd: File) -> Result<std::convert::Infallible, String> {
+    let (start, system, mounts) = framework_for(a)?;
+    if let Some(b) = &a.boot_image {
+        adopt_boot_image(b)?;
+    }
+    let unavailable = |e: String| format!("the framework entry is not available: {e}");
+    let art = ArtRoot::locate(Some(Path::new(&a.art_root)), None).map_err(unavailable)?;
+    let layout = Layout::new(art, Some(Path::new(&a.data_dir)));
+    let p = framework::plan(&start, &layout, system.as_ref()).map_err(unavailable)?;
+    framework::prepare(&start, &layout.data)?;
+    layout.install_with(&[], &mounts)?;
+    if let Some(h) = &a.window {
+        connect_compositor(h)?;
+    }
+    if std::env::var_os("ANDRUNA_APP_TRACE").is_some() {
+        eprintln!("andruna-app: {} {}", p.exe.display(), p.argv.join(" "));
+    }
+    run_attached(p, from_sysd)
+}
+
+/// Sends `Running` and runs the guest program; the channel thread ends the
+/// process on `Stop`.
+fn run_attached(p: crate::Plan, mut from_sysd: File) -> Result<std::convert::Infallible, String> {
     andruna_linker::process::set_exit_hook(on_exit);
     std::thread::Builder::new()
         .name("sysd-channel".into())
@@ -272,6 +359,11 @@ mod tests {
                 extents: vec![],
             }),
             window: None,
+            uid: 10_001,
+            binder: None,
+            system_root: String::new(),
+            mounts: vec![],
+            properties: vec!["servicemanager.ready=true".into()],
         }
     }
 
@@ -323,7 +415,55 @@ mod tests {
                 args: vec!["5".into()],
             }
         );
-        let e = options_for(&attach(Entry::Framework { activity: None }, false)).unwrap_err();
+        let fw = Entry::Framework {
+            activity: None,
+            start_seq: 3,
+        };
+        let e = options_for(&attach(fw, false)).unwrap_err();
         assert!(e.contains("framework"), "{e}");
+        assert_eq!(
+            properties(&["a.b=1".into(), "c=".into()]).unwrap(),
+            vec![("a.b", "1"), ("c", "")]
+        );
+        assert!(properties(&["=x".into()]).is_err());
+    }
+
+    #[test]
+    fn framework_assignment() {
+        let mut a = attach(
+            Entry::Framework {
+                activity: Some(".Main".into()),
+                start_seq: 9,
+            },
+            true,
+        );
+        a.system_root = r"C:\andruna\system".into();
+        a.mounts = vec![host::Mount {
+            guest: "/data/app/com.example.app".into(),
+            host: r"C:\apps\com.example.app".into(),
+        }];
+        let (start, system, mounts) = framework_for(&a).unwrap();
+        assert_eq!(
+            start.role,
+            Role::App {
+                package: "com.example.app".into(),
+                start_seq: 9
+            }
+        );
+        assert_eq!(start.art_options, vec!["-Xmx64m", "-Xnorelocate"]);
+        assert_eq!(system, Some(SystemRoot::new(r"C:\andruna\system")));
+        assert_eq!(
+            mounts,
+            vec![(
+                "/data/app/com.example.app".to_string(),
+                PathBuf::from(r"C:\apps\com.example.app")
+            )]
+        );
+        a.entry = Entry::System;
+        a.system_root.clear();
+        let (start, system, _) = framework_for(&a).unwrap();
+        assert_eq!((start.role, system), (Role::System, None));
+        a.mounts[0].guest = "/data/../x".into();
+        assert!(framework_for(&a).is_err());
     }
 }

@@ -28,6 +28,7 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod framework;
 pub mod host;
 pub mod layout;
 

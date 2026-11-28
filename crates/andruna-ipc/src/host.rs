@@ -37,7 +37,7 @@ use std::io::{self, Read, Write};
 use crate::proto::{DecodeError, HEADER_LEN, read_frame, write_frame};
 
 /// Version of the host channel protocol.
-pub const HOST_PROTOCOL_VERSION: u16 = 2;
+pub const HOST_PROTOCOL_VERSION: u16 = 3;
 
 /// Longest crash summary, in bytes.
 pub const MAX_SUMMARY: usize = 8192;
@@ -65,12 +65,29 @@ pub enum Entry {
     },
     /// The Android framework entry (`ActivityThread.main` through an
     /// `app_process`-like start), with the activity to open (`None`: the
-    /// launcher activity). Tag 2.
-    Framework { activity: Option<String> },
+    /// launcher activity). The activity is the system server's to launch
+    /// (ADR 0051); the host only starts the framework. `start_seq` pairs
+    /// the process's `attachApplication` with that launch. Tag 2.
+    Framework {
+        activity: Option<String>,
+        start_seq: u64,
+    },
     /// A native guest program (an Android ELF executable, Windows path)
     /// with its arguments, as `andruna-app --exec` runs it. For
     /// development and tests (native GL programs). Tag 3.
     Exec { program: String, args: Vec<String> },
+    /// The system server: the framework's services in Java
+    /// (`org.andruna.server.SystemServer`, ADR 0051). Tag 4.
+    System,
+}
+
+/// A directory of the Windows file system mounted into the guest tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mount {
+    /// Absolute guest path (for example `/data/app/com.example.app`).
+    pub guest: String,
+    /// Windows directory.
+    pub host: String,
 }
 
 /// One run of file pages in the boot image view: bytes
@@ -116,6 +133,21 @@ pub struct Attach {
     /// (`section:capacity:to_app:to_compositor`, hexadecimal). `None`: the
     /// app has no window.
     pub window: Option<String>,
+    /// The Android uid of the process (the package's uid; 1000 for the
+    /// system server). Binder identity comes from sysd, not from this.
+    pub uid: u32,
+    /// The process's private channel to the Binder broker: its inherited
+    /// handle value (ADR 0036), or `None` without Binder.
+    pub binder: Option<u64>,
+    /// The system root whose `lib64` holds libbinder and its libraries
+    /// (Windows path); empty when there is none.
+    pub system_root: String,
+    /// More directories to mount (the package's code, for example).
+    pub mounts: Vec<Mount>,
+    /// System properties sysd defines for the process (`name=value`), on
+    /// top of the runtime's defaults (ADR 0019): `servicemanager.ready`
+    /// once servicemanager runs.
+    pub properties: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -320,16 +352,21 @@ impl ToHost {
                         w.str(class);
                         w.strs(args);
                     }
-                    Entry::Framework { activity } => {
+                    Entry::Framework {
+                        activity,
+                        start_seq,
+                    } => {
                         w.u8(2);
                         w.u8(u8::from(activity.is_some()));
                         w.str(activity.as_deref().unwrap_or(""));
+                        w.u64(*start_seq);
                     }
                     Entry::Exec { program, args } => {
                         w.u8(3);
                         w.str(program);
                         w.strs(args);
                     }
+                    Entry::System => w.u8(4),
                 }
                 w.str(&a.mode);
                 w.strs(&a.runtime_options);
@@ -351,6 +388,17 @@ impl ToHost {
                 }
                 w.u8(u8::from(a.window.is_some()));
                 w.str(a.window.as_deref().unwrap_or(""));
+                w.u32(a.uid);
+                w.u8(u8::from(a.binder.is_some()));
+                w.u64(a.binder.unwrap_or(0));
+                w.str(&a.system_root);
+                let n = a.mounts.len().min(u16::MAX as usize);
+                w.u16(n as u16);
+                for m in &a.mounts[..n] {
+                    w.str(&m.guest);
+                    w.str(&m.host);
+                }
+                w.strs(&a.properties);
                 w.0
             }
         }
@@ -375,12 +423,14 @@ impl ToHost {
                         let a = r.str()?;
                         Entry::Framework {
                             activity: has.then_some(a),
+                            start_seq: r.u64()?,
                         }
                     }
                     3 => Entry::Exec {
                         program: r.str()?,
                         args: r.strs()?,
                     },
+                    4 => Entry::System,
                     t => return Err(DecodeError::UnknownKind(u16::from(t))),
                 };
                 let mode = r.str()?;
@@ -411,6 +461,22 @@ impl ToHost {
                 };
                 let has_window = r.bool()?;
                 let window = r.str()?;
+                let uid = r.u32()?;
+                let has_binder = r.bool()?;
+                let binder = r.u64()?;
+                let system_root = r.str()?;
+                let n = r.u16()? as usize;
+                if n > r.0.len() / 4 {
+                    return Err(DecodeError::Truncated);
+                }
+                let mut mounts = Vec::with_capacity(n);
+                for _ in 0..n {
+                    mounts.push(Mount {
+                        guest: r.str()?,
+                        host: r.str()?,
+                    });
+                }
+                let properties = r.strs()?;
                 Self::Attach(Box::new(Attach {
                     package,
                     data_dir,
@@ -420,6 +486,11 @@ impl ToHost {
                     runtime_options,
                     boot_image,
                     window: has_window.then_some(window),
+                    uid,
+                    binder: has_binder.then_some(binder),
+                    system_root,
+                    mounts,
+                    properties,
                 }))
             }
             k => return Err(DecodeError::UnknownKind(k)),
@@ -564,6 +635,18 @@ mod tests {
                 }],
             }),
             window,
+            uid: 10_001,
+            binder: boot.then_some(0x1c8),
+            system_root: if boot {
+                r"C:\p\system".into()
+            } else {
+                String::new()
+            },
+            mounts: vec![Mount {
+                guest: "/data/app/com.example.app".into(),
+                host: r"C:\d\app\com.example.app".into(),
+            }],
+            properties: vec!["servicemanager.ready=true".into()],
         }))
     }
 
@@ -579,13 +662,21 @@ mod tests {
                 },
                 true,
             ),
-            attach(Entry::Framework { activity: None }, false),
+            attach(
+                Entry::Framework {
+                    activity: None,
+                    start_seq: 0,
+                },
+                false,
+            ),
             attach(
                 Entry::Framework {
                     activity: Some(".Main".into()),
+                    start_seq: 42,
                 },
                 true,
             ),
+            attach(Entry::System, true),
             attach(
                 Entry::Exec {
                     program: r"C:\a\gles_window".into(),
