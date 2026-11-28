@@ -256,3 +256,12 @@ purpose = "libaconfig_java_proto_nano and aconfig_storage_reader_java (android.o
 jar = "framework"
 nano = ["tools/aconfig/aconfig_protos/protos"]
 implicit = ["tools/aconfig/aconfig_storage_read_api/srcs", "tools/aconfig/aconfig_storage_file/srcs"]
+
+# --- XML schemas (xsd_config) ---------------------------------------------------
+
+[[source]]
+project = "system/apex"
+commit = "ce2bb9f710183c864040401d859874b5723e44d8"
+purpose = "apex-info-list (com.android.apex), part of framework-minus-apex's sources"
+jar = "framework"
+xsd = [{ dir = "apexd", file = "ApexInfoList.xsd", package = "com.android.apex" }]

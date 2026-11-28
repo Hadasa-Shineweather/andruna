@@ -62,7 +62,7 @@ endfunction()
 fw_so(androidfw_so libandroidfw.so system_root_binder WHOLE libandroidfw libincfs_utils)
 target_link_libraries(androidfw_so PRIVATE libziparchive libz)
 
-fw_so(android_runtime_so libandroid_runtime.so androidfw_so "${SYSLIB}/libdl_android.so"
+fw_so(android_runtime_so libandroid_runtime.so androidfw_so system_root_binder "${SYSLIB}/libdl_android.so"
   WHOLE libandroid_runtime_jni libserver_configurable_flags)
 
 add_executable(andruna_app_process "${CMAKE_CURRENT_SOURCE_DIR}/andruna_app_process.cpp")

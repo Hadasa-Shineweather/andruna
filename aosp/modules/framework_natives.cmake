@@ -89,6 +89,7 @@ target_include_directories(libandroidfw PRIVATE "${AOSP}/frameworks/native/libs/
 
 # --- libandroid_runtime: the JNI sources built so far --------------------------
 set(_jni "${_fw}/core/jni")
+set(ANDRUNA_BINDER_HEADERS "" CACHE PATH "The binder stage's generated AIDL headers (out/guest/<arch>/binder/gen/binder/h)")
 set(ANDRUNA_FRAMEWORK_JNI
   # source                                registration function
   "android_os_SystemClock.cpp"            register_android_os_SystemClock
@@ -104,6 +105,11 @@ set(ANDRUNA_FRAMEWORK_JNI
   "android_os_MessageQueue.cpp"           register_android_os_MessageQueue
   "android_os_Trace.cpp"                  register_android_os_Trace
   "android_content_res_Configuration.cpp" register_android_content_res_Configuration
+  # Binder, Parcel and ServiceManager on the binder stage's libbinder.
+  "android_util_Binder.cpp"               register_android_os_Binder
+  "android_os_Parcel.cpp"                 register_android_os_Parcel
+  "android_os_ServiceManager.cpp"         register_android_os_ServiceManager
+  "android_os_ServiceManagerNative.cpp"   register_android_os_ServiceManagerNative
 )
 set(_srcs)
 set(_inc "${CMAKE_CURRENT_BINARY_DIR}/gen/andruna_reg_jni")
@@ -127,7 +133,10 @@ add_library(libandroid_runtime_jni STATIC
   "${_jni}/AndroidRuntime.cpp" "${_jni}/core_jni_helpers.cpp" ${_srcs}
   # Andruna: tracing_perfetto's API on cutils' atrace (the perfetto SDK is
   # not built).
-  "${CMAKE_CURRENT_LIST_DIR}/../guest/tracing_atrace.cpp")
+  "${CMAKE_CURRENT_LIST_DIR}/../guest/tracing_atrace.cpp"
+  # Andruna: the two hwbinder functions the Binder JNI reaches (no HIDL).
+  "${CMAKE_CURRENT_LIST_DIR}/../guest/hwbinder_minimal.cpp")
+aconfig_cc_library(android_core_jni_flags_lib "${_jni}/flags.aconfig")
 target_include_directories(libandroid_runtime_jni PUBLIC "${_jni}" "${_jni}/include")
 target_include_directories(libandroid_runtime_jni PRIVATE
   "${_inc}"
@@ -136,7 +145,17 @@ target_include_directories(libandroid_runtime_jni PRIVATE
   "${AOSP}/bionic/libc/platform"
   "${AOSP}/libnativehelper/header_only_include"
   "${AOSP}/libnativehelper/include_platform"
-  "${AOSP}/libnativehelper/include_platform_header_only")
+  "${AOSP}/libnativehelper/include_platform_header_only"
+  "${AOSP}/frameworks/native/libs/binder/include"
+  "${AOSP}/frameworks/native/libs/binder/include_private"
+  # libbinder's AIDL-generated headers (IServiceManager.h, ...), from the
+  # binder stage's build.
+  "${ANDRUNA_BINDER_HEADERS}"
+  "${AOSP}/frameworks/native/libs/binder/ndk/include_platform"
+  "${AOSP}/frameworks/native/libs/binder/ndk/include_ndk"
+  "${AOSP}/frameworks/native/libs/binder/ndk/include_cpp"
+  "${AOSP}/frameworks/native/libs/binderthreadstate/include"
+  "${AOSP}/system/libhwbinder/include")
 target_compile_definitions(libandroid_runtime_jni PRIVATE
   ANDROID_UTILS_REF_BASE_DISABLE_IMPLICIT_CONSTRUCTION
   ANDRUNA=1 U_USING_ICU_NAMESPACE=0 GL_GLEXT_PROTOTYPES EGL_EGLEXT_PROTOTYPES)
@@ -144,4 +163,7 @@ target_compile_options(libandroid_runtime_jni PRIVATE $<$<COMPILE_LANGUAGE:CXX>:
 set_target_properties(libandroid_runtime_jni PROPERTIES CXX_STANDARD 23)
 target_link_libraries(libandroid_runtime_jni PUBLIC aosp_android libnativehelper_headers
   libandroidfw libutils_framework libserver_configurable_flags
-  android_os_flags_lib android_content_res_flags_lib)
+  android_os_flags_lib android_content_res_flags_lib android_core_jni_flags_lib)
+# Headers AOSP's older libc++ included transitively (as the binder stage).
+target_compile_options(libandroid_runtime_jni PRIVATE
+  "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include andruna/libcxx_compat.h>")

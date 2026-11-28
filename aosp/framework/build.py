@@ -555,7 +555,7 @@ def fetch_sources(entries):
             continue  # a project of aosp.lock, fetched by cargo xtask fetch
         dirs = (e.get("java", []) + e.get("aidl", []) + e.get("aidl_include", [])
                 + e.get("aconfig", []) + e.get("implicit", []) + e.get("sysprop", [])
-                + e.get("nano", [])
+                + e.get("nano", []) + [x["dir"] for x in e.get("xsd", [])]
                 + [v["dir"] for v in e.get("aidl_versioned", [])])
         for d in sorted(set(dirs)):
             dest = DEPS / e["project"] / d
@@ -629,6 +629,20 @@ def gen_nano(gen, sources):
     return out
 
 
+def gen_xsd(gen, sources):
+    """xsd_config modules of the source universe (apex-info-list):
+    gen_xsd.py."""
+    out = gen / "xsd"
+    if out.is_dir():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    for e in sources:
+        for x in e.get("xsd", []):
+            run([sys.executable, "-I", HERE / "gen_xsd.py", out, x["package"],
+                 dep_dir(e, x["dir"]) / x["file"]])
+    return out
+
+
 def gen_sysprop(gen, sources):
     out = gen / "sysprop"
     if out.is_dir():
@@ -659,10 +673,10 @@ def source_key(path):
     return (pkg.replace(".", "/") + "/" if pkg else "") + Path(path).name
 
 
-def javac(explicit, sourcepath, classes):
-    if classes.is_dir():
-        shutil.rmtree(classes)
-    classes.mkdir(parents=True)
+def javac(explicit, sourcepath, classes_jar):
+    """javac through JarJavac.java, which writes the classes into a jar:
+    some class names differ only in case, which a directory on Windows
+    cannot hold."""
     args = [
         "-encoding", "UTF-8",
         "-source", JAVA_VERSION, "-target", JAVA_VERSION,
@@ -676,11 +690,11 @@ def javac(explicit, sourcepath, classes):
         "-proc:none",
         "-implicit:class",
         "-sourcepath", os.pathsep.join(str(d) for d in sourcepath),
-        "-d", classes,
     ] + explicit
     write_argfile(OUT / "javac.args", args)
     t = time.time()
-    r = subprocess.run(["javac", "-J-Xmx4g", f"@{OUT / 'javac.args'}"], capture_output=True, text=True)
+    r = subprocess.run(["java", "-Xmx4g", HERE / "JarJavac.java", classes_jar, f"@{OUT / 'javac.args'}"],
+                       capture_output=True, text=True)
     (OUT / "javac.log").write_text(r.stdout + r.stderr, encoding="utf-8")
     errors = [ln for ln in (r.stdout + r.stderr).splitlines() if ": error: " in ln]
     log(f"javac: exit {r.returncode}, {len(errors)} errors, {time.time() - t:.0f} s")
@@ -750,8 +764,9 @@ def split_classes(classes, origin):
     """{jar name: [(entry, bytes)]} by the source file each class came from;
     classes of compile-only sources (origin None) are dropped."""
     jars, unplaced = {}, []
-    for p in sorted(classes.rglob("*.class")):
-        data = p.read_bytes()
+    with zipfile.ZipFile(classes) as z:
+        items = [(n, z.read(n)) for n in sorted(z.namelist()) if n.endswith(".class")]
+    for _, data in items:
         name, src = class_source_file(data)
         pkg = name.rsplit("/", 1)[0] + "/" if "/" in name else ""
         key = pkg + (src or name.split("/")[-1].split("$")[0] + ".java")
@@ -788,6 +803,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--skip-res", action="store_true", help="reuse framework-res and R.java")
     ap.add_argument("--skip-aidl", action="store_true", help="reuse the generated AIDL sources")
+    ap.add_argument("--keep-repairs", action="store_true",
+                    help="start from the last build's repaired sources (same inputs only)")
     args = ap.parse_args()
     for p in [AIDL, AAPT2, D8_JAR, BOOT_CLASSES] + BOOT_JARS:
         if not Path(p).exists():
@@ -845,7 +862,7 @@ def main():
         r_java, apk = build_res(gen)
     gen_dirs = [gen_messagequeue(gen), aidl_out, gen_aconfig(gen), gen_logtags(gen), r_java,
                 gen_javastream(gen, tree, report), gen_statslog(gen, tree, generated, report),
-                gen_sysprop(gen, sources), gen_nano(gen, sources)]
+                gen_sysprop(gen, sources), gen_nano(gen, sources), gen_xsd(gen, sources)]
     gen_java = [f for d in gen_dirs if d.name != "aconfig" for f in d.rglob("*.java")]
 
     # Java of other projects.
@@ -893,7 +910,7 @@ def main():
         origin[source_key(f)] = jar
     aidl_gen_jar = {}
     for f, jar in aidl_jar.items():
-        aidl_gen_jar[source_key(f).replace(".aidl", ".java")] = jar
+        aidl_gen_jar[source_key(f).replace(".aidl", ".java")] = None if jar == "stub" else jar
     explicit = []
     for d in gen_dirs:
         for f in d.rglob("*.java"):
@@ -910,11 +927,20 @@ def main():
     sourcepath = [MODULES_UTILS / "java", aidl_out] + [r for r, _ in implicit_roots] + stub_roots
     (OUT / "origin.json").write_text(json.dumps(origin, indent=0, sort_keys=True), encoding="utf-8")
 
-    classes = OUT / "classes"
-    for d in (REPAIRED, REPAIRED_SP):
-        if d.is_dir():
-            shutil.rmtree(d)
-    REPAIRED_SP.mkdir(parents=True)
+    classes = OUT / "all-classes.jar"
+    saved = OUT / "explicit.json"
+    if args.keep_repairs and saved.is_file() and REPAIRED.is_dir():
+        # The sources as the last build repaired them (same inputs).
+        explicit = [Path(f) for f in json.loads(saved.read_text(encoding="utf-8"))]
+        prev = OUT / "report.json"
+        if prev.is_file():
+            old = json.loads(prev.read_text(encoding="utf-8"))
+            report["not_built_previous"] = old.get("not_built", []) + old.get("not_built_previous", [])
+    else:
+        for d in (REPAIRED, REPAIRED_SP):
+            if d.is_dir():
+                shutil.rmtree(d)
+    REPAIRED_SP.mkdir(parents=True, exist_ok=True)
     sourcepath = [REPAIRED_SP] + sourcepath
     report["not_built"], report["not_built_unhandled"] = [], []
     secs = 0
@@ -931,6 +957,7 @@ def main():
     else:
         raise SystemExit("javac still fails after 40 repair rounds")
     report["javac_rounds"] = rnd + 1
+    saved.write_text(json.dumps([str(f) for f in explicit]), encoding="utf-8")
     jars = split_classes(classes, origin)
     log(f"javac: {sum(len(v) for v in jars.values())} classes in {secs:.0f} s")
     built = {}
@@ -940,8 +967,7 @@ def main():
         write_jar(cj, entries)
         cjars[name] = cj
     stub_jar = OUT / "compile-only-classes.jar"
-    write_jar(stub_jar, [(p.relative_to(classes).as_posix(), p.read_bytes())
-                         for p in classes.rglob("*.class")])
+    shutil.copy2(classes, stub_jar)
     for name, cj in cjars.items():
         jar = OUT / f"{name}.jar"
         d8(cj, jar, [stub_jar])

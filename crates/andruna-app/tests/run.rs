@@ -69,12 +69,17 @@ struct Out {
 }
 
 fn app(root: &Path, data: &Path, args: &[&str]) -> Out {
+    app_env(root, data, args, &[])
+}
+
+fn app_env(root: &Path, data: &Path, args: &[&str], env: &[(&str, &str)]) -> Out {
     let o = Command::new(env!("CARGO_BIN_EXE_andruna-app"))
         .arg("--art-root")
         .arg(root)
         .arg("--data")
         .arg(data)
         .args(args)
+        .envs(env.iter().copied())
         .output()
         .expect("spawn andruna-app");
     let out = Out {
@@ -346,7 +351,15 @@ fn framework_basics(mode: &str, extra: &[&str]) {
     let mut args = vec!["--framework", "--mode", mode];
     args.extend_from_slice(extra);
     args.extend(["--classpath", &d, "FrameworkBasics"]);
-    let o = app(&root, &data, &args);
+    // /dev/binder: the framework's Looper uses Binder (calling identity), so
+    // the process needs a Binder broker, as sysd provides.
+    let pipe = format!(
+        r"\\.\pipe\andruna-app-framework-test-{mode}-{}",
+        std::process::id()
+    );
+    let _broker = andruna_binder::host::Server::start(&pipe, Box::new(|_pid| Some(10_000)))
+        .expect("binder broker");
+    let o = app_env(&root, &data, &args, &[("ANDRUNA_BINDER_PIPE", &pipe)]);
     for check in [
         "SystemClock.uptimeMillis",
         "SystemProperties.get ro.build.version.sdk",

@@ -389,7 +389,8 @@ def step_framework(arch, out):
     root = out / "art-root"
     system = out / "system-root"
     b = stage(arch, out, "framework", [f"-DANDRUNA_ART_ROOT={root}",
-                                       f"-DANDRUNA_SYSTEM_ROOT={system}"])
+                                       f"-DANDRUNA_SYSTEM_ROOT={system}",
+                                       f"-DANDRUNA_BINDER_HEADERS={out / 'binder' / 'gen' / 'binder' / 'h'}"])
     # The binder stage's libraries the framework's natives link.
     for name in FRAMEWORK_SYSTEM_LIBS:
         shutil.copy2(system / "lib64" / name, root / "lib64" / name)

@@ -50,11 +50,12 @@ public class FrameworkBasics {
         check("Log.println", written > 0, written + " bytes");
         check("Log.isLoggable", !Log.isLoggable(TAG, Log.VERBOSE), "VERBOSE is off by default");
 
-        // Looper, Handler, Message: a message delivered on the main looper,
-        // one posted with a delay, then the loop quits.
-        Looper.prepareMainLooper();
-        Looper main = Looper.getMainLooper();
-        check("Looper.getMainLooper", main != null && main == Looper.myLooper(), main);
+        // Looper, Handler, Message: a message delivered on this thread's
+        // looper, one posted with a delay, then the loop quits (a main looper
+        // cannot quit).
+        Looper.prepare();
+        Looper main = Looper.myLooper();
+        check("Looper.prepare", main != null && main.getThread() == Thread.currentThread(), main);
         final long[] delivered = new long[2];
         final int[] what = new int[1];
         Handler handler = new Handler(main) {

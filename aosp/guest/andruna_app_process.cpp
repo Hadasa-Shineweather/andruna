@@ -56,7 +56,9 @@ int main(int argc, char* argv[]) {
         fprintf(stderr, "usage: andruna_app_process [vm options] <class> [args...]\n");
         return 2;
     }
-    const char* className = argv[i++];
+    // A copy: setArgv0 rewrites the argument block, and with it argv's
+    // strings.
+    const char* className = strdup(argv[i++]);
     android::Vector<android::String8> args;
     for (; i < argc; i++) {
         args.add(android::String8(argv[i]));

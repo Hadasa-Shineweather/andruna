@@ -43,7 +43,7 @@ def main():
         run(["javac", "-encoding", "UTF-8", "-source", "21", "-target", "21", "--system=none",
              "--module-path", FW / "boot-module", "--add-modules", "java.base",
              "-classpath", os.pathsep.join(str(c) for c in cp),
-             "-nowarn", "-d", classes, src])
+             "-XDstringConcat=inline", "-nowarn", "-d", classes, src])
         cj = OUT / f"{name}-classes.jar"
         with zipfile.ZipFile(cj, "w") as z:
             for f in sorted(classes.rglob("*.class")):

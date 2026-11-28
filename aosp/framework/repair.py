@@ -374,6 +374,27 @@ def repair(text, errors):
             done_unhandled.append((f"type {m.name}", reason))
         else:
             edits[m.start] = (m.start, m.end, "", f"{m.kind} {m.name}", reason)
+    # A type whose constructor goes gets the implicit one, which initializes
+    # no blank final field: those lose `final` now rather than one javac
+    # round per type.
+    for s, e, r, desc, reason in list(edits.values()):
+        ctor_gone = (desc.startswith("ctor ") or desc.startswith("constructor ")) and not r
+        init_gone = desc.startswith("init ")
+        if not (ctor_gone or init_gone):
+            continue
+        dropped = next((x for x in all_members(members) if x.start == s
+                        and x.kind in ("ctor", "init")), None)
+        owner = next((x for x in all_members(members) if x.kind == "type" and dropped in x.children), None)
+        for f in (owner.children if owner else []):
+            if f.kind != "field" or f.eq is not None:
+                continue
+            head = text[f.start:f.end]
+            if ctor_gone and re.search(r"\bstatic\b", head):
+                continue
+            for k in re.finditer(r"\bfinal\b", head):
+                fs = f.start + k.start()
+                edits[fs] = (fs, fs + 5, "", f"final modifier of {f.name}",
+                             "the constructors that initialize it are not built")
     # A dropped member wins over a body change inside it.
     spans = sorted(edits.values(), key=lambda e: (e[0], -(e[1] - e[0])))
     out, pos, done = [], 0, []
