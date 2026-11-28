@@ -47,6 +47,16 @@ fn system_root() -> PathBuf {
         .unwrap_or_else(|| common::repo().join(r"out\guest\x64\system-root"))
 }
 
+/// servicemanager ends with the test, also when an assertion fails.
+struct KillOnDrop(std::process::Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
@@ -98,9 +108,11 @@ fn test_apk_activity_reaches_on_resume() {
         std::process::id()
     ))
     .unwrap();
-    let mut sm = binder
-        .start_servicemanager(&sm_cfg, &root.join("servicemanager-root"))
-        .expect("servicemanager starts");
+    let sm = KillOnDrop(
+        binder
+            .start_servicemanager(&sm_cfg, &root.join("servicemanager-root"))
+            .expect("servicemanager starts"),
+    );
     assert!(binder.servicemanager_ready());
     let store = Arc::new(andruna_sysd::open_store(&layout, false).unwrap());
     let supervisor = Arc::new(
@@ -171,8 +183,7 @@ fn test_apk_activity_reaches_on_resume() {
         ms(warm)
     );
     supervisor.shutdown();
-    let _ = sm.kill();
-    let _ = sm.wait();
+    drop(sm);
     let _ = std::fs::remove_dir_all(&root);
 }
 

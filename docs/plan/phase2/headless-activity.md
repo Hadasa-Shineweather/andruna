@@ -107,7 +107,8 @@ building). Debug test build, release andruna-app.
 
 ```
 python aosp/framework/build.py                     # framework.jar, framework-classes.jar
-python aosp/tools/build_guest.py binder            # libbinder, servicemanager: out/guest/x64/system-root
+cargo xtask fetch-guest --stage binder --arch x64  # libbinder, servicemanager (CI-built): out/guest/x64/system-root
+                                                   # (or: python aosp/tools/build_guest.py binder)
 python aosp/tools/build_guest.py framework         # andruna_app_process, libandroid_runtime (Binder JNI)
 python java/services/build.py --stage out/guest/x64/art-root
 cargo build -p andruna-app -p andruna-linker --release   # andruna-app.exe, andruna-elf.exe
@@ -220,6 +221,14 @@ android-17.0.0_r1 (for the framework and binder tracks):
   surface), but those natives are phase 3 (HWUI, compositor).
 - Starting activities from apps (`startActivity`), services, broadcasts,
   content providers other than settings, process death handling.
+- The window session's input channel: `addToDisplay` still answers with a
+  channel pair the system server opens itself. With the input services
+  (ADR 0053, ADR 0054) the app's end must be the one sysd's
+  `WindowManager::input_channel` creates for the package's task window,
+  so the system server has to ask sysd for it on its control channel and
+  receive the pipe as a file descriptor. A headless launch has no task
+  window, and `addToDisplay` runs only after onResume, so this is not on
+  the phase 2 path; it comes with the decor view (phase 3).
 - The whole package database is not announced to the system server, only
   launched packages.
 - The app's odex is compiled against the ART jars only; with framework.jar
