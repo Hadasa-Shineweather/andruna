@@ -5,12 +5,20 @@
 # code (dex2oat on arm64) on the hosted windows-11-arm runner. The
 # andruna-linker guest tests (bionic, the vDSO) and the andruna-app tests
 # run there too.
+#
+# Phase 1 on arm64 (docs/plan/phase1/README.md): the selected libcore tests
+# (tests/libcore; the jar is built on the x64 runner) in the interpreter and
+# with the JIT; the lx conformance suites (bionic_tests and libbase_test
+# through andruna-elf, docs/plan/phase1/lx-conformance.md) on arm64 and, for
+# comparison on the same kind of hosted machine, on x64; and the stack
+# overflow measurement of lx's signal path (an andruna-lx unit test that
+# prints the bytes used).
 
 name: ART arm64
 
 on:
   push:
-    branches: [phase1-arm64-app]
+    branches: [phase1-arm64-app, p1-arm64-conformance]
   workflow_dispatch:
 
 permissions:
@@ -98,7 +106,7 @@ jobs:
             out/guest/arm64
             out/s1/java
             out/s1/tools
-          key: art-guest-arm64-${{ hashFiles('aosp/aosp.lock', 'aosp/**', 'patches/**', 'spikes/s1/java/**', 'xtask/src/toolchain.rs') }}
+          key: art-guest-arm64-v2-${{ hashFiles('aosp/aosp.lock', 'aosp/**', 'patches/**', 'spikes/s1/java/**', 'xtask/src/toolchain.rs') }}
 
       - name: Boot class path
         if: steps.guest-cache.outputs.cache-hit != 'true'
@@ -109,7 +117,7 @@ jobs:
       - name: Guest userland and ART root
         if: steps.guest-cache.outputs.cache-hit != 'true'
         run: |
-          python aosp/tools/build_guest.py --arch arm64 sysroot builtins bionic libcxx aosp art
+          python aosp/tools/build_guest.py --arch arm64 sysroot builtins bionic libcxx aosp tests art
           if ($LASTEXITCODE -ne 0) { throw "guest build failed" }
 
       # Not cached: the loader's own test programs change with the loader.
@@ -128,6 +136,117 @@ jobs:
             out/guest/arm64/linker-tests/*_test
             out/guest/arm64/linker-tests/lib*.so
             out/s1/java/*.dex
+          if-no-files-found: error
+
+      # The test jar is dex code, the same for both architectures.
+      - name: libcore test jar
+        run: |
+          python tests/libcore/build.py
+          if ($LASTEXITCODE -ne 0) { throw "test build failed" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libcore-tests-jar
+          path: |
+            out/libcore-tests/libcore-tests.jar
+            out/libcore-tests/classes.txt
+            out/libcore-tests/build-report.json
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: conformance-guest-arm64
+          path: |
+            out/guest/arm64/sysroot/usr/lib
+            out/guest/arm64/aosp/libbase_test
+            out/guest/arm64/aosp/lib*.so
+            out/guest/arm64/tests/bionic_tests
+            out/guest/arm64/tests/lib*.so
+          if-no-files-found: error
+
+  # The x64 guest objects of the conformance suites, for the comparison run
+  # on the hosted x64 machine (the x64 record in lx-conformance.md was
+  # measured on a laptop).
+  guest-x64:
+    name: x64 conformance guest
+    runs-on: windows-latest
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: rustup show active-toolchain
+
+      - name: Cache llvm-mingw
+        uses: actions/cache@v4
+        with:
+          path: C:\tools\llvm-mingw
+          key: llvm-mingw-${{ runner.arch }}-${{ hashFiles('xtask/src/toolchain.rs') }}
+
+      - name: llvm-mingw
+        run: |
+          cargo xtask toolchain
+          "$env:ANDRUNA_LLVM_MINGW\x86_64-w64-mingw32\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      - name: CMake, Ninja
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { python -m pip install ninja }
+          if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) { python -m pip install cmake }
+
+      - name: Cache AOSP sources (all projects)
+        uses: actions/cache@v4
+        with:
+          path: third_party/aosp
+          key: aosp-all-${{ hashFiles('aosp/aosp.lock') }}
+
+      - name: Fetch and patch AOSP
+        run: |
+          git config --global core.longpaths true
+          cargo xtask fetch
+          if ($LASTEXITCODE -ne 0) { throw "fetch failed" }
+          cargo xtask patch
+          if ($LASTEXITCODE -ne 0) { throw "patch failed" }
+
+      - name: Cache llvm-project
+        uses: actions/cache@v4
+        with:
+          path: out/llvm-project
+          key: llvm-project-llvmorg-23.1.6-v1
+
+      - name: Fetch llvm-project
+        run: |
+          if (-not (Test-Path out/llvm-project/runtimes)) {
+            git clone --depth 1 --filter=blob:none --sparse --branch llvmorg-23.1.6 https://github.com/llvm/llvm-project out/llvm-project
+            if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+            git -C out/llvm-project sparse-checkout set libcxx libcxxabi libunwind runtimes cmake llvm/cmake llvm/utils/llvm-lit compiler-rt/lib/builtins libc
+            if ($LASTEXITCODE -ne 0) { throw "sparse checkout failed" }
+          }
+
+      - name: Cache guest objects
+        id: guest-cache
+        uses: actions/cache@v4
+        with:
+          path: out/guest/x64
+          key: conformance-guest-x64-${{ hashFiles('aosp/aosp.lock', 'aosp/**', 'patches/**', 'xtask/src/toolchain.rs') }}
+
+      - name: Guest userland and tests
+        if: steps.guest-cache.outputs.cache-hit != 'true'
+        run: |
+          python aosp/tools/build_guest.py --arch x64 sysroot bionic libcxx aosp tests
+          if ($LASTEXITCODE -ne 0) { throw "guest build failed" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: conformance-guest-x64
+          path: |
+            out/guest/x64/sysroot/usr/lib
+            out/guest/x64/aosp/libbase_test
+            out/guest/x64/aosp/lib*.so
+            out/guest/x64/tests/bionic_tests
+            out/guest/x64/tests/lib*.so
           if-no-files-found: error
 
   run:
@@ -273,3 +392,232 @@ jobs:
       - name: Result
         if: steps.linker.outcome != 'success' || steps.runs.outcome != 'success' || steps.apptests.outcome != 'success'
         run: throw "a step failed, see the summary"
+
+  libcore:
+    name: libcore tests on arm64
+    needs: guest
+    runs-on: windows-11-arm
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: |
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest "https://static.rust-lang.org/rustup/dist/aarch64-pc-windows-msvc/rustup-init.exe" -OutFile rustup-init.exe
+            ./rustup-init.exe -y --default-toolchain none --profile minimal
+            Remove-Item rustup-init.exe
+            "$env:USERPROFILE\.cargo\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+          }
+          rustup show active-toolchain
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: art-arm64-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: art-arm64-cargo-
+
+      - name: Cache llvm-mingw
+        uses: actions/cache@v4
+        with:
+          path: C:\tools\llvm-mingw
+          key: llvm-mingw-${{ runner.arch }}-${{ hashFiles('xtask/src/toolchain.rs') }}
+
+      - name: llvm-mingw
+        run: cargo xtask toolchain
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: art-guest-arm64
+          path: out
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: libcore-tests-jar
+          path: out/libcore-tests
+
+      - name: Build
+        run: |
+          cargo build --release --target aarch64-pc-windows-gnullvm -p andruna-app
+          if ($LASTEXITCODE -ne 0) { throw "build failed" }
+          $cpu = (Get-Item 'HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0').GetValue('ProcessorNameString')
+          "cpu: $cpu, logical processors: $env:NUMBER_OF_PROCESSORS"
+
+      - name: Boot image
+        run: |
+          $app = "target/aarch64-pc-windows-gnullvm/release/andruna-app.exe"
+          if (-not (Test-Path out/guest/arm64/art-root/javalib/arm64/boot.art)) {
+            & $app --art-root out/guest/arm64/art-root --compile-boot
+            if ($LASTEXITCODE -ne 0) { throw "boot image failed" }
+          }
+          Get-ChildItem out/guest/arm64/art-root/javalib -Recurse | Select-Object FullName, Length | Format-Table -AutoSize
+
+      - name: Run (interpreter)
+        id: int
+        continue-on-error: true
+        run: |
+          python tests/libcore/run.py --mode int --jobs 2
+          if ($LASTEXITCODE -ne 0) { throw "unexpected results" }
+
+      - name: Run (JIT)
+        id: jit
+        continue-on-error: true
+        run: |
+          python tests/libcore/run.py --mode jit --jobs 2
+          if ($LASTEXITCODE -ne 0) { throw "unexpected results" }
+
+      - name: Summary
+        if: always()
+        run: |
+          "## libcore tests (arm64)" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          foreach ($m in 'int', 'jit') {
+            foreach ($f in "out/libcore-tests/app-$m/summary.txt", "out/libcore-tests/app-$m/suggested-expectations.txt") {
+              if (Test-Path $f) {
+                Write-Output "===== $f"
+                Get-Content $f
+                "`n``````text" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+                Get-Content $f | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+                "``````" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+              }
+            }
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: libcore-tests-arm64
+          path: out/libcore-tests/app-*
+
+      - name: Result
+        if: steps.int.outcome != 'success' || steps.jit.outcome != 'success'
+        run: throw "unexpected libcore test results, see the summary"
+
+  conformance:
+    name: lx conformance (${{ matrix.arch }})
+    needs: [guest, guest-x64]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-gnullvm
+            host: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-gnullvm
+            host: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      OUT: out/conformance-${{ matrix.arch }}
+      GUEST: out/guest/${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: |
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest "https://static.rust-lang.org/rustup/dist/aarch64-pc-windows-msvc/rustup-init.exe" -OutFile rustup-init.exe
+            ./rustup-init.exe -y --default-toolchain none --profile minimal
+            Remove-Item rustup-init.exe
+            "$env:USERPROFILE\.cargo\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+          }
+          rustup show active-toolchain
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: conformance-cargo-${{ matrix.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: conformance-cargo-${{ matrix.arch }}-
+
+      - name: Cache llvm-mingw
+        uses: actions/cache@v4
+        with:
+          path: C:\tools\llvm-mingw
+          key: llvm-mingw-${{ runner.arch }}-${{ hashFiles('xtask/src/toolchain.rs') }}
+
+      - name: llvm-mingw
+        run: cargo xtask toolchain
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: conformance-guest-${{ matrix.arch }}
+          path: ${{ env.GUEST }}
+
+      - name: Build
+        run: |
+          New-Item -ItemType Directory -Force $env:OUT | Out-Null
+          cargo build --release --target ${{ matrix.target }} -p andruna-linker --bin andruna-elf
+          if ($LASTEXITCODE -ne 0) { throw "build failed" }
+          $cpu = (Get-Item 'HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0').GetValue('ProcessorNameString')
+          "cpu: $cpu, logical processors: $env:NUMBER_OF_PROCESSORS" | Tee-Object "$env:OUT/machine.txt"
+
+      # The andruna-lx unit test that lays out a stack as ART does prints
+      # the bytes the signal path uses below the faulting stack pointer;
+      # three runs per build (release and debug with gnullvm, release with
+      # the MSVC host target).
+      - name: Stack overflow on the alternate stack
+        continue-on-error: true
+        run: |
+          $f = "$env:OUT/stack-overflow.txt"
+          $builds = @(
+            @('${{ matrix.target }}', '--release'),
+            @('${{ matrix.target }}', '--profile=test'),
+            @('${{ matrix.host }}', '--release'))
+          foreach ($b in $builds) {
+            foreach ($i in 1, 2, 3) {
+              "### $($b[0]) $($b[1]) run $i" | Tee-Object -Append $f
+              cargo test -p andruna-lx --lib --target $b[0] $b[1] -- stack_overflow_is_delivered_on_the_alternate_stack --nocapture --test-threads 1 2>&1 |
+                ForEach-Object { "$_" } | Where-Object { $_ -match 'stack overflow|test result|panicked|^error' } | Tee-Object -Append $f
+            }
+          }
+
+      - name: libbase_test
+        continue-on-error: true
+        run: |
+          python crates/andruna-linker/tools/run_gtest.py "$env:GUEST/aosp/libbase_test" -L "$env:GUEST/sysroot/usr/lib" -L "$env:GUEST/aosp" --elf target/${{ matrix.target }}/release/andruna-elf.exe --out "$env:OUT/libbase_test-results.json" --timeout 120 *>&1 | Tee-Object "$env:OUT/libbase_test.txt"
+
+      - name: bionic_tests
+        continue-on-error: true
+        run: |
+          python crates/andruna-linker/tools/run_gtest.py "$env:GUEST/tests/bionic_tests" -L "$env:GUEST/sysroot/usr/lib" -L "$env:GUEST/tests" --elf target/${{ matrix.target }}/release/andruna-elf.exe --out "$env:OUT/bionic_tests-results.json" --timeout 120 *>&1 | Tee-Object "$env:OUT/bionic_tests.txt"
+
+      - name: Summary
+        if: always()
+        run: |
+          "## lx conformance (${{ matrix.arch }})" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          foreach ($f in 'machine.txt', 'stack-overflow.txt', 'libbase_test.txt', 'bionic_tests.txt') {
+            $p = "$env:OUT/$f"
+            if (Test-Path $p) {
+              Write-Output "===== $f"
+              Get-Content $p
+              "`n<details><summary>$f</summary>`n`n``````text" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+              Get-Content $p | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+              "```````n</details>`n" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+            }
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: conformance-${{ matrix.arch }}
+          path: ${{ env.OUT }}
