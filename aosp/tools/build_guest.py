@@ -23,6 +23,10 @@ Steps (all output in out/guest/<arch>/ of the repository):
                 aidl.exe from aosp/tools/build_host.py), staged with bionic
                 and libc++ in system-root/{bin,lib64}; not in the default
                 step list
+  input         the binder step's output and libinput.so, the input test
+                programs (aosp/guest/input) and the generic key maps in
+                system-root/usr/{keylayout,keychars}; not in the default
+                step list
   art           libart.so, the JNI libraries ART opens at start-up (ICU,
                 libcore), dalvikvm and dex2oat, collected in art/out
                 (aosp/guest/art.cmake; needs the art and libcore patches;
@@ -235,17 +239,19 @@ def host_arch():
 
 
 BINDER_PROGRAMS = ("servicemanager",)
+INPUT_PROGRAMS = ("andruna_inputd",)
 
 
-def step_binder(arch, out):
+def step_binder(arch, out, name="binder"):
     """libbinder and servicemanager, then the system root sysd starts
     servicemanager from (out/guest/<arch>/system-root): lib64 (bionic,
     libc++, the binder libraries), bin (servicemanager and the test
-    programs)."""
+    programs). Stage input (`name`) adds libinput, its test programs and
+    the generic key maps (usr/keylayout, usr/keychars)."""
     aidl = Path(os.environ.get("ANDRUNA_AIDL", ROOT / "out" / "host" / host_arch() / "bin" / "aidl.exe"))
     if not aidl.is_file():
         sys.exit(f"{aidl} not found: run python aosp/tools/build_host.py aidl (or set ANDRUNA_AIDL)")
-    b = stage(arch, out, "binder", [f"-DANDRUNA_AIDL={aidl}"])
+    b = stage(arch, out, name, [f"-DANDRUNA_AIDL={aidl}"])
     root = out / "system-root"
     for d in ("lib64", "bin"):
         (root / d).mkdir(parents=True, exist_ok=True)
@@ -254,10 +260,27 @@ def step_binder(arch, out):
             shutil.copy2(so, root / "lib64" / so.name)
     for so in b.glob("*.so"):
         shutil.copy2(so, root / "lib64" / so.name)
-    tests = {p.stem for p in (GUEST / "binder" / "tests").glob("*.cpp")}
-    for name in BINDER_PROGRAMS + tuple(sorted(tests)):
-        shutil.copy2(b / name, root / "bin" / name)
+    dirs = ["binder"] + (["input"] if name == "input" else [])
+    tests = {p.stem for d in dirs for p in (GUEST / d / "tests").glob("*.cpp")}
+    progs = BINDER_PROGRAMS + (INPUT_PROGRAMS if name == "input" else ())
+    for prog in progs + tuple(sorted(tests)):
+        shutil.copy2(b / prog, root / "bin" / prog)
+    if name == "input":
+        # The key maps every Android device has (frameworks/base/data/
+        # keyboards), at the paths InputDevice looks them up.
+        kb = AOSP / "frameworks" / "base" / "data" / "keyboards"
+        for sub, ext in (("keylayout", ".kl"), ("keychars", ".kcm")):
+            d = root / "usr" / sub
+            d.mkdir(parents=True, exist_ok=True)
+            for f in ("Generic", "Virtual"):
+                src = kb / (f + ext)
+                if src.is_file():
+                    shutil.copy2(src, d / src.name)
     print(f"system root: {root}")
+
+
+def step_input(arch, out):
+    step_binder(arch, out, "input")
 
 
 # The order of andruna-app's boot class path (crates/andruna-app BOOT_JARS).
@@ -405,13 +428,13 @@ def step_hwui(arch, out):
 STEPS = {"sysroot": step_sysroot, "builtins": step_builtins, "bionic": step_bionic,
          "libcxx": step_libcxx, "aosp": step_aosp, "tests": step_tests,
          "linker-tests": step_linker_tests, "binder-tests": step_binder_tests,
-         "art": step_art, "binder": step_binder, "hwui": step_hwui}
+         "art": step_art, "binder": step_binder, "hwui": step_hwui, "input": step_input}
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--arch", default="x64", choices=ARCH)
-    ap.add_argument("steps", nargs="*", default=[s for s in STEPS if s not in ("art", "binder", "hwui")])
+    ap.add_argument("steps", nargs="*", default=[s for s in STEPS if s not in ("art", "binder", "hwui", "input")])
     args = ap.parse_args()
     out = ROOT / "out" / "guest" / args.arch
     out.mkdir(parents=True, exist_ok=True)

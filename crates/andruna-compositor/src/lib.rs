@@ -26,6 +26,8 @@ pub mod compositor;
 pub mod config;
 pub mod geom;
 pub mod input;
+pub mod input_channel;
+pub mod inputmsg;
 pub mod producer;
 pub mod surface;
 pub mod sys;

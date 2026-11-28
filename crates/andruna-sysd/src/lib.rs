@@ -28,6 +28,7 @@ pub mod binder;
 pub mod diagnostics;
 pub mod events;
 pub mod host;
+pub mod input;
 pub mod l10n;
 pub mod log;
 pub mod packages;
@@ -402,6 +403,17 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         }
         None => None,
     };
+    // The input services (ADR 0054), beside servicemanager; IME text and
+    // keyboard layout changes from the task windows go to them.
+    if binder.servicemanager_ready() {
+        match input::InputServices::start_from_env(&binder, &layout_root) {
+            Some(Ok(s)) => supervisor
+                .windows()
+                .set_input_services(Some(std::sync::Arc::new(s))),
+            Some(Err(e)) => warn!("inputd_failed", error = e),
+            None => {}
+        }
+    }
 
     let idle = activity.clone();
     std::thread::Builder::new()

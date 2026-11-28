@@ -14,6 +14,9 @@
 //!                   (default %TEMP%\andruna-elf-root)
 //!   --arch x64|arm64  machine of the objects (link only)
 //!   --stubs         bind undefined symbols to ENOSYS stubs (diagnostics)
+//!   --host-fd n=h   give the guest descriptor n for the inherited Windows
+//!                   handle value h: a sequenced-packet pipe end becomes a
+//!                   connected socket (an InputChannel end, ADR 0053)
 //!   --prop k=v      define system property k for the guest (repeatable;
 //!                   the host sets these up, as sysd sets
 //!                   servicemanager.ready for processes it starts)
@@ -30,6 +33,7 @@ struct Opts {
     config: Config,
     root: Option<PathBuf>,
     props: Vec<(String, String)>,
+    host_fds: Vec<(i32, usize)>,
     rest: Vec<String>,
 }
 
@@ -42,6 +46,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     }
     let mut root = None;
     let mut props = vec![];
+    let mut host_fds = vec![];
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -64,6 +69,14 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                 };
             }
             "--stubs" => config.unresolved_stubs = true,
+            "--host-fd" => {
+                i += 1;
+                let kv = args.get(i).ok_or("--host-fd needs n=handle")?;
+                let (n, h) = kv.split_once('=').ok_or("--host-fd needs n=handle")?;
+                let n = n.parse().map_err(|_| "--host-fd: bad descriptor")?;
+                let h = h.parse().map_err(|_| "--host-fd: bad handle")?;
+                host_fds.push((n, h));
+            }
             "--prop" => {
                 i += 1;
                 let kv = args.get(i).ok_or("--prop needs name=value")?;
@@ -78,6 +91,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         config,
         root,
         props,
+        host_fds,
         rest: args[i..].to_vec(),
     })
 }
@@ -133,6 +147,18 @@ fn cmd_run(args: &[String]) -> Result<i32, String> {
         .collect();
     andruna_lx::properties::define(&props);
     init_lx(o.root)?;
+    for &(n, h) in &o.host_fds {
+        // SAFETY: the parent made this handle inheritable for this process
+        // and named it on the command line; only this descriptor owns it.
+        let owned = unsafe {
+            std::os::windows::io::FromRawHandle::from_raw_handle(h as *mut core::ffi::c_void)
+        };
+        let fd = andruna_lx::hostsock::adopt_handle(owned, false, n as usize)
+            .map_err(|e| format!("--host-fd {n}: errno {}", e.0))?;
+        if fd != n {
+            return Err(format!("--host-fd {n}: descriptor in use"));
+        }
+    }
     let name = Path::new(&exe)
         .file_name()
         .map(|f| f.to_string_lossy().into_owned())

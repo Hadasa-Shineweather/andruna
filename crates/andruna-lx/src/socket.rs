@@ -1043,6 +1043,31 @@ pub fn socketpair(domain: i32, ty: i32, protocol: i32) -> SysResult<[i32; 2]> {
     }
 }
 
+/// A connected pair of socket objects outside the descriptor table, for
+/// the host's bridges ([`crate::hostsock`]): one end is installed for the
+/// guest, the host keeps the other.
+pub(crate) fn pair_objects(ty: i32) -> (Socket, Socket) {
+    let (a, b) = (Inner::new(ty), Inner::new(ty));
+    lock(&a.state).peer = Some(Peer {
+        rx: b.rx.clone(),
+        name: None,
+        sink: None,
+    });
+    lock(&b.state).peer = Some(Peer {
+        rx: a.rx.clone(),
+        name: None,
+        sink: None,
+    });
+    (Socket { inner: a }, Socket { inner: b })
+}
+
+impl Socket {
+    /// The socket's inode number (its identity while it is open).
+    pub fn ino(&self) -> u64 {
+        self.inner.ino
+    }
+}
+
 /// The socket behind `fd`, with its description.
 pub fn socket_of(fd: i32) -> SysResult<Arc<OpenFile>> {
     let f = FDS.get(fd)?;

@@ -1,0 +1,22 @@
+[package]
+name = "andruna-seqpacket"
+description = "Sequenced-packet channels between processes on message-mode named pipes: the transport of InputChannel (ADR 0053)."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+]
+
+[lints]
+workspace = true

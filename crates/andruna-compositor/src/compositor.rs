@@ -111,6 +111,13 @@ pub enum Event {
     Destroyed {
         window: WindowId,
     },
+    /// A reply from the app on the window's `InputChannel` (ADR 0053):
+    /// finished signals with their latency, frame timelines, or the app
+    /// closing its end.
+    InputReply {
+        window: WindowId,
+        reply: crate::input_channel::Reply,
+    },
     /// The producer of a surface (through the window's channel) presented
     /// a buffer of a new size or orientation; the first one of a surface
     /// is its first frame. `at_ns` is when the compositor applied it, on
@@ -156,6 +163,12 @@ enum Cmd {
     SetImeCaret(WindowId, Rect),
     FinishComposition(WindowId),
     AttachInput(WindowId, Box<InputPublisher>),
+    OfferInputChannel {
+        window: WindowId,
+        process: Option<usize>,
+        reply: Sender<io::Result<()>>,
+    },
+    CreateInputChannel(WindowId, Sender<io::Result<andruna_seqpacket::SeqPacket>>),
     SetClientSize(WindowId, Size),
     Maximize(WindowId, bool),
     Close(WindowId),
@@ -345,6 +358,31 @@ impl Compositor {
         self.send(Cmd::FinishComposition(w))
     }
 
+    /// Gives the window an `InputChannel` (ADR 0053) and sends the app's
+    /// end on the window's channel ([`Compositor::attach_input`]) as
+    /// [`SurfaceMessage::InputChannel`], duplicated into `process` (a
+    /// process handle with `PROCESS_DUP_HANDLE`; `None`: this process).
+    /// Key, motion and focus events then go to the app as Android's
+    /// `InputMessage`s for libinput's `InputConsumer`; IME events still
+    /// come out as [`Event::Input`] (they belong to the input method
+    /// service). Replies come out as [`Event::InputReply`].
+    pub fn offer_input_channel(&self, window: WindowId, process: Option<usize>) -> io::Result<()> {
+        self.call(|reply| Cmd::OfferInputChannel {
+            window,
+            process,
+            reply,
+        })?
+    }
+
+    /// Gives the window an `InputChannel` and returns the app's end, for a
+    /// host that passes it on itself (an inherited handle, Binder).
+    pub fn create_input_channel(
+        &self,
+        window: WindowId,
+    ) -> io::Result<andruna_seqpacket::SeqPacket> {
+        self.call(|reply| Cmd::CreateInputChannel(window, reply))?
+    }
+
     /// Delivers the window's input through a channel instead of
     /// [`Event::Input`]. The channel also carries the window's
     /// configuration and the surface handshake ([`crate::producer`]): the
@@ -423,6 +461,9 @@ struct Win {
     high_surrogate: Option<u16>,
     composing: bool,
     publisher: Option<Box<InputPublisher>>,
+    /// The window's `InputChannel` (ADR 0053); takes key, motion and focus
+    /// events from the window channel when set.
+    input_channel: Option<Box<crate::input_channel::InputChannelPublisher>>,
     /// Wakes the compositor thread when the app sends on the channel.
     watch: Option<EventWatch>,
     /// Surfaces whose producer presented at least once.
@@ -688,6 +729,40 @@ fn command(c: Cmd) {
             // Anything the app sent before the watch existed.
             drain_channels();
         }
+        Cmd::OfferInputChannel {
+            window,
+            process,
+            reply,
+        } => {
+            let r = (|| {
+                let app = new_input_channel(window)?;
+                let value = app.duplicate_into(
+                    process.map_or_else(current_process, |p| p as *mut core::ffi::c_void),
+                    false,
+                )?;
+                let sent = with_window(window, |_, win| match win.publisher.as_ref() {
+                    Some(p) => p
+                        .send_surface(SurfaceMessage::InputChannel {
+                            handle: value as u64,
+                        })
+                        .map_err(|e| io::Error::other(e.to_string())),
+                    None => Err(io::Error::other("the window has no app channel")),
+                })
+                .unwrap_or_else(|| Err(io::Error::other("no such window")));
+                if sent.is_err() && process.is_none() {
+                    // Not delivered: the copy in this process is closed again.
+                    // SAFETY: the duplicate made above, owned by nobody else.
+                    drop(unsafe {
+                        <std::os::windows::io::OwnedHandle as std::os::windows::io::FromRawHandle>::from_raw_handle(value as *mut _)
+                    });
+                }
+                sent
+            })();
+            let _ = reply.send(r);
+        }
+        Cmd::CreateInputChannel(window, reply) => {
+            let _ = reply.send(new_input_channel(window));
+        }
         Cmd::SetClientSize(w, size) => {
             if let Some(h) = with_window(w, |_, win| win.hwnd) {
                 win::set_client_size(h, size);
@@ -874,6 +949,7 @@ fn create_window(spec: WindowSpec) -> io::Result<WindowId> {
                 high_surrogate: None,
                 composing: false,
                 publisher: None,
+                input_channel: None,
                 watch: None,
                 presented: Vec::new(),
                 caption: None,
@@ -1114,6 +1190,17 @@ fn drain_channels() {
 /// Reads finished replies and surface messages from the window's app.
 fn drain_channel(s: &State, w: &mut Win) {
     let now = clock::uptime_ns();
+    if let Some(c) = w.input_channel.as_mut() {
+        for reply in c.take_replies() {
+            emit(
+                s,
+                Event::InputReply {
+                    window: w.id,
+                    reply,
+                },
+            );
+        }
+    }
     let Some(p) = w.publisher.as_mut() else {
         return;
     };
@@ -1172,9 +1259,49 @@ fn presented(s: &State, w: &mut Win, sid: SurfaceId, width: u32, height: u32, bo
     );
 }
 
+fn current_process() -> *mut core::ffi::c_void {
+    // The pseudo handle of this process (GetCurrentProcess).
+    -1isize as *mut core::ffi::c_void
+}
+
+/// A new `InputChannel` pair for the window: the dispatcher's end goes to
+/// the window, the app's end is returned.
+fn new_input_channel(window: WindowId) -> io::Result<andruna_seqpacket::SeqPacket> {
+    let (disp, app) = andruna_seqpacket::SeqPacket::pair()?;
+    let thread = win::current_thread_id();
+    let waker: Box<dyn Fn() + Send + Sync> = Box::new(move || {
+        win::post_thread(thread, WM_APP_CHANNEL);
+    });
+    let p = crate::input_channel::InputChannelPublisher::new(disp, Some(waker))?;
+    with_window(window, |_, win| {
+        win.input_channel = Some(Box::new(p));
+    })
+    .ok_or_else(|| io::Error::other("no such window"))?;
+    Ok(app)
+}
+
 /// Delivers an input event to the window's app.
 fn deliver(s: &State, w: &mut Win, event: InputEvent) {
     let now = clock::uptime_ns();
+    if let Some(c) = w.input_channel.as_mut() {
+        if matches!(event, InputEvent::Ime(_)) {
+            // For the input method service, which talks to the focused
+            // editor's InputConnection (not the window's channel).
+            emit(
+                s,
+                Event::Input {
+                    window: w.id,
+                    event,
+                    delivered_ns: now,
+                },
+            );
+        } else {
+            // A full or closed channel drops the event, as Android's
+            // dispatcher drops events for an unresponsive window.
+            let _ = c.publish(&event, now);
+        }
+        return;
+    }
     if let Some(p) = w.publisher.as_mut() {
         if p.publish(event, now).is_ok() {
             drain_channel(s, w);

@@ -41,6 +41,7 @@ name = "andruna-compositor"
 version = "0.1.0"
 dependencies = [
  "andruna-gles",
+ "andruna-seqpacket",
  "windows",
  "windows-numerics",
 ]
@@ -85,6 +86,7 @@ dependencies = [
 name = "andruna-lx"
 version = "0.1.0"
 dependencies = [
+ "andruna-seqpacket",
  "windows",
 ]
 
@@ -110,6 +112,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "andruna-seqpacket"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "andruna-sysd"
 version = "0.1.0"
 dependencies = [
@@ -118,6 +127,7 @@ dependencies = [
  "andruna-ipc",
  "andruna-lx",
  "andruna-pkg",
+ "andruna-seqpacket",
  "windows",
 ]
 

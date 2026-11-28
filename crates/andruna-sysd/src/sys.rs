@@ -96,6 +96,14 @@ pub fn make_std_handles_private() {
     }
 }
 
+/// The size of the primary display in pixels (at least 1 x 1).
+pub fn primary_display_size() -> (i32, i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+    // SAFETY: no preconditions.
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    (w.max(1), h.max(1))
+}
+
 /// The primary language id of the user's UI language (`LANG_*`).
 pub fn ui_primary_language() -> u16 {
     // SAFETY: no preconditions.

@@ -10,6 +10,9 @@ publish.workspace = true
 [lib]
 crate-type = ["staticlib", "rlib"]
 
+[dependencies]
+andruna-seqpacket = { path = "../andruna-seqpacket" }
+
 [dependencies.windows]
 version = "0.62"
 features = [

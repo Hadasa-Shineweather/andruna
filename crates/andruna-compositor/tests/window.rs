@@ -545,3 +545,109 @@ fn app_user_model_id_icon_and_focus() {
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The window's `InputChannel` (ADR 0053) from the compositor thread:
+/// offered on the window channel, taken by the app side, key messages
+/// through the window's message loop arrive as Android `InputMessage`s,
+/// the app's finished replies come back as `Event::InputReply`, and text
+/// without a key (IME) stays an `Event::Input` for the input method
+/// service.
+#[test]
+fn input_channel_carries_input_messages() {
+    use andruna_compositor::channel::{InputChannel, InputPublisher};
+    use andruna_compositor::input_channel::Reply;
+    use andruna_compositor::inputmsg::{self, Message};
+    use andruna_compositor::producer::Connection;
+
+    let _g = desktop();
+    let (c, rx) = Compositor::start().expect("compositor");
+    let w = c
+        .create_window(WindowSpec {
+            title: "Andruna input channel test".into(),
+            client_size: Some(Size::new(400, 300)),
+            ..Default::default()
+        })
+        .expect("window");
+    config_of(&rx, w).expect("configuration");
+    let (comp_end, app_end) = InputChannel::pair(64 * 1024).unwrap();
+    c.attach_input(w, InputPublisher::new(comp_end)).unwrap();
+    let conn = Connection::from_channel(app_end).unwrap();
+    c.offer_input_channel(w, None).unwrap();
+    let h = conn
+        .take_input_channel(Duration::from_secs(3))
+        .expect("input channel on the window channel");
+    let app = andruna_seqpacket::SeqPacket::from_handle(h).unwrap();
+
+    let hwnd = win::Hwnd(c.native_window(w).unwrap().unwrap());
+    const WM_KEYDOWN: u32 = 0x100;
+    const WM_KEYUP: u32 = 0x101;
+    const WM_CHAR: u32 = 0x102;
+    let post = |m: u32, wp: usize, lp: isize| inject::post(hwnd, m, wp, lp).unwrap();
+    let posted = clock::uptime_ns();
+    post(WM_KEYDOWN, 0x41, inject::key_lparam(0x1E, true));
+    post(WM_KEYUP, 0x41, inject::key_lparam(0x1E, false));
+    post(WM_CHAR, 0xD83D, 1);
+    post(WM_CHAR, 0xDE00, 1);
+
+    let mut keys = Vec::new();
+    while keys.len() < 2 {
+        let b = app.recv(Some(Duration::from_secs(3))).expect("key message");
+        let at = clock::uptime_ns();
+        match inputmsg::decode(&b).unwrap() {
+            Message::Key { seq, body } => {
+                keys.push((body.action, body.key_code, body.scan_code, at - posted));
+                let f = Message::Finished {
+                    seq,
+                    handled: true,
+                    consume_time: at,
+                };
+                app.send(&inputmsg::encode(&f), andruna_seqpacket::Send::Block)
+                    .unwrap();
+            }
+            // Focus and touch mode come first when the window is focused.
+            Message::Focus { seq, .. } | Message::TouchMode { seq, .. } => {
+                let f = Message::Finished {
+                    seq,
+                    handled: false,
+                    consume_time: at,
+                };
+                app.send(&inputmsg::encode(&f), andruna_seqpacket::Send::Block)
+                    .unwrap();
+            }
+            m => panic!("unexpected {m:?}"),
+        }
+    }
+    assert_eq!(
+        (keys[0].0, keys[0].1, keys[0].2),
+        (key::ACTION_DOWN, keycode::A, 30)
+    );
+    assert_eq!((keys[1].0, keys[1].1), (key::ACTION_UP, keycode::A));
+    println!(
+        "posted key message to InputMessage in the app's end: {:.3} ms",
+        keys[0].3 as f64 / 1e6
+    );
+    let mut finished = 0;
+    let mut ime = None;
+    wait_for(&rx, Duration::from_secs(3), |e| {
+        match e {
+            Event::InputReply {
+                reply: Reply::Finished { handled: true, .. },
+                ..
+            } => finished += 1,
+            Event::Input {
+                event: InputEvent::Ime(i),
+                ..
+            } => ime = Some(i.clone()),
+            _ => {}
+        }
+        (finished >= 2 && ime.is_some()).then_some(())
+    });
+    assert_eq!(finished, 2);
+    assert_eq!(
+        ime,
+        Some(andruna_compositor::input::ImeEvent::Commit {
+            text: "\u{1F600}".into()
+        })
+    );
+    c.close(w).unwrap();
+}

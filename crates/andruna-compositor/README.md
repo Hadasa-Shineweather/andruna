@@ -16,7 +16,9 @@ and [ADR 0032](../../docs/decisions/0032-surfaces-and-input-across-processes.md)
 | `surface` | **The interface for andruna-gles**: `NativeSurface`, the producer side of a surface (an `ANativeWindow`'s swap chain) |
 | `producer` | The app process's end of a window channel: surfaces handed over by the compositor (`RemoteSurface`, an `andruna_gles` `WindowTarget` with the `gles` feature), configuration, input ([ADR 0047](../../docs/decisions/0047-surface-handshake-on-the-window-channel.md)) |
 | `vsync` | `VsyncSource`: compositor clock ticks as vsync events, one per refresh period on the frames' target present times |
-| `wire`, `channel` | The input message format and the shared-memory input channel (until `InputChannel` over Binder) |
+| `wire`, `channel` | The window channel: its message format and shared-memory transport (surface handshake; input for windows without an `InputChannel`) |
+| `inputmsg`, `input_channel` | Android's `InputMessage` (layout of `InputTransport.h`) and the dispatcher's end of a window's `InputChannel` on a sequenced-packet pipe ([ADR 0053](../../docs/decisions/0053-inputchannel-on-message-pipes.md)) |
+| `input::devices` | The input devices the compositor reports, for the system `input` service ([ADR 0054](../../docs/decisions/0054-interim-input-services.md)) |
 | `clock` | Timestamps on `CLOCK_MONOTONIC`, as andruna-lx defines it |
 | `sys` | All `unsafe` Windows API wrappers |
 

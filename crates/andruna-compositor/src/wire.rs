@@ -44,6 +44,9 @@
 //! - configuration (8, compositor to app): u32 changes, i32 width_px,
 //!   i32 height_px (the content area), u32 density_dpi, i32 width_dp,
 //!   i32 height_dp, i32 orientation, i64 vsync_period_ns
+//! - input channel (9, compositor to app): u64 handle (the app's end of
+//!   the window's `InputChannel`, a sequenced-packet pipe already
+//!   duplicated into the app process and owned by the app; ADR 0053)
 //! - presented (0x82, app to compositor): u64 surface, u32 width,
 //!   u32 height, u8 flags (bit 0: bottom-up content, as OpenGL renders)
 
@@ -67,6 +70,7 @@ const KIND_ATTACH: u16 = 5;
 const KIND_RESIZE: u16 = 6;
 const KIND_DETACH: u16 = 7;
 const KIND_CONFIGURATION: u16 = 8;
+const KIND_INPUT_CHANNEL: u16 = 9;
 const KIND_PRESENTED: u16 = 0x82;
 
 /// The window configuration an app process gets with each change (a
@@ -111,6 +115,12 @@ pub enum SurfaceMessage {
         surface: u64,
     },
     Configuration(WireConfiguration),
+    /// The window's `InputChannel` (ADR 0053): `handle` is the app's end,
+    /// valid in the app process and owned by it. Input events then arrive
+    /// there as `InputMessage`s instead of on this channel.
+    InputChannel {
+        handle: u64,
+    },
     /// The producer presented a buffer of this size; `bottom_up` content
     /// (OpenGL row order) is shown flipped. Sent on the first present and
     /// whenever one of the values changes.
@@ -250,6 +260,7 @@ pub fn encode(msg: &Message) -> Vec<u8> {
                 SurfaceMessage::Resize { .. } => KIND_RESIZE,
                 SurfaceMessage::Detach { .. } => KIND_DETACH,
                 SurfaceMessage::Configuration(_) => KIND_CONFIGURATION,
+                SurfaceMessage::InputChannel { .. } => KIND_INPUT_CHANNEL,
                 SurfaceMessage::Presented { .. } => KIND_PRESENTED,
             });
             0
@@ -332,6 +343,7 @@ fn encode_surface(w: &mut W, m: &SurfaceMessage) {
             w.u32(height);
         }
         SurfaceMessage::Detach { surface } => w.u64(surface),
+        SurfaceMessage::InputChannel { handle } => w.u64(handle),
         SurfaceMessage::Configuration(c) => {
             w.u32(c.changes);
             w.i32(c.width_px);
@@ -478,6 +490,7 @@ pub fn decode(buf: &[u8]) -> Result<Message, DecodeError> {
             height: r.u32()?,
         }),
         KIND_DETACH => Message::Surface(SurfaceMessage::Detach { surface: r.u64()? }),
+        KIND_INPUT_CHANNEL => Message::Surface(SurfaceMessage::InputChannel { handle: r.u64()? }),
         KIND_CONFIGURATION => Message::Surface(SurfaceMessage::Configuration(WireConfiguration {
             changes: r.u32()?,
             width_px: r.i32()?,
@@ -658,6 +671,7 @@ mod tests {
                 height: 600,
             }),
             Message::Surface(SurfaceMessage::Detach { surface: 7 }),
+            Message::Surface(SurfaceMessage::InputChannel { handle: 0x5678 }),
             Message::Surface(SurfaceMessage::Configuration(WireConfiguration {
                 changes: 0x480,
                 width_px: 400,

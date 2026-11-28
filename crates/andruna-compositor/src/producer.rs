@@ -31,7 +31,12 @@
 //!    ── Detach {surface} ──────────────────►  RemoteSurface::is_open false
 //! ```
 //!
-//! Input events arrive on the same channel; each gets a finished reply
+//! The compositor can also send the window's `InputChannel`
+//! (`Compositor::offer_input_channel`, ADR 0053): `InputChannel {handle}`,
+//! taken with [`Connection::take_input_channel`]; key, motion and focus
+//! events then go there as Android's `InputMessage`s.
+//!
+//! Otherwise input events arrive on the same channel; each gets a finished reply
 //! (from the handler set with [`Connection::set_input_handler`], else
 //! "not handled").
 //!
@@ -68,6 +73,8 @@ struct State {
     /// Configurations received so far.
     configs: u64,
     input: Option<InputHandler>,
+    /// The window's `InputChannel` end (ADR 0053), until taken.
+    input_channel: Option<std::os::windows::io::OwnedHandle>,
     /// The channel failed (corrupted or closed); nothing more arrives.
     broken: bool,
 }
@@ -144,6 +151,15 @@ impl Inner {
                 st.config = Some(c);
                 st.configs += 1;
             }
+            Message::Surface(SurfaceMessage::InputChannel { handle }) => {
+                // SAFETY: the compositor duplicated this handle into this
+                // process for us; nothing else owns it.
+                let h = unsafe {
+                    std::os::windows::io::FromRawHandle::from_raw_handle(handle as usize as *mut _)
+                };
+                // A later channel replaces an earlier one (closing it).
+                self.lock().input_channel = Some(h);
+            }
             // Sent by apps, not to them.
             Message::Surface(SurfaceMessage::Presented { .. }) | Message::Finished { .. } => {}
             Message::Event { seq, event } => {
@@ -191,6 +207,7 @@ impl Connection {
                 config: None,
                 configs: 0,
                 input: None,
+                input_channel: None,
                 broken: false,
             }),
             changed: Condvar::new(),
@@ -263,6 +280,34 @@ impl Connection {
     /// as not handled).
     pub fn set_input_handler(&self, h: Option<InputHandler>) {
         self.inner.lock().input = h;
+    }
+
+    /// The window's `InputChannel` end (ADR 0053), waiting up to
+    /// `timeout` for the compositor to send it. The caller owns the
+    /// handle: in a guest process it becomes a socket descriptor
+    /// (`andruna_lx::hostsock::adopt_handle`) for the framework's
+    /// `InputEventReceiver`.
+    pub fn take_input_channel(
+        &self,
+        timeout: Duration,
+    ) -> Option<std::os::windows::io::OwnedHandle> {
+        let end = Instant::now() + timeout;
+        let mut st = self.inner.lock();
+        loop {
+            if let Some(h) = st.input_channel.take() {
+                return Some(h);
+            }
+            let left = end.checked_duration_since(Instant::now())?;
+            if st.broken {
+                return None;
+            }
+            st = self
+                .inner
+                .changed
+                .wait_timeout(st, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
     }
 
     /// False once the channel failed (the compositor went away or the
