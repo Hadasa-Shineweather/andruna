@@ -52,7 +52,7 @@ public sealed class NoticesViewModel : ObservableObject
 
     public bool IsLoading => State == NoticesState.Loading;
 
-    /// <summary>True when <see cref="Text"/> holds the notices; the file can then also be opened outside the app.</summary>
+    /// <summary>True when <see cref="Text"/> holds the notices.</summary>
     public bool IsLoaded => State == NoticesState.Loaded;
 
     /// <summary>The notices, with line endings as in the file. Empty unless loaded.</summary>

@@ -54,7 +54,8 @@ andruna-launch starts it with `--background` after it started an app.
 - **Install dialog** (P-10, P-12): sysd reads and verifies the file
   (InspectPackage); the dialog shows icon, label, version (new or update
   from which version), the signing certificate's SHA-256 and the requested
-  permissions (sensitive ones first, with plain descriptions), then installs
+  permissions (sensitive ones first, with plain descriptions; only the
+  list scrolls, the header and the buttons stay in place), then installs
   (InstallPackage) with progress and offers "Open". Refusals (bad
   signature, other signer, processor, Android version, downgrade) are
   explained. The manager parses nothing itself (04-security.md).
@@ -73,8 +74,10 @@ andruna-launch starts it with `--background` after it started an app.
   the logs, no app data.
 - **Settings** (M-5, M-6): language (Windows, Hebrew, English), theme
   (Windows, light, dark), About with version, architecture, service state and
-  third-party notices. A language change asks for a restart, after which the
-  whole window, including the frame, is laid out right to left for Hebrew.
+  third-party notices. While the page is shown the service state is asked
+  every second without starting sysd, so a stopped, restarted or failing
+  sysd shows at once; the probing stops when the page is left. A language
+  change asks for a restart, after which the whole window, including the frame, is laid out right to left for Hebrew.
 - **Third-party notices** (M-6): opened from About; shows
   `THIRD_PARTY_NOTICES.txt` from the app folder in a read-only monospace
   text box that stays left to right in Hebrew. A missing or unreadable file

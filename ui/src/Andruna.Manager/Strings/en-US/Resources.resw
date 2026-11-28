@@ -249,9 +249,6 @@
   <data name="NoticesTitle" xml:space="preserve">
     <value>Third-party notices</value>
   </data>
-  <data name="NoticesOpenExternally" xml:space="preserve">
-    <value>Open in text editor</value>
-  </data>
   <data name="NoticesLoading" xml:space="preserve">
     <value>Loading the notices</value>
   </data>

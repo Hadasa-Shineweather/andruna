@@ -8,6 +8,9 @@ namespace Andruna.Manager.Pages;
 
 public sealed partial class SettingsPage : Page
 {
+    private CancellationTokenSource? _watch;
+    private Window? _watchedWindow;
+
     public SettingsPage()
     {
         Vm = new SettingsViewModel(
@@ -19,15 +22,57 @@ public sealed partial class SettingsPage : Page
             Loc.Strings);
         Vm.ThemeChanged += (_, theme) => App.MainWindow?.ApplyTheme(theme);
         InitializeComponent();
+
+        // The service state stays current while the page is shown, and only then.
+        Loaded += (_, _) => StartWatch();
+        Unloaded += (_, _) => StopWatch();
     }
 
     public SettingsViewModel Vm { get; }
 
-    protected override async void OnNavigatedTo(NavigationEventArgs e)
+    protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
-        base.OnNavigatedTo(e);
-        await Vm.LoadServiceInfoAsync();
+        StopWatch();
+        base.OnNavigatedFrom(e);
     }
+
+    private async void StartWatch()
+    {
+        StopWatch();
+        var watch = new CancellationTokenSource();
+        _watch = watch;
+
+        // A closed window does not always unload its page; without this the
+        // probes would keep sysd running after the window is gone.
+        _watchedWindow = App.MainWindow;
+        if (_watchedWindow is not null)
+        {
+            _watchedWindow.Closed += OnWindowClosed;
+        }
+
+        try
+        {
+            await Vm.WatchServiceAsync(SettingsViewModel.ServiceWatchInterval, watch.Token);
+        }
+        finally
+        {
+            watch.Dispose();
+        }
+    }
+
+    private void StopWatch()
+    {
+        if (_watchedWindow is not null)
+        {
+            _watchedWindow.Closed -= OnWindowClosed;
+            _watchedWindow = null;
+        }
+
+        _watch?.Cancel();
+        _watch = null;
+    }
+
+    private void OnWindowClosed(object sender, WindowEventArgs args) => StopWatch();
 
     private void OnRestartClick(object sender, RoutedEventArgs e) => App.Restart();
 

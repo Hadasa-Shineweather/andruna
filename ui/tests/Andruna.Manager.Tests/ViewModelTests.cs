@@ -425,6 +425,64 @@ public sealed class SettingsTests : IDisposable
         Assert.True(vm.HasServiceDetail);
     }
 
+    [Fact]
+    public async Task About_FollowsTheService_WhileWatched_WithoutStartingIt()
+    {
+        var first = FakeSysd.Running();
+        var pipe = first.PipeName;
+        var host = new FakeHost(true, () => false);
+        var client = new SysdClient(pipe, TimeSpan.FromMilliseconds(200), TimeSpan.FromSeconds(1));
+        var vm = new SettingsViewModel(
+            new SettingsStore(Path.Combine(_dir, "m.json")),
+            new ManagerSettings(),
+            AppLanguage.System,
+            new AppIdentity("0.1.0", "x64"),
+            new ServiceConnection(client, host, TimeSpan.FromMilliseconds(50)),
+            Strings);
+        using var cts = new CancellationTokenSource();
+        var watch = vm.WatchServiceAsync(TimeSpan.FromMilliseconds(50), cts.Token);
+
+        async Task Eventually(string text)
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (vm.ServiceText != text && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(20);
+            }
+
+            Assert.Equal(text, vm.ServiceText);
+        }
+
+        // Running, then sysd stops: the probe shows it stopped and does not start it.
+        await Eventually("AboutServiceRunningFormat:0.1.0");
+        await first.DisposeAsync();
+        await Eventually("ServiceNotRunningTitle");
+        Assert.Equal("ServiceNotRunningMessage", vm.ServiceDetail);
+        Assert.Equal(0, host.StartCalls);
+
+        // A sysd that answers with an error, then one that works again.
+        await using var second = new FakeSysd(
+            (id, _) => TestWire.Encode(new SysdResponse.Error(SysdErrorCode.Internal, "broken"), id), pipe);
+        await Eventually("ServiceErrorTitle");
+        Assert.Equal("SysdErrorInternal", vm.ServiceDetail);
+        second.Handler = (id, req) => FakeSysd.Answer(id, req, []);
+        await Eventually("AboutServiceRunningFormat:0.1.0");
+        Assert.Equal("AboutServiceStatusFormat:0:01:01|0|4321", vm.ServiceDetail);
+
+        // Leaving the page ends the watch; no request follows.
+        cts.Cancel();
+        await watch.WaitAsync(TimeSpan.FromSeconds(5));
+        var late = 0;
+        second.Handler = (id, req) =>
+        {
+            Interlocked.Increment(ref late);
+            return FakeSysd.Answer(id, req, []);
+        };
+        await Task.Delay(300);
+        Assert.Equal(0, Volatile.Read(ref late));
+        Assert.Equal(0, host.StartCalls);
+    }
+
     [Theory]
     [InlineData(0UL, "0:00:00")]
     [InlineData(59_999UL, "0:00:59")]
