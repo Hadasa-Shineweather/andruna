@@ -15,7 +15,7 @@ Owner: `installer/`, `tests/e2e/`. Decision: [ADR 0043](../../decisions/0043-run
 | Build pipeline collects or builds the ART root, honest failure | `installer/build.ps1`: given folders, `ANDRUNA_ART_ROOT_<ARCH>` / `ANDRUNA_ANGLE_DIR_<ARCH>` / `ANDRUNA_GLES_DIR_<ARCH>`, or `out\...`; `-BuildRuntime` builds a missing one; checks completeness and ELF/PE machine; fails with the command to run |
 | Installer size recorded | Below |
 | E2E test, scripted and repeatable | `tests/e2e/run.ps1`: every step passes on x64 (below) |
-| CI builds the installer with the runtime for both architectures | `.github/workflows/installer.yml`: ART roots (arm64 cross-built), ANGLE, GLES stubs, unsigned installer as an artifact; green on run 46090425548 (168.5 MiB, before the GLES stubs) |
+| CI builds the installer with the runtime for both architectures | `.github/workflows/installer.yml`: ART roots (arm64 cross-built), ANGLE, GLES stubs, unsigned installer as an artifact; green on run 46090425548 (168.5 MiB, before the GLES stubs) and run 46190395413 (with them) |
 
 ## Inputs of the local build
 
@@ -42,8 +42,8 @@ Owner: `installer/`, `tests/e2e/`. Decision: [ADR 0043](../../decisions/0043-run
 | ART root as built (x64, Conscrypt and tzdata, no boot image) | 344.7 MiB |
 | ART root staged (debug sections stripped) | 72.8 MiB |
 | ART root as built / staged (arm64) | 367.5 MiB / 74.8 MiB |
-| Staged folder (manager self-contained, sysd, launcher, andruna-app, art, angle, gles) | x64 283.2 MiB, arm64 296.5 MiB |
-| **Final installer, x64 and arm64, signed** | **171.4 MiB** |
+| Staged folder (manager self-contained, sysd, launcher, andruna-app, art, angle, gles) | x64 294.4 MiB, arm64 307.9 MiB |
+| **Final installer, x64 and arm64, signed** | **176.4 MiB** |
 | Installer, x64 only | 98.8 MiB |
 | Installed (x64, with the boot image) | 328.2 MiB |
 | Boot image written at install (x64, 15 files) | 45.4 MiB |
@@ -55,8 +55,8 @@ The final installer is `C:\dev\andruna\out\installer\Andruna-0.1.0-setup-arm64-x
 
 | | Time |
 | --- | ---: |
-| dex2oat of the boot image at install (sysd log, 6 runs) | 1.5 s, 2.3 s, 2.7 s, 2.5 s, 8.1 s, 3.0 s |
-| Silent install, whole (6 runs; the last three with the two-architecture installer) | 8.4 s, 65.0 s, 14.3 s, 15.6 s, 51.9 s, 38.2 s |
+| dex2oat of the boot image at install (sysd log, 7 runs) | 1.5 s, 2.3 s, 2.7 s, 2.5 s, 8.1 s, 3.0 s, 2.5 s |
+| Silent install, whole (7 runs; the last four with the two-architecture installer) | 8.4 s, 65.0 s, 14.3 s, 15.6 s, 51.9 s, 38.2 s, 25.9 s |
 | `andrunaRuntime` grant on the install folder | 4 ms |
 | Install of e2e.apk (dex2oat included) | 0.4 to 0.6 s |
 | Install of the fixture APK | 0.8 to 1.7 s |
