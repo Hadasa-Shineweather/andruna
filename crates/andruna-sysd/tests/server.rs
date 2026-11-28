@@ -30,16 +30,21 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> Self {
-        Self::make(name, false).expect("no app host needed")
+        Self::make(name, false, true).expect("no app host needed")
+    }
+
+    /// A sysd started without `--test-dialogs`, as in the product.
+    fn without_test_dialogs(name: &str) -> Self {
+        Self::make(name, false, false).expect("no app host needed")
     }
 
     /// A fixture whose supervisor starts andruna-app with the ART root;
     /// `None` (skipped) without them.
     fn with_apps(name: &str) -> Option<Self> {
-        Self::make(name, true)
+        Self::make(name, true, true)
     }
 
-    fn make(name: &str, apps: bool) -> Option<Self> {
+    fn make(name: &str, apps: bool, test_dialogs: bool) -> Option<Self> {
         let instance = format!("t{}-{name}", std::process::id());
         let root = std::env::temp_dir().join(format!("andruna-sysd-{instance}"));
         let _ = fs::remove_dir_all(&root);
@@ -74,6 +79,7 @@ impl Fixture {
             supervisor,
             store,
             started: Instant::now(),
+            test_dialogs,
         });
         let server = Server::spawn(listener, ctx.clone()).unwrap();
         Some(Self {
@@ -463,6 +469,35 @@ fn a_crashed_host_is_an_event_and_waiters_are_passive() {
         }
         k => panic!("{k:?}"),
     }
+    // The crash dialog waits for the manager (ADR 0070).
+    let mut manager = f.client();
+    match manager
+        .request(&Request::WaitDialog {
+            locale: "en".into(),
+            timeout_ms: 5000,
+        })
+        .unwrap()
+    {
+        Response::Dialogs {
+            dialog: Some(d), ..
+        } => {
+            assert_eq!(d.package, "com.example.crash");
+            match d.body {
+                andruna_ipc::DialogBody::Crash(c) => assert_eq!(c.pid, pid),
+                b => panic!("{b:?}"),
+            }
+            assert_eq!(
+                manager
+                    .request(&Request::FinishDialog {
+                        id: d.id,
+                        choice: andruna_ipc::choice::CRASH_CLOSE,
+                    })
+                    .unwrap(),
+                Response::DialogFinished
+            );
+        }
+        r => panic!("{r:?}"),
+    }
 }
 
 #[test]
@@ -544,6 +579,215 @@ fn missing_functions_are_reported_only_by_hosts() {
             code: ErrorCode::InvalidPackageName,
             ..
         } => {}
+        r => panic!("{r:?}"),
+    }
+}
+
+fn camera() -> andruna_ipc::DialogBody {
+    andruna_ipc::DialogBody::Permission(andruna_ipc::PermissionDialog {
+        group: "android.permission-group.CAMERA".into(),
+        permissions: vec!["android.permission.CAMERA".into()],
+        one_time: true,
+    })
+}
+
+/// The test trigger queues a permission dialog; a manager connection takes
+/// it (passive, as the event stream), reports it shown and answers; the
+/// requester gets the choice and the time until it was shown.
+#[test]
+fn permission_dialog_through_the_pipe() {
+    use andruna_ipc::{Dialog, DialogBody, choice};
+    let f = Fixture::new("dialog");
+    let mut manager = f.client();
+    // Nothing queued: an empty answer after the wait.
+    assert_eq!(
+        manager
+            .request(&Request::WaitDialog {
+                locale: "he-IL".into(),
+                timeout_ms: 0,
+            })
+            .unwrap(),
+        Response::Dialogs {
+            cancelled: vec![],
+            dialog: None
+        }
+    );
+    // The waiting connection does not count as activity.
+    f.wait_counts((0, 0));
+
+    let endpoint = f.endpoint.clone();
+    let requester = std::thread::spawn(move || {
+        let mut c = Client::connect(&endpoint, Duration::from_secs(5)).unwrap();
+        c.request(&Request::RequestDialog {
+            package: "com.example.camera".into(),
+            body: camera(),
+            timeout_ms: 20_000,
+        })
+        .unwrap()
+    });
+    let d: Dialog = match manager
+        .request(&Request::WaitDialog {
+            locale: "he-IL".into(),
+            timeout_ms: 10_000,
+        })
+        .unwrap()
+    {
+        Response::Dialogs {
+            cancelled,
+            dialog: Some(d),
+        } => {
+            assert!(cancelled.is_empty());
+            d
+        }
+        r => panic!("{r:?}"),
+    };
+    // Not installed: the package name is the label, and there is no icon.
+    assert_eq!(d.package, "com.example.camera");
+    assert_eq!(d.label, "com.example.camera");
+    assert_eq!(d.icon_png, "");
+    assert_eq!(d.body, camera());
+    // Only while the requester's connection is open does sysd count it.
+    f.wait_counts((1, 0));
+    assert_eq!(
+        manager.request(&Request::DialogShown { id: d.id }).unwrap(),
+        Response::DialogShownNoted
+    );
+    let refused = |r: Response, want: ErrorCode| match r {
+        Response::Error { code, .. } => assert_eq!(code, want),
+        r => panic!("{r:?}"),
+    };
+    refused(
+        manager
+            .request(&Request::FinishDialog {
+                id: d.id + 100,
+                choice: choice::DENY,
+            })
+            .unwrap(),
+        ErrorCode::UnknownDialog,
+    );
+    refused(
+        manager
+            .request(&Request::FinishDialog {
+                id: d.id,
+                choice: 77,
+            })
+            .unwrap(),
+        ErrorCode::InvalidChoice,
+    );
+    assert_eq!(
+        manager
+            .request(&Request::FinishDialog {
+                id: d.id,
+                choice: choice::ALLOW_ONCE,
+            })
+            .unwrap(),
+        Response::DialogFinished
+    );
+    match requester.join().unwrap() {
+        Response::DialogResult {
+            choice: c,
+            shown_us,
+        } => {
+            assert_eq!(c, choice::ALLOW_ONCE);
+            assert!(shown_us > 0);
+        }
+        r => panic!("{r:?}"),
+    }
+    // Unknown types and bad package names are refused.
+    let mut c = f.client();
+    refused(
+        c.request(&Request::RequestDialog {
+            package: "nodots".into(),
+            body: camera(),
+            timeout_ms: 100,
+        })
+        .unwrap(),
+        ErrorCode::InvalidPackageName,
+    );
+    refused(
+        c.request(&Request::RequestDialog {
+            package: "a.b".into(),
+            body: DialogBody::Unknown(9),
+            timeout_ms: 100,
+        })
+        .unwrap(),
+        ErrorCode::Malformed,
+    );
+}
+
+/// The requester gives up: the manager learns that its dialog was
+/// cancelled; without a manager the request fails with NoDialogHost.
+#[test]
+fn dialog_timeouts() {
+    let f = Fixture::new("dialog-timeout");
+    let mut c = f.client();
+    match c
+        .request(&Request::RequestDialog {
+            package: "a.b".into(),
+            body: camera(),
+            timeout_ms: 300,
+        })
+        .unwrap()
+    {
+        Response::Error { code, .. } => assert_eq!(code, ErrorCode::NoDialogHost),
+        r => panic!("{r:?}"),
+    }
+
+    let endpoint = f.endpoint.clone();
+    let requester = std::thread::spawn(move || {
+        let mut c = Client::connect(&endpoint, Duration::from_secs(5)).unwrap();
+        c.request(&Request::RequestDialog {
+            package: "a.b".into(),
+            body: camera(),
+            timeout_ms: 1500,
+        })
+        .unwrap()
+    });
+    let mut manager = f.client();
+    let id = match manager
+        .request(&Request::WaitDialog {
+            locale: String::new(),
+            timeout_ms: 10_000,
+        })
+        .unwrap()
+    {
+        Response::Dialogs {
+            dialog: Some(d), ..
+        } => d.id,
+        r => panic!("{r:?}"),
+    };
+    match requester.join().unwrap() {
+        Response::Error { code, .. } => assert_eq!(code, ErrorCode::DialogTimedOut),
+        r => panic!("{r:?}"),
+    }
+    assert_eq!(
+        manager
+            .request(&Request::WaitDialog {
+                locale: String::new(),
+                timeout_ms: 10_000,
+            })
+            .unwrap(),
+        Response::Dialogs {
+            cancelled: vec![id],
+            dialog: None
+        }
+    );
+}
+
+/// In the product (no `--test-dialogs`) clients cannot queue dialogs.
+#[test]
+fn request_dialog_needs_the_test_flag() {
+    let f = Fixture::without_test_dialogs("dialog-product");
+    let mut c = f.client();
+    match c
+        .request(&Request::RequestDialog {
+            package: "a.b".into(),
+            body: camera(),
+            timeout_ms: 100,
+        })
+        .unwrap()
+    {
+        Response::Error { code, .. } => assert_eq!(code, ErrorCode::NotPermitted),
         r => panic!("{r:?}"),
     }
 }

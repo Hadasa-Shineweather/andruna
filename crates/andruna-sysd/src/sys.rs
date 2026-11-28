@@ -177,6 +177,42 @@ impl Job {
     }
 }
 
+/// Whether a named mutex exists in this session.
+pub fn mutex_exists(name: &str) -> bool {
+    use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    let w = wide(name);
+    // SAFETY: `w` is a NUL-terminated UTF-16 string that outlives the call;
+    // the returned handle is owned and closed right away.
+    unsafe {
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(w.as_ptr())) {
+            Ok(h) => {
+                drop(OwnedHandle::from_raw_handle(h.0));
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+/// Whether process `pid` still runs. A process this one may not open is
+/// taken as running.
+pub fn process_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::{ERROR_INVALID_PARAMETER, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    // SAFETY: no memory preconditions; the handle is owned at once.
+    let h = match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
+        // SAFETY: a fresh process handle owned by nothing else.
+        Ok(h) => unsafe { OwnedHandle::from_raw_handle(h.0) },
+        Err(e) => return e.code() != ERROR_INVALID_PARAMETER.to_hresult(),
+    };
+    // SAFETY: a valid process handle.
+    let r =
+        unsafe { WaitForSingleObject(windows::Win32::Foundation::HANDLE(h.as_raw_handle()), 0) };
+    r == WAIT_TIMEOUT
+}
+
 /// Lets process `pid` take the foreground, if this process may.
 pub fn allow_foreground(pid: u32) {
     // SAFETY: no memory preconditions.

@@ -72,6 +72,7 @@ impl Fixture {
             supervisor,
             store,
             started: Instant::now(),
+            test_dialogs: false,
         });
         let server = Server::spawn(listener, ctx.clone()).unwrap();
         Self {

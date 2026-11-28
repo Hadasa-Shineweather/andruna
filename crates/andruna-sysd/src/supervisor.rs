@@ -29,6 +29,7 @@ use crate::activity::Activity;
 use crate::apps::bootimage::BootImage;
 use crate::apps::store::{PackageStore, RecordStore};
 use crate::apps::{self, ExitReport, HostConfig, HostProcess, StartContext, StartError};
+use crate::dialogs::Dialogs;
 use crate::events::Events;
 use crate::sys::{self, Job};
 use crate::wm::{TaskSpec, WindowManager};
@@ -80,6 +81,8 @@ pub struct Supervisor {
     activity: Arc<Activity>,
     /// Crash reports go here.
     events: Arc<Events>,
+    /// The crash dialog goes here.
+    dialogs: Arc<Dialogs>,
     /// Set by [`Supervisor::shutdown`]: hosts ending after it did not crash.
     stopping: AtomicBool,
     /// Task windows.
@@ -120,6 +123,7 @@ impl Supervisor {
             exited: Condvar::new(),
             activity,
             events: Arc::new(Events::new()),
+            dialogs: Arc::new(Dialogs::default()),
             stopping: AtomicBool::new(false),
             windows: WindowManager::new(),
             close_wired: AtomicBool::new(false),
@@ -168,6 +172,11 @@ impl Supervisor {
     /// The event stream that host crashes are published to.
     pub fn events(&self) -> &Arc<Events> {
         &self.events
+    }
+
+    /// The system dialogs the manager shows.
+    pub fn dialogs(&self) -> &Arc<Dialogs> {
+        &self.dialogs
     }
 
     /// The package whose host process has this process id.
@@ -452,6 +461,15 @@ impl Supervisor {
                 exit_code: r.exit_code,
                 reason: c.summary.clone(),
             });
+            self.dialogs.post(
+                &r.package,
+                andruna_ipc::DialogBody::Crash(andruna_ipc::CrashDialog {
+                    pid: r.pid,
+                    exit_code: r.exit_code,
+                    reason: c.summary.clone(),
+                }),
+                crate::dialogs::CRASH_TTL,
+            );
         }
         self.exits
             .lock()
@@ -558,6 +576,7 @@ impl Supervisor {
             h.kill();
         }
         self.events.stop();
+        self.dialogs.stop();
         self.job.terminate(1);
         self.windows.shutdown();
     }
