@@ -20,6 +20,8 @@ recipes) and `xtask/src/farm_runs.rs` (plan, reuse, summary,
 | tests | x64, arm64 | 2 | sysroot | `out/guest/<arch>/aosp`, `out/guest/<arch>/tests` |
 | art | x64, arm64 | 2 | sysroot, java | `out/guest/<arch>/art-root` |
 | binder | x64, arm64 | 2 | sysroot, host (x64) | `out/guest/<arch>/system-root`, `out/guest/<arch>/binder` |
+| input | x64, arm64 | 2 | sysroot, host (x64) | `out/guest/<arch>/system-root` (the binder stage's, with libinput, andruna_inputd, the input test programs and the key maps), `out/guest/<arch>/input` |
+| gles | x64, arm64 | 2 | sysroot | `out/gles/<arch>/guest` (andruna-gles's guest stubs and test programs) |
 | hwui | x64, arm64 | 2 | sysroot | `out/guest/<arch>/hwui/out` |
 | libcore-tests | any | 2 | java | `out/libcore-tests` |
 | boot-image | x64, arm64 | 3 | art | `out/guest/<arch>/art-root/javalib/<isa>` |
@@ -90,12 +92,17 @@ GitHub scopes caches by branch: a branch reads main's entries, and the
 farm saves `aosp-all` only when the lookup misses, so a branch run adds
 nothing when main has the entry. On 2026-11-28, after the farm runs on its
 branch, the repository used 8.4 GB of its 10 GB in 14 entries, none of
-them farm build outputs. The per-workflow guest caches that
-art-arm64, libcore-tests and hwui kept (0.6 to 0.7 GB each, per
-architecture) are no longer written by those workflows; they take the farm
-outputs instead. The Installer workflow still keeps its own
-`art-guest-<arch>` caches (about 0.6 GB each); moving it to the farm is a
-follow-up.
+them farm build outputs. The per-workflow guest caches are gone: art-arm64,
+libcore-tests and hwui (0.6 to 0.7 GB each, per architecture) take the farm
+outputs instead, and since 2026-11-29 so does the Installer workflow (its
+`art-guest-x64` and `art-guest-arm64`, about 0.6 GB each, and
+`angle-build-<arch>`) and art-arm64's remaining
+`art-guest-arm64-v2` (about 0.6 GB) and `conformance-guest-x64` caches.
+That frees at least 1.8 GB of the 10 GB for the source caches of other
+branches; none of these keys is written any more, so GitHub evicts the old
+entries (on 2026-11-29 none of them was left in the cache list, which held
+9 entries: `aosp-all` of two branches, 3.3 GB each, the toolchains and the
+GLES workflow's cargo caches).
 
 ## Fetching
 
@@ -137,13 +144,20 @@ The default fetch (art, sysroot and java for x64) downloads about
   commit finds them by key; only a commit whose inputs differ from both its
   neighbours has nothing to fetch until the farm runs again.
 - **Consumers are not affected by that.** A workflow that calls the farm
-  (`workflow_call`: art-arm64, gles, hwui, libcore-tests) evaluates the
+  (`workflow_call`: art-arm64, gles, hwui, installer, libcore-tests) evaluates the
   group with its own workflow name, so its farm run is in a separate group
   from the farm's own push runs and from the other consumers. Each consumer
   also has its own top-level group with `cancel-in-progress: true`, which
   already replaces an older consumer run as a whole. Consumers on the same
   commit as a farm push run do build a stage twice only when both start
-  before either has uploaded its marker; otherwise they reuse.
+  before either has uploaded its marker; otherwise they reuse. art-arm64
+  calls the farm twice (arm64 stages, then the x64 tests stage); the
+  second call `needs` the first, since both are in the same group.
+- **input and binder share `system-root`.** The input stage's system root
+  is a superset of the binder stage's. `fetch-guest` installs stages in
+  table order, so fetching both leaves input's; a later fetch of binder
+  alone replaces it with the smaller one. A workflow downloads one of the
+  two, never both into the same folder.
 - **Dot files.** `actions/upload-artifact` leaves out hidden files unless
   told otherwise. The farm uploads them (`include-hidden-files`), because
   manifests list every file; the sysroot has `usr/include/.clang-format`.

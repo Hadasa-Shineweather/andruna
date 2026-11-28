@@ -49,12 +49,17 @@ profiles.
 
 ## Steps and checks
 
-Install (silent, timed); the runtime files; the boot image written at
+Install (silent, timed); the runtime files, including `andruna-elf.exe`
+and the system root (`systemin` holds only servicemanager and
+andruna_inputd); the boot image written at
 install and dex2oat's time from sysd's log; the `andrunaRuntime` ACE on the
-install folder and its inheritance by the boot image; Authenticode
+install folder and its inheritance by the boot image, andruna-elf and the
+system root's files; Authenticode
 signatures (signer thumbprint and timestamp of our binaries, every binary
 signed); Andruna's own Installed apps entry and shortcut; sysd start and
-ping over the pipe; inspect and install of `e2e.apk`, the package
+ping over the pipe; servicemanager and andruna_inputd started by the
+installed sysd (`servicemanager_started` and `inputd_started` in its log,
+both running as `andruna-elf.exe` children of that sysd); inspect and install of `e2e.apk`, the package
 manager's fixture APK and Binary Eye 1.76.1 from F-Droid (pinned SHA-256,
 cached in `.cache\e2e`); dex2oat output, Start menu shortcut and
 Installed apps entry per package; ListPackageInfo in Hebrew;
