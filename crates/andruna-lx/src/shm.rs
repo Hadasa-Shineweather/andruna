@@ -166,7 +166,7 @@ impl Shm {
     /// An object for a section handle received from another process
     /// (`read_only` when the handle maps for reading only). `None` if
     /// `h` is not a section.
-    pub fn from_section(h: OwnedHandle, read_only: bool) -> Option<Self> {
+    pub(crate) fn from_section(h: OwnedHandle, read_only: bool) -> Option<Self> {
         let size = os::size_of_section(h.raw())?;
         let mut seals = F_SEAL_GROW | F_SEAL_SHRINK;
         if read_only {
@@ -182,6 +182,26 @@ impl Shm {
             st.read_only = read_only;
         }
         Some(s)
+    }
+
+    /// The section handle to pass to another process (binder duplicates
+    /// it into the receiver): see [`Self::export_handle`]. It stays valid
+    /// while the object exists.
+    pub fn export_raw(&self) -> SysResult<windows::Win32::Foundation::HANDLE> {
+        Ok(self.export_handle()?.raw())
+    }
+
+    /// An object for a handle another process passed (duplicated into this
+    /// one), if it is a section; `None` leaves the handle to the caller.
+    ///
+    /// # Safety
+    ///
+    /// `h` is a valid handle that the caller owns; on `Some` the object
+    /// owns and closes it.
+    pub unsafe fn adopt_raw(h: windows::Win32::Foundation::HANDLE) -> Option<Self> {
+        os::size_of_section(h)?;
+        let read_only = !os::writable(h);
+        Self::from_section(OwnedHandle::from_raw(h), read_only)
     }
 
     pub fn kind(&self) -> Kind {

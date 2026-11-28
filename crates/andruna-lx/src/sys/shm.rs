@@ -144,6 +144,11 @@ pub fn copy(from: HANDLE, to: HANDLE, len: u64) -> SysResult<()> {
     Ok(())
 }
 
+/// Whether the section `h` can be mapped for writing with this handle.
+pub fn writable(h: HANDLE) -> bool {
+    View::new(h, FILE_MAP_WRITE, 0, 0).is_ok()
+}
+
 /// The size of a section a handle refers to (rounded up to pages), or
 /// `None` when the handle is not a section that can be mapped for reading.
 pub fn size_of_section(h: HANDLE) -> Option<u64> {
