@@ -135,7 +135,7 @@ pub const STAGES: &[Stage] = &[
         ],
         glue: Glue::Guest,
         inputs: &[],
-        recipe: 1,
+        recipe: 2,
         outputs: &[
             Out::Tree("out/guest/{arch}/sysroot"),
             Out::Tree("out/guest/{arch}/libcxx-install"),

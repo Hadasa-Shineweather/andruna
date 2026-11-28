@@ -197,6 +197,9 @@ jobs:
           name: ${{ inputs.artifact }}
           path: farm/out
           if-no-files-found: error
+          # The manifest lists every file, dot files included (the sysroot
+          # has usr/include/.clang-format).
+          include-hidden-files: true
           retention-days: 30
 
       - uses: actions/upload-artifact@v4
