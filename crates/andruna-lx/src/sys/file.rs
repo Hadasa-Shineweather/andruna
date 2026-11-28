@@ -279,6 +279,27 @@ fn set_info(h: HANDLE, class: FILE_INFO_BY_HANDLE_CLASS, data: &[u8]) -> Result<
     .map_err(win32_code)
 }
 
+/// Sets the access, write and change times of `h` (FILETIME units; 0
+/// leaves a time unchanged). The creation time and attributes stay.
+pub fn set_times(h: HANDLE, access: i64, write: i64, change: i64) -> SysResult<()> {
+    let info = FILE_BASIC_INFO {
+        CreationTime: 0,
+        LastAccessTime: access,
+        LastWriteTime: write,
+        ChangeTime: change,
+        FileAttributes: 0,
+    };
+    // SAFETY: `info` is a plain structure; its bytes are read only, for
+    // its own size.
+    let bytes = unsafe {
+        core::slice::from_raw_parts(
+            &info as *const FILE_BASIC_INFO as *const u8,
+            size_of::<FILE_BASIC_INFO>(),
+        )
+    };
+    set_info(h, FileBasicInfo, bytes).map_err(Errno::from_win32)
+}
+
 /// Removes the name of an open file or empty directory with POSIX
 /// semantics: the name goes away at once, open handles stay usable.
 /// Returns the Win32 error code on failure.

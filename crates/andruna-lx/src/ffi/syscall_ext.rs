@@ -326,6 +326,19 @@ pub(crate) unsafe fn dispatch(sysno: Sysno, a: [i64; 6]) -> SysResult<i64> {
                 Ok(0)
             }
             Sysno::Msync => zero(crate::mem::msync(ptr(0), ptr(1), int(2))),
+            Sysno::Utimensat => {
+                let times = if ptr(2) == 0 {
+                    None
+                } else {
+                    Some(read_arg(ptr(2) as *const [Timespec; 2])?)
+                };
+                let p = if ptr(1) == 0 {
+                    None
+                } else {
+                    Some(path(ptr(1))?)
+                };
+                zero(fs::utimensat(int(0), p, times, uint(3)))
+            }
             // Calls `super::syscall::dispatch` handles itself.
             _ => Err(Errno::ENOSYS),
         }

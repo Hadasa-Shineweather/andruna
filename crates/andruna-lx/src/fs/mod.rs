@@ -22,9 +22,11 @@ mod names;
 pub mod path;
 pub mod proc;
 pub mod stream;
+pub mod times;
 
 pub use modes::{fchmod, fchmodat, fchown, fchownat, umask};
 pub use names::*;
+pub use times::utimensat;
 
 use std::sync::{Arc, RwLock};
 
