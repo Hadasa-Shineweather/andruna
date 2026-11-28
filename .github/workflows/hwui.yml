@@ -236,12 +236,15 @@ jobs:
           name: hwui-guest-arm64
           path: .
 
-      - name: andruna-elf
-        run: cargo build -p andruna-linker --release --target aarch64-pc-windows-gnullvm
+      # andruna-gles-run: skia_scene links libEGL.so and libGLESv2.so, whose
+      # host function only andruna-gles provides (ANGLE is not needed for the
+      # raster back end).
+      - name: andruna-gles-run
+        run: cargo build -p andruna-gles --release --target aarch64-pc-windows-gnullvm
 
       - name: Raster test
         env:
-          ANDRUNA_RUNNER: target/aarch64-pc-windows-gnullvm/release/andruna-elf.exe
+          ANDRUNA_RUNNER: target/aarch64-pc-windows-gnullvm/release/andruna-gles-run.exe
         run: |
           python tests/skia/run.py --arch arm64 --backend raster
           if ($LASTEXITCODE -ne 0) { throw "raster test failed" }
