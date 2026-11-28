@@ -53,6 +53,13 @@ What exists now:
   app ending closes the window. Focus and a second start bring it
   forward. See [compositor in sysd](../../docs/plan/phase3/compositor-in-sysd.md).
 
+**Runtime** (`src/runtime.rs`, [ADR 0043](../../docs/decisions/0043-runtime-in-the-installer-and-boot-image-at-install.md)):
+`andruna-sysd --prepare-runtime` (run by the installer) grants the
+`andrunaRuntime` capability on the install folder and writes the boot
+image with `andruna-app --compile-boot` when `andruna-app.exe` and `art\`
+are next to sysd. At every start sysd grants again and, when the boot
+image is missing, writes it in a background thread.
+
 The earlier placeholder host (`andruna-sysd --host <package>`, a window
 saying it is a placeholder) is still in the executable but no longer
 started. Not implemented: the warm host (ADR 0035), Binder, services.
@@ -70,6 +77,7 @@ lock while inheritable handle duplicates exist (`spawn_lock`).
 andruna-sysd [--instance <name>] [--root <dir>] [--idle-timeout-ms <n>] [--ready-event <handle>]
              [--app-exe <andruna-app.exe>] [--art-root <dir>]
 andruna-sysd --host <package> [--activity <name>] [--root <dir>]
+andruna-sysd --prepare-runtime [--root <dir>]
 ```
 
 `--app-exe` and `--art-root` (or `ANDRUNA_APP_EXE` and `ANDRUNA_ART_ROOT`)
