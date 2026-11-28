@@ -119,13 +119,14 @@ servicemanager comes from `ANDRUNA_SERVICEMANAGER` (with
 `out/guest/x64/system-root`); its `lib64` is also searched for libbinder
 by the framework processes.
 
-Note for the framework and binder stages: `framework.cmake` links
-andruna_app_process with libbinder (`ANDRUNA_APP_PROCESS_BINDER`) only when
-the `binder_so` target exists in the same CMake run; the binder and
-framework stages are separate runs today, so the framework stage must
-import the binder stage's libbinder (as it imports the ART root's
-libraries) for `--application` to work. Without it, `--application` is
-refused with a message.
+`andruna_app_process --application` (the Binder thread pool before
+`main`) is a change to the framework branch's files
+(aosp/guest/andruna_app_process.cpp, framework.cmake, linking the binder
+stage's libbinder as its natives already do). It is on branch
+`p2-headless-app-process`, one commit on top of `p2-framework`, for that
+branch to take; this branch's andruna-app passes `--application` and the
+framework's `andruna-app --framework` code comes from `p2-framework`
+(ADR 0024).
 
 ## What the framework build still has to provide
 
