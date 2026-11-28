@@ -1,8 +1,8 @@
 name: GLES
 
-# ANGLE (D3D11) as Windows DLLs, the andruna-gles guest stubs and test, and
-# andruna-gles's tests on WARP (Direct3D 11's software rasterizer; hosted
-# runners have no GPU). ANGLE's build is cached by the glue and the lock.
+# ANGLE (D3D11) as Windows DLLs from the guest farm (guest-farm.yml), the
+# andruna-gles guest stubs and test, and andruna-gles's tests on WARP
+# (Direct3D 11's software rasterizer; hosted runners have no GPU).
 # Then GL in an app process: andruna-app renders through ANGLE into a
 # window of andruna-compositor (andruna-app's tests/gl.rs).
 
@@ -38,6 +38,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: gles-${{ github.ref }}
@@ -49,8 +50,19 @@ env:
   ANDRUNA_LLVM_MINGW: C:\tools\llvm-mingw
 
 jobs:
+  farm:
+    name: guest farm
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/guest-farm.yml
+    with:
+      stages: angle
+      arches: x64,arm64
+
   gles:
     name: gles (${{ matrix.arch }})
+    needs: farm
     strategy:
       fail-fast: false
       matrix:
@@ -128,14 +140,12 @@ jobs:
             third_party/aosp/external/zlib
           key: angle-src-${{ hashFiles('aosp/aosp.lock') }}
 
-      - name: Cache ANGLE build
-        uses: actions/cache@v4
+      # ANGLE from the guest farm (ADR 0059; arm64 is cross-built there).
+      - name: ANGLE (farm)
+        uses: actions/download-artifact@v4
         with:
-          path: out/angle/${{ matrix.arch }}
-          key: angle-build-${{ matrix.arch }}-${{ hashFiles('aosp/aosp.lock', 'aosp/angle/**', 'xtask/src/angle.rs', 'xtask/src/toolchain.rs') }}
-
-      - name: Build ANGLE
-        run: cargo xtask angle-build --arch ${{ matrix.arch }}
+          name: guest-angle-${{ matrix.arch }}
+          path: .
 
       - name: Guest stubs and test
         run: python crates/andruna-gles/tools/build_guest.py --arch ${{ matrix.arch }}
