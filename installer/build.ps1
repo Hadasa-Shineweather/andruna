@@ -31,6 +31,15 @@ Builds the Andruna installer (ADR 0017).
 5. Builds one installer with NSIS that installs the files matching the PC's
    processor, and signs the installer and its uninstaller.
 6. Checks the signatures: signer thumbprint and timestamp.
+7. Writes the symbol archive of each architecture,
+   <SymbolsDir>\Andruna-<version>-symbols-<arch>.zip (default out\symbols),
+   with `cargo xtask symbols` (docs/plan/phase4/symbols.md, ADR 0043): the
+   DWARF of every staged guest ELF file, split off with llvm-objcopy
+   --only-keep-debug before the staged copy is stripped, stored by GNU
+   build id; a copy of every staged PE image of ours that carries DWARF
+   (the Rust executables, ANGLE), stored by CodeView id; the Manager's
+   PDBs; and manifest.tsv listing every file with its id and sizes. The
+   archive is kept with the release and never goes into the installer.
 
 Signing uses the certificate whose thumbprint is in ANDRUNA_SIGN_THUMBPRINT,
 from the current user's or the machine's certificate store. -Unsigned builds
@@ -60,7 +69,8 @@ param(
     [string] $AngleDirX64,
     [string] $AngleDirArm64,
     [string] $GlesDirX64,
-    [string] $GlesDirArm64
+    [string] $GlesDirArm64,
+    [string] $SymbolsDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -68,6 +78,7 @@ Set-StrictMode -Version Latest
 
 $Repo = Split-Path -Parent $PSScriptRoot
 if (-not $OutDir) { $OutDir = Join-Path $Repo 'out\installer' }
+if (-not $SymbolsDir) { $SymbolsDir = Join-Path $Repo 'out\symbols' }
 
 # Pinned NSIS release (zlib/libpng license; see ADR 0017).
 $NsisVersion = '3.11'
@@ -95,6 +106,20 @@ function Invoke-Cargo([string[]] $CargoArgs) {
         if ($LASTEXITCODE -ne 0) { throw "cargo $($CargoArgs -join ' ') failed" }
     }
     finally { Pop-Location }
+}
+
+# Adds staged files to an architecture's symbol directory (cargo xtask
+# symbols add; paths in the manifest relative to the staged install folder).
+# -Strip then strips their debug sections (.symtab stays): only for files
+# not yet signed, since stripping a signed PE image breaks its signature.
+function Add-Symbols([string] $Dir, [string] $Root, [string[]] $Files, [switch] $Strip) {
+    $Files = @($Files | Where-Object { $_ })
+    for ($i = 0; $i -lt $Files.Count; $i += 40) {
+        $batch = $Files[$i..([Math]::Min($i + 39, $Files.Count - 1))]
+        $a = @('xtask', 'symbols', 'add', '--dir', $Dir, '--root', $Root)
+        if ($Strip) { $a += '--strip' }
+        Invoke-Cargo ($a + $batch)
+    }
 }
 
 function Get-LlvmMingw {
@@ -247,9 +272,10 @@ function Resolve-ArtRoot([string] $A) {
 }
 
 # Stages the ART root as <stage>\art: everything except boot images (the
-# installer writes the boot image on the user's PC, ADR 0043), with the debug
-# sections of the ELF files stripped (.symtab stays for crash reports).
-function Copy-ArtRoot([string] $Src, [string] $Dst, [string] $LlvmMingw) {
+# installer writes the boot image on the user's PC, ADR 0043). The DWARF of
+# the ELF files goes to the symbol directory and their debug sections are
+# stripped (.symtab stays for crash reports).
+function Copy-ArtRoot([string] $Src, [string] $Dst, [string] $SymDir, [string] $Stage) {
     New-Item -ItemType Directory -Force $Dst | Out-Null
     foreach ($d in Get-ChildItem $Src -Directory) {
         if ($d.Name -eq 'javalib') {
@@ -260,15 +286,13 @@ function Copy-ArtRoot([string] $Src, [string] $Dst, [string] $LlvmMingw) {
             Copy-Item -Recurse $d.FullName (Join-Path $Dst $d.Name)
         }
     }
-    $strip = Join-Path $LlvmMingw 'bin\llvm-strip.exe'
     $elf = foreach ($f in Get-ChildItem (Join-Path $Dst 'lib64'), (Join-Path $Dst 'bin') -File) {
         $b = [byte[]]::new(4)
         $fs = [IO.File]::OpenRead($f.FullName)
         try { [void]$fs.Read($b, 0, 4) } finally { $fs.Dispose() }
         if ($b[0] -eq 0x7f -and $b[1] -eq 0x45 -and $b[2] -eq 0x4c -and $b[3] -eq 0x46) { $f.FullName }
     }
-    & $strip --strip-debug @elf
-    if ($LASTEXITCODE -ne 0) { throw "llvm-strip failed in $Dst" }
+    Add-Symbols $SymDir $Stage @($elf) -Strip
 }
 
 $AngleDlls = @('libEGL.dll', 'libGLESv2.dll')
@@ -380,8 +404,15 @@ if (-not $NoRuntime) {
 }
 $sizes = @()
 
+if (Test-Path $SymbolsDir) {
+    Get-ChildItem $SymbolsDir -Directory -Filter 'stage-*' | Remove-Item -Recurse -Force
+}
+$symbolArchives = @{}
+
 foreach ($a in $Arch) {
     $stage = Join-Path $stageRoot $a
+    # Outside the stage: nothing in it reaches the installer.
+    $symDir = Join-Path $SymbolsDir "stage-$a"
 
     if (-not $RustBinDir -and -not $SkipRustBuild) {
         Write-Host "Building the Rust executables for $a"
@@ -404,7 +435,10 @@ foreach ($a in $Arch) {
     Write-Host "Publishing Andruna.Manager for $a"
     & dotnet publish $project -c $Configuration -r "win-$a" --self-contained -o $stage -nologo -v q
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish for $a failed" }
-    Get-ChildItem $stage -Filter *.pdb -Recurse | Remove-Item
+    # The Manager's PDBs go to the symbol archive, not to users' PCs.
+    $pdbs = @(Get-ChildItem $stage -Filter *.pdb -Recurse | ForEach-Object FullName)
+    Add-Symbols $symDir $stage $pdbs
+    $pdbs | Remove-Item
 
     foreach ($src in $rustFiles) {
         Copy-Item $src $stage
@@ -414,26 +448,34 @@ foreach ($a in $Arch) {
             $signedOwn += Join-Path $stage (Split-Path -Leaf $src)
         }
     }
+    # Signed already (or signed below): archived as they ship, not stripped.
+    Add-Symbols $symDir $stage @($rustFiles | ForEach-Object { Join-Path $stage (Split-Path -Leaf $_) })
 
     if (-not $NoRuntime) {
         $src = $artRoots[$a]
         Write-Host "Staging the ART root ($a): $src"
         $before = Get-DirSize $src
-        Copy-ArtRoot $src (Join-Path $stage 'art') $llvmMingw
+        Copy-ArtRoot $src (Join-Path $stage 'art') $symDir $stage
         $after = Get-DirSize (Join-Path $stage 'art')
         Write-Host "  ART root ($a): $(Format-MiB $before) as built (with boot image if any), $(Format-MiB $after) staged"
         $angleStage = Join-Path $stage 'angle'
         New-Item -ItemType Directory -Force $angleStage | Out-Null
         foreach ($d in $AngleDlls) { Copy-Item (Join-Path $angleDirs[$a] $d) $angleStage }
+        # Unsigned DLLs are archived, then stripped (and signed below);
+        # signed ones are archived as they are.
+        $angleFiles = @($AngleDlls | ForEach-Object { Join-Path $angleStage $_ })
+        $unsignedAngle = @($angleFiles | Where-Object { (Get-AuthenticodeSignature $_).Status -eq 'NotSigned' })
+        Add-Symbols $symDir $stage $unsignedAngle -Strip
+        Add-Symbols $symDir $stage @($angleFiles | Where-Object { $unsignedAngle -notcontains $_ })
         # Ours: signed below when they are not yet, and checked with the rest.
         if (-not $Unsigned) { foreach ($d in $AngleDlls) { $signedOwn += Join-Path $angleStage $d } }
         Write-Host "  ANGLE ($a): $($angleDirs[$a])"
-        # The guest GLES stubs (ELF, not Authenticode-signed), debug sections stripped.
+        # The guest GLES stubs (ELF, not Authenticode-signed): DWARF to the
+        # symbol directory, debug sections stripped.
         $glesStage = Join-Path $stage 'gles'
         New-Item -ItemType Directory -Force $glesStage | Out-Null
         $stubs = foreach ($s in $GlesStubs) { Copy-Item (Join-Path $glesDirs[$a] $s) $glesStage; Join-Path $glesStage $s }
-        & (Join-Path $llvmMingw 'bin\llvm-strip.exe') --strip-debug @stubs
-        if ($LASTEXITCODE -ne 0) { throw "llvm-strip failed in $glesStage" }
+        Add-Symbols $symDir $stage @($stubs) -Strip
         Write-Host "  GLES guest stubs ($a): $($glesDirs[$a])"
     }
 
@@ -446,11 +488,19 @@ foreach ($a in $Arch) {
         $signedOwn += @($toSign)
     }
 
+    # The symbol archive of this architecture.
+    $zip = Join-Path $SymbolsDir "Andruna-$version-symbols-$a.zip"
+    Invoke-Cargo @('xtask', 'symbols', 'pack', '--dir', $symDir, '--out', $zip)
+    $symbolArchives[$a] = $zip
+    $leaked = @(Get-ChildItem $stage -Recurse -File | Where-Object { $_.Extension -in '.debug', '.pdb' })
+    if ($leaked.Count -gt 0) { throw "debug files in the installer's stage: $($leaked.FullName -join ', ')" }
+
     $defines += "!define STAGE_$($a.ToUpperInvariant()) `"$stage`""
     $sizes += [pscustomobject]@{
         Arch = $a
         Staged = Format-MiB (Get-DirSize $stage)
         Runtime = if ($NoRuntime) { '-' } else { Format-MiB (Get-DirSize (Join-Path $stage 'art')) }
+        Symbols = Format-MiB (Get-Item $zip).Length
     }
 }
 if (-not $NoRuntime) { $defines += '!define RUNTIME' }
@@ -479,3 +529,6 @@ if (-not $Unsigned) {
 
 $sizes | Format-Table -AutoSize | Out-String | Write-Host
 Write-Host "Installer: $installer ($(Format-MiB (Get-Item $installer).Length))"
+foreach ($a in $Arch) {
+    Write-Host "Symbols ($a): $($symbolArchives[$a]) ($(Format-MiB (Get-Item $symbolArchives[$a]).Length)), not part of the installer"
+}

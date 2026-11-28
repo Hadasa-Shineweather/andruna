@@ -87,6 +87,9 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --target ${{ matrix.target }}
+        env:
+          # xtask's symbol archive tests build and crash a guest program.
+          ANDRUNA_REQUIRE_LLVM_MINGW: "1"
 
   # AOSP layers 1 and 2 (liblog, libbase, libziparchive, libartbase,
   # libdexfile, ...) built with CMake and Ninja. About 25 s per

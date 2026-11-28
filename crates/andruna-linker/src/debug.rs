@@ -6,6 +6,16 @@
 //!   andruna-lx's signal delivery, then a crash report for faults in guest
 //!   code (object, offset, nearest `.symtab` symbol, frame-pointer walk),
 //!   since Windows debuggers know nothing about ELF.
+//! - Every frame of a crash report names its module's file, its build id
+//!   (the GNU build id of an ELF object, the CodeView id of a PE image) and
+//!   the offset in it, so the report can be resolved to functions, files
+//!   and lines later with the symbol archive of the build
+//!   (`cargo xtask symbolize`, docs/plan/phase4/symbols.md):
+//!
+//!   ```text
+//!   [andruna-linker]   #0 0x1ea4fd303b0 libfoo.so+0x3b0 (foo+0x0) build-id=877e...f6 path=C:\...\libfoo.so
+//!   [andruna-linker]   #2 0x7ff71f4d6d81 host andruna-app.exe+0x6d81 pdb-id=441C...2E1 path=C:\...\andruna-app.exe
+//!   ```
 //! - LLDB: when `ANDRUNA_LLDB_FILE` names a file, the loader keeps the
 //!   `target modules add` / `target modules load --slide` commands for every
 //!   loaded object in it; `command source <file>` in llvm-mingw's
@@ -29,6 +39,8 @@ struct Range {
     bias: u64,
     name: String,
     path: String,
+    /// The GNU build id in hex, `none` when the object has none.
+    build_id: String,
     syms: Vec<(u64, u64, String)>,
 }
 
@@ -55,6 +67,7 @@ pub fn trace(args: std::fmt::Arguments<'_>) {
 }
 
 pub fn register(o: &Object) {
+    let build_id = object_build_id(o).unwrap_or_else(|| "none".into());
     let mut r = RANGES.lock().unwrap_or_else(|e| e.into_inner());
     r.push(Range {
         base: o.image.base,
@@ -62,6 +75,7 @@ pub fn register(o: &Object) {
         bias: o.image.bias,
         name: o.name.clone(),
         path: o.path.clone(),
+        build_id,
         syms: o.local_symbols.clone(),
     });
     write_lldb_file(&r);
@@ -93,8 +107,54 @@ fn write_lldb_file(r: &[Range]) {
     let _ = std::fs::write(f, cmds);
 }
 
+/// The GNU build id of a loaded object, from its `PT_NOTE` segments.
+fn object_build_id(o: &Object) -> Option<String> {
+    o.headers
+        .phdrs
+        .iter()
+        .filter(|p| p.p_type == crate::elf::PT_NOTE)
+        .find_map(|p| {
+            let notes = o.bytes(p.p_vaddr, p.p_filesz).ok()?;
+            gnu_build_id(notes).map(hex)
+        })
+}
+
+const NT_GNU_BUILD_ID: u32 = 3;
+
+/// The descriptor of the `NT_GNU_BUILD_ID` note in a note segment.
+fn gnu_build_id(mut notes: &[u8]) -> Option<&[u8]> {
+    let word = |b: &[u8], i: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?))
+    };
+    let pad = |n: usize| n.checked_add(3).map(|n| n & !3);
+    while notes.len() >= 12 {
+        let namesz = word(notes, 0)? as usize;
+        let descsz = word(notes, 4)? as usize;
+        let ty = word(notes, 8)?;
+        let name_end = 12usize.checked_add(pad(namesz)?)?;
+        let desc_end = name_end.checked_add(descsz)?;
+        if desc_end > notes.len() {
+            return None;
+        }
+        if ty == NT_GNU_BUILD_ID && notes[12..12 + namesz] == *b"GNU\0" && descsz > 0 {
+            return Some(&notes[name_end..desc_end]);
+        }
+        notes = notes.get(name_end.checked_add(pad(descsz)?)?..)?;
+    }
+    None
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
 /// `object+offset (symbol+off)` for an address in guest code.
 pub fn describe(addr: u64) -> Option<String> {
+    describe_with(addr, false)
+}
+
+/// [`describe`], with ` build-id=<id> path=<file>` after it when `full`.
+fn describe_with(addr: u64, full: bool) -> Option<String> {
     let r = RANGES.try_lock().ok()?;
     let o = r.iter().find(|o| addr >= o.base && addr < o.end)?;
     let off = addr - o.bias;
@@ -105,7 +165,19 @@ pub fn describe(addr: u64) -> Option<String> {
         .filter(|s| off < s.0 + s.1.max(1))
         .map(|s| format!(" ({}+{:#x})", s.2, off - s.0))
         .unwrap_or_default();
-    Some(format!("{}+{:#x}{}", o.name, off, sym))
+    let mut s = format!("{}+{:#x}{}", o.name, off, sym);
+    if full {
+        s.push_str(&format!(" build-id={} path={}", o.build_id, o.path));
+    }
+    Some(s)
+}
+
+/// One frame of a crash report: a guest object, a host PE image, or
+/// `(host)` for an address in neither.
+fn describe_frame(addr: u64) -> String {
+    describe_with(addr, true)
+        .or_else(|| host_image::describe(addr))
+        .unwrap_or_else(|| "(host)".into())
 }
 
 static INSTALL: Once = Once::new();
@@ -196,6 +268,7 @@ unsafe fn crash_report(info: *mut EXCEPTION_POINTERS) {
                 rec.ExceptionInformation[1]
             );
         }
+        let _ = writeln!(e, "[andruna-linker]   #0 {pc:#x} {}", describe_frame(pc));
         walk(&mut e, fp);
     } else if fatal && tracing() {
         // A fault in host code (ANDRUNA_TRACE): the guest frames above it
@@ -207,6 +280,7 @@ unsafe fn crash_report(info: *mut EXCEPTION_POINTERS) {
             "[andruna-linker] host fault {code:#x} at {pc:#x} (address {addr:#x}) on thread {}",
             andruna_lx::process::gettid()
         );
+        let _ = writeln!(e, "[andruna-linker]   #0 {pc:#x} {}", describe_frame(pc));
         walk(&mut e, fp);
     }
 }
@@ -263,7 +337,7 @@ fn walk(e: &mut impl std::io::Write, mut fp: u64) {
         let _ = writeln!(
             e,
             "[andruna-linker]   #{i} {ret:#x} {}",
-            describe(ret).unwrap_or_else(|| "(host)".into())
+            describe_frame(ret)
         );
         if next <= fp {
             break;
@@ -358,4 +432,193 @@ pub fn read_symtab(path: &Path) -> Vec<(u64, u64, String)> {
 
 fn read_at_t<T: Copy>(b: &[u8], off: u64) -> Option<T> {
     crate::elf::read_at(b, off)
+}
+
+/// Host frames of a crash report: the PE image an address lies in, with
+/// its CodeView id (the key of its debug information in the symbol
+/// archive) and the offset in it.
+mod host_image {
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
+    use windows::Win32::System::Memory::{
+        MEM_COMMIT, MEM_IMAGE, MEMORY_BASIC_INFORMATION, VirtualQuery,
+    };
+
+    /// `host <file name>+<offset> pdb-id=<id> path=<file>` for an address
+    /// in a mapped PE image (`pdb-id=none` when it has no CodeView record).
+    pub fn describe(addr: u64) -> Option<String> {
+        let mut mbi = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: queries the address space only.
+        let n = unsafe { VirtualQuery(Some(addr as *const _), &mut mbi, size_of_val(&mbi)) };
+        if n == 0 || mbi.State != MEM_COMMIT || mbi.Type != MEM_IMAGE {
+            return None;
+        }
+        let base = mbi.AllocationBase as u64;
+        let read = |off: u64, len: usize| -> Option<Vec<u8>> {
+            let mut v = vec![0u8; len];
+            // SAFETY: `base` is the start of a committed image mapping (the
+            // allocation the address lies in). `codeview_id` reads its
+            // headers, then only offsets inside SizeOfImage: the debug
+            // directory and the CodeView record, in read-only data, which
+            // stay mapped while code of the image is on the stack.
+            unsafe {
+                core::ptr::copy_nonoverlapping((base + off) as *const u8, v.as_mut_ptr(), len);
+            }
+            Some(v)
+        };
+        let (size, id) = codeview_id(read)?;
+        if addr >= base + size {
+            return None;
+        }
+        let mut buf = vec![0u16; 1024];
+        // SAFETY: `base` is a loaded module's handle; the buffer is ours.
+        // GetModuleFileNameW takes the loader lock: a fault while another
+        // thread holds it would block this report, which only runs when
+        // the process is being ended anyway.
+        let len = unsafe { GetModuleFileNameW(Some(HMODULE(base as *mut _)), &mut buf) } as usize;
+        let path = String::from_utf16_lossy(&buf[..len.min(buf.len())]);
+        let name = path.rsplit(['\\', '/']).next().unwrap_or("?").to_string();
+        Some(format!(
+            "host {name}+{:#x} pdb-id={} path={path}",
+            addr - base,
+            id.as_deref().unwrap_or("none")
+        ))
+    }
+
+    /// SizeOfImage and the CodeView id (the `GUID` in hex as the Windows
+    /// symbol store writes it, then the age) of a PE32+ image whose bytes
+    /// at an offset (an RVA) `read` returns.
+    pub fn codeview_id(
+        read: impl Fn(u64, usize) -> Option<Vec<u8>>,
+    ) -> Option<(u64, Option<String>)> {
+        let u16_at = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+        let u32_at = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        let dos = read(0, 64)?;
+        if &dos[..2] != b"MZ" {
+            return None;
+        }
+        // The PE and optional headers lie in the first page.
+        let pe = u32_at(&dos, 0x3c) as u64;
+        if pe > 4096 - 24 - 240 {
+            return None;
+        }
+        let h = read(pe, 24 + 240)?;
+        if &h[..4] != b"PE\0\0" || u16_at(&h, 24) != 0x20b {
+            return None;
+        }
+        let opt = 24;
+        let size = u32_at(&h, opt + 56) as u64;
+        if u32_at(&h, opt + 108) <= 6 {
+            return Some((size, None));
+        }
+        // Data directory 6: the debug directory.
+        let (dir, dir_size) = (
+            u32_at(&h, opt + 112 + 48) as u64,
+            u32_at(&h, opt + 112 + 52) as u64,
+        );
+        let inside = |off: u64, len: u64| off.checked_add(len).is_some_and(|e| e <= size);
+        if dir == 0 || !inside(dir, dir_size) || dir_size > 28 * 64 {
+            return Some((size, None));
+        }
+        let entries = read(dir, dir_size as usize)?;
+        for e in entries.chunks_exact(28) {
+            let (ty, len, rva) = (u32_at(e, 12), u32_at(e, 16) as u64, u32_at(e, 20) as u64);
+            if ty != 2 || len < 24 || rva == 0 || !inside(rva, 24) {
+                continue;
+            }
+            let cv = read(rva, 24)?;
+            if &cv[..4] != b"RSDS" {
+                continue;
+            }
+            let guid: [u8; 16] = cv[4..20].try_into().ok()?;
+            return Some((size, Some(format_id(guid, u32_at(&cv, 20)))));
+        }
+        Some((size, None))
+    }
+
+    /// A `GUID` and age as the Windows symbol store names them:
+    /// `{441CAB18-74B5-EDE9-4C4C-44205044422E}` with age 1 is
+    /// `441CAB1874B5EDE94C4C44205044422E1`.
+    pub fn format_id(g: [u8; 16], age: u32) -> String {
+        let mut s = format!(
+            "{:08X}{:04X}{:04X}",
+            u32::from_le_bytes([g[0], g[1], g[2], g[3]]),
+            u16::from_le_bytes([g[4], g[5]]),
+            u16::from_le_bytes([g[6], g[7]])
+        );
+        for b in &g[8..] {
+            s.push_str(&format!("{b:02X}"));
+        }
+        s.push_str(&format!("{age:X}"));
+        s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_gnu_build_id_note() {
+        let mut notes = Vec::new();
+        // An unrelated note first (name "Android", type 1).
+        notes.extend_from_slice(&8u32.to_le_bytes());
+        notes.extend_from_slice(&4u32.to_le_bytes());
+        notes.extend_from_slice(&1u32.to_le_bytes());
+        notes.extend_from_slice(b"Android\0");
+        notes.extend_from_slice(&26u32.to_le_bytes());
+        notes.extend_from_slice(&4u32.to_le_bytes());
+        notes.extend_from_slice(&20u32.to_le_bytes());
+        notes.extend_from_slice(&3u32.to_le_bytes());
+        notes.extend_from_slice(b"GNU\0");
+        let id: Vec<u8> = (1..=20).collect();
+        notes.extend_from_slice(&id);
+        assert_eq!(gnu_build_id(&notes), Some(&id[..]));
+        assert_eq!(hex(&id[..3]), "010203");
+        // Truncated: no id rather than a wrong one.
+        assert_eq!(gnu_build_id(&notes[..notes.len() - 1]), None);
+        assert_eq!(gnu_build_id(&[]), None);
+    }
+
+    #[test]
+    fn codeview_id_of_a_pe_image() {
+        let mut img = vec![0u8; 0x400];
+        img[..2].copy_from_slice(b"MZ");
+        img[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        img[0x80..0x84].copy_from_slice(b"PE\0\0");
+        let opt = 0x80 + 24;
+        img[opt..opt + 2].copy_from_slice(&0x20bu16.to_le_bytes());
+        img[opt + 56..opt + 60].copy_from_slice(&0x400u32.to_le_bytes());
+        img[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+        img[opt + 160..opt + 164].copy_from_slice(&0x300u32.to_le_bytes());
+        img[opt + 164..opt + 168].copy_from_slice(&28u32.to_le_bytes());
+        img[0x300 + 12..0x300 + 16].copy_from_slice(&2u32.to_le_bytes());
+        img[0x300 + 16..0x300 + 20].copy_from_slice(&25u32.to_le_bytes());
+        img[0x300 + 20..0x300 + 24].copy_from_slice(&0x340u32.to_le_bytes());
+        img[0x340..0x344].copy_from_slice(b"RSDS");
+        let guid = [
+            0x18, 0xAB, 0x1C, 0x44, 0xB5, 0x74, 0xE9, 0xED, 0x4C, 0x4C, 0x44, 0x20, 0x50, 0x44,
+            0x42, 0x2E,
+        ];
+        img[0x344..0x354].copy_from_slice(&guid);
+        img[0x354..0x358].copy_from_slice(&1u32.to_le_bytes());
+        let read = |off: u64, len: usize| {
+            img.get(off as usize..off as usize + len)
+                .map(<[u8]>::to_vec)
+        };
+        assert_eq!(
+            host_image::codeview_id(read),
+            Some((0x400, Some("441CAB1874B5EDE94C4C44205044422E1".to_string())))
+        );
+    }
+
+    #[test]
+    fn frames_in_host_images() {
+        let addr = frames_in_host_images as fn() as usize as u64;
+        let d = host_image::describe(addr).unwrap();
+        assert!(d.starts_with("host "), "{d}");
+        assert!(d.contains(" pdb-id="), "{d}");
+        assert!(d.contains(" path="), "{d}");
+        assert_eq!(describe_frame(8), "(host)");
+    }
 }

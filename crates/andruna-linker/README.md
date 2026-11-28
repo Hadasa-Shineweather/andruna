@@ -37,7 +37,10 @@ calling convention (see `src/lib.rs` and `aosp/bionic/host_symbols.txt`).
   liblog's logd socket is a stand-in that writes the records to the
   guest's stderr (`logd.rs`, `ANDRUNA_LOG_PRIORITY`). A fault whose
   signal is at its default action ends the process with lx's signal exit
-  code after the loader's crash report (lx's fatal hook). Faults go to
+  code after the loader's crash report (lx's fatal hook; every frame
+  names its module, the module's build id and path and the offset, so
+  `cargo xtask symbolize` resolves it to files and lines with the symbol
+  archive, docs/plan/phase4/symbols.md). Faults go to
   andruna-lx's signal delivery from the first vectored handler; on arm64
   that handler first emulates `mrs ctr_el0` (and `dc cvau`/`ic ivau`),
   which Windows does not allow at EL0 and the JIT's `__clear_cache` uses.
