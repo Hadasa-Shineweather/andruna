@@ -351,6 +351,8 @@ pub const STAGES: &[Stage] = &[
             Out::File("out/framework/framework.jar"),
             Out::File("out/framework/framework-location.jar"),
             Out::File("out/framework/framework-telecom.jar"),
+            Out::File("out/framework/framework-connectivity-t.jar"),
+            Out::File("out/framework/framework-connectivity-t-classes.jar"),
             Out::File("out/framework/framework-res.apk"),
             Out::File("out/framework/framework-classes.jar"),
             Out::File("out/framework/framework-location-classes.jar"),

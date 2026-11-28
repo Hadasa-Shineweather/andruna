@@ -20,6 +20,10 @@
 #   aidl_include    AIDL import roots only (parcelable declarations)
 #   aconfig         directories whose .aconfig declarations become flag
 #                   classes (all flags disabled, like every other flag)
+#   resources       Java resources put into the jar after d8 ({dir, files,
+#                   prefix, format}; "" is the project's root; format
+#                   "mime.types" or "vendor.mime.types" minimizes the file
+#                   as the mimemap genrules do)
 
 # --- APIs of mainline modules (compile-only) ------------------------------------
 
@@ -34,10 +38,19 @@ aconfig = ["framework"]
 [[source]]
 project = "packages/modules/Connectivity"
 commit = "347fbd34b368d19f0d87e908ea101eed3601a731"
-purpose = "android.net (framework-connectivity, framework-connectivity-t, framework-tethering)"
+purpose = "android.net (framework-connectivity, framework-tethering)"
 jar = "stub"
-java = ["framework/src", "framework-t/src", "Tethering/common/TetheringLib/src", "nearby/framework/java"]
-aidl = ["framework/src", "framework-t/src", "Tethering/common/TetheringLib/src"]
+java = ["framework/src", "Tethering/common/TetheringLib/src", "nearby/framework/java"]
+aidl = ["framework/src", "Tethering/common/TetheringLib/src"]
+aidl_include = ["framework/aidl-export"]
+
+[[source]]
+project = "packages/modules/Connectivity"
+commit = "347fbd34b368d19f0d87e908ea101eed3601a731"
+purpose = "framework-connectivity-t (TrafficStats, NetworkStats, ...), its own jar on the boot class path: RuntimeInit.commonInit attaches TrafficStats' socket tagger"
+jar = "framework-connectivity-t"
+java = ["framework-t/src"]
+aidl = ["framework-t/src"]
 aidl_include = ["framework/aidl-export"]
 
 [[source]]
@@ -207,6 +220,26 @@ purpose = "libprotobuf-java-nano, renamed to com.android.framework.protobuf.nano
 jar = "framework"
 implicit = ["javanano/src/main/java"]
 rename = { from = "com.google.protobuf.nano", to = "com.android.framework.protobuf.nano" }
+
+[[source]]
+project = "frameworks/base"
+local = true
+purpose = "mimemap (DefaultMimeMapFactory) and its mimemap-res.jar resources, static libraries of the framework"
+jar = "framework"
+java = ["mime/java"]
+resources = [
+  { dir = "mime/java-res", files = ["android.mime.types"], prefix = "res/", format = "mime.types" },
+  { dir = "mime/java-res", files = ["vendor.mime.types"], prefix = "res/", format = "vendor.mime.types" },
+]
+
+[[source]]
+project = "external/mime-support"
+commit = "9d71d482603aac054815958c9834ae1cd036f024"
+purpose = "Debian's mime.types (public domain), debian.mime.types of mimemap-res.jar"
+jar = "framework"
+resources = [
+  { dir = "", files = ["mime.types"], prefix = "res/debian.", format = "mime.types" },
+]
 
 # --- Other boot class path jars built from frameworks/base ------------------------
 

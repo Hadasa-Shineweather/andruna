@@ -54,10 +54,11 @@ pub const BOOT_JARS: [&str; 5] = [
 /// The framework's boot class path jars after BOOT_JARS (in
 /// `/system/framework`, from the ART root's `framework` directory; built by
 /// aosp/framework/build.py, docs/plan/phase2/framework-build.md).
-pub const FRAMEWORK_JARS: [&str; 3] = [
+pub const FRAMEWORK_JARS: [&str; 4] = [
     "framework.jar",
     "framework-location.jar",
     "framework-telecom.jar",
+    "framework-connectivity-t.jar",
 ];
 /// Guest directory of the framework's jars and framework-res.apk.
 pub const SYSTEM_FRAMEWORK: &str = "/system/framework";
@@ -421,7 +422,13 @@ pub fn plan(opts: &Options, layout: &Layout) -> Result<Plan, String> {
             // on Android (BOOTCLASSPATH, CLASSPATH).
             art.validate_framework()?;
             let fbcp = framework_boot_classpath();
-            let mut argv = vec![format!("{ART_APEX}/bin/andruna_app_process")];
+            // RuntimeInit first, as app_process starts every process outside
+            // the zygote (commonInit: uncaught exception handlers, time
+            // zone, logging, HTTP user agent, socket tagger).
+            let mut argv = vec![
+                format!("{ART_APEX}/bin/andruna_app_process"),
+                "--runtime-init".to_string(),
+            ];
             argv.push(format!("-Xbootclasspath:{fbcp}"));
             argv.push(format!("-Xbootclasspath-locations:{fbcp}"));
             let image = !opts.no_boot_image && art.boot_image().is_file();

@@ -10,6 +10,11 @@
 #                           sources (aapt2's crunching), BackupData /
 #                           BackupHelpers (backup natives) and CursorWindow
 #                           (database natives, needs libbinder's Parcel)
+#   libmeminfo_framework    system/memory/libmeminfo's ProcMemInfo and
+#                           Andruna's SysMemInfo::ReadMemInfo (sysmeminfo_proc.cpp)
+#   libprocessgroup_unavailable
+#                           libprocessgroup's API without cgroups
+#                           (processgroup_unavailable.cpp)
 #   libandroid_runtime_jni  frameworks/base/core/jni: AndroidRuntime and the
 #                           JNI sources listed below
 #
@@ -56,6 +61,31 @@ add_library(framework_defaults INTERFACE)
 target_compile_options(framework_defaults INTERFACE $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
 target_link_libraries(libincfs_utils PRIVATE framework_defaults)
 target_link_libraries(libserver_configurable_flags PRIVATE framework_defaults)
+
+# --- libmeminfo, libprocessgroup (android.os.Process) --------------------------
+set(_mi "${AOSP}/system/memory/libmeminfo")
+add_library(libmeminfo_framework STATIC
+  "${_mi}/procmeminfo.cpp" "${_mi}/pageacct.cpp"
+  # Andruna: SysMemInfo::ReadMemInfo without the BPF and dmabuf readers of
+  # sysmeminfo.cpp.
+  "${CMAKE_CURRENT_LIST_DIR}/../guest/sysmeminfo_proc.cpp")
+target_include_directories(libmeminfo_framework PUBLIC "${_mi}/include"
+  "${_mi}/libdmabufinfo/include")
+target_link_libraries(libmeminfo_framework PUBLIC aosp_android libbase libprocinfo)
+set(_pg "${AOSP}/system/core/libprocessgroup")
+# Andruna: no cgroups in the guest; every cgroup operation reports failure.
+add_library(libprocessgroup_unavailable STATIC
+  "${CMAKE_CURRENT_LIST_DIR}/../guest/processgroup_unavailable.cpp")
+target_include_directories(libprocessgroup_unavailable PUBLIC "${_pg}/include"
+  "${_pg}/include_platform")
+target_link_libraries(libprocessgroup_unavailable PUBLIC aosp_android)
+set_target_properties(libmeminfo_framework libprocessgroup_unavailable PROPERTIES CXX_STANDARD 23)
+target_link_libraries(libmeminfo_framework PRIVATE framework_defaults)
+target_link_libraries(libprocessgroup_unavailable PRIVATE framework_defaults)
+# Headers AOSP's older libc++ included transitively (sysmeminfo.h uses
+# std::vector without including it).
+target_compile_options(libmeminfo_framework PRIVATE
+  "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include andruna/libcxx_compat.h>")
 
 # --- aconfig flag headers (all flags disabled, aosp/tools/aconfig_cc.py) ------
 aconfig_cc_library(android_content_res_flags_lib "${_fw}/core/java/android/content/res/flags.aconfig")
@@ -114,6 +144,9 @@ set(ANDRUNA_FRAMEWORK_JNI
   # (ActivityThread.bindApplication, the system server).
   "com_android_internal_os_ApplicationSharedMemory.cpp" register_com_android_internal_os_ApplicationSharedMemory
   "android_app_PropertyInvalidatedCache.cpp" register_android_app_PropertyInvalidatedCache
+  # android.os.Process (setArgV0, thread priorities, uids, memory): cgroup
+  # operations fail (no cgroups), memory from /proc when the guest has it.
+  "android_util_Process.cpp"              register_android_os_Process
 )
 set(_srcs)
 set(_inc "${CMAKE_CURRENT_BINARY_DIR}/gen/andruna_reg_jni")
@@ -167,6 +200,7 @@ target_compile_options(libandroid_runtime_jni PRIVATE $<$<COMPILE_LANGUAGE:CXX>:
 set_target_properties(libandroid_runtime_jni PROPERTIES CXX_STANDARD 23)
 target_link_libraries(libandroid_runtime_jni PUBLIC aosp_android libnativehelper_headers
   libandroidfw libutils_framework libserver_configurable_flags
+  libmeminfo_framework libprocessgroup_unavailable
   android_os_flags_lib android_content_res_flags_lib android_core_jni_flags_lib)
 # Headers AOSP's older libc++ included transitively (as the binder stage).
 target_compile_options(libandroid_runtime_jni PRIVATE

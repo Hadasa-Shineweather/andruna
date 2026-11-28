@@ -365,6 +365,11 @@ fn framework_basics(mode: &str, extra: &[&str]) -> Option<Out> {
         "Handler.sendMessage",
         "Handler.postDelayed",
         "Resources.getString(android.R.string.ok)",
+        "RuntimeInit uncaught exception handler",
+        "RuntimeInit http.agent",
+        "MimeTypeMap png",
+        "Process.setArgV0",
+        "ApplicationSharedMemory",
     ] {
         assert!(
             o.stdout.contains(&format!("PASS {check}")),

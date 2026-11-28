@@ -61,6 +61,13 @@ OUT = ROOT / "out" / "framework"
 S1 = ROOT / "out" / "s1"
 BOOT_CLASSES = S1 / "java" / "classes" / "boot"
 BOOT_JARS = [S1 / "java" / f"{j}.jar" for j in ("core-oj", "core-libart", "core-icu4j")]
+# The boot class path's security providers after the core libraries
+# (com.android.org.conscrypt.TrustedCertificateStore and the rest of
+# Conscrypt's platform API, Bouncy Castle): the framework compiles against
+# their classes, as Soong's framework-minus-apex does against the ART
+# module's conscrypt and bouncycastle stubs, and never packages them.
+PROVIDER_CLASSES = [S1 / "java" / "classes" / f"{j}-classes.jar" for j in ("bouncycastle", "conscrypt")]
+PROVIDER_JARS = [S1 / "java" / f"{j}.jar" for j in ("bouncycastle", "conscrypt")]
 BUILD_TOOLS = S1 / "tools" / "build-tools-37" / "android-37.0"
 D8_JAR = BUILD_TOOLS / "lib" / "d8.jar"
 AAPT2 = Path(os.environ.get("ANDRUNA_AAPT2", BUILD_TOOLS / "aapt2.exe"))
@@ -574,6 +581,7 @@ def fetch_sources(entries):
         if e.get("local"):
             continue  # a project of aosp.lock, fetched by cargo xtask fetch
         dirs = (e.get("java", []) + e.get("aidl", []) + e.get("aidl_include", [])
+                + [r["dir"] for r in e.get("resources", [])]
                 + e.get("aconfig", []) + e.get("implicit", []) + e.get("sysprop", [])
                 + e.get("nano", []) + [x["dir"] for x in e.get("xsd", [])]
                 + [v["dir"] for v in e.get("aidl_versioned", [])])
@@ -582,7 +590,8 @@ def fetch_sources(entries):
             stamp = dest / ".commit"
             if stamp.is_file() and stamp.read_text().strip() == e["commit"]:
                 continue
-            url = f"{GITILES}/{e['project']}/+archive/{e['commit']}/{d}.tar.gz"
+            path = f"/{d}" if d else ""
+            url = f"{GITILES}/{e['project']}/+archive/{e['commit']}{path}.tar.gz"
             log(f"fetching {url}")
             data = fetch_url(url)
             if dest.is_dir():
@@ -672,6 +681,45 @@ def gen_sysprop(gen, sources):
     return out
 
 
+def minimized_mime_types(text, vendor=False):
+    """A mime.types file in the minimized form DefaultMimeMapFactory reads,
+    as the mimemap genrules write it: comments stripped, whitespace
+    normalized, lines without an extension dropped; vendor files get '?'
+    before every field (their mappings never override)."""
+    out = []
+    for line in text.splitlines():
+        fields = line.split("#", 1)[0].split()
+        if len(fields) < 2:
+            continue
+        if vendor:
+            fields = [f if f.startswith("?") else "?" + f for f in fields]
+        out.append(" ".join(fields))
+    return ("\n".join(out) + "\n").encode("utf-8") if out else b""
+
+
+def java_resources(sources):
+    """Java resources of the framework's static libraries, by jar: the
+    sources.toml entries' `resources` ({dir, files, prefix, format}), as
+    Soong's java_resources and genrule jars put them next to the classes."""
+    res = {}
+    for e in sources:
+        for r in e.get("resources", []):
+            root = dep_dir(e, r["dir"])
+            for name in r["files"]:
+                data = (root / name).read_bytes()
+                fmt = r.get("format")
+                if fmt in ("mime.types", "vendor.mime.types"):
+                    data = minimized_mime_types(data.decode("utf-8"), fmt == "vendor.mime.types")
+                res.setdefault(e["jar"], []).append((r.get("prefix", "") + Path(name).name, data))
+    return res
+
+
+def add_resources(jar, entries):
+    with zipfile.ZipFile(jar, "a", zipfile.ZIP_DEFLATED) as z:
+        for name, data in sorted(entries):
+            z.writestr(zipfile.ZipInfo(name, date_time=(2008, 1, 1, 0, 0, 0)), data)
+
+
 def dep_dir(e, d):
     if e.get("local"):
         return AOSP / e["project"] / d
@@ -709,6 +757,7 @@ def javac(explicit, sourcepath, classes_jar):
         "-nowarn", "-Xlint:none", "-Xmaxerrs", "100000",
         "-proc:none",
         "-implicit:class",
+        "-classpath", os.pathsep.join(str(j) for j in PROVIDER_CLASSES),
         "-sourcepath", os.pathsep.join(str(d) for d in sourcepath),
     ] + explicit
     write_argfile(OUT / "javac.args", args)
@@ -811,7 +860,7 @@ def d8(classes_jar, out_jar, classpath):
     cmd = ["java", "-Xmx3g", "-cp", D8_JAR, "com.android.tools.r8.D8",
            "--release", "--android-platform-build", "--min-api", MIN_API,
            "--output", out_jar]
-    for j in BOOT_JARS:
+    for j in BOOT_JARS + PROVIDER_JARS:
         cmd += ["--lib", j]
     for c in classpath:
         cmd += ["--classpath", c]
@@ -832,7 +881,7 @@ def main():
         sys.path.insert(0, str(ROOT / "spikes" / "s1" / "java"))
         import build_boot  # noqa: E402
         build_boot.ensure_build_tools()
-    for p in [AIDL, AAPT2, D8_JAR, BOOT_CLASSES] + BOOT_JARS:
+    for p in [AIDL, AAPT2, D8_JAR, BOOT_CLASSES] + BOOT_JARS + PROVIDER_CLASSES + PROVIDER_JARS:
         if not Path(p).exists():
             raise SystemExit(f"missing input {p} (see the usage notes in this script)")
     OUT.mkdir(parents=True, exist_ok=True)
@@ -992,11 +1041,13 @@ def main():
         cj = OUT / f"{name}-classes.jar"
         write_jar(cj, entries)
         cjars[name] = cj
+    resources = java_resources(sources)
     stub_jar = OUT / "compile-only-classes.jar"
     shutil.copy2(classes, stub_jar)
     for name, cj in cjars.items():
         jar = OUT / f"{name}.jar"
         d8(cj, jar, [stub_jar])
+        add_resources(jar, resources.get(name, []))
         built[name] = {"classes": len(jars[name]), "bytes": jar.stat().st_size}
     report.update({
         "jars": built,

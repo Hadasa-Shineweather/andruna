@@ -379,7 +379,7 @@ def check_no_gs_access(lib_dir):
 FRAMEWORK_SYSTEM_LIBS = ("libutils.so", "libcutils.so", "libbinder.so", "libvndksupport.so",
                          "libapexsupport.so")
 FRAMEWORK_FILES = ("framework.jar", "framework-location.jar", "framework-telecom.jar",
-                   "framework-res.apk")
+                   "framework-connectivity-t.jar", "framework-res.apk")
 
 
 def step_framework(arch, out):

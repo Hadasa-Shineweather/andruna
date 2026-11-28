@@ -104,6 +104,46 @@ public class FrameworkBasics {
         DisplayMetrics dm = res.getDisplayMetrics();
         check("Resources.getDisplayMetrics", dm != null, dm);
 
+        // RuntimeInit.commonInit (andruna_app_process --runtime-init): the
+        // default uncaught exception handler, the HTTP user agent.
+        Thread.UncaughtExceptionHandler h = Thread.getDefaultUncaughtExceptionHandler();
+        check("RuntimeInit uncaught exception handler",
+                h != null && h.getClass().getName().endsWith("KillApplicationHandler"),
+                h == null ? null : h.getClass().getName());
+        String agent = System.getProperty("http.agent");
+        check("RuntimeInit http.agent", agent != null && agent.startsWith("Dalvik/"), agent);
+
+        // MimeMap (RuntimeInit.preForkInit, mimemap's resources).
+        String png = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension("png");
+        check("MimeTypeMap png", "image/png".equals(png), png);
+
+        // android.os.Process natives.
+        int pid = android.os.Process.myPid();
+        check("Process.myPid", pid > 0, pid);
+        android.os.Process.setArgV0("FrameworkBasics");
+        check("Process.setArgV0", true, "no exception");
+        int prio = android.os.Process.getThreadPriority(android.os.Process.myTid());
+        check("Process.getThreadPriority", prio >= -20 && prio <= 19, prio);
+        long cpu = android.os.Process.getElapsedCpuTime();
+        check("Process.getElapsedCpuTime", cpu >= 0, cpu + " ms");
+        long total = android.os.Process.getTotalMemory();
+        check("Process.getTotalMemory", total > 0, total);
+
+        // ApplicationSharedMemory: a memfd mapped read-write, then read-only
+        // through a second descriptor.
+        com.android.internal.os.ApplicationSharedMemory shm =
+                com.android.internal.os.ApplicationSharedMemory.create();
+        shm.setCurrentAnimatorScale(0.5f);
+        float scale = shm.getCurrentAnimatorScale();
+        java.io.FileDescriptor ro = shm.getReadOnlyFileDescriptor();
+        com.android.internal.os.ApplicationSharedMemory view =
+                com.android.internal.os.ApplicationSharedMemory.fromFileDescriptor(ro, false);
+        float seen = view.getCurrentAnimatorScale();
+        check("ApplicationSharedMemory", scale == 0.5f && seen == 0.5f && !view.isMutable(),
+                "scale " + scale + ", read-only view " + seen);
+        view.close();
+        shm.close();
+
         // Where the framework's code runs from: the file holding the AOT code
         // of a framework method (the boot image extension's oat file when it
         // is loaded), or none (interpreted or JIT-compiled). Information
