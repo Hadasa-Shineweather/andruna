@@ -557,20 +557,59 @@ fn deliverable(t: &ThreadSignals, blocked: SigSet) -> bool {
     any(&t.pending) || any(&PROCESS_PENDING)
 }
 
+/// Whether the calling thread `t` has a signal to receive now with mask
+/// `blocked`, claiming it for `t`: a deliverable process-directed signal
+/// moves to the thread's own list, so that one sleeping thread, not every
+/// thread a sender woke, is interrupted for it. Linux likewise chooses one
+/// thread for a process signal. `false` when another thread took it
+/// first: the caller sleeps again.
+fn claim(t: &ThreadSignals, blocked: SigSet) -> bool {
+    if QUEUED.load(Ordering::SeqCst) == 0 {
+        return false;
+    }
+    let ok = |i: &SigInfo| blocked & sigbit(i.si_signo) == 0;
+    if lock(&t.pending).iter().any(ok) {
+        return true;
+    }
+    // Lock order: the process list, then a thread's list (nothing takes
+    // them the other way round).
+    let mut p = lock(&PROCESS_PENDING);
+    let best = p
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| ok(i))
+        .min_by_key(|(_, i)| i.si_signo)
+        .map(|(n, _)| n);
+    match best {
+        Some(n) => {
+            // The thread has no deliverable instance of this signal (checked
+            // above), so a standard signal stays at one instance.
+            let info = p.remove(n);
+            lock(&t.pending).push(info);
+            true
+        }
+        None => false,
+    }
+}
+
 /// For interruptible waits: whether a signal is waiting for the calling
-/// thread, which makes the wait return `EINTR`.
+/// thread, which makes the wait return `EINTR`. A process-directed signal
+/// is claimed for the thread ([`claim`]), so it is delivered when the
+/// thread leaves the system call.
 pub fn interrupted() -> bool {
     if QUEUED.load(Ordering::SeqCst) == 0 {
         return false;
     }
     match current_if_any() {
-        Some(t) => deliverable(&t, t.blocked()),
+        Some(t) => claim(&t, t.blocked()),
         None => false,
     }
 }
 
 /// Sleeps `hundred_ns` 100 ns units on the thread's high-resolution timer,
-/// ending early with `EINTR` when a signal arrives for the thread.
+/// ending early with `EINTR` when a signal arrives for the thread (claimed
+/// for it, [`claim`]). It can also end early with `Ok` after a wake-up for
+/// a signal another thread took; callers re-check their deadline.
 pub fn timed_sleep(hundred_ns: u64) -> SysResult<()> {
     let t = current();
     let Some(ev) = t.sleep_event.get_or_init(os::create_event).as_ref() else {
@@ -579,14 +618,16 @@ pub fn timed_sleep(hundred_ns: u64) -> SysResult<()> {
     t.in_timed_sleep.store(true, Ordering::SeqCst);
     // A signal queued before the flag was set is seen here; one queued
     // after it sets the event.
-    let r = if deliverable(&t, t.blocked()) {
+    let r = if claim(&t, t.blocked()) {
         Ok(true)
     } else {
         crate::sys::time::sleep(hundred_ns, Some(ev.raw()))
     };
     t.in_timed_sleep.store(false, Ordering::SeqCst);
+    // Woken for a process signal that another thread took: `Ok`, and the
+    // caller sleeps for the time left ([`crate::time`] re-checks its clock).
     match r? {
-        true if deliverable(&t, t.blocked()) => Err(Errno::EINTR),
+        true if claim(&t, t.blocked()) => Err(Errno::EINTR),
         _ => Ok(()),
     }
 }
