@@ -414,6 +414,7 @@ try {
             $s = Get-AuthenticodeSignature (Join-Path $InstallDir $f)
             if ($Thumbprint -and $s.SignerCertificate.Thumbprint -ne $Thumbprint.ToUpperInvariant()) { throw "$f is signed by $($s.SignerCertificate.Subject)" }
         }
+        if (-not $Thumbprint) { return "$($files.Count) binaries signed; signer not checked (no -Thumbprint or ANDRUNA_SIGN_THUMBPRINT)" }
         "$($files.Count) binaries signed: $ours with $Thumbprint (timestamped), $vendor by their vendor"
     }
     Test-Step 'Andruna in Installed apps and Start menu' {

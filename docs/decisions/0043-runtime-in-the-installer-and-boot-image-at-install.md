@@ -11,9 +11,10 @@ compiles apps at install with `andruna-app --compile`, which needs a boot
 image; app processes run in AppContainers that can read the runtime only
 through the `andrunaRuntime` capability (ADR 0036).
 
-The ART root as built is 320 MiB, mostly DWARF debug sections (libart.so
-alone is 201 MiB). The x64 boot image is nine files, 36.4 MiB; dex2oat
-writes it in 1.5 to 3.3 s on the development PC (x64). It depends on the
+The x64 ART root as built is 345 MiB (with Conscrypt, BoringSSL, Bouncy
+Castle and tzdata), mostly DWARF debug sections (libart.so alone is
+201 MiB). The x64 boot image is 15 files, 45.4 MiB; dex2oat writes it in
+1.5 to 3.3 s on the development PC (x64). It depends on the
 exact runtime build and on the processor's instruction set, and the arm64
 one cannot be written on the x64 build machine with today's
 `andruna-app --compile-boot`.
@@ -24,8 +25,8 @@ one cannot be written on the x64 build machine with today's
   `angle\libEGL.dll`, `angle\libGLESv2.dll`. andruna-app finds `art\` next
   to itself; sysd finds both.
 - **Size:** ELF files are shipped with `llvm-strip --strip-debug`: `.symtab`
-  stays (andruna-linker uses it for crash reports), DWARF goes. 320 MiB
-  becomes 65.5 MiB on x64.
+  stays (andruna-linker uses it for crash reports), DWARF goes. 345 MiB
+  becomes 72.8 MiB on x64.
 - **Boot image at install, on the user's PC.** The installer runs
   `andruna-sysd --prepare-runtime` after copying the files. It grants the
   `andrunaRuntime` capability read and execute on the install folder
@@ -43,11 +44,11 @@ one cannot be written on the x64 build machine with today's
   without the runtime.
 
 ## Consequences
-- The installer stays small enough (x64 alone: 96 MiB, most of it the
+- The installer stays small enough (x64 alone: 98.8 MiB, most of it the
   self-contained manager) and has one boot image per PC, matching its
   processor, with no cross-compilation at build time.
 - Installing takes a few seconds longer (the boot image), and the install
-  folder grows by the image (36 MiB on x64).
+  folder grows by the image (45 MiB on x64).
 - Debug symbols are not on users' PCs; crash reports carry symbol names
   from `.symtab` but no line numbers. A symbol archive per release is a
   follow-up.
