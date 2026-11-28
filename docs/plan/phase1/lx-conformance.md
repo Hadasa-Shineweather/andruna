@@ -88,6 +88,24 @@ numbers on CI equal the x64 record of round 3 above (a laptop), so there is
 no arm64-only gap to fix and the causes listed below hold for both
 architectures.
 
+Repeated on the rebased branch (run 46190449635, arm64 job run twice):
+the same numbers, except that in one of the two arm64 runs
+`time.timer_create_SIGEV_SIGNAL` failed (1193 pass). So it failed in 1 of
+3 arm64 runs and 0 of 2 x64 runs. The test arms a 1 ns timer that sends
+`SIGUSR1` to the process, sleeps 500 ms with `usleep` and expects the
+handler to have run once. It failed after 0 ms with a count of 0: the
+sleep ended at once and no handler had run on the sleeping thread.
+Reading lx's code gives a likely cause, not yet confirmed by a test. A
+signal sent to the process (`PROCESS_PENDING`) wakes every guest thread
+that does not block it. `timed_sleep` returns `EINTR` when such a signal
+is pending, without claiming it. If another guest thread (one left by an
+earlier test) takes the signal first, the sleeper returns `EINTR` with no
+handler run. On Linux only the thread chosen for the signal is
+interrupted. The fix belongs to andruna-lx: claim a process signal for
+the waking thread before returning `EINTR`, and go back to sleep when
+none is left. It is not architecture-specific; only the timing makes it
+show on the arm64 runner.
+
 ## What lx gained in round 3
 
 - **File mappings are section views** (`MapViewOfFile3` into

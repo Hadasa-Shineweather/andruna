@@ -13,7 +13,8 @@ conformance suite is not compared with Linux, as the spec describes it.
 
 CI runs cited here: `art-arm64.yml` run 46188255478 (ARM64: andruna-app
 runs and tests, libcore tests, both suites on ARM64 and x64, the stack
-overflow measurement; on main at `a9de3b4`) and `libcore-tests.yml` run
+overflow measurement; on main at `a9de3b4`; repeated with the same results
+on the rebased branch, run 46190449635) and `libcore-tests.yml` run
 46092071393 (x64 libcore tests). The x64 rows marked "laptop" were measured
 on the maintainer's machine (Core Ultra 7 258V).
 
@@ -64,7 +65,11 @@ explained by a named cause.
 | bionic (1327 x64, 1329 ARM64; 34 death tests excluded) | 1194 pass, 68 fail, 13 skipped, 13 end the process | 1194 pass, 68 fail, 15 skipped, 13 end the process |
 
 Same results test by test; the two extra arm64 tests (SME) are skipped,
-since the CPU has no SME. The causes of what fails are in
+since the CPU has no SME. One test is intermittent:
+`time.timer_create_SIGEV_SIGNAL` failed in 1 of 3 arm64 runs (0 of 2
+x64). The likely cause is that lx interrupts every sleeping thread for a
+signal sent to the process (`lx-conformance.md`, ARM64 results), which
+is for andruna-lx to fix. The causes of what fails are in
 `lx-conformance.md`: fork and process creation (about 30 bionic and 12
 libbase tests), properties set at run time (no property service before
 sysd), ttys, time zone data in andruna-elf's temporary tree, 100 ns clock
@@ -100,6 +105,8 @@ a possible follow-up, not done here (`lx-conformance.md`).
 
 - Linux comparison of the conformance suites, and the suites and the
   arm64 jobs as merge gates.
+- andruna-lx: a process-directed signal must interrupt only the thread
+  that receives it (the intermittent `timer_create_SIGEV_SIGNAL`).
 - Fork and `posix_spawn` (`lx-conformance.md`, "Fork"), which the
   remaining bionic and libbase failures and 8 libcore tests need.
 - Linux layer gaps seen from Java: inotify, file times, sockets other than
