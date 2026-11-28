@@ -5,8 +5,9 @@
 #                      libutils_binder (RefBase, String8/16, Vector, Looper,
 #                      Threads, Trace), the Android target's sources.
 #                      aosp/modules/libutils.cmake builds only the clock
-#                      functions ART needs; when a fuller libutils module
-#                      lands (libbinder needs the same), this one goes.
+#                      functions ART needs; the binder stage links the same
+#                      sources into libutils.so (aosp/guest/binder). When
+#                      libhwui.so is linked it uses that shared library.
 #   libvndksupport     system/core/libvndksupport (libutils' misc.cpp)
 #   libminikin         frameworks/minikin/libs/minikin, without the Rust
 #                      parts (patches/frameworks/minikin/0001)

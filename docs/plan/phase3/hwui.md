@@ -160,7 +160,8 @@ and generating `fonts.xml` at install or first start.
    The HIDL `types.h` of graphics.common 1.0 to 1.2 need hidl-gen (or a
    small `ANDRUNA` patch to `<ui/GraphicTypes.h>` that drops the HIDL
    aliases, which HWUI does not use).
-2. **libbinder** (p2-libbinder) and then **libgui** and **libui**: HWUI
+2. **libbinder** (now on main: the `binder` guest stage builds
+   `libbinder.so` and `libutils.so`) and then **libgui** and **libui**: HWUI
    uses `Surface`/`ANativeWindow`, `SurfaceControl`, transactions and
    `BLASTBufferQueue` through libgui. In Andruna the buffer queue is not
    SurfaceFlinger's: the window surface is andruna-gles' composition swap
