@@ -2,11 +2,12 @@ name: HWUI
 
 # Skia and HWUI as guest libraries (docs/plan/phase3/hwui.md).
 #
-# build (x64, arm64): the guest userland (bionic, libc++), andruna-gles'
-#   guest libraries and the hwui stage, all on the x64 runner (arm64 is
-#   cross-built). x64 then runs the Skia scene test on the CPU raster back
-#   end and on Ganesh GL over ANGLE on WARP, and compares both images with
-#   the references in tests/skia/reference.
+# farm: the guest userland (bionic, libc++) and the hwui stage from the guest
+#   farm (guest-farm.yml; arm64 is cross-built on x64).
+# build (x64, arm64): andruna-gles' guest libraries on the x64 runner. x64
+#   then runs the Skia scene test on the CPU raster back end and on Ganesh GL
+#   over ANGLE on WARP, and compares both images with the references in
+#   tests/skia/reference.
 # arm64: runs the cross-built raster test natively on the windows-11-arm
 #   runner against the same reference.
 
@@ -17,6 +18,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: hwui-${{ github.ref }}
@@ -29,8 +31,20 @@ env:
   ANDRUNA_JOBS: "4"
 
 jobs:
+  # Skia and HWUI with the guest userland from the guest farm (ADR 0059).
+  farm:
+    name: guest farm
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/guest-farm.yml
+    with:
+      stages: hwui
+      arches: x64,arm64
+
   build:
     name: build (${{ matrix.arch }})
+    needs: farm
     runs-on: windows-latest
     timeout-minutes: 300
     strategy:
@@ -71,61 +85,34 @@ jobs:
           if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { python -m pip install ninja }
           if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) { python -m pip install cmake }
 
-      - name: Cache AOSP sources
-        uses: actions/cache@v4
+      # The ANGLE headers (GLES guest libraries) and ICU's data file (the
+      # scene test); the Skia and HWUI build itself comes from the farm.
+      - name: Restore AOSP sources
+        uses: actions/cache/restore@v4
         with:
           path: third_party/aosp
           key: aosp-all-${{ hashFiles('aosp/aosp.lock') }}
 
-      - name: Fetch and patch AOSP
+      - name: Fetch ANGLE and ICU
         run: |
           git config --global core.longpaths true
-          cargo xtask fetch
+          cargo xtask fetch --project external/angle --project external/icu
           if ($LASTEXITCODE -ne 0) { throw "fetch failed" }
-          cargo xtask patch
-          if ($LASTEXITCODE -ne 0) { throw "patch failed" }
 
-      - name: Cache llvm-project
-        uses: actions/cache@v4
+      - name: Guest farm outputs
+        uses: actions/download-artifact@v4
         with:
-          path: out/llvm-project
-          key: llvm-project-llvmorg-23.1.6-v1
-
-      - name: Fetch llvm-project
-        run: |
-          if (-not (Test-Path out/llvm-project/runtimes)) {
-            git clone --depth 1 --filter=blob:none --sparse --branch llvmorg-23.1.6 https://github.com/llvm/llvm-project out/llvm-project
-            if ($LASTEXITCODE -ne 0) { throw "clone failed" }
-            git -C out/llvm-project sparse-checkout set libcxx libcxxabi libunwind runtimes cmake llvm/cmake llvm/utils/llvm-lit compiler-rt/lib/builtins libc
-            if ($LASTEXITCODE -ne 0) { throw "sparse checkout failed" }
-          }
-
-      - name: Cache guest userland
-        id: guest-cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            out/guest/${{ matrix.arch }}/sysroot
-            out/guest/${{ matrix.arch }}/libcxx-install
-            out/guest/${{ matrix.arch }}/builtins
-          key: hwui-guest-${{ matrix.arch }}-${{ hashFiles('aosp/aosp.lock', 'aosp/bionic/**', 'aosp/modules/bionic*.cmake', 'aosp/cmake/**', 'aosp/tools/build_guest.py', 'patches/bionic/**', 'xtask/src/toolchain.rs') }}
-
-      - name: Guest userland
-        if: steps.guest-cache.outputs.cache-hit != 'true'
-        run: |
-          python aosp/tools/build_guest.py --arch ${{ matrix.arch }} sysroot builtins bionic libcxx
-          if ($LASTEXITCODE -ne 0) { throw "guest build failed" }
+          pattern: guest-{sysroot,hwui}-${{ matrix.arch }}
+          path: .
+          merge-multiple: true
 
       - name: GLES guest libraries
         run: |
           python crates/andruna-gles/tools/build_guest.py --arch ${{ matrix.arch }}
           if ($LASTEXITCODE -ne 0) { throw "gles stubs failed" }
 
-      - name: Skia and HWUI
-        run: |
-          python aosp/tools/build_guest.py --arch ${{ matrix.arch }} hwui
-          if ($LASTEXITCODE -ne 0) { throw "hwui stage failed" }
-          Get-ChildItem out/guest/${{ matrix.arch }}/hwui/out | Select-Object Name, Length | Format-Table -AutoSize
+      - name: Skia and HWUI (farm)
+        run: Get-ChildItem out/guest/${{ matrix.arch }}/hwui/out | Select-Object Name, Length | Format-Table -AutoSize
 
       - name: Test fonts
         run: python tests/skia/fonts.py
