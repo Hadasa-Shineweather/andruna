@@ -609,4 +609,79 @@
   <data name="SysdErrorNotPermitted" xml:space="preserve">
     <value>השירות דחה את הבקשה.</value>
   </data>
+  <data name="PermissionWindowTitle" xml:space="preserve">
+    <value>בקשת הרשאה</value>
+  </data>
+  <data name="PermissionAllow" xml:space="preserve">
+    <value>לאפשר</value>
+  </data>
+  <data name="PermissionDeny" xml:space="preserve">
+    <value>לא לאפשר</value>
+  </data>
+  <data name="PermissionWhileUsing" xml:space="preserve">
+    <value>בזמן השימוש באפליקציה</value>
+  </data>
+  <data name="PermissionOnlyThisTime" xml:space="preserve">
+    <value>רק הפעם</value>
+  </data>
+  <data name="PermissionAskCalendar" xml:space="preserve">
+    <value>לאפשר לאפליקציה {0} לגשת ליומן שלך?</value>
+  </data>
+  <data name="PermissionAskCallLog" xml:space="preserve">
+    <value>לאפשר לאפליקציה {0} לגשת ליומן השיחות שלך?</value>
+  </data>
+  <data name="PermissionAskCamera" xml:space="preserve">
+    <value>לאפשר לאפליקציה {0} לצלם תמונות ולהקליט וידאו?</value>
+  </data>
+  <data name="PermissionAskContacts" xml:space="preserve">
+    <value>לאפשר לאפליקציה {0} לגשת לאנשי הקשר שלך?</value>
+  </data>
+  <data name="PermissionAskLocation" xml:space="preserve">
+    <value>לאפשר לאפליקציה {0} לגשת למיקום של המחשב?</value>
+  </data>
+  <data name="PermissionAskMicrophone" xml:space="preserve">
+    <value>לאפשר לאפליקציה {0} להקליט אודיו?</value>
+  </data>
+  <data name="PermissionAskNearbyDevices" xml:space="preserve">
+    <value>לאפשר לאפליקציה {0} למצוא מכשירים קרובים, להתחבר אליהם ולאתר אותם?</value>
+  </data>
+  <data name="PermissionAskNotifications" xml:space="preserve">
+    <value>לאפשר לאפליקציה {0} לשלוח לך התראות?</value>
+  </data>
+  <data name="PermissionAskPhone" xml:space="preserve">
+    <value>לאפשר לאפליקציה {0} להתקשר ולנהל שיחות טלפון?</value>
+  </data>
+  <data name="PermissionAskMusic" xml:space="preserve">
+    <value>לאפשר לאפליקציה {0} לגשת למוזיקה ולקובצי אודיו במחשב?</value>
+  </data>
+  <data name="PermissionAskPhotos" xml:space="preserve">
+    <value>לאפשר לאפליקציה {0} לגשת לתמונות ולסרטונים במחשב?</value>
+  </data>
+  <data name="PermissionAskSensors" xml:space="preserve">
+    <value>לאפשר לאפליקציה {0} לגשת לנתוני חיישנים על המדדים החיוניים שלך?</value>
+  </data>
+  <data name="PermissionAskActivity" xml:space="preserve">
+    <value>לאפשר לאפליקציה {0} לגשת לנתוני הפעילות הגופנית שלך?</value>
+  </data>
+  <data name="PermissionAskSms" xml:space="preserve">
+    <value>לאפשר לאפליקציה {0} לשלוח הודעות SMS ולקרוא אותן?</value>
+  </data>
+  <data name="PermissionAskStorage" xml:space="preserve">
+    <value>לאפשר לאפליקציה {0} לגשת לתמונות, למדיה ולקבצים במחשב?</value>
+  </data>
+  <data name="PermissionAskOther" xml:space="preserve">
+    <value>לאפשר לאפליקציה {0} להשתמש בהרשאות האלה?</value>
+  </data>
+  <data name="SysdErrorNoDialogHost" xml:space="preserve">
+    <value>לא ניתן היה להציג חלון עבור הבקשה.</value>
+  </data>
+  <data name="SysdErrorUnknownDialog" xml:space="preserve">
+    <value>הבקשה כבר לא פתוחה.</value>
+  </data>
+  <data name="SysdErrorInvalidChoice" xml:space="preserve">
+    <value>התשובה לא מתאימה לבקשה.</value>
+  </data>
+  <data name="SysdErrorDialogTimedOut" xml:space="preserve">
+    <value>לא התקבלה תשובה לבקשה בזמן.</value>
+  </data>
 </root>

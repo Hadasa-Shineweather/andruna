@@ -166,6 +166,7 @@ public class NotificationBridgeTests
     public void Crash_OpensTheDialog_WithAPlainReason(uint code, string reason, string explanation)
     {
         var (bridge, _, crashes) = Create();
+        bridge.CrashesFromEvents = true;
 
         bridge.OnEvent(new SysdEvent.AppCrashed(5, 1_795_000_000_000, "com.example.chat", 77, code, reason));
 
@@ -173,6 +174,16 @@ public class NotificationBridgeTests
         Assert.Equal("CrashTitle:Chat", report.Title);
         Assert.Equal(explanation, report.Explanation);
         Assert.Equal(77u, report.Pid);
+    }
+
+    [Fact]
+    public void Crash_IsLeftToTheDialogQueue_ByDefault()
+    {
+        var (bridge, _, crashes) = Create();
+
+        bridge.OnEvent(new SysdEvent.AppCrashed(5, 0, "com.example.chat", 77, 1, string.Empty));
+
+        Assert.Empty(crashes.Reports);
     }
 
     [Theory]

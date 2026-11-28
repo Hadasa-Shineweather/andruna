@@ -59,6 +59,10 @@ public static class ServiceMessages
         SysdErrorCode.InvalidSplits => strings.Get("SysdErrorInvalidSplits"),
         SysdErrorCode.InstallFailed => strings.Get("SysdErrorInstallFailed"),
         SysdErrorCode.NotPermitted => strings.Get("SysdErrorNotPermitted"),
+        SysdErrorCode.NoDialogHost => strings.Get("SysdErrorNoDialogHost"),
+        SysdErrorCode.UnknownDialog => strings.Get("SysdErrorUnknownDialog"),
+        SysdErrorCode.InvalidChoice => strings.Get("SysdErrorInvalidChoice"),
+        SysdErrorCode.DialogTimedOut => strings.Get("SysdErrorDialogTimedOut"),
         _ => strings.Format("SysdErrorOther", (ushort)code),
     };
 }

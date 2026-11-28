@@ -1,5 +1,7 @@
+using Andruna.Manager.Core.Dialogs;
 using Andruna.Manager.Core.Events;
 using Andruna.Manager.Core.Platform;
+using Andruna.Manager.Core.Sysd;
 using Andruna.Manager.Localization;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
@@ -10,7 +12,11 @@ using Windows.Graphics;
 
 namespace Andruna.Manager.Notifications;
 
-/// <summary>Shows crash dialogs on the UI thread, one per crash, at most a few at a time.</summary>
+/// <summary>
+/// Shows crash dialogs for AppCrashed events, one per crash, at most a few
+/// at a time: only for a sysd without the dialog queue (the dialog queue
+/// opens them through <see cref="DialogPresenter"/>).
+/// </summary>
 internal sealed class CrashPresenter(DispatcherQueue dispatcher) : ICrashPresenter
 {
     private const int MaxOpen = 3;
@@ -42,11 +48,14 @@ internal sealed class CrashPresenter(DispatcherQueue dispatcher) : ICrashPresent
 /// <summary>
 /// The crash dialog (P-23): which app stopped, why in plain language, and
 /// what the user can do: open it again, report the problem (the diagnostics
-/// page with a problem report for that app), or close.
+/// page with a problem report for that app), or close. From sysd's dialog
+/// queue it reports its first frame and the choice through its session.
 /// </summary>
 internal sealed class CrashWindow : Window
 {
-    public CrashWindow(CrashReport report)
+    private bool _rendered;
+
+    public CrashWindow(CrashReport report, DialogSession? session = null)
     {
         Title = Loc.Get("CrashWindowTitle");
         SystemBackdrop = new MicaBackdrop();
@@ -57,7 +66,7 @@ internal sealed class CrashWindow : Window
         }
 
         var scale = NativeWindow.GetScale(this);
-        AppWindow.Resize(new SizeInt32((int)(520 * scale), (int)(300 * scale)));
+        NativeWindow.CenterOverForeground(this, (int)(520 * scale), (int)(300 * scale));
         if (AppWindow.Presenter is OverlappedPresenter p)
         {
             p.IsMaximizable = false;
@@ -68,29 +77,46 @@ internal sealed class CrashWindow : Window
         var reopen = new Button { Content = Loc.Get("CrashReopen"), Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
         reopen.Click += (_, _) =>
         {
+            session?.Finish(DialogChoice.CrashOpenAgain);
             App.Launcher.TryOpen(report.Package, null, out _);
             Close();
         };
         var reportButton = new Button { Content = Loc.Get("CrashReportButton") };
         reportButton.Click += (_, _) =>
         {
+            session?.Finish(DialogChoice.CrashReport);
             App.Instance?.Show(new LaunchRequest("diagnostics", report.Package));
             Close();
         };
         var close = new Button { Content = Loc.Get("CrashClose") };
-        close.Click += (_, _) => Close();
+        close.Click += (_, _) =>
+        {
+            session?.Finish(DialogChoice.CrashClose);
+            Close();
+        };
+        if (session is not null)
+        {
+            Closed += (_, _) => session.Finish(DialogChoice.Dismissed);
+            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += OnRendering;
+            void OnRendering(object? sender, object e)
+            {
+                if (_rendered)
+                {
+                    return;
+                }
+
+                _rendered = true;
+                Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= OnRendering;
+                DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, session.ReportShown);
+            }
+        }
 
         var root = new Grid
         {
             Padding = new Thickness(24),
             RowSpacing = 12,
             FlowDirection = App.FlowDirection,
-            RequestedTheme = App.StartupSettings.Theme switch
-            {
-                Core.Settings.AppTheme.Light => ElementTheme.Light,
-                Core.Settings.AppTheme.Dark => ElementTheme.Dark,
-                _ => ElementTheme.Default,
-            },
+            RequestedTheme = DialogTheme.Current,
         };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });

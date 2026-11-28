@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using Andruna.Manager.Core.Dialogs;
 using Andruna.Manager.Core.Events;
 using Andruna.Manager.Core.Localization;
 using Andruna.Manager.Core.Platform;
@@ -32,6 +33,7 @@ public partial class App : Application
     private Mutex? _runningMutex;
     private CancellationTokenSource? _bridgeStop;
     private volatile bool _bridgeRunning;
+    private volatile bool _dialogsRunning;
     private ToastPresenter? _toasts;
 
     public App(AppActivationArguments activation)
@@ -92,6 +94,9 @@ public partial class App : Application
 
     /// <summary>A client of its own for the event stream (its connection does not keep sysd running).</summary>
     public static SysdClient NewEventsClient() => new(PipeName, callTimeout: TimeSpan.FromSeconds(5));
+
+    /// <summary>Whether any system dialog (permission request, crash dialog) is open.</summary>
+    private static bool DialogsShowing => CrashPresenter.AnyShowing || DialogPresenter.AnyShowing;
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
@@ -186,28 +191,60 @@ public partial class App : Application
         }
     }
 
-    /// <summary>Starts the notification and crash bridge once per process.</summary>
+    /// <summary>
+    /// Starts, once per process, the notification bridge (the event stream)
+    /// and the system dialog host (sysd's dialog queue, ADR 0070).
+    /// </summary>
     private void EnsureBridge()
     {
-        if (_bridgeRunning)
+        if (_bridgeRunning || _dialogsRunning)
         {
             return;
         }
 
         _bridgeRunning = true;
+        _dialogsRunning = true;
+        _bridgeStop = new CancellationTokenSource();
+        var stop = _bridgeStop.Token;
 
         var labels = new LabelCache(PipeName, Language);
         var crashes = new CrashPresenter(_dispatcher);
         var sink = new NotificationBridge(_toasts!, crashes, labels.LabelOf, Loc.Strings);
-        var client = NewEventsClient();
-        var pump = new EventPump(client, sink);
-        _bridgeStop = new CancellationTokenSource();
-        var stop = _bridgeStop.Token;
+
+        var waiter = NewEventsClient();
+        var reporter = NewEventsClient();
+        var dialogs = new DialogPump(waiter, reporter, new DialogPresenter(_dispatcher), Loc.Strings, Language);
         _ = Task.Run(async () =>
         {
             try
             {
-                await pump.RunAsync(() => _window is not null || crashes.IsShowing, stop);
+                var end = await dialogs.RunAsync(() => _window is not null || DialogsShowing, stop);
+
+                // A sysd without the dialog queue: crash dialogs come from the event stream.
+                sink.CrashesFromEvents = end == EventPumpEnd.Unsupported;
+                if (end == EventPumpEnd.Unsupported)
+                {
+                    return;
+                }
+
+                await dialogs.ReportsDone;
+            }
+            finally
+            {
+                waiter.Dispose();
+                reporter.Dispose();
+                _dialogsRunning = false;
+                _dispatcher.TryEnqueue(ExitIfIdle);
+            }
+        });
+
+        var client = NewEventsClient();
+        var pump = new EventPump(client, sink);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await pump.RunAsync(() => _window is not null || DialogsShowing, stop);
             }
             finally
             {
@@ -232,7 +269,7 @@ public partial class App : Application
     /// <summary>Ends the process when there is no window, no crash dialog and the bridge has ended.</summary>
     public void ExitIfIdle()
     {
-        if (_window is null && !CrashPresenter.AnyShowing && !_bridgeRunning)
+        if (_window is null && !DialogsShowing && !_bridgeRunning && !_dialogsRunning)
         {
             _bridgeStop?.Cancel();
             _runningMutex?.Dispose();

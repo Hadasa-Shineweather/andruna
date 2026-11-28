@@ -143,6 +143,10 @@ public enum SysdErrorCode : ushort
     InvalidSplits = 17,
     InstallFailed = 18,
     NotPermitted = 32,
+    NoDialogHost = 48,
+    UnknownDialog = 49,
+    InvalidChoice = 50,
+    DialogTimedOut = 51,
 }
 
 public static class SysdErrorCodes
@@ -151,7 +155,8 @@ public static class SysdErrorCodes
 
     /// <summary>True for the codes this client knows.</summary>
     public static bool IsKnown(this SysdErrorCode code) =>
-        code is >= SysdErrorCode.UnsupportedVersion and <= SysdErrorCode.InstallFailed or SysdErrorCode.NotPermitted;
+        code is >= SysdErrorCode.UnsupportedVersion and <= SysdErrorCode.InstallFailed or SysdErrorCode.NotPermitted
+            or >= SysdErrorCode.NoDialogHost and <= SysdErrorCode.DialogTimedOut;
 }
 
 /// <summary>How a call to the service ended.</summary>

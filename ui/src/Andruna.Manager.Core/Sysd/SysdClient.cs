@@ -39,6 +39,23 @@ public interface ISysdClient
     Task<SysdResult<SysdEventBatch>> WaitEventsAsync(ulong epoch, ulong after, uint timeoutMs, CancellationToken ct = default);
 }
 
+/// <summary>The calls of the system dialog host (ADR 0069): the manager's dialog connection.</summary>
+public interface IDialogClient
+{
+    /// <summary>
+    /// Long poll for the next system dialog (WaitDialog, 0x0020); the dialog
+    /// is this process's from then on. Like WaitEvents, the connection no
+    /// longer keeps sysd running.
+    /// </summary>
+    Task<SysdResult<DialogBatch>> WaitDialogAsync(string locale, uint timeoutMs, CancellationToken ct = default);
+
+    /// <summary>The dialog is on screen (DialogShown, 0x0021).</summary>
+    Task<SysdResult<bool>> DialogShownAsync(ulong id, CancellationToken ct = default);
+
+    /// <summary>The user's choice (FinishDialog, 0x0022; see <see cref="DialogChoice"/>).</summary>
+    Task<SysdResult<bool>> FinishDialogAsync(ulong id, ushort choice, CancellationToken ct = default);
+}
+
 /// <summary>
 /// Client for the sysd pipe protocol (crates/andruna-ipc). One connection is
 /// opened on the first call and kept open while the client lives: an open
@@ -56,7 +73,7 @@ public interface ISysdClient
 /// BUILTIN\Administrators, while sysd names the user SID as the owner, so an
 /// elevated manager would reject its own sysd.
 /// </remarks>
-public sealed class SysdClient : ISysdClient, IDisposable
+public sealed class SysdClient : ISysdClient, IDialogClient, IDisposable
 {
     private readonly string _pipeName;
     private readonly TimeSpan _connectTimeout;
@@ -156,6 +173,36 @@ public sealed class SysdClient : ISysdClient, IDisposable
         var r = await RequestAsync(SysdRequest.WaitEvents(epoch, after, timeoutMs), ct, TimeSpan.FromMilliseconds(timeoutMs) + _callTimeout)
             .ConfigureAwait(false);
         return r.Value is SysdResponse.Events e ? SysdResult<SysdEventBatch>.Ok(e.Value) : Unexpected<SysdEventBatch>(r);
+    }
+
+    public async Task<SysdResult<DialogBatch>> WaitDialogAsync(string locale, uint timeoutMs, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(SysdRequest.WaitDialog(locale, timeoutMs), ct, TimeSpan.FromMilliseconds(timeoutMs) + _callTimeout)
+            .ConfigureAwait(false);
+        return r.Value is SysdResponse.Dialogs d ? SysdResult<DialogBatch>.Ok(d.Value) : Unexpected<DialogBatch>(r);
+    }
+
+    public async Task<SysdResult<bool>> DialogShownAsync(ulong id, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(SysdRequest.DialogShown(id), ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.DialogShownNoted ? SysdResult<bool>.Ok(true) : Unexpected<bool>(r);
+    }
+
+    public async Task<SysdResult<bool>> FinishDialogAsync(ulong id, ushort choice, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(SysdRequest.FinishDialog(id, choice), ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.DialogFinished ? SysdResult<bool>.Ok(true) : Unexpected<bool>(r);
+    }
+
+    /// <summary>
+    /// Test trigger (sysd with <c>--test-dialogs</c> only): queues a dialog
+    /// and waits for the choice (RequestDialog, 0x0023).
+    /// </summary>
+    public async Task<SysdResult<DialogOutcome>> RequestDialogAsync(string package, DialogBody dialog, uint timeoutMs, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(SysdRequest.RequestDialog(package, dialog, timeoutMs), ct, TimeSpan.FromMilliseconds(timeoutMs) + _callTimeout)
+            .ConfigureAwait(false);
+        return r.Value is SysdResponse.DialogResult d ? SysdResult<DialogOutcome>.Ok(d.Value) : Unexpected<DialogOutcome>(r);
     }
 
     /// <summary>How long install, inspect and uninstall may take (dex2oat runs during the call).</summary>

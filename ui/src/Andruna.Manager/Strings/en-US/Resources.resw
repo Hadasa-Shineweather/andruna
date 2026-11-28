@@ -609,4 +609,79 @@
   <data name="SysdErrorNotPermitted" xml:space="preserve">
     <value>The service refused the request.</value>
   </data>
+  <data name="PermissionWindowTitle" xml:space="preserve">
+    <value>Permission request</value>
+  </data>
+  <data name="PermissionAllow" xml:space="preserve">
+    <value>Allow</value>
+  </data>
+  <data name="PermissionDeny" xml:space="preserve">
+    <value>Don't allow</value>
+  </data>
+  <data name="PermissionWhileUsing" xml:space="preserve">
+    <value>While using the app</value>
+  </data>
+  <data name="PermissionOnlyThisTime" xml:space="preserve">
+    <value>Only this time</value>
+  </data>
+  <data name="PermissionAskCalendar" xml:space="preserve">
+    <value>Allow {0} to access your calendar?</value>
+  </data>
+  <data name="PermissionAskCallLog" xml:space="preserve">
+    <value>Allow {0} to access your call log?</value>
+  </data>
+  <data name="PermissionAskCamera" xml:space="preserve">
+    <value>Allow {0} to take pictures and record video?</value>
+  </data>
+  <data name="PermissionAskContacts" xml:space="preserve">
+    <value>Allow {0} to access your contacts?</value>
+  </data>
+  <data name="PermissionAskLocation" xml:space="preserve">
+    <value>Allow {0} to access this computer's location?</value>
+  </data>
+  <data name="PermissionAskMicrophone" xml:space="preserve">
+    <value>Allow {0} to record audio?</value>
+  </data>
+  <data name="PermissionAskNearbyDevices" xml:space="preserve">
+    <value>Allow {0} to find, connect to and locate nearby devices?</value>
+  </data>
+  <data name="PermissionAskNotifications" xml:space="preserve">
+    <value>Allow {0} to send you notifications?</value>
+  </data>
+  <data name="PermissionAskPhone" xml:space="preserve">
+    <value>Allow {0} to make and manage phone calls?</value>
+  </data>
+  <data name="PermissionAskMusic" xml:space="preserve">
+    <value>Allow {0} to access music and audio on this computer?</value>
+  </data>
+  <data name="PermissionAskPhotos" xml:space="preserve">
+    <value>Allow {0} to access photos and videos on this computer?</value>
+  </data>
+  <data name="PermissionAskSensors" xml:space="preserve">
+    <value>Allow {0} to access sensor data about your vital signs?</value>
+  </data>
+  <data name="PermissionAskActivity" xml:space="preserve">
+    <value>Allow {0} to access your physical activity?</value>
+  </data>
+  <data name="PermissionAskSms" xml:space="preserve">
+    <value>Allow {0} to send and view SMS messages?</value>
+  </data>
+  <data name="PermissionAskStorage" xml:space="preserve">
+    <value>Allow {0} to access photos, media and files on this computer?</value>
+  </data>
+  <data name="PermissionAskOther" xml:space="preserve">
+    <value>Allow {0} to use these permissions?</value>
+  </data>
+  <data name="SysdErrorNoDialogHost" xml:space="preserve">
+    <value>No window could be shown for the request.</value>
+  </data>
+  <data name="SysdErrorUnknownDialog" xml:space="preserve">
+    <value>The request is no longer open.</value>
+  </data>
+  <data name="SysdErrorInvalidChoice" xml:space="preserve">
+    <value>That answer does not fit the request.</value>
+  </data>
+  <data name="SysdErrorDialogTimedOut" xml:space="preserve">
+    <value>The request was not answered in time.</value>
+  </data>
 </root>

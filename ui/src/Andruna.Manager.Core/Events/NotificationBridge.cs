@@ -31,8 +31,10 @@ public interface ICrashPresenter
 
 /// <summary>
 /// The bridge from sysd events to Windows: notifications become app
-/// notifications whose click opens the app through andruna-launch, crashes
-/// open the crash dialog.
+/// notifications whose click opens the app through andruna-launch. The
+/// crash dialog comes from sysd's dialog queue (DialogPump); only for a
+/// sysd without it (<see cref="CrashesFromEvents"/>) does an AppCrashed
+/// event open it.
 /// </summary>
 public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter crashes, Func<string, string?> labelOf, IStrings strings) : IEventSink
 {
@@ -43,6 +45,12 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
 
     /// <summary>Notifications not shown because an app posted too many.</summary>
     public int Throttled { get; private set; }
+
+    /// <summary>
+    /// Show the crash dialog for AppCrashed events: set when sysd does not
+    /// know the dialog queue (WaitDialog answered UnknownRequest).
+    /// </summary>
+    public bool CrashesFromEvents { get; set; }
 
     public void OnEvent(SysdEvent e)
     {
@@ -67,7 +75,7 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
             case SysdEvent.NotificationRemoved r:
                 toasts.Remove(TagFor(r.Id, r.Tag), GroupFor(r.Package));
                 break;
-            case SysdEvent.AppCrashed c:
+            case SysdEvent.AppCrashed c when CrashesFromEvents:
                 crashes.ShowCrash(Explain(c, labelOf(c.Package) ?? c.Package, strings));
                 break;
         }
@@ -93,27 +101,32 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
     public static string GroupFor(string package) => Fit(package);
 
     /// <summary>The user-facing explanation of a crash.</summary>
-    public static CrashReport Explain(SysdEvent.AppCrashed c, string label, IStrings strings)
+    public static CrashReport Explain(SysdEvent.AppCrashed c, string label, IStrings strings) => Explain(
+        c.Package, label, c.Pid, c.ExitCode, c.Reason,
+        DateTimeOffset.FromUnixTimeMilliseconds((long)Math.Min(c.TimeMs, (ulong)long.MaxValue)), strings);
+
+    /// <summary>The user-facing explanation of a crash.</summary>
+    public static CrashReport Explain(string package, string label, uint pid, uint exitCode, string rawReason, DateTimeOffset time, IStrings strings)
     {
-        var reason = c.Reason.Trim();
+        var reason = rawReason.Trim();
         var explanation = !string.IsNullOrEmpty(reason)
             ? strings.Format("CrashReasonApp", reason)
-            : c.ExitCode switch
+            : exitCode switch
             {
                 0xC0000005 => strings.Get("CrashReasonAccessViolation"),
                 0xC00000FD => strings.Get("CrashReasonStackOverflow"),
                 0xC0000409 => strings.Get("CrashReasonFastFail"),
                 0xC0000374 => strings.Get("CrashReasonHeapCorruption"),
                 0xC0000017 or 0xC000012D => strings.Get("CrashReasonOutOfMemory"),
-                _ => strings.Format("CrashReasonExitCode", $"0x{c.ExitCode:X8}"),
+                _ => strings.Format("CrashReasonExitCode", $"0x{exitCode:X8}"),
             };
         return new CrashReport(
-            c.Package,
+            package,
             label,
-            c.Pid,
-            c.ExitCode,
+            pid,
+            exitCode,
             reason,
-            DateTimeOffset.FromUnixTimeMilliseconds((long)Math.Min(c.TimeMs, (ulong)long.MaxValue)),
+            time,
             strings.Format("CrashTitle", label),
             explanation);
     }

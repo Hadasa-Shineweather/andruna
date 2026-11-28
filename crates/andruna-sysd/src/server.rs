@@ -291,8 +291,16 @@ impl Context {
             let id = proto::decode_header(&payload).map(|h| h.id).unwrap_or(0);
             let (resp, keep_open) = match Request::decode(&payload) {
                 Ok((_, req)) => {
+                    // The event stream and the dialog host's connections do
+                    // not keep sysd running (the background manager).
                     if !passive
-                        && matches!(req, Request::WaitEvents { .. } | Request::WaitDialog { .. })
+                        && matches!(
+                            req,
+                            Request::WaitEvents { .. }
+                                | Request::WaitDialog { .. }
+                                | Request::DialogShown { .. }
+                                | Request::FinishDialog { .. }
+                        )
                     {
                         passive = true;
                         self.activity.connection_passive();
