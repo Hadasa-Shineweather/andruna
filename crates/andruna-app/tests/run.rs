@@ -363,10 +363,7 @@ fn framework_basics(mode: &str, extra: &[&str]) {
     assert!(o.stdout.contains("ALL PASSED"));
     assert_eq!(o.code, 0);
     // android.util.Log reaches the logd stand-in (W and above on stderr).
-    assert!(
-        o.stderr
-            .contains("framework log line from FrameworkBasics")
-    );
+    assert!(o.stderr.contains("framework log line from FrameworkBasics"));
 }
 
 #[test]
