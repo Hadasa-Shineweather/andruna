@@ -81,6 +81,11 @@ compositor counts the app's finished replies (latency, oldest pending
 event) as the input dispatcher does for ANR. Replacing the transport with
 `InputChannel` touches `channel.rs` and `wire.rs` only.
 
+Since phase 3's input track, a window can also have a real
+`InputChannel` (Android's `InputMessage`s on a sequenced-packet pipe, read
+by libinput's `InputConsumer` in the app): see
+[input-framework.md](input-framework.md) and ADR 0053.
+
 ### Interface for the GLES track
 
 `surface::NativeSurface` (documented in [surface.rs](../../../crates/andruna-compositor/src/surface.rs)):
