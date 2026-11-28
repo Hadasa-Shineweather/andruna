@@ -95,6 +95,15 @@ its default value (disabled), until Andruna has a flag configuration.
 libraries leave undefined, grouped by provider (the andruna-lx export list:
 [S1-lx-symbols.md](../docs/plan/spike-results/S1-lx-symbols.md)).
 
+### Skia and HWUI (guest)
+
+`python aosp/tools/build_guest.py --arch x64 hwui` builds Skia, its codecs
+and font libraries, minikin and the HWUI sources that compile today
+(`modules/skia*.cmake`, `modules/hwui*.cmake`, `guest/hwui.cmake`) and the
+Skia scene test, linked against andruna-gles' guest GLES libraries.
+`ANDRUNA_JOBS` limits Ninja's parallel jobs. Details, results and next
+steps: [docs/plan/phase3/hwui.md](../docs/plan/phase3/hwui.md).
+
 ## How AOSP code is compiled
 
 AOSP code is compiled **as Android code for a Windows target**: the clang
