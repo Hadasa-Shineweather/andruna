@@ -134,7 +134,7 @@ The build stages, from the input stage's `system-root`:
 | Installed as | Files |
 | --- | --- |
 | `system\bin\` | `servicemanager`, `andruna_inputd` (not the stages' test programs) |
-| `system\lib64\` | the libraries those two need, found by following their `DT_NEEDED` entries in the system root's `lib64` (bionic, libc++, liblog, libbase, libcutils, libutils, libbinder, libinput and the others they name) |
+| `system\lib64\` | the libraries those two need, found by following their `DT_NEEDED` entries in the system root's `lib64` (today bionic with `ld-android.so` and `libdl_android.so`, `libc++.so.1`, liblog, libbase, libcutils, libutils, libvndksupport, libapexsupport, libbinder, libinput; `libandruna_host.so` is andruna-elf's own) |
 | `system\usr\` | the generic key maps (`keylayout\Generic.kl`, `keychars\Generic.kcm`, `Virtual.kcm`) |
 
 The ELF files are stripped like the ART root's, their DWARF goes to the

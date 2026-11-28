@@ -428,7 +428,8 @@ function Resolve-SystemRoot([string] $A) {
 }
 
 # The DT_NEEDED closure of the system programs inside the system root's
-# lib64 (the libraries the loader opens for them).
+# lib64 (the libraries the loader opens for them), without the one the
+# loader provides itself.
 function Get-SystemLibraries([string] $Dir, [string] $LlvmMingw) {
     $readelf = Join-Path $LlvmMingw 'bin\llvm-readelf.exe'
     $lib64 = Join-Path $Dir 'lib64'
@@ -440,7 +441,8 @@ function Get-SystemLibraries([string] $Dir, [string] $LlvmMingw) {
         $out = & $readelf --needed-libs $f
         if ($LASTEXITCODE -ne 0) { throw "llvm-readelf failed on $f" }
         $needed = @($out | ForEach-Object { if ($_ -match '^\s+(\S+\.so[.\d]*)\s*$') { $Matches[1] } })
-        foreach ($n in $needed) {
+        # libandruna_host.so is the loader's own (andruna-linker host.rs).
+        foreach ($n in @($needed | Where-Object { $_ -ne 'libandruna_host.so' })) {
             $p = Join-Path $lib64 $n
             if (-not (Test-Path $p)) { throw "$f needs $n, which is not in $lib64" }
             if ($seen.Add($n)) { $queue.Enqueue($p) }
