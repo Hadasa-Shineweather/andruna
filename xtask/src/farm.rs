@@ -252,12 +252,13 @@ pub const STAGES: &[Stage] = &[
     },
     Stage {
         name: "hwui",
-        about: "Skia, libhwui.so and the Skia scene test (hwui/out)",
+        about: "Skia, libhwui.so and the Skia scene test (hwui/out), the HWUI, libui and libgui probe report",
         arch_independent: false,
         wave: 2,
-        deps: &[Dep::Same("sysroot")],
+        deps: &[Dep::Same("sysroot"), Dep::Fixed("host", "x64")],
         projects: layers![
             "external/angle",
+            "external/boringssl",
             "external/expat",
             "external/freetype",
             "external/google-highway",
@@ -272,7 +273,10 @@ pub const STAGES: &[Stage] = &[
             "frameworks/base",
             "frameworks/minikin",
             "frameworks/native",
+            "hardware/interfaces",
+            "hardware/libhardware",
             "system/incremental_delivery",
+            "system/libhwbinder",
         ],
         glue: Glue::Guest,
         inputs: &[
@@ -280,8 +284,11 @@ pub const STAGES: &[Stage] = &[
             "crates/andruna-gles/tests/guest",
             "crates/andruna-gles/tools/build_guest.py",
         ],
-        recipe: 1,
-        outputs: &[Out::Tree("out/guest/{arch}/hwui/out")],
+        recipe: 2,
+        outputs: &[
+            Out::Tree("out/guest/{arch}/hwui/out"),
+            Out::File("out/hwui-probe/{arch}.txt"),
+        ],
     },
     Stage {
         name: "libcore-tests",
@@ -806,7 +813,22 @@ pub fn build(s: &Stage, arch: &str) -> Result<()> {
                 &[],
             )?;
             let jobs = std::env::var("ANDRUNA_JOBS").unwrap_or_else(|_| "4".into());
-            run_py(&[guest, "--arch", arch, "hwui"], &[("ANDRUNA_JOBS", jobs)])
+            let aidl = root.join("out/host/x64/bin/aidl.exe").display().to_string();
+            let env = [("ANDRUNA_JOBS", jobs), ("ANDRUNA_AIDL", aidl)];
+            run_py(&[guest, "--arch", arch, "hwui"], &env)?;
+            // What of HWUI, libui and libgui compiles (docs/plan/phase3/hwui.md);
+            // the report is the result, so the probe never fails the stage.
+            let report = format!("out/hwui-probe/{arch}.txt");
+            run_py(
+                &[
+                    "aosp/tools/hwui_probe.py",
+                    "--arch",
+                    arch,
+                    "--report",
+                    &report,
+                ],
+                &env,
+            )
         }
         "java" => run_py(&["spikes/s1/java/build_boot.py", "--skip-verify"], &[]),
         "libcore-tests" => run_py(&["tests/libcore/build.py"], &[]),
