@@ -6,6 +6,7 @@ pub mod gfx;
 pub mod ime;
 pub mod inject;
 pub mod pointer;
+pub mod shell;
 pub mod shm;
 pub mod swapchain;
 pub mod time;

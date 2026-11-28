@@ -149,12 +149,12 @@ will use Binder once it exists, as the architecture says.
 `host.rs` is a separate protocol on a separate channel: sysd and one app
 host process (`andruna-app --host`), over two inherited anonymous pipes
 whose handle values are in `ANDRUNA_HOST_CHANNEL` (ADRs 0036, 0037). Frames
-have the layout above with their own version (`HOST_PROTOCOL_VERSION`, 1)
+have the layout above with their own version (`HOST_PROTOCOL_VERSION`, 2)
 and an id of 0.
 
 | Message | Kind | Direction | Body |
 | --- | --- | --- | --- |
-| Attach | 0x0101 | sysd to host | package, data dir, ART root, entry (`u8` 1: class path list, class, args; 2: `bool` + activity), mode, runtime options, `bool` + boot image (`u64` base, `u64` size, `u16` count, extents: path, `u64` offset, addr, len) |
+| Attach | 0x0101 | sysd to host | package, data dir, ART root, entry (`u8` 1: class path list, class, args; 2: `bool` + activity; 3: program, args), mode, runtime options, `bool` + boot image (`u64` base, `u64` size, `u16` count, extents: path, `u64` offset, addr, len), `bool` + window channel handles (`str`, ADR 0056) |
 | Stop | 0x0102 | sysd to host | - |
 | Hello | 0x0181 | host to sysd | `u32` pid, version |
 | Running | 0x0182 | host to sysd | - |

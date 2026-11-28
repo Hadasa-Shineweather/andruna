@@ -481,3 +481,67 @@ fn vsync_follows_the_compositor_clock() {
         }
     }
 }
+
+/// A 32x32 32-bit `.ico` of one color (BGRA).
+fn ico(bgra: [u8; 4]) -> Vec<u8> {
+    let n = 32u32;
+    let xor = (n * n * 4) as usize;
+    let and = (n * n / 8) as usize;
+    let mut v = vec![0, 0, 1, 0, 1, 0, n as u8, n as u8, 0, 0, 1, 0, 32, 0];
+    v.extend_from_slice(&((40 + xor + and) as u32).to_le_bytes());
+    v.extend_from_slice(&22u32.to_le_bytes());
+    v.extend_from_slice(&40u32.to_le_bytes());
+    v.extend_from_slice(&(n as i32).to_le_bytes());
+    v.extend_from_slice(&(2 * n as i32).to_le_bytes());
+    v.extend_from_slice(&1u16.to_le_bytes());
+    v.extend_from_slice(&32u16.to_le_bytes());
+    v.extend_from_slice(&[0u8; 24]);
+    for _ in 0..n * n {
+        v.extend_from_slice(&bgra);
+    }
+    v.extend(std::iter::repeat_n(0u8, and));
+    v
+}
+
+#[test]
+fn app_user_model_id_icon_and_focus() {
+    use andruna_compositor::sys::shell;
+    let _g = desktop();
+    let dir = std::env::temp_dir().join(format!("andruna-comp-icon-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let icon = dir.join("icon.ico");
+    std::fs::write(&icon, ico([0x20, 0x40, 0xc0, 0xff])).unwrap();
+
+    // The icon as a splash bitmap (scaled from 32 px, so within a step or
+    // two of the color).
+    let img = shell::icon_image(&icon, 64).expect("icon image");
+    assert_eq!((img.width, img.height), (64, 64));
+    let p = pixel(&img, 32, 32);
+    assert!(close(p, (0x20, 0x40, 0xc0)), "{p:?}");
+
+    let (c, rx) = Compositor::start().expect("compositor");
+    let w = c
+        .create_window(WindowSpec {
+            title: "Andruna shell test".into(),
+            client_size: Some(Size::new(400, 300)),
+            app_user_model_id: Some("Andruna.App.org.andruna.test.shell".into()),
+            icon: Some(icon.clone()),
+            ..Default::default()
+        })
+        .expect("window");
+    config_of(&rx, w).expect("first configuration");
+    let h = c.native_window(w).unwrap().unwrap();
+    assert_eq!(
+        shell::app_user_model_id(h).as_deref(),
+        Some("Andruna.App.org.andruna.test.shell")
+    );
+    assert_eq!(shell::window_text(h), "Andruna shell test");
+    // Focus answers for an existing window (Windows may refuse the
+    // foreground change to a test process that does not own it).
+    let focused = c.focus(w).unwrap();
+    eprintln!("focus: {focused}");
+    assert!(!c.focus(WindowId(u64::MAX)).unwrap());
+    c.close(w).unwrap();
+    drop(c);
+    let _ = std::fs::remove_dir_all(&dir);
+}

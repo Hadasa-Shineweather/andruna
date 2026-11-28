@@ -43,12 +43,19 @@ What exists now:
   database (`DatabaseStore`, APKs start through the framework entry, which
   the host refuses until the framework is in the runtime), with
   hand-installed main-class programs (`system\packages\<package>.txt`,
-  `RecordStore`) for development and tests (`apps/store.rs`).
+  `RecordStore`) for development and tests (`apps/store.rs`), which can
+  also name a native guest program (`exec=`, ADR 0056).
+- **Task windows** (`wm/`, ADR 0055): sysd's compositor thread
+  (andruna-compositor) opens a window per started app with its label,
+  icon, splash and AppUserModelID `Andruna.App.<package>`, passes the
+  window channel in the launch handle list and in `Attach`, and hands the
+  main surface to the app process. Closing the window stops the app; the
+  app ending closes the window. Focus and a second start bring it
+  forward. See [compositor in sysd](../../docs/plan/phase3/compositor-in-sysd.md).
 
 The earlier placeholder host (`andruna-sysd --host <package>`, a window
 saying it is a placeholder) is still in the executable but no longer
-started. Not implemented: the warm host (ADR 0035), Binder, services,
-splash.
+started. Not implemented: the warm host (ADR 0035), Binder, services.
 
 **AppContainer** (`src/appcontainer/`, spike S7, ADRs 0035 and 0036): per-package
 profiles (`install`/`uninstall` hooks for the package manager, salted

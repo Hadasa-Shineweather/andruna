@@ -7,6 +7,12 @@
 //! ADR 0035, ADR 0036). Packages come from a [`PackageStore`]. A process
 //! that ends with a crash (not stopped by sysd) is published as an
 //! `AppCrashed` event with the crash summary.
+//!
+//! A package with a window ([`crate::apps::store::Presentation`]) gets a
+//! task window from [`crate::wm`] before its process starts: the splash
+//! shows while the app starts, the window channel goes to the process, and
+//! the main surface is handed over once it runs. Closing the window stops
+//! the app; the app ending (or crashing) closes the window.
 
 use std::collections::HashMap;
 use std::io;
@@ -25,6 +31,7 @@ use crate::apps::store::{PackageStore, RecordStore};
 use crate::apps::{self, ExitReport, HostConfig, HostProcess, StartContext, StartError};
 use crate::events::Events;
 use crate::sys::{self, Job};
+use crate::wm::{TaskSpec, WindowManager};
 use crate::{Layout, diagnostics, error, info, warn};
 
 /// Most host processes sysd runs at once.
@@ -75,6 +82,10 @@ pub struct Supervisor {
     events: Arc<Events>,
     /// Set by [`Supervisor::shutdown`]: hosts ending after it did not crash.
     stopping: AtomicBool,
+    /// Task windows.
+    windows: Arc<WindowManager>,
+    /// Whether the close handler of `windows` is set.
+    close_wired: AtomicBool,
 }
 
 impl Supervisor {
@@ -110,7 +121,44 @@ impl Supervisor {
             activity,
             events: Arc::new(Events::new()),
             stopping: AtomicBool::new(false),
+            windows: WindowManager::new(),
+            close_wired: AtomicBool::new(false),
         })
+    }
+
+    /// The task windows (the window service builds on them).
+    pub fn windows(&self) -> &Arc<WindowManager> {
+        &self.windows
+    }
+
+    /// Closing a task window stops its app.
+    fn wire_close(self: &Arc<Self>) {
+        if self.close_wired.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let me = Arc::downgrade(self);
+        self.windows
+            .set_close_handler(Box::new(move |package: &str, pid: Option<u32>| {
+                let Some(sup) = me.upgrade() else { return };
+                if pid.is_some() && sup.host_pid(package) != pid {
+                    return;
+                }
+                let _ = sup.stop(package);
+            }));
+    }
+
+    /// Brings the package's window forward: its task window, else a window
+    /// of its process.
+    fn focus_window(&self, package: &str, pid: u32) -> bool {
+        match self.windows.focus_package(package) {
+            Some(focused) => {
+                if !focused {
+                    info!("focus_refused", package = package);
+                }
+                true
+            }
+            None => sys::focus_process_window(pid),
+        }
     }
 
     pub fn config(&self) -> &HostConfig {
@@ -228,7 +276,7 @@ impl Supervisor {
         }
         let _starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pid) = self.host_pid(package) {
-            let focused = sys::focus_process_window(pid);
+            let focused = self.focus_window(package, pid);
             info!(
                 "start_package",
                 package = package,
@@ -265,6 +313,30 @@ impl Supervisor {
         }
         self.grant_runtime();
         let boot = self.boot_image();
+        let presentation = self.store.presentation(&pkg);
+        let task = if presentation.window {
+            self.wire_close();
+            let spec = TaskSpec {
+                package: package.to_string(),
+                activity: activity.map(str::to_string),
+                title: presentation
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| package.to_string()),
+                icon: presentation.icon.clone(),
+                client_size: None,
+            };
+            match self.windows.open_task(&spec) {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    // The app still runs, without a window.
+                    warn!("task_window_failed", package = package, error = e);
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let layout = self.layout.clone();
         let diag_dir = self.layout.diagnostics_dir();
         let on_missing = Arc::new(move |package: &str, entries: &[(String, u64)]| {
@@ -285,6 +357,7 @@ impl Supervisor {
             job: self.job.handle(),
             boot_image: boot.as_deref(),
             on_missing,
+            window: task.as_ref(),
         };
         // Counted before the process exists, so its exit (which may come
         // at any time) is never counted first.
@@ -299,11 +372,21 @@ impl Supervisor {
                 if matches!(e, StartError::Launch(_)) {
                     self.activity.host_exited();
                 }
+                if let Some(t) = &task {
+                    self.windows.close(t.window);
+                }
                 error!("host_start_failed", package = package, error = e);
                 return Err(Failure::new(ErrorCode::HostStartFailed, e.to_string()));
             }
         };
         sys::allow_foreground(h.pid);
+        if let Some(t) = task {
+            if let Err(e) = self.windows.attach_app(t.window, h.pid, h.process()) {
+                warn!("task_surface_failed", package = package, error = e);
+            }
+            // The process has its copies of the channel's handles.
+            drop(t);
+        }
         let t = h.times();
         info!(
             "host_started",
@@ -326,6 +409,8 @@ impl Supervisor {
             .is_some_and(|r| r.pid == pid);
         if !gone {
             hosts.insert(package.to_string(), h);
+        } else {
+            self.windows.close_package(package, Some(pid));
         }
         Ok((pid, false))
     }
@@ -339,6 +424,8 @@ impl Supervisor {
             }
         }
         let shutting_down = self.stopping.load(Ordering::SeqCst);
+        // The app's window goes with it.
+        self.windows.close_package(&r.package, Some(r.pid));
         info!(
             "host_exited",
             package = r.package,
@@ -409,7 +496,7 @@ impl Supervisor {
                 format!("{package} is not running"),
             ));
         };
-        if sys::focus_process_window(pid) {
+        if self.focus_window(package, pid) {
             Ok(())
         } else {
             Err(Failure::new(
@@ -472,5 +559,6 @@ impl Supervisor {
         }
         self.events.stop();
         self.job.terminate(1);
+        self.windows.shutdown();
     }
 }

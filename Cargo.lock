@@ -114,7 +114,9 @@ name = "andruna-sysd"
 version = "0.1.0"
 dependencies = [
  "andruna-binder",
+ "andruna-compositor",
  "andruna-ipc",
+ "andruna-lx",
  "andruna-pkg",
  "windows",
 ]

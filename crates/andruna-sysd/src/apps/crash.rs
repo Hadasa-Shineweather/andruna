@@ -7,10 +7,15 @@
 //! `[andruna-lx] process terminated by signal <n>`, an abort as `F/...`
 //! lines. sysd keeps the last lines of each app's standard error and
 //! turns them into the summary of an `AppCrashed` event.
+//!
+//! The exit code says by itself whether a signal ended the process: lx
+//! ends it with `0xE0A00000 | wait status` (ADR 0040), decoded with
+//! `andruna_lx::signal::decode_exit_code`.
 
 use std::collections::VecDeque;
 
 use andruna_ipc::host::{Crash, CrashKind};
+use andruna_lx::signal::{ExitStatus, decode_exit_code};
 
 /// Lines of standard error kept per process.
 pub const TAIL_LINES: usize = 64;
@@ -89,9 +94,11 @@ pub fn from_output(code: i64, stderr: &[String]) -> Option<Crash> {
     let aborted = stderr
         .iter()
         .any(|l| l.starts_with("F/") || l.contains("Runtime aborting"));
-    let signal = stderr.iter().rev().find_map(|l| {
-        l.strip_prefix("[andruna-lx] process terminated by signal ")
-            .and_then(|n| n.trim().parse::<i32>().ok())
+    let signal = signal_of(code).or_else(|| {
+        stderr.iter().rev().find_map(|l| {
+            l.strip_prefix("[andruna-lx] process terminated by signal ")
+                .and_then(|n| n.trim().parse::<i32>().ok())
+        })
     });
     let last = |n: usize| {
         let v: Vec<&str> = stderr
@@ -114,9 +121,24 @@ pub fn from_output(code: i64, stderr: &[String]) -> Option<Crash> {
     Some(Crash { kind, summary })
 }
 
-/// Text for an exit code without output: NTSTATUS codes in hex.
+/// The signal that ended a process with exit code `code` (ADR 0040).
+pub fn signal_of(code: i64) -> Option<i32> {
+    match decode_exit_code(code as u32) {
+        ExitStatus::Signaled { sig, .. } => Some(sig),
+        _ => None,
+    }
+}
+
+/// Text for an exit code without output: signal deaths by signal, NTSTATUS
+/// codes in hex.
 pub fn describe_code(code: i64) -> String {
     let c = code as u32;
+    if let ExitStatus::Signaled { sig, core } = decode_exit_code(c) {
+        return format!(
+            "the process was ended by signal {sig}{}",
+            if core { " (core)" } else { "" }
+        );
+    }
     if c >= 0xC000_0000 {
         format!("the process ended with status {c:#010x}")
     } else {
@@ -180,6 +202,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(c.kind, CrashKind::NativeFault);
+        // A signal death is known from the exit code alone.
+        let c = from_output(0xE0A0_008B, &[]).unwrap();
+        assert_eq!(c.kind, CrashKind::NativeFault);
+        assert_eq!(c.summary, "the process was ended by signal 11 (core)");
+        let c = from_output(
+            0xE0A0_0086,
+            &lines(
+                "last words
+",
+            ),
+        )
+        .unwrap();
+        assert_eq!(c.kind, CrashKind::Abort);
+        assert_eq!(signal_of(0xE0A0_0009), Some(9));
+        assert_eq!(signal_of(139), None);
         let c = from_output(3, &[]).unwrap();
         assert_eq!(c.kind, CrashKind::Other);
         assert_eq!(c.summary, "the process ended with code 3");

@@ -35,6 +35,7 @@ pub mod pkg;
 pub mod server;
 pub mod supervisor;
 mod sys;
+pub mod wm;
 
 use std::path::PathBuf;
 use std::sync::Arc;

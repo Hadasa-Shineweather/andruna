@@ -31,6 +31,14 @@ unsafe impl Send for Handle {}
 // SAFETY: as above; the operations used on it are thread safe.
 unsafe impl Sync for Handle {}
 
+impl std::os::windows::io::AsHandle for Handle {
+    fn as_handle(&self) -> std::os::windows::io::BorrowedHandle<'_> {
+        // SAFETY: the handle is open for as long as `self` lives, which
+        // bounds the borrow.
+        unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(self.0.0) }
+    }
+}
+
 impl Handle {
     /// The raw value, for passing to another process after duplication.
     pub fn raw(&self) -> usize {

@@ -15,8 +15,10 @@
 //! The exchange:
 //!
 //! 1. host: [`FromHost::Hello`] as soon as it runs.
-//! 2. sysd: [`ToHost::Attach`]: the package, what to run and the boot
-//!    image sysd mapped into the process before it was resumed.
+//! 2. sysd: [`ToHost::Attach`]: the package, what to run, the boot
+//!    image sysd mapped into the process before it was resumed and, when
+//!    the app has a task window, the values of the window channel's
+//!    handles it inherited ([`Attach::window`]).
 //! 3. host: [`FromHost::Running`] just before the runtime starts, or
 //!    [`FromHost::Refused`] (and exit) when the assignment cannot run.
 //! 4. host, any time: [`FromHost::MissingFunctions`]. The app's standard
@@ -35,7 +37,7 @@ use std::io::{self, Read, Write};
 use crate::proto::{DecodeError, HEADER_LEN, read_frame, write_frame};
 
 /// Version of the host channel protocol.
-pub const HOST_PROTOCOL_VERSION: u16 = 1;
+pub const HOST_PROTOCOL_VERSION: u16 = 2;
 
 /// Longest crash summary, in bytes.
 pub const MAX_SUMMARY: usize = 8192;
@@ -65,6 +67,10 @@ pub enum Entry {
     /// `app_process`-like start), with the activity to open (`None`: the
     /// launcher activity). Tag 2.
     Framework { activity: Option<String> },
+    /// A native guest program (an Android ELF executable, Windows path)
+    /// with its arguments, as `andruna-app --exec` runs it. For
+    /// development and tests (native GL programs). Tag 3.
+    Exec { program: String, args: Vec<String> },
 }
 
 /// One run of file pages in the boot image view: bytes
@@ -104,6 +110,12 @@ pub struct Attach {
     /// Extra runtime options (`-X...`).
     pub runtime_options: Vec<String>,
     pub boot_image: Option<BootImage>,
+    /// The task window's channel (andruna-compositor's window channel):
+    /// the inherited handle values in the host process, in the command
+    /// line form of `ChannelHandles::to_arg`
+    /// (`section:capacity:to_app:to_compositor`, hexadecimal). `None`: the
+    /// app has no window.
+    pub window: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -313,6 +325,11 @@ impl ToHost {
                         w.u8(u8::from(activity.is_some()));
                         w.str(activity.as_deref().unwrap_or(""));
                     }
+                    Entry::Exec { program, args } => {
+                        w.u8(3);
+                        w.str(program);
+                        w.strs(args);
+                    }
                 }
                 w.str(&a.mode);
                 w.strs(&a.runtime_options);
@@ -332,6 +349,8 @@ impl ToHost {
                         }
                     }
                 }
+                w.u8(u8::from(a.window.is_some()));
+                w.str(a.window.as_deref().unwrap_or(""));
                 w.0
             }
         }
@@ -358,6 +377,10 @@ impl ToHost {
                             activity: has.then_some(a),
                         }
                     }
+                    3 => Entry::Exec {
+                        program: r.str()?,
+                        args: r.strs()?,
+                    },
                     t => return Err(DecodeError::UnknownKind(u16::from(t))),
                 };
                 let mode = r.str()?;
@@ -386,6 +409,8 @@ impl ToHost {
                 } else {
                     None
                 };
+                let has_window = r.bool()?;
+                let window = r.str()?;
                 Self::Attach(Box::new(Attach {
                     package,
                     data_dir,
@@ -394,6 +419,7 @@ impl ToHost {
                     mode,
                     runtime_options,
                     boot_image,
+                    window: has_window.then_some(window),
                 }))
             }
             k => return Err(DecodeError::UnknownKind(k)),
@@ -519,6 +545,7 @@ mod tests {
     use super::*;
 
     fn attach(entry: Entry, boot: bool) -> ToHost {
+        let window = boot.then(|| "1a4:10000:1b0:1b4".to_string());
         ToHost::Attach(Box::new(Attach {
             package: "com.example.app".into(),
             data_dir: r"C:\d\data\com.example.app".into(),
@@ -536,6 +563,7 @@ mod tests {
                     len: 0x4d_0000,
                 }],
             }),
+            window,
         }))
     }
 
@@ -557,6 +585,20 @@ mod tests {
                     activity: Some(".Main".into()),
                 },
                 true,
+            ),
+            attach(
+                Entry::Exec {
+                    program: r"C:\a\gles_window".into(),
+                    args: vec!["100".into()],
+                },
+                true,
+            ),
+            attach(
+                Entry::Exec {
+                    program: "p".into(),
+                    args: vec![],
+                },
+                false,
             ),
         ];
         for m in to {

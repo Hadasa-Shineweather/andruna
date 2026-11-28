@@ -14,13 +14,23 @@
 //! salt=<32 lowercase hex digits>     the AppContainer salt (required)
 //! code=<file>[;<file>...]            dex or jar files in app\<package>\
 //! main=<class>                       the class whose main runs
-//! args=<arg>[;<arg>...]              optional arguments of main
+//! exec=<file>                        or: a native guest program in app\<package>\
+//! args=<arg>[;<arg>...]              optional arguments of main or exec
 //! mode=int|jit|aot                   optional, default jit
 //! permissions=<name>[,<name>...]     optional granted permissions
+//! label=<text>                       optional window title (default: the package)
+//! icon=<file>                        optional .ico in app\<package>\ (default: icon.ico if present)
+//! window=yes|no                      optional task window (default: yes for exec, no for main)
 //! ```
 //!
-//! A package without `main` is started through the framework entry, which
-//! the host refuses until the framework is part of the runtime.
+//! A package without `main` or `exec` is started through the framework
+//! entry, which the host refuses until the framework is part of the
+//! runtime.
+//!
+//! What the task window shows ([`Presentation`]) comes from
+//! [`PackageStore::presentation`]: the label, icon and `window` keys of a
+//! record, the labels and `icon.ico` of a database package (which always
+//! gets a window).
 
 use std::fs;
 use std::io;
@@ -42,6 +52,20 @@ pub enum Launchable {
     },
     /// The framework's activity start.
     Framework,
+    /// A native guest program (absolute path) and its arguments
+    /// (development and tests).
+    Exec { program: PathBuf, args: Vec<String> },
+}
+
+/// How a package appears on the desktop: its task window.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Presentation {
+    /// The window title; the package name when absent.
+    pub label: Option<String>,
+    /// The `.ico` file: window, taskbar and splash icon.
+    pub icon: Option<PathBuf>,
+    /// Whether starting the package opens a task window.
+    pub window: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +82,12 @@ pub trait PackageStore: Send + Sync {
     /// The package, `Ok(None)` when it is not installed; an error when its
     /// record cannot be read.
     fn get(&self, package: &str) -> io::Result<Option<InstalledPackage>>;
+
+    /// How `pkg` appears on the desktop. The default: no window.
+    fn presentation(&self, pkg: &InstalledPackage) -> Presentation {
+        let _ = pkg;
+        Presentation::default()
+    }
 }
 
 /// The minimal record reader (see the module documentation).
@@ -82,8 +112,15 @@ impl RecordStore {
     /// Writes a record (for tools and tests that install by hand).
     pub fn write(layout: &Layout, p: &InstalledPackage) -> io::Result<()> {
         let mut s = format!("salt={}\n", p.salt.as_str());
+        let app = layout.app_dir().join(&p.name);
+        if let Launchable::Exec { program, args } = &p.launch {
+            let rel = program.strip_prefix(&app).unwrap_or(program);
+            s.push_str(&format!("exec={}\n", rel.to_string_lossy()));
+            if !args.is_empty() {
+                s.push_str(&format!("args={}\n", args.join(";")));
+            }
+        }
         if let Launchable::Main { code, class, args } = &p.launch {
-            let app = layout.app_dir().join(&p.name);
             let rel: Vec<String> = code
                 .iter()
                 .map(|c| {
@@ -108,6 +145,65 @@ impl RecordStore {
         }
         fs::write(path, s)
     }
+
+    /// Adds presentation keys to the package's record.
+    pub fn write_presentation(layout: &Layout, package: &str, p: &Presentation) -> io::Result<()> {
+        let path = Self::record_path(layout, package);
+        let mut s = fs::read_to_string(&path)?;
+        if let Some(l) = &p.label {
+            s.push_str(&format!("label={l}\n"));
+        }
+        if let Some(i) = &p.icon {
+            let app = layout.app_dir().join(package);
+            s.push_str(&format!(
+                "icon={}\n",
+                i.strip_prefix(&app).unwrap_or(i).to_string_lossy()
+            ));
+        }
+        s.push_str(if p.window {
+            "window=yes\n"
+        } else {
+            "window=no\n"
+        });
+        fs::write(path, s)
+    }
+}
+
+/// A file named by a record, inside the package's directory.
+fn package_file(path: &Path, app_dir: &Path, c: &str) -> io::Result<PathBuf> {
+    let p = Path::new(c);
+    if p.is_absolute()
+        || p.components()
+            .any(|x| !matches!(x, std::path::Component::Normal(_)))
+    {
+        return Err(invalid(path, format!("file outside the package: {c}")));
+    }
+    Ok(app_dir.join(p))
+}
+
+/// The presentation keys of a record (see the module documentation).
+pub fn parse_presentation(app_dir: &Path, launch: &Launchable, text: &str) -> Presentation {
+    let mut p = Presentation {
+        window: matches!(launch, Launchable::Exec { .. }),
+        ..Presentation::default()
+    };
+    for line in text.lines() {
+        let Some((k, v)) = line.trim().split_once('=') else {
+            continue;
+        };
+        let v = v.trim();
+        match k.trim() {
+            "label" if !v.is_empty() => p.label = Some(v.to_string()),
+            "icon" => p.icon = package_file(Path::new(""), app_dir, v).ok(),
+            "window" => p.window = matches!(v, "yes" | "true" | "1"),
+            _ => {}
+        }
+    }
+    if p.icon.is_none() && app_dir.join("icon.ico").is_file() {
+        p.icon = Some(app_dir.join("icon.ico"));
+    }
+    p.icon = p.icon.filter(|i| i.is_file());
+    p
 }
 
 fn invalid(path: &Path, m: impl std::fmt::Display) -> io::Error {
@@ -126,6 +222,7 @@ pub fn parse_record(
 ) -> io::Result<InstalledPackage> {
     let (mut salt, mut code, mut main, mut args, mut mode, mut perms) =
         (None, None, None, Vec::new(), "jit".to_string(), Vec::new());
+    let mut exec = None;
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -138,6 +235,7 @@ pub fn parse_record(
             "salt" => salt = Some(Salt::parse(v.trim()).map_err(|e| invalid(path, e))?),
             "code" => code = Some(v.trim().to_string()),
             "main" => main = Some(v.trim().to_string()),
+            "exec" => exec = Some(v.trim().to_string()),
             "args" => args = v.split(';').map(str::to_string).collect(),
             "mode" => mode = v.trim().to_string(),
             "permissions" => {
@@ -154,9 +252,14 @@ pub fn parse_record(
     if !matches!(mode.as_str(), "int" | "jit" | "aot") {
         return Err(invalid(path, format!("unknown mode {mode}")));
     }
-    let launch = match main {
-        None => Launchable::Framework,
-        Some(class) => {
+    let launch = match (main, exec) {
+        (Some(_), Some(_)) => return Err(invalid(path, "both main and exec")),
+        (None, Some(e)) => Launchable::Exec {
+            program: package_file(path, app_dir, &e)?,
+            args,
+        },
+        (None, None) => Launchable::Framework,
+        (Some(class), None) => {
             let code = code.ok_or_else(|| invalid(path, "main without code"))?;
             let mut files = Vec::new();
             for c in code.split(';').filter(|c| !c.is_empty()) {
@@ -208,6 +311,32 @@ impl PackageStore for RecordStore {
         };
         parse_record(package, &self.layout.app_dir().join(package), &path, &text).map(Some)
     }
+
+    fn presentation(&self, pkg: &InstalledPackage) -> Presentation {
+        let text =
+            fs::read_to_string(Self::record_path(&self.layout, &pkg.name)).unwrap_or_default();
+        parse_presentation(&self.layout.app_dir().join(&pkg.name), &pkg.launch, &text)
+    }
+}
+
+/// The label for the UI language: an exact or language match (`iw` is
+/// Hebrew too), else the default (`""`), else the first.
+pub fn pick_label(labels: &[(String, String)], lang: &str) -> Option<String> {
+    let lang_of = |t: &str| {
+        let l = t
+            .split(['-', '_'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if l == "iw" { "he".to_string() } else { l }
+    };
+    labels
+        .iter()
+        .find(|(t, _)| !t.is_empty() && lang_of(t) == lang_of(lang))
+        .or_else(|| labels.iter().find(|(t, _)| t.is_empty()))
+        .or_else(|| labels.first())
+        .map(|(_, l)| l.clone())
+        .filter(|l| !l.is_empty())
 }
 
 /// The package database first, then hand-installed records.
@@ -241,6 +370,27 @@ impl PackageStore for DatabaseStore {
         match self.db.get(package) {
             Some(r) => from_database(&r).map(Some),
             None => self.records.get(package),
+        }
+    }
+
+    fn presentation(&self, pkg: &InstalledPackage) -> Presentation {
+        let Some(r) = self.db.get(&pkg.name) else {
+            return self.records.presentation(pkg);
+        };
+        let lang = match crate::l10n::Lang::current() {
+            crate::l10n::Lang::He => "he",
+            crate::l10n::Lang::En => "en",
+        };
+        let icon = self
+            .records
+            .layout
+            .app_dir()
+            .join(&pkg.name)
+            .join("icon.ico");
+        Presentation {
+            label: pick_label(&r.labels, lang),
+            icon: (r.has_icon && icon.is_file()).then_some(icon),
+            window: true,
         }
     }
 }
@@ -290,6 +440,55 @@ mod tests {
         ] {
             assert!(parse_record("com.example.x", app, p, bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn exec_records_and_presentation() {
+        let app = Path::new(r"C:\a\app\com.example.x");
+        let p = Path::new("r.txt");
+        let text = "salt=00112233445566778899aabbccddeeff\nexec=gles_window\nargs=100\nlabel=GL test\nicon=../x.ico\n";
+        let r = parse_record("com.example.x", app, p, text).unwrap();
+        assert_eq!(
+            r.launch,
+            Launchable::Exec {
+                program: app.join("gles_window"),
+                args: vec!["100".into()],
+            }
+        );
+        let pr = parse_presentation(app, &r.launch, text);
+        assert_eq!(pr.label.as_deref(), Some("GL test"));
+        // Outside the package (and missing): no icon.
+        assert_eq!(pr.icon, None);
+        assert!(pr.window, "exec programs get a window by default");
+        let main = Launchable::Main {
+            code: vec![],
+            class: "A".into(),
+            args: vec![],
+        };
+        assert!(!parse_presentation(app, &main, "").window);
+        assert!(parse_presentation(app, &main, "window=yes\n").window);
+        assert!(!parse_presentation(app, &r.launch, "window=no\n").window);
+        for bad in [
+            "salt=00112233445566778899aabbccddeeff\nexec=..\\x\n",
+            "salt=00112233445566778899aabbccddeeff\nexec=x\nmain=A\ncode=a.dex\n",
+        ] {
+            assert!(parse_record("com.example.x", app, p, bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn labels_follow_the_ui_language() {
+        let l = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+            v.iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect()
+        };
+        let he = "\u{5e4}\u{5ea}\u{5e7}\u{5d9}\u{5dd}";
+        let labels = l(&[("", "Notes"), ("iw", he), ("fr", "Notes FR")]);
+        assert_eq!(pick_label(&labels, "he").as_deref(), Some(he));
+        assert_eq!(pick_label(&labels, "en").as_deref(), Some("Notes"));
+        assert_eq!(pick_label(&l(&[("de", "X")]), "en").as_deref(), Some("X"));
+        assert_eq!(pick_label(&[], "en"), None);
     }
 
     #[test]

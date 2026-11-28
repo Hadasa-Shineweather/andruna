@@ -8,13 +8,15 @@ name: GLES
 
 on:
   push:
-    branches: [main, p3-gles, p3-gl-in-apps]
+    branches: [main, p3-gles, p3-gl-in-apps, p3-compositor-sysd]
     paths:
       - "aosp/angle/**"
       - "aosp/aosp.lock"
       - "crates/andruna-gles/**"
       - "crates/andruna-compositor/**"
       - "crates/andruna-app/**"
+      - "crates/andruna-sysd/**"
+      - "crates/andruna-ipc/**"
       - "crates/andruna-linker/**"
       - "crates/andruna-lx/**"
       - "xtask/**"
@@ -26,6 +28,8 @@ on:
       - "crates/andruna-gles/**"
       - "crates/andruna-compositor/**"
       - "crates/andruna-app/**"
+      - "crates/andruna-sysd/**"
+      - "crates/andruna-ipc/**"
       - "crates/andruna-linker/**"
       - "crates/andruna-lx/**"
       - "xtask/**"
@@ -152,6 +156,18 @@ jobs:
           $env:ANDRUNA_ANGLE_DIR = "$PWD\out\angle\${{ matrix.arch }}\bin"
           $env:ANDRUNA_GLES_GUEST = "$PWD\out\gles\${{ matrix.arch }}\guest"
           cargo test -p andruna-app --target ${{ matrix.target }} --test gl -- --nocapture
+
+      - name: Task windows from sysd, app in its AppContainer (WARP)
+        env:
+          ANDRUNA_REQUIRE_GLES: "1"
+          ANDRUNA_GLES_DEVICE: warp
+          ANDRUNA_MEASURE: "5"
+        run: |
+          $env:PATH = "C:\tools\llvm-mingw\bin;$env:PATH"
+          $env:ANDRUNA_ANGLE_DIR = "$PWD\out\angle\${{ matrix.arch }}\bin"
+          $env:ANDRUNA_GLES_GUEST = "$PWD\out\gles\${{ matrix.arch }}\guest"
+          $env:ANDRUNA_APP_EXE = "$PWD\target\${{ matrix.target }}\debug\andruna-app.exe"
+          cargo test -p andruna-sysd --target ${{ matrix.target }} --test window -- --nocapture --test-threads=1
 
       - uses: actions/upload-artifact@v4
         with:

@@ -33,7 +33,7 @@ use crate::input::{ImeEvent, InputEvent};
 use crate::sys::gfx::{Caption, Gfx, Image, Rgb, SurfaceVisual, WindowTree};
 use crate::sys::shm::EventWatch;
 use crate::sys::win::{self, Hwnd, Msg};
-use crate::sys::{capture, ime, pointer, vsync};
+use crate::sys::{capture, ime, pointer, shell, vsync};
 use crate::wire::{SurfaceMessage, WireConfiguration};
 
 pub use crate::sys::vsync::TargetId;
@@ -67,6 +67,12 @@ pub struct WindowSpec {
     pub client_size: Option<Size>,
     /// Show without taking focus.
     pub no_activate: bool,
+    /// The AppUserModelID (`Andruna.App.<package>`, ADR 0034): the taskbar
+    /// groups the app's windows under it and matches its Start menu
+    /// shortcut.
+    pub app_user_model_id: Option<String>,
+    /// The app's `.ico` file: caption, Alt+Tab and taskbar icon.
+    pub icon: Option<std::path::PathBuf>,
 }
 
 /// What the compositor reports.
@@ -127,6 +133,13 @@ enum Cmd {
         rect: Rect,
         reply: Sender<io::Result<(SurfaceId, crate::surface::SurfaceHandle)>>,
     },
+    AddAppSurface {
+        window: WindowId,
+        z: i32,
+        rect: Rect,
+        process: usize,
+        reply: Sender<io::Result<SurfaceId>>,
+    },
     MoveSurface(WindowId, SurfaceId, i32, i32),
     RemoveSurface(WindowId, SurfaceId),
     OfferSurface {
@@ -149,6 +162,7 @@ enum Cmd {
     Screenshot(WindowId, Sender<io::Result<Image>>),
     Layout(WindowId, Sender<Option<WindowLayout>>),
     Native(WindowId, Sender<Option<isize>>),
+    Focus(WindowId, Sender<bool>),
     Quit,
 }
 
@@ -227,6 +241,27 @@ impl Compositor {
             window,
             z,
             rect,
+            reply,
+        })?
+    }
+
+    /// [`Compositor::create_surface`] and [`Compositor::offer_surface`] in
+    /// one step, for a producer in another process: the surface is added
+    /// and handed to `process` (a process handle with
+    /// `PROCESS_DUP_HANDLE`) on the window's channel; no copy of its
+    /// handle stays with the caller.
+    pub fn add_app_surface(
+        &self,
+        window: WindowId,
+        z: i32,
+        rect: Rect,
+        process: usize,
+    ) -> io::Result<SurfaceId> {
+        self.call(|reply| Cmd::AddAppSurface {
+            window,
+            z,
+            rect,
+            process,
             reply,
         })?
     }
@@ -340,6 +375,13 @@ impl Compositor {
         self.call(|r| Cmd::Native(w, r))
     }
 
+    /// Restores the window if minimized and brings it to the foreground.
+    /// False when the window does not exist or Windows refused the
+    /// foreground change (this process lacks the foreground right).
+    pub fn focus(&self, w: WindowId) -> io::Result<bool> {
+        self.call(|r| Cmd::Focus(w, r))
+    }
+
     /// The window's current layout.
     pub fn layout(&self, w: WindowId) -> io::Result<Option<WindowLayout>> {
         self.call(|r| Cmd::Layout(w, r))
@@ -386,6 +428,9 @@ struct Win {
     /// Surfaces whose producer presented at least once.
     presented: Vec<SurfaceId>,
     caption: Option<Caption>,
+    /// Small and big icons from [`WindowSpec::icon`], alive as long as the
+    /// window.
+    _icons: Option<(shell::Icon, shell::Icon)>,
 }
 
 struct State {
@@ -424,6 +469,7 @@ fn device_traits() -> DeviceTraits {
 fn run(rx: Receiver<Cmd>, events: Sender<Event>, ready: Sender<io::Result<(u32, bool)>>) {
     win::init_thread();
     win::ensure_queue();
+    shell::init_com();
     let gfx = match Gfx::new() {
         Ok(g) => g,
         Err(e) => {
@@ -486,25 +532,38 @@ fn command(c: Cmd) {
             reply,
         } => {
             let r = with_state(|s| {
-                let w = s.ids.get(&window).and_then(|h| s.wins.get_mut(h));
+                let id = add_surface(s, window, z, rect)?;
+                let w = s.ids.get(&window).and_then(|h| s.wins.get(h));
                 let w = w.ok_or_else(|| io::Error::other("no such window"))?;
-                let v = s.gfx.create_surface()?;
-                v.set_position(rect.left, rect.top)?;
-                let id = SurfaceId(s.next_id);
-                s.next_id += 1;
+                let v = w.surfaces.iter().find(|v| v.0 == id);
+                let v = v.ok_or_else(|| io::Error::other("no such surface"))?;
                 let handle = crate::surface::SurfaceHandle {
-                    handle: v.handle().duplicate_into(None)?,
-                    width: rect.width().max(1) as u32,
-                    height: rect.height().max(1) as u32,
+                    handle: v.2.handle().duplicate_into(None)?,
+                    width: v.3.0,
+                    height: v.3.1,
                 };
-                w.surfaces.push((id, z, v, (handle.width, handle.height)));
-                w.surfaces.sort_by_key(|x| x.1);
-                let list: Vec<&SurfaceVisual> = w.surfaces.iter().map(|x| &x.2).collect();
-                w.tree.set_surfaces(&list)?;
-                s.gfx.commit()?;
                 Ok((id, handle))
             })
             .unwrap_or_else(|| Err(io::Error::other("compositor busy")));
+            let _ = reply.send(r);
+        }
+        Cmd::AddAppSurface {
+            window,
+            z,
+            rect,
+            process,
+            reply,
+        } => {
+            let r = with_state(|s| add_surface(s, window, z, rect))
+                .unwrap_or_else(|| Err(io::Error::other("compositor busy")))
+                .and_then(|id| {
+                    let offered = with_window(window, |_, w| offer_surface(w, id, Some(process)))
+                        .unwrap_or_else(|| Err(io::Error::other("no such window")));
+                    if offered.is_err() {
+                        command(Cmd::RemoveSurface(window, id));
+                    }
+                    offered.map(|()| id)
+                });
             let _ = reply.send(r);
         }
         Cmd::MoveSurface(w, sid, x, y) => {
@@ -660,11 +719,32 @@ fn command(c: Cmd) {
         Cmd::Layout(w, reply) => {
             let _ = reply.send(with_window(w, |_, win| win.layout).flatten());
         }
+        Cmd::Focus(w, reply) => {
+            let h = with_window(w, |_, win| win.hwnd);
+            let _ = reply.send(h.is_some_and(shell::focus));
+        }
         Cmd::Native(w, reply) => {
             let _ = reply.send(with_window(w, |_, win| win.hwnd.0));
         }
         Cmd::Quit => {}
     }
+}
+
+/// Adds a surface visual to a window's tree.
+fn add_surface(s: &mut State, window: WindowId, z: i32, rect: Rect) -> io::Result<SurfaceId> {
+    let w = s.ids.get(&window).and_then(|h| s.wins.get_mut(h));
+    let w = w.ok_or_else(|| io::Error::other("no such window"))?;
+    let v = s.gfx.create_surface()?;
+    v.set_position(rect.left, rect.top)?;
+    let id = SurfaceId(s.next_id);
+    s.next_id += 1;
+    let size = (rect.width().max(1) as u32, rect.height().max(1) as u32);
+    w.surfaces.push((id, z, v, size));
+    w.surfaces.sort_by_key(|x| x.1);
+    let list: Vec<&SurfaceVisual> = w.surfaces.iter().map(|x| &x.2).collect();
+    w.tree.set_surfaces(&list)?;
+    s.gfx.commit()?;
+    Ok(id)
 }
 
 fn with_window<R>(id: WindowId, f: impl FnOnce(&State, &mut Win) -> R) -> Option<R> {
@@ -741,6 +821,28 @@ fn create_window(spec: WindowSpec) -> io::Result<WindowId> {
     });
     win::set_client_size(hwnd, client);
     win::center_on_monitor(hwnd);
+    // Before the window is shown, so the taskbar button appears in the
+    // app's group with its icon.
+    if let Some(id) = &spec.app_user_model_id
+        && let Err(e) = shell::set_app_user_model_id(hwnd, id)
+    {
+        eprintln!("andruna-compositor: AppUserModelID {id}: {e}");
+    }
+    let icons = spec.icon.as_deref().and_then(|p| {
+        // SM_CXSMICON and SM_CXICON at the window's DPI.
+        let small = 16 * dpi / 96;
+        let big = 32 * dpi / 96;
+        match (shell::load_icon(p, small), shell::load_icon(p, big)) {
+            (Ok(s), Ok(b)) => {
+                shell::set_window_icons(hwnd, &s, &b);
+                Some((s, b))
+            }
+            (Err(e), _) | (_, Err(e)) => {
+                eprintln!("andruna-compositor: icon {}: {e}", p.display());
+                None
+            }
+        }
+    });
 
     let id = with_state(|s| -> io::Result<WindowId> {
         let tree = s.gfx.create_tree(hwnd)?;
@@ -775,6 +877,7 @@ fn create_window(spec: WindowSpec) -> io::Result<WindowId> {
                 watch: None,
                 presented: Vec::new(),
                 caption: None,
+                _icons: icons,
             },
         );
         Ok(id)

@@ -206,6 +206,7 @@ fn main() {
             }),
             client_size: args.size,
             no_activate: false,
+            ..Default::default()
         })
         .expect("window");
 
