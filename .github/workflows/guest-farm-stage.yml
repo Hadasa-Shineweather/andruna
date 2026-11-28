@@ -83,6 +83,23 @@ jobs:
       - uses: actions/checkout@v4
         if: inputs.reuse == ''
 
+      # First, so a leg whose dependency failed stops at once.
+      - name: Stages this one is built from
+        if: inputs.reuse == '' && inputs.deps != ''
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ${{ inputs.deps }}
+          path: .
+          merge-multiple: true
+
+      - name: Check the dependencies
+        if: inputs.reuse == '' && inputs.deps != ''
+        run: |
+          $names = ('${{ inputs.deps }}' -replace '^guest-', '' -replace '[{}]', '') -split ','
+          foreach ($n in $names) {
+            if (-not (Test-Path "out/farm/manifests/$n.json")) { throw "guest-$n is missing: its leg failed or was skipped" }
+          }
+
       - name: Rust toolchain
         if: inputs.reuse == ''
         run: |
@@ -156,13 +173,6 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "sparse checkout failed" }
           }
 
-      - name: Stages this one is built from
-        if: inputs.reuse == '' && inputs.deps != ''
-        uses: actions/download-artifact@v4
-        with:
-          pattern: ${{ inputs.deps }}
-          path: .
-          merge-multiple: true
 
       - name: Build
         if: inputs.reuse == ''
