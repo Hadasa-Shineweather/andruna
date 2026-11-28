@@ -527,3 +527,40 @@ pub fn session_locked() -> bool {
         locked
     }
 }
+
+/// The primary monitor: size in physical pixels, effective DPI and refresh
+/// rate in Hz (for the system server's display, ADR 0051).
+pub fn primary_display() -> io::Result<(u32, u32, u32, u32)> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{
+        DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, MONITOR_DEFAULTTOPRIMARY,
+        MonitorFromPoint,
+    };
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    let mut mode = DEVMODEW {
+        dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    // SAFETY: `mode` is a DEVMODEW with its size set; a null device name
+    // means the display of the calling thread's desktop (the primary).
+    let ok = unsafe { EnumDisplaySettingsW(PCWSTR::null(), ENUM_CURRENT_SETTINGS, &mut mode) };
+    if !ok.as_bool() {
+        return Err(io::Error::last_os_error());
+    }
+    let (mut dx, mut dy) = (96u32, 96u32);
+    // SAFETY: MonitorFromPoint takes a value and returns a handle that
+    // needs no release; GetDpiForMonitor writes the two integers.
+    let r = unsafe {
+        let m = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy)
+    };
+    if r.is_err() {
+        dx = 96;
+    }
+    let hz = if mode.dmDisplayFrequency > 1 {
+        mode.dmDisplayFrequency
+    } else {
+        60
+    };
+    Ok((mode.dmPelsWidth, mode.dmPelsHeight, dx, hz))
+}

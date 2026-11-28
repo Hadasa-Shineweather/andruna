@@ -33,6 +33,7 @@ pub mod dialogs;
 pub mod documents;
 
 pub mod events;
+pub mod framework;
 pub mod host;
 pub mod input;
 pub mod keystore;
@@ -350,6 +351,31 @@ fn run_server(cfg: ServerConfig) -> i32 {
     }
 }
 
+/// Checks that the ART root `system` holds the framework and the system
+/// server's code (see `andruna_app::framework`); the error names what is
+/// missing.
+pub fn framework_files(system: &std::path::Path) -> Result<(), String> {
+    let need = [
+        r"bin\andruna_app_process",
+        r"lib64\libandroid_runtime.so",
+        r"framework\framework.jar",
+        r"framework\framework-location.jar",
+        r"framework\framework-telecom.jar",
+        r"framework\framework-res.apk",
+        r"framework\andruna-services.jar",
+    ];
+    let missing: Vec<&str> = need
+        .iter()
+        .copied()
+        .filter(|f| !system.join(f).is_file())
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{} lacks {}", system.display(), missing.join(", ")))
+    }
+}
+
 /// Opens the package store. The product (no `--root`) integrates with the
 /// user's Start menu and "Installed apps"; a development or test root
 /// writes shortcuts to `<root>\start-menu` and no uninstall entries, so it
@@ -549,6 +575,28 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
             Some(Err(e)) => warn!("inputd_failed", error = e),
             None => {}
         }
+    }
+    // The framework (ADR 0051): with servicemanager and a system root that
+    // holds it, framework packages start through the system server. The
+    // framework is in the ART root (ADR 0024); libbinder and its libraries
+    // in the system root servicemanager runs from.
+    let system_root = env_path("ANDRUNA_SYSTEM_ROOT").unwrap_or_else(|| exe_dir.join("system"));
+    let art_root = supervisor.config().art_root.clone();
+    match (&_servicemanager, framework_files(&art_root)) {
+        (Some(_), Ok(())) => supervisor.enable_framework(supervisor::FrameworkRuntime::new(
+            binder.server().clone(),
+            system_root
+                .join("lib64")
+                .is_dir()
+                .then(|| std::path::absolute(&system_root))
+                .transpose()?,
+            vec!["servicemanager.ready=true".into()],
+        )),
+        (None, _) => info!(
+            "framework_unavailable",
+            reason = "servicemanager is not running"
+        ),
+        (_, Err(missing)) => info!("framework_unavailable", reason = missing),
     }
 
     let idle = activity.clone();

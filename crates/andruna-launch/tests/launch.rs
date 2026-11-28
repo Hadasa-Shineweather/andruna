@@ -108,6 +108,7 @@ impl Env {
                 },
                 mode: "jit".into(),
                 permissions: vec![],
+                uid: None,
             },
         )
         .unwrap();

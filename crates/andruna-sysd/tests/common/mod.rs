@@ -134,6 +134,7 @@ pub fn install(
             launch,
             mode: "jit".into(),
             permissions: vec![],
+            uid: None,
         },
     )
     .unwrap();

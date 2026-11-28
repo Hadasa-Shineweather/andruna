@@ -53,6 +53,9 @@ use crate::Layout;
 /// The capability that lets a container read Andruna's runtime files.
 pub const RUNTIME_CAPABILITY: &str = "andrunaRuntime";
 
+/// The capability of the system server's container (ADR 0051).
+pub const SYSTEM_CAPABILITY: &str = "andrunaSystem";
+
 /// `FILE_GENERIC_READ | FILE_GENERIC_EXECUTE`.
 const READ_EXECUTE: u32 = 0x0012_00A9;
 
@@ -309,6 +312,17 @@ pub fn grant_runtime(dir: &Path) -> Result<(), SandboxError> {
     })
 }
 
+/// Lets the system server read and execute `dir` (a package's APK
+/// directory, as `/data/app/<package>` is readable by system_server on a
+/// device). Granting again is harmless.
+pub fn grant_system(dir: &Path) -> Result<(), SandboxError> {
+    let cap = Capability::System.sid()?;
+    win::add_ace(dir, &cap, READ_EXECUTE).map_err(|e| SandboxError::Access {
+        path: dir.to_path_buf(),
+        source: e,
+    })
+}
+
 /// A capability in the container's token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Capability {
@@ -318,6 +332,9 @@ pub enum Capability {
     InternetClient,
     /// Local network, both directions (Android local network access).
     PrivateNetworkClientServer,
+    /// The system server's: read the installed packages' code (ADR 0051).
+    /// Only the system server's token has it.
+    System,
 }
 
 impl Capability {
@@ -326,6 +343,7 @@ impl Capability {
             Self::Runtime => RUNTIME_CAPABILITY,
             Self::InternetClient => "internetClient",
             Self::PrivateNetworkClientServer => "privateNetworkClientServer",
+            Self::System => SYSTEM_CAPABILITY,
         }
     }
 
