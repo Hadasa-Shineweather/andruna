@@ -126,10 +126,12 @@ pub const STAGES: &[Stage] = &[
         projects: &[
             "bionic",
             "external/arm-optimized-routines",
+            "external/google-highway",
             "external/gwp_asan",
             "external/llvm-libc",
             "external/scudo",
             "system/core",
+            "system/logging",
         ],
         glue: Glue::Guest,
         inputs: &[],
