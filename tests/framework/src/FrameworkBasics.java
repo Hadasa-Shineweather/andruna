@@ -29,6 +29,21 @@ public class FrameworkBasics {
         }
     }
 
+    /** The container file of the method's AOT code (VMDebug), or "none". */
+    private static String compiledCodeFile(java.lang.reflect.Method m) {
+        try {
+            Class<?> vmDebug = Class.forName("dalvik.system.VMDebug");
+            Object offsets = vmDebug.getMethod("getExecutableMethodFileOffsets",
+                    java.lang.reflect.Method.class).invoke(null, m);
+            if (offsets == null) {
+                return "none";
+            }
+            return (String) offsets.getClass().getMethod("getContainerPath").invoke(offsets);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return "unknown (" + e + ")";
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         // SystemClock: monotonic clocks from the natives.
         long up1 = SystemClock.uptimeMillis();
@@ -88,6 +103,13 @@ public class FrameworkBasics {
         check("Resources.getConfiguration", c != null, c);
         DisplayMetrics dm = res.getDisplayMetrics();
         check("Resources.getDisplayMetrics", dm != null, dm);
+
+        // Where the framework's code runs from: the file holding the AOT code
+        // of a framework method (the boot image extension's oat file when it
+        // is loaded), or none (interpreted or JIT-compiled). Information
+        // only; the test of the extension checks the line.
+        System.out.println("CODE android.os.Handler.dispatchMessage: "
+                + compiledCodeFile(Handler.class.getMethod("dispatchMessage", Message.class)));
 
         System.out.println(failures.isEmpty() ? "ALL PASSED" : "FAILED: " + failures);
         System.out.flush();

@@ -141,6 +141,12 @@ impl ArtRoot {
     pub fn boot_image(&self) -> PathBuf {
         self.javalib().join(ISA).join("boot.art")
     }
+
+    /// The first file of the boot image extension with the framework's
+    /// jars (`andruna-app --framework --compile-boot`).
+    pub fn framework_boot_image(&self) -> PathBuf {
+        self.framework().join(ISA).join("boot-framework.art")
+    }
 }
 
 /// An app process's guest file tree.
@@ -238,6 +244,10 @@ impl Layout {
         std::fs::create_dir_all(self.data.join("data/dalvik-cache").join(ISA))
             .map_err(|e| e.to_string())?;
         std::fs::create_dir_all(self.art.javalib().join(ISA)).map_err(|e| e.to_string())?;
+        if self.art.framework().is_dir() {
+            // Where the boot image extension is written.
+            std::fs::create_dir_all(self.art.framework().join(ISA)).map_err(|e| e.to_string())?;
+        }
         // An ART root staged without time zone data still mounts (every
         // zone is then GMT).
         std::fs::create_dir_all(self.art.tzdata()).map_err(|e| e.to_string())?;

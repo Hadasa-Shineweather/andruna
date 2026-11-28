@@ -18,6 +18,9 @@ python aosp/tools/build_guest.py --arch x64 art binder
 python aosp/framework/build.py                        # out/framework: jars, framework-res.apk
 python aosp/tools/build_guest.py --arch x64 framework # natives, staged into the ART root
 cargo build -p andruna-app --release
+andruna-app --art-root out\guest\x64\art-root --compile-boot  # boot image
+andruna-app --art-root out\guest\x64\art-root --framework --compile-boot
+                                                      # its framework extension
 python tests/framework/build.py                       # out/framework-tests/frameworkbasics.dex
 andruna-app --art-root out\guest\x64\art-root --framework ^
     --classpath out\framework-tests\frameworkbasics.dex FrameworkBasics
@@ -49,6 +52,11 @@ framework tests of andruna-app with `ANDRUNA_REQUIRE_FRAMEWORK=1`.
 | libandroidfw.so | libs/androidfw | without the PNG, backup and CursorWindow sources |
 | libandroid_runtime.so | AndroidRuntime.cpp and the JNI sources listed in `aosp/modules/framework_natives.cmake` | links the binder stage's libutils, libcutils and libbinder |
 | andruna_app_process | `aosp/guest/andruna_app_process.cpp` | AndroidRuntime::start for one main class (ADR 0024) |
+| boot image extension | `andruna-app --framework --compile-boot`: dex2oat with `--boot-image` (the ART module's primary image) over the three framework jars, filter `speed`, into the ART root's `framework/<isa>/boot-framework*.{art,oat,vdex}` | loaded after the primary image (`-Ximage:<primary>:/system/framework/boot-framework.art`) when it exists; `build_guest.py framework` deletes it when it stages new jars |
+
+The boot class path of a run with the framework is the ART module's jars,
+then framework.jar, framework-location.jar and framework-telecom.jar
+(BOOTCLASSPATH and `-Xbootclasspath`, in Android's order).
 
 ## Natives registered
 
@@ -99,16 +107,23 @@ builds running at the same time, memory at times below 3 GB free), x64,
 | aidl.exe (host) | 4.8 MB |
 | FrameworkBasics run (start, the checks, exit) | about 0.9 s per run, interpreter or JIT (two test runs in 1.7 to 1.9 s with the Binder broker) |
 
-The boot image still covers only the ART module's jars (with Bouncy Castle
-and Conscrypt); the framework's jars run interpreted or JIT-compiled. A
-boot image with framework.jar (dex2oat time, image size) is the next
-measurement.
+Boot image extension (same machine, x64, 2026-11-29): dex2oat in 12.8 s
+(wall clock, `-Xmx512m`; a larger heap does not fit, its region space is
+reserved below 4 GB at twice the heap size). Files: boot-framework.art
+36.8 MB, .oat 82.8 MB, .vdex 39.2 MB; boot-framework-location 0.5, 0.9 and
+0.5 MB; boot-framework-telecom 0.5, 1.5 and 0.5 MB (124 MB in all).
+FrameworkBasics under the JIT, six interleaved runs each (test time with
+the Binder broker): 0.55 to 0.73 s, median 0.59 s with the extension;
+0.64 to 1.19 s, median 0.66 s without it. The gain for this small program
+is small; app start-up with a boot profile is the measurement that
+matters (next steps).
 
 ## Verification
 
 `cargo test -p andruna-app --release --test run framework` with
 `ANDRUNA_REQUIRE_FRAMEWORK=1`: `framework_basics_in_the_interpreter` and
-`framework_basics_with_the_jit_and_the_boot_image` pass (3 runs of 3).
+`framework_basics_with_the_jit_and_the_boot_image` and
+`framework_basics_ahead_of_time_with_the_framework_boot_image` pass.
 Each runs `tests/framework/src/FrameworkBasics.java` under
 `andruna-app --framework`: SystemClock.uptimeMillis and elapsedRealtime,
 SystemProperties.get/getInt (`ro.build.version.sdk` = 37) and a missing
@@ -117,12 +132,15 @@ logd stand-in on stderr), Looper.prepare, Handler.sendMessage and
 postDelayed (delivered after 52 to 71 ms for 50 ms), and from
 Resources.getSystem() (framework-res.apk): android.R.string.ok ("OK"),
 cancel ("Cancel"), com.android.internal.R.integer.config_shortAnimTime
-(200), the Configuration and DisplayMetrics. The rest of andruna-app's
+(200), the Configuration and DisplayMetrics. The program also prints the
+file that holds the AOT code of Handler.dispatchMessage (VMDebug): "none"
+in the interpreter without an image, and
+`/system/framework/x86_64/boot-framework.oat` under the JIT and in AOT
+mode with the extension, which the AOT test checks. The rest of andruna-app's
 tests pass (11 of 11 integration tests).
 
 Not verified: arm64 (the framework jars are architecture independent; the
-natives were not built for arm64), the CI workflow's first run, a boot
-image with the framework.
+natives and the extension were not built for arm64).
 
 ## Next steps toward system_server
 
@@ -132,8 +150,9 @@ image with the framework.
 2. Build the module jars the framework needs at run time
    (framework-connectivity, framework-statsd, framework-configinfrastructure)
    so RuntimeInit runs and andruna_app_process becomes app_process.
-3. A boot image that includes framework.jar (dex2oat with the framework
-   jars), for start-up time.
+3. A boot profile (frameworks/base/config/boot-image-profile.txt through
+   profman) and preloaded classes for the extension, filter speed-profile,
+   for its size and app start-up time.
 4. services.jar: the same build over frameworks/base/services, with the
    repair list reviewed per service.
 5. Replace the SDK's aapt2 and d8 with tools built from source.

@@ -19,9 +19,13 @@ RuntimeInit needs.
   argument, as every class started by AndroidRuntime::start does.
 - The boot class path is the ART module's jars, then framework.jar,
   framework-location.jar, framework-telecom.jar in /system/framework (the
-  ART root's `framework` directory, mounted by andruna-app). The existing
-  boot image covers the ART module's jars; the framework's jars run
-  without an image until the boot image includes them.
+  ART root's `framework` directory, mounted by andruna-app). The primary
+  boot image stays the ART module's jars; `andruna-app --framework
+  --compile-boot` compiles the framework's jars into a boot image
+  extension on top of it (`/system/framework/<isa>/boot-framework.art`,
+  one image per jar, compiler filter `speed`, no boot profile yet), and a
+  run with the framework loads it after the primary image when it exists.
+  Without it the framework's jars run interpreted or JIT-compiled.
 - libandroid_runtime registers the natives that are built (a gated patch
   of AndroidRuntime.cpp, `patches/frameworks/base/0001`); a class whose
   natives are not registered throws UnsatisfiedLinkError when one is

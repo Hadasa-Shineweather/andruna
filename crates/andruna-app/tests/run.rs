@@ -342,10 +342,8 @@ fn framework_inputs() -> Option<(PathBuf, PathBuf)> {
     None
 }
 
-fn framework_basics(mode: &str, extra: &[&str]) {
-    let Some((root, dex)) = framework_inputs() else {
-        return;
-    };
+fn framework_basics(mode: &str, extra: &[&str]) -> Option<Out> {
+    let (root, dex) = framework_inputs()?;
     let data = scratch(&format!("framework-{mode}"));
     let d = dex.display().to_string();
     let mut args = vec!["--framework", "--mode", mode];
@@ -377,14 +375,53 @@ fn framework_basics(mode: &str, extra: &[&str]) {
     assert_eq!(o.code, 0);
     // android.util.Log reaches the logd stand-in (W and above on stderr).
     assert!(o.stderr.contains("framework log line from FrameworkBasics"));
+    Some(o)
 }
 
 #[test]
 fn framework_basics_in_the_interpreter() {
-    framework_basics("int", &["--no-boot-image"]);
+    let o = framework_basics("int", &["--no-boot-image"]);
+    if let Some(o) = o {
+        assert!(
+            o.stdout
+                .contains("CODE android.os.Handler.dispatchMessage: none")
+        );
+    }
 }
 
 #[test]
 fn framework_basics_with_the_jit_and_the_boot_image() {
     framework_basics("jit", &[]);
+}
+
+#[test]
+fn framework_basics_ahead_of_time_with_the_framework_boot_image() {
+    let Some((root, _)) = framework_inputs() else {
+        return;
+    };
+    let ext = root
+        .join("framework")
+        .join(andruna_app::ISA)
+        .join("boot-framework.art");
+    if !ext.is_file() {
+        if std::env::var_os("ANDRUNA_REQUIRE_FRAMEWORK").is_some() {
+            panic!(
+                "{} is missing; run andruna-app --framework --compile-boot",
+                ext.display()
+            );
+        }
+        eprintln!("skipped: {} is not compiled", ext.display());
+        return;
+    }
+    // Without JIT, the framework's methods run the extension's AOT code.
+    let o = framework_basics("aot", &[]).expect("framework inputs");
+    let code = o
+        .stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("CODE android.os.Handler.dispatchMessage: "))
+        .expect("CODE line");
+    assert!(
+        code.ends_with("boot-framework.oat"),
+        "Handler.dispatchMessage runs from {code}"
+    );
 }

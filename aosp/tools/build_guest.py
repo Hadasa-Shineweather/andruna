@@ -399,6 +399,11 @@ def step_framework(arch, out):
         shutil.copy2(f, dst)
     fw = Path(os.environ.get("ANDRUNA_FRAMEWORK_OUT", ROOT / "out" / "framework"))
     (root / "framework").mkdir(parents=True, exist_ok=True)
+    # A boot image extension compiled from earlier jars no longer matches
+    # them (andruna-app --framework --compile-boot compiles it again).
+    ext = root / "framework" / ARCH[arch]["bionic"]
+    for f in ext.glob("boot-framework*") if ext.is_dir() else []:
+        f.unlink()
     for name in FRAMEWORK_FILES:
         if (fw / name).exists():
             shutil.copy2(fw / name, root / "framework" / name)

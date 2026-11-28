@@ -61,6 +61,12 @@ pub const FRAMEWORK_JARS: [&str; 3] = [
 ];
 /// Guest directory of the framework's jars and framework-res.apk.
 pub const SYSTEM_FRAMEWORK: &str = "/system/framework";
+/// dex2oat's compiler filter for the boot image extension.
+pub const FRAMEWORK_BOOT_FILTER: &str = "speed";
+/// Guest path of the boot image extension with the framework's jars (ART
+/// inserts the ISA directory; one image file per jar, named after the
+/// first).
+pub const FRAMEWORK_BOOT_IMAGE: &str = "/system/framework/boot-framework.art";
 
 /// Guest directory of the ART module.
 pub const ART_APEX: &str = "/apex/com.android.art";
@@ -107,7 +113,9 @@ pub enum Action {
         class: String,
         args: Vec<String>,
     },
-    /// Compiles the boot class path into the boot image.
+    /// Compiles the boot class path into the boot image (with
+    /// [`Options::framework`], the framework's jars into the boot image
+    /// extension on top of it).
     CompileBoot,
     /// Compiles the class path entries against the boot image.
     Compile { classpath: Vec<PathBuf> },
@@ -148,7 +156,9 @@ options:
   --no-boot-image      start without the boot image
   --framework          run with the Android framework (framework.jar and its
                        natives, framework-res.apk); main() gets the class
-                       name as its first argument, as under app_process
+                       name as its first argument, as under app_process;
+                       with --compile-boot, compiles the framework's jars
+                       into the boot image extension (boot-framework.art)
   --art-root <dir>     the ART module (lib64, bin, javalib, icu); default:
                        ANDRUNA_ART_ROOT, else the art directory next to
                        this executable
@@ -222,7 +232,7 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
             }
             "--framework" => framework = true,
             "--compile-boot" => {
-                return finish(
+                let mut o = finish(
                     art_root,
                     data,
                     mode,
@@ -231,7 +241,9 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
                     compositor,
                     Action::CompileBoot,
                     &args[i + 1..],
-                );
+                )?;
+                o.framework = framework;
+                return Ok(o);
             }
             "--compile" => {
                 i += 1;
@@ -419,9 +431,13 @@ pub fn plan(opts: &Options, layout: &Layout) -> Result<Plan, String> {
                     art.boot_image().display()
                 ));
             }
-            // The boot image covers the ART module's jars; the framework's
-            // jars after them are opened without one.
-            argv.push(if image {
+            // The boot image covers the ART module's jars, its extension
+            // (when compiled) the framework's; without the extension the
+            // framework's jars are opened without an image.
+            let extension = image && art.framework_boot_image().is_file();
+            argv.push(if extension {
+                format!("-Ximage:{BOOT_IMAGE}:{FRAMEWORK_BOOT_IMAGE}")
+            } else if image {
                 format!("-Ximage:{BOOT_IMAGE}")
             } else {
                 format!("-Ximage:{JAVALIB}/none.art")
@@ -508,6 +524,56 @@ pub fn plan(opts: &Options, layout: &Layout) -> Result<Plan, String> {
             }
             Ok(Plan {
                 exe: exe.clone(),
+                argv,
+                env,
+                search,
+            })
+        }
+        Action::CompileBoot if opts.framework => {
+            // The boot image extension: the framework's jars compiled on
+            // top of the primary boot image (dex2oat with --boot-image and
+            // no --base); the runtime's boot class path is the full one,
+            // which must end with the compiled jars.
+            art.validate_framework()?;
+            if !art.boot_image().is_file() {
+                return Err(format!(
+                    "--framework --compile-boot needs the boot image ({}); run andruna-app --compile-boot",
+                    art.boot_image().display()
+                ));
+            }
+            let fbcp = framework_boot_classpath();
+            let out = format!("{SYSTEM_FRAMEWORK}/{ISA}");
+            let mut argv = vec![format!("{ART_APEX}/bin/dex2oat")];
+            // The heap's region space is reserved below 4 GB at twice the
+            // heap size, so the heap stays at the primary image's 512 MB.
+            argv.extend(runtime(&["-Xms64m", "-Xmx512m"]));
+            for j in FRAMEWORK_JARS {
+                argv.push(format!("--dex-file={SYSTEM_FRAMEWORK}/{j}"));
+                argv.push(format!("--dex-location={SYSTEM_FRAMEWORK}/{j}"));
+            }
+            argv.extend([
+                format!("--boot-image={BOOT_IMAGE}"),
+                // Multi-image names each file boot-<jar>: boot-framework.art,
+                // boot-framework-location.art, boot-framework-telecom.art.
+                format!("--image={out}/boot.art"),
+                format!("--oat-file={out}/boot.oat"),
+                format!("--oat-location={out}/boot.oat"),
+                format!("--instruction-set={ISA}"),
+                format!("--compiler-filter={FRAMEWORK_BOOT_FILTER}"),
+                "--image-format=uncompressed".into(),
+                "--android-root=/system".into(),
+                "--strip".into(),
+                "--avoid-storing-invocation".into(),
+                "--abort-on-hard-verifier-error".into(),
+                "--no-abort-on-soft-verifier-error".into(),
+                "--compilation-reason=andruna".into(),
+            ]);
+            argv.extend(runtime(&[
+                &format!("-Xbootclasspath:{fbcp}"),
+                &format!("-Xbootclasspath-locations:{fbcp}"),
+            ]));
+            Ok(Plan {
+                exe: art.bin().join("dex2oat"),
                 argv,
                 env,
                 search,
@@ -753,6 +819,57 @@ mod tests {
         assert_eq!(p.argv, s(&["/data/app/cp0/prog", "a"]));
         assert!(p.search.contains(&d.join("gles")), "{:?}", p.search);
         assert_eq!(gles_guest_dir(None), Some(d.join("gles")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn framework_boot_image_extension_is_compiled_and_used() {
+        let d = std::env::temp_dir().join(format!("andruna-app-fwimage-{}", std::process::id()));
+        let art = ArtRoot { dir: d.join("art") };
+        for f in FRAMEWORK_JARS.iter().chain(["framework-res.apk"].iter()) {
+            std::fs::create_dir_all(art.framework()).unwrap();
+            std::fs::write(art.framework().join(f), b"x").unwrap();
+        }
+        std::fs::create_dir_all(art.bin()).unwrap();
+        std::fs::write(art.bin().join("andruna_app_process"), b"elf").unwrap();
+        std::fs::create_dir_all(art.lib()).unwrap();
+        std::fs::write(art.lib().join("libandroid_runtime.so"), b"elf").unwrap();
+        let l = Layout::new(art.clone(), Some(&d.join("data")));
+
+        let o = parse(&s(&["--framework", "--compile-boot"])).unwrap();
+        assert!(o.framework);
+        assert_eq!(o.action, Action::CompileBoot);
+        // The extension needs the primary boot image.
+        assert!(plan(&o, &l).unwrap_err().contains("needs the boot image"));
+        std::fs::create_dir_all(art.boot_image().parent().unwrap()).unwrap();
+        std::fs::write(art.boot_image(), b"img").unwrap();
+        let p = plan(&o, &l).unwrap();
+        assert!(p.exe.ends_with("dex2oat"));
+        let has = |x: &str| p.argv.iter().any(|a| a == x);
+        assert!(has("--dex-file=/system/framework/framework.jar"));
+        assert!(has("--dex-file=/system/framework/framework-telecom.jar"));
+        assert!(has("--boot-image=/apex/com.android.art/javalib/boot.art"));
+        assert!(has(&format!("--image=/system/framework/{ISA}/boot.art")));
+        assert!(has(&format!(
+            "-Xbootclasspath-locations:{}",
+            framework_boot_classpath()
+        )));
+        assert!(!p.argv.iter().any(|a| a.starts_with("--base=")));
+
+        // A run uses the extension once it exists.
+        let run = parse(&s(&["--framework", "--classpath", "a.dex", "Main"])).unwrap();
+        let image = |p: &Plan| p.argv.iter().find(|a| a.starts_with("-Ximage:")).cloned();
+        assert_eq!(
+            image(&plan(&run, &l).unwrap()).as_deref(),
+            Some("-Ximage:/apex/com.android.art/javalib/boot.art")
+        );
+        std::fs::create_dir_all(art.framework_boot_image().parent().unwrap()).unwrap();
+        std::fs::write(art.framework_boot_image(), b"img").unwrap();
+        assert_eq!(FRAMEWORK_BOOT_IMAGE, "/system/framework/boot-framework.art");
+        assert_eq!(
+            image(&plan(&run, &l).unwrap()).as_deref(),
+            Some(format!("-Ximage:{BOOT_IMAGE}:{FRAMEWORK_BOOT_IMAGE}").as_str())
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 

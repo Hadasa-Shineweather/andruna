@@ -2,7 +2,8 @@
 #
 # Builds the AIDL compiler, the boot class path, the guest userland, ART,
 # the binder stage, framework.jar and framework-res.apk, the framework's
-# natives, andruna-app, then runs the framework tests of andruna-app
+# natives, andruna-app, the boot image and its framework extension, then
+# runs the framework tests of andruna-app
 # (Looper, Handler, SystemClock, Log, SystemProperties, Resources) with
 # ANDRUNA_REQUIRE_FRAMEWORK=1.
 
@@ -163,6 +164,11 @@ jobs:
             target/x86_64-pc-windows-gnullvm/release/andruna-app.exe --art-root out/guest/x64/art-root --compile-boot
             if ($LASTEXITCODE -ne 0) { throw "boot image failed" }
           }
+
+      - name: Framework boot image extension
+        run: |
+          target/x86_64-pc-windows-gnullvm/release/andruna-app.exe --art-root out/guest/x64/art-root --framework --compile-boot
+          if ($LASTEXITCODE -ne 0) { throw "framework boot image extension failed" }
 
       - name: Framework tests
         run: |
