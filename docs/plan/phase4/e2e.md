@@ -42,8 +42,8 @@ Owner: `installer/`, `tests/e2e/`. Decision: [ADR 0043](../../decisions/0043-run
 | ART root as built (x64, Conscrypt and tzdata, no boot image) | 344.7 MiB |
 | ART root staged (debug sections stripped) | 72.8 MiB |
 | ART root as built / staged (arm64) | 367.5 MiB / 74.8 MiB |
-| Staged folder (manager self-contained, sysd, launcher, andruna-app, art, angle, gles) | x64 282.7 MiB, arm64 296.0 MiB |
-| **Final installer, x64 and arm64, signed** | **171.1 MiB** |
+| Staged folder (manager self-contained, sysd, launcher, andruna-app, art, angle, gles) | x64 283.2 MiB, arm64 296.5 MiB |
+| **Final installer, x64 and arm64, signed** | **171.4 MiB** |
 | Installer, x64 only | 98.8 MiB |
 | Installed (x64, with the boot image) | 328.2 MiB |
 | Boot image written at install (x64, 15 files) | 45.4 MiB |
@@ -55,8 +55,8 @@ The final installer is `C:\dev\andruna\out\installer\Andruna-0.1.0-setup-arm64-x
 
 | | Time |
 | --- | ---: |
-| dex2oat of the boot image at install (sysd log, 4 runs) | 1.5 s, 2.3 s, 2.7 s, 2.5 s |
-| Silent install, whole (4 runs; the last one is the two-architecture installer) | 8.4 s, 65.0 s, 14.3 s, 15.6 s |
+| dex2oat of the boot image at install (sysd log, 5 runs) | 1.5 s, 2.3 s, 2.7 s, 2.5 s, 8.1 s |
+| Silent install, whole (5 runs; the last two with the two-architecture installer) | 8.4 s, 65.0 s, 14.3 s, 15.6 s, 51.9 s |
 | `andrunaRuntime` grant on the install folder | 4 ms |
 | Install of e2e.apk (dex2oat included) | 0.4 to 0.6 s |
 | Install of the fixture APK | 0.8 to 1.7 s |
@@ -65,7 +65,8 @@ The final installer is `C:\dev\andruna\out\installer\Andruna-0.1.0-setup-arm64-x
 | The same program started by sysd in its AppContainer, StartPackage to the host's exit in the log | 0.7 s |
 | Silent uninstall of Andruna | 4.1 to 13.6 s |
 
-The 65 s install and a 55 s package install in the same run are the
+The 65 s and 52 s installs (the last with an 8.1 s boot image, the PC busy
+with other builds) and a 55 s package install are the
 slow directory operations seen before in `docs/plan/phase2/pkg.md`
 (newly written files and renames, most likely scanned by the antivirus);
 the other runs took seconds.
