@@ -19,7 +19,9 @@ powershell -ExecutionPolicy Bypass -File tests\e2e\run.ps1 -Thumbprint <signing 
 ```
 
 Options: `-Installer <exe>` (default: the newest in `out\installer`),
-`-InstallDir <dir>` (default `%LOCALAPPDATA%\AndrunaE2E\Programs\Andruna`),
+`-InstallDir <dir>` (default `scratch\e2e\Programs\Andruna` in the repository;
+nothing is created outside the repository except what the product itself
+writes into the user's profile, which is restored),
 `-OutDir` (default `out\e2e`), `-ScreenshotDir`, `-ManagerSnapshotExe`
 (a Debug build of the manager, for screenshots on a locked session),
 `-SkipNetwork` (no Binary Eye download), `-StopRunning`.

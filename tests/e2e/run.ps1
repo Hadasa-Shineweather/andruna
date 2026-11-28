@@ -12,7 +12,7 @@ administrator rights). Steps, each timed and recorded:
     file types, %LOCALAPPDATA%\Andruna; and snapshots the Uninstall keys,
     the Start menu and the notification registrations.
  2. Installs silently into a separate folder (-InstallDir, default
-    %LOCALAPPDATA%\AndrunaE2E\Programs\Andruna), never the user's install.
+    scratch\e2e\Programs\Andruna in the repository), never the user's install.
  3. Checks the install: files, signatures (signer thumbprint and
     timestamp), the boot image written at install, the andrunaRuntime ACE.
  4. Starts the installed andruna-sysd and talks to it over its pipe
@@ -49,7 +49,7 @@ powershell -ExecutionPolicy Bypass -File tests\e2e\run.ps1 -Installer out\instal
 [CmdletBinding()]
 param(
     [string] $Installer,
-    [string] $InstallDir = (Join-Path $env:LOCALAPPDATA 'AndrunaE2E\Programs\Andruna'),
+    [string] $InstallDir,
     [string] $OutDir,
     [string] $ScreenshotDir,
     [string] $Thumbprint = $env:ANDRUNA_SIGN_THUMBPRINT,
@@ -63,6 +63,8 @@ Set-StrictMode -Version Latest
 
 $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 if (-not $OutDir) { $OutDir = Join-Path $Repo 'out\e2e' }
+# Inside the repository (scratch\ is ignored by git), never elsewhere on the PC.
+if (-not $InstallDir) { $InstallDir = Join-Path $Repo 'scratch\e2e\Programs\Andruna' }
 if (-not $ScreenshotDir) { $ScreenshotDir = Join-Path $OutDir 'screenshots' }
 if (-not $Installer) {
     $Installer = Get-ChildItem (Join-Path $Repo 'out\installer') -Filter 'Andruna-*-setup-*.exe' |
@@ -622,7 +624,7 @@ finally {
         while ((Test-Path $InstallDir) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
     }
     if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir -ErrorAction SilentlyContinue }
-    $parent = Join-Path $env:LOCALAPPDATA 'AndrunaE2E'
+    $parent = Split-Path -Parent (Split-Path -Parent $InstallDir)
     if ((Test-Path $parent) -and -not (Get-ChildItem $parent -Recurse -File)) { Remove-Item -Recurse -Force $parent }
     # Shortcuts and entries of Android apps that a failed step left behind.
     Get-ChildItem $UninstallRoot | Where-Object { $_.PSChildName -like 'Andruna.App.*' -and [string]$_.GetValue('UninstallString') -like "*$InstallDir*" } |

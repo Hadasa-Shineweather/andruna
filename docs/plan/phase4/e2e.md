@@ -55,8 +55,8 @@ The final installer is `C:\dev\andruna\out\installer\Andruna-0.1.0-setup-arm64-x
 
 | | Time |
 | --- | ---: |
-| dex2oat of the boot image at install (sysd log, 5 runs) | 1.5 s, 2.3 s, 2.7 s, 2.5 s, 8.1 s |
-| Silent install, whole (5 runs; the last two with the two-architecture installer) | 8.4 s, 65.0 s, 14.3 s, 15.6 s, 51.9 s |
+| dex2oat of the boot image at install (sysd log, 6 runs) | 1.5 s, 2.3 s, 2.7 s, 2.5 s, 8.1 s, 3.0 s |
+| Silent install, whole (6 runs; the last three with the two-architecture installer) | 8.4 s, 65.0 s, 14.3 s, 15.6 s, 51.9 s, 38.2 s |
 | `andrunaRuntime` grant on the install folder | 4 ms |
 | Install of e2e.apk (dex2oat included) | 0.4 to 0.6 s |
 | Install of the fixture APK | 0.8 to 1.7 s |
@@ -65,7 +65,7 @@ The final installer is `C:\dev\andruna\out\installer\Andruna-0.1.0-setup-arm64-x
 | The same program started by sysd in its AppContainer, StartPackage to the host's exit in the log | 0.7 s |
 | Silent uninstall of Andruna | 4.1 to 13.6 s |
 
-The 65 s and 52 s installs (the last with an 8.1 s boot image, the PC busy
+The 65 s, 52 s and 38 s installs (the last with an 8.1 s boot image, the PC busy
 with other builds) and a 55 s package install are the
 slow directory operations seen before in `docs/plan/phase2/pkg.md`
 (newly written files and renames, most likely scanned by the antivirus);
