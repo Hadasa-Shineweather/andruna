@@ -144,6 +144,7 @@ pub fn options_for(a: &Attach) -> Result<Options, String> {
         no_boot_image: false,
         art_options,
         compositor: a.window.clone(),
+        framework: false,
         action,
     })
 }
