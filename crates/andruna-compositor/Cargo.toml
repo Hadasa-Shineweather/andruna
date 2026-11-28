@@ -60,6 +60,8 @@ features = [
 [dependencies]
 # Matrix types of DirectComposition transforms.
 windows-numerics = "0.3"
+# InputChannel ends (ADR 0053).
+andruna-seqpacket = { path = "../andruna-seqpacket" }
 # `producer::RemoteSurface` as an EGL window target (app processes).
 andruna-gles = { path = "../andruna-gles", optional = true }
 

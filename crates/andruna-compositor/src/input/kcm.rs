@@ -175,6 +175,15 @@ pub fn generate(layout: impl Fn(u16, Mods) -> Option<KeyOutput>) -> String {
     out
 }
 
+/// The overlay for a Windows keyboard layout by its layout identifier
+/// (`"0000040D"`: Hebrew standard, `"00000409"`: US), as the compositor
+/// generates it for the active layout. `None` if Windows has no such
+/// layout.
+pub fn for_windows_layout(klid: &str) -> Option<String> {
+    let layout = crate::sys::ime::load_layout(klid)?;
+    Some(generate(|scan, mods| crate::sys::ime::key_output(layout, scan, mods)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

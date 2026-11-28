@@ -418,6 +418,9 @@ fn main() {
                 }
                 break;
             }
+            Event::InputReply { reply, .. } => {
+                println!("event=input_reply {reply:?}");
+            }
             Event::SurfacePresented {
                 surface,
                 width,

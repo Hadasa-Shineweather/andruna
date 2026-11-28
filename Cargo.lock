@@ -41,6 +41,7 @@ name = "andruna-compositor"
 version = "0.1.0"
 dependencies = [
  "andruna-gles",
+ "andruna-seqpacket",
  "windows",
  "windows-numerics",
 ]

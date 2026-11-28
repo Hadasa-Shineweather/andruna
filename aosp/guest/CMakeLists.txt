@@ -16,6 +16,9 @@
 #                                     (binder/binder.cmake)
 #   ANDRUNA_GUEST_STAGE=hwui          Skia, libhwui.so and their guest tests
 #                                     (hwui.cmake)
+#   ANDRUNA_GUEST_STAGE=input         stage binder and libinput.so with
+#                                     the input test programs
+#                                     (input/input.cmake)
 #
 # libc++ is built between the bionic and aosp stages with LLVM's runtimes
 # build (build_guest.py, step libcxx).
@@ -27,7 +30,7 @@ get_filename_component(ANDRUNA_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE
 set(ANDRUNA_AOSP_DIR "${ANDRUNA_ROOT}/third_party/aosp" CACHE PATH "AOSP sources")
 get_filename_component(AOSP "${ANDRUNA_AOSP_DIR}" ABSOLUTE)
 set(ANDRUNA_LLVM_PROJECT "" CACHE PATH "llvm-project sources at the compiler's tag")
-set(ANDRUNA_GUEST_STAGE "bionic" CACHE STRING "bionic, aosp, tests, linker-tests, art, binder or hwui")
+set(ANDRUNA_GUEST_STAGE "bionic" CACHE STRING "bionic, aosp, tests, linker-tests, art, binder, hwui or input")
 set(ANDRUNA_LLD "${ANDRUNA_LLVM_MINGW}/bin/ld.lld${CMAKE_EXECUTABLE_SUFFIX}")
 if(CMAKE_HOST_WIN32)
   set(ANDRUNA_LLD "${ANDRUNA_LLVM_MINGW}/bin/ld.lld.exe")
@@ -97,8 +100,11 @@ if(ANDRUNA_GUEST_STAGE STREQUAL "hwui")
   return()
 endif()
 
-if(ANDRUNA_GUEST_STAGE STREQUAL "binder")
+if(ANDRUNA_GUEST_STAGE STREQUAL "binder" OR ANDRUNA_GUEST_STAGE STREQUAL "input")
   include("${CMAKE_CURRENT_SOURCE_DIR}/binder/binder.cmake")
+  if(ANDRUNA_GUEST_STAGE STREQUAL "input")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/input/input.cmake")
+  endif()
   return()
 endif()
 

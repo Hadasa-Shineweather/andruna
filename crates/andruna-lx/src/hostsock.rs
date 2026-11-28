@@ -15,9 +15,9 @@
 //! - the writer takes each message the guest sends and writes it to the
 //!   pipe.
 //!
-//! The remote end closing is seen by the guest as end of file (a `recv`
-//! of 0 bytes, `POLLIN | POLLRDHUP`); the guest closing its descriptor
-//! closes the pipe.
+//! The remote end closing is seen by the guest as its peer closing (a
+//! `recv` of 0 bytes, `POLLIN | POLLRDHUP | POLLHUP`) once the queued
+//! messages are read; the guest closing its descriptor closes the pipe.
 //!
 //! # Deviations from a socket pair
 //!
@@ -35,7 +35,7 @@ use crate::errno::{Errno, SysResult};
 use crate::fd::{FDS, OpenFile};
 use crate::linux::fcntl::O_RDWR;
 use crate::linux::poll::POLLRDHUP;
-use crate::socket::{MSG_NOSIGNAL, SHUT_WR, SOCK_SEQPACKET, SendAnc, Socket, pair_objects};
+use crate::socket::{MSG_NOSIGNAL, SHUT_RDWR, SOCK_SEQPACKET, SendAnc, Socket, pair_objects};
 use crate::util::lock;
 
 /// The pipes behind open bridged sockets, by the guest socket's inode.
@@ -111,8 +111,12 @@ fn read_loop(pipe: &SeqPacket, bridge: &OpenFile) {
             Err(_) => break,
         }
     }
-    // End of file for the guest.
-    let _ = s.shutdown(SHUT_WR);
+    // The remote end is gone: shut the bridge both ways, so the writer
+    // stops too and the bridge socket closes. The guest then sees its peer
+    // closed (POLLHUP, as on Linux when the other end of a socket pair is
+    // closed; the framework's Looper callback disposes the channel on it)
+    // after the messages already queued.
+    let _ = s.shutdown(SHUT_RDWR);
 }
 
 fn write_loop(pipe: &SeqPacket, bridge: &OpenFile, ino: u64) {
@@ -178,11 +182,11 @@ mod tests {
         send(fd, b"finished").unwrap();
         assert_eq!(host.recv(Some(Duration::from_secs(2))).unwrap(), b"finished");
 
-        // The host closing its end is end of file for the guest.
+        // The host closing its end is a hang-up for the guest.
         drop(host);
         let t = Instant::now();
         loop {
-            if poll(fd) & POLLRDHUP != 0 {
+            if poll(fd) & crate::linux::poll::POLLHUP != 0 {
                 break;
             }
             assert!(t.elapsed() < Duration::from_secs(2));
