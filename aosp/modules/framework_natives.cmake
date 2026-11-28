@@ -110,6 +110,10 @@ set(ANDRUNA_FRAMEWORK_JNI
   "android_os_Parcel.cpp"                 register_android_os_Parcel
   "android_os_ServiceManager.cpp"         register_android_os_ServiceManager
   "android_os_ServiceManagerNative.cpp"   register_android_os_ServiceManagerNative
+  # The application shared memory and the property cache nonces
+  # (ActivityThread.bindApplication, the system server).
+  "com_android_internal_os_ApplicationSharedMemory.cpp" register_com_android_internal_os_ApplicationSharedMemory
+  "android_app_PropertyInvalidatedCache.cpp" register_android_app_PropertyInvalidatedCache
 )
 set(_srcs)
 set(_inc "${CMAKE_CURRENT_BINARY_DIR}/gen/andruna_reg_jni")
