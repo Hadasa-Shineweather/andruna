@@ -1,0 +1,25 @@
+Count leading zeros of 64-bit constants in 64 bits on LLP64 hosts.
+
+CLZ() uses __builtin_clzl for 64-bit values, which takes an unsigned long:
+32 bits on Windows, where Andruna builds the aidl host tool (ADR 0026).
+A shift of a 64-bit constant past bit 31 was then reported as an overflow,
+for example VENDOR_MASK_HI = ((1L * 0xffff) << 48) in
+android.hardware.graphics.common's BufferUsage. Under ANDRUNA the 64-bit
+case uses __builtin_clzll.
+diff --git a/aidl_const_expressions.cpp b/aidl_const_expressions.cpp
+--- a/aidl_const_expressions.cpp
++++ b/aidl_const_expressions.cpp
+@@ -51,7 +51,13 @@
+ constexpr int CLZ(T x) {
+   // __builtin_clz(0) is undefined
+   if (x == 0) return sizeof(T) * 8;
++#if defined(ANDRUNA)
++  // unsigned long is 32 bits on LLP64 hosts (Windows): count the leading
++  // zeros of 64-bit values as unsigned long long.
++  return (sizeof(T) == sizeof(uint64_t)) ? __builtin_clzll(x) : __builtin_clz(x);
++#else
+   return (sizeof(T) == sizeof(uint64_t)) ? __builtin_clzl(x) : __builtin_clz(x);
++#endif
+ }
+ 
+ template <typename T>

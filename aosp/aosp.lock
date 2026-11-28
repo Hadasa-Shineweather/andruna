@@ -238,6 +238,18 @@ commit = "ae266dcb706d083868578cfedce381ef44488a07"
 purpose = "libbinder, servicemanager, and the native framework headers and AIDL interfaces the framework uses"
 
 [[project]]
+name = "platform/hardware/interfaces"
+path = "hardware/interfaces"
+commit = "0162af698935100a590b7359581ac8b1b80693e5"
+purpose = "android.hardware.graphics.common AIDL and HIDL types for <ui/GraphicTypes.h> (generated headers, ADR 0061)"
+
+[[project]]
+name = "platform/hardware/libhardware"
+path = "hardware/libhardware"
+commit = "97ee3e33ec5ba48c0eca8341ed377ac4497a0678"
+purpose = "hardware/hardware.h and gralloc headers that libui and HWUI include (headers only)"
+
+[[project]]
 name = "platform/libcore"
 path = "libcore"
 commit = "4ebfb391ee0109d16abe6e2bc965724b940928c5"

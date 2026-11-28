@@ -13,7 +13,7 @@ name: HWUI
 
 on:
   push:
-    branches: [p3-hwui]
+    branches: [p3-hwui, p3-hwui-2]
   workflow_dispatch:
 
 permissions:

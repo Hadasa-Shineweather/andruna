@@ -140,7 +140,7 @@ def keep_going():
     return ["--"] + opts if opts else []
 
 
-def stage(arch, out, name, extra=(), build_dir=None):
+def stage(arch, out, name, extra=(), build_dir=None, targets=()):
     b = out / (build_dir or name)
     run(["cmake", "-S", GUEST, "-B", b] + cmake_common(arch, out) + [
         f"-DANDRUNA_GUEST_STAGE={name}",
@@ -149,7 +149,7 @@ def stage(arch, out, name, extra=(), build_dir=None):
         f"-DANDRUNA_LIBCXX_DIR={out / 'libcxx-install'}",
         f"-DCMAKE_INSTALL_PREFIX={out / 'sysroot' / 'usr'}",
     ] + list(extra))
-    run(["cmake", "--build", b] + keep_going())
+    run(["cmake", "--build", b] + (["--target", *targets] if targets else []) + keep_going())
     return b
 
 
@@ -411,13 +411,23 @@ def step_builtins(arch, out):
     run([LLVM_MINGW / "bin" / "llvm-ar.exe", "rcs", lib] + objs)
 
 
+def hwui_args(arch):
+    """The configuration of the hwui stage (also used by hwui_probe.py)."""
+    gles = Path(os.environ.get("ANDRUNA_GLES_DIR", ROOT / "out" / "gles" / arch / "guest"))
+    aidl = Path(os.environ.get("ANDRUNA_AIDL", ROOT / "out" / "host" / host_arch() / "bin" / "aidl.exe"))
+    if not aidl.is_file():
+        sys.exit(f"{aidl} not found: run python aosp/tools/build_host.py aidl (or set ANDRUNA_AIDL)")
+    return [f"-DANDRUNA_GLES_DIR={gles}", f"-DANDRUNA_AIDL={aidl}"]
+
+
 def step_hwui(arch, out):
     """Skia, HWUI and their guest tests (aosp/guest/hwui.cmake), linked
     against andruna-gles' guest libraries from ANDRUNA_GLES_DIR (default
     out/gles/<arch>/guest, crates/andruna-gles/tools/build_guest.py). The
-    programs and libraries are collected in hwui/out."""
-    gles = Path(os.environ.get("ANDRUNA_GLES_DIR", ROOT / "out" / "gles" / arch / "guest"))
-    b = stage(arch, out, "hwui", [f"-DANDRUNA_GLES_DIR={gles}"])
+    programs and libraries are collected in hwui/out. The generated
+    graphics headers need the host AIDL compiler (ANDRUNA_AIDL, default
+    out/host/<host arch>/bin/aidl.exe, ADR 0061)."""
+    b = stage(arch, out, "hwui", hwui_args(arch))
     dst = b / "out"
     dst.mkdir(exist_ok=True)
     for name in ("skia_scene",):
