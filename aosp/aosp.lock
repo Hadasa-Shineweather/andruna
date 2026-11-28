@@ -292,7 +292,7 @@ purpose = "libcutils and libutils"
 name = "platform/system/incremental_delivery"
 path = "system/incremental_delivery"
 commit = "6b853f9e5703a8c90648f82850a3a01d9763e619"
-purpose = "incfs util headers (map_ptr.h) that libandroidfw's headers include, for libhwui"
+purpose = "incfs util headers (map_ptr.h) that libandroidfw's headers include, for libhwui and the framework natives"
 
 [[project]]
 name = "platform/system/libbase"
