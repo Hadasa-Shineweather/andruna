@@ -160,7 +160,11 @@ impl RecordStore {
                 i.strip_prefix(&app).unwrap_or(i).to_string_lossy()
             ));
         }
-        s.push_str(if p.window { "window=yes\n" } else { "window=no\n" });
+        s.push_str(if p.window {
+            "window=yes\n"
+        } else {
+            "window=no\n"
+        });
         fs::write(path, s)
     }
 }
@@ -319,7 +323,11 @@ impl PackageStore for RecordStore {
 /// Hebrew too), else the default (`""`), else the first.
 pub fn pick_label(labels: &[(String, String)], lang: &str) -> Option<String> {
     let lang_of = |t: &str| {
-        let l = t.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
+        let l = t
+            .split(['-', '_'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
         if l == "iw" { "he".to_string() } else { l }
     };
     labels

@@ -39,8 +39,8 @@ use std::sync::Mutex;
 use andruna_ipc::host::{self, Attach, Entry, FromHost, ToHost};
 
 use crate::{
-    ART_APEX, Action, ArtRoot, Layout, Mode, Options, connect_compositor, execute,
-    mounted_entries, plan,
+    ART_APEX, Action, ArtRoot, Layout, Mode, Options, connect_compositor, execute, mounted_entries,
+    plan,
 };
 
 /// Environment variable with the channel's handle values.

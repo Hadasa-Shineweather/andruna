@@ -206,8 +206,14 @@ mod tests {
         let c = from_output(0xE0A0_008B, &[]).unwrap();
         assert_eq!(c.kind, CrashKind::NativeFault);
         assert_eq!(c.summary, "the process was ended by signal 11 (core)");
-        let c = from_output(0xE0A0_0086, &lines("last words
-")).unwrap();
+        let c = from_output(
+            0xE0A0_0086,
+            &lines(
+                "last words
+",
+            ),
+        )
+        .unwrap();
         assert_eq!(c.kind, CrashKind::Abort);
         assert_eq!(signal_of(0xE0A0_0009), Some(9));
         assert_eq!(signal_of(139), None);

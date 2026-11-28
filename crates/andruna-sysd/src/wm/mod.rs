@@ -417,7 +417,11 @@ impl WindowManager {
                     .get(&window)
                     .map(|t| (t.package.clone(), t.pid));
                 if let Some((package, pid)) = task {
-                    info!("task_window_close_requested", package = package, window = window.0);
+                    info!(
+                        "task_window_close_requested",
+                        package = package,
+                        window = window.0
+                    );
                     let h = self
                         .on_close
                         .lock()

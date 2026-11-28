@@ -370,7 +370,9 @@ pub fn start_host(
     drop(inherit);
     drop((host_in_r, host_out_w, out_w, err_w));
     // The window channel's values in the child follow the two pipe ends.
-    let window = ctx.window.and_then(|w| w.child_arg(p.inherited().get(2..5)?));
+    let window = ctx
+        .window
+        .and_then(|w| w.child_arg(p.inherited().get(2..5)?));
     let created = t0.elapsed();
     let mut mapped = Duration::ZERO;
     if let Some(b) = ctx.boot_image {
