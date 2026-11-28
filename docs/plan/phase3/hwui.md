@@ -63,6 +63,16 @@ Results on the reference laptop (x64, `andruna-gles-run`, three runs each):
 | Ganesh GL, ANGLE on WARP | all pass | identical to the WARP reference | 176 to 202 ms | 11 to 16 ms |
 | Ganesh GL, ANGLE on the GPU | all pass | 824 pixels (0.27%) differ from the WARP reference, up to 89 | 126 to 141 ms | 4.9 to 5.0 ms |
 
+In CI (`.github/workflows/hwui.yml`, hosted `windows-latest` runner, run
+46092997126): the whole stage (Skia, dependencies, minikin, `libhwui_core`)
+builds from scratch in about 12 minutes with 4 jobs; the raster image and
+the GL image on WARP are identical to the references (0 pixels differ,
+largest difference 0), with frame times of 14.5/3.9 ms (raster) and
+220.6/15.9 ms (GL on WARP). arm64 is cross-built on the x64 runner and
+runs natively on the `windows-11-arm` runner (run 46186375821): all checks
+pass and the image matches the x64 raster reference (0 pixels over the
+tolerance, largest channel difference 1), frames 13.6/4.0 ms.
+
 GL against raster: 1378 pixels (0.45%) differ, at edges of anti-aliased
 paths and glyphs, as between Skia's GPU and CPU back ends on a device.
 The first GL frame includes shader compilation (no shader cache yet).
