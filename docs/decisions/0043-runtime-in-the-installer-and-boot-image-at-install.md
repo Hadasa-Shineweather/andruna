@@ -1,6 +1,6 @@
 # 0043 - The runtime in the installer; boot image written at install
 
-**Status:** proposed, 2026-11-28
+**Status:** accepted, 2026-11-28 (with the symbol archive moved into this decision)
 
 ## Context
 The installer (ADR 0017) carried the manager, sysd and the launcher. Apps
@@ -50,7 +50,10 @@ one cannot be written on the x64 build machine with today's
 - Installing takes a few seconds longer (the boot image), and the install
   folder grows by the image (45 MiB on x64).
 - Debug symbols are not on users' PCs; crash reports carry symbol names
-  from `.symtab` but no line numbers. A symbol archive per release is a
-  follow-up.
+  from `.symtab`. Maintainer decision at acceptance: every installer build
+  also produces a symbol archive (the DWARF split off with
+  `llvm-objcopy --only-keep-debug`, linked by build id), kept with the
+  release and never shipped, so crash reports are resolved to file and
+  line numbers from the start.
 - The installer and sysd share one implementation of the grant and the
   boot image step (`crates/andruna-sysd/src/runtime.rs`).
