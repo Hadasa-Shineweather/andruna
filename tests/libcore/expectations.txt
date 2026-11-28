@@ -3,7 +3,8 @@
 # <test> | <category> | <reason> [| <only> [| <match>]]
 #
 # <test> is <class>#<method>, or a glob. <only> is a comma-separated list of
-# runners (s1, app) and modes (int, jit, jit0) the failure is expected with;
+# runners (s1, app), modes (int, jit, jit0) and architectures (x64, arm64)
+# the failure is expected with;
 # empty means all. <match>, when given, must occur in the failure reason. Categories are defined in run.py
 # (CATEGORIES). Analysis: docs/plan/phase1/libcore-tests.md.
 

@@ -79,7 +79,8 @@ and the finished ones excluded (`--exclude-file`).
 ```
 
 The test may be a whole class (`<class>`) or a glob. `<only>` limits the
-line to runners (`s1`, `app`) and modes (`int`, `jit`, `jit0`). `<match>`
+line to runners (`s1`, `app`), modes (`int`, `jit`, `jit0`) and guest
+architectures (`x64`, `arm64`; the machine's own). `<match>`
 makes the line apply only when the failure reason contains that text; with
 the test `*` it describes an intermittent failure that can hit any test (a
 known crash signature). Categories
