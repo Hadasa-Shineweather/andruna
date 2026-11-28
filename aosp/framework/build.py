@@ -543,6 +543,26 @@ def load_sources():
         return tomllib.load(f)["source"]
 
 
+def fetch_url(url, attempts=6):
+    """The body of url; gitiles answers 429 or 503 when it throttles, so
+    those (and connection errors) are retried with a growing delay."""
+    import time
+    import urllib.error
+    import urllib.request
+    for i in range(attempts):
+        try:
+            return urllib.request.urlopen(url, timeout=300).read()
+        except urllib.error.HTTPError as err:
+            if err.code not in (429, 500, 502, 503, 504) or i == attempts - 1:
+                raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            if i == attempts - 1:
+                raise
+        delay = 10 * 2 ** i
+        log(f"retrying in {delay} s")
+        time.sleep(delay)
+
+
 def fetch_sources(entries):
     """Each entry's directories, from gitiles archives at the pinned commit,
     into out/framework/deps/<project>/<dir>. A directory is fetched again when
@@ -564,7 +584,7 @@ def fetch_sources(entries):
                 continue
             url = f"{GITILES}/{e['project']}/+archive/{e['commit']}/{d}.tar.gz"
             log(f"fetching {url}")
-            data = urllib.request.urlopen(url, timeout=300).read()
+            data = fetch_url(url)
             if dest.is_dir():
                 shutil.rmtree(dest)
             dest.mkdir(parents=True)

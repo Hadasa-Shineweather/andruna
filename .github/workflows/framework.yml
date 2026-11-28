@@ -133,6 +133,15 @@ jobs:
           python aosp/tools/build_guest.py --arch x64 sysroot bionic libcxx aosp art binder
           if ($LASTEXITCODE -ne 0) { throw "guest build failed" }
 
+      # Directories of other projects (aosp/framework/sources.toml), fetched
+      # from gitiles archives, which throttle repeated downloads.
+      - name: Cache framework sources of other projects
+        uses: actions/cache@v4
+        with:
+          path: out/framework/deps
+          key: framework-deps-${{ hashFiles('aosp/framework/sources.toml') }}
+          restore-keys: framework-deps-
+
       - name: framework.jar and framework-res.apk
         run: |
           python aosp/framework/build.py
