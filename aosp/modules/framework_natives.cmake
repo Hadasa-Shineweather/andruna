@@ -8,8 +8,9 @@
 #   libserver_configurable_flags
 #   libincfs_utils          system/incremental_delivery incfs/util (map_ptr)
 #   libandroidfw            frameworks/base/libs/androidfw, without the PNG
-#                           sources (aapt2's crunching) and BackupData /
-#                           BackupHelpers (backup natives, not built)
+#                           sources (aapt2's crunching), BackupData /
+#                           BackupHelpers (backup natives) and CursorWindow
+#                           (database natives, needs libbinder's Parcel)
 #   libandroid_runtime_jni  frameworks/base/core/jni: AndroidRuntime and the
 #                           JNI sources listed below
 #
@@ -32,9 +33,14 @@ target_include_directories(libutils_framework PUBLIC
   "${_cu}/include" "${_cu}/binder/include"
   "${AOSP}/system/core/libsystem/include"
   "${AOSP}/system/core/libvndksupport/include")
-target_compile_definitions(libutils_framework PUBLIC ANDROID_UTILS_REF_BASE_DISABLE_IMPLICIT_CONSTRUCTION)
+target_include_directories(libutils_framework PRIVATE
+  "${AOSP}/system/core/libvndksupport/include/vndksupport")
+# libutils_defaults_nodeps: not exported (libandroidfw constructs sp<> implicitly).
+target_compile_definitions(libutils_framework PRIVATE ANDROID_UTILS_REF_BASE_DISABLE_IMPLICIT_CONSTRUCTION)
 target_compile_options(libutils_framework PRIVATE -fvisibility=protected)
 target_link_libraries(libutils_framework PUBLIC aosp_android libcutils liblog libbase)
+# cutils/trace.h uses <stdatomic.h> from C++, which libc++ accepts from C++23.
+set_target_properties(libutils_framework PROPERTIES CXX_STANDARD 23)
 
 # --- server_configurable_flags ------------------------------------------------
 add_library(libserver_configurable_flags STATIC
@@ -60,14 +66,20 @@ add_library(libandroidfw STATIC)
 aosp_sources(libandroidfw "${_afw}"
   ApkAssets.cpp ApkParsing.cpp Asset.cpp AssetDir.cpp AssetManager.cpp AssetManager2.cpp
   AssetsProvider.cpp AttributeResolution.cpp BigBuffer.cpp BigBufferStream.cpp
-  ChunkIterator.cpp ConfigDescription.cpp CursorWindow.cpp FileStream.cpp Idmap.cpp
+  ChunkIterator.cpp ConfigDescription.cpp FileStream.cpp Idmap.cpp
   LoadedArsc.cpp Locale.cpp LocaleData.cpp LocaleDataLookup.cpp misc.cpp NinePatch.cpp
   ObbFile.cpp PosixUtils.cpp ResourceTimer.cpp ResourceTypes.cpp ResourceUtils.cpp
   StreamingZipInflater.cpp StringPool.cpp TypeWrappers.cpp Util.cpp ZipFileRO.cpp
   ZipUtils.cpp
   # libandroidfw_pathutils
   PathUtils.cpp)
-target_include_directories(libandroidfw PUBLIC "${_afw}/include")
+target_include_directories(libandroidfw PUBLIC "${_afw}/include" "${_afw}/include_pathutils"
+  # NDK headers (android/configuration.h, android/asset_manager.h).
+  "${AOSP}/frameworks/native/include")
+# LocaleDataLookup.h declares constexpr functions clang rejects as never
+# constant; Soong's clang accepts them.
+target_compile_options(libandroidfw PRIVATE -Wno-invalid-constexpr)
+set_target_properties(libandroidfw PROPERTIES CXX_STANDARD 23)
 target_link_libraries(libandroidfw PUBLIC aosp_android libutils_framework libincfs_utils
   libziparchive libz libcutils libbase liblog android_content_res_flags_lib)
 
@@ -122,8 +134,10 @@ target_include_directories(libandroid_runtime_jni PRIVATE
   "${AOSP}/libnativehelper/include_platform"
   "${AOSP}/libnativehelper/include_platform_header_only")
 target_compile_definitions(libandroid_runtime_jni PRIVATE
+  ANDROID_UTILS_REF_BASE_DISABLE_IMPLICIT_CONSTRUCTION
   ANDRUNA=1 U_USING_ICU_NAMESPACE=0 GL_GLEXT_PROTOTYPES EGL_EGLEXT_PROTOTYPES)
 target_compile_options(libandroid_runtime_jni PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+set_target_properties(libandroid_runtime_jni PROPERTIES CXX_STANDARD 23)
 target_link_libraries(libandroid_runtime_jni PUBLIC aosp_android libnativehelper_headers
   libandroidfw libutils_framework libserver_configurable_flags libcutils libbase liblog
   android_os_flags_lib android_content_res_flags_lib)
