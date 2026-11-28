@@ -181,7 +181,9 @@ pub fn generate(layout: impl Fn(u16, Mods) -> Option<KeyOutput>) -> String {
 /// layout.
 pub fn for_windows_layout(klid: &str) -> Option<String> {
     let layout = crate::sys::ime::load_layout(klid)?;
-    Some(generate(|scan, mods| crate::sys::ime::key_output(layout, scan, mods)))
+    Some(generate(|scan, mods| {
+        crate::sys::ime::key_output(layout, scan, mods)
+    }))
 }
 
 #[cfg(test)]

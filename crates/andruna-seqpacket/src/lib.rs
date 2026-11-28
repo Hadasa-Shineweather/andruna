@@ -325,8 +325,7 @@ impl SeqPacket {
             let mut n = 0u32;
             // SAFETY: the pending OVERLAPPED belongs to a write on this
             // handle and is alive until it completes.
-            match unsafe { GetOverlappedResult(self.h(), &*p.ov, &mut n, how == Send::Block) }
-            {
+            match unsafe { GetOverlappedResult(self.h(), &*p.ov, &mut n, how == Send::Block) } {
                 Ok(()) => w.pending = None,
                 Err(e) if e.code() == ERROR_IO_INCOMPLETE.to_hresult() => {
                     return Err(Error::WouldBlock);
@@ -354,8 +353,7 @@ impl SeqPacket {
                 }
                 let mut n = 0u32;
                 // SAFETY: as above; waits for the write.
-                unsafe { GetOverlappedResult(self.h(), &*ov, &mut n, true) }
-                    .map_err(win_err)
+                unsafe { GetOverlappedResult(self.h(), &*ov, &mut n, true) }.map_err(win_err)
             }
             Err(e) => Err(win_err(e)),
         }
@@ -530,7 +528,10 @@ mod tests {
     #[test]
     fn timeout_then_message() {
         let (a, b) = SeqPacket::pair().unwrap();
-        assert!(matches!(b.recv(Some(Duration::from_millis(20))), Err(Error::Timeout)));
+        assert!(matches!(
+            b.recv(Some(Duration::from_millis(20))),
+            Err(Error::Timeout)
+        ));
         assert!(!b.has_message().unwrap());
         a.send(b"x", Send::Block).unwrap();
         assert!(b.has_message().unwrap());
@@ -588,7 +589,10 @@ mod tests {
             }
             assert!(sent < 10_000, "never full");
         }
-        assert!(sent as usize * 1024 >= BUFFER_SIZE as usize / 2, "sent {sent}");
+        assert!(
+            sent as usize * 1024 >= BUFFER_SIZE as usize / 2,
+            "sent {sent}"
+        );
         for i in 0..sent {
             let m = b.recv(Some(Duration::from_secs(1))).unwrap();
             assert_eq!(u32::from_le_bytes(m[..4].try_into().unwrap()), i);

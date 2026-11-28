@@ -376,7 +376,10 @@ impl Compositor {
 
     /// Gives the window an `InputChannel` and returns the app's end, for a
     /// host that passes it on itself (an inherited handle, Binder).
-    pub fn create_input_channel(&self, window: WindowId) -> io::Result<andruna_seqpacket::SeqPacket> {
+    pub fn create_input_channel(
+        &self,
+        window: WindowId,
+    ) -> io::Result<andruna_seqpacket::SeqPacket> {
         self.call(|reply| Cmd::CreateInputChannel(window, reply))?
     }
 

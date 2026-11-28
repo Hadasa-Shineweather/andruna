@@ -39,7 +39,11 @@ fn repo() -> PathBuf {
 }
 
 fn arch() -> &'static str {
-    if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" }
+    if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x64"
+    }
 }
 
 fn andruna_elf() -> Option<PathBuf> {
@@ -157,7 +161,8 @@ impl Guest {
 }
 
 fn num(v: &[String], i: usize) -> f64 {
-    v[i].parse().unwrap_or_else(|_| panic!("field {i} of {v:?}"))
+    v[i].parse()
+        .unwrap_or_else(|_| panic!("field {i} of {v:?}"))
 }
 
 #[test]
@@ -179,11 +184,16 @@ fn input_consumer_in_a_guest_process() {
     };
 
     // Inside the build tree (target/tmp), never outside the repository.
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("input-guest-{}", std::process::id()));
+    let root =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("input-guest-{}", std::process::id()));
     let kc = root.join("system/usr/keychars");
     std::fs::create_dir_all(&kc).unwrap();
     std::fs::create_dir_all(root.join("data/local/tmp")).unwrap();
-    std::fs::copy(sysroot.join("usr/keychars/Generic.kcm"), kc.join("Generic.kcm")).unwrap();
+    std::fs::copy(
+        sysroot.join("usr/keychars/Generic.kcm"),
+        kc.join("Generic.kcm"),
+    )
+    .unwrap();
     std::fs::write(root.join("data/local/tmp/hebrew.kcm"), &hebrew).unwrap();
 
     let (disp, app) = SeqPacket::pair().unwrap();
@@ -208,7 +218,11 @@ fn input_consumer_in_a_guest_process() {
         .arg("--host-fd")
         .arg(format!("3={}", inherit.as_raw_handle() as usize))
         .arg(&prog)
-        .args(["3", "/system/usr/keychars/Generic.kcm", "/data/local/tmp/hebrew.kcm"])
+        .args([
+            "3",
+            "/system/usr/keychars/Generic.kcm",
+            "/data/local/tmp/hebrew.kcm",
+        ])
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
@@ -231,13 +245,23 @@ fn input_consumer_in_a_guest_process() {
     let mut collect = |p: &mut InputChannelPublisher, want: usize| -> Vec<Reply> {
         let mut v = Vec::new();
         let end = Instant::now() + Duration::from_secs(10);
-        while v.iter().filter(|r| matches!(r, Reply::Finished { .. })).count() < want {
+        while v
+            .iter()
+            .filter(|r| matches!(r, Reply::Finished { .. }))
+            .count()
+            < want
+        {
             let _ = wake_rx.recv_timeout(Duration::from_millis(50));
             v.extend(p.take_replies());
             assert!(Instant::now() < end, "replies so far: {v:?}");
         }
         for r in &v {
-            if let Reply::Finished { latency_ns, handled, .. } = r {
+            if let Reply::Finished {
+                latency_ns,
+                handled,
+                ..
+            } = r
+            {
                 assert!(handled);
                 latencies.push(*latency_ns);
             }
@@ -247,18 +271,28 @@ fn input_consumer_in_a_guest_process() {
 
     // Focus, then keys through the Hebrew map.
     let now = clock::uptime_ns;
-    let focus_id = p.publish(&InputEvent::Focus { has_focus: true }, now()).unwrap();
+    let focus_id = p
+        .publish(&InputEvent::Focus { has_focus: true }, now())
+        .unwrap();
     assert_eq!(g.expect("FOCUS"), ["FOCUS", "1"]);
     let r = collect(&mut p, 1);
     // The first event's timeline (ViewRootImpl's reportTimeline).
     let tl = r.iter().find_map(|r| match r {
-        Reply::Timeline { event_id, gpu_completed_ns, present_ns } => Some((*event_id, *gpu_completed_ns, *present_ns)),
+        Reply::Timeline {
+            event_id,
+            gpu_completed_ns,
+            present_ns,
+        } => Some((*event_id, *gpu_completed_ns, *present_ns)),
         _ => None,
     });
     let tl = tl.or_else(|| {
         let _ = wake_rx.recv_timeout(Duration::from_secs(2));
         p.take_replies().into_iter().find_map(|r| match r {
-            Reply::Timeline { event_id, gpu_completed_ns, present_ns } => Some((event_id, gpu_completed_ns, present_ns)),
+            Reply::Timeline {
+                event_id,
+                gpu_completed_ns,
+                present_ns,
+            } => Some((event_id, gpu_completed_ns, present_ns)),
             _ => None,
         })
     });
@@ -278,14 +312,28 @@ fn input_consumer_in_a_guest_process() {
     ];
     for &(code, scan, meta, ch) in &keys {
         let t = now();
-        p.publish(&key(key::ACTION_DOWN, code, scan, meta, t), t).unwrap();
+        p.publish(&key(key::ACTION_DOWN, code, scan, meta, t), t)
+            .unwrap();
         let v = g.expect("KEY");
         assert_eq!(
-            v[1..].iter().map(|s| s.parse::<i32>().unwrap()).collect::<Vec<_>>(),
-            [key::ACTION_DOWN, code, scan, meta, 0, device::KEYBOARD, source::KEYBOARD as i32, ch],
+            v[1..]
+                .iter()
+                .map(|s| s.parse::<i32>().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                key::ACTION_DOWN,
+                code,
+                scan,
+                meta,
+                0,
+                device::KEYBOARD,
+                source::KEYBOARD as i32,
+                ch
+            ],
             "{v:?}"
         );
-        p.publish(&key(key::ACTION_UP, code, scan, meta, t + 1000), now()).unwrap();
+        p.publish(&key(key::ACTION_UP, code, scan, meta, t + 1000), now())
+            .unwrap();
         let v = g.expect("KEY");
         assert_eq!(v[1], "1");
     }
@@ -295,9 +343,16 @@ fn input_consumer_in_a_guest_process() {
     // taken at the next frame), a second pointer, up.
     // Sample times in the past, as the frames that consume them come later.
     let t0 = now() - 100_000_000;
-    p.publish(&touch(motion::ACTION_DOWN, t0, vec![(t0, vec![(10.0, 20.0)])]), now()).unwrap();
+    p.publish(
+        &touch(motion::ACTION_DOWN, t0, vec![(t0, vec![(10.0, 20.0)])]),
+        now(),
+    )
+    .unwrap();
     let v = g.expect("MOTION");
-    assert_eq!(&v[1..5], ["0", &(source::TOUCHSCREEN as i32).to_string(), "3", "1"]);
+    assert_eq!(
+        &v[1..5],
+        ["0", &(source::TOUCHSCREEN as i32).to_string(), "3", "1"]
+    );
     assert_eq!((num(&v, 6), num(&v, 7)), (10.0, 20.0), "{v:?}");
     // getRawX: the window's position on the display added.
     assert_eq!((num(&v, 12), num(&v, 13)), (110.0, 70.0), "{v:?}");
@@ -347,25 +402,53 @@ fn input_consumer_in_a_guest_process() {
     )
     .unwrap();
     assert_eq!(g.expect("MOTION")[1], "262");
-    p.publish(&touch(motion::ACTION_UP, t0, vec![(t1 + 3 * ms, vec![(16.0, 26.0)])]), now()).unwrap();
+    p.publish(
+        &touch(
+            motion::ACTION_UP,
+            t0,
+            vec![(t1 + 3 * ms, vec![(16.0, 26.0)])],
+        ),
+        now(),
+    )
+    .unwrap();
     assert_eq!(g.expect("MOTION")[1], "1");
     collect(&mut p, 3 + 3 + 1);
 
     // Mouse: hover, press with the primary button, release.
     let t = now();
-    p.publish(&mouse(motion::ACTION_HOVER_MOVE, 0, 0, t, 5.0, 6.0), t).unwrap();
+    p.publish(&mouse(motion::ACTION_HOVER_MOVE, 0, 0, t, 5.0, 6.0), t)
+        .unwrap();
     let v = g.expect("MOTION");
     assert_eq!((v[1].as_str(), v[9].as_str()), ("7", "3"), "{v:?}");
-    p.publish(&mouse(motion::ACTION_DOWN, motion::BUTTON_PRIMARY, 0, t + 1, 5.0, 6.0), now()).unwrap();
+    p.publish(
+        &mouse(
+            motion::ACTION_DOWN,
+            motion::BUTTON_PRIMARY,
+            0,
+            t + 1,
+            5.0,
+            6.0,
+        ),
+        now(),
+    )
+    .unwrap();
     let v = g.expect("MOTION");
     assert_eq!((v[1].as_str(), v[10].as_str()), ("0", "1"), "{v:?}");
     p.publish(
-        &mouse(motion::ACTION_BUTTON_PRESS, motion::BUTTON_PRIMARY, motion::BUTTON_PRIMARY, t + 2, 5.0, 6.0),
+        &mouse(
+            motion::ACTION_BUTTON_PRESS,
+            motion::BUTTON_PRIMARY,
+            motion::BUTTON_PRIMARY,
+            t + 2,
+            5.0,
+            6.0,
+        ),
         now(),
     )
     .unwrap();
     assert_eq!(g.expect("MOTION")[1], "11");
-    p.publish(&mouse(motion::ACTION_UP, 0, 0, t + 3, 5.0, 6.0), now()).unwrap();
+    p.publish(&mouse(motion::ACTION_UP, 0, 0, t + 3, 5.0, 6.0), now())
+        .unwrap();
     assert_eq!(g.expect("MOTION")[1], "1");
     collect(&mut p, 4);
     assert_eq!(p.pending(), 0);
@@ -374,15 +457,18 @@ fn input_consumer_in_a_guest_process() {
     let mut single = Vec::new();
     for i in 0..200 {
         let t = now();
-        p.publish(&key(key::ACTION_DOWN, keycode::A, 30, 0, t), t).unwrap();
+        p.publish(&key(key::ACTION_DOWN, keycode::A, 30, 0, t), t)
+            .unwrap();
         g.expect("KEY");
         let r = collect(&mut p, 1);
-        if let Some(Reply::Finished { latency_ns, .. }) = r.iter().find(|r| matches!(r, Reply::Finished { .. })) {
-            if i >= 10 {
-                single.push(*latency_ns);
-            }
+        if let Some(Reply::Finished { latency_ns, .. }) =
+            r.iter().find(|r| matches!(r, Reply::Finished { .. }))
+            && i >= 10
+        {
+            single.push(*latency_ns);
         }
-        p.publish(&key(key::ACTION_UP, keycode::A, 30, 0, t), now()).unwrap();
+        p.publish(&key(key::ACTION_UP, keycode::A, 30, 0, t), now())
+            .unwrap();
         g.expect("KEY");
         collect(&mut p, 1);
     }

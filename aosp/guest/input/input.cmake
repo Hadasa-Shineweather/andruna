@@ -108,3 +108,41 @@ foreach(s ${_itests})
   target_compile_options(${n} PRIVATE -UNDEBUG)
   guest_executable(${n})
 endforeach()
+
+# --- andruna_inputd (aosp/guest/input/inputd, ADR 0054) ---------------------------------
+# Transaction codes of the framework interfaces it serves and calls, from
+# their .aidl files.
+set(_codes "${_gen}/inputd_codes")
+file(MAKE_DIRECTORY "${_codes}")
+set(_jv "${_fb}/core/java")
+set(_code_outs)
+foreach(spec
+    "android/hardware/input/IInputManager.aidl|input_manager"
+    "com/android/internal/view/IInputMethodManager.aidl|input_method_manager"
+    "com/android/internal/inputmethod/IRemoteInputConnection.aidl|remote_input_connection")
+  string(REPLACE "|" ";" parts "${spec}")
+  list(GET parts 0 aidl)
+  list(GET parts 1 ns)
+  get_filename_component(stem "${aidl}" NAME_WE)
+  set(out "${_codes}/${stem}_codes.h")
+  add_custom_command(OUTPUT "${out}"
+    COMMAND "${Python3_EXECUTABLE}" "${_ihere}/aidl_codes.py" "${_jv}/${aidl}" "${out}" "${ns}"
+    DEPENDS "${_jv}/${aidl}" "${_ihere}/aidl_codes.py"
+    VERBATIM)
+  list(APPEND _code_outs "${out}")
+endforeach()
+add_custom_target(inputd_codes DEPENDS ${_code_outs})
+
+add_executable(andruna_inputd "${_ihere}/inputd/inputd.cpp")
+add_dependencies(andruna_inputd inputd_codes)
+target_include_directories(andruna_inputd PRIVATE "${_codes}")
+target_compile_definitions(andruna_inputd PRIVATE ANDROID_UTILS_REF_BASE_DISABLE_IMPLICIT_CONSTRUCTION)
+target_link_libraries(andruna_inputd PRIVATE input_so binder_defaults binder_so binder_utils_so
+  binder_base_so binder_cutils_so binder_log_so)
+guest_executable(andruna_inputd)
+# The test programs use the same codes.
+foreach(s ${_itests})
+  get_filename_component(n "${s}" NAME_WE)
+  add_dependencies(${n} inputd_codes)
+  target_include_directories(${n} PRIVATE "${_codes}")
+endforeach()

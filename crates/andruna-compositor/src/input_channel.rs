@@ -161,7 +161,13 @@ impl InputChannelPublisher {
         id
     }
 
-    fn send(&mut self, m: &Message, seq: u32, event_id: i32, now_ns: i64) -> Result<(), PublishError> {
+    fn send(
+        &mut self,
+        m: &Message,
+        seq: u32,
+        event_id: i32,
+        now_ns: i64,
+    ) -> Result<(), PublishError> {
         self.pipe.send(&inputmsg::encode(m), SendMode::NonBlock)?;
         if seq != 0 {
             self.pending.push_back((seq, event_id, now_ns));
@@ -207,7 +213,11 @@ impl InputChannelPublisher {
     }
 
     /// Tells the app whether the window is in touch mode.
-    pub fn publish_touch_mode(&mut self, in_touch_mode: bool, now_ns: i64) -> Result<(), PublishError> {
+    pub fn publish_touch_mode(
+        &mut self,
+        in_touch_mode: bool,
+        now_ns: i64,
+    ) -> Result<(), PublishError> {
         let id = self.event_id();
         let seq = self.seq();
         let m = Message::TouchMode {
@@ -327,7 +337,9 @@ mod tests {
         };
         let id = p.publish(&InputEvent::Key(k), 10).unwrap();
         let m = inputmsg::decode(&app.recv(None).unwrap()).unwrap();
-        let Message::Key { seq, body } = m else { panic!("{m:?}") };
+        let Message::Key { seq, body } = m else {
+            panic!("{m:?}")
+        };
         assert_eq!(body.event_id, id);
         assert_eq!(body.key_code, 29);
 
@@ -342,7 +354,10 @@ mod tests {
             classification: 0,
             down_time_ns: 0,
             raw_offset: (0.0, 0.0),
-            pointers: vec![PointerProperties { id: 0, tool_type: 1 }],
+            pointers: vec![PointerProperties {
+                id: 0,
+                tool_type: 1,
+            }],
             samples: (0..2)
                 .map(|i| MotionSample {
                     event_time_ns: i,
@@ -360,13 +375,49 @@ mod tests {
         }
         assert_eq!(p.pending(), 3);
         for s in &seqs {
-            reply(&app, &Message::Finished { seq: *s, handled: true, consume_time: 30 });
+            reply(
+                &app,
+                &Message::Finished {
+                    seq: *s,
+                    handled: true,
+                    consume_time: 30,
+                },
+            );
         }
-        reply(&app, &Message::Timeline { seq: 0, event_id: id, gpu_completed_time: 40, present_time: 50 });
-        reply(&app, &Message::Finished { seq: 999, handled: true, consume_time: 0 });
+        reply(
+            &app,
+            &Message::Timeline {
+                seq: 0,
+                event_id: id,
+                gpu_completed_time: 40,
+                present_time: 50,
+            },
+        );
+        reply(
+            &app,
+            &Message::Finished {
+                seq: 999,
+                handled: true,
+                consume_time: 0,
+            },
+        );
         let r = wait_replies(&mut p, 5);
-        assert!(matches!(r[0], Reply::Finished { handled: true, consume_time_ns: 30, .. }));
-        assert_eq!(r[3], Reply::Timeline { event_id: id, gpu_completed_ns: 40, present_ns: 50 });
+        assert!(matches!(
+            r[0],
+            Reply::Finished {
+                handled: true,
+                consume_time_ns: 30,
+                ..
+            }
+        ));
+        assert_eq!(
+            r[3],
+            Reply::Timeline {
+                event_id: id,
+                gpu_completed_ns: 40,
+                present_ns: 50
+            }
+        );
         assert_eq!(r[4], Reply::Invalid);
         assert_eq!(p.pending(), 0);
         drop(app);

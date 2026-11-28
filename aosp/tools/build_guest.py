@@ -239,6 +239,7 @@ def host_arch():
 
 
 BINDER_PROGRAMS = ("servicemanager",)
+INPUT_PROGRAMS = ("andruna_inputd",)
 
 
 def step_binder(arch, out, name="binder"):
@@ -261,7 +262,8 @@ def step_binder(arch, out, name="binder"):
         shutil.copy2(so, root / "lib64" / so.name)
     dirs = ["binder"] + (["input"] if name == "input" else [])
     tests = {p.stem for d in dirs for p in (GUEST / d / "tests").glob("*.cpp")}
-    for prog in BINDER_PROGRAMS + tuple(sorted(tests)):
+    progs = BINDER_PROGRAMS + (INPUT_PROGRAMS if name == "input" else ())
+    for prog in progs + tuple(sorted(tests)):
         shutil.copy2(b / prog, root / "bin" / prog)
     if name == "input":
         # The key maps every Android device has (frameworks/base/data/

@@ -563,7 +563,10 @@ pub fn encode(m: &Message) -> Vec<u8> {
             w.i32(B + offset_of!(MotionHead, flags), h.flags);
             w.i32(B + offset_of!(MotionHead, meta_state), h.meta_state);
             w.i32(B + offset_of!(MotionHead, button_state), h.button_state);
-            w.put(B + offset_of!(MotionHead, classification), &[h.classification]);
+            w.put(
+                B + offset_of!(MotionHead, classification),
+                &[h.classification],
+            );
             w.i64(B + offset_of!(MotionHead, down_time), h.down_time);
             let t = B + offset_of!(MotionHead, dsdx);
             for (i, v) in h.transform.iter().enumerate() {
@@ -571,8 +574,14 @@ pub fn encode(m: &Message) -> Vec<u8> {
             }
             w.f32(B + offset_of!(MotionHead, x_precision), h.x_precision);
             w.f32(B + offset_of!(MotionHead, y_precision), h.y_precision);
-            w.f32(B + offset_of!(MotionHead, x_cursor_position), h.x_cursor_position);
-            w.f32(B + offset_of!(MotionHead, y_cursor_position), h.y_cursor_position);
+            w.f32(
+                B + offset_of!(MotionHead, x_cursor_position),
+                h.x_cursor_position,
+            );
+            w.f32(
+                B + offset_of!(MotionHead, y_cursor_position),
+                h.y_cursor_position,
+            );
             let t = B + offset_of!(MotionHead, dsdx_raw);
             for (i, v) in h.raw_transform.iter().enumerate() {
                 w.f32(t + 4 * i, *v);
@@ -874,7 +883,9 @@ pub fn motion_messages(first_seq: u32, event_id: i32, e: &MotionEvent) -> Vec<Me
         .iter()
         .map(|s| {
             let (cx, cy) = if mouse {
-                s.coords.first().map_or((f32::NAN, f32::NAN), |c| (c.x(), c.y()))
+                s.coords
+                    .first()
+                    .map_or((f32::NAN, f32::NAN), |c| (c.x(), c.y()))
             } else {
                 (f32::NAN, f32::NAN)
             };
@@ -948,12 +959,34 @@ mod tests {
         assert_eq!(&b[8..12], &42i32.to_le_bytes());
         assert_eq!(&b[8 + 72..8 + 76], &30i32.to_le_bytes());
         assert_eq!(decode(&b).unwrap(), k);
-        assert_eq!(encode(&Message::Finished { seq: 1, handled: true, consume_time: 3 }).len(), 24);
         assert_eq!(
-            encode(&Message::Timeline { seq: 0, event_id: 1, gpu_completed_time: 1, present_time: 2 }).len(),
+            encode(&Message::Finished {
+                seq: 1,
+                handled: true,
+                consume_time: 3
+            })
+            .len(),
+            24
+        );
+        assert_eq!(
+            encode(&Message::Timeline {
+                seq: 0,
+                event_id: 1,
+                gpu_completed_time: 1,
+                present_time: 2
+            })
+            .len(),
             32
         );
-        assert_eq!(encode(&Message::Focus { seq: 1, event_id: 1, has_focus: true }).len(), 16);
+        assert_eq!(
+            encode(&Message::Focus {
+                seq: 1,
+                event_id: 1,
+                has_focus: true
+            })
+            .len(),
+            16
+        );
     }
 
     #[test]
@@ -970,8 +1003,14 @@ mod tests {
             down_time_ns: 100,
             raw_offset: (10.0, 20.0),
             pointers: vec![
-                PointerProperties { id: 0, tool_type: motion::TOOL_TYPE_FINGER },
-                PointerProperties { id: 1, tool_type: motion::TOOL_TYPE_FINGER },
+                PointerProperties {
+                    id: 0,
+                    tool_type: motion::TOOL_TYPE_FINGER,
+                },
+                PointerProperties {
+                    id: 1,
+                    tool_type: motion::TOOL_TYPE_FINGER,
+                },
             ],
             samples: (0..3)
                 .map(|i| MotionSample {
@@ -991,27 +1030,50 @@ mod tests {
             let d = decode(&b).unwrap();
             // Byte equality (the cursor position is NaN for touch).
             assert_eq!(encode(&d), b);
-            let Message::Motion { seq, head, pointers } = d else { panic!() };
+            let Message::Motion {
+                seq,
+                head,
+                pointers,
+            } = d
+            else {
+                panic!()
+            };
             assert_eq!(seq, 10 + i as u32);
             assert_eq!(head.event_time, 200 + i as i64);
             assert_eq!(head.raw_transform[4], 10.0);
             assert!(head.x_cursor_position.is_nan());
             assert_eq!(pointers[0].coords.bits, 0xE000_0000_0000_0000);
             assert_eq!(coords_of(&pointers[0].coords).x(), 1.0 + i as f32);
-            assert_eq!(coords_of(&pointers[0].coords).get(motion::AXIS_PRESSURE), 0.5);
+            assert_eq!(
+                coords_of(&pointers[0].coords).get(motion::AXIS_PRESSURE),
+                0.5
+            );
         }
     }
 
     #[test]
     fn invalid_messages() {
         assert_eq!(decode(&[0; 4]), Err(DecodeError::BadSize));
-        let mut b = encode(&Message::Focus { seq: 1, event_id: 2, has_focus: true });
+        let mut b = encode(&Message::Focus {
+            seq: 1,
+            event_id: 2,
+            has_focus: true,
+        });
         b[0] = 9;
         assert_eq!(decode(&b), Err(DecodeError::UnknownType(9)));
-        let mut b = encode(&Message::Finished { seq: 1, handled: false, consume_time: 0 });
+        let mut b = encode(&Message::Finished {
+            seq: 1,
+            handled: false,
+            consume_time: 0,
+        });
         b.push(0);
         assert_eq!(decode(&b), Err(DecodeError::BadSize));
-        let b = encode(&Message::Timeline { seq: 0, event_id: 1, gpu_completed_time: 5, present_time: 5 });
+        let b = encode(&Message::Timeline {
+            seq: 0,
+            event_id: 1,
+            gpu_completed_time: 5,
+            present_time: 5,
+        });
         assert_eq!(decode(&b), Err(DecodeError::BadTimeline));
         let mut m = vec![0u8; motion_size(1)];
         m[0] = 1;
@@ -1019,13 +1081,32 @@ mod tests {
         m[8 + 4] = 2;
         assert_eq!(decode(&m), Err(DecodeError::BadSize));
         // Every truncation of a motion is refused, never a panic.
-        let full = encode(&motion_messages(1, 1, &MotionEvent {
-            device_id: 2, source: source::MOUSE, action: motion::ACTION_HOVER_MOVE,
-            action_button: 0, flags: 0, meta_state: 0, button_state: 0, classification: 0,
-            down_time_ns: 0, raw_offset: (0.0, 0.0),
-            pointers: vec![PointerProperties { id: 0, tool_type: motion::TOOL_TYPE_MOUSE }],
-            samples: vec![MotionSample { event_time_ns: 1, coords: vec![PointerCoords::xy(5.0, 6.0)] }],
-        })[0]);
+        let full = encode(
+            &motion_messages(
+                1,
+                1,
+                &MotionEvent {
+                    device_id: 2,
+                    source: source::MOUSE,
+                    action: motion::ACTION_HOVER_MOVE,
+                    action_button: 0,
+                    flags: 0,
+                    meta_state: 0,
+                    button_state: 0,
+                    classification: 0,
+                    down_time_ns: 0,
+                    raw_offset: (0.0, 0.0),
+                    pointers: vec![PointerProperties {
+                        id: 0,
+                        tool_type: motion::TOOL_TYPE_MOUSE,
+                    }],
+                    samples: vec![MotionSample {
+                        event_time_ns: 1,
+                        coords: vec![PointerCoords::xy(5.0, 6.0)],
+                    }],
+                },
+            )[0],
+        );
         for n in 0..full.len() {
             assert!(decode(&full[..n]).is_err());
         }

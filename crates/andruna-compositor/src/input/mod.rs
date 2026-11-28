@@ -12,6 +12,7 @@
 //! the clock `SystemClock.uptimeMillis` and `MotionEvent.getEventTime` use
 //! ([`clock`](crate::clock)).
 
+pub mod devices;
 pub mod kcm;
 pub mod keys;
 pub mod pointer;

@@ -29,7 +29,7 @@ use std::collections::HashMap;
 use std::os::windows::io::{OwnedHandle, RawHandle};
 use std::sync::{Arc, Mutex};
 
-use andruna_seqpacket::{SeqPacket, Send};
+use andruna_seqpacket::{Send, SeqPacket};
 
 use crate::errno::{Errno, SysResult};
 use crate::fd::{FDS, OpenFile};
@@ -102,7 +102,9 @@ fn read_loop(pipe: &SeqPacket, bridge: &OpenFile) {
     loop {
         match pipe.recv(None) {
             Ok(m) => {
-                if s.send(bridge, &m, SendAnc::default(), None, MSG_NOSIGNAL).is_err() {
+                if s.send(bridge, &m, SendAnc::default(), None, MSG_NOSIGNAL)
+                    .is_err()
+                {
                     // The guest closed its end.
                     break;
                 }
@@ -121,17 +123,12 @@ fn read_loop(pipe: &SeqPacket, bridge: &OpenFile) {
 
 fn write_loop(pipe: &SeqPacket, bridge: &OpenFile, ino: u64) {
     let s = bridge_socket(bridge);
-    loop {
-        match s.recv(bridge, andruna_seqpacket::MAX_MESSAGE, 0) {
-            Ok(r) => {
-                if r.data.is_empty() && crate::fd::FileOps::poll(s) & POLLRDHUP != 0 {
-                    break;
-                }
-                if pipe.send(&r.data, Send::Block).is_err() {
-                    break;
-                }
-            }
-            Err(_) => break,
+    while let Ok(r) = s.recv(bridge, andruna_seqpacket::MAX_MESSAGE, 0) {
+        if r.data.is_empty() && crate::fd::FileOps::poll(s) & POLLRDHUP != 0 {
+            break;
+        }
+        if pipe.send(&r.data, Send::Block).is_err() {
+            break;
         }
     }
     if let Some(m) = lock(&BRIDGES).as_mut() {
@@ -180,7 +177,10 @@ mod tests {
         assert_eq!(recv(fd).unwrap(), b"event 2");
 
         send(fd, b"finished").unwrap();
-        assert_eq!(host.recv(Some(Duration::from_secs(2))).unwrap(), b"finished");
+        assert_eq!(
+            host.recv(Some(Duration::from_secs(2))).unwrap(),
+            b"finished"
+        );
 
         // The host closing its end is a hang-up for the guest.
         drop(host);
@@ -207,7 +207,10 @@ mod tests {
             Err(andruna_seqpacket::Error::Closed)
         ));
         let t = Instant::now();
-        while lock(&BRIDGES).as_ref().is_some_and(|m| m.contains_key(&ino)) {
+        while lock(&BRIDGES)
+            .as_ref()
+            .is_some_and(|m| m.contains_key(&ino))
+        {
             assert!(t.elapsed() < Duration::from_secs(2));
             std::thread::yield_now();
         }
@@ -235,7 +238,10 @@ mod tests {
             host.send(&m, Send::Block).unwrap();
             assert_eq!(host.recv(Some(Duration::from_secs(2))).unwrap(), m);
         }
-        println!("pipe -> lx socket -> pipe round trip: {:?}", start.elapsed() / n);
+        println!(
+            "pipe -> lx socket -> pipe round trip: {:?}",
+            start.elapsed() / n
+        );
         drop(host);
         echo.join().unwrap();
     }

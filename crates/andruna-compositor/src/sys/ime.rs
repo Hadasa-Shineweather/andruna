@@ -158,7 +158,8 @@ pub fn load_layout(klid: &str) -> Option<isize> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{KLF_NOTELLSHELL, LoadKeyboardLayoutW};
     let w: Vec<u16> = klid.encode_utf16().chain(std::iter::once(0)).collect();
     // SAFETY: `w` is NUL-terminated; the layout is only loaded.
-    let hkl = unsafe { LoadKeyboardLayoutW(windows::core::PCWSTR(w.as_ptr()), KLF_NOTELLSHELL) }.ok()?;
+    let hkl =
+        unsafe { LoadKeyboardLayoutW(windows::core::PCWSTR(w.as_ptr()), KLF_NOTELLSHELL) }.ok()?;
     Some(hkl.0 as isize)
 }
 

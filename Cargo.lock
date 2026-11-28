@@ -127,6 +127,7 @@ dependencies = [
  "andruna-ipc",
  "andruna-lx",
  "andruna-pkg",
+ "andruna-seqpacket",
  "windows",
 ]
 
