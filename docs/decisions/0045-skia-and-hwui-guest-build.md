@@ -1,6 +1,6 @@
 # 0045 - Skia and HWUI as guest libraries: Android's configuration minus Rust, Vulkan and RAW
 
-**Status:** proposed, 2026-11-28
+**Status:** accepted, 2026-11-28
 
 ## Context
 HWUI (frameworks/base/libs/hwui) draws every View; Skia (external/skia)

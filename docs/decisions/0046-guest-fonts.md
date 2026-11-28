@@ -1,6 +1,6 @@
 # 0046 - Guest fonts: Roboto from AOSP, an OFL exception for Noto, Windows fonts until then
 
-**Status:** proposed, 2026-11-28
+**Status:** accepted, 2026-11-28 (the OFL-1.1 exception for font files is accepted)
 
 ## Context
 Android apps draw text through HWUI, minikin and Skia, which take their
@@ -33,7 +33,7 @@ redistributed.
 1. **Roboto ships.** Andruna ships `Roboto-Regular.ttf` 3.005 and
    `RobotoStatic-Regular.ttf` from external/roboto-fonts (Apache-2.0),
    recorded in `THIRD_PARTY_NOTICES`, as the `sans-serif` family.
-2. **Proposed amendment to ADR 0006: OFL-1.1 for font files.** Font files
+2. **Amendment to ADR 0006: OFL-1.1 for font files.** Font files
    (`.ttf`, `.otf`, `.ttc`) under OFL-1.1 may ship unmodified, each with its
    license text in `THIRD_PARTY_NOTICES`. The exception covers font data
    only, never code. With it, Andruna ships AOSP's Noto set and Android's

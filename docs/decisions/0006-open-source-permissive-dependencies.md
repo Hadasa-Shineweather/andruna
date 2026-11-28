@@ -34,6 +34,11 @@ build time and never copied into the repository. Everything that ships stays
 under the rules above. Each such tool is listed in the test or build notes of
 the module that uses it, with its license.
 
+## Amendment, 2026-11-28: font files (ADR 0046)
+Font files (`.ttf`, `.otf`, `.ttc`) under the SIL Open Font License 1.1 may
+ship unmodified, each with its license text in `THIRD_PARTY_NOTICES`. This
+covers only font files, not code.
+
 ## Consequences
 - `cargo deny` and a notices file are enforced in CI.
 - Contribution terms (CLA or DCO) must be decided before outside
