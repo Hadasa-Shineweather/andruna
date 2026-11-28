@@ -36,7 +36,7 @@ target_include_directories(graphics_binder_headers INTERFACE
   "${AOSP}/system/core/libutils/include" "${AOSP}/system/core/libutils/binder/include"
   "${AOSP}/system/core/libcutils/include" "${AOSP}/system/logging/liblog/include"
   "${AOSP}/system/libbase/include" "${AOSP}/system/core/libsystem/include"
-  "${AOSP}/libnativehelper/include_jni")
+  "${AOSP}/libnativehelper/include_jni" "${AOSP}/external/fmtlib/include")
 
 # graphics_aidl(<name> LANG ndk|cpp ROOT <import root> [FLAGS ...]
 #               [INCLUDES <dir>...] FILES <file.aidl relative to ROOT>...)
@@ -113,9 +113,13 @@ graphics_aidl(gui_aidl_input LANG cpp ROOT "${_fn}/libs/input" INCLUDES ${_gui_r
         android/os/InputEventInjectionResult.aidl android/os/InputEventInjectionSync.aidl
         android/os/MotionEventFlag.aidl android/os/PointerCaptureMode.aidl
         android/os/PointerIconType.aidl)
+# :framework_native_aidl_gui (android.view.LayerMetadataKey; Surface is a
+# declaration of the hand-written parcelable).
+graphics_aidl(gui_aidl_view LANG cpp ROOT "${_fn}/aidl/gui" INCLUDES ${_gui_roots}
+  FILES android/view/LayerMetadataKey.aidl)
 add_library(gui_aidl_cpp_headers INTERFACE)
 target_link_libraries(gui_aidl_cpp_headers INTERFACE
-  gui_aidl_a_headers gui_aidl_b_headers gui_aidl_input_headers)
+  gui_aidl_a_headers gui_aidl_b_headers gui_aidl_input_headers gui_aidl_view_headers)
 
 # --- HIDL enum types of android.hardware.graphics.common ---------------------------
 set(_hidl_out "${_gen}/graphics_common_hidl/include")

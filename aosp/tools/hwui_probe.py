@@ -48,7 +48,7 @@ def main():
     first_error = {}
     current = None
     for line in log.splitlines():
-        m = re.match(r"FAILED: (\S+)", line)
+        m = re.match(r"FAILED: (?:\[code=\d+\] )?(\S+)", line)
         if m:
             current = m.group(1)
             continue

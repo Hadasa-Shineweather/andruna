@@ -37,10 +37,11 @@ target_include_directories(libui_gui_headers INTERFACE
   "${_fn}/libs/nativebase/include" "${_fn}/libs/arect/include"
   "${_fn}/libs/nativedisplay/include" "${_fn}/libs/input/include"
   "${_fn}/libs/gralloc/types/include" "${_fn}/libs/binderthreadstate/include"
-  "${_fn}/opengl/include"
+  "${_fn}/opengl/include" "${_fn}/libs/grallocusage/include"
+  "${_fn}/libs/tonemap/include" "${AOSP}/system/core/libsync/include"
+  "${AOSP}/system/libhwbinder/include" "${AOSP}/external/fmtlib/include"
   "${AOSP}/hardware/libhardware/include" "${_gui_sysprop}")
-target_compile_definitions(libui_gui_headers INTERFACE ANDRUNA
-  ANDROID_UTILS_REF_BASE_DISABLE_IMPLICIT_CONSTRUCTION DEBUG_ONLY_CODE=0)
+target_compile_definitions(libui_gui_headers INTERFACE ANDRUNA DEBUG_ONLY_CODE=0)
 target_link_libraries(libui_gui_headers INTERFACE aosp_android
   graphics_common_ndk_headers gui_aidl_cpp_headers graphics_common_hidl
   libui_flags_aconfig libgui_flags_aconfig surfaceflinger_flags_aconfig)
@@ -50,7 +51,9 @@ function(libgui_target target)
   set_target_properties(${target} PROPERTIES CXX_STANDARD 23)
   target_compile_options(${target} PRIVATE -fvisibility=hidden
     "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include andruna/libcxx_compat.h>"
-    "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include new>" -Wno-invalid-specialization)
+    "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include new>"
+    # <ui/Rect.h> uses std::round without including <cmath>.
+    "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include cmath>" -Wno-invalid-specialization)
 endfunction()
 
 add_library(libui_probe OBJECT)
@@ -58,11 +61,12 @@ aosp_sources(libui_probe "${_ui}"
   # libui-types
   ColorSpace.cpp Rect.cpp Region.cpp Transform.cpp
   # libui
+  # (without Gralloc2.cpp to Gralloc5.cpp, the HIDL and AIDL gralloc HAL
+  # clients, which the allocator back end of ADR 0062 replaces)
   DebugUtils.cpp DependencyMonitor.cpp DeviceProductInfo.cpp DynamicDisplayInfo.cpp
-  Fence.cpp FenceTime.cpp FrameStats.cpp Gralloc.cpp Gralloc2.cpp Gralloc3.cpp
-  Gralloc4.cpp Gralloc5.cpp GraphicBuffer.cpp GraphicBufferAllocator.cpp
-  GraphicBufferMapper.cpp PictureProfileHandle.cpp PixelFormat.cpp PublicFormat.cpp
-  StaticAsserts.cpp)
+  Fence.cpp FenceTime.cpp FrameStats.cpp Gralloc.cpp GraphicBuffer.cpp
+  GraphicBufferAllocator.cpp GraphicBufferMapper.cpp PictureProfileHandle.cpp
+  PixelFormat.cpp PublicFormat.cpp StaticAsserts.cpp)
 libgui_target(libui_probe)
 
 add_library(libgui_probe OBJECT)
@@ -89,3 +93,5 @@ aosp_sources(libgui_probe "${_g}"
   DisplayInfo.cpp WindowInfo.cpp WindowInfosUpdate.cpp)
 target_sources(libgui_probe PRIVATE "${_gui_sysprop}/LibGuiProperties.sysprop.cpp")
 libgui_target(libgui_probe)
+# libgui's cflags (libui does not use it).
+target_compile_definitions(libgui_probe PRIVATE ANDROID_UTILS_REF_BASE_DISABLE_IMPLICIT_CONSTRUCTION)

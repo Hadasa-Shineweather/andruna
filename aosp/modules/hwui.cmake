@@ -36,6 +36,9 @@ target_include_directories(libhwui_headers INTERFACE
   "${_fn}/libs/nativewindow/include" "${_fn}/libs/nativebase/include"
   "${_fn}/libs/arect/include" "${_fn}/libs/input/include"
   "${AOSP}/hardware/libhardware/include"
+  "${_fn}/libs/graphicsenv/include" "${_fn}/libs/tonemap/include"
+  "${_fn}/libs/ipcrenderbuffer/include" "${AOSP}/system/core/libsync/include"
+  "${AOSP}/external/boringssl/src/include"
   "${AOSP}/frameworks/base/libs/androidfw/include"
   "${AOSP}/system/incremental_delivery/incfs/util/include"
   "${AOSP}/frameworks/base/libs/hostgraphics"
@@ -114,6 +117,8 @@ function(hwui_target target)
     "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include andruna/libcxx_compat.h>"
     # <utils/StrongPointer.h> uses std::nothrow without including <new>.
     "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include new>"
+    # <ui/Rect.h> uses std::round without including <cmath>.
+    "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include cmath>"
     # <math/half.h> specializes std::is_floating_point, which the newer
     # libc++ diagnoses as an error by default.
     -Wno-invalid-specialization)

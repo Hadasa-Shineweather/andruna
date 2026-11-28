@@ -8,7 +8,7 @@ that pass producers as HIDL tokens. Andruna builds no HIDL runtime
 binder interfaces (DECLARE_META_INTERFACE) and Surface::fromHidl is left
 out. Binder clients and servers are unchanged.
 diff --git a/libs/gui/IGraphicBufferProducer.cpp b/libs/gui/IGraphicBufferProducer.cpp
-index 77415c6..0f93e6b 100644
+index 77415c6..ffa79ef 100644
 --- a/libs/gui/IGraphicBufferProducer.cpp
 +++ b/libs/gui/IGraphicBufferProducer.cpp
 @@ -33,18 +33,22 @@
@@ -42,19 +42,20 @@ index 77415c6..0f93e6b 100644
  class HpGraphicBufferProducer : public HpInterface<
          BpGraphicBufferProducer,
          H2BGraphicBufferProducerV1_0,
-@@ -1057,6 +1062,10 @@ public:
+@@ -1057,6 +1062,11 @@ public:
  
  IMPLEMENT_HYBRID_META_INTERFACE(GraphicBufferProducer,
          "android.gui.IGraphicBufferProducer");
 +#else
-+// Without HIDL: a plain binder interface (ADR 0061).
-+IMPLEMENT_META_INTERFACE(GraphicBufferProducer, "android.gui.IGraphicBufferProducer");
++// Without HIDL: a plain binder interface. Like the hybrid macro, this
++// skips the check for manually written interfaces.
++DO_NOT_DIRECTLY_USE_ME_IMPLEMENT_META_INTERFACE(GraphicBufferProducer, "android.gui.IGraphicBufferProducer");
 +#endif
  
  // ----------------------------------------------------------------------
  
 diff --git a/libs/gui/IProducerListener.cpp b/libs/gui/IProducerListener.cpp
-index 6b53fff..c0555a0 100644
+index 6b53fff..02de4c7 100644
 --- a/libs/gui/IProducerListener.cpp
 +++ b/libs/gui/IProducerListener.cpp
 @@ -15,8 +15,10 @@
@@ -76,13 +77,14 @@ index 6b53fff..c0555a0 100644
  class HpProducerListener : public HpInterface<
          BpProducerListener,
          hardware::graphics::bufferqueue::V1_0::utils::H2BProducerListener,
-@@ -146,6 +149,10 @@ public:
+@@ -146,6 +149,11 @@ public:
  
  IMPLEMENT_HYBRID_META_INTERFACE(ProducerListener,
          "android.gui.IProducerListener")
 +#else
-+// Without HIDL: a plain binder interface (ADR 0061).
-+IMPLEMENT_META_INTERFACE(ProducerListener, "android.gui.IProducerListener")
++// Without HIDL: a plain binder interface. Like the hybrid macro, this
++// skips the check for manually written interfaces.
++DO_NOT_DIRECTLY_USE_ME_IMPLEMENT_META_INTERFACE(ProducerListener, "android.gui.IProducerListener")
 +#endif
  
  status_t BnProducerListener::onTransact(uint32_t code, const Parcel& data,
@@ -111,10 +113,10 @@ index 45e332d..57f7a24 100644
          const sp<hardware::graphics::bufferqueue::V2_0::IGraphicBufferProducer>& token) {
      if (token == nullptr) {
 diff --git a/libs/gui/include/gui/IGraphicBufferProducer.h b/libs/gui/include/gui/IGraphicBufferProducer.h
-index f3ba836..78c060c 100644
+index f3ba836..1c7700d 100644
 --- a/libs/gui/include/gui/IGraphicBufferProducer.h
 +++ b/libs/gui/include/gui/IGraphicBufferProducer.h
-@@ -39,9 +39,11 @@
+@@ -39,9 +39,16 @@
  #include <gui/FrameTimestamps.h>
  #include <gui/HdrMetadata.h>
  
@@ -122,11 +124,16 @@ index f3ba836..78c060c 100644
  #include <hidl/HybridInterface.h>
  #include <android/hardware/graphics/bufferqueue/1.0/IGraphicBufferProducer.h>
  #include <android/hardware/graphics/bufferqueue/2.0/IGraphicBufferProducer.h>
++#else
++// What <hidl/HybridInterface.h> brought in.
++#include <binder/IInterface.h>
++#include <binder/Parcel.h>
++#include <binder/Parcelable.h>
 +#endif
  
  #include <optional>
  #include <vector>
-@@ -55,12 +57,14 @@ class IProducerListener;
+@@ -55,12 +62,14 @@ class IProducerListener;
  class NativeHandle;
  class Surface;
  
@@ -141,7 +148,7 @@ index f3ba836..78c060c 100644
  
  /*
   * This class defines the Binder IPC interface for the producer side of
-@@ -86,9 +90,14 @@ using HGraphicBufferProducerV2_0 =
+@@ -86,9 +95,14 @@ using HGraphicBufferProducerV2_0 =
   */
  #ifndef NO_BINDER
  class IGraphicBufferProducer : public IInterface {
