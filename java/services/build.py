@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Builds the system server's code, andruna-services.jar (ADR 0051, 0052).
+
+1. The unsupported base of each implemented AIDL interface
+   (tools/gen_unsupported.py) from the framework's generated AIDL sources.
+2. javac of src/ and the bases against the boot class path and the
+   framework's classes (aosp/framework/build.py).
+3. d8 into a dex jar for /system/framework/andruna-services.jar.
+
+Usage:
+  python java/services/build.py [--framework-out DIR] [--out DIR]
+  python java/services/build.py --check-sources JAVAC_ARGS
+      compile only, against the framework's sources as listed in the
+      framework build's javac argument file (while framework classes are
+      not built yet); nothing is packaged
+
+Inputs (defaults): out/framework/framework-classes.jar,
+out/framework/gen/aidl, out/framework/boot-module, the boot jars and d8 of
+spikes/s1/java/build_boot.py (out/s1).
+Output: out/services/andruna-services.jar (and -classes.jar); with --stage, also
+<ART root>/framework/andruna-services.jar, next to framework.jar (ADR 0024).
+"""
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE / "tools"))
+sys.dont_write_bytecode = True
+import gen_unsupported  # noqa: E402
+
+INTERFACES = [
+    "android.app.IActivityManager",
+    "android.app.IActivityTaskManager",
+    "android.app.IActivityClientController",
+    "android.content.pm.IPackageManager",
+    "android.view.IWindowManager",
+    "android.view.IWindowSession",
+    "android.hardware.display.IDisplayManager",
+    "com.android.internal.view.IInputMethodManager",
+    "android.permission.IPermissionManager",
+    "com.android.internal.app.IAppOpsService",
+    "android.os.IUserManager",
+]
+D8_JAR = ROOT / "out" / "s1" / "tools" / "build-tools-37" / "android-37.0" / "lib" / "d8.jar"
+BOOT_JARS = [ROOT / "out" / "s1" / "java" / f"{j}.jar" for j in ("core-oj", "core-libart", "core-icu4j")]
+
+
+def run(cmd, **kw):
+    cmd = [str(c) for c in cmd]
+    line = " ".join(cmd)
+    print("+ " + (line if len(line) < 400 else line[:400] + " ..."), flush=True)
+    subprocess.run(cmd, check=True, **kw)
+
+
+def javac_options(framework_out):
+    """The module options of the framework build (boot class path as the
+    java.base module, its exports)."""
+    args = framework_out / "javac.args"
+    opts = ["-encoding", "UTF-8", "-source", "21", "-target", "21", "--system=none",
+            "--module-path", framework_out / "boot-module", "--add-modules", "java.base"]
+    if args.is_file():
+        words = [w.strip().strip('"') for w in args.read_text(encoding="utf-8").split("\n")]
+        for i, w in enumerate(words):
+            if w == "--add-exports" and i + 1 < len(words):
+                opts += ["--add-exports", words[i + 1]]
+    return opts
+
+
+def sourcepath_from(javac_args):
+    """-sourcepath of a framework javac argument file, plus the roots of
+    the files it lists."""
+    words = [w.strip().strip('"') for w in Path(javac_args).read_text(encoding="utf-8").split("\n")]
+    roots = []
+    for i, w in enumerate(words):
+        if w == "-sourcepath" and i + 1 < len(words):
+            roots += words[i + 1].split(os.pathsep)
+    pkg_re = re.compile(r"^\s*package\s+([\w.]+)\s*;", re.M)
+    seen = set()
+    for w in words:
+        if not w.endswith(".java"):
+            continue
+        p = Path(w)
+        if p.parent in seen:
+            continue
+        seen.add(p.parent)
+        try:
+            m = pkg_re.search(p.read_text(encoding="utf-8", errors="replace")[:20000])
+        except OSError:
+            continue
+        if m:
+            depth = len(m.group(1).split("."))
+            if depth < len(p.parents):
+                roots.append(str(p.parents[depth]))
+    out = []
+    for r in roots:
+        if r and r not in out:
+            out.append(r)
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--framework-out", type=Path, default=ROOT / "out" / "framework")
+    ap.add_argument("--out", type=Path, default=ROOT / "out" / "services")
+    ap.add_argument("--check-sources", type=Path, metavar="JAVAC_ARGS")
+    ap.add_argument("--stage", type=Path, metavar="ART_ROOT",
+                    help="also copy the jar to ART_ROOT/framework (out/guest/<arch>/art-root)")
+    a = ap.parse_args()
+    fw = a.framework_out
+    gen_aidl = fw / "gen" / "aidl"
+    if not gen_aidl.is_dir():
+        sys.exit(f"missing {gen_aidl}; run aosp/framework/build.py")
+    out = a.out
+    gen = out / "gen"
+    if gen.is_dir():
+        shutil.rmtree(gen)
+    for i in INTERFACES:
+        gen_unsupported.generate(gen_aidl, gen, i)
+    sources = sorted((HERE / "src").rglob("*.java")) + sorted(gen.rglob("*.java"))
+    classes = out / "classes"
+    if classes.is_dir():
+        shutil.rmtree(classes)
+    classes.mkdir(parents=True)
+    opts = javac_options(fw)
+    if a.check_sources:
+        sp = sourcepath_from(a.check_sources)
+        listing = out / "sources.args"
+        listing.write_text("\n".join(f'"{s.as_posix()}"' for s in sources), encoding="utf-8")
+        run(["javac", *opts, "-proc:none", "-implicit:none", "-nowarn", "-Xmaxerrs", "1000",
+             "-sourcepath", os.pathsep.join(sp), "-d", classes, f"@{listing}"])
+        print("compiled against the framework sources (not packaged)")
+        return
+    classes_jar = fw / "framework-classes.jar"
+    if not classes_jar.is_file():
+        sys.exit(f"missing {classes_jar}; run aosp/framework/build.py, or use --check-sources")
+    cp = [classes_jar] + sorted(fw.glob("framework-*-classes.jar"))
+    listing = out / "sources.args"
+    listing.write_text("\n".join(f'"{s.as_posix()}"' for s in sources), encoding="utf-8")
+    run(["javac", *opts, "-proc:none", "-nowarn", "-classpath",
+         os.pathsep.join(str(c) for c in cp), "-d", classes, f"@{listing}"])
+    cj = out / "andruna-services-classes.jar"
+    with zipfile.ZipFile(cj, "w") as z:
+        for f in sorted(classes.rglob("*.class")):
+            z.write(f, f.relative_to(classes).as_posix())
+    tmp = out / "d8"
+    if tmp.is_dir():
+        shutil.rmtree(tmp)
+    tmp.mkdir()
+    cmd = ["java", "-cp", D8_JAR, "com.android.tools.r8.D8", "--release", "--min-api", "36",
+           "--output", tmp]
+    for j in BOOT_JARS:
+        cmd += ["--lib", j]
+    for c in cp:
+        cmd += ["--lib", c]
+    run(cmd + [cj])
+    jar = out / "andruna-services.jar"
+    with zipfile.ZipFile(jar, "w", zipfile.ZIP_STORED) as z:
+        for d in sorted(tmp.glob("classes*.dex")):
+            z.write(d, d.name)
+    print(f"wrote {jar}")
+    if a.stage:
+        dest = a.stage / "framework" / jar.name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(jar, dest)
+        print(f"staged {dest}")
+
+
+if __name__ == "__main__":
+    main()
