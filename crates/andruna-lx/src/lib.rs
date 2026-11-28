@@ -43,6 +43,7 @@ pub mod process;
 pub mod properties;
 pub mod rlimit;
 pub mod sched;
+pub mod shm;
 pub mod signal;
 pub mod socket;
 mod sys;

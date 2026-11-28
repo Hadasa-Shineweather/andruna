@@ -164,6 +164,7 @@ pub enum Sysno {
     InotifyInit1,
     InotifyAddWatch,
     InotifyRmWatch,
+    MemfdCreate,
 }
 
 /// One architecture's numbering.
@@ -332,6 +333,7 @@ pub const X86_64: Table = Table(&[
     (294, Sysno::InotifyInit1),
     (254, Sysno::InotifyAddWatch),
     (255, Sysno::InotifyRmWatch),
+    (319, Sysno::MemfdCreate),
 ]);
 
 pub const AARCH64: Table = Table(&[
@@ -463,6 +465,7 @@ pub const AARCH64: Table = Table(&[
     (26, Sysno::InotifyInit1),
     (27, Sysno::InotifyAddWatch),
     (28, Sysno::InotifyRmWatch),
+    (279, Sysno::MemfdCreate),
 ]);
 
 #[cfg(target_arch = "x86_64")]

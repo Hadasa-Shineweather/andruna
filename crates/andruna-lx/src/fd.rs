@@ -433,6 +433,9 @@ impl FdTable {
                 f.set_fl(arg as u32);
                 Ok(0)
             }
+            crate::shm::F_ADD_SEALS | crate::shm::F_GET_SEALS => {
+                crate::shm::fcntl_seals(fd, cmd, arg)
+            }
             _ => {
                 // Validate the descriptor first, as Linux does.
                 self.get(fd)?;
