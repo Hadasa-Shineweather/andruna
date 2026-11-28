@@ -75,6 +75,12 @@ target_compile_definitions(andruna_app_process PRIVATE ANDROID_UTILS_REF_BASE_DI
 target_compile_options(andruna_app_process PRIVATE -fno-rtti)
 target_link_libraries(andruna_app_process PRIVATE aosp_android android_runtime_so androidfw_so
   system_root_utils system_root_cutils art_root_log art_root_base art_root_nativehelper)
+# Andruna: --application starts the Binder thread pool of framework
+# processes (the system server, ActivityThread) with the binder stage's
+# libbinder.
+target_link_libraries(andruna_app_process PRIVATE system_root_binder)
+target_include_directories(andruna_app_process PRIVATE "${AOSP}/frameworks/native/libs/binder/include")
+target_compile_definitions(andruna_app_process PRIVATE ANDRUNA_APP_PROCESS_BINDER=1)
 guest_executable(andruna_app_process)
 
 set(FW_OUT "${CMAKE_BINARY_DIR}/out")

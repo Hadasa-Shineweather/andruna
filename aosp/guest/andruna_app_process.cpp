@@ -1,7 +1,15 @@
 // andruna_app_process: starts ART with the framework, as app_process does
 // (frameworks/base/cmds/app_process), and runs one class's main().
 //
-//   andruna_app_process [-X<vm option>...] [-D<property>=<value>...] <class> [args...]
+//   andruna_app_process [--application] [-X<vm option>...] [-D<property>=<value>...]
+//                       <class> [args...]
+//
+// --application: a framework process (an app's ActivityThread, or the
+// system server): the Binder thread pool is started once the VM exists,
+// before <class>.main runs, as app_process does for a zygote child
+// (AppRuntime::onZygoteInit / onStarted). Needs libbinder
+// (ANDRUNA_APP_PROCESS_BINDER, set when the binder stage is built);
+// without it --application is refused.
 //
 // It uses the framework's own start-up, android::AndroidRuntime::start():
 // the VM is created with the runtime's options (properties, BOOTCLASSPATH,
@@ -16,6 +24,10 @@
 #include <utils/String8.h>
 #include <utils/Vector.h>
 
+#ifdef ANDRUNA_APP_PROCESS_BINDER
+#include <binder/ProcessState.h>
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +41,20 @@ public:
 
     // Called only on the RuntimeInit path (nativeFinishInit), not used here.
     void onStarted() override {}
+
+    bool application = false;
+
+    // After the VM is created, before main: the Binder thread pool of a
+    // framework process.
+    void onVmCreated(JNIEnv* env) override {
+        AndroidRuntime::onVmCreated(env);
+#ifdef ANDRUNA_APP_PROCESS_BINDER
+        if (application) {
+            android::sp<android::ProcessState> proc = android::ProcessState::self();
+            proc->startThreadPool();
+        }
+#endif
+    }
 
     void onExit(int code) override {
         fflush(stdout);
@@ -49,6 +75,15 @@ int main(int argc, char* argv[]) {
     AndrunaRuntime runtime(block, blockLength);
 
     int i = 1;
+    if (i < argc && strcmp(argv[i], "--application") == 0) {
+#ifndef ANDRUNA_APP_PROCESS_BINDER
+        fprintf(stderr, "andruna_app_process: --application needs Binder (libbinder), "
+                        "which this build does not have\n");
+        return 2;
+#endif
+        runtime.application = true;
+        i++;
+    }
     for (; i < argc && argv[i][0] == '-'; i++) {
         runtime.addOption(strdup(argv[i]));
     }
