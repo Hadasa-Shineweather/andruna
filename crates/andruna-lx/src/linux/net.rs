@@ -46,9 +46,9 @@ pub const IPV6_DROP_MEMBERSHIP: i32 = 21;
 pub const IPV6_V6ONLY: i32 = 26;
 
 // ioctl requests (`asm-generic/ioctls.h`, `linux/sockios.h`).
-pub const FIONREAD: u32 = 0x541b;
+pub const FIONREAD: u32 = super::ioctl::FIONREAD;
 pub const SIOCINQ: u32 = FIONREAD;
-pub const SIOCOUTQ: u32 = 0x5411;
+pub const SIOCOUTQ: u32 = super::ioctl::TIOCOUTQ;
 
 /// `struct sockaddr_in`. `port` and `addr` are in network byte order.
 #[repr(C)]

@@ -38,6 +38,7 @@ pub mod futex;
 pub mod hostsock;
 pub mod image;
 pub mod inet;
+pub mod inotify;
 pub mod linux;
 pub mod mem;
 pub mod pipe;

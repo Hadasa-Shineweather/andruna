@@ -1445,16 +1445,6 @@ impl InetSocket {
 
 // ---- the descriptor ----------------------------------------------------------
 
-/// Writes an `int` result of an `ioctl` to the caller's pointer.
-fn put_int(arg: usize, v: i32) -> SysResult<i64> {
-    // SAFETY: `arg` is the caller's `int*` (the ioctl's contract); an
-    // inaccessible address is not undefined behavior for lx's copy, which
-    // reports EFAULT for NULL.
-    let buf = unsafe { UserBuf::new(arg as *mut u8, 4) };
-    crate::pipe::copy_to_user(buf, 0, &v.to_ne_bytes())?;
-    Ok(0)
-}
-
 impl FileOps for InetSocket {
     fn read(&self, file: &OpenFile, buf: UserBuf) -> SysResult<usize> {
         let r = self.recv(file, buf.len(), 0)?;
@@ -1562,7 +1552,7 @@ impl FileOps for InetSocket {
                         Err(_) => 0,
                     }
                 };
-                put_int(arg, n.min(i32::MAX as u32) as i32)
+                crate::fd::put_int(arg, n.min(i32::MAX as u32) as i32)
             }
             SIOCOUTQ => {
                 if lock(&i.st).phase == Phase::Listening {
@@ -1573,7 +1563,7 @@ impl FileOps for InetSocket {
                 } else {
                     0
                 };
-                put_int(arg, n.min(i32::MAX as u32) as i32)
+                crate::fd::put_int(arg, n.min(i32::MAX as u32) as i32)
             }
             _ => Err(Errno::ENOTTY),
         }

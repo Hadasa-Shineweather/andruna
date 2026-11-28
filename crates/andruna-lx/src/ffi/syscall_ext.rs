@@ -348,6 +348,12 @@ pub(crate) unsafe fn dispatch(sysno: Sysno, a: [i64; 6]) -> SysResult<i64> {
             }
             Sysno::Msync => zero(crate::mem::msync(ptr(0), ptr(1), int(2))),
             Sysno::MemfdCreate => crate::shm::memfd_create(path(ptr(0))?, uint(1)).map(i64::from),
+            Sysno::InotifyInit => crate::inotify::inotify_init1(0).map(i64::from),
+            Sysno::InotifyInit1 => crate::inotify::inotify_init1(uint(0)).map(i64::from),
+            Sysno::InotifyAddWatch => {
+                crate::inotify::add_watch(int(0), path(ptr(1))?, uint(2)).map(i64::from)
+            }
+            Sysno::InotifyRmWatch => zero(crate::inotify::rm_watch(int(0), int(1))),
             Sysno::Statfs => {
                 let s = fs::statfs(path(ptr(0))?)?;
                 write_arg(ptr(1) as *mut crate::linux::stat::Statfs, s).map(|()| 0)
