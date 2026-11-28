@@ -188,13 +188,19 @@ fn ioctl_int(fd: i32, cmd: u32) -> Result<i32, i32> {
 }
 
 fn poll1(fd: i32, events: u32, ms: i32) -> u32 {
-    let mut p = [PollFd {
+    let mut fds = [PollFd {
         fd,
         events: events as i16,
         revents: 0,
     }];
-    sys(Sysno::Poll, [pm(&mut p), 1, i64::from(ms), 0, 0, 0]).unwrap();
-    p[0].revents as u16 as u32
+    // ppoll: arm64 has no poll.
+    let ts = crate::linux::time::Timespec {
+        tv_sec: i64::from(ms / 1000),
+        tv_nsec: i64::from(ms % 1000) * 1_000_000,
+    };
+    let tp = if ms < 0 { 0 } else { p(&ts) };
+    sys(Sysno::Ppoll, [pm(&mut fds), 1, tp, 0, 8, 0]).unwrap();
+    fds[0].revents as u16 as u32
 }
 
 /// A listening TCP socket on the loopback address and its port.
@@ -466,7 +472,8 @@ fn epoll_edge_triggered() {
     .unwrap();
     let mut out = [EpollEvent::default(); 4];
     let wait = |out: &mut [EpollEvent; 4], ms: i64| {
-        sys(Sysno::EpollWait, [i64::from(ep), pm(out), 4, ms, 0, 0]).unwrap()
+        // epoll_pwait: arm64 has no epoll_wait.
+        sys(Sysno::EpollPwait, [i64::from(ep), pm(out), 4, ms, 0, 8]).unwrap()
     };
     assert_eq!(wait(&mut out, 0), 0);
     send(c, b"one", 0).unwrap();
