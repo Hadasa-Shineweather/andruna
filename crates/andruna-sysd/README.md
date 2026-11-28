@@ -52,6 +52,10 @@ What exists now:
   main surface to the app process. Closing the window stops the app; the
   app ending closes the window. Focus and a second start bring it
   forward. See [compositor in sysd](../../docs/plan/phase3/compositor-in-sysd.md).
+- **Input services** (`input.rs`, ADR 0054): andruna_inputd (`input`
+  and `input_method`) started after servicemanager when it is in the
+  system root; the task windows' IME text and keyboard layout changes go
+  to it. See [input into the framework](../../docs/plan/phase3/input-framework.md).
 
 **Runtime** (`src/runtime.rs`, [ADR 0043](../../docs/decisions/0043-runtime-in-the-installer-and-boot-image-at-install.md)):
 `andruna-sysd --prepare-runtime` (run by the installer) grants the

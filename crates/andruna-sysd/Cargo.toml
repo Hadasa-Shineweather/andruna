@@ -23,13 +23,14 @@ andruna-lx = { path = "../andruna-lx" }
 # Task windows: sysd's compositor thread (ADR 0055).
 andruna-compositor = { path = "../andruna-compositor" }
 andruna-pkg = { path = "../andruna-pkg" }
+# The IME channel to andruna_inputd (ADR 0053, 0054).
+andruna-seqpacket = { path = "../andruna-seqpacket" }
 
 [dev-dependencies]
 andruna-pkg = { path = "../andruna-pkg", features = ["testkit"] }
 # tests/input_services.rs: the compositor's devices, key character map
 # and IME messages, and the IME channel (ADR 0053, 0054).
 andruna-compositor = { path = "../andruna-compositor" }
-andruna-seqpacket = { path = "../andruna-seqpacket" }
 
 [dependencies.windows]
 version = "0.62"

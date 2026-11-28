@@ -3,18 +3,26 @@
  * through Binder with the parcels the framework's Java proxies write and
  * read:
  *
- *   input:        getInputDeviceIds, getInputDevice (the Java InputDevice
- *                 parcel, its KeyCharacterMap read with libinput's
+ *   input:        registerInputDevicesChangedListener (as InputManagerGlobal
+ *                 does before its first query), getInputDeviceIds,
+ *                 getInputDevice (the Java InputDevice parcel, its
+ *                 KeyCharacterMap read with libinput's
  *                 KeyCharacterMap::readFromParcel as the framework's JNI
- *                 does), getKeyCharacterMap
+ *                 does), getKeyCharacterMap, setPointerIcon
  *   input_method: addClient and startInputOrWindowGainedFocus with an
- *                 editor's IRemoteInputConnection (a local binder here);
- *                 then the IME text the compositor sends arrives on it as
+ *                 IInputMethodClient and an editor's IRemoteInputConnection
+ *                 (local binders here); the client's setActive and
+ *                 onStartInputResult calls; then the IME text the
+ *                 compositor sends arrives on the connection as
  *                 setComposingText / commitText / finishComposingText
  *
- * Output (stdout): IDS ..., DEVICE ..., RANGE ..., KCM ..., IME_READY,
- * then one IC line per input connection call, and DONE after the expected
- * number of calls (argv[1], default 3).
+ * Output (stdout): IDS ..., DEVICE ..., RANGE ..., KCM ..., POINTER_ICON,
+ * CLIENT lines, IME_READY, then one IC line per input connection call.
+ * Each time the listener is told about a change: DEVICES_CHANGED and the
+ * keyboard's key character map read again (KCM ...). After the expected
+ * number of calls (argv[1], default 3): with argv[2] = "layout",
+ * LAYOUT_WAIT, then the program waits for a change after which the
+ * keyboard types 'a' for A (the US layout); DONE at the end.
  */
 
 #include <stdio.h>
@@ -34,6 +42,8 @@
 #include <utils/String8.h>
 
 #include "IInputManager_codes.h"
+#include "IInputDevicesChangedListener_codes.h"
+#include "IInputMethodClient_codes.h"
 #include "IInputMethodManager_codes.h"
 #include "IRemoteInputConnection_codes.h"
 
@@ -44,6 +54,11 @@ static const char16_t* kImm = u"com.android.internal.view.IInputMethodManager";
 static const char16_t* kRic = u"com.android.internal.inputmethod.IRemoteInputConnection";
 
 static std::atomic<int> gCalls{0};
+static std::atomic<int> gChanges{0};
+static std::atomic<bool> gUsLayout{false};
+static sp<IBinder> gInput;
+static void printKeyboardKcm(const sp<IBinder>& input, bool fromListener);
+static std::atomic<int> gClientCalls{0};
 
 static std::string str8(const char16_t* s, size_t n) {
     return std::string(String8(s, n).c_str());
@@ -87,6 +102,73 @@ protected:
     }
 };
 
+// InputManagerGlobal's IInputDevicesChangedListener.
+class FakeListener : public BBinder {
+protected:
+    status_t onTransact(uint32_t code, const Parcel& data, Parcel* reply,
+                        uint32_t flags) override {
+        if (code != input_devices_changed_listener::TRANSACTION_onInputDevicesChanged) {
+            return BBinder::onTransact(code, data, reply, flags);
+        }
+        if (!data.enforceInterface(String16(u"android.hardware.input.IInputDevicesChangedListener"))) {
+            return PERMISSION_DENIED;
+        }
+        std::vector<int32_t> v;
+        data.readInt32Vector(&v);
+        printf("DEVICES_CHANGED flags=%s", (flags & FLAG_ONEWAY) ? "oneway" : "sync");
+        for (int32_t x : v) printf(" %d", x);
+        printf("\n");
+        fflush(stdout);
+        ++gChanges;
+        // As InputManagerGlobal does for a device with a new generation.
+        printKeyboardKcm(gInput, true);
+        return OK;
+    }
+};
+
+// InputMethodManager's IInputMethodClient, as its stub reads the calls.
+class FakeClient : public BBinder {
+protected:
+    status_t onTransact(uint32_t code, const Parcel& data, Parcel* reply,
+                        uint32_t flags) override {
+        if (code < FIRST_CALL_TRANSACTION || code > LAST_CALL_TRANSACTION) {
+            return BBinder::onTransact(code, data, reply, flags);
+        }
+        if (!data.enforceInterface(String16(u"com.android.internal.inputmethod.IInputMethodClient"))) {
+            return PERMISSION_DENIED;
+        }
+        using namespace input_method_client;
+        const char* f = (flags & FLAG_ONEWAY) ? "oneway" : "sync";
+        if (code == TRANSACTION_setActive) {
+            bool active = data.readBool();
+            bool full = data.readBool();
+            printf("CLIENT setActive flags=%s active=%d fullscreen=%d\n", f, active, full);
+        } else if (code == TRANSACTION_onStartInputResult) {
+            // InputBindResult(Parcel), then startInputSeq.
+            int32_t nonNull = data.readInt32();
+            int32_t result = data.readInt32();
+            sp<IBinder> method;
+            data.readNullableStrongBinder(&method);
+            int32_t a11y = data.readInt32();
+            int32_t channel = data.readInt32();
+            size_t n = 0;
+            const char* id = data.readString8Inplace(&n);
+            int32_t sequence = data.readInt32();
+            bool suppress = data.readBool();
+            int32_t seq = data.readInt32();
+            printf("CLIENT onStartInputResult flags=%s nonNull=%d result=%d method=%s a11y=%d "
+                   "channel=%d id=%s sequence=%d suppress=%d startInputSeq=%d rest=%zu\n",
+                   f, nonNull, result, method ? "set" : "null", a11y, channel,
+                   id ? id : "null", sequence, suppress, seq, data.dataAvail());
+        } else {
+            printf("CLIENT code%u\n", code);
+        }
+        fflush(stdout);
+        ++gClientCalls;
+        return OK;
+    }
+};
+
 static sp<IBinder> service(const char* name) {
     sp<IBinder> b = defaultServiceManager()->waitForService(String16(name));
     if (b == nullptr) {
@@ -110,13 +192,15 @@ static bool call(const sp<IBinder>& b, uint32_t code, const Parcel& data, Parcel
     return true;
 }
 
+static std::atomic<int> gLastA{0};
+
 // android.view.InputDevice(Parcel), as the framework reads it.
 static bool readDevice(Parcel& r) {
     int32_t kcmDevice = r.readInt32();
     std::unique_ptr<KeyCharacterMap> kcm;
     if (r.readBool()) kcm = KeyCharacterMap::readFromParcel(&r);
     int32_t id = r.readInt32();
-    r.readInt32();  // generation
+    int32_t generation = r.readInt32();
     r.readInt32();  // controller
     size_t n = 0;
     const char16_t* name = r.readString16Inplace(&n);
@@ -154,7 +238,8 @@ static bool readDevice(Parcel& r) {
     bool smooth = r.readBool();
     int32_t primaryAxis = r.readInt32();
     if (kcm) {
-        printf("KCM device=%d A=%d shiftA=%d T=%d type=%d\n", id,
+        gLastA = kcm->getCharacter(AKEYCODE_A, 0);
+        printf("KCM device=%d generation=%d A=%d shiftA=%d T=%d type=%d\n", id, generation,
                kcm->getCharacter(AKEYCODE_A, 0),
                kcm->getCharacter(AKEYCODE_A, AMETA_SHIFT_ON | AMETA_SHIFT_LEFT_ON),
                kcm->getCharacter(AKEYCODE_T, 0), static_cast<int>(kcm->getKeyboardType()));
@@ -165,13 +250,35 @@ static bool readDevice(Parcel& r) {
     return r.dataAvail() == 0;
 }
 
+static void printKeyboardKcm(const sp<IBinder>& input, bool fromListener) {
+    Parcel d, r;
+    d.writeInterfaceToken(String16(kInputManager));
+    d.writeInt32(1);
+    if (!call(input, input_manager::TRANSACTION_getInputDevice, d, &r) || r.readInt32() != 1) {
+        printf("KEYBOARD missing\n");
+        return;
+    }
+    readDevice(r);
+    if (fromListener && gLastA.load() == 'a') gUsLayout = true;
+}
+
 int main(int argc, char** argv) {
     int expected = argc > 1 ? atoi(argv[1]) : 3;
+    bool layout = argc > 2 && std::string(argv[2]) == "layout";
     sp<ProcessState> ps = ProcessState::self();
     ps->startThreadPool();
 
     sp<IBinder> input = service("input");
+    gInput = input;
     {
+        Parcel d0, r0;
+        d0.writeInterfaceToken(String16(kInputManager));
+        d0.writeStrongBinder(sp<FakeListener>::make());
+        if (!call(input, input_manager::TRANSACTION_registerInputDevicesChangedListener, d0,
+                  &r0)) {
+            return 1;
+        }
+        printf("LISTENER registered\n");
         Parcel d, r;
         d.writeInterfaceToken(String16(kInputManager));
         if (!call(input, input_manager::TRANSACTION_getInputDeviceIds, d, &r)) return 1;
@@ -204,10 +311,21 @@ int main(int argc, char** argv) {
         d4.writeInterfaceToken(String16(kInputManager));
         input->transact(input_manager::TRANSACTION_getMousePointerSpeed, d4, &r4);
         printf("UNSUPPORTED exception=%d\n", r4.readExceptionCode());
+        // setPointerIcon(PointerIcon TYPE_HAND, display 0, device 2, pointer 0, token).
+        Parcel d5, r5;
+        d5.writeInterfaceToken(String16(kInputManager));
+        d5.writeInt32(1);     // non-null
+        d5.writeInt32(1002);  // PointerIcon.TYPE_HAND
+        d5.writeInt32(0);
+        d5.writeInt32(2);
+        d5.writeInt32(0);
+        d5.writeStrongBinder(sp<BBinder>::make());
+        if (!call(input, input_manager::TRANSACTION_setPointerIcon, d5, &r5)) return 1;
+        printf("POINTER_ICON applied=%d\n", r5.readBool() ? 1 : 0);
     }
 
     sp<IBinder> imm = service("input_method");
-    sp<IBinder> client = sp<BBinder>::make();
+    sp<IBinder> client = sp<FakeClient>::make();
     sp<IBinder> editor = sp<FakeConnection>::make();
     {
         Parcel d, r;
@@ -242,10 +360,28 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    // The client's one-way calls (setActive, onStartInputResult).
+    for (int i = 0; i < 500 && gClientCalls.load() < 2; i++) usleep(10000);
     printf("IME_READY\n");
     fflush(stdout);
     for (int i = 0; i < 1500 && gCalls.load() < expected; i++) usleep(10000);
-    printf(gCalls.load() >= expected ? "DONE\n" : "TIMEOUT\n");
+    if (gCalls.load() < expected) {
+        printf("TIMEOUT\n");
+        fflush(stdout);
+        return 3;
+    }
+    if (layout) {
+        gUsLayout = false;  // only a change from now on counts
+        printf("LAYOUT_WAIT\n");
+        fflush(stdout);
+        for (int i = 0; i < 1500 && !gUsLayout.load(); i++) usleep(10000);
+        if (!gUsLayout.load()) {
+            printf("TIMEOUT\n");
+            fflush(stdout);
+            return 3;
+        }
+    }
+    printf("DONE\n");
     fflush(stdout);
-    return gCalls.load() >= expected ? 0 : 3;
+    return 0;
 }

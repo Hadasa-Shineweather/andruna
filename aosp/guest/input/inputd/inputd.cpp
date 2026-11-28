@@ -12,22 +12,43 @@
  *   getInputDeviceIds()         the ids the compositor reports
  *   getKeyCharacterMap(layout)  the device key character map (base map with
  *                               the compositor's layout overlay)
+ *   registerInputDevicesChangedListener(listener)
+ *                               InputManagerGlobal registers one before its
+ *                               first device query; listeners get
+ *                               onInputDevicesChanged([id, generation, ...])
+ *                               when the keyboard layout changes (the
+ *                               devices with a key character map get a new
+ *                               generation, so the framework reloads them)
+ *   setPointerIcon(...)         false: pointer icons are not shown yet
  * Every other method gets EX_UNSUPPORTED_OPERATION and is counted.
  *
  * `input_method` (com.android.internal.view.IInputMethodManager):
  *   addClient(client, fallbackConnection, displayId)
  *   startInputOrWindowGainedFocus(...): the editor's IRemoteInputConnection
- *     becomes the target of IME text
+ *     becomes the target of IME text; the client gets setActive(true) when
+ *     its window takes the focus and onStartInputResult with the result
+ *     Android's service gives when no Android input method is installed
+ *     (ERROR_NO_IME: text comes from the Windows input method through the
+ *     compositor, not from an input method process)
  * Every other method gets EX_UNSUPPORTED_OPERATION and is counted.
  *
- * IME text: with --ime-fd, the descriptor (a socket connected to the
- * compositor, ADR 0053) carries the compositor's IME events in its wire
- * format (crates/andruna-compositor/src/wire.rs, kind 3). Each becomes
- * a one-way call on the current input connection, with the parcel the
- * Java proxy of IRemoteInputConnection writes:
- *   Composing -> setComposingText(header, text, 1)
+ * IME text: with --ime-fd, the descriptor (a socket connected to sysd,
+ * ADR 0053) carries the compositor's IME events in its wire format
+ * (crates/andruna-compositor/src/wire.rs, kind 3). Each becomes a one-way
+ * call on the current input connection, with the parcel the Java proxy of
+ * IRemoteInputConnection writes:
+ *   Composing -> setComposingText(header, text, newCursorPosition)
+ *                (0 when the compositor puts the caret before the text,
+ *                else 1: after it)
  *   Commit    -> commitText(header, text, 1)
  *   Finish    -> finishComposingText(header)
+ * The header's session id is 0: RemoteInputConnectionImpl starts at 0 and
+ * moves on only through invalidateInput on a bound input method session,
+ * which this service never hands out (the framework then falls back to
+ * restartInput, a new connection with session 0).
+ * The same descriptor carries kind 0x40 from sysd (no body): the keyboard
+ * layout changed and the --kcm file has the new overlay
+ * (crates/andruna-sysd/src/input.rs).
  *
  * Device descriptions: the text andruna_compositor::input::devices::to_config
  * writes. Transaction codes: generated from the .aidl files of the pinned
@@ -61,6 +82,8 @@
 #include <utils/String16.h>
 
 #include "IInputManager_codes.h"
+#include "IInputDevicesChangedListener_codes.h"
+#include "IInputMethodClient_codes.h"
 #include "IInputMethodManager_codes.h"
 #include "IRemoteInputConnection_codes.h"
 
@@ -87,8 +110,14 @@ struct Device {
 };
 
 std::vector<Device> gDevices;
+// The device key character map (base map and overlay) and the generation
+// of the devices that use it; replaced when the layout changes.
+std::mutex gKcmLock;
 std::shared_ptr<KeyCharacterMap> gKcm;
+int32_t gKcmGeneration = 1;
 std::atomic<int> gUnsupported{0};
+const char* gBasePath = "/system/usr/keychars/Generic.kcm";
+const char* gOverlayPath = nullptr;
 
 bool loadDevices(const char* path) {
     std::ifstream in(path);
@@ -129,22 +158,58 @@ const Device* findDevice(int32_t id) {
     return nullptr;
 }
 
+std::shared_ptr<KeyCharacterMap> currentKcm(int32_t* generation = nullptr) {
+    std::lock_guard<std::mutex> g(gKcmLock);
+    if (generation != nullptr) *generation = gKcmGeneration;
+    return gKcm;
+}
+
+// The base map with the overlay file (if any); null with a message on
+// failure.
+std::shared_ptr<KeyCharacterMap> loadKcm() {
+    auto b = KeyCharacterMap::load(gBasePath, KeyCharacterMap::Format::BASE);
+    if (!b.ok()) {
+        fprintf(stderr, "andruna_inputd: %s: %s\n", gBasePath, b.error().message().c_str());
+        return nullptr;
+    }
+    std::shared_ptr<KeyCharacterMap> kcm(std::move(*b));
+    if (gOverlayPath != nullptr) {
+        std::string text = readFile(gOverlayPath);
+        auto o = KeyCharacterMap::loadContents(gOverlayPath, text.c_str(),
+                                               KeyCharacterMap::Format::OVERLAY);
+        if (!o.ok()) {
+            fprintf(stderr, "andruna_inputd: %s: %s\n", gOverlayPath,
+                    o.error().message().c_str());
+            return nullptr;
+        }
+        kcm->combine(**o);
+    }
+    return kcm;
+}
+
 // android.view.KeyCharacterMap.writeToParcel (nativeWriteToParcel).
 void writeKcm(Parcel* p, int32_t deviceId, bool has) {
     p->writeInt32(deviceId);
-    if (!has || !gKcm) {
+    std::shared_ptr<KeyCharacterMap> kcm = currentKcm();
+    if (!has || !kcm) {
         p->writeBool(false);
         return;
     }
     p->writeBool(true);
-    gKcm->writeToParcel(p);
+    kcm->writeToParcel(p);
+}
+
+int32_t generationOf(const Device& d) {
+    int32_t gen = 1;
+    if (d.hasKcm) currentKcm(&gen);
+    return gen;
 }
 
 // android.view.InputDevice.writeToParcel.
 void writeInputDevice(Parcel* p, const Device& d) {
     writeKcm(p, d.id, d.hasKcm);
     p->writeInt32(d.id);
-    p->writeInt32(0);  // generation
+    p->writeInt32(generationOf(d));  // generation
     p->writeInt32(0);  // controller number
     p->writeString16(String16(d.name.c_str()));
     p->writeInt32(0);  // vendor id
@@ -187,6 +252,58 @@ status_t unsupported(Parcel* reply, const char* service, uint32_t code) {
             .writeToParcel(reply);
 }
 
+// IInputDevicesChangedListener objects (one per app process).
+std::mutex gListenerLock;
+std::vector<sp<IBinder>> gListeners;
+
+class ListenerDeath : public IBinder::DeathRecipient {
+public:
+    void binderDied(const wp<IBinder>& who) override {
+        std::lock_guard<std::mutex> g(gListenerLock);
+        for (auto it = gListeners.begin(); it != gListeners.end(); ++it) {
+            if (it->get() == who.unsafe_get()) {
+                gListeners.erase(it);
+                return;
+            }
+        }
+    }
+};
+
+// onInputDevicesChanged(int[] deviceIdAndGeneration) to every listener.
+void notifyDevicesChanged() {
+    std::vector<int32_t> pairs;
+    for (const Device& d : gDevices) {
+        pairs.push_back(d.id);
+        pairs.push_back(generationOf(d));
+    }
+    std::vector<sp<IBinder>> ls;
+    {
+        std::lock_guard<std::mutex> g(gListenerLock);
+        ls = gListeners;
+    }
+    for (const sp<IBinder>& l : ls) {
+        Parcel data, reply;
+        data.writeInterfaceToken(String16(u"android.hardware.input.IInputDevicesChangedListener"));
+        data.writeInt32Vector(pairs);
+        status_t s = l->transact(input_devices_changed_listener::TRANSACTION_onInputDevicesChanged,
+                                 data, &reply, IBinder::FLAG_ONEWAY);
+        if (s != OK) fprintf(stderr, "andruna_inputd: onInputDevicesChanged: %d\n", s);
+    }
+    fprintf(stderr, "andruna_inputd: devices changed, %zu listeners\n", ls.size());
+}
+
+// The keyboard layout changed: reload the overlay, new generation.
+void reloadLayout() {
+    std::shared_ptr<KeyCharacterMap> kcm = loadKcm();
+    if (!kcm) return;
+    {
+        std::lock_guard<std::mutex> g(gKcmLock);
+        gKcm = kcm;
+        ++gKcmGeneration;
+    }
+    notifyDevicesChanged();
+}
+
 class InputManager : public BBinder {
 public:
     const String16& getInterfaceDescriptor() const override { return mDescriptor; }
@@ -227,6 +344,25 @@ protected:
                 reply->writeInt32(1);
                 writeKcm(reply, 1, true);
                 return OK;
+            case TRANSACTION_registerInputDevicesChangedListener: {
+                sp<IBinder> l = data.readStrongBinder();
+                if (l == nullptr) {
+                    return binder::Status::fromExceptionCode(binder::Status::EX_NULL_POINTER)
+                            .writeToParcel(reply);
+                }
+                l->linkToDeath(mDeath);
+                {
+                    std::lock_guard<std::mutex> g(gListenerLock);
+                    gListeners.push_back(l);
+                }
+                reply->writeNoException();
+                return OK;
+            }
+            case TRANSACTION_setPointerIcon:
+                // Not shown yet: the compositor keeps the arrow.
+                reply->writeNoException();
+                reply->writeBool(false);
+                return OK;
             default:
                 return unsupported(reply, "input", code);
         }
@@ -234,12 +370,46 @@ protected:
 
 private:
     String16 mDescriptor{kInputManager};
+    sp<ListenerDeath> mDeath = sp<ListenerDeath>::make();
 };
 
 // The editor that gets IME text.
 std::mutex gImeLock;
 sp<IBinder> gConnection;
-int32_t gSessionId = 0;
+// The client (IInputMethodClient) of the focused window.
+sp<IBinder> gActiveClient;
+const int32_t gSessionId = 0;
+
+const char16_t* const kClient = u"com.android.internal.inputmethod.IInputMethodClient";
+
+// IInputMethodClient.setActive(active, fullscreen), one-way.
+void setClientActive(const sp<IBinder>& client, bool active) {
+    Parcel data, reply;
+    data.writeInterfaceToken(String16(kClient));
+    data.writeBool(active);
+    data.writeBool(false);  // fullscreen
+    client->transact(input_method_client::TRANSACTION_setActive, data, &reply,
+                     IBinder::FLAG_ONEWAY);
+}
+
+// IInputMethodClient.onStartInputResult(InputBindResult, startInputSeq),
+// one-way, with InputBindResult.NO_IME (ResultCode.ERROR_NO_IME, no
+// session, no channel, no id, sequence -1).
+void sendStartInputResult(const sp<IBinder>& client, int32_t startInputSeq) {
+    Parcel data, reply;
+    data.writeInterfaceToken(String16(kClient));
+    data.writeInt32(1);               // non-null
+    data.writeInt32(6);               // result: ERROR_NO_IME
+    data.writeStrongBinder(nullptr);  // method
+    data.writeInt32(-1);              // accessibility sessions: none
+    data.writeInt32(0);               // channel: none
+    data.writeString8(nullptr, 0);    // id: null
+    data.writeInt32(-1);              // sequence
+    data.writeBool(false);            // isInputMethodSuppressingSpellChecker
+    data.writeInt32(startInputSeq);
+    client->transact(input_method_client::TRANSACTION_onStartInputResult, data, &reply,
+                     IBinder::FLAG_ONEWAY);
+}
 
 class InputMethodManager : public BBinder {
 public:
@@ -287,6 +457,16 @@ private:
         const size_t fbo = sizeof(flat_binder_object) + 4;
         const size_t end = data.dataSize();
         const size_t start = data.dataPosition();
+        data.readInt32();  // startInputReason
+        sp<IBinder> client;
+        data.readNullableStrongBinder(&client);
+        sp<IBinder> windowToken;
+        data.readNullableStrongBinder(&windowToken);
+        int32_t startInputSeq = 0;
+        if (end >= start + 4) {
+            data.setDataPosition(end - 4);
+            startInputSeq = data.readInt32();
+        }
         sp<IBinder> conn;
         if (end >= start + 3 * fbo + 5 * 4) {
             // A non-null ResultReceiver: a registered object 8 bytes before
@@ -302,9 +482,20 @@ private:
             data.readNullableStrongBinder(&conn);
         }
         data.setDataPosition(start);
-        std::lock_guard<std::mutex> g(gImeLock);
-        gConnection = conn;
-        fprintf(stderr, "andruna_inputd: startInput connection=%s\n", conn ? "set" : "none");
+        bool focusChanged = false;
+        {
+            std::lock_guard<std::mutex> g(gImeLock);
+            gConnection = conn;
+            if (client != nullptr && windowToken != nullptr && gActiveClient != client) {
+                gActiveClient = client;
+                focusChanged = true;
+            }
+        }
+        fprintf(stderr, "andruna_inputd: startInput connection=%s seq=%d\n",
+                conn ? "set" : "none", startInputSeq);
+        if (client == nullptr) return;
+        if (focusChanged) setClientActive(client, true);
+        sendStartInputResult(client, startInputSeq);
     }
 
     String16 mDescriptor{kImm};
@@ -323,7 +514,7 @@ void writeCharSequence(Parcel* p, const std::string& utf8) {
     p->writeString8(utf8.c_str(), utf8.size());
 }
 
-void imeCall(uint32_t code, const std::string* text) {
+void imeCall(uint32_t code, const std::string* text, int32_t newCursorPosition = 1) {
     sp<IBinder> conn;
     {
         std::lock_guard<std::mutex> g(gImeLock);
@@ -337,7 +528,7 @@ void imeCall(uint32_t code, const std::string* text) {
     writeHeader(&data);
     if (text != nullptr) {
         writeCharSequence(&data, *text);
-        data.writeInt32(1);  // newCursorPosition: after the text
+        data.writeInt32(newCursorPosition);
     }
     status_t s = conn->transact(code, data, &reply, IBinder::FLAG_ONEWAY);
     if (s != OK) fprintf(stderr, "andruna_inputd: IME call %u failed: %d\n", code, s);
@@ -358,19 +549,28 @@ void imeLoop(int fd) {
             fprintf(stderr, "andruna_inputd: IME channel closed\n");
             return;
         }
-        if (n < 12 + 17) continue;
+        if (n < 12) continue;
         const uint8_t* b = buf.data();
         uint32_t len = rd32(b);
         uint16_t kind = b[4] | (b[5] << 8);
-        if (kind != 3 || len != static_cast<uint32_t>(n)) continue;
+        if (len != static_cast<uint32_t>(n)) continue;
+        if (kind == 0x40) {
+            reloadLayout();
+            continue;
+        }
+        if (kind != 3 || n < 12 + 17) continue;
         uint8_t op = b[12];
+        int32_t cursor = static_cast<int32_t>(rd32(b + 13));
         uint32_t tn = rd32(b + 12 + 13);
         if (12 + 17 + tn > static_cast<uint32_t>(n)) continue;
         std::string text(reinterpret_cast<const char*>(b + 12 + 17), tn);
         using namespace remote_input_connection;
         switch (op) {
             case 1:
-                imeCall(TRANSACTION_setComposingText, &text);
+                // The caret before the composition: 0, else after it (a
+                // caret inside it needs the editor's absolute offsets, a
+                // setSelection).
+                imeCall(TRANSACTION_setComposingText, &text, cursor == 0 && tn > 0 ? 0 : 1);
                 break;
             case 2:
                 imeCall(TRANSACTION_commitText, &text);
@@ -386,35 +586,19 @@ void imeLoop(int fd) {
 
 int main(int argc, char** argv) {
     const char* devices = nullptr;
-    const char* overlay = nullptr;
-    const char* base = "/system/usr/keychars/Generic.kcm";
     int imeFd = -1;
     for (int i = 1; i + 1 < argc; i += 2) {
         if (!strcmp(argv[i], "--devices")) devices = argv[i + 1];
-        else if (!strcmp(argv[i], "--kcm")) overlay = argv[i + 1];
-        else if (!strcmp(argv[i], "--base-kcm")) base = argv[i + 1];
+        else if (!strcmp(argv[i], "--kcm")) gOverlayPath = argv[i + 1];
+        else if (!strcmp(argv[i], "--base-kcm")) gBasePath = argv[i + 1];
         else if (!strcmp(argv[i], "--ime-fd")) imeFd = atoi(argv[i + 1]);
     }
     if (devices == nullptr || !loadDevices(devices)) {
         fprintf(stderr, "andruna_inputd: no device descriptions (--devices)\n");
         return 2;
     }
-    auto b = KeyCharacterMap::load(base, KeyCharacterMap::Format::BASE);
-    if (!b.ok()) {
-        fprintf(stderr, "andruna_inputd: %s: %s\n", base, b.error().message().c_str());
-        return 2;
-    }
-    gKcm = std::shared_ptr<KeyCharacterMap>(std::move(*b));
-    if (overlay != nullptr) {
-        std::string text = readFile(overlay);
-        auto o = KeyCharacterMap::loadContents(overlay, text.c_str(),
-                                               KeyCharacterMap::Format::OVERLAY);
-        if (!o.ok()) {
-            fprintf(stderr, "andruna_inputd: %s: %s\n", overlay, o.error().message().c_str());
-            return 2;
-        }
-        gKcm->combine(**o);
-    }
+    gKcm = loadKcm();
+    if (!gKcm) return 2;
 
     sp<ProcessState> ps = ProcessState::self();
     ps->setThreadPoolMaxThreadCount(4);

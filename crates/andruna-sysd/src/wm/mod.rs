@@ -20,6 +20,12 @@
 //!    supervisor stops the app) and closes the window; when the app ends,
 //!    the supervisor closes its window ([`WindowManager::close_package`]).
 //!
+//! 5. IME text the Windows input method composes in a task window, and
+//!    keyboard layout changes, go to the input services
+//!    ([`WindowManager::set_input_services`], andruna_inputd, ADR 0054),
+//!    which deliver them to the focused editor and the apps' input device
+//!    listeners.
+//!
 //! The window service (activity manager) builds on the same calls: open a
 //! task window for a package and activity, attach surfaces to the process
 //! that draws them, focus, close.
@@ -118,6 +124,7 @@ pub struct WindowManager {
     state: Mutex<State>,
     changed: Condvar,
     on_close: Mutex<Option<Arc<CloseHandler>>>,
+    input: Mutex<Option<Arc<crate::input::InputServices>>>,
 }
 
 fn content_rect(l: &WindowLayout) -> Rect {
@@ -133,7 +140,17 @@ impl WindowManager {
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
             on_close: Mutex::new(None),
+            input: Mutex::new(None),
         })
+    }
+
+    /// Where IME text and keyboard layout changes go (`None`: nowhere).
+    pub fn set_input_services(&self, s: Option<Arc<crate::input::InputServices>>) {
+        *self.input.lock().unwrap_or_else(|e| e.into_inner()) = s;
+    }
+
+    fn input_services(&self) -> Option<Arc<crate::input::InputServices>> {
+        self.input.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// What happens when the user closes a task window (the window closes
@@ -261,6 +278,21 @@ impl WindowManager {
             t.surface = Some(sid);
         }
         Ok(sid)
+    }
+
+    /// Creates the window's `InputChannel` (ADR 0053) and returns the
+    /// app's end, for the window session to hand to the app (the
+    /// framework's `addToDisplay` reply). From then on keys, motion and
+    /// focus go there as `InputMessage`s, and IME text goes to the input
+    /// services instead of the window channel.
+    pub fn input_channel(
+        self: &Arc<Self>,
+        window: WindowId,
+    ) -> io::Result<andruna_seqpacket::SeqPacket> {
+        if !self.state().tasks.contains_key(&window) {
+            return Err(io::Error::other("no such task window"));
+        }
+        self.compositor()?.create_input_channel(window)
     }
 
     /// The task window of `package`.
@@ -435,6 +467,36 @@ impl WindowManager {
                     }
                 }
                 self.close(window);
+            }
+            Event::Input {
+                window,
+                event: andruna_compositor::input::InputEvent::Ime(ime),
+                ..
+            } => {
+                if !self.state().tasks.contains_key(&window) {
+                    return;
+                }
+                match self.input_services() {
+                    Some(s) => {
+                        if let Err(e) = s.send_ime(ime) {
+                            warn!("ime_text_lost", window = window.0, error = e);
+                        }
+                    }
+                    None => warn!(
+                        "ime_text_lost",
+                        window = window.0,
+                        error = "no input services"
+                    ),
+                }
+            }
+            Event::KeyboardLayout { layout, kcm } => {
+                if let Some(s) = self.input_services() {
+                    match s.set_layout(&kcm) {
+                        Ok(true) => info!("keyboard_layout", layout = format!("{layout:#x}")),
+                        Ok(false) => {}
+                        Err(e) => warn!("keyboard_layout_failed", error = e),
+                    }
+                }
             }
             Event::Destroyed { window } => {
                 if let Some(t) = self.state().tasks.remove(&window) {

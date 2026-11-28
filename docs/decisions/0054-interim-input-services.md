@@ -1,6 +1,6 @@
 # 0054 - Interim input and input method services
 
-**Status:** proposed, 2026-11-28 (phase 3, input into the framework; the
+**Status:** proposed, 2026-11-28, amended 2026-11-29 (phase 3, input into the framework; the
 maintainer delegated the decision and reviews it)
 
 ## Context
@@ -27,10 +27,19 @@ composition and commit events.
   files (declaration order, explicit codes honored), and the parcels the
   generated Java proxies read and write:
   - `input`: `getVelocityTrackerStrategy`, `getInputDevice`,
-    `getInputDeviceIds`, `getKeyCharacterMap`;
+    `getInputDeviceIds`, `getKeyCharacterMap`,
+    `registerInputDevicesChangedListener` (InputManagerGlobal calls it
+    before its first device query and throws if it fails), and
+    `setPointerIcon` (answers false: the icon is not shown yet, so the
+    hover path of every view does not throw);
   - `input_method`: `addClient`, `startInputOrWindowGainedFocus` (the
     input connection is taken from the binder objects at the end of the
     call, so the `EditorInfo` before it does not need to be parsed yet).
+    The client gets `setActive(true)` when its window takes the focus and
+    `onStartInputResult` with `InputBindResult.NO_IME`
+    (`ERROR_NO_IME`), what Android's service answers when no Android
+    input method is installed: the text comes from the Windows input
+    method, so no input method session is bound.
   Every other method replies `EX_UNSUPPORTED_OPERATION` (Android's
   unsupported behavior) and is counted in the log, as the spec asks.
 - **Inputs from the compositor:** device descriptions as a text file
@@ -38,8 +47,22 @@ composition and commit events.
   as a `.kcm` file, and an IME channel: a sequenced-packet pipe (ADR 0053)
   carrying the compositor's IME events in its window-channel wire format.
 - **IME text** becomes one-way `IRemoteInputConnection` calls on the
-  focused editor: composition as `setComposingText(text, 1)`, commit as
-  `commitText(text, 1)`, end as `finishComposingText()`.
+  focused editor: composition as `setComposingText(text, 1)` (0 when the
+  caret is before the text), commit as `commitText(text, 1)`, end as
+  `finishComposingText()`. The header's session id is 0, which is right
+  for this design: `RemoteInputConnectionImpl` starts at 0 and advances
+  only in `invalidateInput` on a bound input method session; without
+  one the framework falls back to `restartInput`, a new connection that
+  starts at 0 again.
+- **sysd owns the process and the IME channel** (`andruna_sysd::input`):
+  it starts andruna_inputd right after servicemanager when the binary is
+  in the system root, writes the device text for the primary display and
+  the overlay of the current layout, and forwards the task windows' IME
+  events. A keyboard layout change from the compositor replaces the
+  overlay file and sends a reload message (kind 0x40 on the same
+  channel); andruna_inputd reloads the map, gives the devices with a key
+  character map a new generation and calls the registered listeners'
+  `onInputDevicesChanged`, as Android does.
 
 ## Consequences
 - Apps get real device information and the user's keyboard layout
@@ -48,10 +71,10 @@ composition and commit events.
 - The service is replaced, method by method, when sysd's Rust services
   land; the device text and the IME channel stay as the compositor's
   interface.
-- Open until the framework runs in app processes: the input connection's
-  session id (the header of each call; 0 now) must be the one the app's
-  `RemoteInputConnectionImpl` expects, which comes with the
-  `InputBindResult` the service returns through the client; caret
-  positions inside a composition need `setSelection`; and
+- Open until the framework runs in app processes: caret positions inside
+  a composition need `setSelection` with the editor's absolute offsets;
   `startInputOrWindowGainedFocus` should read the `EditorInfo` (input
-  type, IME options) for the TSF input scope.
+  type, IME options) for the TSF input scope; pointer icons need a
+  compositor cursor API; `InputMethodManager` queries of the installed
+  input methods (`getEnabledInputMethodList` and the like) still reply
+  unsupported.

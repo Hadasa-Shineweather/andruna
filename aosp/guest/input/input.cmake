@@ -119,7 +119,9 @@ set(_code_outs)
 foreach(spec
     "android/hardware/input/IInputManager.aidl|input_manager"
     "com/android/internal/view/IInputMethodManager.aidl|input_method_manager"
-    "com/android/internal/inputmethod/IRemoteInputConnection.aidl|remote_input_connection")
+    "com/android/internal/inputmethod/IRemoteInputConnection.aidl|remote_input_connection"
+    "com/android/internal/inputmethod/IInputMethodClient.aidl|input_method_client"
+    "android/hardware/input/IInputDevicesChangedListener.aidl|input_devices_changed_listener")
   string(REPLACE "|" ";" parts "${spec}")
   list(GET parts 0 aidl)
   list(GET parts 1 ns)
