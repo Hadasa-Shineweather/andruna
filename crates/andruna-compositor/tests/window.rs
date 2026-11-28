@@ -544,6 +544,7 @@ fn app_user_model_id_icon_and_focus() {
     c.close(w).unwrap();
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
+}
 
 /// The window's `InputChannel` (ADR 0053) from the compositor thread:
 /// offered on the window channel, taken by the app side, key messages
