@@ -21,8 +21,10 @@ administrator rights). Steps, each timed and recorded:
     SHA-256); checks Start menu shortcuts, "Installed apps" entries and the
     dex2oat output.
  5. Runs org.andruna.e2e.Main from the installed package with the
-    installed andruna-app (JIT and AOT), and starts the package through
-    andruna-launch (StartPackage).
+    installed andruna-app (JIT and AOT); starts the APK through andruna-launch
+    (refused with a reason until the framework is in the runtime); starts the
+    same Main as a main-class program that sysd runs as andruna-app in its
+    AppContainer.
  6. Screenshots of the manager (library and app page, English and Hebrew)
     into -ScreenshotDir. The installed manager's window is captured with
     PrintWindow; on a locked session (where that gives a blank image) pass
@@ -373,7 +375,7 @@ try {
 
     # 3. The install.
     Test-Step 'runtime files' {
-        foreach ($f in 'andruna-sysd.exe', 'andruna-launch.exe', 'andruna-app.exe', 'angle\libEGL.dll', 'angle\libGLESv2.dll',
+        foreach ($f in 'andruna-sysd.exe', 'andruna-launch.exe', 'andruna-app.exe', 'angle\libEGL.dll', 'angle\libGLESv2.dll', 'gles\libEGL.so', 'gles\libGLESv2.so',
             'art\lib64\libart.so', 'art\bin\dex2oat', 'art\javalib\core-oj.jar', 'THIRD_PARTY_NOTICES.txt') {
             if (-not (Test-Path (Join-Path $InstallDir $f))) { throw "$f is missing" }
         }
@@ -504,17 +506,50 @@ try {
             "$line"
         }
     }
-    Test-Step 'StartPackage through andruna-launch' {
+    # An APK starts through the framework entry. Until the framework is in
+    # the runtime, sysd's app host refuses it with a reason; the step
+    # passes on a start or on that refusal and records which one it was.
+    Test-Step 'StartPackage of the installed APK (andruna-launch)' {
         $p = Start-Process $launchExe -ArgumentList '--quiet', 'org.andruna.e2e' -Wait -PassThru
-        if ($p.ExitCode -ne 0) { throw "andruna-launch exit code $($p.ExitCode)" }
-        Start-Sleep -Seconds 1
-        $s = Invoke-SysdStatus $script:conn
-        $hosts = @(Get-CimInstance Win32_Process -Filter "Name='andruna-sysd.exe' OR Name='andruna-app.exe'" |
-                Where-Object { $_.CommandLine -match 'org\.andruna\.e2e' })
-        $kind = if ($hosts | Where-Object { $_.CommandLine -match '--host' }) { 'the placeholder host (andruna-sysd --host)' }
-            elseif ($hosts) { 'andruna-app' } else { 'no host process found' }
-        "exit 0, sysd reports $($s.Hosts) host(s): $kind"
+        if ($p.ExitCode -eq 0) {
+            $s = Invoke-SysdStatus $script:conn
+            return "started: andruna-launch exit 0, sysd reports $($s.Hosts) host(s)"
+        }
+        if ($p.ExitCode -ne 3) { throw "andruna-launch exit code $($p.ExitCode)" }
+        $why = try { Invoke-SysdStartPackage $script:conn 'org.andruna.e2e' | Out-Null; 'started on retry' } catch { $_.Exception.Message }
+        if ($why -notmatch '(?i)framework') { throw "refused for another reason: $why" }
+        "refused, as expected while the framework is not in the runtime (andruna-launch exit 3): $why"
     }
+
+    # A main-class program (sysd's record store, apps/store.rs) runs in
+    # sysd's real app host: andruna-app in the package's AppContainer.
+    $cliPkg = 'org.andruna.e2e.cli'
+    Test-Step "StartPackage of a main-class program in its AppContainer ($cliPkg)" {
+        $appDir = Get-AppDir $cliPkg
+        New-Item -ItemType Directory -Force $appDir, (Join-Path $DataRoot 'system\packages') | Out-Null
+        Copy-Item (Join-Path $PSScriptRoot 'fixture\e2e.apk') (Join-Path $appDir 'e2e.jar')
+        $salt = -join ((1..16) | ForEach-Object { '{0:x2}' -f (Get-Random -Maximum 256) })
+        $record = "salt=$salt`ncode=e2e.jar`nmain=org.andruna.e2e.Main`nargs=from;sysd`nmode=jit`n"
+        [IO.File]::WriteAllText((Join-Path $DataRoot "system\packages\$cliPkg.txt"), $record)
+        $log = Join-Path $DataRoot 'logs\sysd.log'
+        $before = @(Get-Content $log).Count
+        $r = Invoke-SysdStartPackage $script:conn $cliPkg
+        $deadline = (Get-Date).AddSeconds(60)
+        $out = $null
+        $exited = $null
+        while ((Get-Date) -lt $deadline -and -not $exited) {
+            Start-Sleep -Milliseconds 500
+            $new = @(Get-Content $log | Select-Object -Skip $before)
+            $out = $new | Where-Object { $_ -match 'andruna-e2e:' } | Select-Object -First 1
+            $exited = $new | Where-Object { $_ -match 'event=host_exited' -and $_ -match "pid=$($r.HostPid)\b" } | Select-Object -First 1
+        }
+        if (-not $exited) { throw "host $($r.HostPid) did not exit within 60 s" }
+        if (-not $out) { throw "no output from the program; host: $exited" }
+        $code = if ($exited -match 'code=(\S+)') { $Matches[1] } else { '?' }
+        "host pid $($r.HostPid) (andruna-app in the AppContainer), exit $code; output: $(($out -replace '^.*?(andruna-e2e:)', '$1').Trim())"
+    }
+    Remove-Item -Force (Join-Path $DataRoot "system\packages\$cliPkg.txt") -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force (Get-AppDir $cliPkg), (Join-Path $DataRoot "data\$cliPkg") -ErrorAction SilentlyContinue
 
     # 6. Screenshots of the manager with the installed apps.
     foreach ($lang in @(@('english', 'en'), @('hebrew', 'he'))) {

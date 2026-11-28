@@ -17,8 +17,11 @@ Builds the Andruna installer (ADR 0017).
    or out\guest\<arch>\art-root. ANGLE's libEGL.dll and libGLESv2.dll (ADR
    0029) are staged in angle\ from -AngleDirX64 / -AngleDirArm64,
    ANDRUNA_ANGLE_DIR_X64 / ANDRUNA_ANGLE_DIR_ARM64 or out\angle\<arch>\bin
-   and signed with the rest. -BuildRuntime builds a missing ART root
-   (aosp/tools/build_guest.py) or ANGLE build (cargo xtask angle-build).
+   and signed with the rest; andruna-gles's guest stubs (ADR 0048) in gles\
+   from -GlesDirX64 / -GlesDirArm64, ANDRUNA_GLES_DIR_X64 /
+   ANDRUNA_GLES_DIR_ARM64 or out\gles\<arch>\guest. -BuildRuntime builds a
+   missing ART root (aosp/tools/build_guest.py), ANGLE build (cargo xtask
+   angle-build) or stub set (crates/andruna-gles/tools/build_guest.py).
    A missing or incomplete one fails the build; -NoRuntime builds an
    installer without the runtime (manager, sysd and launcher only).
 3. Publishes Andruna.Manager self-contained for each architecture and stages
@@ -55,7 +58,9 @@ param(
     [string] $ArtRootX64,
     [string] $ArtRootArm64,
     [string] $AngleDirX64,
-    [string] $AngleDirArm64
+    [string] $AngleDirArm64,
+    [string] $GlesDirX64,
+    [string] $GlesDirArm64
 )
 
 $ErrorActionPreference = 'Stop'
@@ -301,6 +306,44 @@ function Resolve-AngleDir([string] $A) {
     $dir
 }
 
+# andruna-gles's guest stub libraries (ADR 0048), ELF for the guest.
+$GlesStubs = @('libEGL.so', 'libGLESv1_CM.so', 'libGLESv2.so', 'libGLESv3.so', 'libandruna_window.so')
+
+function Get-GlesProblem([string] $Dir, [string] $A) {
+    foreach ($s in $GlesStubs) {
+        $p = Join-Path $Dir $s
+        if (-not (Test-Path $p)) { return "$p does not exist" }
+        $b = [byte[]]::new(20)
+        $fs = [IO.File]::OpenRead($p)
+        try { [void]$fs.Read($b, 0, 20) } finally { $fs.Dispose() }
+        if ($b[0] -ne 0x7f -or [BitConverter]::ToUInt16($b, 18) -ne $ElfMachine[$A]) { return "$p is not an ELF file for $A" }
+    }
+    $null
+}
+
+function Resolve-GlesDir([string] $A) {
+    $given = if ($A -eq 'x64') { $GlesDirX64 } else { $GlesDirArm64 }
+    $envName = "ANDRUNA_GLES_DIR_$($A.ToUpperInvariant())"
+    $fromEnv = [Environment]::GetEnvironmentVariable($envName)
+    $dir = if ($given) { $given } elseif ($fromEnv) { $fromEnv } else { Join-Path $Repo "out\gles\$A\guest" }
+    $dir = [IO.Path]::GetFullPath($dir)
+    $problem = Get-GlesProblem $dir $A
+    if ($problem -and $BuildRuntime -and -not $given -and -not $fromEnv) {
+        Write-Host "Building the GLES guest stubs for $A ($problem)"
+        Push-Location $Repo
+        try {
+            & python crates/andruna-gles/tools/build_guest.py --arch $A
+            if ($LASTEXITCODE -ne 0) { throw 'crates/andruna-gles/tools/build_guest.py failed' }
+        }
+        finally { Pop-Location }
+        $problem = Get-GlesProblem $dir $A
+    }
+    if ($problem) {
+        throw "No GLES guest stubs for ${A}: $problem. Build them with python crates/andruna-gles/tools/build_guest.py --arch $A, pass -BuildRuntime, point -GlesDir$(if ($A -eq 'x64') { 'X64' } else { 'Arm64' }) or $envName at them, or pass -NoRuntime."
+    }
+    $dir
+}
+
 function Get-DirSize([string] $Dir) {
     $s = (Get-ChildItem $Dir -Recurse -File | Measure-Object Length -Sum).Sum
     if ($s) { [int64]$s } else { [int64]0 }
@@ -332,6 +375,8 @@ if (-not $NoRuntime) {
     foreach ($a in $Arch) { $artRoots[$a] = Resolve-ArtRoot $a }
     $angleDirs = @{}
     foreach ($a in $Arch) { $angleDirs[$a] = Resolve-AngleDir $a }
+    $glesDirs = @{}
+    foreach ($a in $Arch) { $glesDirs[$a] = Resolve-GlesDir $a }
 }
 $sizes = @()
 
@@ -383,6 +428,13 @@ foreach ($a in $Arch) {
         # Ours: signed below when they are not yet, and checked with the rest.
         if (-not $Unsigned) { foreach ($d in $AngleDlls) { $signedOwn += Join-Path $angleStage $d } }
         Write-Host "  ANGLE ($a): $($angleDirs[$a])"
+        # The guest GLES stubs (ELF, not Authenticode-signed), debug sections stripped.
+        $glesStage = Join-Path $stage 'gles'
+        New-Item -ItemType Directory -Force $glesStage | Out-Null
+        $stubs = foreach ($s in $GlesStubs) { Copy-Item (Join-Path $glesDirs[$a] $s) $glesStage; Join-Path $glesStage $s }
+        & (Join-Path $llvmMingw 'bin\llvm-strip.exe') --strip-debug @stubs
+        if ($LASTEXITCODE -ne 0) { throw "llvm-strip failed in $glesStage" }
+        Write-Host "  GLES guest stubs ($a): $($glesDirs[$a])"
     }
 
     if (-not $Unsigned) {

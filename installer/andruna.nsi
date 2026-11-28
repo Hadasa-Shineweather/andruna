@@ -150,8 +150,9 @@ Section "Andruna"
   ; Files of the matching architecture. Slots filled by build.ps1:
   ;   Andruna.Manager.exe and its runtime   (always)
   ;   andruna-sysd.exe, andruna-launch.exe
-  ;   andruna-app.exe and art\              (RUNTIME: the guest ART root,
-  ;                                          no boot image)
+  ;   andruna-app.exe, art\, angle\, gles\  (RUNTIME: the guest ART root
+  ;                                          without boot image, ANGLE, the
+  ;                                          guest GLES stubs)
   ${If} ${IsNativeARM64}
     !ifdef STAGE_ARM64
       File /r "${STAGE_ARM64}\*.*"

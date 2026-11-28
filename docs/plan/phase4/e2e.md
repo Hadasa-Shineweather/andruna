@@ -9,13 +9,13 @@ Owner: `installer/`, `tests/e2e/`. Decision: [ADR 0043](../../decisions/0043-run
 | Goal | Status |
 | --- | --- |
 | Installer carries `andruna-app.exe` (signed) and the guest ART root per architecture | Done: `art\` with `lib64`, `bin`, `javalib` (core-oj, core-libart, core-icu4j, Bouncy Castle, Conscrypt), `icu`, `tzdata`; DWARF stripped, `.symtab` kept |
-| ANGLE in the installer | Done: `angle\libEGL.dll`, `angle\libGLESv2.dll`, signed with the rest |
+| ANGLE and the guest GLES stubs in the installer | Done: `angle\libEGL.dll`, `angle\libGLESv2.dll` (signed with the rest) and `gles\` (`libEGL.so`, `libGLESv1_CM.so`, `libGLESv2.so`, `libGLESv3.so`, `libandruna_window.so`; ELF, not Authenticode-signed) as ADR 0048 lays out |
 | Boot image at install or first run (decided, measured) | At install, on the user's PC, by `andruna-sysd --prepare-runtime`; sysd repeats a missing one in the background at start (ADR 0043) |
 | `andrunaRuntime` ACE on the runtime files | Set by the same step on the install folder (inheritable); checked on the boot image |
-| Build pipeline collects or builds the ART root, honest failure | `installer/build.ps1`: given folders, `ANDRUNA_ART_ROOT_<ARCH>` / `ANDRUNA_ANGLE_DIR_<ARCH>`, or `out\...`; `-BuildRuntime` builds a missing one; checks completeness and ELF/PE machine; fails with the command to run |
+| Build pipeline collects or builds the ART root, honest failure | `installer/build.ps1`: given folders, `ANDRUNA_ART_ROOT_<ARCH>` / `ANDRUNA_ANGLE_DIR_<ARCH>` / `ANDRUNA_GLES_DIR_<ARCH>`, or `out\...`; `-BuildRuntime` builds a missing one; checks completeness and ELF/PE machine; fails with the command to run |
 | Installer size recorded | Below |
 | E2E test, scripted and repeatable | `tests/e2e/run.ps1`: every step passes on x64 (below) |
-| CI builds the installer with the runtime for both architectures | `.github/workflows/installer.yml`: ART roots (arm64 cross-built), ANGLE, unsigned installer as an artifact |
+| CI builds the installer with the runtime for both architectures | `.github/workflows/installer.yml`: ART roots (arm64 cross-built), ANGLE, GLES stubs, unsigned installer as an artifact; green on run 46090425548 (168.5 MiB, before the GLES stubs) |
 
 ## Inputs of the local build
 
@@ -27,34 +27,42 @@ Owner: `installer/`, `tests/e2e/`. Decision: [ADR 0043](../../decisions/0043-run
   were bit-identical to the collected ones.
 - ANGLE x64 and arm64: the GLES track's build (`out\angle\<arch>\bin`),
   same glue as main.
+- GLES guest stubs x64 and arm64: built here with
+  `crates/andruna-gles/tools/build_guest.py` (Khronos headers from the
+  GLES track's ANGLE checkout).
 - arm64 ART root: the `art-root-arm64` artifact of the Installer CI
-  workflow (cross-built on x64 from this branch).
+  workflow (cross-built on x64 from this branch). The x64 ART root CI
+  built from scratch in the same run is 344.5 MiB as built and 72.8 MiB
+  staged, the same as the collected one.
 
-## Sizes (x64 installer, 2026-11-28)
+## Sizes (2026-11-28)
 
 | | Size |
 | --- | ---: |
 | ART root as built (x64, Conscrypt and tzdata, no boot image) | 344.7 MiB |
 | ART root staged (debug sections stripped) | 72.8 MiB |
-| Staged x64 folder (manager self-contained, sysd, launcher, andruna-app, art, angle) | 275.7 MiB |
+| ART root as built / staged (arm64) | 367.5 MiB / 74.8 MiB |
+| Staged folder (manager self-contained, sysd, launcher, andruna-app, art, angle, gles) | x64 282.7 MiB, arm64 296.0 MiB |
+| **Final installer, x64 and arm64, signed** | **171.1 MiB** |
 | Installer, x64 only | 98.8 MiB |
-| Installed (x64, with the boot image) | 321.2 MiB |
+| Installed (x64, with the boot image) | 328.2 MiB |
 | Boot image written at install (x64, 15 files) | 45.4 MiB |
 | Installer before this work (x64 and arm64, no runtime) | 113.0 MiB |
 
-The two-architecture installer is recorded under "Final installer".
+The final installer is `C:\dev\andruna\out\installer\Andruna-0.1.0-setup-arm64-x64.exe`.
 
 ## Times (x64, Intel Core Ultra 7 258V, Windows 11 Pro 10.0.26300)
 
 | | Time |
 | --- | ---: |
-| dex2oat of the boot image at install (sysd log, 3 runs) | 1.5 s, 2.3 s, 2.7 s |
-| Silent install, whole (3 runs) | 8.4 s, 65.0 s, 14.3 s |
+| dex2oat of the boot image at install (sysd log, 4 runs) | 1.5 s, 2.3 s, 2.7 s, 2.5 s |
+| Silent install, whole (4 runs; the last one is the two-architecture installer) | 8.4 s, 65.0 s, 14.3 s, 15.6 s |
 | `andrunaRuntime` grant on the install folder | 4 ms |
 | Install of e2e.apk (dex2oat included) | 0.4 to 0.6 s |
 | Install of the fixture APK | 0.8 to 1.7 s |
 | Install of Binary Eye 1.76.1 (7.2 MiB, 12.6 MiB odex) | 1.2 to 1.3 s |
-| `org.andruna.e2e.Main` from the installed package, process start to exit | 0.25 to 0.3 s |
+| `org.andruna.e2e.Main` from the installed package, process start to exit | 0.25 to 0.4 s |
+| The same program started by sysd in its AppContainer, StartPackage to the host's exit in the log | 0.7 s |
 | Silent uninstall of Andruna | 4.1 to 13.6 s |
 
 The 65 s install and a 55 s package install in the same run are the
@@ -64,7 +72,8 @@ the other runs took seconds.
 
 ## What works end to end (x64, this PC)
 
-`tests/e2e/run.ps1`, last run 2026-11-28, all 41 steps pass:
+`tests/e2e/run.ps1`, last run 2026-11-28 with the final two-architecture
+installer, all 37 steps pass:
 
 1. The signed installer installs silently into a separate folder; the
    runtime files are there; the boot image is written at install; the
@@ -81,9 +90,14 @@ the other runs took seconds.
 4. Java code from an installed package runs: the installed `andruna-app`
    runs `org.andruna.e2e.Main` from `%LOCALAPPDATA%\Andruna\app\org.andruna.e2e\base.apk`
    with the JIT and as AOT code (`fib(27)=196418`, exit 0).
-5. `andruna-launch org.andruna.e2e` succeeds (StartPackage): on main the
-   host is still the placeholder (`andruna-sysd --host`), so no app code
-   runs in it; real app processes come with the app lifecycle work.
+5. StartPackage reaches sysd's real app host: a main-class program
+   (sysd's record store, `org.andruna.e2e.Main` from `e2e.apk`) starts as
+   `andruna-app` in its own AppContainer, prints through sysd's log
+   (`andruna-e2e: fib(27)=196418 ... args: from sysd`) and exits 0. The
+   installed APK itself is refused with sysd's honest reason ("the
+   framework entry is not available: framework.jar is not part of this
+   runtime"); `andruna-launch` exits 3. That changes when the framework
+   is in the runtime.
 6. The manager shows the installed apps: screenshots of the library and
    the app page in English and Hebrew (rendered by a Debug build of the
    manager against the installed sysd and the real data, since the
@@ -119,14 +133,13 @@ the other runs took seconds.
 - arm64: the installer carries the arm64 runtime (built in CI), but the
   end-to-end test ran only on this x64 PC; the arm64 boot image at install
   is not measured.
-- A real app process: StartPackage reaches the placeholder host; the
-  framework, `app_process` and the window come with the app lifecycle and
-  framework tracks. The e2e step will check `andruna-app` once sysd starts
-  it.
-- AppContainer: the packages' profiles and directory security are created
-  at install and the runtime grant is checked, but no app code ran inside
-  a container in this test (S7 and `crates/andruna-sysd/tests/appcontainer.rs`
-  cover that path).
+- An APK's activity: refused until the framework is in the runtime (step
+  5); no window, no GL in this test (ANGLE and the stubs are installed but
+  not exercised).
+- libbinder and servicemanager (the guest binder stage) are not in the
+  installer: sysd starts servicemanager only when a `system\` root and
+  `andruna-elf.exe` are next to it, which the installer does not carry
+  yet.
 - Debug symbols are not shipped; a symbol archive per release is a
   follow-up (ADR 0043).
 - The installer UI (non-silent) was not driven by the test; the
@@ -141,9 +154,9 @@ the other runs took seconds.
 
 ```powershell
 $env:ANDRUNA_SIGN_THUMBPRINT = '<thumbprint>'
-powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Arch x64
+powershell -ExecutionPolicy Bypass -File installer\build.ps1   # x64 and arm64; -Arch x64 for one
 dotnet build ui\src\Andruna.Manager -r win-x64      # only for screenshots on a locked session
-powershell -ExecutionPolicy Bypass -File tests\e2e\run.ps1 `
+powershell -ExecutionPolicy Bypass -File tests\e2e\run.ps1 -Thumbprint $env:ANDRUNA_SIGN_THUMBPRINT `
     -ManagerSnapshotExe ui\src\Andruna.Manager\bin\x64\Debug\net10.0-windows10.0.26100.0\win-x64\Andruna.Manager.exe
 ```
 

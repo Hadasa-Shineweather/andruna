@@ -1,7 +1,7 @@
 # The installer with the runtime (installer/README.md, ADR 0043): the guest
 # ART root of each architecture (arm64 cross-built on x64, as in the ART
-# arm64 workflow, whose cache it shares), ANGLE's DLLs for each
-# architecture (as in the GLES workflow, same cache), then one unsigned
+# arm64 workflow, whose cache it shares), ANGLE's DLLs and the guest GLES
+# stubs for each architecture (as in the GLES workflow, same cache), then one unsigned
 # installer for x64 and arm64. Signing needs the maintainer's certificate and
 # is done on the release machine; the end-to-end test (tests/e2e) runs
 # there too, because it installs into the user's profile.
@@ -177,8 +177,8 @@ jobs:
           path: out/angle/${{ matrix.arch }}
           key: angle-build-${{ matrix.arch }}-${{ hashFiles('aosp/aosp.lock', 'aosp/angle/**', 'xtask/src/angle.rs', 'xtask/src/toolchain.rs') }}
 
+      # The sources also give the Khronos headers for the guest GLES stubs.
       - name: Restore ANGLE sources
-        if: steps.angle-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -186,13 +186,28 @@ jobs:
             third_party/aosp/external/zlib
           key: angle-src-${{ hashFiles('aosp/aosp.lock') }}
 
-      - name: Build ANGLE
-        if: steps.angle-cache.outputs.cache-hit != 'true'
+      - name: Fetch ANGLE sources
         run: |
           cargo xtask fetch --project external/angle --project external/zlib
           if ($LASTEXITCODE -ne 0) { throw "fetch failed" }
+
+      - name: Build ANGLE
+        if: steps.angle-cache.outputs.cache-hit != 'true'
+        run: |
           cargo xtask angle-build --arch ${{ matrix.arch }}
           if ($LASTEXITCODE -ne 0) { throw "ANGLE build failed" }
+
+      - name: GLES guest stubs
+        run: |
+          python crates/andruna-gles/tools/build_guest.py --arch ${{ matrix.arch }}
+          if ($LASTEXITCODE -ne 0) { throw "GLES guest stub build failed" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gles-${{ matrix.arch }}
+          path: |
+            out/gles/${{ matrix.arch }}/guest/*.so
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
         with:
@@ -259,12 +274,21 @@ jobs:
         with:
           name: angle-arm64
           path: out/ci/angle/arm64
+      - uses: actions/download-artifact@v4
+        with:
+          name: gles-x64
+          path: out/ci/gles/x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: gles-arm64
+          path: out/ci/gles/arm64
 
       - name: Installer
         run: >
           ./installer/build.ps1 -Unsigned
           -ArtRootX64 out/ci/art-root/x64 -ArtRootArm64 out/ci/art-root/arm64
           -AngleDirX64 out/ci/angle/x64 -AngleDirArm64 out/ci/angle/arm64
+          -GlesDirX64 out/ci/gles/x64 -GlesDirArm64 out/ci/gles/arm64
           *>&1 | Tee-Object out/installer-build.txt
 
       - name: Summary

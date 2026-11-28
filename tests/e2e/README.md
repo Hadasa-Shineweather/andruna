@@ -57,7 +57,11 @@ manager's fixture APK and Binary Eye 1.76.1 from F-Droid (pinned SHA-256,
 cached in `.cache\e2e`); dex2oat output, Start menu shortcut and
 Installed apps entry per package; ListPackageInfo in Hebrew;
 `org.andruna.e2e.Main` from the installed `base.apk` with the installed
-`andruna-app` (JIT and AOT); StartPackage through `andruna-launch`;
+`andruna-app` (JIT and AOT); StartPackage of the APK through
+`andruna-launch` (a start, or sysd's refusal while the framework is not in
+the runtime, with its reason); StartPackage of a main-class program
+(sysd's record store) that sysd runs as `andruna-app` in its AppContainer,
+checked through its output in `sysd.log`;
 manager screenshots (library and app page, English and Hebrew); uninstall
 of each package (files, data, shortcut, entry gone); one package installed
 again and left for the Andruna uninstaller; Andruna's silent uninstall and

@@ -62,13 +62,13 @@ the runtime ([ADR 0043](../docs/decisions/0043-runtime-in-the-installer-and-boot
 | --- | --- |
 | `andruna-app.exe` | `target\<triple>\release\`, like sysd and the launcher |
 | `art\` (`lib64`, `bin`, `javalib`, `icu`, and `tzdata` when built) | the guest ART root: `-ArtRootX64` / `-ArtRootArm64`, else `ANDRUNA_ART_ROOT_X64` / `ANDRUNA_ART_ROOT_ARM64`, else `out\guest\<arch>\art-root` (`python aosp/tools/build_guest.py --arch <arch> sysroot builtins bionic libcxx aosp art`, after `cargo xtask fetch`, `cargo xtask patch` and `python spikes/s1/java/build_boot.py`; arm64 is cross-built on x64) |
-| `angle\libEGL.dll`, `angle\libGLESv2.dll` | ANGLE ([ADR 0029](../docs/decisions/0029-angle-build-cmake-llvm-mingw.md)): `-AngleDirX64` / `-AngleDirArm64`, else `ANDRUNA_ANGLE_DIR_X64` / `ANDRUNA_ANGLE_DIR_ARM64`, else `out\angle\<arch>\bin` (`cargo xtask angle-build --arch <arch>`) |
+| `angle\`, `gles\` | ANGLE's DLLs ([ADR 0029](../docs/decisions/0029-angle-build-cmake-llvm-mingw.md)) and andruna-gles's guest stubs (see "Graphics runtime" below): `-AngleDirX64` / `-AngleDirArm64` and `-GlesDirX64` / `-GlesDirArm64`, else `ANDRUNA_ANGLE_DIR_<ARCH>` / `ANDRUNA_GLES_DIR_<ARCH>`, else `out\angle\<arch>\bin` and `out\gles\<arch>\guest` |
 
 The build checks that each ART root has what andruna-app needs and that
-`libart.so` and the DLLs are for the architecture, strips the DWARF
-sections of the ELF files (`llvm-strip --strip-debug`; `.symtab` stays for
-crash reports), leaves out any boot image (`javalib\<isa>\`), and signs
-the ANGLE DLLs with the rest. A missing or incomplete input fails the
+`libart.so`, the stubs and the DLLs are for the architecture, strips the
+DWARF sections of the ELF files (`llvm-strip --strip-debug`; `.symtab`
+stays for crash reports), leaves out any boot image (`javalib\<isa>\`),
+and signs the ANGLE DLLs with the rest. A missing or incomplete input fails the
 build with the command that makes it; `-BuildRuntime` runs those commands
 for a missing one. The build prints the staged sizes and the installer
 size.
