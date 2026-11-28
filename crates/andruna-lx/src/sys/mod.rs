@@ -17,6 +17,7 @@ pub mod sync;
 pub mod sysinfo;
 pub mod thread;
 pub mod time;
+pub mod volume;
 
 use windows::Win32::Foundation::{self as wf, CloseHandle, HANDLE};
 

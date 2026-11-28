@@ -169,13 +169,22 @@ mod tests {
         utimensat(
             dfd,
             Some(b"f"),
-            Some([ts(1_000_000_000, 123_456_789), ts(1_500_000_000, 987_654_321)]),
+            Some([
+                ts(1_000_000_000, 123_456_789),
+                ts(1_500_000_000, 987_654_321),
+            ]),
             0,
         )
         .unwrap();
         let st = fstat(f).unwrap();
-        assert_eq!((st.atime.tv_sec, st.atime.tv_nsec), (1_000_000_000, 123_456_700));
-        assert_eq!((st.mtime.tv_sec, st.mtime.tv_nsec), (1_500_000_000, 987_654_300));
+        assert_eq!(
+            (st.atime.tv_sec, st.atime.tv_nsec),
+            (1_000_000_000, 123_456_700)
+        );
+        assert_eq!(
+            (st.mtime.tv_sec, st.mtime.tv_nsec),
+            (1_500_000_000, 987_654_300)
+        );
         // UTIME_OMIT keeps one, UTIME_NOW sets the other; the descriptor is
         // read-only, as futimens allows for the owner.
         let before = crate::time::clock_gettime(crate::linux::time::CLOCK_REALTIME)
@@ -204,7 +213,10 @@ mod tests {
             Err(Errno::ENOENT)
         );
         assert_eq!(utimensat(AT_FDCWD, None, None, 0), Err(Errno::EFAULT));
-        assert_eq!(utimensat(f, None, None, AT_SYMLINK_NOFOLLOW), Err(Errno::EINVAL));
+        assert_eq!(
+            utimensat(f, None, None, AT_SYMLINK_NOFOLLOW),
+            Err(Errno::EINVAL)
+        );
         // A directory, through AT_EMPTY_PATH.
         utimensat(dfd, Some(b""), Some([ts(5, 0), ts(6, 0)]), AT_EMPTY_PATH).unwrap();
         assert_eq!(fstat(dfd).unwrap().mtime.tv_sec, 6);

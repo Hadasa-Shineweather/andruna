@@ -410,6 +410,12 @@ fn stat_line(pid: u32, tid: u32) -> SysResult<Vec<u8>> {
     Ok(s.into_bytes())
 }
 
+/// The device number of `/proc` files (`proc` is the 22nd anonymous
+/// device, `0:22`); the property area reports it too.
+pub fn stat_dev() -> u64 {
+    0x16
+}
+
 /// `stat` of a node.
 pub fn stat(n: &Node) -> StatData {
     let (mode, size) = match n {
