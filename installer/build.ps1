@@ -19,9 +19,17 @@ Builds the Andruna installer (ADR 0017).
    ANDRUNA_ANGLE_DIR_X64 / ANDRUNA_ANGLE_DIR_ARM64 or out\angle\<arch>\bin
    and signed with the rest; andruna-gles's guest stubs (ADR 0048) in gles\
    from -GlesDirX64 / -GlesDirArm64, ANDRUNA_GLES_DIR_X64 /
-   ANDRUNA_GLES_DIR_ARM64 or out\gles\<arch>\guest. -BuildRuntime builds a
+   ANDRUNA_GLES_DIR_ARM64 or out\gles\<arch>\guest. The system root sysd
+   starts servicemanager and andruna_inputd from is staged as system\
+   (bin\servicemanager, bin\andruna_inputd, the libraries they need in
+   lib64, the key maps in usr) from -SystemRootX64 / -SystemRootArm64,
+   ANDRUNA_SYSTEM_ROOT_X64 / ANDRUNA_SYSTEM_ROOT_ARM64 or
+   out\guest\<arch>\system-root (the guest farm's input stage), with
+   andruna-elf.exe next to sysd. -BuildRuntime builds a
    missing ART root (aosp/tools/build_guest.py), ANGLE build (cargo xtask
-   angle-build) or stub set (crates/andruna-gles/tools/build_guest.py).
+   angle-build), stub set (crates/andruna-gles/tools/build_guest.py) or
+   system root (aosp/tools/build_guest.py input). The guest farm has all of
+   them: cargo xtask fetch-guest --stage art,angle,gles,input --arch <arch>.
    A missing or incomplete one fails the build; -NoRuntime builds an
    installer without the runtime (manager, sysd and launcher only).
 3. Publishes Andruna.Manager self-contained for each architecture and stages
@@ -70,6 +78,8 @@ param(
     [string] $AngleDirArm64,
     [string] $GlesDirX64,
     [string] $GlesDirArm64,
+    [string] $SystemRootX64,
+    [string] $SystemRootArm64,
     [string] $SymbolsDir
 )
 
@@ -89,7 +99,8 @@ $TimestampUrl = 'http://timestamp.digicert.com'
 $RustTriples = @{ x64 = 'x86_64-pc-windows-gnullvm'; arm64 = 'aarch64-pc-windows-gnullvm' }
 # Rust executables the installer carries; the build fails when one is missing.
 $RustBinaries = @('andruna-sysd.exe', 'andruna-launch.exe')
-if (-not $NoRuntime) { $RustBinaries += 'andruna-app.exe' }
+# andruna-elf runs the system root's programs (servicemanager, andruna_inputd).
+if (-not $NoRuntime) { $RustBinaries += 'andruna-app.exe', 'andruna-elf.exe' }
 # ELF e_machine of each architecture's guest code.
 $ElfMachine = @{ x64 = 62; arm64 = 183 }
 # What andruna-app needs in the ART root (crates/andruna-app/src/layout.rs:
@@ -368,6 +379,96 @@ function Resolve-GlesDir([string] $A) {
     $dir
 }
 
+# The system root (crates/andruna-sysd/src/binder.rs, input.rs): the
+# programs sysd starts and what they need. The test programs of the binder
+# and input stages stay out.
+$SystemPrograms = @('servicemanager', 'andruna_inputd')
+$SystemRequired = @('bin\servicemanager', 'bin\andruna_inputd', 'lib64\libbinder.so', 'lib64\libinput.so', 'lib64\libc.so',
+    'usr\keychars\Generic.kcm', 'usr\keylayout\Generic.kl')
+
+function Get-SystemRootProblem([string] $Dir, [string] $A) {
+    if (-not (Test-Path $Dir)) { return "$Dir does not exist" }
+    $missing = @($SystemRequired | Where-Object { -not (Test-Path (Join-Path $Dir $_)) })
+    if ($missing.Count -gt 0) { return "$Dir is incomplete; missing: $($missing -join ', ')" }
+    foreach ($p in $SystemPrograms) {
+        $b = [byte[]]::new(20)
+        $fs = [IO.File]::OpenRead((Join-Path $Dir "bin\$p"))
+        try { [void]$fs.Read($b, 0, 20) } finally { $fs.Dispose() }
+        if ($b[0] -ne 0x7f -or [BitConverter]::ToUInt16($b, 18) -ne $ElfMachine[$A]) { return "$Dir\bin\$p is not an ELF file for $A" }
+    }
+    $null
+}
+
+function Resolve-SystemRoot([string] $A) {
+    $given = if ($A -eq 'x64') { $SystemRootX64 } else { $SystemRootArm64 }
+    $envName = "ANDRUNA_SYSTEM_ROOT_$($A.ToUpperInvariant())"
+    $fromEnv = [Environment]::GetEnvironmentVariable($envName)
+    $dir = if ($given) { $given } elseif ($fromEnv) { $fromEnv } else { Join-Path $Repo "out\guest\$A\system-root" }
+    $dir = [IO.Path]::GetFullPath($dir)
+    $problem = Get-SystemRootProblem $dir $A
+    if ($problem -and $BuildRuntime -and -not $given -and -not $fromEnv) {
+        Write-Host "Building the system root for $A ($problem)"
+        Push-Location $Repo
+        try {
+            if (-not (Test-Path 'out\host\x64\bin\aidl.exe')) {
+                & python aosp/tools/build_host.py --arch x64 aidl
+                if ($LASTEXITCODE -ne 0) { throw 'aosp/tools/build_host.py aidl failed' }
+            }
+            $env:ANDRUNA_AIDL = Join-Path $Repo 'out\host\x64\bin\aidl.exe'
+            & python aosp/tools/build_guest.py --arch $A sysroot builtins bionic libcxx input
+            if ($LASTEXITCODE -ne 0) { throw "aosp/tools/build_guest.py --arch $A input failed" }
+        }
+        finally { Pop-Location }
+        $problem = Get-SystemRootProblem $dir $A
+    }
+    if ($problem) {
+        throw "No usable system root for ${A}: $problem. Fetch it (cargo xtask fetch-guest --stage input --arch $A), build it (python aosp/tools/build_guest.py --arch $A sysroot builtins bionic libcxx input), pass -BuildRuntime, point -SystemRoot$(if ($A -eq 'x64') { 'X64' } else { 'Arm64' }) or $envName at one, or pass -NoRuntime."
+    }
+    $dir
+}
+
+# The DT_NEEDED closure of the system programs inside the system root's
+# lib64 (the libraries the loader opens for them).
+function Get-SystemLibraries([string] $Dir, [string] $LlvmMingw) {
+    $readelf = Join-Path $LlvmMingw 'bin\llvm-readelf.exe'
+    $lib64 = Join-Path $Dir 'lib64'
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $queue = [Collections.Generic.Queue[string]]::new()
+    foreach ($p in $SystemPrograms) { $queue.Enqueue((Join-Path $Dir "bin\$p")) }
+    while ($queue.Count -gt 0) {
+        $f = $queue.Dequeue()
+        $out = & $readelf --needed-libs $f
+        if ($LASTEXITCODE -ne 0) { throw "llvm-readelf failed on $f" }
+        $needed = @($out | ForEach-Object { if ($_ -match '^\s+(\S+\.so[.\d]*)\s*$') { $Matches[1] } })
+        foreach ($n in $needed) {
+            $p = Join-Path $lib64 $n
+            if (-not (Test-Path $p)) { throw "$f needs $n, which is not in $lib64" }
+            if ($seen.Add($n)) { $queue.Enqueue($p) }
+        }
+    }
+    @($seen | Sort-Object)
+}
+
+# Stages the system root as <stage>\system: the system programs, their
+# libraries and the key maps; DWARF to the symbol directory, debug sections
+# stripped.
+function Copy-SystemRoot([string] $Src, [string] $Dst, [string] $SymDir, [string] $Stage, [string] $LlvmMingw) {
+    foreach ($d in 'bin', 'lib64') { New-Item -ItemType Directory -Force (Join-Path $Dst $d) | Out-Null }
+    $elf = @()
+    foreach ($p in $SystemPrograms) {
+        Copy-Item (Join-Path $Src "bin\$p") (Join-Path $Dst 'bin')
+        $elf += Join-Path $Dst "bin\$p"
+    }
+    $libs = Get-SystemLibraries $Src $LlvmMingw
+    foreach ($l in $libs) {
+        Copy-Item (Join-Path $Src "lib64\$l") (Join-Path $Dst 'lib64')
+        $elf += Join-Path $Dst "lib64\$l"
+    }
+    Copy-Item -Recurse (Join-Path $Src 'usr') (Join-Path $Dst 'usr')
+    Add-Symbols $SymDir $Stage $elf -Strip
+    Write-Host "  system root: $($SystemPrograms -join ', '); lib64: $($libs -join ', ')"
+}
+
 function Get-DirSize([string] $Dir) {
     $s = (Get-ChildItem $Dir -Recurse -File | Measure-Object Length -Sum).Sum
     if ($s) { [int64]$s } else { [int64]0 }
@@ -401,6 +502,8 @@ if (-not $NoRuntime) {
     foreach ($a in $Arch) { $angleDirs[$a] = Resolve-AngleDir $a }
     $glesDirs = @{}
     foreach ($a in $Arch) { $glesDirs[$a] = Resolve-GlesDir $a }
+    $systemRoots = @{}
+    foreach ($a in $Arch) { $systemRoots[$a] = Resolve-SystemRoot $a }
 }
 $sizes = @()
 
@@ -477,6 +580,11 @@ foreach ($a in $Arch) {
         $stubs = foreach ($s in $GlesStubs) { Copy-Item (Join-Path $glesDirs[$a] $s) $glesStage; Join-Path $glesStage $s }
         Add-Symbols $symDir $stage @($stubs) -Strip
         Write-Host "  GLES guest stubs ($a): $($glesDirs[$a])"
+        # The system root sysd starts servicemanager and andruna_inputd
+        # from (ELF, not Authenticode-signed).
+        Write-Host "Staging the system root ($a): $($systemRoots[$a])"
+        Copy-SystemRoot $systemRoots[$a] (Join-Path $stage 'system') $symDir $stage $llvmMingw
+        Write-Host "  system root ($a): $(Format-MiB (Get-DirSize (Join-Path $stage 'system'))) staged"
     }
 
     if (-not $Unsigned) {
@@ -500,6 +608,7 @@ foreach ($a in $Arch) {
         Arch = $a
         Staged = Format-MiB (Get-DirSize $stage)
         Runtime = if ($NoRuntime) { '-' } else { Format-MiB (Get-DirSize (Join-Path $stage 'art')) }
+        System = if ($NoRuntime) { '-' } else { Format-MiB (Get-DirSize (Join-Path $stage 'system')) }
         Symbols = Format-MiB (Get-Item $zip).Length
     }
 }

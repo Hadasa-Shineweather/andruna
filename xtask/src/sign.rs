@@ -16,7 +16,13 @@ pub const SIGNTOOL_VAR: &str = "ANDRUNA_SIGNTOOL";
 pub const TIMESTAMP_URL: &str = "http://timestamp.digicert.com";
 
 /// The executables of the workspace that ship.
-pub const SHIPPED: &[&str] = &["andruna-sysd.exe", "andruna-launch.exe", "andruna-app.exe"];
+pub const SHIPPED: &[&str] = &[
+    "andruna-sysd.exe",
+    "andruna-launch.exe",
+    "andruna-app.exe",
+    // Runs servicemanager and andruna_inputd for sysd (the system root).
+    "andruna-elf.exe",
+];
 
 const KITS_BIN: &str = r"C:\Program Files (x86)\Windows Kits\10\bin";
 

@@ -113,7 +113,7 @@ FunctionEnd
 ; manager, sysd and the apps it started), so their files can be replaced or
 ; removed. Processes of other users are not touched.
 !macro StopAndruna
-  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Get-Process -Name Andruna.Manager,andruna-sysd,andruna-launch,andruna-app -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like \"$INSTDIR\*\" } | Stop-Process -Force"'
+  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Get-Process -Name Andruna.Manager,andruna-sysd,andruna-launch,andruna-app,andruna-elf -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like \"$INSTDIR\*\" } | Stop-Process -Force"'
   Pop $0
 !macroend
 
@@ -145,6 +145,8 @@ Section "Andruna"
   ; The ART root is replaced as a whole, so that a boot image written for
   ; the previous runtime never stays next to the new one.
   RMDir /r "$INSTDIR\art"
+  ; The system root too, so no library of the previous build stays.
+  RMDir /r "$INSTDIR\system"
   SetOutPath "$INSTDIR"
 
   ; Files of the matching architecture. Slots filled by build.ps1:
@@ -153,6 +155,9 @@ Section "Andruna"
   ;   andruna-app.exe, art\, angle\, gles\  (RUNTIME: the guest ART root
   ;                                          without boot image, ANGLE, the
   ;                                          guest GLES stubs)
+  ;   andruna-elf.exe, system\              (RUNTIME: the system root sysd
+  ;                                          starts servicemanager and
+  ;                                          andruna_inputd from)
   ${If} ${IsNativeARM64}
     !ifdef STAGE_ARM64
       File /r "${STAGE_ARM64}\*.*"
