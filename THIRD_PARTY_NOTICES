@@ -145,6 +145,21 @@ Its license text, including the exception, is added here when it is built.
   followed by the "CLASSPATH" EXCEPTION TO THE GPL), NOTICE, file
   headers. Not built yet.
 
+The AOSP components below are built by aosp/ but do not ship yet (the
+guest binder stage, aosp/guest/binder; the installer does not carry it).
+Their full license texts are added when they ship.
+
+- libcutils, libutils (all of libutils in the guest binder stage),
+  libvndksupport - platform/system/core - Apache-2.0 - libutils/NOTICE,
+  file headers
+- libbinder, libbinder_ndk, libandroid_runtime_lazy, servicemanager
+  (guest binder stage, aosp/guest/binder) - platform/frameworks/native -
+  Apache-2.0 - NOTICE, libs/binder/ndk/NOTICE; the C++ generated from
+  their .aidl files and from five .aidl files of platform/frameworks/base
+  (Apache-2.0)
+- hwbinder headers (compile check of the Binder JNI only) -
+  platform/system/libhwbinder - Apache-2.0 - file headers
+
 The components below are compiled into libEGL.dll and libGLESv2.dll,
 built from AOSP's ANGLE by aosp/angle (cargo xtask angle-build, ADR 0029).
 
