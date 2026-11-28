@@ -4,6 +4,8 @@ mod angle;
 mod aosp;
 mod aosp_build;
 mod build_cmd;
+mod farm;
+mod farm_runs;
 mod sign;
 mod toolchain;
 mod util;
@@ -32,6 +34,27 @@ Commands:
   build [--arch x64|arm64] [--release]
         Build the Rust workspace for <arch>-pc-windows-gnullvm with llvm-mingw.
         The default arch is the host's.
+  farm-key [--stage <name>]... [--arch x64|arm64]... [--commit <rev>] [--material]
+        Print the input key of guest farm stages at a commit (default HEAD;
+        ADR 0059). --material prints what the key is the hash of.
+  farm-plan [--stages a,b|all] [--arches x64,arm64] [--no-reuse] [--github-output]
+        CI: the legs of a farm run (the stages asked for and what they are
+        built from) and, per leg, an earlier run with the same key to reuse.
+  farm-prepare --stage <name>
+        CI: keep only the stage's AOSP projects in third_party/aosp, fetch
+        and patch them.
+  farm-build --stage <name> [--arch x64|arm64]
+        CI: build one farm stage from sources.
+  farm-pack --stage <name> [--arch x64|arm64] --dir <dir> --marker <dir> [--key <key>]
+        CI: copy a stage's outputs and manifest into an artifact directory.
+  farm-summary --dir <dir>
+        CI: print the manifests in <dir> as a table (and to the step summary).
+  fetch-guest [--stage <name>|all]... [--arch x64|arm64] [--run <id> | --branch <name> | --commit <rev>] [--dry-run]
+        Download guest stages built by the farm (default: art, with the
+        sysroot and java stages it is built from) into out/, where
+        aosp/tools/build_guest.py puts them, and verify them against their
+        manifests. Default source: a farm run with the same input key as
+        HEAD, else as the merge base with origin/main. Needs `gh`.
   fetch [--project <path>]... [--lock <file>] [--aosp-dir <dir>]
         Shallow-clone the AOSP projects in aosp/aosp.lock at the pinned tag
         into third_party/aosp/<path>, and verify each commit. Projects that
@@ -177,6 +200,115 @@ fn run(args: &[String]) -> Result<()> {
             opts.finish()?;
             aosp::patch(&sel, &patches_dir, reset, false)
         }
+        "farm-key" => {
+            let stages = opts.values("--stage")?;
+            let mut arches = opts.values("--arch")?;
+            let commit = opts.value("--commit")?.unwrap_or_else(|| "HEAD".into());
+            let material = opts.flag("--material");
+            opts.finish()?;
+            if arches.is_empty() {
+                arches = vec!["x64".into(), "arm64".into()];
+            }
+            let tree = farm::Tree::at(&commit)?;
+            let mut memo = std::collections::BTreeMap::new();
+            for (s, a) in farm_runs::closure(&stages, &arches)? {
+                if material {
+                    print!("{}", farm::key_material(&tree, s, a, &mut memo)?);
+                } else {
+                    println!(
+                        "{:<14} {:<6} {}",
+                        s.name,
+                        a,
+                        farm::key(&tree, s, a, &mut memo)?
+                    );
+                }
+            }
+            Ok(())
+        }
+        "farm-plan" => {
+            let list = |v: Option<String>, d: &str| -> Vec<String> {
+                v.unwrap_or_else(|| d.into())
+                    .split([',', ' '])
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect()
+            };
+            let o = farm_runs::PlanOptions {
+                stages: list(opts.value("--stages")?, "all"),
+                arches: list(opts.value("--arches")?, "x64,arm64"),
+                reuse: !opts.flag("--no-reuse"),
+                github_output: opts.flag("--github-output"),
+            };
+            opts.finish()?;
+            farm_runs::plan(&o)
+        }
+        "farm-prepare" => {
+            let s = farm::stage(&required(opts.value("--stage")?, "--stage")?)?;
+            opts.finish()?;
+            farm::prepare(s)
+        }
+        "farm-build" => {
+            let s = farm::stage(&required(opts.value("--stage")?, "--stage")?)?;
+            let arch = opts.value("--arch")?.unwrap_or_else(|| "x64".into());
+            opts.finish()?;
+            farm::build(s, &arch)
+        }
+        "farm-pack" => {
+            let s = farm::stage(&required(opts.value("--stage")?, "--stage")?)?;
+            let arch = opts.value("--arch")?.unwrap_or_else(|| "x64".into());
+            let dir = PathBuf::from(required(opts.value("--dir")?, "--dir")?);
+            let marker = PathBuf::from(required(opts.value("--marker")?, "--marker")?);
+            let want = opts.value("--key")?;
+            opts.finish()?;
+            let tree = farm::Tree::at("HEAD")?;
+            let key = farm::key(&tree, s, &arch, &mut Default::default())?;
+            if let Some(w) = want
+                && w != key
+            {
+                return Err(Error::msg(format!(
+                    "the key of {} is {key} here, but the plan computed {w}",
+                    s.name
+                )));
+            }
+            farm::pack(s, &arch, &key, &dir, &marker).map(|_| ())
+        }
+        "farm-summary" => {
+            let dir = PathBuf::from(required(opts.value("--dir")?, "--dir")?);
+            opts.finish()?;
+            farm_runs::summary(&dir)
+        }
+        "fetch-guest" => {
+            let stages = opts.values("--stage")?;
+            let arch = match opts.value("--arch")? {
+                Some(a) => build_cmd::Arch::parse(&a)?,
+                None => build_cmd::Arch::host(),
+            };
+            let run = opts.value("--run")?;
+            let branch = opts.value("--branch")?;
+            let commit = opts.value("--commit")?;
+            let dry_run = opts.flag("--dry-run");
+            opts.finish()?;
+            let source = match (run, branch, commit) {
+                (None, None, None) => farm_runs::Source::Default,
+                (Some(r), None, None) => farm_runs::Source::Run(
+                    r.parse()
+                        .map_err(|_| Error::msg(format!("--run `{r}` is not a run id")))?,
+                ),
+                (None, Some(b), None) => farm_runs::Source::Branch(b),
+                (None, None, Some(c)) => farm_runs::Source::Commit(c),
+                _ => {
+                    return Err(Error::msg(
+                        "give at most one of --run, --branch and --commit",
+                    ));
+                }
+            };
+            farm_runs::fetch(&farm_runs::FetchOptions {
+                stages,
+                arch: arch.name().into(),
+                source,
+                dry_run,
+            })
+        }
         "toolchain" => {
             let dir = opts.value("--dir")?.map(PathBuf::from);
             let force = opts.flag("--force");
@@ -191,6 +323,10 @@ fn run(args: &[String]) -> Result<()> {
             "unknown command `{other}`; run `cargo xtask help`"
         ))),
     }
+}
+
+fn required(v: Option<String>, name: &str) -> Result<String> {
+    v.ok_or_else(|| Error::msg(format!("`{name}` is required")))
 }
 
 /// A minimal option parser: `--name value`, `--name=value` and `--flag`.
