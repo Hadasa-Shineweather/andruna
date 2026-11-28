@@ -27,6 +27,13 @@ RuntimeInit needs.
   natives are not registered throws UnsatisfiedLinkError when one is
   called. android.os.Trace uses cutils' atrace (`tracing_atrace.cpp`), which
   reports tracing as off; the perfetto SDK is not built.
+- android.os.Build.VERSION reads two properties ADR 0019's defaults do
+  not set; andruna-lx adds them with the values of this build:
+  `ro.build.version.sdk_full` = `37.0` (SDK 37, minor 0, release 17.0) and
+  `ro.build.version.all_codenames` = `REL` (a release build). Applications
+  see both (Build.VERSION.SDK_INT_FULL, ACTIVE_CODENAMES).
+- The framework's Looper uses Binder (calling identity), so the process
+  needs `/dev/binder`, from sysd's broker.
 - This path is replaced by the zygote/RuntimeInit path once Binder,
   system_server and the module jars RuntimeInit needs exist.
 

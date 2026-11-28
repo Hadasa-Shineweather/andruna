@@ -55,10 +55,16 @@ framework tests of andruna-app with `ANDRUNA_REQUIRE_FRAMEWORK=1`.
 android.os.SystemClock, SystemProperties, MessageQueue, Trace (on atrace,
 which reports tracing off), android.util.Log, EventLog, CharsetUtils,
 android.content.res.AssetManager, ApkAssets, StringBlock, XmlBlock,
-ResourceTimer, Configuration, com.android.internal.os.RuntimeInit,
-ZygoteInit.nativeZygoteInit. Every other class with natives (graphics,
-views, Binder and Parcel, Process, database, media, camera, ...) throws
-UnsatisfiedLinkError when a native is called.
+ResourceTimer, Configuration, android.os.Binder, Parcel, ServiceManager,
+ServiceManagerNative (on the binder stage's libbinder; hwbinder is two
+functions that report no hwbinder thread, `aosp/guest/hwbinder_minimal.cpp`),
+com.android.internal.os.RuntimeInit, ZygoteInit.nativeZygoteInit. Every
+other class with natives (graphics, views, Process, database, media,
+camera, ...) throws UnsatisfiedLinkError when a native is called.
+
+android.os.Looper calls Binder.clearCallingIdentity, so a process that runs
+the framework needs `/dev/binder`: sysd's broker in production, a broker
+the test starts in `crates/andruna-app/tests/run.rs`.
 
 ## Not built (stubs and left-out parts)
 
@@ -71,24 +77,58 @@ UnsatisfiedLinkError when a native is called.
   dependency is missing; such methods throw
   `UnsupportedOperationException("Andruna: not built: ...")`.
 - HIDL interfaces, the perfetto SDK natives, HWUI and every graphics
-  native, libbinder's Java JNI (libbinder exists; the JNI is the next
-  step), RuntimeInit.commonInit.
+  native, RuntimeInit.commonInit.
 
 ## Numbers
 
-Measured on the development machine (Core Ultra 7 258V, 8 threads, other
-builds running in parallel): see the tables below.
+Development machine (Core Ultra 7 258V, 8 threads, 32 GB; several other
+builds running at the same time, memory at times below 3 GB free), x64,
+2026-11-28.
 
 | | |
 | --- | --- |
-| framework.jar | (filled in by the measurement run) |
+| framework.jar | 27,963 classes, 14.3 MB (dex) |
+| framework-location.jar, framework-telecom.jar | 444 classes, 178 KB; 371 classes, 182 KB |
+| framework-res.apk | 37.5 MB |
+| Sources compiled | 6,172 Java and 2,368 AIDL files of the universe, plus generated sources: 28,778 classes before the split into jars |
+| AIDL | 2,368 framework files and the HAL/service AIDL of sources.toml, all compiled (0 skipped) |
+| javac | 6 rounds (5 repair rounds), 336 s in all; whole Java build without framework-res and AIDL generation 468 s |
+| Left out (`repair.py`, report.json "not_built") | 2,762 changes: 2,222 in the three jars (195 classes of framework.jar; 1,376 methods, constructors or types), 540 in compile-only stubs |
+| aconfig | every flag disabled; 37 flag packages of projects not fetched, from their uses |
+| libandroid_runtime.so, libandroidfw.so, andruna_app_process | 3.9 MB, 10.8 MB, 44 KB (with DWARF) |
+| aidl.exe (host) | 4.8 MB |
+| FrameworkBasics run (start, the checks, exit) | about 0.9 s per run, interpreter or JIT (two test runs in 1.7 to 1.9 s with the Binder broker) |
+
+The boot image still covers only the ART module's jars (with Bouncy Castle
+and Conscrypt); the framework's jars run interpreted or JIT-compiled. A
+boot image with framework.jar (dex2oat time, image size) is the next
+measurement.
+
+## Verification
+
+`cargo test -p andruna-app --release --test run framework` with
+`ANDRUNA_REQUIRE_FRAMEWORK=1`: `framework_basics_in_the_interpreter` and
+`framework_basics_with_the_jit_and_the_boot_image` pass (3 runs of 3).
+Each runs `tests/framework/src/FrameworkBasics.java` under
+`andruna-app --framework`: SystemClock.uptimeMillis and elapsedRealtime,
+SystemProperties.get/getInt (`ro.build.version.sdk` = 37) and a missing
+property's default, Log.println and Log.isLoggable (the line reaches the
+logd stand-in on stderr), Looper.prepare, Handler.sendMessage and
+postDelayed (delivered after 52 to 71 ms for 50 ms), and from
+Resources.getSystem() (framework-res.apk): android.R.string.ok ("OK"),
+cancel ("Cancel"), com.android.internal.R.integer.config_shortAnimTime
+(200), the Configuration and DisplayMetrics. The rest of andruna-app's
+tests pass (11 of 11 integration tests).
+
+Not verified: arm64 (the framework jars are architecture independent; the
+natives were not built for arm64), the CI workflow's first run, a boot
+image with the framework.
 
 ## Next steps toward system_server
 
-1. Link libandroid_runtime's Binder JNI (android_util_Binder, Parcel,
-   ServiceManager) against the binder stage's libbinder, with a minimal
-   libhwbinder (selfOrNull, getServingStackPointer), and run Java Binder
-   between two andruna-app processes.
+1. Run Java Binder between two andruna-app processes
+   (aosp/guest/binder/java/BinderEchoTest.java) with sysd's broker and
+   servicemanager.
 2. Build the module jars the framework needs at run time
    (framework-connectivity, framework-statsd, framework-configinfrastructure)
    so RuntimeInit runs and andruna_app_process becomes app_process.
