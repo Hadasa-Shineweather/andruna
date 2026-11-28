@@ -1,6 +1,6 @@
 # 0037 - App host channel and process lifecycle
 
-**Status:** proposed, 2026-11-27
+**Status:** accepted, 2026-11-28
 
 ## Context
 ADR 0035 starts every app process suspended in its package's AppContainer;

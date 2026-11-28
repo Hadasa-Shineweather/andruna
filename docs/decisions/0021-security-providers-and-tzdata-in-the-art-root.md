@@ -1,6 +1,6 @@
 # 0021 - Security providers and time zone data in the ART root
 
-**Status:** proposed, 2026-11-27
+**Status:** accepted, 2026-11-28
 
 ## Context
 On a device the boot class path holds, besides the ART module's core

@@ -1,6 +1,6 @@
 # 0034 - Package file association and app shortcuts
 
-**Status:** proposed, 2026-11-27
+**Status:** accepted, 2026-11-28
 
 ## Context
 P-3 asks that `.apk`, `.apks`, `.xapk` and `.apkm` open with Andruna. The

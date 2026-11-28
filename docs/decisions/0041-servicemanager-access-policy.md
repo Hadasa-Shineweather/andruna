@@ -1,6 +1,6 @@
 # 0041 - servicemanager: access checks on the broker's uid, no SELinux
 
-**Status:** proposed, 2026-11-28
+**Status:** accepted, 2026-11-28
 
 ## Context
 servicemanager (frameworks/native/cmds/servicemanager) asks its `Access`

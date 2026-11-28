@@ -1,6 +1,6 @@
 # 0020 - File modes, umask and resource limits reported by lx
 
-**Status:** proposed, 2026-11-27
+**Status:** accepted, 2026-11-28
 
 ## Context
 Applications read file modes (`stat`, `access`), set them (`chmod`,

@@ -1,6 +1,6 @@
 # 0032 - Surfaces and input between the compositor and app processes
 
-**Status:** proposed, 2026-11-27 (phase 3, andruna-compositor; the
+**Status:** accepted, 2026-11-28
 maintainer delegated the decision and reviews it)
 
 ## Context

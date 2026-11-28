@@ -1,6 +1,6 @@
 # 0040 - Exit status of a process ended by a signal
 
-**Status:** proposed, 2026-11-28
+**Status:** accepted, 2026-11-28
 
 ## Context
 On Linux a process killed by a signal has a wait status that says so

@@ -1,6 +1,6 @@
 # 0033 - The manager bridges notifications and crashes, in the background
 
-**Status:** proposed, 2026-11-27
+**Status:** accepted, 2026-11-28
 
 ## Context
 Android notifications must become Windows notifications (D-14) and a crashed

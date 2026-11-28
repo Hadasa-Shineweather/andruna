@@ -1,6 +1,6 @@
 # 0047 - Surface handshake on the window channel
 
-**Status:** proposed, 2026-11-28 (phase 3, GL in app processes; the
+**Status:** accepted, 2026-11-28
 maintainer delegated the decision and reviews it)
 
 ## Context

@@ -1,6 +1,6 @@
 # 0038 - Boot image view file and adoption by lx
 
-**Status:** proposed, 2026-11-27
+**Status:** accepted, 2026-11-28
 
 ## Context
 ADR 0035 has sysd map the boot image into each suspended app process (S2).

@@ -1,6 +1,6 @@
 # 0036 - AppContainer file access and the channel to sysd
 
-**Status:** proposed, 2026-11-27
+**Status:** accepted, 2026-11-28
 
 ## Context
 A process in an AppContainer reaches a file only if its DACL allows the

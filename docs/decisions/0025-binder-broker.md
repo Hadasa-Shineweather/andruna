@@ -1,6 +1,6 @@
 # 0025 - Binder: a broker in sysd behind a /dev/binder device
 
-**Status:** proposed, 2026-11-27
+**Status:** accepted, 2026-11-28
 
 ## Context
 Android code talks to Binder through `/dev/binder`: `open`, `mmap` of a

@@ -39,15 +39,15 @@ as an ADR and listed here.
 | Adaptation | Status |
 | --- | --- |
 | Freeform resizable windows with real configuration changes | Decided (spec) |
-| Freeform window details: density from the monitor DPI, caption as a caption bar inset, letterbox for non-resizable apps, input devices, positional key codes with the Windows layout as key character map, Back shortcuts | Proposed ([ADR 0031](../decisions/0031-freeform-window-configuration.md)) |
+| Freeform window details: density from the monitor DPI, caption as a caption bar inset, letterbox for non-resizable apps, input devices, positional key codes with the Windows layout as key character map, Back shortcuts | Accepted ([ADR 0031](../decisions/0031-freeform-window-configuration.md)) |
 | A PC camera not marked as rear is reported as front-facing | Proposed |
 | Camera orientation relative to the display, since Windows delivers upright frames | Proposed |
 | Device identity: the PC's real manufacturer and model; Andruna's own brand, product, device and fingerprint | Proposed |
 | microG presented with Google's public signing certificate, only when signed by microG's key | Proposed ([Google services](07-google-services.md)) |
 | Windows accent color as Android's dynamic color source | Proposed |
 | System property defaults (SDK level, ABI, Andruna's brand, product and device) | Accepted ([ADR 0019](../decisions/0019-system-property-defaults.md)) |
-| File modes stored by lx, initial umask 077, resource limits of the real process | Proposed ([ADR 0020](../decisions/0020-lx-file-modes-and-limits.md)) |
-| Kernel identity (`Linux 6.19.0-andruna`, node `localhost`), estimated load average, Android's `RLIMIT_NICE` | Proposed ([ADR 0039](../decisions/0039-lx-kernel-identity.md)) |
+| File modes stored by lx, initial umask 077, resource limits of the real process | Accepted ([ADR 0020](../decisions/0020-lx-file-modes-and-limits.md)) |
+| Kernel identity (`Linux 6.19.0-andruna`, node `localhost`), estimated load average, Android's `RLIMIT_NICE` | Accepted ([ADR 0039](../decisions/0039-lx-kernel-identity.md)) |
 
 ## Review
 

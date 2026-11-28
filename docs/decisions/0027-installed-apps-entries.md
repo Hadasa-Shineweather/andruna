@@ -1,6 +1,6 @@
 # 0027 - Installed Android apps in Windows "Installed apps"
 
-**Status:** proposed, 2026-11-27
+**Status:** accepted, 2026-11-28
 
 ## Context
 Users expect every app on their PC to appear in Windows Settings,

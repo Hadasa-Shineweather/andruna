@@ -1,6 +1,6 @@
 # 0026 - The AIDL compiler as a host build tool, with bison and flex
 
-**Status:** proposed, 2026-11-27
+**Status:** accepted, 2026-11-28
 
 ## Context
 libbinder and servicemanager (frameworks/native) are built from C++

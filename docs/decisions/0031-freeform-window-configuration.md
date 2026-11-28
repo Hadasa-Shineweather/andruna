@@ -1,6 +1,6 @@
 # 0031 - Freeform windows: configuration, caption and input seen by apps
 
-**Status:** proposed, 2026-11-27 (phase 3, andruna-compositor; the
+**Status:** accepted, 2026-11-28
 maintainer delegated the decision and reviews it)
 
 ## Context

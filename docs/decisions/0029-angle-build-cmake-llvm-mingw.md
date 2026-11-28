@@ -1,6 +1,6 @@
 # 0029 - ANGLE: AOSP's copy, D3D11 only, built with CMake and llvm-mingw
 
-**Status:** proposed, 2026-11-27
+**Status:** accepted, 2026-11-28
 
 ## Context
 Guest OpenGL ES and EGL (HWUI, Skia, app GL code) run on ANGLE over

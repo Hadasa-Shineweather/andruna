@@ -1,6 +1,6 @@
 # 0035 - App process start: created suspended in the package's container
 
-**Status:** proposed, 2026-11-27
+**Status:** accepted, 2026-11-28
 
 ## Context
 A process cannot change its AppContainer after it starts (ADR 0007), so a

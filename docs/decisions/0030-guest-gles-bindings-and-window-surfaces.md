@@ -1,6 +1,6 @@
 # 0030 - Guest OpenGL ES and EGL: stub libraries, host thunks, composition swap chains
 
-**Status:** proposed, 2026-11-27
+**Status:** accepted, 2026-11-28
 
 ## Context
 Guest code (HWUI, Skia, app GL code; Android ELF, ADR 0013) calls EGL and

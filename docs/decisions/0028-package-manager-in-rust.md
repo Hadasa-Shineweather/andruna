@@ -1,6 +1,6 @@
 # 0028 - Package manager backend in Rust: dependencies and ABI policy
 
-**Status:** proposed, 2026-11-27
+**Status:** accepted, 2026-11-28
 
 ## Context
 The components spec lets andruna-pkg verify signatures "in Rust or using the

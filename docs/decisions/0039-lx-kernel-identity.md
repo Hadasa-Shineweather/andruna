@@ -1,6 +1,6 @@
 # 0039 - Kernel identity and system figures reported by lx
 
-**Status:** proposed, 2026-11-28
+**Status:** accepted, 2026-11-28
 
 ## Context
 Applications and libraries read the kernel's identity (`uname`,
