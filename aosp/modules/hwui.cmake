@@ -53,7 +53,8 @@ target_link_libraries(libhwui_headers INTERFACE libskia libminikin libutils_full
   hwui_flags_aconfig libgui_flags_aconfig surfaceflinger_flags_aconfig text_flags_aconfig
   view_accessibility_flags_aconfig
   # Generated graphics headers (hwui_gen.cmake, ADR 0061).
-  graphics_common_ndk_headers gui_aidl_cpp_headers graphics_common_hidl)
+  graphics_common_ndk_headers composer3_ndk_headers gui_aidl_cpp_headers
+  graphics_common_hidl)
 
 # libhwui_defaults: common sources, then the android target's.
 set(_hwui_common

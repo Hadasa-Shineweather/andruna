@@ -100,6 +100,28 @@ graphics_aidl(graphics_common_ndk LANG ndk ROOT "${_gc}" INCLUDES "${_hc}"
 target_link_libraries(graphics_common_ndk_headers INTERFACE hardware_common_ndk_headers)
 target_link_libraries(graphics_common_ndk PUBLIC hardware_common_ndk)
 
+# --- android.hardware.graphics.composer3, NDK backend, version 5 ----------------
+# Soong's android.hardware.graphics.composer3-ndk_shared; libtonemap's header
+# (HWUI's Tonemapper, LayerDrawable, Readback) uses its RenderIntent. It
+# imports android.hardware.drm.common version 1.
+set(_dc "${_hi}/drm/common/aidl/aidl_api/android.hardware.drm.common/1")
+file(READ "${_dc}/.hash" _dc_hash)
+string(STRIP "${_dc_hash}" _dc_hash)
+file(GLOB _dc_files RELATIVE "${_dc}" "${_dc}/android/hardware/drm/*.aidl")
+graphics_aidl(drm_common_ndk LANG ndk ROOT "${_dc}"
+  FLAGS --structured --stability=vintf --min_sdk_version=29 --version=1 "--hash=${_dc_hash}"
+  FILES ${_dc_files})
+
+set(_c3 "${_hi}/graphics/composer/aidl/aidl_api/android.hardware.graphics.composer3/5")
+file(READ "${_c3}/.hash" _c3_hash)
+string(STRIP "${_c3_hash}" _c3_hash)
+file(GLOB _c3_files RELATIVE "${_c3}" "${_c3}/android/hardware/graphics/composer3/*.aidl")
+graphics_aidl(composer3_ndk LANG ndk ROOT "${_c3}" INCLUDES "${_gc}" "${_hc}" "${_dc}"
+  FLAGS --structured --stability=vintf --min_sdk_version=29 --version=5 "--hash=${_c3_hash}"
+  FILES ${_c3_files})
+target_link_libraries(composer3_ndk_headers INTERFACE graphics_common_ndk_headers
+  drm_common_ndk_headers)
+
 # --- libgui's AIDL, cpp backend ---------------------------------------------------
 set(_g "${_fn}/libs/gui")
 set(_gui_roots "${_g}/aidl" "${_g}" "${_fn}/aidl/gui" "${_fn}/aidl/binder" "${_fn}/libs/input")

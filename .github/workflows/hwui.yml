@@ -85,8 +85,9 @@ jobs:
           if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { python -m pip install ninja }
           if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) { python -m pip install cmake }
 
-      # The ANGLE headers (GLES guest libraries) and ICU's data file (the
-      # scene test); the Skia and HWUI build itself comes from the farm.
+      # The ANGLE sources and headers (GLES guest libraries; the ANGLE build
+      # also needs zlib) and ICU's data file (the scene test); the Skia and
+      # HWUI build itself comes from the farm.
       - name: Restore AOSP sources
         uses: actions/cache/restore@v4
         with:
@@ -96,7 +97,7 @@ jobs:
       - name: Fetch ANGLE and ICU
         run: |
           git config --global core.longpaths true
-          cargo xtask fetch --project external/angle --project external/icu
+          cargo xtask fetch --project external/angle --project external/icu --project external/zlib
           if ($LASTEXITCODE -ne 0) { throw "fetch failed" }
 
       - name: Guest farm outputs

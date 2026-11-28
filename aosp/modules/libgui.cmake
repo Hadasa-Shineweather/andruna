@@ -37,13 +37,14 @@ target_include_directories(libui_gui_headers INTERFACE
   "${_fn}/libs/nativebase/include" "${_fn}/libs/arect/include"
   "${_fn}/libs/nativedisplay/include" "${_fn}/libs/input/include"
   "${_fn}/libs/gralloc/types/include" "${_fn}/libs/binderthreadstate/include"
-  "${_fn}/opengl/include" "${_fn}/libs/grallocusage/include"
+  "${_fn}/opengl/include" "${AOSP}/system/core/libgrallocusage/include"
   "${_fn}/libs/tonemap/include" "${AOSP}/system/core/libsync/include"
   "${AOSP}/system/libhwbinder/include" "${AOSP}/external/fmtlib/include"
   "${AOSP}/hardware/libhardware/include" "${_gui_sysprop}")
 target_compile_definitions(libui_gui_headers INTERFACE ANDRUNA DEBUG_ONLY_CODE=0)
 target_link_libraries(libui_gui_headers INTERFACE aosp_android
-  graphics_common_ndk_headers gui_aidl_cpp_headers graphics_common_hidl
+  graphics_common_ndk_headers composer3_ndk_headers gui_aidl_cpp_headers
+  graphics_common_hidl
   libui_flags_aconfig libgui_flags_aconfig surfaceflinger_flags_aconfig)
 
 function(libgui_target target)
