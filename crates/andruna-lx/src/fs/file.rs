@@ -183,6 +183,19 @@ impl FileOps for RegularFile {
         stat_of(&self.handle)
     }
 
+    /// `FIONREAD`: the bytes from the offset to the end of the file, as
+    /// Linux answers for regular files.
+    fn ioctl(&self, _file: &OpenFile, cmd: u32, arg: usize) -> SysResult<i64> {
+        match cmd {
+            crate::linux::ioctl::FIONREAD => {
+                let pos = *lock(&self.pos);
+                let n = (self.size()? as i64).saturating_sub(pos as i64);
+                crate::fd::put_int(arg, n.clamp(i32::MIN as i64, i32::MAX as i64) as i32)
+            }
+            _ => Err(Errno::ENOTTY),
+        }
+    }
+
     /// Windows refuses to cut a file below a mapped view; Linux allows it
     /// (the pages past the new end raise `SIGBUS`). lx then turns its views
     /// of the file into copies ([`crate::mem::release_views_of`]) and
