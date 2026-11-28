@@ -9,13 +9,15 @@ Build orchestration in Rust, run as `cargo xtask <command>` (the alias is in
 | `fetch [--project <path>]...` | Shallow-clones the AOSP projects in `aosp/aosp.lock` at the pinned tag and verifies each commit; leaves out the directories a project lists in `exclude` (see aosp/README.md) |
 | `patch [--project <path>]...` | Applies `patches/<path>/*.patch` in order; already applied patches are skipped |
 | `build [--arch x64\|arm64] [--release]` | Builds the Rust workspace for the gnullvm target (more parts are added as they appear) |
+| `fetch-guest [--stage <name>]... [--arch x64\|arm64] [--run <id> \| --branch <b> \| --commit <rev>]` | Downloads guest stages built by the CI farm into `out/` and verifies them (ADR 0059, aosp/README.md) |
+| `farm-key`, `farm-plan`, `farm-prepare`, `farm-build`, `farm-pack`, `farm-summary` | The farm's input keys and its CI steps (`src/farm.rs`, `src/farm_runs.rs`) |
 | `sign [--arch x64\|arm64] [--release] [<file>...]` | Signs files with signtool (SHA-256, RFC 3161 timestamp); without files, the shipped executables of `build` |
 
 `fetch` and `patch` also take `--lock <file>`, `--aosp-dir <dir>` and (for
 `patch`) `--patches-dir <dir>`, mainly for testing.
 
-Dependencies are kept small and permissively licensed: `serde`, `toml` and
-`sha2`. Downloads use `curl` and zip extraction uses the `tar.exe` that ships
+Dependencies are kept small and permissively licensed: `serde`, `serde_json`,
+`toml` and `sha2`. Downloads use `curl` and zip extraction uses the `tar.exe` that ships
 with Windows.
 
 ## Code signing
