@@ -9,8 +9,9 @@
 //! joins data sent with descriptors to data sent before or after it, as on
 //! Linux.
 //!
-//! Other address families (`AF_INET`, `AF_INET6`, `AF_NETLINK`, ...) are
-//! not provided by lx yet and fail with `EAFNOSUPPORT`.
+//! `AF_INET` and `AF_INET6` are [`crate::inet`]; other address families
+//! (`AF_NETLINK`, ...) are not provided by lx yet and fail with
+//! `EAFNOSUPPORT`.
 //!
 //! # Deviations from Linux
 //!
@@ -208,6 +209,32 @@ pub fn register_sink(path: &str, sink: Sink) -> SysResult<()> {
 
 fn sink_at(n: &Name) -> Option<Sink> {
     lock(&SINKS).iter().find(|(m, _)| m == n).map(|(_, s)| *s)
+}
+
+/// A stream service the host process provides at a file-system name (the
+/// resolver at `/dev/socket/dnsproxyd`, [`crate::inet::dns`]). Each
+/// connection runs it on a thread of its own with the server end of the
+/// connection.
+pub type Service = fn(Socket);
+
+static SERVICES: Mutex<Vec<(Name, Service)>> = Mutex::new(Vec::new());
+
+/// Makes stream connections to the absolute Linux path `path` go to
+/// `service` while no socket of this process is bound there.
+pub fn register_service(path: &str, service: Service) -> SysResult<()> {
+    let p = crate::fs::path::normalize(b"/", path.as_bytes())?;
+    let name = Name::Path(p.to_bytes());
+    let mut g = lock(&SERVICES);
+    g.retain(|(n, _)| *n != name);
+    g.push((name, service));
+    Ok(())
+}
+
+fn service_at(n: &Name) -> Option<Service> {
+    lock(&SERVICES)
+        .iter()
+        .find(|(m, _)| m == n)
+        .map(|(_, s)| *s)
 }
 
 #[derive(Debug, Default)]
@@ -442,7 +469,15 @@ impl Socket {
                 return Err(Errno::EINVAL);
             }
         }
-        let listener = target.ok_or_else(|| missing(&name))?;
+        let listener = match target {
+            Some(l) => l,
+            None => match service_at(&name) {
+                Some(svc) if self.inner.ty == SOCK_STREAM => {
+                    return self.connect_service(name, svc);
+                }
+                _ => return Err(missing(&name)),
+            },
+        };
         if listener.ty != self.inner.ty {
             return Err(Errno::EPROTOTYPE);
         }
@@ -481,6 +516,34 @@ impl Socket {
         }
         lock(&self.inner.state).peer = Some(Peer {
             rx: server.rx.clone(),
+            name: Some(name),
+            sink: None,
+        });
+        waitq::notify();
+        Ok(())
+    }
+
+    /// Connects to a host [`Service`]: its end runs on a new thread.
+    fn connect_service(&self, name: Name, svc: Service) -> SysResult<()> {
+        let server = Inner::new(self.inner.ty);
+        let my_name = lock(&self.inner.state).name.clone();
+        {
+            let mut ss = lock(&server.state);
+            ss.name = Some(name.clone());
+            ss.peer = Some(Peer {
+                rx: self.inner.rx.clone(),
+                name: my_name,
+                sink: None,
+            });
+        }
+        let srx = server.rx.clone();
+        let end = Socket { inner: server };
+        std::thread::Builder::new()
+            .name("lx-service".into())
+            .spawn(move || svc(end))
+            .map_err(|_| Errno::EAGAIN)?;
+        lock(&self.inner.state).peer = Some(Peer {
+            rx: srx,
             name: Some(name),
             sink: None,
         });

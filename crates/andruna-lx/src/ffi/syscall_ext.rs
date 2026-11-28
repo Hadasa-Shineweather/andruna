@@ -236,6 +236,27 @@ pub(crate) unsafe fn dispatch(sysno: Sysno, a: [i64; 6]) -> SysResult<i64> {
                 uint(2),
                 AT_SYMLINK_NOFOLLOW,
             )),
+            Sysno::Socket if matches!(int(0), sock::AF_INET | sock::AF_INET6) => {
+                crate::inet::socket(int(0), int(1), int(2)).map(i64::from)
+            }
+            Sysno::Bind
+            | Sysno::Listen
+            | Sysno::Connect
+            | Sysno::Accept
+            | Sysno::Accept4
+            | Sysno::Getsockname
+            | Sysno::Getpeername
+            | Sysno::Sendto
+            | Sysno::Recvfrom
+            | Sysno::Sendmsg
+            | Sysno::Recvmsg
+            | Sysno::Shutdown
+            | Sysno::Setsockopt
+            | Sysno::Getsockopt
+                if crate::inet::is_inet(int(0)) =>
+            {
+                super::inet::dispatch(sysno, a)
+            }
             Sysno::Socket => sock::socket(int(0), int(1), int(2)).map(i64::from),
             Sysno::Socketpair => {
                 if ptr(3) == 0 {
@@ -512,7 +533,7 @@ fn with_socket<T>(fd: i32, f: impl FnOnce(&OpenFile, &Socket) -> SysResult<T>) -
 /// # Safety
 ///
 /// `p` is NULL or readable for `len` bytes.
-unsafe fn user_bytes(p: usize, len: usize) -> SysResult<Vec<u8>> {
+pub(super) unsafe fn user_bytes(p: usize, len: usize) -> SysResult<Vec<u8>> {
     // SAFETY: contract.
     pipe::copy_from_user(unsafe { UserBuf::new(p as *mut u8, len) }, 0, len)
 }
@@ -538,7 +559,7 @@ unsafe fn read_addr(p: usize, len: u32) -> SysResult<Addr> {
 ///
 /// `addr` is NULL or writable for `*len` bytes; `len` is NULL or a
 /// readable and writable `socklen_t`.
-unsafe fn write_addr(addr: usize, len: usize, bytes: &[u8]) -> SysResult<()> {
+pub(super) unsafe fn write_addr(addr: usize, len: usize, bytes: &[u8]) -> SysResult<()> {
     if addr == 0 {
         return Ok(());
     }
@@ -581,6 +602,10 @@ unsafe fn sys_iov(fd: i32, v: usize, n: i32, write: bool) -> SysResult<i64> {
     // SAFETY: contract.
     let iov = unsafe { iovecs(v as u64, n as u64) }?;
     let file = FDS.get(fd)?;
+    if let Some(s) = file.downcast::<crate::inet::InetSocket>() {
+        // SAFETY: contract.
+        return unsafe { super::inet::iov(&file, s, &iov, write) };
+    }
     if let Some(s) = file.downcast::<Socket>() {
         if write {
             let mut data = Vec::new();
@@ -633,15 +658,15 @@ unsafe fn sys_iov(fd: i32, v: usize, n: i32, write: bool) -> SysResult<i64> {
 /// `struct msghdr` (LP64).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
-struct MsgHdr {
-    name: u64,
-    namelen: u32,
+pub(super) struct MsgHdr {
+    pub(super) name: u64,
+    pub(super) namelen: u32,
     _pad: u32,
-    iov: u64,
-    iovlen: u64,
-    control: u64,
-    controllen: u64,
-    flags: i32,
+    pub(super) iov: u64,
+    pub(super) iovlen: u64,
+    pub(super) control: u64,
+    pub(super) controllen: u64,
+    pub(super) flags: i32,
     _pad2: u32,
 }
 
@@ -663,7 +688,7 @@ fn cmsg_align(n: usize) -> usize {
 /// # Safety
 ///
 /// `iov` points to `n` readable `struct iovec`.
-unsafe fn iovecs(iov: u64, n: u64) -> SysResult<Vec<[u64; 2]>> {
+pub(super) unsafe fn iovecs(iov: u64, n: u64) -> SysResult<Vec<[u64; 2]>> {
     if n > UIO_MAXIOV {
         return Err(Errno::EMSGSIZE);
     }

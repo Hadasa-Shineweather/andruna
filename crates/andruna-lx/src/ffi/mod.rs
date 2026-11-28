@@ -24,6 +24,7 @@
 mod errno;
 mod fs;
 mod host;
+mod inet;
 mod mem;
 mod syscall;
 pub use syscall::syscall_without_delivery;

@@ -18,6 +18,7 @@ pub mod fcntl;
 pub mod futex;
 pub mod info;
 pub mod mman;
+pub mod net;
 pub mod poll;
 pub mod signal;
 pub mod stat;
