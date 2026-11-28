@@ -235,6 +235,21 @@ impl SystemServer {
         self.changed.notify_all();
     }
 
+    /// An app's process ended. A launch still waiting for its activity
+    /// fails with `reason` instead of waiting for a resume that cannot
+    /// come.
+    pub fn app_ended(&self, package: &str, reason: &str) {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !s.resumed.contains_key(package) && !s.failed.contains_key(package) {
+            s.failed.insert(
+                package.to_string(),
+                format!("the app's process ended: {reason}"),
+            );
+        }
+        drop(s);
+        self.changed.notify_all();
+    }
+
     /// The process ended: nothing more will arrive.
     pub fn closed(&self) {
         *self.control.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -426,6 +441,18 @@ mod tests {
         assert!(
             s.wait_resumed("com.example.b", Duration::from_secs(1))
                 .is_err()
+        );
+        // An app process that ends before its activity resumed fails the
+        // wait; one that resumed keeps its report.
+        s.app_ended("com.example.d", "UncaughtException");
+        let e = s
+            .wait_resumed("com.example.d", Duration::from_secs(1))
+            .unwrap_err();
+        assert!(e.contains("UncaughtException"), "{e}");
+        s.app_ended("com.example.app", "stopped");
+        assert!(
+            s.wait_resumed("com.example.app", Duration::from_secs(1))
+                .is_ok()
         );
         s.closed();
         assert!(

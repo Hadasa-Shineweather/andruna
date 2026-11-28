@@ -83,6 +83,10 @@ fn test_apk_activity_reaches_on_resume() {
     let root = std::env::temp_dir().join(format!("andruna-sysd-headless-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
+    // sysd's log (the hosts' output among it) stays in the root when the
+    // test fails.
+    let _ = andruna_sysd::log::init(&root, "sysd");
+    eprintln!("log: {}", root.join("sysd.log").display());
     let layout = Layout::new(root.clone());
     let Some(config) = common::host_config(&root, &art, true) else {
         return;

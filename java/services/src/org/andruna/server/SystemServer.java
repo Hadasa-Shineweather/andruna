@@ -50,6 +50,13 @@ public final class SystemServer {
     }
 
     public static void main(String[] args) {
+        // An uncaught exception ends the process, as Android's
+        // KillApplicationHandler does: the Binder threads would otherwise
+        // keep it alive with no services. sysd sees the exit.
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            Slog.e(TAG, "fatal exception in thread " + t.getName(), e);
+            System.exit(10);
+        });
         long t0 = SystemClock.elapsedRealtime();
         Looper.prepareMainLooper();
         Control control = new Control();

@@ -61,7 +61,10 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         // The shared memory every app maps read-only in bindApplication: the
         // system features cache (no features are declared yet) and the
         // nonces of the property caches, as ActivityManagerService sets up.
-        ApplicationSharedMemory shm = ApplicationSharedMemory.getInstance();
+        // The system server creates it once, as Android's SystemServer
+        // does before the services start.
+        ApplicationSharedMemory shm = ApplicationSharedMemory.create();
+        ApplicationSharedMemory.setInstance(shm);
         shm.writeSystemFeaturesCache(new int[0]);
         try {
             mSharedMemoryFd = shm.getReadOnlyFileDescriptor();

@@ -725,12 +725,15 @@ impl Supervisor {
 
     /// Called once per process when it has ended.
     fn ended(&self, h: &Arc<HostProcess>, r: ExitReport) {
-        {
+        // Whether a newer process of the package runs (started after this
+        // one was stopped).
+        let replaced = {
             let mut hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
             if hosts.get(&r.package).is_some_and(|x| Arc::ptr_eq(x, h)) {
                 hosts.remove(&r.package);
             }
-        }
+            hosts.contains_key(&r.package)
+        };
         let shutting_down = self.stopping.load(Ordering::SeqCst);
         // The app's window goes with it.
         self.windows.close_package(&r.package, Some(r.pid));
@@ -769,6 +772,17 @@ impl Supervisor {
                 }),
                 crate::dialogs::CRASH_TTL,
             );
+        }
+        if r.package != framework::SYSTEM_PACKAGE
+            && !replaced
+            && let Some(fw) = self.framework()
+            && let Some(server) = fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        {
+            let reason = r.crash.as_ref().map_or_else(
+                || format!("exit code {:?}", r.exit_code),
+                |c| c.summary.replace('\n', " | "),
+            );
+            server.app_ended(&r.package, &reason);
         }
         self.exits
             .lock()

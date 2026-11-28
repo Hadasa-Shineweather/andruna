@@ -144,8 +144,10 @@ fn hex(b: &[u8]) -> String {
 
 /// The AppContainer profile name of `package` with `salt`:
 /// `Andruna.` and the first 128 bits of SHA-256(package, NUL, salt) in hex.
+/// `android` (the system server's package, ADR 0051) has no dot and is
+/// accepted besides the names an APK can declare.
 pub fn profile_name(package: &str, salt: &Salt) -> Result<String, SandboxError> {
-    if !andruna_ipc::is_valid_package_name(package) {
+    if package != crate::framework::SYSTEM_PACKAGE && !andruna_ipc::is_valid_package_name(package) {
         return Err(SandboxError::InvalidPackage(package.to_string()));
     }
     let mut input = package.as_bytes().to_vec();
@@ -590,6 +592,13 @@ mod tests {
         assert_ne!(a, profile_name("com.example.app", &t).unwrap());
         assert!(matches!(
             profile_name("not valid", &s),
+            Err(SandboxError::InvalidPackage(_))
+        ));
+        // The system server's package has no dot; other one-word names
+        // stay invalid.
+        assert!(profile_name("android", &s).is_ok());
+        assert!(matches!(
+            profile_name("example", &s),
             Err(SandboxError::InvalidPackage(_))
         ));
     }

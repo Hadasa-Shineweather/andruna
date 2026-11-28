@@ -1,10 +1,13 @@
 # Phase 2: a test APK's Activity reaches onResume headless
 
-**Status:** 2026-11-28, x64. The system side and the app's framework entry
-are written and tested up to where the framework build is. The end-to-end
-run (onResume reported) has **not run yet**: it needs framework.jar with
-compiled classes and libandroid_runtime with the Binder JNI, which are not
-built yet (docs/plan/phase2/framework-build.md and binder.md). Decisions:
+**Status:** 2026-11-29, x64. The end-to-end test now runs on the
+framework build of branch `p2-framework` (framework.jar, libandroid_runtime
+with the Binder JNI) and the binder stage: the system server starts through
+sysd (package `android`, uid 1000, its AppContainer), its services
+register with servicemanager and it reports `ready`; the app's host process
+then starts `ActivityThread.main` with its Binder channel. **onResume is not
+reached yet**: the first blockers are outside this track (see "First run on
+the framework build" below). Decisions:
 [ADR 0051](../../decisions/0051-system-server-process.md) (the system
 server process and its control channel) and
 [ADR 0052](../../decisions/0052-framework-services-coverage.md) (what each
@@ -96,7 +99,9 @@ building). Debug test build, release andruna-app.
 | --- | ---: |
 | Install of headless.apk without dex2oat (parse, verify, records, AppContainer) | 59 / 93 / 139 / 285 / 70 ms (5 runs) |
 | dex2oat of headless.apk (boot image of the 5 ART jars) | 883 ms (first), 305 / 318 / 565 ms |
-| Start to onResume | not measured yet (needs the framework) |
+| System server start to `ready` (AppContainer, ART with framework.jar, 9 services registered) | 647 / 741 ms (2 runs) |
+| App host process created, to `Hello` | 30 ms, 18 ms |
+| Start to onResume | not reached yet (below) |
 
 ## Running the end-to-end test
 
@@ -123,10 +128,67 @@ by the framework processes.
 `main`) is a change to the framework branch's files
 (aosp/guest/andruna_app_process.cpp, framework.cmake, linking the binder
 stage's libbinder as its natives already do). It is on branch
-`p2-headless-app-process`, one commit on top of `p2-framework`, for that
-branch to take; this branch's andruna-app passes `--application` and the
-framework's `andruna-app --framework` code comes from `p2-framework`
-(ADR 0024).
+`p2-app-process-application`: `p2-framework` (cd389f6) and two commits, the
+`--application` switch and the ApplicationSharedMemory and
+PropertyInvalidatedCache JNI registrations, for that branch to take. This
+branch's andruna-app passes `--application` and the framework's
+`andruna-app --framework` code comes from `p2-framework` (ADR 0024).
+
+`java/services/build.py` takes d8 and the boot jars from `out/s1`, or
+from `ANDRUNA_S1_OUT` (another checkout's `out/s1`).
+
+The test writes sysd's log (`sysd.log`, the hosts' output among it) into
+its root under `%TEMP%`, kept when the test fails.
+
+## First run on the framework build
+
+2026-11-29, framework outputs of `p2-framework` (framework.jar of
+2026-11-28 23:59), `p2-app-process-application` built with
+`build_guest.py framework`, `java/services/build.py --stage`.
+
+Fixed on this branch by the run:
+
+- The system server's AppContainer profile: `android` has no dot, which
+  the package name check refused.
+- The services' unsupported bases follow the framework build's repaired
+  copy of an interface (methods whose types are not built are removed
+  there); javac with `-XDstringConcat=inline` as the framework (ART has no
+  StringConcatFactory); the dex files stored 4-byte aligned in
+  `andruna-services.jar`.
+- The system server creates the application shared memory
+  (`ApplicationSharedMemory.create()`), as Android's system server does.
+- An uncaught exception ends the system server (System.exit(10)), as
+  Android's KillApplicationHandler would; the Binder threads kept it alive
+  before, and sysd waited for `ready` until its timeout.
+- A launch whose app process ends before its activity resumed fails
+  `wait_resumed` at once with the crash summary.
+
+Blockers, in the order the run meets them:
+
+1. **lx: memfd / ashmem and shared mappings.** `ApplicationSharedMemory`
+   (`ashmem_create_region`, then `mmap(MAP_SHARED)`) fails: lx has neither
+   memfd_create nor `/dev/ashmem`, and anonymous `MAP_SHARED` returns
+   ENOSYS. The read-only duplicate goes to the app in `bindApplication`, so
+   the broker must pass it too (ADR 0025 passes regular files). This
+   belongs to the lx and Binder tracks.
+2. **framework build:** `ActivityThread.main` throws
+   `UnsupportedOperationException: Andruna: not built: cannot find symbol
+   (variable TrustedCertificateStore, class ActivityThread)`: the
+   framework compiles against a Conscrypt API without
+   `com.android.org.conscrypt.TrustedCertificateStore`, so the repair
+   removed the call. Framework track.
+3. **The app's uncaught exception handler.** Without
+   `RuntimeInit.commonInit` (not run yet, docs/plan/phase2/framework-build.md)
+   no KillApplicationHandler is installed: after the main thread throws,
+   the Binder pool threads keep the app process alive, and the launch
+   waits until the test's timeout. It needs RuntimeInit or the
+   `android.os.Process` natives (`android_util_Process.cpp`, which needs
+   libprocessgroup and libmeminfo), which `ActivityThread.main` needs
+   anyway (`Process.setArgV0`).
+
+With blocker 1 bypassed locally (not committed: the system server went on
+without the shared memory), the services registered, sysd saw `ready`, and
+the app process started and ran `ActivityThread.main` up to blocker 2.
 
 ## What the framework build still has to provide
 
@@ -151,7 +213,7 @@ android-17.0.0_r1 (for the framework and binder tracks):
 
 ## Not done
 
-- The end-to-end run and its timings (above).
+- onResume and its timing (blockers above).
 - After onResume, `handleResumeActivity` adds the decor view: ViewRootImpl
   needs Choreographer (DisplayEventReceiver), SurfaceControl, the input
   natives and HWUI. The window session answers honestly (a window with no

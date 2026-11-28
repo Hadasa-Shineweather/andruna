@@ -49,8 +49,11 @@ INTERFACES = [
     "com.android.internal.app.IAppOpsService",
     "android.os.IUserManager",
 ]
-D8_JAR = ROOT / "out" / "s1" / "tools" / "build-tools-37" / "android-37.0" / "lib" / "d8.jar"
-BOOT_JARS = [ROOT / "out" / "s1" / "java" / f"{j}.jar" for j in ("core-oj", "core-libart", "core-icu4j")]
+# The phase 1 outputs (d8 and the boot jars); ANDRUNA_S1_OUT points to
+# another checkout's out/s1.
+S1 = Path(os.environ.get("ANDRUNA_S1_OUT", ROOT / "out" / "s1"))
+D8_JAR = S1 / "tools" / "build-tools-37" / "android-37.0" / "lib" / "d8.jar"
+BOOT_JARS = [S1 / "java" / f"{j}.jar" for j in ("core-oj", "core-libart", "core-icu4j")]
 
 
 def run(cmd, **kw):
@@ -122,8 +125,14 @@ def main():
     gen = out / "gen"
     if gen.is_dir():
         shutil.rmtree(gen)
+    # The framework build may have repaired a generated interface (methods
+    # whose types are not built yet removed); its copy in repaired/ is what
+    # framework.jar holds, so the base follows it.
+    repaired = fw / "repaired"
     for i in INTERFACES:
-        gen_unsupported.generate(gen_aidl, gen, i)
+        rel = i.replace(".", "/") + ".java"
+        src = repaired if (repaired / rel).is_file() else gen_aidl
+        gen_unsupported.generate(src, gen, i)
     sources = sorted((HERE / "src").rglob("*.java")) + sorted(gen.rglob("*.java"))
     classes = out / "classes"
     if classes.is_dir():
@@ -144,7 +153,7 @@ def main():
     cp = [classes_jar] + sorted(fw.glob("framework-*-classes.jar"))
     listing = out / "sources.args"
     listing.write_text("\n".join(f'"{s.as_posix()}"' for s in sources), encoding="utf-8")
-    run(["javac", *opts, "-proc:none", "-nowarn", "-classpath",
+    run(["javac", *opts, "-proc:none", "-nowarn", "-XDstringConcat=inline", "-classpath",
          os.pathsep.join(str(c) for c in cp), "-d", classes, f"@{listing}"])
     cj = out / "andruna-services-classes.jar"
     with zipfile.ZipFile(cj, "w") as z:
@@ -164,7 +173,13 @@ def main():
     jar = out / "andruna-services.jar"
     with zipfile.ZipFile(jar, "w", zipfile.ZIP_STORED) as z:
         for d in sorted(tmp.glob("classes*.dex")):
-            z.write(d, d.name)
+            # Stored and 4-byte aligned (as zipalign does), so ART maps the
+            # dex files in place instead of extracting them.
+            info = zipfile.ZipInfo(d.name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_STORED
+            start = z.fp.tell() + 30 + len(info.filename.encode("utf-8"))
+            info.extra = bytes(1) * ((4 - start % 4) % 4)
+            z.writestr(info, d.read_bytes())
     print(f"wrote {jar}")
     if a.stage:
         dest = a.stage / "framework" / jar.name
