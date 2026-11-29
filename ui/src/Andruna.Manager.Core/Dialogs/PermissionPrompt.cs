@@ -87,5 +87,6 @@ public sealed record PermissionPrompt(
     }
 
     /// <summary>First-strong isolation (U+2068 ... U+2069): a Latin label reads correctly inside a Hebrew sentence and the reverse.</summary>
-    private static string Isolate(string s) => "⁨" + s + "⁩";
+    /// <summary>Isolates a name as its own direction inside a sentence (FSI, PDI).</summary>
+    internal static string Isolate(string s) => "⁨" + s + "⁩";
 }

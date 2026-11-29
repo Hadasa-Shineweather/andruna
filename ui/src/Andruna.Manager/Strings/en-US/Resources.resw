@@ -684,4 +684,60 @@
   <data name="SysdErrorDialogTimedOut" xml:space="preserve">
     <value>The request was not answered in time.</value>
   </data>
+  <data name="PickerTitleOpen" xml:space="preserve">
+    <value>{0} wants to open a file</value>
+    <comment>File picker title (ACTION_OPEN_DOCUMENT); {0} is the app label</comment>
+  </data>
+  <data name="PickerTitleOpenMany" xml:space="preserve">
+    <value>{0} wants to open files</value>
+    <comment>File picker title when the app accepts several files</comment>
+  </data>
+  <data name="PickerTitleCreate" xml:space="preserve">
+    <value>{0} wants to save a file</value>
+    <comment>File picker title (ACTION_CREATE_DOCUMENT)</comment>
+  </data>
+  <data name="PickerTitleTree" xml:space="preserve">
+    <value>{0} wants access to a folder</value>
+    <comment>Folder picker title (ACTION_OPEN_DOCUMENT_TREE)</comment>
+  </data>
+  <data name="PickerButtonOpen" xml:space="preserve">
+    <value>Open</value>
+    <comment>File picker button</comment>
+  </data>
+  <data name="PickerButtonSave" xml:space="preserve">
+    <value>Save</value>
+    <comment>File picker button (create)</comment>
+  </data>
+  <data name="PickerButtonTree" xml:space="preserve">
+    <value>Use this folder</value>
+    <comment>Folder picker button</comment>
+  </data>
+  <data name="PickerFileNameLabel" xml:space="preserve">
+    <value>File name:</value>
+    <comment>Label of the file name box</comment>
+  </data>
+  <data name="PickerTypeImages" xml:space="preserve">
+    <value>Images</value>
+    <comment>File type filter</comment>
+  </data>
+  <data name="PickerTypeVideos" xml:space="preserve">
+    <value>Videos</value>
+    <comment>File type filter</comment>
+  </data>
+  <data name="PickerTypeAudio" xml:space="preserve">
+    <value>Audio files</value>
+    <comment>File type filter</comment>
+  </data>
+  <data name="PickerTypeText" xml:space="preserve">
+    <value>Text documents</value>
+    <comment>File type filter</comment>
+  </data>
+  <data name="PickerTypeSupported" xml:space="preserve">
+    <value>Supported files</value>
+    <comment>File type filter: the types the app asked for</comment>
+  </data>
+  <data name="PickerTypeAll" xml:space="preserve">
+    <value>All files</value>
+    <comment>File type filter</comment>
+  </data>
 </root>

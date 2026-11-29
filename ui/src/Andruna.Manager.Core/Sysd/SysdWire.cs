@@ -54,6 +54,7 @@ public static class SysdWire
         public const ushort DialogShown = 0x0021;
         public const ushort FinishDialog = 0x0022;
         public const ushort RequestDialog = 0x0023;
+        public const ushort FinishPicker = 0x0024;
 
         public const ushort Pong = 0x8001;
         public const ushort StatusReply = 0x8002;
@@ -71,6 +72,7 @@ public static class SysdWire
         public const ushort DialogShownNoted = 0x8021;
         public const ushort DialogFinished = 0x8022;
         public const ushort DialogResult = 0x8023;
+        public const ushort PickResult = 0x8024;
         public const ushort Error = 0x80FF;
     }
 
@@ -87,6 +89,7 @@ public static class SysdWire
     {
         public const ushort Permission = 1;
         public const ushort Crash = 2;
+        public const ushort FilePicker = 3;
     }
 
     /// <summary>Encodes a request payload (without the length prefix).</summary>
@@ -136,6 +139,10 @@ public static class SysdWire
                 w.Str(request.Package ?? string.Empty);
                 w.Body(request.Dialog ?? new DialogBody.Unknown(0));
                 w.U32(request.TimeoutMs);
+                break;
+            case Kind.FinishPicker:
+                w.U64(request.DialogId);
+                w.Strs(request.Paths ?? []);
                 break;
             case Kind.ReportMissingFunctions:
                 var entries = request.Entries ?? [];
@@ -208,6 +215,7 @@ public static class SysdWire
             Kind.DialogShownNoted => new SysdResponse.DialogShownNoted(),
             Kind.DialogFinished => new SysdResponse.DialogFinished(),
             Kind.DialogResult => new SysdResponse.DialogResult(new DialogOutcome(r.U16(), r.U64())),
+            Kind.PickResult => new SysdResponse.PickResult(r.PickOutcome()),
             Kind.Error => new SysdResponse.Error(SysdErrorCodes.FromWire(r.U16()), r.Str()),
             _ => throw new SysdProtocolException($"unknown message kind 0x{kind:x4}"),
         };
@@ -297,6 +305,15 @@ public static class SysdWire
                     b.U32(c.Pid);
                     b.U32(c.ExitCode);
                     b.Str(c.Reason);
+                    break;
+                case DialogBody.FilePicker f:
+                    type = DialogType.FilePicker;
+                    b.U8((byte)f.Mode);
+                    b.Strs(f.MimeTypes);
+                    b.Strs(f.Patterns);
+                    b.U8(f.Multiple ? (byte)1 : (byte)0);
+                    b.Str(f.SuggestedName);
+                    b.Str(f.InitialDir);
                     break;
                 case DialogBody.Unknown u:
                     type = u.Type;
@@ -518,6 +535,19 @@ public static class SysdWire
             return new DialogBatch(cancelled, dialog);
         }
 
+        public PickOutcome PickOutcome()
+        {
+            var shown = U64();
+            var n = Count(14);
+            var docs = new List<PickedDocument>(n);
+            for (var i = 0; i < n; i++)
+            {
+                docs.Add(new PickedDocument(Str(), Str(), Str(), U64()));
+            }
+
+            return new PickOutcome(shown, docs);
+        }
+
         private DialogBody DialogBodyOf()
         {
             var type = U16();
@@ -526,6 +556,7 @@ public static class SysdWire
             {
                 DialogType.Permission => new DialogBody.Permission(body.Str(), body.StrList(), body.Bool()),
                 DialogType.Crash => new DialogBody.Crash(body.U32(), body.U32(), body.Str()),
+                DialogType.FilePicker => new DialogBody.FilePicker((PickerMode)body.U8(), body.StrList(), body.StrList(), body.Bool(), body.Str(), body.Str()),
                 _ => new DialogBody.Unknown(type),
             };
             if (d is not DialogBody.Unknown)
@@ -623,6 +654,9 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
 
     public static SysdRequest RequestDialog(string package, DialogBody dialog, uint timeoutMs) =>
         new(SysdWire.Kind.RequestDialog, package) { Dialog = dialog, TimeoutMs = timeoutMs };
+
+    public static SysdRequest FinishPicker(ulong id, IReadOnlyList<string> paths) =>
+        new(SysdWire.Kind.FinishPicker) { DialogId = id, Paths = paths };
 }
 
 /// <summary>A response from sysd.</summary>
@@ -673,6 +707,8 @@ public abstract record SysdResponse
     public sealed record DialogFinished : SysdResponse;
 
     public sealed record DialogResult(DialogOutcome Value) : SysdResponse;
+
+    public sealed record PickResult(PickOutcome Value) : SysdResponse;
 
     public sealed record Error(SysdErrorCode Code, string Message) : SysdResponse;
 }
