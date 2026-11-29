@@ -9,11 +9,10 @@
 # Targets:
 #   libhwui_headers  include directories of libhwui and the platform headers
 #                    it uses (frameworks/native, Skia's private headers)
-#   libhwui_core     the libhwui sources that build without libgui, libui's
-#                    buffer allocation, libbinder, protobuf and statsd (see
-#                    _hwui_blocked below and docs/plan/phase3/hwui.md)
-#   libhwui_probe    every libhwui source (android target), only for
-#                    measuring what compiles (not part of any link)
+#   libhwui_objects  libhwui_defaults' sources (android target) and
+#                    Andruna's statsd atoms (ADR 0071), without the sources
+#                    in _hwui_excluded below; aosp/guest/hwui.cmake links
+#                    them into libhwui.so and libhwui.a (ADR 0072)
 
 include("${CMAKE_CURRENT_LIST_DIR}/hwui_deps.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/hwui_gen.cmake")
@@ -44,14 +43,16 @@ target_include_directories(libhwui_headers INTERFACE
   "${AOSP}/frameworks/base/libs/hostgraphics"
   "${AOSP}/external/vulkan-headers/include"
   "${AOSP}/libnativehelper/include_jni" "${AOSP}/libnativehelper/header_only_include"
-  "${AOSP}/external/googletest/googletest/include")
-# ANDRUNA selects the patches of frameworks/native (libgui without HIDL).
+  "${AOSP}/external/googletest/googletest/include"
+  # Andruna's statslog_hwui.h and statssocket_lazy.h (ADR 0071).
+  "${CMAKE_CURRENT_LIST_DIR}/../guest/graphics/statsd")
+# ANDRUNA selects the patches of frameworks/native and frameworks/base.
 target_compile_definitions(libhwui_headers INTERFACE ANDRUNA
   EGL_EGLEXT_PROTOTYPES GL_GLEXT_PROTOTYPES ATRACE_TAG=ATRACE_TAG_VIEW
   "LOG_TAG=\"HWUI\"")
-target_link_libraries(libhwui_headers INTERFACE libskia libminikin libutils_full
-  hwui_flags_aconfig libgui_flags_aconfig surfaceflinger_flags_aconfig text_flags_aconfig
-  view_accessibility_flags_aconfig
+target_link_libraries(libhwui_headers INTERFACE libskia libminikin graphics_core
+  libui_gui_headers hwui_flags_aconfig libgui_flags_aconfig surfaceflinger_flags_aconfig
+  text_flags_aconfig view_accessibility_flags_aconfig
   # Generated graphics headers (hwui_gen.cmake, ADR 0061).
   graphics_common_ndk_headers composer3_ndk_headers gui_aidl_cpp_headers
   graphics_common_hidl)
@@ -125,47 +126,29 @@ function(hwui_target target)
     -Wno-invalid-specialization)
 endfunction()
 
-add_library(libhwui_probe OBJECT)
-aosp_sources(libhwui_probe "${_h}" ${_hwui_common} ${_hwui_android})
-target_sources(libhwui_probe PRIVATE "${_sysprop_out}/HWUIProperties.sysprop.cpp")
-hwui_target(libhwui_probe)
-
-# Sources that do not compile yet, by the first header they miss:
-#   aidl/android/hardware/graphics/common/*.h (AIDL NDK backend) and
-#   android/hardware/graphics/common/1.x/types.h (HIDL), through
-#   <ui/GraphicTypes.h>, mostly by way of renderthread/RenderProxy.h ->
-#   <gui/SurfaceComposerClient.h>: the render thread, the pipelines,
-#   RenderNode, the display list and recording canvas, and everything
-#   that includes them.
-#   hardware/hardware.h (hardware/libhardware): hwui/Bitmap.cpp
-#   android/gui/*.h (libgui's AIDL, cpp backend): SkiaIpcPipeline
-#   android/ipcrenderbuffer: OutOfProcessRendering
-#   statslog_hwui.h, stats_pull_atom_callback.h (statsd): StatsUtils,
-#   DeferredLayerUpdater, GraphicsStatsService
-#   tonemap/tonemap.h (libtonemap): LayerDrawable
-#   openssl/sha.h (BoringSSL): ShaderCache
-set(_hwui_blocked
-  effects/GainmapRenderer.cpp pipeline/skia/SkiaCpuPipeline.cpp
-  pipeline/skia/SkiaPipeline.cpp pipeline/skia/SkiaDisplayList.cpp
-  pipeline/skia/SkiaRecordingCanvas.cpp pipeline/skia/TransformCanvas.cpp
-  renderstate/RenderState.cpp renderthread/CanvasContext.cpp
-  renderthread/DrawFrameTask.cpp renderthread/RenderProxy.cpp hwui/Bitmap.cpp
-  hwui/OutOfProcessRendering.cpp thread/CommonPool.cpp utils/StatsUtils.cpp
-  RecordingCanvas.cpp RenderNode.cpp Tonemapper.cpp TreeInfo.cpp VectorDrawable.cpp
-  pipeline/skia/GLFunctorDrawable.cpp pipeline/skia/LayerDrawable.cpp
-  pipeline/skia/ShaderCache.cpp pipeline/skia/SkiaGpuPipeline.cpp
-  pipeline/skia/SkiaIpcPipeline.cpp pipeline/skia/SkiaOpenGLPipeline.cpp
+# Left out of libhwui under ANDRUNA:
+#   service/GraphicsStatsService.cpp  the system server's graphics stats
+#                    service: it keeps jank histograms in protobuf files and
+#                    reports them to statsd, neither of which Andruna has
+#                    (ADR 0071); its JNI is not part of this libhwui either
+#   the Vulkan pipeline (no libvulkan, Skia without Vulkan, ADR 0045;
+#                    patches/frameworks/base/0002 compiles out its uses)
+set(_hwui_excluded
+  service/GraphicsStatsService.cpp
   pipeline/skia/SkiaVulkanPipeline.cpp pipeline/skia/VkFunctorDrawable.cpp
-  pipeline/skia/VkInteropFunctorDrawable.cpp renderthread/CacheManager.cpp
-  renderthread/EglManager.cpp renderthread/VulkanManager.cpp
-  renderthread/VulkanSurface.cpp renderthread/RenderThread.cpp
-  service/GraphicsStatsService.cpp renderthread/HintSessionWrapper.cpp
-  AutoBackendTextureRelease.cpp DeferredLayerUpdater.cpp
-  HardwareBitmapUploader.cpp WebViewFunctorManager.cpp Readback.cpp)
+  pipeline/skia/VkInteropFunctorDrawable.cpp renderthread/VulkanManager.cpp
+  renderthread/VulkanSurface.cpp)
 
-set(_hwui_core ${_hwui_common} ${_hwui_android})
-list(REMOVE_ITEM _hwui_core ${_hwui_blocked})
-add_library(libhwui_core STATIC)
-aosp_sources(libhwui_core "${_h}" ${_hwui_core})
-target_sources(libhwui_core PRIVATE "${_sysprop_out}/HWUIProperties.sysprop.cpp")
-hwui_target(libhwui_core)
+set(_hwui_srcs ${_hwui_common} ${_hwui_android})
+list(REMOVE_ITEM _hwui_srcs ${_hwui_excluded})
+add_library(libhwui_objects OBJECT)
+aosp_sources(libhwui_objects "${_h}" ${_hwui_srcs})
+target_sources(libhwui_objects PRIVATE "${_sysprop_out}/HWUIProperties.sysprop.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/../guest/graphics/statsd/statslog_hwui.cpp")
+hwui_target(libhwui_objects)
+# HWUI's own cflags (hwui_defaults) and what it links statically on Android
+# (libEGL_blobCache, libshaders, libtonemap; libcrypto for the shader cache
+# keys and libsync, shared there, are static here).
+target_compile_options(libhwui_objects PRIVATE -Wno-implicit-fallthrough)
+target_link_libraries(libhwui_objects PUBLIC graphics_blobcache graphics_shaders
+  graphics_tonemap graphics_sync libcrypto_static libz)

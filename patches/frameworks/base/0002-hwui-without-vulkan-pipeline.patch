@@ -1,0 +1,257 @@
+Build HWUI without its Vulkan pipeline under ANDRUNA.
+
+Andruna builds Skia without Vulkan and has no libvulkan (ADR 0045): HWUI
+renders with SkiaOpenGLPipeline on ANGLE. Under ANDRUNA the Vulkan
+sources (VulkanManager, VulkanSurface, SkiaVulkanPipeline and the Vulkan
+functor drawables) are not compiled, skiagl is the only renderer
+(debug.hwui.renderer and ro.hwui.use_vulkan cannot select skiavk), and the
+places that reach the Vulkan pipeline outside those sources are left out:
+the Vulkan cases of CanvasContext::create, invokeFunctor and
+RenderThread::allocateHardwareBitmap, the Vulkan manager of the render
+thread, the Vulkan uploader of hardware bitmaps, the Vulkan textures of
+AHardwareBuffers, the Vulkan release fences of TextureView layers and
+Vulkan WebView functors. Behavior with the GL pipeline is unchanged.
+diff --git a/libs/hwui/AutoBackendTextureRelease.cpp b/libs/hwui/AutoBackendTextureRelease.cpp
+index ea926f495..f5ba6c451 100644
+--- a/libs/hwui/AutoBackendTextureRelease.cpp
++++ b/libs/hwui/AutoBackendTextureRelease.cpp
+@@ -55,6 +55,7 @@ AutoBackendTextureRelease::AutoBackendTextureRelease(GrDirectContext* context,
+                                                              createProtectedImage,
+                                                              backendFormat,
+                                                              false);
++#if !defined(ANDRUNA)
+     } else if (backend == GrBackendApi::kVulkan) {
+         backendFormat =
+                 GrAHardwareBufferUtils::GetVulkanBackendFormat(context,
+@@ -72,6 +73,7 @@ AutoBackendTextureRelease::AutoBackendTextureRelease(GrDirectContext* context,
+                                                                  createProtectedImage,
+                                                                  backendFormat,
+                                                                  false);
++#endif
+     } else {
+         LOG_ALWAYS_FATAL("Unexpected backend %d", backend);
+     }
+@@ -150,6 +152,7 @@ void AutoBackendTextureRelease::releaseQueueOwnership(GrDirectContext* context)
+     }
+ 
+     LOG_ALWAYS_FATAL_IF(Properties::getRenderPipelineType() != RenderPipelineType::SkiaVulkan);
++#if !defined(ANDRUNA)
+     if (mBackendTexture.isValid()) {
+         // Passing in VK_IMAGE_LAYOUT_UNDEFINED means we keep the old layout.
+         skgpu::MutableTextureState newState = skgpu::MutableTextureStates::MakeVulkan(
+@@ -165,6 +168,7 @@ void AutoBackendTextureRelease::releaseQueueOwnership(GrDirectContext* context)
+         // is not on the graphics queue and will do the transition automatically.
+         context->setBackendTextureState(mBackendTexture, newState, nullptr, releaseProc, this);
+     }
++#endif
+ }
+ 
+ } /* namespace uirenderer */
+diff --git a/libs/hwui/DeferredLayerUpdater.cpp b/libs/hwui/DeferredLayerUpdater.cpp
+index c0160705f..6deefbdd3 100644
+--- a/libs/hwui/DeferredLayerUpdater.cpp
++++ b/libs/hwui/DeferredLayerUpdater.cpp
+@@ -115,6 +115,9 @@ status_t DeferredLayerUpdater::createReleaseFence(bool useFenceSync, EGLSyncKHR*
+         *display = eglManager.eglDisplay();
+         err = eglManager.createReleaseFence(useFenceSync, eglFence, releaseFence);
+     } else {
++#if defined(ANDRUNA)
++        err = INVALID_OPERATION;  // no Vulkan pipeline
++#else
+         int previousSlot = dlu->mCurrentSlot;
+         if (previousSlot != -1) {
+             dlu->mImageSlots[previousSlot].releaseQueueOwnership(
+@@ -122,6 +125,7 @@ status_t DeferredLayerUpdater::createReleaseFence(bool useFenceSync, EGLSyncKHR*
+         }
+         err = renderState.getRenderThread().vulkanManager().createReleaseFence(
+                 releaseFence, renderState.getRenderThread().getGrContext());
++#endif
+     }
+     return err;
+ }
+@@ -134,8 +138,12 @@ status_t DeferredLayerUpdater::fenceWait(int fence, void* handle) {
+     if (Properties::getRenderPipelineType() == RenderPipelineType::SkiaGL) {
+         err = renderState.getRenderThread().eglManager().fenceWait(fence);
+     } else {
++#if defined(ANDRUNA)
++        err = INVALID_OPERATION;  // no Vulkan pipeline
++#else
+         err = renderState.getRenderThread().vulkanManager().fenceWait(
+                 fence, renderState.getRenderThread().getGrContext());
++#endif
+     }
+     return err;
+ }
+diff --git a/libs/hwui/HardwareBitmapUploader.cpp b/libs/hwui/HardwareBitmapUploader.cpp
+index 5966b476b..27ee4cfd3 100644
+--- a/libs/hwui/HardwareBitmapUploader.cpp
++++ b/libs/hwui/HardwareBitmapUploader.cpp
+@@ -220,6 +220,7 @@ private:
+     renderthread::EglManager mEglManager;
+ };
+ 
++#if !defined(ANDRUNA)
+ class VkUploader : public AHBUploader {
+ private:
+     void onDestroy() override {
+@@ -286,6 +287,7 @@ private:
+     wp<renderthread::VulkanManager> mVulkanManagerWeak;
+     std::mutex mVkLock;
+ };
++#endif  // !defined(ANDRUNA)
+ 
+ static bool checkSupport(AHardwareBuffer_Format format) {
+     AHardwareBuffer_Desc desc = {
+@@ -423,11 +425,16 @@ static void createUploader(bool usingGL) {
+     static std::mutex lock;
+     std::lock_guard _lock{lock};
+     if (!sUploader.get()) {
++#if defined(ANDRUNA)
++        (void)usingGL;  // the GL pipeline is the only one
++        sUploader = new EGLUploader();
++#else
+         if (usingGL) {
+             sUploader = new EGLUploader();
+         } else {
+             sUploader = new VkUploader();
+         }
++#endif
+     }
+ }
+ 
+diff --git a/libs/hwui/Properties.cpp b/libs/hwui/Properties.cpp
+index 9cd7871db..e7fb01d91 100644
+--- a/libs/hwui/Properties.cpp
++++ b/libs/hwui/Properties.cpp
+@@ -218,6 +218,11 @@ RenderPipelineType Properties::peekRenderPipelineType() {
+     if (sRenderPipelineType != RenderPipelineType::NotInitialized) {
+         return sRenderPipelineType;
+     }
++#if defined(ANDRUNA)
++    // Andruna builds HWUI without its Vulkan pipeline (no libvulkan, Skia
++    // without Vulkan): skiagl is the only renderer.
++    return RenderPipelineType::SkiaGL;
++#endif
+     bool useVulkan = use_vulkan().value_or(false);
+     std::string rendererProperty = base::GetProperty(PROPERTY_RENDERER, useVulkan ? "skiavk" : "skiagl");
+     if (rendererProperty == "skiavk") {
+diff --git a/libs/hwui/pipeline/skia/SkiaRecordingCanvas.cpp b/libs/hwui/pipeline/skia/SkiaRecordingCanvas.cpp
+index fc364d917..ea683a0f7 100644
+--- a/libs/hwui/pipeline/skia/SkiaRecordingCanvas.cpp
++++ b/libs/hwui/pipeline/skia/SkiaRecordingCanvas.cpp
+@@ -195,9 +195,12 @@ void SkiaRecordingCanvas::drawRenderNode(uirenderer::RenderNode* renderNode) {
+ void SkiaRecordingCanvas::drawWebViewFunctor(int functor) {
+ #ifdef __ANDROID__ // Layoutlib does not support GL, Vulcan etc.
+     FunctorDrawable* functorDrawable;
++#if !defined(ANDRUNA)
+     if (Properties::getRenderPipelineType() == RenderPipelineType::SkiaVulkan) {
+         functorDrawable = mDisplayList->allocateDrawable<VkFunctorDrawable>(functor, asSkCanvas());
+-    } else {
++    } else
++#endif
++    {
+         functorDrawable = mDisplayList->allocateDrawable<GLFunctorDrawable>(functor, asSkCanvas());
+     }
+     mDisplayList->mChildFunctors.push_back(functorDrawable);
+diff --git a/libs/hwui/renderthread/CacheManager.cpp b/libs/hwui/renderthread/CacheManager.cpp
+index f824c1b79..5d201e000 100644
+--- a/libs/hwui/renderthread/CacheManager.cpp
++++ b/libs/hwui/renderthread/CacheManager.cpp
+@@ -207,7 +207,11 @@ void CacheManager::dumpMemoryUsage(String8& log, const RenderState* renderState)
+     }
+     log.appendFormat("Contexts: %zu (stopped = %zu)\n", mCanvasContexts.size(), stoppedContexts);
+ 
++#if defined(ANDRUNA)
++    sp<VulkanManager> vkInstance;  // no Vulkan pipeline
++#else
+     auto vkInstance = VulkanManager::peekInstance();
++#endif
+     if (!mGrContext) {
+         if (!vkInstance) {
+             log.appendFormat("No GPU context.\n");
+diff --git a/libs/hwui/renderthread/CanvasContext.cpp b/libs/hwui/renderthread/CanvasContext.cpp
+index 4f4223833..430dbd2e3 100644
+--- a/libs/hwui/renderthread/CanvasContext.cpp
++++ b/libs/hwui/renderthread/CanvasContext.cpp
+@@ -103,10 +103,12 @@ CanvasContext* CanvasContext::create(RenderThread& thread, bool translucent,
+             return new CanvasContext(thread, translucent, rootRenderNode, contextFactory,
+                                      std::make_unique<skiapipeline::SkiaOpenGLPipeline>(thread),
+                                      uiThreadId, renderThreadId);
++#if !defined(ANDRUNA)
+         case RenderPipelineType::SkiaVulkan:
+             return new CanvasContext(thread, translucent, rootRenderNode, contextFactory,
+                                      std::make_unique<skiapipeline::SkiaVulkanPipeline>(thread),
+                                      uiThreadId, renderThreadId);
++#endif
+ #ifndef __ANDROID__
+         case RenderPipelineType::SkiaCpu:
+             return new CanvasContext(thread, translucent, rootRenderNode, contextFactory,
+@@ -127,9 +129,11 @@ void CanvasContext::invokeFunctor(const RenderThread& thread, Functor* functor)
+         case RenderPipelineType::SkiaGL:
+             skiapipeline::SkiaOpenGLPipeline::invokeFunctor(thread, functor);
+             break;
++#if !defined(ANDRUNA)
+         case RenderPipelineType::SkiaVulkan:
+             skiapipeline::SkiaVulkanPipeline::invokeFunctor(thread, functor);
+             break;
++#endif
+         default:
+             LOG_ALWAYS_FATAL("canvas context type %d not supported", (int32_t)renderType);
+             break;
+diff --git a/libs/hwui/renderthread/RenderThread.cpp b/libs/hwui/renderthread/RenderThread.cpp
+index 35bccabce..55530890e 100644
+--- a/libs/hwui/renderthread/RenderThread.cpp
++++ b/libs/hwui/renderthread/RenderThread.cpp
+@@ -223,7 +223,9 @@ void RenderThread::initThreadLocals() {
+     initializeChoreographer();
+     mEglManager = new EglManager();
+     mRenderState = new RenderState(*this);
++#if !defined(ANDRUNA)
+     mVkManager = VulkanManager::getInstance();
++#endif
+     mCacheManager = new CacheManager(*this);
+ }
+ 
+@@ -252,6 +254,9 @@ void RenderThread::requireGlContext() {
+ }
+ 
+ void RenderThread::requireVkContext() {
++#if defined(ANDRUNA)
++    LOG_ALWAYS_FATAL("HWUI's Vulkan pipeline is not part of Andruna");
++#else
+     // the getter creates the context in the event it had been destroyed by destroyRenderingContext
+     // Also check if we have a GrContext before returning fast. VulkanManager may be shared with
+     // the HardwareBitmapUploader which initializes the Vk context without persisting the GrContext
+@@ -267,6 +272,7 @@ void RenderThread::requireVkContext() {
+     sk_sp<GrDirectContext> grContext = mVkManager->createContext(options);
+     LOG_ALWAYS_FATAL_IF(!grContext.get());
+     setGrContext(grContext);
++#endif
+ }
+ 
+ void RenderThread::initGrContextOptions(GrContextOptions& options) {
+@@ -294,9 +300,13 @@ void RenderThread::destroyRenderingContext() {
+ }
+ 
+ VulkanManager& RenderThread::vulkanManager() {
++#if defined(ANDRUNA)
++    LOG_ALWAYS_FATAL("HWUI's Vulkan pipeline is not part of Andruna");
++#else
+     if (!mVkManager.get()) {
+         mVkManager = VulkanManager::getInstance();
+     }
++#endif
+     return *mVkManager.get();
+ }
+ 
+@@ -471,8 +481,10 @@ void RenderThread::pushBackFrameCallback(IFrameCallback* callback) {
+ sk_sp<Bitmap> RenderThread::allocateHardwareBitmap(SkBitmap& skBitmap) {
+     auto renderType = Properties::getRenderPipelineType();
+     switch (renderType) {
++#if !defined(ANDRUNA)
+         case RenderPipelineType::SkiaVulkan:
+             return skiapipeline::SkiaVulkanPipeline::allocateHardwareBitmap(*this, skBitmap);
++#endif
+         default:
+             LOG_ALWAYS_FATAL("canvas context type %d not supported", (int32_t)renderType);
+             break;

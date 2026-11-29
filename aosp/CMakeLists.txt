@@ -78,6 +78,10 @@ endif()
 # guest stage hwui, docs/plan/phase3/hwui.md).
 option(ANDRUNA_AOSP_GRAPHICS "Also compile Skia and HWUI (Android ELF build)" OFF)
 if(ANDRUNA_AOSP_GRAPHICS AND ANDRUNA_AOSP_ELF)
+  if(NOT TARGET libcrypto_static)
+    # HWUI's shader cache keys (SHA-256).
+    include(modules/boringssl.cmake)
+  endif()
   include(modules/skia.cmake)
   include(modules/hwui.cmake)
 endif()

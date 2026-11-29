@@ -142,6 +142,16 @@ WINDOW = [
     ("andruna_window_resize", ("usize", "i32", "i32"), "i32"),
 ]
 
+# The host side of the guest's gralloc back end (src/buffer.rs, ADR 0072).
+GRALLOC = [
+    "andruna_gralloc_allocate",
+    "andruna_gralloc_check",
+    "andruna_gralloc_retain",
+    "andruna_gralloc_release",
+    "andruna_gralloc_lock",
+    "andruna_gralloc_unlock",
+]
+
 
 def generate(angle):
     protos = prototypes(angle)
@@ -150,7 +160,7 @@ def generate(angle):
 
     entries = []  # (lib, name, params, result)
     seen = set()
-    libs = {"EGL": [], "GLESv1_CM": [], "GLESv2": [], "andruna_window": []}
+    libs = {"EGL": [], "GLESv1_CM": [], "GLESv2": [], "andruna_window": [], "andruna_gralloc": []}
     skipped = []
 
     def add(lib, name):
@@ -188,6 +198,7 @@ def generate(angle):
     # The harness functions are host functions (no ANGLE entry, no thunk).
     for n, _p, _r in WINDOW:
         libs["andruna_window"].append(n)
+    libs["andruna_gralloc"] = list(GRALLOC)
     libs["GLESv3"] = list(libs["GLESv2"])
     return entries, libs, sorted(set(skipped))
 
@@ -257,6 +268,7 @@ WHAT = {
     "GLESv2": "OpenGL ES 2.0 to 3.2 (ANGLE on Direct3D 11)",
     "GLESv3": "OpenGL ES 3.x (the same functions as libGLESv2.so)",
     "andruna_window": "the test window harness (andruna-gles src/harness.rs)",
+    "andruna_gralloc": "Andruna's gralloc back end (andruna-gles src/buffer.rs)",
 }
 
 

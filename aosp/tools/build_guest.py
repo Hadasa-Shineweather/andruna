@@ -464,17 +464,26 @@ def hwui_args(arch):
     return [f"-DANDRUNA_GLES_DIR={gles}", f"-DANDRUNA_AIDL={aidl}"]
 
 
+# The hwui stage's programs and shared libraries (aosp/guest/hwui.cmake),
+# with the binder stage's libraries they need.
+HWUI_PROGRAMS = ("skia_scene", "hwui_scene", "hwui_load")
+HWUI_LIBRARIES = ("libui.so", "libnativewindow.so", "libgui.so", "libnativedisplay.so",
+                  "libhwui.so", "liblog.so", "libbase.so", "libcutils.so", "libutils.so",
+                  "libvndksupport.so", "libapexsupport.so", "libbinder.so", "libbinder_ndk.so")
+
+
 def step_hwui(arch, out):
-    """Skia, HWUI and their guest tests (aosp/guest/hwui.cmake), linked
-    against andruna-gles' guest libraries from ANDRUNA_GLES_DIR (default
-    out/gles/<arch>/guest, crates/andruna-gles/tools/build_guest.py). The
-    programs and libraries are collected in hwui/out. The generated
-    graphics headers need the host AIDL compiler (ANDRUNA_AIDL, default
-    out/host/<host arch>/bin/aidl.exe, ADR 0061)."""
+    """Skia, libui, libgui, libnativewindow, libnativedisplay, libhwui and
+    their guest tests (aosp/guest/hwui.cmake, with stage binder's libraries),
+    linked against andruna-gles' guest libraries from ANDRUNA_GLES_DIR
+    (default out/gles/<arch>/guest, crates/andruna-gles/tools/build_guest.py).
+    The programs and libraries are collected in hwui/out. The generated
+    graphics headers and libbinder need the host AIDL compiler (ANDRUNA_AIDL,
+    default out/host/<host arch>/bin/aidl.exe, ADR 0061)."""
     b = stage(arch, out, "hwui", hwui_args(arch))
     dst = b / "out"
     dst.mkdir(exist_ok=True)
-    for name in ("skia_scene",):
+    for name in HWUI_PROGRAMS + HWUI_LIBRARIES:
         if (b / name).exists():
             shutil.copy2(b / name, dst / name)
 
