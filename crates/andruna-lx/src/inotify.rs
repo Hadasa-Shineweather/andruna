@@ -38,7 +38,11 @@
 //! - A change Windows reports as a modification is `IN_MODIFY` when the
 //!   file's write time changed and `IN_ATTRIB` otherwise, so a write that
 //!   does not move the write time (for example within the time
-//!   resolution) is reported as `IN_ATTRIB`.
+//!   resolution) is reported as `IN_ATTRIB`. A report in which neither the
+//!   write time, the size nor the attributes changed is dropped (Windows
+//!   repeats entries when it updates the directory's copy of their
+//!   metadata), so a `chmod` (stored in an extended attribute) is not
+//!   reported.
 //! - Changes to a subdirectory's attributes are not reported (Windows
 //!   reports a subdirectory as modified when its entries change, which
 //!   Linux does not report in the parent, and lx cannot tell them apart).
@@ -249,12 +253,19 @@ impl Target {
     }
 }
 
+/// What lx last saw of an entry: write time, size, attributes.
+type Seen = (i64, i64, u32);
+
+fn seen(c: &Change) -> Seen {
+    (c.write_time, c.size, c.attributes)
+}
+
 /// Turns one Windows change into events for the watch.
 fn translate(
     inner: &Inner,
     t: &Target,
     c: &Change,
-    times: &mut HashMap<Vec<u16>, i64>,
+    times: &mut HashMap<Vec<u16>, Seen>,
     cookie: &mut u32,
 ) -> bool {
     let Some(mask) = inner.mask_of(t.wd) else {
@@ -293,7 +304,7 @@ fn translate(
     };
     match c.action {
         FILE_ACTION_ADDED => {
-            times.insert(c.name.clone(), c.write_time);
+            times.insert(c.name.clone(), seen(c));
             emit(IN_CREATE, 0)
         }
         FILE_ACTION_REMOVED => {
@@ -315,9 +326,13 @@ fn translate(
         // reports only the deletion.
         FILE_ACTION_MODIFIED if !t.exists(&c.name) => true,
         FILE_ACTION_MODIFIED => {
-            let before = times.insert(c.name.clone(), c.write_time);
-            let ev = match before {
-                Some(w) if w == c.write_time => IN_ATTRIB,
+            let now = seen(c);
+            let ev = match times.insert(c.name.clone(), now) {
+                // Windows reports an entry again when it updates the
+                // directory's copy of its metadata (at close, for
+                // example); Linux reports nothing then.
+                Some(before) if before == now => return true,
+                Some((w, _, _)) if w == c.write_time => IN_ATTRIB,
                 _ => IN_MODIFY,
             };
             emit(ev, 0)
@@ -332,7 +347,7 @@ fn translate(
             emit(IN_MOVED_FROM, *cookie)
         }
         FILE_ACTION_RENAMED_NEW_NAME => {
-            times.insert(c.name.clone(), c.write_time);
+            times.insert(c.name.clone(), seen(c));
             let k = core::mem::take(cookie);
             emit(IN_MOVED_TO, k)
         }

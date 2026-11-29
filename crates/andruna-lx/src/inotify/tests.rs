@@ -230,6 +230,28 @@ fn event_layout() {
     assert_eq!(e.size(), 16);
 }
 
+/// One write, one `IN_MODIFY`: the repeat Windows sends when the file is
+/// closed (the directory's copy of its metadata) is not an event.
+#[test]
+fn one_write_is_one_modification() {
+    let d = crate::fs::tests::test_dir("inotify-once");
+    let f = format!("{d}/once");
+    touch(&f);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let fd = inotify_init1(IN_NONBLOCK).unwrap();
+    add_watch(fd, d.as_bytes(), IN_MODIFY | IN_ATTRIB).unwrap();
+    let w = fs::openat(AT_FDCWD, f.as_bytes(), O_WRONLY, 0).unwrap();
+    fs::write(w, UserBuf::from_ref(b"data")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    fs::close(w).unwrap();
+    let mut ev = read_events(fd, 1);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    ev.extend(read_events(fd, 0));
+    let masks: Vec<u32> = ev.iter().map(|e| e.mask).collect();
+    assert_eq!(masks.iter().filter(|m| **m == IN_MODIFY).count(), 1, "{masks:x?}");
+    fs::close(fd).unwrap();
+}
+
 #[test]
 fn delete_is_not_reported_as_a_modification() {
     let d = crate::fs::tests::test_dir("inotify-delete");
