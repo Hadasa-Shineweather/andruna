@@ -1,6 +1,6 @@
 # 0054 - Interim input and input method services
 
-**Status:** proposed, 2026-11-28, amended 2026-11-29 (phase 3, input into the framework; the
+**Status:** accepted, 2026-11-29
 maintainer delegated the decision and reviews it)
 
 ## Context

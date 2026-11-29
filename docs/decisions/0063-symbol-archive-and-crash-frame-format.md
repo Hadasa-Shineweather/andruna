@@ -1,6 +1,6 @@
 # 0063 - Symbol archive layout and the crash report frame format
 
-**Status:** proposed, 2026-11-29 (phase 4; carries out the maintainer's
+**Status:** accepted, 2026-11-29
 decision at the acceptance of ADR 0043; the maintainer reviews it)
 
 ## Context

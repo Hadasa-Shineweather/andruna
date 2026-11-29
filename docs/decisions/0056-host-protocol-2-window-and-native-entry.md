@@ -1,6 +1,6 @@
 # 0056 - Host protocol 2: the window channel and native programs
 
-**Status:** proposed, 2026-11-28 (phase 3, compositor in sysd; the
+**Status:** accepted, 2026-11-29
 maintainer delegated the decision and reviews it)
 
 ## Context

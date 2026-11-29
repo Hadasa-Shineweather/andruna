@@ -1,6 +1,6 @@
 # 0069 - The manager talks to sysd over the pipe protocol, not Binder
 
-**Status:** proposed, 2026-11-29
+**Status:** accepted, 2026-11-29
 
 ## Context
 The architecture named Binder for the manager as well as for apps, "so

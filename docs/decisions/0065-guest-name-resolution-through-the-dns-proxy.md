@@ -1,6 +1,6 @@
 # 0065 - Guest name resolution through netd's DNS proxy protocol
 
-**Status:** proposed, 2026-11-29
+**Status:** accepted, 2026-11-29
 
 ## Context
 Android apps resolve names with bionic's `getaddrinfo`, `gethostbyname`

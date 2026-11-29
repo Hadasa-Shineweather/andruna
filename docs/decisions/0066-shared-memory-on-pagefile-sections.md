@@ -1,6 +1,6 @@
 # 0066 - Shared memory on pagefile-backed sections
 
-**Status:** proposed, 2026-11-29 (lx round 4; the maintainer delegated
+**Status:** accepted, 2026-11-29
 the decision and reviews it)
 
 ## Context

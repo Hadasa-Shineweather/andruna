@@ -1,6 +1,6 @@
 # 0062 - Graphic buffers on Direct3D 11 textures, fences without sync files
 
-**Status:** proposed, 2026-11-29
+**Status:** accepted, 2026-11-29
 
 ## Context
 libui's `GraphicBuffer` and libnativewindow's `AHardwareBuffer` are the

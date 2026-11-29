@@ -1,6 +1,6 @@
 # 0061 - Generated graphics headers: AIDL with the host compiler, HIDL enums from a script
 
-**Status:** proposed, 2026-11-29
+**Status:** accepted, 2026-11-29
 
 ## Context
 `<ui/GraphicTypes.h>` (frameworks/native libui) is included, directly or

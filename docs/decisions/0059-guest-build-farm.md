@@ -1,6 +1,6 @@
 # 0059 - Guest build farm in CI, addressed by input keys
 
-**Status:** proposed, 2026-11-28 (CI; the maintainer delegated the decision
+**Status:** accepted, 2026-11-29
 and reviews it)
 
 ## Context

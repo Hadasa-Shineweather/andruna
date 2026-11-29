@@ -1,6 +1,6 @@
 # 0070 - System dialogs: a queue in sysd, shown by the manager
 
-**Status:** proposed, 2026-11-29
+**Status:** accepted, 2026-11-29
 
 ## Context
 Android shows some dialogs from the system, not from the app: the runtime
