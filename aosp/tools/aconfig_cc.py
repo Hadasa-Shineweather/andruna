@@ -67,6 +67,13 @@ def main():
     # Read-only flags also get a macro with their value, as aconfig does.
     for fl in flags:
         lines.append("#define " + under.upper() + "_" + fl.upper() + " false")
+    # And the function-like macro over them, for `#if PACKAGE(FLAG)`.
+    lines += [
+        "",
+        "#ifndef " + under.upper(),
+        "#define " + under.upper() + "(FLAG) " + under.upper() + "_##FLAG",
+        "#endif",
+    ]
     lines += [
         "",
         "#ifdef __cplusplus",

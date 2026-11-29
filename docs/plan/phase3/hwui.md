@@ -125,6 +125,118 @@ view accessibility are generated with every flag at its declared default
 (disabled), as for ART. On a device some of them are enabled by the
 release configuration; behavior gated on them is the older behavior here.
 
+## Part 2: generated graphics headers, libui and libgui
+
+**Status:** 2026-11-29, branch `p3-hwui-2`. Decisions:
+[ADR 0061](../../decisions/0061-generated-graphics-headers.md) (generated
+headers, no HIDL) and
+[ADR 0062](../../decisions/0062-graphic-buffers-and-fences.md) (graphic
+buffers on Direct3D 11 textures, fences without sync files), both
+proposed. Code: `aosp/modules/hwui_gen.cmake`, `aosp/modules/libgui.cmake`,
+`aosp/tools/hidl_types_h.py`, `aosp/tools/hwui_probe.py`,
+`patches/frameworks/native/0001`, `patches/frameworks/base/0001`,
+`patches/system/tools/aidl/0001`; the farm's `hwui` stage
+(`xtask/src/farm.rs`, recipe 2) now depends on the `host` stage (aidl).
+
+### Generated headers
+
+| Headers | From | How |
+| --- | --- | --- |
+| `aidl/android/hardware/graphics/common/*.h` (81 types) | hardware/interfaces, frozen version 7 | host aidl, `--lang=ndk --structured --stability=vintf --version=7 --hash=...` |
+| `aidl/android/hardware/common/*.h` (`NativeHandle`, ...) | hardware/interfaces, version 2 (imported by graphics.common 7) | same |
+| `aidl/android/hardware/graphics/composer3/*.h`, `aidl/android/hardware/drm/*.h` | hardware/interfaces, composer3 version 5, drm.common version 1 | same (libtonemap's header uses composer3's `RenderIntent`) |
+| `android/gui/*.h` (80 files), `android/os/*.h` (input constants), `android/view/LayerMetadataKey.h` | frameworks/native `libs/gui/aidl`, `libs/gui/android`, `libs/input`, `aidl/gui` | host aidl, `--lang=cpp` |
+| `android/hardware/graphics/common/1.{0,1,2}/types.h` | hardware/interfaces `types.hal` | `hidl_types_h.py`: the enums only, in hidl-gen's form (ADR 0061) |
+
+All of them are generated at build time into the stage's build directory;
+the probe targets and `libhwui_headers` depend on the generation.
+
+Patches: libgui's `IGraphicBufferProducer` and `IProducerListener` are plain
+binder interfaces under `ANDRUNA` (no HIDL hybrid, no `Surface::fromHidl`);
+the host aidl counts leading zeros of 64-bit constants with
+`__builtin_clzll` (LLP64); `TypefaceUtils.cpp` uses FreeType only (no
+Fontations in Andruna's Skia).
+
+### What compiles
+
+`aosp/tools/hwui_probe.py` compiles the probe targets (every source of the
+module, `ninja -k 0`) and reports per source; the farm's `hwui` stage runs
+it after the stage and uploads `out/hwui-probe/<arch>.txt`.
+
+Results (CI, farm `hwui` stage, x64, run 46202786920):
+
+| Module | Sources | Compile | Do not compile |
+| --- | --- | --- | --- |
+| HWUI (`libhwui_defaults`, android target, with the sysprop accessors) | 106 | **103** (part 1: 65) | `StatsUtils.cpp`, `DeferredLayerUpdater.cpp`, `service/GraphicsStatsService.cpp`: statsd headers (see below) |
+| libui with libui-types (without `Gralloc2.cpp` to `Gralloc5.cpp`) | 19 | **17** | `GraphicBufferAllocator.cpp`, `GraphicBufferMapper.cpp`: they include the HIDL gralloc clients (`<ui/Gralloc2.h>`); replaced by ADR 0062's back end |
+| libgui (`libgui-sources`, `libgui_bufferqueue_sources`, `libgui_window_info_static`, without `bufferqueue/`) | 57 | **57** | none |
+
+Every HWUI source on the path of the RenderNode test now compiles:
+`RenderNode`, `RecordingCanvas`, the Skia display list and recording
+canvas, `RenderThread`, `CanvasContext`, `DrawFrameTask`, `RenderProxy`,
+`EglManager`, `SkiaOpenGLPipeline`, `CacheManager`, `Readback`,
+`HardwareBitmapUploader`, `ShaderCache`, `hwui/Bitmap`. The first round
+of the probe (before the include and `<cmath>` fixes and composer3) had
+94, 9 and 21.
+
+Header set the HWUI side needed besides the generated ones: hardware/libhardware,
+libsync, libtonemap (with composer3's `RenderIntent`), ipcrenderbuffer,
+graphicsenv, BoringSSL (`openssl/sha.h` for the shader cache keys) and,
+for libgui, libhwbinder's headers (`BufferQueueThreadState` asks
+`binderthreadstate` which IPC thread state is current) and libgrallocusage.
+`<ui/Rect.h>` uses `std::round` without `<cmath>`, which the newer libc++
+no longer includes transitively; the targets force-include it.
+
+The same run (46202786920) builds the stage for x64 and arm64 with the
+new headers and patches and runs the Skia scene test on the farm output:
+raster and GL on WARP identical to the references (0 pixels over the
+tolerance) on x64, raster on the arm64 runner passes. Raster frames
+4.2/2.7 ms; the first GL frame took 8.3 s there (ANGLE built in the same
+job, cold shader compilation on WARP), the second 8.1 ms.
+
+### What is not done
+
+- **`libhwui.so` is not linked and nothing is drawn through HWUI yet.**
+  The RenderNode test (rect, rounded rect, Hebrew and English text, image,
+  offscreen against a WARP reference, and into a compositor window) needs
+  the link. Linking needs, besides the sources above, the shared libraries
+  of `hwui_static_deps`: libgui and libui as `.so` (with libbinder and
+  libbinder_ndk from the `binder` stage), libnativewindow (the
+  `ANativeWindow_*` and `AHardwareBuffer_*` functions over andruna-gles'
+  windows and the buffers of ADR 0062), libnativedisplay (Choreographer),
+  libandroidfw, libprotobuf-cpp-lite, the statsd client libraries,
+  libEGL_blobCache, libshaders, libtonemap, libgraphicsenv, libsync and the
+  aconfig storage reader. Each is a module of its own.
+- **statsd**: `StatsUtils.cpp`, `DeferredLayerUpdater.cpp` and
+  `service/GraphicsStatsService.cpp` need `statslog_hwui.h` (generated by
+  stats-log-api-gen from frameworks/proto_logging) and libstatssocket's
+  headers. Andruna has no statsd; the choice is between that generator
+  plus the client library (writes fail with no statsd, as on a device
+  where it is down) and an Andruna client that reports the same failure.
+- **Gralloc**: libui's `Gralloc2.cpp` to `Gralloc5.cpp` (the HIDL and AIDL
+  allocator HAL clients) are left out of the probe on purpose; ADR 0062's
+  allocator back end replaces them, and `GraphicBufferAllocator` and
+  `GraphicBufferMapper` need a small `ANDRUNA` patch to select it.
+- **Fences**: the decision is made (ADR 0062: `Fence::NO_FENCE` in-process,
+  `EGL_KHR_fence_sync` from ANGLE, no `EGL_ANDROID_native_fence_sync`);
+  HWUI's `EglManager` already takes that path when the extension is
+  missing. Nothing to implement until buffers are shared across processes.
+- Frame times through HWUI: none yet (no link). The Skia scene numbers
+  above stay the current reference.
+
+### Next steps
+
+1. libui and libgui as shared libraries in the `hwui` stage (or a stage of
+   their own built from the `binder` stage's libbinder), with the Andruna
+   allocator back end and the libui patch.
+2. libnativewindow over andruna-gles' `ANativeWindow` (its `perform`
+   operations) and the ADR 0062 buffers.
+3. statsd: the decision above, then the three sources.
+4. Link `libhwui.so` and the RenderNode test (offscreen first: a
+   `CanvasContext` on a pbuffer with `debug.hwui.renderer=skiagl`, read
+   back and compared with a WARP reference in CI), then into a compositor
+   window locally.
+
 ## Fonts
 
 ADR 0046 (proposed): Roboto from AOSP ships (Apache-2.0); AOSP's Noto
@@ -153,13 +265,8 @@ and generating `fonts.xml` at install or first start.
 
 ## Next steps
 
-1. **Generated graphics headers.** The aidl compiler is built as a host
-   tool on the framework branch (`aosp/host`, `build_host.py`). With it on
-   main: add hardware/interfaces (graphics/common AIDL) to the lock and
-   generate the NDK backend headers, and libgui's cpp backend headers.
-   The HIDL `types.h` of graphics.common 1.0 to 1.2 need hidl-gen (or a
-   small `ANDRUNA` patch to `<ui/GraphicTypes.h>` that drops the HIDL
-   aliases, which HWUI does not use).
+1. **Generated graphics headers.** Done in part 2 (ADR 0061, no HIDL
+   compiler).
 2. **libbinder** (now on main: the `binder` guest stage builds
    `libbinder.so` and `libutils.so`) and then **libgui** and **libui**: HWUI
    uses `Surface`/`ANativeWindow`, `SurfaceControl`, transactions and
@@ -178,10 +285,10 @@ and generating `fonts.xml` at install or first start.
    andruna-compositor's surface handle in the app process (ADR 0032),
    with vsync from its `VsyncSource` driving `DrawFrameTask` through
    Choreographer.
-5. Small items: a patch for `TypefaceUtils.cpp`'s Fontations reference,
-   `libui-types` (ColorSpace), hardware/libhardware headers, libtonemap
-   and libshaders, BoringSSL for the shader cache keys, statsd stubs or the
-   statsd client libraries, x64 libjpeg SIMD (needs an assembler; NASM is
+5. Small items (the Fontations patch, libui-types, hardware/libhardware,
+   libtonemap and BoringSSL headers are done in part 2): libtonemap and
+   libshaders as libraries, BoringSSL linked for the shader cache keys,
+   statsd (part 2), x64 libjpeg SIMD (needs an assembler; NASM is
    not used), Vulkan (`libvulkan`, Skia's Vulkan sources) if ever wanted.
 6. **Fonts**: the Windows font mount and generated `fonts.xml` (see above),
    and the decision on ADR 0046.

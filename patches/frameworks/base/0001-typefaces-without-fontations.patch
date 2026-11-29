@@ -1,0 +1,29 @@
+Make typefaces with FreeType only in the ANDRUNA build.
+
+Andruna builds Skia without Fontations, which needs Rust (ADR 0045), so
+SkTypeface_Make_Fontations does not exist. Under ANDRUNA makeSkTypeface
+always uses the FreeType font manager, as Android does when the Fontations
+back end is not selected.
+diff --git a/libs/hwui/utils/TypefaceUtils.cpp b/libs/hwui/utils/TypefaceUtils.cpp
+index 932b2c5e..eef9854b 100644
+--- a/libs/hwui/utils/TypefaceUtils.cpp
++++ b/libs/hwui/utils/TypefaceUtils.cpp
+@@ -83,12 +83,18 @@ sk_sp<SkFontMgr> FreeTypeFontMgr() {
+ 
+ sk_sp<SkTypeface> makeSkTypeface(std::unique_ptr<SkStreamAsset> fontData,
+                                  const SkFontArguments& args) {
++#if defined(ANDRUNA)
++    // Skia is built without Fontations (it needs Rust): always FreeType.
++    sk_sp<SkFontMgr> fm = android::FreeTypeFontMgr();
++    return fm->makeFromStream(std::move(fontData), args);
++#else
+     if (useFontationSkTypeface(std::nullopt)) {
+         return SkTypeface_Make_Fontations(std::move(fontData), args);
+     } else {
+         sk_sp<SkFontMgr> fm = android::FreeTypeFontMgr();
+         return fm->makeFromStream(std::move(fontData), args);
+     }
++#endif
+ }
+ 
+ bool setFontRenderingBackend(uirenderer::SkTypefaceBackend backend) {

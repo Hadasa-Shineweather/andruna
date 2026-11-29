@@ -103,7 +103,14 @@ def main():
     ap.add_argument("targets", nargs="*", default=list(TOOLS_BUILT))
     args = ap.parse_args()
 
-    fetch_zip(FLEX_BISON_URL, FLEX_BISON_SHA256, FLEX_BISON_DIR)
+    # ANDRUNA_BISON and ANDRUNA_FLEX select installed tools (for example
+    # MSYS2's); otherwise the pinned Windows builds are fetched.
+    bison = os.environ.get("ANDRUNA_BISON")
+    flex = os.environ.get("ANDRUNA_FLEX")
+    if not (bison and flex):
+        fetch_zip(FLEX_BISON_URL, FLEX_BISON_SHA256, FLEX_BISON_DIR)
+        bison = FLEX_BISON_DIR / "win_bison.exe"
+        flex = FLEX_BISON_DIR / "win_flex.exe"
     out = ROOT / "out" / "host" / args.arch
     b = out / "build"
     run([CMAKE, "-S", ROOT / "aosp" / "host", "-B", b, "-G", "Ninja",
@@ -112,8 +119,8 @@ def main():
          f"-DANDRUNA_ARCH={args.arch}",
          f"-DANDRUNA_LLVM_MINGW={LLVM_MINGW}",
          f"-DANDRUNA_AOSP_DIR={AOSP}",
-         f"-DANDRUNA_BISON={FLEX_BISON_DIR / 'win_bison.exe'}",
-         f"-DANDRUNA_FLEX={FLEX_BISON_DIR / 'win_flex.exe'}",
+         f"-DANDRUNA_BISON={bison}",
+         f"-DANDRUNA_FLEX={flex}",
          "-DCMAKE_BUILD_TYPE=Release"])
     jobs = os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "4")
     run([CMAKE, "--build", b, "-j", jobs, "--target"] + args.targets)

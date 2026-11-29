@@ -37,6 +37,9 @@ target_include_directories(host_libaidl_common PUBLIC
   "${AOSP}/external/googletest/googletest/include")
 target_compile_definitions(host_libaidl_common PUBLIC
   "PLATFORM_SDK_VERSION=${ANDRUNA_PLATFORM_SDK_VERSION}")
+# ANDRUNA selects the patches of system/tools/aidl (patches/system/tools/aidl:
+# 64-bit constant arithmetic on the LLP64 host).
+target_compile_definitions(host_libaidl_common PRIVATE ANDRUNA)
 target_link_libraries(host_libaidl_common PUBLIC host_libbase)
 target_link_libraries(host_libaidl_common PRIVATE host_defaults)
 

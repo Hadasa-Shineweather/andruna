@@ -16,6 +16,8 @@
 #                    measuring what compiles (not part of any link)
 
 include("${CMAKE_CURRENT_LIST_DIR}/hwui_deps.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/hwui_gen.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/libgui.cmake")
 
 set(_h "${AOSP}/frameworks/base/libs/hwui")
 set(_fn "${AOSP}/frameworks/native")
@@ -31,18 +33,28 @@ target_include_directories(libhwui_headers INTERFACE
   "${_fn}/libs/math/include" "${_fn}/include" "${_fn}/include/private"
   "${_fn}/libs/nativewindow/include-private" "${_fn}/libs/shaders/include"
   "${_fn}/opengl/libs/EGL"
+  "${_fn}/libs/nativewindow/include" "${_fn}/libs/nativebase/include"
+  "${_fn}/libs/arect/include" "${_fn}/libs/input/include"
+  "${AOSP}/hardware/libhardware/include"
+  "${_fn}/libs/graphicsenv/include" "${_fn}/libs/tonemap/include"
+  "${_fn}/libs/ipcrenderbuffer/include" "${AOSP}/system/core/libsync/include"
+  "${AOSP}/external/boringssl/src/include"
   "${AOSP}/frameworks/base/libs/androidfw/include"
   "${AOSP}/system/incremental_delivery/incfs/util/include"
   "${AOSP}/frameworks/base/libs/hostgraphics"
   "${AOSP}/external/vulkan-headers/include"
   "${AOSP}/libnativehelper/include_jni" "${AOSP}/libnativehelper/header_only_include"
   "${AOSP}/external/googletest/googletest/include")
-target_compile_definitions(libhwui_headers INTERFACE
+# ANDRUNA selects the patches of frameworks/native (libgui without HIDL).
+target_compile_definitions(libhwui_headers INTERFACE ANDRUNA
   EGL_EGLEXT_PROTOTYPES GL_GLEXT_PROTOTYPES ATRACE_TAG=ATRACE_TAG_VIEW
   "LOG_TAG=\"HWUI\"")
 target_link_libraries(libhwui_headers INTERFACE libskia libminikin libutils_full
   hwui_flags_aconfig libgui_flags_aconfig surfaceflinger_flags_aconfig text_flags_aconfig
-  view_accessibility_flags_aconfig)
+  view_accessibility_flags_aconfig
+  # Generated graphics headers (hwui_gen.cmake, ADR 0061).
+  graphics_common_ndk_headers composer3_ndk_headers gui_aidl_cpp_headers
+  graphics_common_hidl)
 
 # libhwui_defaults: common sources, then the android target's.
 set(_hwui_common
@@ -106,6 +118,8 @@ function(hwui_target target)
     "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include andruna/libcxx_compat.h>"
     # <utils/StrongPointer.h> uses std::nothrow without including <new>.
     "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include new>"
+    # <ui/Rect.h> uses std::round without including <cmath>.
+    "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include cmath>"
     # <math/half.h> specializes std::is_floating_point, which the newer
     # libc++ diagnoses as an error by default.
     -Wno-invalid-specialization)
