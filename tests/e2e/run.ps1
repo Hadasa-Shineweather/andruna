@@ -194,12 +194,12 @@ function Get-PackageProfiles {
 function Get-ProfileSnapshot {
     [ordered]@{
         appcontainers = Get-PackageProfiles
-        uninstall = @(Get-ChildItem $UninstallRoot | Where-Object { $_.PSChildName -like 'Andruna*' } | ForEach-Object {
+        uninstall = @(Get-ChildItem $UninstallRoot -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'Andruna*' } | ForEach-Object {
                 $k = $_; "$($k.PSChildName)=" + (($k.GetValueNames() | Sort-Object | ForEach-Object { "${_}:$($k.GetValue($_))" }) -join '|')
             })
         classes = @($ClassKeys | ForEach-Object { "$_=$(Test-Path "HKCU:\Software\Classes\$_")" })
         aumids = @(Get-ChildItem 'HKCU:\Software\Classes\AppUserModelId' -ErrorAction SilentlyContinue | ForEach-Object PSChildName | Sort-Object)
-        start_menu = @(Get-ChildItem $Programs -Filter *.lnk | ForEach-Object { "$($_.Name):$($_.Length):$($_.LastWriteTimeUtc.Ticks)" } | Sort-Object)
+        start_menu = @(Get-ChildItem $Programs -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name):$($_.Length):$($_.LastWriteTimeUtc.Ticks)" } | Sort-Object)
         data_root = if (Test-Path $DataRoot) {
             @(Get-ChildItem $DataRoot -Recurse -File | Where-Object { $_.FullName -notlike "$DataRoot\logs\*" } |
                     ForEach-Object { "$($_.FullName.Substring($DataRoot.Length)):$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)" } | Sort-Object)
@@ -265,7 +265,7 @@ function Get-AppDir([string] $Package) { Join-Path $DataRoot "app\$Package" }
 
 function Test-PackageDesktop([string] $Package, [bool] $Present) {
     $entry = Test-Path "$UninstallRoot\Andruna.App.$Package"
-    $links = @(Get-ChildItem $Programs -Filter *.lnk | Where-Object {
+    $links = @(Get-ChildItem $Programs -Filter *.lnk -ErrorAction SilentlyContinue | Where-Object {
             $i = Get-ShortcutInfo $_.FullName
             $i.Target -ieq (Join-Path $InstallDir 'andruna-launch.exe') -and ($i.Arguments -split ' ')[0] -match "^$([regex]::Escape($Package))(/|$)"
         })
@@ -704,9 +704,9 @@ finally {
     $parent = Split-Path -Parent (Split-Path -Parent $InstallDir)
     if ((Test-Path $parent) -and -not (Get-ChildItem $parent -Recurse -File)) { Remove-Item -Recurse -Force $parent }
     # Shortcuts and entries of Android apps that a failed step left behind.
-    Get-ChildItem $UninstallRoot | Where-Object { $_.PSChildName -like 'Andruna.App.*' -and [string]$_.GetValue('UninstallString') -like "*$InstallDir*" } |
+    Get-ChildItem $UninstallRoot -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'Andruna.App.*' -and [string]$_.GetValue('UninstallString') -like "*$InstallDir*" } |
         Remove-Item -Recurse -Force
-    Get-ChildItem $Programs -Filter *.lnk | Where-Object { (Get-ShortcutInfo $_.FullName).Target -like "$InstallDir\*" } | Remove-Item -Force
+    Get-ChildItem $Programs -Filter *.lnk -ErrorAction SilentlyContinue | Where-Object { (Get-ShortcutInfo $_.FullName).Target -like "$InstallDir\*" } | Remove-Item -Force
     if ($snapshotExeDir -and -not $snapshotExeRegistered) {
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Repo 'installer\uninstall-cleanup.ps1') -InstallDir $snapshotExeDir
     }
