@@ -35,9 +35,11 @@ the binder stage's libraries and the jars staged into the ART root; fetch
 it after art, whose tree replaces the ART root).
 
 CI: `.github/workflows/framework.yml` runs the farm for `framework` and
-`boot-image` on x64 (building or reusing each stage by its input key),
-then builds andruna-app, compiles the boot image extension and runs the
-framework tests of andruna-app with `ANDRUNA_REQUIRE_FRAMEWORK=1`.
+`boot-image` on x64 and arm64 (building or reusing each stage by its input
+key; the arm64 natives are cross-built), then, on windows-latest for x64
+and natively on windows-11-arm for arm64, builds andruna-app, compiles the
+boot image extension and runs the framework tests of andruna-app with
+`ANDRUNA_REQUIRE_FRAMEWORK=1`.
 
 ## Host tools
 
@@ -176,8 +178,23 @@ in the interpreter without an image, and
 mode with the extension, which the AOT test checks. The rest of andruna-app's
 tests pass (11 of 11 integration tests).
 
-Not verified: arm64 (the framework jars are architecture independent; the
-natives and the extension were not built for arm64).
+### arm64 (CI, 2026-11-29)
+
+framework.yml run 46241335589 (branch p4-arm64-e2e): the farm's
+`framework` stage for arm64 (natives cross-built on x64) with the arm64
+ART root and boot image, run natively on windows-11-arm (Microsoft
+Cobalt 100, 4 cores). No arm64-only change was needed.
+
+| | arm64 (windows-11-arm) | x64 (windows-latest, Xeon 6973P-C, 4 cores) |
+| --- | ---: | ---: |
+| Boot image extension (`--framework --compile-boot`, CI step time) | about 9 s | about 8 s |
+| boot-framework.art / .oat / .vdex | 36.8 / 69.1 / 39.2 MB | 36.8 / 82.8 / 39.2 MB |
+| The three FrameworkBasics tests (interpreter, JIT, AOT) | 3 of 3 pass, 1.43 s | 3 of 3 pass, 1.50 s |
+| Handler.postDelayed (50 ms requested) | 54 to 63 ms | |
+
+On arm64 the AOT and JIT runs report the AOT code of
+Handler.dispatchMessage in `/system/framework/arm64/boot-framework.oat`,
+the interpreter run "none", as on x64.
 
 ## Next steps toward system_server
 

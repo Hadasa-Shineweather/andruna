@@ -14,7 +14,8 @@ Owner: `installer/`, `tests/e2e/`. Decision: [ADR 0043](../../decisions/0043-run
 | `andrunaRuntime` ACE on the runtime files | Set by the same step on the install folder (inheritable); checked on the boot image |
 | Build pipeline collects or builds the ART root, honest failure | `installer/build.ps1`: given folders, `ANDRUNA_ART_ROOT_<ARCH>` / `ANDRUNA_ANGLE_DIR_<ARCH>` / `ANDRUNA_GLES_DIR_<ARCH>`, or `out\...`; `-BuildRuntime` builds a missing one; checks completeness and ELF/PE machine; fails with the command to run |
 | Installer size recorded | Below |
-| E2E test, scripted and repeatable | `tests/e2e/run.ps1`: every step passes on x64 (below) |
+| E2E test, scripted and repeatable | `tests/e2e/run.ps1`: every step passes on x64 (this PC, signed) and, in CI on the unsigned installer, on x64 and on ARM64 (below) |
+| E2E test in CI on both architectures | `installer.yml` job `end-to-end`: windows-latest (x64) and windows-11-arm (ARM64) after every installer build; green on run 46259222311 |
 | CI builds the installer with the runtime for both architectures | `.github/workflows/installer.yml`: ART roots (arm64 cross-built), ANGLE, GLES stubs, unsigned installer as an artifact; green on run 46090425548 (168.5 MiB, before the GLES stubs) and run 46190395413 (with them); since 2026-11-29 every guest input comes from the guest farm (art, angle, gles, input stages) |
 | The system root sysd needs (servicemanager, libbinder, andruna_inputd) in the installer | Done ([ADR 0067](../../decisions/0067-system-root-in-the-installer.md)): `andruna-elf.exe` and `system\` (`bin\servicemanager`, `bin\andruna_inputd`, the `DT_NEEDED` closure of their libraries in `lib64`, the key maps in `usr`), stripped, DWARF in the symbol archive; the e2e test checks that the installed sysd runs both |
 
@@ -133,6 +134,59 @@ steps pass:
    registrations, Start menu, `%LOCALAPPDATA%\Andruna`, AppContainer
    profiles) matches the snapshot taken before the test.
 
+## In CI on x64 and ARM64
+
+The `end-to-end` job of `.github/workflows/installer.yml` downloads the
+unsigned two-architecture installer the same run built and runs
+`tests/e2e/run.ps1 -Unsigned -ScreenshotsOptional` under Windows
+PowerShell 5.1, installing into `%RUNNER_TEMP%\andruna-e2e\Programs\Andruna`
+(tests/e2e/README.md, "CI"). The installer picks the PC's architecture, so
+on windows-11-arm the ARM64 files are installed and the ARM64 boot image is
+written at install by dex2oat on that machine (`--prepare-runtime`).
+
+Run 46259222311 (branch p4-arm64-e2e, 2026-11-29): both jobs green, 38
+steps each, 37 passed and 1 skipped (signatures: unsigned build, 10 of
+253 binaries ours and unsigned, 243 signed by their vendor). The runners
+have a desktop session, so the four manager screenshots were taken from
+the installed Release manager on both (`e2e-<arch>` artifacts).
+
+| | x64 (windows-latest) | ARM64 (windows-11-arm) |
+| --- | ---: | ---: |
+| Machine | Xeon Platinum 8573C, 4 cores, Windows Server 2025 | Microsoft Cobalt 100, 4 cores, Windows 11 Enterprise 10.0.26200 |
+| Installer | 184.9 MiB | 184.9 MiB |
+| Silent install, whole (two runs) | 15.2 s, 21.3 s | 29.5 s, 30.5 s |
+| Boot image at install, dex2oat (sysd log; two runs) | 2.7 s, 2.5 s | 5.2 s, 4.3 s |
+| Boot image (15 files) | 45.4 MiB | 40.9 MiB |
+| Installed | 358.0 MiB | 371.2 MiB |
+| andruna_inputd ready after start | 150 ms | 83 ms |
+| Install of e2e.apk / fixture / Binary Eye (dex2oat included) | 0.27 / 0.18 / 1.11 s | 0.30 / 0.28 / 0.98 s |
+| Binary Eye: selected ABI, base.odex | x86_64, 12.5 MB | arm64-v8a, 9.0 MB |
+| `org.andruna.e2e.Main` from the installed package, JIT / AOT | 0.15 / 0.14 s | 0.15 / 0.13 s |
+| StartPackage of the main-class program in its AppContainer to its exit | 0.60 s | 0.65 s |
+| Silent uninstall of Andruna | 2.0 s | 8.1 s |
+| The whole test / the whole job | 67 s / 87 s | 92 s / 3 min |
+
+On ARM64 every product step of the x64 list above passes: the install with
+`andruna-elf.exe` and the system root, the boot image written at install,
+the `andrunaRuntime` ACE and its inheritance, servicemanager and
+andruna_inputd as `andruna-elf.exe` children of the installed sysd, the
+three packages installed with dex2oat (`oat\arm64\base.odex`), their
+shortcuts and entries, Java code from the installed package with the JIT
+and as AOT code, the APK refused with sysd's framework reason, the
+main-class program in its AppContainer, the uninstalls and the profile
+restore. The installer job before it takes about 7 minutes (the farm
+stages are reused), so the workflow runs on every push to main.
+
+Found by the first CI runs (fixed in the test, not in the product):
+
+- A fresh profile has no `HKCU\...\Uninstall` key; the snapshot failed on
+  it before the first step.
+- A relative `-OutDir` reached sysd as a relative package path, which sysd
+  rightly refuses; the script now makes every path option absolute.
+- `PrintWindow` returns a right-to-left window (the Hebrew UI,
+  `WS_EX_LAYOUTRTL`) mirrored; the capture is flipped back, and a blank
+  capture now fails the step.
+
 ## Found and fixed on the way
 
 - The uninstaller left the manager's notification registration:
@@ -150,9 +204,8 @@ steps pass:
 
 ## Not done / not verified
 
-- arm64: the installer carries the arm64 runtime (built in CI), but the
-  end-to-end test ran only on this x64 PC; the arm64 boot image at install
-  is not measured.
+- ARM64 runs only in CI (no ARM64 PC here), on the unsigned installer:
+  signer and timestamp are checked on x64 only, on the release machine.
 - An APK's activity: refused until the framework is in the runtime (step
   5); no window, no GL in this test (ANGLE and the stubs are installed but
   not exercised).
