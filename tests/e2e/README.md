@@ -24,7 +24,28 @@ nothing is created outside the repository except what the product itself
 writes into the user's profile, which is restored),
 `-OutDir` (default `out\e2e`), `-ScreenshotDir`, `-ManagerSnapshotExe`
 (a Debug build of the manager, for screenshots on a locked session),
-`-SkipNetwork` (no Binary Eye download), `-StopRunning`.
+`-SkipNetwork` (no Binary Eye download), `-StopRunning`,
+`-Unsigned` (the unsigned CI build: the signature step is recorded as
+skipped, with the count of unsigned and vendor-signed binaries),
+`-ScreenshotsOptional` (a screenshot that cannot be taken, for example a
+blank capture without a composed desktop, is recorded as skipped with the
+reason instead of failing).
+
+## CI
+
+`.github/workflows/installer.yml` runs the test after it builds the
+unsigned two-architecture installer, on every push to main, in the job
+`end-to-end` on `windows-latest` (x64) and `windows-11-arm` (arm64):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tests\e2e\run.ps1 -Unsigned -ScreenshotsOptional `
+    -InstallDir $env:RUNNER_TEMP\andruna-e2e\Programs\Andruna -OutDir out\e2e
+```
+
+The install folder is in the runner's temp folder, outside the checkout.
+Skipped steps are marked `skipped` in `results.md`; the artifact
+`e2e-<arch>` holds the results, sysd's log of the run and the screenshots
+that were taken.
 
 ## What it touches
 
@@ -50,7 +71,7 @@ profiles.
 ## Steps and checks
 
 Install (silent, timed); the runtime files, including `andruna-elf.exe`
-and the system root (`systemin` holds only servicemanager and
+and the system root (`system\bin` holds only servicemanager and
 andruna_inputd); the boot image written at
 install and dex2oat's time from sysd's log; the `andrunaRuntime` ACE on the
 install folder and its inheritance by the boot image, andruna-elf and the
