@@ -54,7 +54,7 @@ use andruna_ipc::{DialogBody, FilePickerDialog, PickerMode, choice};
 use crate::dialogs::{Dialogs, RequestError};
 use crate::{info, warn};
 
-pub use win::duplicate_into;
+pub use win::{duplicate_into, open_process_for_handles};
 
 /// How long a picker may stay open: the user is choosing.
 pub const PICK_TIMEOUT: Duration = Duration::from_secs(30 * 60);

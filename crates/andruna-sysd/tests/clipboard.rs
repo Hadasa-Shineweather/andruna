@@ -41,10 +41,54 @@ fn ps(script: &str) -> String {
         .to_string()
 }
 
+/// Raw clipboard access for the checks (Windows Forms reads and writes
+/// `HTML Format` in the ANSI code page, not UTF-8 as browsers do).
+const RAW: &str = r#"Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class RawClip {
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterClipboardFormatW(string n);
+  [DllImport("user32.dll")] static extern bool OpenClipboard(IntPtr h);
+  [DllImport("user32.dll")] static extern bool CloseClipboard();
+  [DllImport("user32.dll")] static extern IntPtr GetClipboardData(uint f);
+  [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr h);
+  [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr h);
+  [DllImport("kernel32.dll")] static extern UIntPtr GlobalSize(IntPtr h);
+  [DllImport("user32.dll")] static extern bool EmptyClipboard();
+  [DllImport("user32.dll")] static extern IntPtr SetClipboardData(uint f, IntPtr h);
+  [DllImport("kernel32.dll")] static extern IntPtr GlobalAlloc(uint flags, UIntPtr n);
+  static void Set(uint f, byte[] b) {
+    IntPtr h = GlobalAlloc(2, (UIntPtr)b.Length); IntPtr p = GlobalLock(h);
+    Marshal.Copy(b, 0, p, b.Length); GlobalUnlock(h); SetClipboardData(f, h);
+  }
+  public static string Put(string text, string html) {
+    if (!OpenClipboard(IntPtr.Zero)) return "cannot open";
+    try {
+      EmptyClipboard();
+      Set(13, System.Text.Encoding.Unicode.GetBytes(text + "\0"));
+      Set(RegisterClipboardFormatW("HTML Format"), System.Text.Encoding.UTF8.GetBytes(html + "\0"));
+      return "ok";
+    } finally { CloseClipboard(); }
+  }
+  public static string Html() {
+    if (!OpenClipboard(IntPtr.Zero)) return "cannot open";
+    try {
+      IntPtr h = GetClipboardData(RegisterClipboardFormatW("HTML Format"));
+      if (h == IntPtr.Zero) return "none";
+      int n = (int)GlobalSize(h); IntPtr p = GlobalLock(h);
+      byte[] b = new byte[n]; Marshal.Copy(p, b, 0, n); GlobalUnlock(h);
+      int end = Array.IndexOf(b, (byte)0); if (end < 0) end = n;
+      return System.Text.Encoding.UTF8.GetString(b, 0, end);
+    } finally { CloseClipboard(); }
+  }
+}
+'@
+"#;
+
 /// A 2 x 1 BMP file: a red and a blue pixel.
+
 fn bmp() -> Vec<u8> {
     let mut v = Vec::new();
-    let pixels: [u8; 8] = [0, 0, 255, 0, 255, 0, 0, 0]; // BGR + pad: red, blue
+    let pixels: [u8; 8] = [0, 0, 255, 255, 0, 0, 0, 0]; // BGR + pad: red, blue
     v.extend_from_slice(b"BM");
     v.extend_from_slice(&(14u32 + 40 + 8).to_le_bytes());
     v.extend_from_slice(&0u32.to_le_bytes());
@@ -107,7 +151,9 @@ fn the_windows_clipboard_round_trips() {
     )
     .unwrap();
     assert_eq!(ps("Get-Clipboard -Raw"), hebrew);
-    let got_html = ps("[Windows.Forms.Clipboard]::GetText([Windows.Forms.TextDataFormat]::Html)");
+    // The raw `HTML Format` bytes as UTF-8 (Windows Forms would decode
+    // them in the ANSI code page).
+    let got_html = ps(&format!("{RAW}[RawClip]::Html()"));
     assert!(got_html.contains(html), "{got_html}");
     assert!(got_html.contains("StartFragment:"), "{got_html}");
     // Not sensitive: clipboard history may keep it.
@@ -139,10 +185,15 @@ fn the_windows_clipboard_round_trips() {
     }
     assert!(told.lock().unwrap().len() > before, "no change notice");
 
-    // 3. HTML from a Windows program.
-    ps(
-        "$d = New-Object Windows.Forms.DataObject; $d.SetText('plain \u{5d0}', [Windows.Forms.TextDataFormat]::UnicodeText); $d.SetText('Version:0.9`r`nStartHTML:-1`r`nEndHTML:-1`r`nStartFragment:-1`r`nEndFragment:-1`r`n<html><body><!--StartFragment--><i>\u{5d0}</i><!--EndFragment--></body></html>', [Windows.Forms.TextDataFormat]::Html); [Windows.Forms.Clipboard]::SetDataObject($d, $true)",
+    // 3. HTML from a Windows program, as a browser writes it (UTF-8, no
+    // offsets for the HTML, a source URL).
+    assert_eq!(
+        ps(&format!(
+            "{RAW}[RawClip]::Put('plain \u{5d0}', \"Version:0.9`r`nStartHTML:-1`r`nEndHTML:-1`r`nStartFragment:-1`r`nEndFragment:-1`r`nSourceURL:https://example.org/`r`n<html><body><!--StartFragment--><i>\u{5d0}</i><!--EndFragment--></body></html>\")"
+        )),
+        "ok"
     );
+
     let clip = c.get(&caller(FOCUSED)).unwrap().unwrap();
     assert_eq!(clip.items[0].text.as_deref(), Some("plain \u{5d0}"));
     assert_eq!(clip.items[0].html.as_deref(), Some("<i>\u{5d0}</i>"));

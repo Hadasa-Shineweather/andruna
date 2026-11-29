@@ -1,0 +1,317 @@
+//! sysd's end of the broker channel (`andruna_ipc::broker`, ADR 0073,
+//! ADR 0074): the calls the system server's `clipboard` service and
+//! Andruna's documents provider forward for apps.
+//!
+//! [`Broker::serve`] runs one channel: each call is answered on a thread
+//! of its own (a file picker waits for the user while clipboard calls go
+//! on), replies are sent whole (their parts one after another), and the
+//! clipboard's change notices go out as `ClipChanged`. A file the caller
+//! may open is opened here and its handle duplicated into the system
+//! server's process ([`Peer`]); the reply carries the handle's value
+//! there.
+//!
+//! The system server starts with the framework build (ADR 0051, branch
+//! work); until then the channel is exercised by `tests/broker.rs`.
+
+use std::fs::File;
+use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use andruna_ipc::broker::{
+    Assembler, Call, Caller, DecodeError, ErrorCode, Message, Notice, PickAction, Reply,
+};
+use andruna_seqpacket::{Error as PacketError, Send as How, SeqPacket};
+
+use crate::clipboard::{ClipError, Clipboard};
+use crate::documents::{self, DocError, Documents};
+use crate::{info, warn};
+
+/// The process handles are duplicated into: the system server.
+pub struct Peer {
+    process: OwnedHandle,
+}
+
+impl Peer {
+    /// A process handle with `PROCESS_DUP_HANDLE` access.
+    pub fn new(process: OwnedHandle) -> Self {
+        Self { process }
+    }
+
+    /// This process (tests: the client end is here too).
+    pub fn current() -> io::Result<Self> {
+        documents::open_process_for_handles(std::process::id()).map(Self::new)
+    }
+
+    fn give(&self, f: &File) -> io::Result<u64> {
+        documents::duplicate_into(f.as_raw_handle(), self.process.as_raw_handle())
+    }
+
+    pub fn raw(&self) -> RawHandle {
+        self.process.as_raw_handle()
+    }
+}
+
+/// The services behind the channel.
+pub struct Broker {
+    clipboard: Arc<Clipboard>,
+    documents: Arc<Documents>,
+}
+
+fn doc_error(e: DocError) -> Reply {
+    let code = match &e {
+        DocError::Denied => ErrorCode::Denied,
+        DocError::NotFound => ErrorCode::NotFound,
+        DocError::Invalid(_) => ErrorCode::Invalid,
+        DocError::NoDialogHost => ErrorCode::NoDialogHost,
+        DocError::Io(_) => ErrorCode::Io,
+        DocError::Unsupported(_) => ErrorCode::Unsupported,
+    };
+    Reply::error(code, e.to_string())
+}
+
+fn clip_error(e: ClipError) -> Reply {
+    let code = match &e {
+        ClipError::Denied => ErrorCode::Denied,
+        ClipError::NotFound => ErrorCode::NotFound,
+        ClipError::Io(_) => ErrorCode::Io,
+    };
+    Reply::error(code, e.to_string())
+}
+
+fn package_ok(c: &Caller) -> Result<(), Reply> {
+    if andruna_ipc::is_valid_package_name(&c.package) {
+        Ok(())
+    } else {
+        Err(Reply::error(
+            ErrorCode::Invalid,
+            format!("`{}` is not a package name", c.package),
+        ))
+    }
+}
+
+impl Broker {
+    pub fn new(clipboard: Arc<Clipboard>, documents: Arc<Documents>) -> Self {
+        Self {
+            clipboard,
+            documents,
+        }
+    }
+
+    fn caller(call: &Call) -> &Caller {
+        match call {
+            Call::ClipSet { caller, .. }
+            | Call::ClipGet { caller }
+            | Call::ClipDescription { caller }
+            | Call::ClipHas { caller }
+            | Call::ClipClear { caller }
+            | Call::ClipWatch { caller, .. }
+            | Call::ClipOpen { caller, .. }
+            | Call::DocPick { caller, .. }
+            | Call::DocOpen { caller, .. }
+            | Call::DocQuery { caller, .. }
+            | Call::DocChildren { caller, .. }
+            | Call::DocCreate { caller, .. }
+            | Call::DocDelete { caller, .. }
+            | Call::DocPersist { caller, .. }
+            | Call::DocPersisted { caller } => caller,
+        }
+    }
+
+    /// Answers one call.
+    pub fn call(&self, call: Call, peer: &Peer) -> Reply {
+        if let Err(r) = package_ok(Self::caller(&call)) {
+            return r;
+        }
+        let handle = |r: Result<(File, u64), Reply>| match r {
+            Ok((f, size)) => match peer.give(&f) {
+                Ok(handle) => Reply::Handle { handle, size },
+                Err(e) => Reply::error(ErrorCode::Io, format!("cannot pass the file: {e}")),
+            },
+            Err(r) => r,
+        };
+        match call {
+            Call::ClipSet { caller, clip } => match self.clipboard.set(&caller, clip) {
+                Ok(()) => Reply::Done,
+                Err(e) => clip_error(e),
+            },
+            Call::ClipGet { caller } => self
+                .clipboard
+                .get(&caller)
+                .map_or_else(clip_error, Reply::Clip),
+            Call::ClipDescription { caller } => self
+                .clipboard
+                .description(&caller)
+                .map_or_else(clip_error, Reply::Clip),
+            Call::ClipHas { caller } => match self.clipboard.has(&caller) {
+                Ok((has_clip, has_text)) => Reply::Has { has_clip, has_text },
+                Err(e) => clip_error(e),
+            },
+            Call::ClipClear { caller } => match self.clipboard.clear(&caller) {
+                Ok(()) => Reply::Done,
+                Err(e) => clip_error(e),
+            },
+            Call::ClipWatch { caller, on } => match self.clipboard.watch(&caller, on) {
+                Ok(()) => Reply::Done,
+                Err(e) => clip_error(e),
+            },
+            Call::ClipOpen { caller, uri } => {
+                handle(self.clipboard.open_image(&caller, &uri).map_err(clip_error))
+            }
+            Call::DocPick {
+                caller,
+                action,
+                mime_types,
+                multiple,
+                suggested_name,
+                initial_uri,
+            } => {
+                let picker = self.documents.picker_for(
+                    &caller.package,
+                    action,
+                    &mime_types,
+                    multiple && action == PickAction::Open,
+                    &suggested_name,
+                    &initial_uri,
+                );
+                match self.documents.pick(&caller.package, picker) {
+                    Ok((docs, _)) => Reply::Docs(docs),
+                    Err(e) => doc_error(e),
+                }
+            }
+            Call::DocOpen { caller, uri, mode } => handle(
+                self.documents
+                    .open(&caller.package, &uri, &mode)
+                    .map_err(doc_error),
+            ),
+            Call::DocQuery { caller, uri } => match self.documents.query(&caller.package, &uri) {
+                Ok(d) => Reply::Docs(vec![d]),
+                Err(e) => doc_error(e),
+            },
+            Call::DocChildren { caller, uri } => self
+                .documents
+                .children(&caller.package, &uri)
+                .map_or_else(doc_error, Reply::Docs),
+            Call::DocCreate {
+                caller,
+                parent_uri,
+                mime_type,
+                display_name,
+            } => {
+                match self
+                    .documents
+                    .create(&caller.package, &parent_uri, &mime_type, &display_name)
+                {
+                    Ok(d) => Reply::Docs(vec![d]),
+                    Err(e) => doc_error(e),
+                }
+            }
+            Call::DocDelete { caller, uri } => match self.documents.delete(&caller.package, &uri) {
+                Ok(()) => Reply::Done,
+                Err(e) => doc_error(e),
+            },
+            Call::DocPersist { caller, uri, take } => {
+                match self.documents.persist(&caller.package, &uri, take) {
+                    Ok(()) => Reply::Done,
+                    Err(e) => doc_error(e),
+                }
+            }
+            Call::DocPersisted { caller } => {
+                Reply::Grants(self.documents.persisted(&caller.package))
+            }
+        }
+    }
+
+    /// Serves `channel` until the peer closes it. Returns the thread.
+    pub fn serve(
+        self: &Arc<Self>,
+        channel: SeqPacket,
+        peer: Peer,
+    ) -> io::Result<thread::JoinHandle<()>> {
+        let channel = Arc::new(channel);
+        let sender = Arc::new(Sender {
+            channel: channel.clone(),
+            lock: Mutex::new(()),
+        });
+        let s2 = sender.clone();
+        self.clipboard.set_notice_sink(Box::new(move |callers| {
+            s2.send(0, &Message::Notice(Notice::ClipChanged { callers }));
+        }));
+        let me = self.clone();
+        let peer = Arc::new(peer);
+        thread::Builder::new().name("broker".into()).spawn(move || {
+            let mut asm = Assembler::default();
+            loop {
+                let part = match channel.recv(None) {
+                    Ok(p) => p,
+                    Err(PacketError::Closed) => break,
+                    Err(e) => {
+                        warn!("broker_read_failed", error = e);
+                        break;
+                    }
+                };
+                match asm.push(&part) {
+                    Ok(None) => {}
+                    Ok(Some((seq, Message::Call(call)))) => {
+                        let me = me.clone();
+                        let peer = peer.clone();
+                        let sender = sender.clone();
+                        let spawned =
+                            thread::Builder::new()
+                                .name("broker-call".into())
+                                .spawn(move || {
+                                    let reply = me.call(call, &peer);
+                                    sender.send(seq, &Message::Reply(reply));
+                                });
+                        if let Err(e) = spawned {
+                            warn!("broker_call_failed", error = e);
+                        }
+                    }
+                    Ok(Some((seq, m))) => {
+                        warn!("broker_unexpected", seq = seq, message = format!("{m:?}"));
+                    }
+                    Err(e) => {
+                        warn!("broker_bad_message", error = e);
+                        if matches!(e, DecodeError::UnsupportedVersion(_)) {
+                            break;
+                        }
+                    }
+                }
+            }
+            info!("broker_closed");
+        })
+    }
+}
+
+struct Sender {
+    channel: Arc<SeqPacket>,
+    lock: Mutex<()>,
+}
+
+impl Sender {
+    fn send(&self, seq: u32, m: &Message) {
+        let parts = m.encode(seq);
+        if parts.iter().map(Vec::len).sum::<usize>() > andruna_ipc::broker::MAX_MESSAGE {
+            let r = Message::Reply(Reply::error(ErrorCode::Io, "the reply is too large"));
+            return self.send(seq, &r);
+        }
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        for p in parts {
+            if let Err(e) = self.channel.send(&p, How::Block) {
+                warn!("broker_send_failed", error = e);
+                return;
+            }
+        }
+    }
+}
+
+/// Takes ownership of a handle value duplicated into this process (the
+/// test client's side of [`Reply::Handle`]).
+///
+/// # Safety
+/// `h` must be an open handle owned by nothing else in this process.
+pub unsafe fn adopt(h: u64) -> File {
+    // SAFETY: the caller guarantees ownership.
+    unsafe { File::from_raw_handle(h as RawHandle) }
+}

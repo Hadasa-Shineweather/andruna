@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io;
 use std::os::windows::ffi::OsStringExt;
-use std::os::windows::io::{AsRawHandle, RawHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::PathBuf;
 
 use windows::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, MAX_PATH};
@@ -83,6 +83,16 @@ pub fn final_path(f: &File) -> io::Result<PathBuf> {
         s
     };
     Ok(PathBuf::from(s))
+}
+
+/// A handle of process `pid` that handles can be duplicated into.
+pub fn open_process_for_handles(pid: u32) -> io::Result<OwnedHandle> {
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_DUP_HANDLE};
+    // SAFETY: no memory preconditions; the handle is owned at once.
+    let h = unsafe { OpenProcess(PROCESS_DUP_HANDLE, false, pid) }
+        .map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xFFFF))?;
+    // SAFETY: a fresh process handle owned by nothing else.
+    Ok(unsafe { OwnedHandle::from_raw_handle(h.0) })
 }
 
 /// Duplicates `h` into `process` (a handle with `PROCESS_DUP_HANDLE`);

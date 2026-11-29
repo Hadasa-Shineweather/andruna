@@ -25,6 +25,7 @@ pub mod activity;
 pub mod appcontainer;
 pub mod apps;
 pub mod binder;
+pub mod broker;
 pub mod clipboard;
 
 pub mod diagnostics;
