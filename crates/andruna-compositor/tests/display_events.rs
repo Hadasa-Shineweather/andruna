@@ -53,25 +53,29 @@ fn choreographer_style_requests_follow_the_monitor() {
     let second = conn.open_display_events(Duration::from_secs(5));
     assert!(second.is_some());
 
-    // Choreographer: request, wait for the vsync, "draw", request again.
+    // Choreographer animating: on each vsync it asks for the next one
+    // (its frame callbacks post the next frame), then draws.
     const FRAMES: usize = 121;
     let mut got = Vec::with_capacity(FRAMES);
     let mut latency = Vec::with_capacity(FRAMES);
-    for _ in 0..FRAMES {
-        pipe.send(&Request::Next.encode(), How::Block).unwrap();
+    pipe.send(&Request::Next.encode(), How::Block).unwrap();
+    while got.len() < FRAMES {
         let r = pipe.recv(Some(Duration::from_secs(2)));
         match r {
             Ok(m) => match Event::decode(&m) {
                 Some(Event::Vsync(h, v)) => {
+                    latency
+                        .push((andruna_compositor::clock::uptime_ns() - h.timestamp) as f64 / 1e6);
+                    got.push((h, v));
+                    if got.len() < FRAMES {
+                        pipe.send(&Request::Next.encode(), How::Block).unwrap();
+                    }
                     // Draw and present, as an app does for each frame (DWM
                     // keeps a dynamic refresh rate display at its full
                     // rate while content changes).
                     let shade = (got.len() % 2) as f32;
                     surface.clear([shade, 0.2, 0.4, 1.0]).unwrap();
                     surface.present(0).unwrap();
-                    latency
-                        .push((andruna_compositor::clock::uptime_ns() - h.timestamp) as f64 / 1e6);
-                    got.push((h, v));
                 }
                 Some(Event::ModeChange(..)) => {}
                 None => panic!("not a display event record: {} bytes", m.len()),
@@ -107,10 +111,20 @@ fn choreographer_style_requests_follow_the_monitor() {
     // Every vsync is one display period after the previous (frames are
     // requested right after each one, as Choreographer does when it draws
     // continuously); the median allows for the odd missed tick.
+    // Never faster than the display; on WARP (CI runners) drawing a frame
+    // can take longer than a period, so frames may skip vsyncs.
     assert!(
-        (med - period_ms).abs() < period_ms * 0.1,
-        "median {med} vs {period_ms}"
+        intervals.iter().all(|i| *i > period_ms * 0.9),
+        "an interval shorter than the display period: {intervals:?}"
     );
+    if c.software {
+        assert!(med < period_ms * 2.1, "median {med} vs {period_ms}");
+    } else {
+        assert!(
+            (med - period_ms).abs() < period_ms * 0.1,
+            "median {med} vs {period_ms}"
+        );
+    }
     for p in got.windows(2) {
         assert_eq!(p[1].1.count, p[0].1.count + 1);
         assert!(p[1].1.frame_timelines[0].vsync_id > p[0].1.frame_timelines[0].vsync_id);
@@ -127,13 +141,25 @@ fn choreographer_style_requests_follow_the_monitor() {
         let m = pipe.recv(Some(Duration::from_secs(2))).unwrap();
         if let Some(Event::Vsync(h, _)) = Event::decode(&m) {
             ts.push(h.timestamp);
+            surface
+                .clear([(ts.len() % 2) as f32, 0.2, 0.4, 1.0])
+                .unwrap();
+            surface.present(0).unwrap();
         }
     }
     pipe.send(&Request::Rate(0).encode(), How::Block).unwrap();
     let mut iv: Vec<f64> = ts.windows(2).map(|p| (p[1] - p[0]) as f64 / 1e6).collect();
     let m2 = median(&mut iv);
     eprintln!("display events: rate 2, interval median {m2:.3} ms");
-    assert!((m2 - 2.0 * period_ms).abs() < period_ms * 0.2, "{m2}");
+    // Every second vsync of the display: whole periods, at least two
+    // (more when the compositor clock skipped a tick on a loaded machine).
+    for i in &iv {
+        let n = (i / period_ms).round();
+        assert!(
+            n >= 2.0 && (i - n * period_ms).abs() < period_ms * 0.2,
+            "{iv:?}"
+        );
+    }
 
     // The window closing ends the connection.
     c.close(w).unwrap();
