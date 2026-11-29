@@ -9,9 +9,20 @@ Android's own runtime (ART) and framework, built from the Android Open Source
 Project. Everything between them and Windows is Andruna's own code, written in
 Rust.
 
-> **Status:** specification. No code yet. Start with
-> [docs/spec/00-overview.md](docs/spec/00-overview.md) and
-> [docs/plan/roadmap.md](docs/plan/roadmap.md).
+> **Status: first public preview in preparation (0.1.0).** The installer,
+> the package manager, per-app AppContainer isolation and the Andruna app
+> work on Windows 11 x64 and ARM64: you can install Android apps, see them in
+> Start and remove them. **Android apps do not reach the screen yet**, there
+> are no Google services and app native code does not run. See
+> [what works and what does not yet](docs/user/en/status.md) and the
+> [preview checklist](docs/release/preview-checklist.md).
+
+## Using Andruna
+
+The user guide is in [English](docs/user/en/README.md) and
+[Hebrew](docs/user/he/README.md) (עברית): system requirements, installing
+and uninstalling, installing apps, the Andruna app, permissions and
+isolation, where data lives, reporting a problem, privacy.
 
 ## Goals
 
@@ -38,6 +49,7 @@ Rust.
 | [Google services](docs/spec/07-google-services.md) | The three tiers |
 | [Build, test and CI](docs/spec/08-build-test-ci.md) | Toolchain, test layers, CI |
 | [Roadmap](docs/plan/roadmap.md) | Phases and exit criteria |
+| [Preview checklist](docs/release/preview-checklist.md) | What must be true before the first preview, with evidence |
 | [Spikes](docs/plan/spikes.md) | Prototypes that settle the hard questions first |
 | [Decisions](docs/decisions/) | Architecture decision records |
 | [Open questions](docs/open-questions.md) | What is still undecided |

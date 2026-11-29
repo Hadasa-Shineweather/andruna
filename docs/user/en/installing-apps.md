@@ -1,0 +1,80 @@
+# Installing an Android app
+
+[עברית](../he/installing-apps.md) | [User guide](README.md)
+
+> In this preview an installed app does not open yet. See
+> [What works and what does not yet](status.md).
+
+## Files Andruna installs
+
+- `.apk`: a single Android app package.
+- `.apks`, `.xapk`, `.apkm` and `.zip`: bundles of a base package with split
+  packages. Andruna picks the splits that fit your processor, your language
+  and your screen. Encrypted `.apkm` files are not supported.
+
+Install apps only from sources you trust, for example the developer's own
+site or an open-source app catalog.
+
+## Three ways to start an install
+
+- **Install APK.** Open Andruna, go to **Library** and choose
+  **Install APK**, then pick the file.
+- **Drag and drop.** Drag the file from File Explorer onto Andruna's
+  library.
+- **From File Explorer.** Double-click the file. If another program already
+  opens `.apk` files on your PC, right-click the file, choose "Open with"
+  and then "Install with Andruna". (On Windows 11 the full menu may be under
+  "Show more options".)
+
+## The install dialog
+
+Before anything is installed, Andruna reads and checks the file and shows:
+
+- the app's icon, name and version (for an update: the version you have
+  now and the new one),
+- the developer certificate's fingerprint (SHA-256) and the signature
+  scheme,
+- the permissions the app asks for, the sensitive ones first, each with a
+  short explanation.
+
+Choose **Install** (or **Update**). Installing can take a minute: Andruna
+compiles the app for your PC so that it starts faster. When it is done the
+app is in Start, under All apps, and in Andruna's library.
+
+## When Andruna refuses an app
+
+The dialog explains why. The reasons are:
+
+- the signature is missing or broken, or the file was changed after the
+  developer signed it;
+- an update is signed by a different developer than the installed app;
+- the app's native code is only for processors this PC cannot run (for
+  example only 32-bit ARM);
+- the app needs a newer Android version than Andruna provides (Andruna
+  provides Android 17, API level 37);
+- the file is an older version than the one installed.
+
+## Removing an app
+
+- In Andruna: open the app's page from the library and choose
+  **Uninstall**. Tick "Keep the app's data" if you may install it again.
+- In Windows: Settings, Apps, Installed apps, find the app, Uninstall.
+  Andruna asks whether to keep its data.
+
+The app's files, its Start menu entry and its Installed apps entry are
+removed. An app cannot be removed while it is running.
+
+<!-- Formats and splits: docs/plan/phase2/pkg.md "Per-user store, splits,
+bundles" (config splits for ABI, language, density; .apks, .xapk, .apkm, .zip
+unencrypted). Install APK and drag and drop: ui/README.md "Library";
+strings InstallApkButton. File association: installer/README.md (ProgID
+Andruna.Package, "Install with Andruna", default only when the extension had
+none), installer/lang/en-US.nsh InstallVerb. Install dialog: ui/README.md
+"Install dialog"; strings InstallSigner, InstallInstalling,
+InstallDoneInstalled. Compile at install: pkg.md "dex2oat at install".
+Refusals: ui/README.md "Install dialog" (bad signature, other signer,
+processor, Android version, downgrade); crates/andruna-pkg/src/error.rs;
+crates/andruna-pkg/src/apk.rs (ABI policy). API level 37:
+docs/plan/phase2/framework-build.md (ro.build.version.sdk = 37,
+android-17.0.0_r1). Removing: ui/README.md "App page"; pkg.md "Uninstall"
+(refused while the app runs) and "Uninstall entry". -->
