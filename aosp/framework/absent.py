@@ -33,17 +33,11 @@ from stubgen import tokenize  # noqa: E402
 
 # Methods of a module's initializer class that register its services.
 INITIALIZER_CLASS = re.compile(r"\w+Initializer\w*$")
-# Other classes of modules whose registration calls are left out the same
-# way (simple names).
-REGISTRARS = {"TelecomDependencies"}
 INITIALIZER_METHOD = re.compile(r"^(registerServiceWrappers?|initialize|set\w+)$")
 
 # (class, static method) -> (the value the call has when the module is not
 # built, why).
 QUERIES = {
-    ("com.android.internal.telecom.TelecomDependencies", "isMainlineBuildFlagEnabled"):
-        ("false", "telecom is built into framework-telecom.jar, not as the telecom mainline "
-                  "module, so its build flag is not set"),
     ("android.app.sdksandbox.sandboxactivity.SdkSandboxActivityAuthority",
      "isSdkSandboxActivityIntent"):
         ("false", "the SDK sandbox (AdServices module) is not built: no intent starts a "
@@ -117,8 +111,7 @@ def transform(text, is_absent):
             continue
         prev = toks[i - 1][1] if i > 0 else ";"
         if (prev in (";", "{", "}") and end + 1 < len(toks) and toks[end + 1][1] == ";"
-                and (INITIALIZER_CLASS.match(cls) or cls in REGISTRARS)
-                and INITIALIZER_METHOD.match(method)
+                and INITIALIZER_CLASS.match(cls) and INITIALIZER_METHOD.match(method)
                 and is_absent(q)):
             s, e = toks[i][2], toks[end + 1][3]
             note = f"/* Andruna: {cls} is not built (ADR 0075) */"

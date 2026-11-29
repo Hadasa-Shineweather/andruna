@@ -328,13 +328,34 @@ class Tree:
                     out.append(f)
         return out
 
+    def filegroup_props(self, fg):
+        """A filegroup's properties with its defaults merged in. A default
+        made by a soong_config_module_type contributes its
+        conditions_default blocks: Andruna's build sets no Soong config
+        variable."""
+        if not fg.get("defaults"):
+            return fg
+        props = {}
+        for name in fg["defaults"]:
+            dm = self.by_name.get(name)
+            if dm is None:
+                continue
+            own = {k: v for k, v in dm.items()
+                   if k not in ("soong_config_variables", "name", "__type", "__dir")}
+            for block in dm.get("soong_config_variables", {}).values():
+                if isinstance(block, dict):
+                    own = merge(own, block.get("conditions_default", {}))
+            props = merge(props, own)
+        props = merge(props, {k: v for k, v in fg.items() if k != "defaults"})
+        return props
+
     def expand(self, d, pattern):
         if pattern.startswith(":"):
             fg = self.module(pattern[1:])
             if fg["__type"] not in ("filegroup",):
                 # A generated source (genrule); the caller provides it.
                 return [pattern]
-            p = self.select_blocks(fg, None)
+            p = self.select_blocks(self.filegroup_props(fg), None)
             return self.sources(p)
         if "*" in pattern:
             hits = glob.glob(str(d / pattern), recursive=True)
