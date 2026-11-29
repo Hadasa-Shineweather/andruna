@@ -3,7 +3,11 @@ package org.andruna.server;
 import android.util.Slog;
 
 import java.io.BufferedReader;
+import java.io.FileDescriptor;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStreamReader;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -77,11 +81,19 @@ public final class Control {
     private DisplaySpec mDisplay;
     private boolean mHello;
 
+    /**
+     * Standard output itself: RuntimeInit.main redirects System.out and
+     * System.err to the log for an application process, so replies are
+     * written to file descriptor 1 directly.
+     */
+    private static final PrintStream OUT = new PrintStream(
+            new FileOutputStream(FileDescriptor.out), true, StandardCharsets.UTF_8);
+
     /** Writes a reply line for sysd. */
     public static void reply(String line) {
-        synchronized (System.out) {
-            System.out.println(REPLY_PREFIX + line);
-            System.out.flush();
+        synchronized (OUT) {
+            OUT.print(REPLY_PREFIX + line + '\n');
+            OUT.flush();
         }
     }
 
@@ -175,7 +187,8 @@ public final class Control {
     public void startReader() {
         Thread t = new Thread(() -> {
             try (BufferedReader r = new BufferedReader(
-                    new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
+                    new InputStreamReader(new FileInputStream(FileDescriptor.in),
+                            StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = r.readLine()) != null) {
                     if (!line.isEmpty() && !apply(line)) {

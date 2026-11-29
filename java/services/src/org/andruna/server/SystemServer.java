@@ -64,11 +64,20 @@ public final class SystemServer {
         Missing.start(control);
         Permissions.init(control);
         Map<String, Binder> services = createServices(control);
+        int registered = 0;
         for (Map.Entry<String, Binder> e : services.entrySet()) {
+            // input_method belongs to andruna_inputd when sysd runs it (ADR
+            // 0054); this one answers only on a system without it.
+            if (e.getKey().equals(InputMethodManagerService.NAME)
+                    && ServiceManager.checkService(e.getKey()) != null) {
+                Slog.i(TAG, e.getKey() + " is provided by andruna_inputd");
+                continue;
+            }
             // allowIsolated false; the default dump priority.
             ServiceManager.addService(e.getKey(), (IBinder) e.getValue());
+            registered++;
         }
-        Slog.i(TAG, services.size() + " services registered in "
+        Slog.i(TAG, registered + " services registered in "
                 + (SystemClock.elapsedRealtime() - t0) + " ms (pid " + Process.myPid() + ")");
         Control.reply("ready");
         Looper.loop();

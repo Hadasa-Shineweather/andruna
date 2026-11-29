@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use andruna_sysd::apps::store::{DatabaseStore, RecordStore};
 use andruna_sysd::binder::{Binder, ServiceManagerConfig};
+use andruna_sysd::input::{InputConfig, InputServices, InputSetup};
 use andruna_sysd::supervisor::FrameworkRuntime;
 use andruna_sysd::{Activity, Layout, Supervisor};
 
@@ -90,7 +91,9 @@ fn test_apk_activity_reaches_on_resume() {
         framework_missing("servicemanager or andruna-elf is not built");
         return;
     };
-    let root = std::env::temp_dir().join(format!("andruna-sysd-headless-{}", std::process::id()));
+    // Inside the build tree, never outside the repository.
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("andruna-sysd-headless-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     // sysd's log (the hosts' output among it) stays in the root when the
@@ -114,6 +117,26 @@ fn test_apk_activity_reaches_on_resume() {
             .expect("servicemanager starts"),
     );
     assert!(binder.servicemanager_ready());
+    // andruna_inputd (input, input_method; ADR 0054) as sysd starts it,
+    // when the system root has it.
+    let _inputd = match InputConfig::beside(&sm_cfg) {
+        Some(cfg) => {
+            let t = Instant::now();
+            let s = InputServices::start(
+                &binder,
+                &cfg,
+                &root.join("inputd-root"),
+                &InputSetup::current(),
+            )
+            .expect("andruna_inputd starts");
+            eprintln!("andruna_inputd: {:.1} ms", ms(t.elapsed()));
+            Some(s)
+        }
+        None => {
+            eprintln!("no andruna_inputd: the system server provides input_method");
+            None
+        }
+    };
     let store = Arc::new(andruna_sysd::open_store(&layout, false).unwrap());
     let supervisor = Arc::new(
         Supervisor::with(
@@ -183,6 +206,7 @@ fn test_apk_activity_reaches_on_resume() {
         ms(warm)
     );
     supervisor.shutdown();
+    drop(_inputd);
     drop(sm);
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -192,7 +216,7 @@ fn test_apk_activity_reaches_on_resume() {
 /// andruna-app beside the store).
 #[test]
 fn test_apk_installs() {
-    let root = std::env::temp_dir().join(format!(
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "andruna-sysd-headless-install-{}",
         std::process::id()
     ));

@@ -18,8 +18,11 @@ context.
 - **Generated bases.** For each implemented interface,
   `java/services/tools/gen_unsupported.py` writes
   `org.andruna.server.gen.Unsupported<I>` from the `Default` class the AIDL
-  compiler generates (so it matches the framework being built): every
-  method throws `UnsupportedOperationException`. A service extends it and
+  compiler generates (so it matches the framework being built), read from
+  the compiled `framework-classes.jar` with javap: those are the classes
+  framework.jar holds, with the framework build's repairs, and the guest
+  farm's `framework-java` stage ships them (not the generated sources).
+  Every method throws `UnsupportedOperationException`. A service extends it and
   overrides what it implements; the constructor takes Andruna's
   PermissionEnforcer when the Stub has one.
 - **The unsupported path** is Binder's own: `Coverage` lists the
@@ -37,6 +40,11 @@ context.
 - **Permissions.** Uids below 10000 hold every permission; an app holds the
   permissions andruna-pkg recorded as granted for its package. The
   enforcer of `@EnforcePermission` methods uses the same rule.
+- **`input_method` belongs to andruna_inputd** (ADR 0054) when sysd runs
+  it: the system server registers its own `input_method` (no input method
+  installed, the same answers) only when servicemanager has none, so a
+  system without the input services still answers the app's
+  InputMethodManager.
 - **Implemented methods** are listed in each service's class comment and in
   docs/plan/phase2/headless-activity.md. `Coverage.implemented()` lists
   them at run time.

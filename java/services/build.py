@@ -14,8 +14,9 @@ Usage:
       framework build's javac argument file (while framework classes are
       not built yet); nothing is packaged
 
-Inputs (defaults): out/framework/framework-classes.jar,
-out/framework/gen/aidl, out/framework/boot-module, the boot jars and d8 of
+Inputs (defaults): out/framework/framework-classes.jar (the interfaces'
+methods are read from its classes), out/framework/boot-module (with
+--check-sources, out/framework/gen/aidl), the boot jars and d8 of
 spikes/s1/java/build_boot.py (out/s1).
 Output: out/services/andruna-services.jar (and -classes.jar); with --stage, also
 <ART root>/framework/andruna-services.jar, next to framework.jar (ADR 0024).
@@ -118,21 +119,33 @@ def main():
                     help="also copy the jar to ART_ROOT/framework (out/guest/<arch>/art-root)")
     a = ap.parse_args()
     fw = a.framework_out
-    gen_aidl = fw / "gen" / "aidl"
-    if not gen_aidl.is_dir():
-        sys.exit(f"missing {gen_aidl}; run aosp/framework/build.py")
     out = a.out
     gen = out / "gen"
     if gen.is_dir():
         shutil.rmtree(gen)
-    # The framework build may have repaired a generated interface (methods
-    # whose types are not built yet removed); its copy in repaired/ is what
-    # framework.jar holds, so the base follows it.
-    repaired = fw / "repaired"
-    for i in INTERFACES:
-        rel = i.replace(".", "/") + ".java"
-        src = repaired if (repaired / rel).is_file() else gen_aidl
-        gen_unsupported.generate(src, gen, i)
+    classes_jar = fw / "framework-classes.jar"
+    if a.check_sources:
+        # Against the framework's sources: the bases from its generated
+        # AIDL sources, or the framework build's repaired copy of an
+        # interface (methods whose types are not built yet removed).
+        gen_aidl = fw / "gen" / "aidl"
+        if not gen_aidl.is_dir():
+            sys.exit(f"missing {gen_aidl}; run aosp/framework/build.py")
+        repaired = fw / "repaired"
+        for i in INTERFACES:
+            rel = i.replace(".", "/") + ".java"
+            src = repaired if (repaired / rel).is_file() else gen_aidl
+            gen_unsupported.generate(src, gen, i)
+    else:
+        # From the compiled classes: what framework.jar holds, the
+        # framework build's repairs included (the framework-java farm stage
+        # has the classes, not the generated sources).
+        if not classes_jar.is_file():
+            sys.exit(f"missing {classes_jar}; run aosp/framework/build.py, "
+                     "cargo xtask fetch-guest --stage framework-java, or use --check-sources")
+        framework_classes = gen_unsupported.Classes([classes_jar])
+        for i in INTERFACES:
+            gen_unsupported.generate(framework_classes, gen, i)
     sources = sorted((HERE / "src").rglob("*.java")) + sorted(gen.rglob("*.java"))
     classes = out / "classes"
     if classes.is_dir():
@@ -147,9 +160,6 @@ def main():
              "-sourcepath", os.pathsep.join(sp), "-d", classes, f"@{listing}"])
         print("compiled against the framework sources (not packaged)")
         return
-    classes_jar = fw / "framework-classes.jar"
-    if not classes_jar.is_file():
-        sys.exit(f"missing {classes_jar}; run aosp/framework/build.py, or use --check-sources")
     cp = [classes_jar] + sorted(fw.glob("framework-*-classes.jar"))
     listing = out / "sources.args"
     listing.write_text("\n".join(f'"{s.as_posix()}"' for s in sources), encoding="utf-8")
@@ -163,6 +173,12 @@ def main():
     if tmp.is_dir():
         shutil.rmtree(tmp)
     tmp.mkdir()
+    if not D8_JAR.is_file() and "ANDRUNA_S1_OUT" not in os.environ:
+        # The pinned, checksummed build-tools download of build_boot.py (the
+        # guest farm's java stage comes without it), as the framework build.
+        sys.path.insert(0, str(ROOT / "spikes" / "s1" / "java"))
+        import build_boot  # noqa: E402
+        build_boot.ensure_build_tools()
     cmd = ["java", "-cp", D8_JAR, "com.android.tools.r8.D8", "--release", "--min-api", "36",
            "--output", tmp]
     for j in BOOT_JARS:

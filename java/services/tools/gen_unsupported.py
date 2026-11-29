@@ -11,15 +11,20 @@ run, so the generated bodies are reached only by local (same-process)
 calls.
 
 The method list comes from the `Default` class the AIDL compiler writes
-into each generated interface (`out/framework/gen/aidl`, made by
-aosp/framework/build.py), so the base always matches the framework it is
-built against.
+into each generated interface, so the base always matches the framework it
+is built against: from the compiled classes (`framework-classes.jar`,
+read with javap; what framework.jar holds, the framework build's repairs
+included), or from the generated sources (`out/framework/gen/aidl`, made by
+aosp/framework/build.py).
 
 Usage: gen_unsupported.py <aidl gen dir> <out dir> <interface>...
        gen_unsupported.py <aidl gen dir> --show <interface> <method>...
+       gen_unsupported.py --classes <class path> <out dir> <interface>...
 """
 
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -95,6 +100,67 @@ def has_enforcer(gen_dir, iface):
     return "public Stub(android.os.PermissionEnforcer enforcer)" in path.read_text(encoding="utf-8")
 
 
+class Classes:
+    """The compiled framework classes: an interface's methods and Stub
+    constructors as javap prints them."""
+
+    def __init__(self, classpath):
+        self.classpath = os.pathsep.join(str(c) for c in classpath)
+
+    def _javap(self, cls):
+        r = subprocess.run(["javap", "-p", "-cp", self.classpath, cls],
+                           capture_output=True, text=True, encoding="utf-8")
+        if r.returncode != 0:
+            raise SystemExit(f"javap {cls}: {r.stderr.strip() or r.stdout.strip()}")
+        return r.stdout
+
+    def methods(self, iface):
+        out = []
+        for line in self._javap(iface + "$Default").splitlines():
+            line = line.strip()
+            m = re.match(r"public (.+?) (\w+)\((.*)\)( throws [\w.$, ]+)?;$", line)
+            if not m or m.group(2) == "asBinder":
+                continue
+            ret, name, params, throws = m.groups()
+            names = [f"a{i}" for i, _ in enumerate(split_params(params))]
+            args = ", ".join(f"{source_type(t)} {n}"
+                             for t, n in zip(split_params(params), names))
+            sig = f"public {source_type(ret)} {name}({args})"
+            if throws:
+                sig += " throws " + ", ".join(source_type(t.strip())
+                                              for t in throws[len(" throws "):].split(","))
+            out.append((sig, name))
+        return out
+
+    def has_enforcer(self, iface):
+        return f"{iface}$Stub(android.os.PermissionEnforcer);" in self._javap(iface + "$Stub")
+
+
+def split_params(params):
+    """The parameter types of a javap parameter list (commas inside type
+    arguments do not split)."""
+    out, depth, cur = [], 0, ""
+    for c in params:
+        if c == "<":
+            depth += 1
+        elif c == ">":
+            depth -= 1
+        if c == "," and depth == 0:
+            out.append(cur.strip())
+            cur = ""
+        else:
+            cur += c
+    if cur.strip():
+        out.append(cur.strip())
+    return out
+
+
+def source_type(t):
+    """A javap type name as Java source writes it (nested classes with a
+    dot)."""
+    return t.replace("$", ".")
+
+
 def generate(gen_dir, out_dir, iface):
     simple = iface.rsplit(".", 1)[1]
     name = "Unsupported" + simple
@@ -105,13 +171,14 @@ def generate(gen_dir, out_dir, iface):
         f"/** Every method of {iface} as unsupported (ADR 0052). */",
         f"public class {name} extends {iface}.Stub {{",
     ]
-    if has_enforcer(gen_dir, iface):
+    classes = gen_dir if isinstance(gen_dir, Classes) else None
+    if (classes.has_enforcer(iface) if classes else has_enforcer(gen_dir, iface)):
         lines += [
             f"    public {name}(android.os.PermissionEnforcer enforcer) {{",
             "        super(enforcer);",
             "    }",
         ]
-    for sig, m in methods(gen_dir, iface):
+    for sig, m in (classes.methods(iface) if classes else methods(gen_dir, iface)):
         lines.append(f"    @Override {sig} {{")
         lines.append(f'        throw new UnsupportedOperationException("{simple}.{m}");')
         lines.append("    }")
@@ -123,6 +190,11 @@ def generate(gen_dir, out_dir, iface):
 
 
 def main(argv):
+    if len(argv) >= 3 and argv[0] == "--classes":
+        classes = Classes(argv[1].split(os.pathsep))
+        for iface in argv[3:]:
+            print(generate(classes, argv[2], iface))
+        return
     if len(argv) >= 3 and argv[1] == "--show":
         want = set(argv[3:])
         for sig, m in methods(argv[0], argv[2]):
