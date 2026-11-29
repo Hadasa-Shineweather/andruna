@@ -69,7 +69,8 @@ since the CPU has no SME. One test is intermittent:
 `time.timer_create_SIGEV_SIGNAL` failed in 1 of 3 arm64 runs (0 of 2
 x64). The likely cause is that lx interrupts every sleeping thread for a
 signal sent to the process (`lx-conformance.md`, ARM64 results), which
-is for andruna-lx to fix. The causes of what fails are in
+is for andruna-lx to fix. Fixed in lx round 4: the waking thread claims
+the signal before returning `EINTR` (`lx-conformance.md`, round 4). The causes of what fails are in
 `lx-conformance.md`: fork and process creation (about 30 bionic and 12
 libbase tests), properties set at run time (no property service before
 sysd), ttys, time zone data in andruna-elf's temporary tree, 100 ns clock
@@ -106,11 +107,13 @@ a possible follow-up, not done here (`lx-conformance.md`).
 - Linux comparison of the conformance suites, and the suites and the
   arm64 jobs as merge gates.
 - andruna-lx: a process-directed signal must interrupt only the thread
-  that receives it (the intermittent `timer_create_SIGEV_SIGNAL`).
+  that receives it (the intermittent `timer_create_SIGEV_SIGNAL`; done in
+  lx round 4).
 - Fork and `posix_spawn` (`lx-conformance.md`, "Fork"), which the
   remaining bionic and libbase failures and 8 libcore tests need.
 - Linux layer gaps seen from Java: inotify, file times, sockets other than
-  `AF_UNIX`, `statvfs`, `FIONREAD`, mounts.
+  `AF_UNIX`, `statvfs`, `FIONREAD`, mounts (lx round 4 adds all of them;
+  `libcore-tests.md` has the tests that pass since).
 - nterp on x86_64 (ART patch `art/0003` keeps it off).
 - libunwindstack is a stand-in; the boot class path build still lives
   under `spikes/`.
