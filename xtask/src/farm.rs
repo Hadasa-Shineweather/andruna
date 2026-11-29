@@ -344,7 +344,13 @@ pub const STAGES: &[Stage] = &[
             "system/server_configurable_flags",
         ],
         glue: Glue::Guest,
-        inputs: &["tests/framework", "spikes/s1/java/build_boot.py"],
+        inputs: &[
+            "tests/framework",
+            "spikes/s1/java/build_boot.py",
+            // Compiled into configchangescheck.dex (its build-with lines).
+            "java/services/src/org/andruna/server/ConfigChanges.java",
+            "java/services/src/org/andruna/server/TaskConfig.java",
+        ],
         recipe: 1,
         outputs: &[
             Out::File("out/framework/framework.jar"),
@@ -361,6 +367,8 @@ pub const STAGES: &[Stage] = &[
             // TrafficStats' JNI sources for the framework stage.
             Out::Tree("out/framework/deps/packages/modules/Connectivity/framework-t/jni"),
             Out::File("out/framework-tests/frameworkbasics.dex"),
+            Out::File("out/framework-tests/choreographerframes.dex"),
+            Out::File("out/framework-tests/configchangescheck.dex"),
         ],
     },
     Stage {
