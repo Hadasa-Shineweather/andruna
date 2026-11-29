@@ -7,9 +7,11 @@
 # here; none ships native libraries (`abis = []`), so each runs on x64 and
 # arm64 without native code.
 #
-# The other fields are what the index says about the build; the harness
-# reads the same values from the APK through sysd (InspectPackage) and
-# reports any difference.
+# The other fields are what the index says about the build, checked against
+# the APK: the harness reads the same values through sysd (InspectPackage)
+# and reports any difference. Where the index adds a permission the APK does
+# not declare (READ_EXTERNAL_STORAGE implied by WRITE_EXTERNAL_STORAGE), the
+# list follows the APK.
 #
 # `patterns` names the UI patterns the app exercises (the list in the plan);
 # `why` says why it is in the sweep.
@@ -94,7 +96,6 @@ permissions = [
     "android.permission.WRITE_EXTERNAL_STORAGE",
     "android.permission.VIBRATE",
     "org.woheller69.arity.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
-    "android.permission.READ_EXTERNAL_STORAGE",
 ]
 patterns = ["calculator", "canvas", "keyboard"]
 why = "A scientific and graphing calculator: a button grid, a custom view that draws function graphs on a Canvas, hardware keyboard input."

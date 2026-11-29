@@ -13,6 +13,9 @@
 //! The manifest, the log parser and the report are plain code (tested on
 //! every platform); talking to sysd is Windows only.
 
+// Off Windows only the manifest and report code is used (by the tests).
+#![cfg_attr(not(windows), allow(dead_code))]
+
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -80,7 +83,7 @@ pub struct App {
 
 impl Manifest {
     pub fn parse(text: &str) -> Result<Self> {
-        let m: Self = toml::from_str(text).context(|| format!("{APPS_FILE}"))?;
+        let m: Self = toml::from_str(text).context(|| APPS_FILE.to_string())?;
         m.check()?;
         Ok(m)
     }
