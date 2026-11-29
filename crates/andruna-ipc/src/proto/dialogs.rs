@@ -20,12 +20,20 @@
 //!
 //! so a manager that does not know a type can skip it and answer
 //! [`choice::DISMISSED`].
+//!
+//! A file picker (type 3) is answered with the paths the user chose
+//! ([`Request::FinishPicker`](super::Request::FinishPicker)) or
+//! dismissed with [`Request::FinishDialog`](super::Request::FinishDialog)
+//! and [`choice::DISMISSED`]. The manager shows the Windows file dialog
+//! outside the app's container; sysd grants the app the chosen files
+//! (ADR 0074).
 
 use super::{DecodeError, Reader, Writer};
 
 mod dialog_type {
     pub const PERMISSION: u16 = 1;
     pub const CRASH: u16 = 2;
+    pub const FILE_PICKER: u16 = 3;
 }
 
 /// The user's choice in a dialog, by dialog type. 0 is always "closed
@@ -48,6 +56,73 @@ pub mod choice {
     pub const CRASH_OPEN_AGAIN: u16 = 2;
     /// Crash: "Report a problem" (the manager opens diagnostics).
     pub const CRASH_REPORT: u16 = 3;
+    /// File picker: the user chose files or a folder; only through
+    /// `FinishPicker`, which carries the paths.
+    pub const PICKED: u16 = 1;
+}
+
+/// What a file picker asks for (Android's Storage Access Framework
+/// intents).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickerMode {
+    /// `ACTION_OPEN_DOCUMENT` (and `ACTION_GET_CONTENT`): existing files.
+    Open,
+    /// `ACTION_CREATE_DOCUMENT`: a new file, named by the user.
+    Create,
+    /// `ACTION_OPEN_DOCUMENT_TREE`: a folder.
+    OpenTree,
+    /// A mode this version does not know.
+    Unknown(u8),
+}
+
+impl PickerMode {
+    pub fn to_u8(self) -> u8 {
+        match self {
+            Self::Open => 1,
+            Self::Create => 2,
+            Self::OpenTree => 3,
+            Self::Unknown(v) => v,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Open,
+            2 => Self::Create,
+            3 => Self::OpenTree,
+            v => Self::Unknown(v),
+        }
+    }
+}
+
+/// A file picker for an app (type 3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilePickerDialog {
+    pub mode: PickerMode,
+    /// The MIME types the app accepts (`Intent.getType` and
+    /// `EXTRA_MIME_TYPES`), for example `image/*`; empty: any.
+    pub mime_types: Vec<String>,
+    /// The Windows filter patterns sysd derived from `mime_types`, for
+    /// example `*.png`; empty: all files.
+    pub patterns: Vec<String>,
+    /// `EXTRA_ALLOW_MULTIPLE` (open only).
+    pub multiple: bool,
+    /// The file name the app suggests (`EXTRA_TITLE`, create only).
+    pub suggested_name: String,
+    /// The folder the dialog starts in (a Windows path); empty: the
+    /// dialog's own choice.
+    pub initial_dir: String,
+}
+
+impl FilePickerDialog {
+    /// Whether `n` chosen paths are an answer to this picker.
+    pub fn accepts_count(&self, n: usize) -> bool {
+        match self.mode {
+            PickerMode::Open => n == 1 || (n > 1 && self.multiple),
+            PickerMode::Create | PickerMode::OpenTree => n == 1,
+            PickerMode::Unknown(_) => false,
+        }
+    }
 }
 
 /// A runtime permission request (Android's `requestPermissions`): one
@@ -83,6 +158,8 @@ pub enum DialogBody {
     Permission(PermissionDialog),
     /// Type 2.
     Crash(CrashDialog),
+    /// Type 3.
+    FilePicker(FilePickerDialog),
     /// A type this version does not know; its body was skipped.
     Unknown(u16),
 }
@@ -96,6 +173,8 @@ impl DialogBody {
                     || (c == choice::ALLOW_ONCE && p.one_time)
             }
             Self::Crash(_) => c <= choice::CRASH_REPORT,
+            // PICKED comes with paths (`FinishPicker`).
+            Self::FilePicker(_) => c == choice::DISMISSED || c == choice::PICKED,
             Self::Unknown(_) => c == choice::DISMISSED,
         }
     }
@@ -130,6 +209,15 @@ pub(super) fn write_body(w: &mut Writer, b: &DialogBody) {
             body.str(&c.reason);
             dialog_type::CRASH
         }
+        DialogBody::FilePicker(f) => {
+            body.u8(f.mode.to_u8());
+            body.strs(&f.mime_types);
+            body.strs(&f.patterns);
+            body.u8(u8::from(f.multiple));
+            body.str(&f.suggested_name);
+            body.str(&f.initial_dir);
+            dialog_type::FILE_PICKER
+        }
         // Never produced by a server; written with an empty body.
         DialogBody::Unknown(t) => *t,
     };
@@ -152,6 +240,14 @@ pub(super) fn read_body(r: &mut Reader<'_>) -> Result<DialogBody, DecodeError> {
             pid: b.u32()?,
             exit_code: b.u32()?,
             reason: b.str()?,
+        }),
+        dialog_type::FILE_PICKER => DialogBody::FilePicker(FilePickerDialog {
+            mode: PickerMode::from_u8(b.u8()?),
+            mime_types: b.strs()?,
+            patterns: b.strs()?,
+            multiple: b.bool()?,
+            suggested_name: b.str()?,
+            initial_dir: b.str()?,
         }),
         t => {
             b.0 = &[];
@@ -178,6 +274,43 @@ pub(super) fn read_dialog(r: &mut Reader<'_>) -> Result<Dialog, DecodeError> {
         icon_png: r.str()?,
         body: read_body(r)?,
     })
+}
+
+/// A document sysd granted to the app after a file picker, as
+/// [`Response::PickResult`](super::Response::PickResult) reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickedDocument {
+    /// `content://org.andruna.documents/...`, the URI the app receives.
+    pub uri: String,
+    pub display_name: String,
+    /// `vnd.android.document/directory` for a folder.
+    pub mime_type: String,
+    /// Bytes; 0 for a folder or a new file.
+    pub size: u64,
+}
+
+pub(super) fn write_documents(w: &mut Writer, docs: &[PickedDocument]) {
+    w.u32(docs.len() as u32);
+    for d in docs {
+        w.str(&d.uri);
+        w.str(&d.display_name);
+        w.str(&d.mime_type);
+        w.u64(d.size);
+    }
+}
+
+pub(super) fn read_documents(r: &mut Reader<'_>) -> Result<Vec<PickedDocument>, DecodeError> {
+    let n = r.count(14)?;
+    let mut v = Vec::with_capacity(n);
+    for _ in 0..n {
+        v.push(PickedDocument {
+            uri: r.str()?,
+            display_name: r.str()?,
+            mime_type: r.str()?,
+            size: r.u64()?,
+        });
+    }
+    Ok(v)
 }
 
 pub(super) fn write_ids(w: &mut Writer, ids: &[u64]) {
@@ -209,6 +342,36 @@ mod tests {
         })
     }
 
+    fn picker() -> DialogBody {
+        DialogBody::FilePicker(FilePickerDialog {
+            mode: PickerMode::Open,
+            mime_types: vec!["text/plain".into()],
+            patterns: vec!["*.txt".into()],
+            multiple: true,
+            suggested_name: String::new(),
+            initial_dir: r"C:\Users\u\Documents".into(),
+        })
+    }
+
+    #[test]
+    fn picker_answers() {
+        let DialogBody::FilePicker(mut f) = picker() else {
+            unreachable!()
+        };
+        assert!(f.accepts_count(3));
+        assert!(!f.accepts_count(0));
+        f.multiple = false;
+        assert!(!f.accepts_count(2));
+        f.mode = PickerMode::OpenTree;
+        assert!(f.accepts_count(1));
+        f.mode = PickerMode::Unknown(9);
+        assert!(!f.accepts_count(1));
+        assert_eq!(PickerMode::from_u8(9), PickerMode::Unknown(9));
+        let b = DialogBody::FilePicker(f);
+        assert!(b.accepts(choice::PICKED));
+        assert!(!b.accepts(2));
+    }
+
     #[test]
     fn round_trips() {
         let reqs = [
@@ -225,6 +388,15 @@ mod tests {
                 package: "com.example.cam".into(),
                 body: camera(),
                 timeout_ms: 60_000,
+            },
+            Request::RequestDialog {
+                package: "com.example.notes".into(),
+                body: picker(),
+                timeout_ms: 60_000,
+            },
+            Request::FinishPicker {
+                id: 7,
+                paths: vec!["C:\\Users\\u\\\u{5de}\u{5e1}\u{5de}\u{5da}.txt".into()],
             },
         ];
         for r in reqs {
@@ -250,6 +422,15 @@ mod tests {
             Response::DialogResult {
                 choice: choice::DENY,
                 shown_us: 41_250,
+            },
+            Response::PickResult {
+                shown_us: 12,
+                documents: vec![PickedDocument {
+                    uri: "content://org.andruna.documents/document/ab".into(),
+                    display_name: "a.txt".into(),
+                    mime_type: "text/plain".into(),
+                    size: 3,
+                }],
             },
         ];
         for r in resps {

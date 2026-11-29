@@ -1,0 +1,1093 @@
+//! The broker channel: the system server and sysd (ADR 0073, ADR 0074).
+//!
+//! The framework's `clipboard` service and Andruna's documents provider
+//! run in the system server (Java, `java/services`), but the Windows
+//! clipboard and the user's files are reached only by sysd: app processes
+//! and the system server run in AppContainers. sysd gives the system
+//! server one end of a sequenced-packet pipe (`andruna-seqpacket`, as for
+//! andruna_inputd, ADR 0054); the system server sends a [`Call`] for each
+//! Binder call it brokers, with the identity of the app that made it
+//! (`Binder.getCallingUid` and its package), and sysd answers with a
+//! [`Reply`] carrying the same sequence number. sysd also sends
+//! [`Notice`]s (sequence 0) on its own.
+//!
+//! A part (one pipe message) is
+//!
+//! ```text
+//! u16 version (BROKER_VERSION)
+//! u16 kind
+//! u32 seq
+//! u8  more   (1: the message continues in the next part)
+//! ... body bytes
+//! ```
+//!
+//! A message longer than [`PART_BODY`] is split into parts that follow
+//! each other (one writer per direction, so parts are never interleaved).
+//! Integers are little-endian; strings are `u32` byte length and UTF-8
+//! (clipboard text may be longer than 64 KiB); byte strings the same;
+//! lists are `u32` count and items; options are a `u8` flag and the
+//! value.
+//!
+//! File handles: a [`Reply::Handle`] carries a Windows handle value that
+//! sysd duplicated into the system server's process. The system server
+//! turns it into a descriptor and returns it to the app as the
+//! `ParcelFileDescriptor` of the call, as Android's providers do.
+
+use std::fmt;
+
+/// Version of the broker channel.
+pub const BROKER_VERSION: u16 = 1;
+
+/// Header bytes of each part.
+pub const PART_HEADER: usize = 9;
+
+/// The most body bytes in one part (the seqpacket's message limit is 64
+/// KiB).
+pub const PART_BODY: usize = 60 * 1024;
+
+/// The largest message a receiver assembles.
+pub const MAX_MESSAGE: usize = 64 * 1024 * 1024;
+
+/// The authority of documents sysd grants (ADR 0074).
+pub const DOCUMENTS_AUTHORITY: &str = "org.andruna.documents";
+
+/// The authority of clipboard content that came from Windows (images).
+pub const CLIPBOARD_AUTHORITY: &str = "org.andruna.clipboard";
+
+/// The MIME type of a folder (`DocumentsContract.Document.MIME_TYPE_DIR`).
+pub const MIME_DIR: &str = "vnd.android.document/directory";
+
+/// `DocumentsContract.Document` flags.
+pub mod doc_flags {
+    pub const SUPPORTS_WRITE: u32 = 0x2;
+    pub const SUPPORTS_DELETE: u32 = 0x4;
+    pub const DIR_SUPPORTS_CREATE: u32 = 0x8;
+}
+
+mod kind {
+    pub const CLIP_SET: u16 = 0x0301;
+    pub const CLIP_GET: u16 = 0x0302;
+    pub const CLIP_DESCRIPTION: u16 = 0x0303;
+    pub const CLIP_HAS: u16 = 0x0304;
+    pub const CLIP_CLEAR: u16 = 0x0305;
+    pub const CLIP_WATCH: u16 = 0x0306;
+    pub const CLIP_OPEN: u16 = 0x0307;
+    pub const DOC_PICK: u16 = 0x0310;
+    pub const DOC_OPEN: u16 = 0x0311;
+    pub const DOC_QUERY: u16 = 0x0312;
+    pub const DOC_CHILDREN: u16 = 0x0313;
+    pub const DOC_CREATE: u16 = 0x0314;
+    pub const DOC_DELETE: u16 = 0x0315;
+    pub const DOC_PERSIST: u16 = 0x0316;
+    pub const DOC_PERSISTED: u16 = 0x0317;
+
+    pub const DONE: u16 = 0x0381;
+    pub const CLIP: u16 = 0x0382;
+    pub const HAS: u16 = 0x0384;
+    pub const HANDLE: u16 = 0x0385;
+    pub const DOCS: u16 = 0x0386;
+    pub const GRANTS: u16 = 0x0387;
+    pub const ERROR: u16 = 0x03FF;
+
+    pub const CLIP_CHANGED: u16 = 0x03C0;
+}
+
+/// Why a message could not be decoded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DecodeError {
+    Truncated,
+    TrailingBytes,
+    InvalidUtf8,
+    UnsupportedVersion(u16),
+    UnknownKind(u16),
+    /// A part of another message arrived before this one was complete,
+    /// or the message is longer than [`MAX_MESSAGE`].
+    BadParts,
+}
+
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for DecodeError {}
+
+/// The app a call is made for: the Binder caller of the system server.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Caller {
+    pub uid: u32,
+    pub package: String,
+}
+
+/// An image in a clip the app sets (an item whose URI is an image the
+/// system server read as the app).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct ClipImage {
+    /// `image/png`, `image/jpeg`, `image/gif`, `image/bmp` or
+    /// `image/webp`.
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+}
+
+/// One `ClipData.Item`.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct ClipItem {
+    pub text: Option<String>,
+    pub html: Option<String>,
+    pub uri: Option<String>,
+    /// Set by the system server only ([`Call::ClipSet`]); clips sysd
+    /// returns name images by URI ([`CLIPBOARD_AUTHORITY`]).
+    pub image: Option<ClipImage>,
+}
+
+/// A `ClipData` with its `ClipDescription`.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Clip {
+    pub label: String,
+    pub mime_types: Vec<String>,
+    /// `ClipDescription.EXTRA_IS_SENSITIVE`: kept out of Windows clipboard
+    /// history and cloud clipboard.
+    pub sensitive: bool,
+    /// When the clip was set, ms since the Unix epoch (filled by sysd).
+    pub timestamp_ms: i64,
+    /// The package that set the clip; empty when it came from Windows
+    /// (filled by sysd).
+    pub source: String,
+    pub items: Vec<ClipItem>,
+}
+
+/// A document as `DocumentsContract.Document` describes it.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct DocumentInfo {
+    /// The document's URI, under [`DOCUMENTS_AUTHORITY`].
+    pub uri: String,
+    /// `COLUMN_DOCUMENT_ID`.
+    pub document_id: String,
+    pub display_name: String,
+    /// [`MIME_DIR`] for a folder.
+    pub mime_type: String,
+    pub size: u64,
+    pub last_modified_ms: i64,
+    /// [`doc_flags`].
+    pub flags: u32,
+}
+
+/// A persisted grant (`UriPermission`).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Grant {
+    pub uri: String,
+    pub read: bool,
+    pub write: bool,
+    pub persisted_ms: i64,
+}
+
+/// The Storage Access Framework intent a picker serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickAction {
+    /// `ACTION_OPEN_DOCUMENT` and `ACTION_GET_CONTENT`.
+    Open,
+    /// `ACTION_CREATE_DOCUMENT`.
+    Create,
+    /// `ACTION_OPEN_DOCUMENT_TREE`.
+    OpenTree,
+}
+
+/// A call from the system server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Call {
+    /// `setPrimaryClip`: answered with [`Reply::Done`].
+    ClipSet { caller: Caller, clip: Clip },
+    /// `getPrimaryClip`: [`Reply::Clip`], `None` when the clipboard is
+    /// empty or the caller may not read it now (Android 10 and later: only
+    /// the focused app).
+    ClipGet { caller: Caller },
+    /// `getPrimaryClipDescription`: [`Reply::Clip`] without items.
+    ClipDescription { caller: Caller },
+    /// `hasPrimaryClip` and `hasClipboardText`: [`Reply::Has`].
+    ClipHas { caller: Caller },
+    /// `clearPrimaryClip`: [`Reply::Done`].
+    ClipClear { caller: Caller },
+    /// `addPrimaryClipChangedListener` (`on`) and its removal: the caller's
+    /// package is named in [`Notice::ClipChanged`] while it watches;
+    /// [`Reply::Done`].
+    ClipWatch { caller: Caller, on: bool },
+    /// Opens clipboard content sysd named by URI (an image from Windows):
+    /// [`Reply::Handle`], read-only.
+    ClipOpen { caller: Caller, uri: String },
+    /// A picker for the caller: [`Reply::Docs`] with the documents the
+    /// user chose and sysd granted (empty: closed without a choice).
+    DocPick {
+        caller: Caller,
+        action: PickAction,
+        mime_types: Vec<String>,
+        multiple: bool,
+        /// `EXTRA_TITLE` (create).
+        suggested_name: String,
+        /// `EXTRA_INITIAL_URI`, empty when none.
+        initial_uri: String,
+    },
+    /// `openDocument` / `ContentResolver.openFileDescriptor`, `mode` as
+    /// `ParcelFileDescriptor.parseMode` takes it: [`Reply::Handle`].
+    DocOpen {
+        caller: Caller,
+        uri: String,
+        mode: String,
+    },
+    /// `queryDocument`: [`Reply::Docs`] with one document.
+    DocQuery { caller: Caller, uri: String },
+    /// `queryChildDocuments` of a folder in a granted tree:
+    /// [`Reply::Docs`].
+    DocChildren { caller: Caller, uri: String },
+    /// `createDocument` in a folder of a granted tree: [`Reply::Docs`]
+    /// with the new document.
+    DocCreate {
+        caller: Caller,
+        parent_uri: String,
+        mime_type: String,
+        display_name: String,
+    },
+    /// `deleteDocument` in a granted tree: [`Reply::Done`].
+    DocDelete { caller: Caller, uri: String },
+    /// `takePersistableUriPermission` (`take`) or
+    /// `releasePersistableUriPermission`: [`Reply::Done`].
+    DocPersist {
+        caller: Caller,
+        uri: String,
+        take: bool,
+    },
+    /// `getPersistedUriPermissions`: [`Reply::Grants`].
+    DocPersisted { caller: Caller },
+}
+
+/// Error codes of [`Reply::Error`], with the exception the system server
+/// throws for each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorCode {
+    /// `SecurityException`: no grant for this URI and caller.
+    Denied,
+    /// `FileNotFoundException`.
+    NotFound,
+    /// `IllegalArgumentException`: a malformed URI, mode or name.
+    Invalid,
+    /// No manager could show the picker (`ActivityNotFoundException` to
+    /// the app).
+    NoDialogHost,
+    /// `IOException`.
+    Io,
+    /// `UnsupportedOperationException`.
+    Unsupported,
+    Other(u16),
+}
+
+impl ErrorCode {
+    pub fn to_u16(self) -> u16 {
+        match self {
+            Self::Denied => 1,
+            Self::NotFound => 2,
+            Self::Invalid => 3,
+            Self::NoDialogHost => 4,
+            Self::Io => 5,
+            Self::Unsupported => 6,
+            Self::Other(v) => v,
+        }
+    }
+
+    pub fn from_u16(v: u16) -> Self {
+        match v {
+            1 => Self::Denied,
+            2 => Self::NotFound,
+            3 => Self::Invalid,
+            4 => Self::NoDialogHost,
+            5 => Self::Io,
+            6 => Self::Unsupported,
+            v => Self::Other(v),
+        }
+    }
+}
+
+/// sysd's answer to a [`Call`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reply {
+    Done,
+    Clip(Option<Clip>),
+    Has {
+        has_clip: bool,
+        has_text: bool,
+    },
+    /// A handle sysd duplicated into the system server (it owns it now).
+    Handle {
+        handle: u64,
+        size: u64,
+    },
+    Docs(Vec<DocumentInfo>),
+    Grants(Vec<Grant>),
+    Error {
+        code: ErrorCode,
+        message: String,
+    },
+}
+
+impl Reply {
+    pub fn error(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self::Error {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+/// Messages sysd sends on its own (sequence 0).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// The primary clip changed; the watching apps that may read it now
+    /// (the focused one) are to be told
+    /// (`IOnPrimaryClipChangedListener.dispatchPrimaryClipChanged`).
+    ClipChanged { callers: Vec<Caller> },
+}
+
+/// Anything on the channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Message {
+    Call(Call),
+    Reply(Reply),
+    Notice(Notice),
+}
+
+struct W(Vec<u8>);
+
+impl W {
+    fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    fn u16(&mut self, v: u16) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u32(&mut self, v: u32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u64(&mut self, v: u64) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn i64(&mut self, v: i64) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn bool(&mut self, v: bool) {
+        self.u8(u8::from(v));
+    }
+    fn bytes(&mut self, b: &[u8]) {
+        self.u32(b.len() as u32);
+        self.0.extend_from_slice(b);
+    }
+    fn str(&mut self, s: &str) {
+        self.bytes(s.as_bytes());
+    }
+    fn strs(&mut self, v: &[String]) {
+        self.u32(v.len() as u32);
+        for s in v {
+            self.str(s);
+        }
+    }
+    fn opt_str(&mut self, s: &Option<String>) {
+        match s {
+            Some(s) => {
+                self.u8(1);
+                self.str(s);
+            }
+            None => self.u8(0),
+        }
+    }
+    fn caller(&mut self, c: &Caller) {
+        self.u32(c.uid);
+        self.str(&c.package);
+    }
+    fn clip(&mut self, c: &Clip) {
+        self.str(&c.label);
+        self.strs(&c.mime_types);
+        self.bool(c.sensitive);
+        self.i64(c.timestamp_ms);
+        self.str(&c.source);
+        self.u32(c.items.len() as u32);
+        for i in &c.items {
+            self.opt_str(&i.text);
+            self.opt_str(&i.html);
+            self.opt_str(&i.uri);
+            match &i.image {
+                Some(img) => {
+                    self.u8(1);
+                    self.str(&img.mime_type);
+                    self.bytes(&img.bytes);
+                }
+                None => self.u8(0),
+            }
+        }
+    }
+    fn doc(&mut self, d: &DocumentInfo) {
+        self.str(&d.uri);
+        self.str(&d.document_id);
+        self.str(&d.display_name);
+        self.str(&d.mime_type);
+        self.u64(d.size);
+        self.i64(d.last_modified_ms);
+        self.u32(d.flags);
+    }
+}
+
+struct R<'a>(&'a [u8]);
+
+impl<'a> R<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], DecodeError> {
+        if self.0.len() < n {
+            return Err(DecodeError::Truncated);
+        }
+        let (a, b) = self.0.split_at(n);
+        self.0 = b;
+        Ok(a)
+    }
+    fn u8(&mut self) -> Result<u8, DecodeError> {
+        Ok(self.take(1)?[0])
+    }
+    fn u16(&mut self) -> Result<u16, DecodeError> {
+        let b = self.take(2)?;
+        Ok(u16::from_le_bytes([b[0], b[1]]))
+    }
+    fn u32(&mut self) -> Result<u32, DecodeError> {
+        let b = self.take(4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+    fn u64(&mut self) -> Result<u64, DecodeError> {
+        let mut a = [0u8; 8];
+        a.copy_from_slice(self.take(8)?);
+        Ok(u64::from_le_bytes(a))
+    }
+    fn i64(&mut self) -> Result<i64, DecodeError> {
+        Ok(self.u64()? as i64)
+    }
+    fn bool(&mut self) -> Result<bool, DecodeError> {
+        Ok(self.u8()? != 0)
+    }
+    fn bytes(&mut self) -> Result<Vec<u8>, DecodeError> {
+        let n = self.u32()? as usize;
+        Ok(self.take(n)?.to_vec())
+    }
+    fn str(&mut self) -> Result<String, DecodeError> {
+        String::from_utf8(self.bytes()?).map_err(|_| DecodeError::InvalidUtf8)
+    }
+    /// A list count, checked against the bytes left (`min` per item).
+    fn count(&mut self, min: usize) -> Result<usize, DecodeError> {
+        let n = self.u32()? as usize;
+        if n > self.0.len() / min.max(1) {
+            return Err(DecodeError::Truncated);
+        }
+        Ok(n)
+    }
+    fn strs(&mut self) -> Result<Vec<String>, DecodeError> {
+        let n = self.count(4)?;
+        (0..n).map(|_| self.str()).collect()
+    }
+    fn opt_str(&mut self) -> Result<Option<String>, DecodeError> {
+        Ok(if self.bool()? {
+            Some(self.str()?)
+        } else {
+            None
+        })
+    }
+    fn caller(&mut self) -> Result<Caller, DecodeError> {
+        Ok(Caller {
+            uid: self.u32()?,
+            package: self.str()?,
+        })
+    }
+    fn clip(&mut self) -> Result<Clip, DecodeError> {
+        let label = self.str()?;
+        let mime_types = self.strs()?;
+        let sensitive = self.bool()?;
+        let timestamp_ms = self.i64()?;
+        let source = self.str()?;
+        let n = self.count(4)?;
+        let mut items = Vec::with_capacity(n);
+        for _ in 0..n {
+            items.push(ClipItem {
+                text: self.opt_str()?,
+                html: self.opt_str()?,
+                uri: self.opt_str()?,
+                image: if self.bool()? {
+                    Some(ClipImage {
+                        mime_type: self.str()?,
+                        bytes: self.bytes()?,
+                    })
+                } else {
+                    None
+                },
+            });
+        }
+        Ok(Clip {
+            label,
+            mime_types,
+            sensitive,
+            timestamp_ms,
+            source,
+            items,
+        })
+    }
+    fn doc(&mut self) -> Result<DocumentInfo, DecodeError> {
+        Ok(DocumentInfo {
+            uri: self.str()?,
+            document_id: self.str()?,
+            display_name: self.str()?,
+            mime_type: self.str()?,
+            size: self.u64()?,
+            last_modified_ms: self.i64()?,
+            flags: self.u32()?,
+        })
+    }
+    fn docs(&mut self) -> Result<Vec<DocumentInfo>, DecodeError> {
+        let n = self.count(4 * 4 + 20)?;
+        (0..n).map(|_| self.doc()).collect()
+    }
+    fn end(&self) -> Result<(), DecodeError> {
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(DecodeError::TrailingBytes)
+        }
+    }
+}
+
+fn action_u8(a: PickAction) -> u8 {
+    match a {
+        PickAction::Open => 1,
+        PickAction::Create => 2,
+        PickAction::OpenTree => 3,
+    }
+}
+
+impl Message {
+    /// The kind and body of the message.
+    fn body(&self) -> (u16, Vec<u8>) {
+        let mut w = W(Vec::new());
+        let k = match self {
+            Message::Call(c) => match c {
+                Call::ClipSet { caller, clip } => {
+                    w.caller(caller);
+                    w.clip(clip);
+                    kind::CLIP_SET
+                }
+                Call::ClipGet { caller } => {
+                    w.caller(caller);
+                    kind::CLIP_GET
+                }
+                Call::ClipDescription { caller } => {
+                    w.caller(caller);
+                    kind::CLIP_DESCRIPTION
+                }
+                Call::ClipHas { caller } => {
+                    w.caller(caller);
+                    kind::CLIP_HAS
+                }
+                Call::ClipClear { caller } => {
+                    w.caller(caller);
+                    kind::CLIP_CLEAR
+                }
+                Call::ClipWatch { caller, on } => {
+                    w.caller(caller);
+                    w.bool(*on);
+                    kind::CLIP_WATCH
+                }
+                Call::ClipOpen { caller, uri } => {
+                    w.caller(caller);
+                    w.str(uri);
+                    kind::CLIP_OPEN
+                }
+                Call::DocPick {
+                    caller,
+                    action,
+                    mime_types,
+                    multiple,
+                    suggested_name,
+                    initial_uri,
+                } => {
+                    w.caller(caller);
+                    w.u8(action_u8(*action));
+                    w.strs(mime_types);
+                    w.bool(*multiple);
+                    w.str(suggested_name);
+                    w.str(initial_uri);
+                    kind::DOC_PICK
+                }
+                Call::DocOpen { caller, uri, mode } => {
+                    w.caller(caller);
+                    w.str(uri);
+                    w.str(mode);
+                    kind::DOC_OPEN
+                }
+                Call::DocQuery { caller, uri } => {
+                    w.caller(caller);
+                    w.str(uri);
+                    kind::DOC_QUERY
+                }
+                Call::DocChildren { caller, uri } => {
+                    w.caller(caller);
+                    w.str(uri);
+                    kind::DOC_CHILDREN
+                }
+                Call::DocCreate {
+                    caller,
+                    parent_uri,
+                    mime_type,
+                    display_name,
+                } => {
+                    w.caller(caller);
+                    w.str(parent_uri);
+                    w.str(mime_type);
+                    w.str(display_name);
+                    kind::DOC_CREATE
+                }
+                Call::DocDelete { caller, uri } => {
+                    w.caller(caller);
+                    w.str(uri);
+                    kind::DOC_DELETE
+                }
+                Call::DocPersist { caller, uri, take } => {
+                    w.caller(caller);
+                    w.str(uri);
+                    w.bool(*take);
+                    kind::DOC_PERSIST
+                }
+                Call::DocPersisted { caller } => {
+                    w.caller(caller);
+                    kind::DOC_PERSISTED
+                }
+            },
+            Message::Reply(r) => match r {
+                Reply::Done => kind::DONE,
+                Reply::Clip(c) => {
+                    match c {
+                        Some(c) => {
+                            w.u8(1);
+                            w.clip(c);
+                        }
+                        None => w.u8(0),
+                    }
+                    kind::CLIP
+                }
+                Reply::Has { has_clip, has_text } => {
+                    w.bool(*has_clip);
+                    w.bool(*has_text);
+                    kind::HAS
+                }
+                Reply::Handle { handle, size } => {
+                    w.u64(*handle);
+                    w.u64(*size);
+                    kind::HANDLE
+                }
+                Reply::Docs(d) => {
+                    w.u32(d.len() as u32);
+                    for d in d {
+                        w.doc(d);
+                    }
+                    kind::DOCS
+                }
+                Reply::Grants(g) => {
+                    w.u32(g.len() as u32);
+                    for g in g {
+                        w.str(&g.uri);
+                        w.bool(g.read);
+                        w.bool(g.write);
+                        w.i64(g.persisted_ms);
+                    }
+                    kind::GRANTS
+                }
+                Reply::Error { code, message } => {
+                    w.u16(code.to_u16());
+                    w.str(message);
+                    kind::ERROR
+                }
+            },
+            Message::Notice(Notice::ClipChanged { callers }) => {
+                w.u32(callers.len() as u32);
+                for c in callers {
+                    w.caller(c);
+                }
+                kind::CLIP_CHANGED
+            }
+        };
+        (k, w.0)
+    }
+
+    /// The message as pipe messages (parts).
+    pub fn encode(&self, seq: u32) -> Vec<Vec<u8>> {
+        let (k, body) = self.body();
+        let mut parts = Vec::new();
+        let mut chunks = body.chunks(PART_BODY).peekable();
+        if chunks.peek().is_none() {
+            parts.push(part(k, seq, false, &[]));
+        }
+        while let Some(c) = chunks.next() {
+            parts.push(part(k, seq, chunks.peek().is_some(), c));
+        }
+        parts
+    }
+
+    fn decode_body(k: u16, b: &[u8]) -> Result<Self, DecodeError> {
+        let mut r = R(b);
+        let m = match k {
+            kind::CLIP_SET => Message::Call(Call::ClipSet {
+                caller: r.caller()?,
+                clip: r.clip()?,
+            }),
+            kind::CLIP_GET => Message::Call(Call::ClipGet {
+                caller: r.caller()?,
+            }),
+            kind::CLIP_DESCRIPTION => Message::Call(Call::ClipDescription {
+                caller: r.caller()?,
+            }),
+            kind::CLIP_HAS => Message::Call(Call::ClipHas {
+                caller: r.caller()?,
+            }),
+            kind::CLIP_CLEAR => Message::Call(Call::ClipClear {
+                caller: r.caller()?,
+            }),
+            kind::CLIP_WATCH => Message::Call(Call::ClipWatch {
+                caller: r.caller()?,
+                on: r.bool()?,
+            }),
+            kind::CLIP_OPEN => Message::Call(Call::ClipOpen {
+                caller: r.caller()?,
+                uri: r.str()?,
+            }),
+            kind::DOC_PICK => {
+                let caller = r.caller()?;
+                let action = match r.u8()? {
+                    1 => PickAction::Open,
+                    2 => PickAction::Create,
+                    3 => PickAction::OpenTree,
+                    _ => return Err(DecodeError::UnknownKind(k)),
+                };
+                Message::Call(Call::DocPick {
+                    caller,
+                    action,
+                    mime_types: r.strs()?,
+                    multiple: r.bool()?,
+                    suggested_name: r.str()?,
+                    initial_uri: r.str()?,
+                })
+            }
+            kind::DOC_OPEN => Message::Call(Call::DocOpen {
+                caller: r.caller()?,
+                uri: r.str()?,
+                mode: r.str()?,
+            }),
+            kind::DOC_QUERY => Message::Call(Call::DocQuery {
+                caller: r.caller()?,
+                uri: r.str()?,
+            }),
+            kind::DOC_CHILDREN => Message::Call(Call::DocChildren {
+                caller: r.caller()?,
+                uri: r.str()?,
+            }),
+            kind::DOC_CREATE => Message::Call(Call::DocCreate {
+                caller: r.caller()?,
+                parent_uri: r.str()?,
+                mime_type: r.str()?,
+                display_name: r.str()?,
+            }),
+            kind::DOC_DELETE => Message::Call(Call::DocDelete {
+                caller: r.caller()?,
+                uri: r.str()?,
+            }),
+            kind::DOC_PERSIST => Message::Call(Call::DocPersist {
+                caller: r.caller()?,
+                uri: r.str()?,
+                take: r.bool()?,
+            }),
+            kind::DOC_PERSISTED => Message::Call(Call::DocPersisted {
+                caller: r.caller()?,
+            }),
+            kind::DONE => Message::Reply(Reply::Done),
+            kind::CLIP => {
+                Message::Reply(Reply::Clip(if r.bool()? { Some(r.clip()?) } else { None }))
+            }
+            kind::HAS => Message::Reply(Reply::Has {
+                has_clip: r.bool()?,
+                has_text: r.bool()?,
+            }),
+            kind::HANDLE => Message::Reply(Reply::Handle {
+                handle: r.u64()?,
+                size: r.u64()?,
+            }),
+            kind::DOCS => Message::Reply(Reply::Docs(r.docs()?)),
+            kind::GRANTS => {
+                let n = r.count(4 + 2 + 8)?;
+                let mut g = Vec::with_capacity(n);
+                for _ in 0..n {
+                    g.push(Grant {
+                        uri: r.str()?,
+                        read: r.bool()?,
+                        write: r.bool()?,
+                        persisted_ms: r.i64()?,
+                    });
+                }
+                Message::Reply(Reply::Grants(g))
+            }
+            kind::ERROR => Message::Reply(Reply::Error {
+                code: ErrorCode::from_u16(r.u16()?),
+                message: r.str()?,
+            }),
+            kind::CLIP_CHANGED => {
+                let n = r.count(8)?;
+                let callers = (0..n).map(|_| r.caller()).collect::<Result<_, _>>()?;
+                Message::Notice(Notice::ClipChanged { callers })
+            }
+            k => return Err(DecodeError::UnknownKind(k)),
+        };
+        r.end()?;
+        Ok(m)
+    }
+}
+
+fn part(kind: u16, seq: u32, more: bool, body: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(PART_HEADER + body.len());
+    v.extend_from_slice(&BROKER_VERSION.to_le_bytes());
+    v.extend_from_slice(&kind.to_le_bytes());
+    v.extend_from_slice(&seq.to_le_bytes());
+    v.push(u8::from(more));
+    v.extend_from_slice(body);
+    v
+}
+
+/// Joins parts into messages, for one direction of the channel.
+#[derive(Default)]
+pub struct Assembler {
+    pending: Option<(u16, u32, Vec<u8>)>,
+}
+
+impl Assembler {
+    /// Takes one pipe message; returns the sequence number and message
+    /// once its last part arrived.
+    pub fn push(&mut self, part: &[u8]) -> Result<Option<(u32, Message)>, DecodeError> {
+        if part.len() < PART_HEADER {
+            self.pending = None;
+            return Err(DecodeError::Truncated);
+        }
+        let version = u16::from_le_bytes([part[0], part[1]]);
+        if version != BROKER_VERSION {
+            self.pending = None;
+            return Err(DecodeError::UnsupportedVersion(version));
+        }
+        let k = u16::from_le_bytes([part[2], part[3]]);
+        let seq = u32::from_le_bytes([part[4], part[5], part[6], part[7]]);
+        let more = part[8] != 0;
+        let body = &part[PART_HEADER..];
+        let mut buf = match self.pending.take() {
+            Some((pk, ps, buf)) if pk == k && ps == seq => buf,
+            Some(_) => return Err(DecodeError::BadParts),
+            None => Vec::new(),
+        };
+        if buf.len() + body.len() > MAX_MESSAGE {
+            return Err(DecodeError::BadParts);
+        }
+        buf.extend_from_slice(body);
+        if more {
+            self.pending = Some((k, seq, buf));
+            return Ok(None);
+        }
+        Ok(Some((seq, Message::decode_body(k, &buf)?)))
+    }
+}
+
+/// Decodes a message that came in one part (tests, small messages).
+pub fn decode_single(part: &[u8]) -> Result<(u32, Message), DecodeError> {
+    Assembler::default()
+        .push(part)?
+        .ok_or(DecodeError::Truncated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app() -> Caller {
+        Caller {
+            uid: 10_042,
+            package: "com.example.notes".into(),
+        }
+    }
+
+    fn clip() -> Clip {
+        Clip {
+            label: "\u{5e7}\u{5d9}\u{5e9}\u{5d5}\u{5e8}".into(),
+            mime_types: vec!["text/plain".into(), "text/html".into()],
+            sensitive: true,
+            timestamp_ms: 1_795_000_000_000,
+            source: "com.example.notes".into(),
+            items: vec![ClipItem {
+                text: Some("\u{5e9}\u{5dc}\u{5d5}\u{5dd} world".into()),
+                html: Some("<b>\u{5e9}\u{5dc}\u{5d5}\u{5dd}</b>".into()),
+                uri: None,
+                image: Some(ClipImage {
+                    mime_type: "image/png".into(),
+                    bytes: vec![0x89, b'P', b'N', b'G'],
+                }),
+            }],
+        }
+    }
+
+    pub(crate) fn all() -> Vec<Message> {
+        let c = app();
+        vec![
+            Message::Call(Call::ClipSet {
+                caller: c.clone(),
+                clip: clip(),
+            }),
+            Message::Call(Call::ClipGet { caller: c.clone() }),
+            Message::Call(Call::ClipDescription { caller: c.clone() }),
+            Message::Call(Call::ClipHas { caller: c.clone() }),
+            Message::Call(Call::ClipClear { caller: c.clone() }),
+            Message::Call(Call::ClipWatch {
+                caller: c.clone(),
+                on: true,
+            }),
+            Message::Call(Call::ClipOpen {
+                caller: c.clone(),
+                uri: "content://org.andruna.clipboard/image/7".into(),
+            }),
+            Message::Call(Call::DocPick {
+                caller: c.clone(),
+                action: PickAction::Create,
+                mime_types: vec!["text/plain".into()],
+                multiple: false,
+                suggested_name: "a.txt".into(),
+                initial_uri: String::new(),
+            }),
+            Message::Call(Call::DocOpen {
+                caller: c.clone(),
+                uri: "content://org.andruna.documents/document/ab".into(),
+                mode: "rw".into(),
+            }),
+            Message::Call(Call::DocQuery {
+                caller: c.clone(),
+                uri: "u".into(),
+            }),
+            Message::Call(Call::DocChildren {
+                caller: c.clone(),
+                uri: "u".into(),
+            }),
+            Message::Call(Call::DocCreate {
+                caller: c.clone(),
+                parent_uri: "u".into(),
+                mime_type: "text/plain".into(),
+                display_name: "b.txt".into(),
+            }),
+            Message::Call(Call::DocDelete {
+                caller: c.clone(),
+                uri: "u".into(),
+            }),
+            Message::Call(Call::DocPersist {
+                caller: c.clone(),
+                uri: "u".into(),
+                take: true,
+            }),
+            Message::Call(Call::DocPersisted { caller: c.clone() }),
+            Message::Reply(Reply::Done),
+            Message::Reply(Reply::Clip(Some(clip()))),
+            Message::Reply(Reply::Clip(None)),
+            Message::Reply(Reply::Has {
+                has_clip: true,
+                has_text: false,
+            }),
+            Message::Reply(Reply::Handle {
+                handle: 0x1A4,
+                size: 12,
+            }),
+            Message::Reply(Reply::Docs(vec![DocumentInfo {
+                uri: "content://org.andruna.documents/tree/ab/document/ab%2Fc.txt".into(),
+                document_id: "ab/c.txt".into(),
+                display_name: "c.txt".into(),
+                mime_type: "text/plain".into(),
+                size: 3,
+                last_modified_ms: 5,
+                flags: doc_flags::SUPPORTS_WRITE | doc_flags::SUPPORTS_DELETE,
+            }])),
+            Message::Reply(Reply::Grants(vec![Grant {
+                uri: "u".into(),
+                read: true,
+                write: false,
+                persisted_ms: 9,
+            }])),
+            Message::Reply(Reply::error(ErrorCode::Denied, "no grant")),
+            Message::Notice(Notice::ClipChanged { callers: vec![c] }),
+        ]
+    }
+
+    #[test]
+    fn round_trips() {
+        for m in all() {
+            let parts = m.encode(17);
+            assert_eq!(parts.len(), 1);
+            assert_eq!(decode_single(&parts[0]).unwrap(), (17, m));
+        }
+    }
+
+    #[test]
+    fn long_messages_are_split_and_joined() {
+        let text = "\u{5d0}".repeat(100_000);
+        let m = Message::Reply(Reply::Clip(Some(Clip {
+            items: vec![ClipItem {
+                text: Some(text),
+                ..ClipItem::default()
+            }],
+            ..Clip::default()
+        })));
+        let parts = m.encode(3);
+        assert_eq!(parts.len(), 4);
+        assert!(parts.iter().all(|p| p.len() <= PART_HEADER + PART_BODY));
+        let mut a = Assembler::default();
+        for p in &parts[..3] {
+            assert_eq!(a.push(p).unwrap(), None);
+        }
+        assert_eq!(a.push(&parts[3]).unwrap(), Some((3, m)));
+        // A part of another message in between is an error.
+        let mut a = Assembler::default();
+        a.push(&parts[0]).unwrap();
+        let other = Message::Reply(Reply::Done).encode(4);
+        assert_eq!(a.push(&other[0]), Err(DecodeError::BadParts));
+    }
+
+    #[test]
+    fn bad_input_is_rejected() {
+        assert_eq!(decode_single(&[1, 0]), Err(DecodeError::Truncated));
+        let mut p = Message::Reply(Reply::Done).encode(1).remove(0);
+        p[0] = 9;
+        assert_eq!(decode_single(&p), Err(DecodeError::UnsupportedVersion(9)));
+        let mut p = Message::Reply(Reply::Done).encode(1).remove(0);
+        p.push(0);
+        assert_eq!(decode_single(&p), Err(DecodeError::TrailingBytes));
+        let mut p = part(kind::DOCS, 1, false, &[]);
+        p.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(decode_single(&p), Err(DecodeError::Truncated));
+        assert_eq!(
+            decode_single(&part(0x0999, 1, false, &[])),
+            Err(DecodeError::UnknownKind(0x0999))
+        );
+        // Arbitrary bytes never panic.
+        let mut x = 0x1234_5678u32;
+        for _ in 0..2000 {
+            let len = (x % 64) as usize;
+            let mut v = Vec::with_capacity(len);
+            for _ in 0..len {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                v.push(x as u8);
+            }
+            if v.len() >= 4 {
+                v[0] = 1;
+                v[1] = 0;
+                v[2] = (x >> 8) as u8 & 0x1F;
+                v[3] = 3;
+            }
+            let _ = decode_single(&v);
+        }
+    }
+}
