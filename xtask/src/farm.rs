@@ -250,6 +250,44 @@ pub const STAGES: &[Stage] = &[
             Out::Elf("out/guest/{arch}/binder"),
         ],
     },
+    // The system root sysd starts servicemanager and andruna_inputd from
+    // (installer/README.md): the binder stage's output and libinput, its
+    // test programs and the generic key maps. A superset of the binder
+    // stage's system-root, so it comes after binder in this table and
+    // `fetch-guest` installs it last when both are fetched.
+    Stage {
+        name: "input",
+        about: "the binder stage's system-root with libinput, andruna_inputd, the input test programs and the generic key maps",
+        arch_independent: false,
+        wave: 2,
+        deps: &[Dep::Same("sysroot"), Dep::Fixed("host", "x64")],
+        projects: layers!["frameworks/base", "frameworks/native", "system/libhwbinder"],
+        glue: Glue::Guest,
+        inputs: &[],
+        recipe: 1,
+        outputs: &[
+            Out::Tree("out/guest/{arch}/system-root"),
+            Out::Elf("out/guest/{arch}/input"),
+        ],
+    },
+    // andruna-gles's guest stubs (ADR 0048) and its guest test programs;
+    // the Khronos headers of the tests come from ANGLE's sources.
+    Stage {
+        name: "gles",
+        about: "andruna-gles's guest stubs (libEGL.so, libGLESv1_CM.so, libGLESv2.so, libGLESv3.so, libandruna_window.so) and guest test programs",
+        arch_independent: false,
+        wave: 2,
+        deps: &[Dep::Same("sysroot")],
+        projects: &["external/angle"],
+        glue: Glue::None,
+        inputs: &[
+            "crates/andruna-gles/guest",
+            "crates/andruna-gles/tests/guest",
+            "crates/andruna-gles/tools/build_guest.py",
+        ],
+        recipe: 1,
+        outputs: &[Out::Elf("out/gles/{arch}/guest")],
+    },
     Stage {
         name: "hwui",
         about: "Skia, libhwui.so and the Skia scene test (hwui/out), the HWUI, libui and libgui probe report",
@@ -807,6 +845,17 @@ pub fn build(s: &Stage, arch: &str) -> Result<()> {
                 &[("ANDRUNA_AIDL", aidl.display().to_string())],
             )
         }
+        "input" => {
+            let aidl = root.join("out/host/x64/bin/aidl.exe");
+            run_py(
+                &[guest, "--arch", arch, "input"],
+                &[("ANDRUNA_AIDL", aidl.display().to_string())],
+            )
+        }
+        "gles" => run_py(
+            &["crates/andruna-gles/tools/build_guest.py", "--arch", arch],
+            &[],
+        ),
         "hwui" => {
             run_py(
                 &["crates/andruna-gles/tools/build_guest.py", "--arch", arch],
@@ -879,6 +928,19 @@ mod tests {
             }
             assert!(!s.outputs.is_empty());
         }
+    }
+
+    #[test]
+    fn input_replaces_the_binder_system_root_after_it() {
+        // Both stages write system-root; input's is a superset and must be
+        // installed last (fetch-guest installs in table order per wave).
+        let pos = |n: &str| STAGES.iter().position(|s| s.name == n).unwrap();
+        assert!(pos("input") > pos("binder"));
+        assert_eq!(stage("input").unwrap().wave, stage("binder").unwrap().wave);
+        assert_eq!(
+            stage("input").unwrap().projects,
+            stage("binder").unwrap().projects
+        );
     }
 
     #[test]

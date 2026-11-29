@@ -16,7 +16,8 @@ administrator rights). Steps, each timed and recorded:
  3. Checks the install: files, signatures (signer thumbprint and
     timestamp), the boot image written at install, the andrunaRuntime ACE.
  4. Starts the installed andruna-sysd and talks to it over its pipe
-    (SysdPipe.psm1): installs the test's own package (fixture\e2e.apk), the
+    (SysdPipe.psm1); checks that it started servicemanager and
+    andruna_inputd from the installed system root; installs the test's own package (fixture\e2e.apk), the
     package manager's real fixture APK and Binary Eye from F-Droid (pinned
     SHA-256); checks Start menu shortcuts, "Installed apps" entries and the
     dex2oat output.
@@ -80,7 +81,7 @@ $Programs = [Environment]::GetFolderPath('Programs')
 $UninstallRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
 $ClassKeys = @('.apk', '.apks', '.xapk', '.apkm', 'Andruna.Package', 'Applications\Andruna.Manager.exe')
 $Isa = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x86_64' }
-$ProcessNames = @('Andruna.Manager', 'andruna-sysd', 'andruna-launch', 'andruna-app')
+$ProcessNames = @('Andruna.Manager', 'andruna-sysd', 'andruna-launch', 'andruna-app', 'andruna-elf')
 $BinaryEye = @{
     File = 'de.markusfisch.android.binaryeye_184.apk'
     Sha256 = '6995b9a4242ea54141ac0a31a8b933a764c84d64e45d6082a33d7d808fdabedb'
@@ -378,11 +379,17 @@ try {
     # 3. The install.
     Test-Step 'runtime files' {
         foreach ($f in 'andruna-sysd.exe', 'andruna-launch.exe', 'andruna-app.exe', 'angle\libEGL.dll', 'angle\libGLESv2.dll', 'gles\libEGL.so', 'gles\libGLESv2.so',
-            'art\lib64\libart.so', 'art\bin\dex2oat', 'art\javalib\core-oj.jar', 'THIRD_PARTY_NOTICES.txt') {
+            'art\lib64\libart.so', 'art\bin\dex2oat', 'art\javalib\core-oj.jar', 'THIRD_PARTY_NOTICES.txt',
+            'andruna-elf.exe', 'system\bin\servicemanager', 'system\bin\andruna_inputd', 'system\lib64\libbinder.so',
+            'system\lib64\libinput.so', 'system\usr\keychars\Generic.kcm') {
             if (-not (Test-Path (Join-Path $InstallDir $f))) { throw "$f is missing" }
         }
+        # Only the programs sysd starts; the stages' test programs stay out.
+        $bin = @(Get-ChildItem (Join-Path $InstallDir 'system\bin') -File | ForEach-Object Name | Sort-Object)
+        if (($bin -join ',') -ne 'andruna_inputd,servicemanager') { throw "system\bin has $($bin -join ', ')" }
         $art = (Get-ChildItem (Join-Path $InstallDir 'art') -Recurse -File | Measure-Object Length -Sum).Sum
-        "art\ $([math]::Round($art / 1MB, 1)) MiB (with the boot image)"
+        $sys = Get-ChildItem (Join-Path $InstallDir 'system') -Recurse -File
+        "art\ $([math]::Round($art / 1MB, 1)) MiB (with the boot image); system\ $($sys.Count) files, $([math]::Round(($sys | Measure-Object Length -Sum).Sum / 1MB, 1)) MiB"
     }
     Test-Step 'boot image written at install' {
         $dir = Join-Path $InstallDir "art\javalib\$Isa"
@@ -399,6 +406,10 @@ try {
         if (-not $ace) { throw "no inheritable RX ACE for a capability SID on $InstallDir" }
         $boot = & icacls.exe (Join-Path $InstallDir "art\javalib\$Isa\boot.art")
         if (-not ($boot | Where-Object { $_ -match 'S-1-15-3-1024-[\d-]+:\(I\)\(RX\)' })) { throw 'the boot image does not inherit the ACE' }
+        foreach ($f in 'andruna-elf.exe', 'system\bin\servicemanager', 'system\bin\andruna_inputd', 'system\lib64\libbinder.so', 'system\usr\keychars\Generic.kcm') {
+            $a = & icacls.exe (Join-Path $InstallDir $f)
+            if (-not ($a | Where-Object { $_ -match 'S-1-15-3-1024-[\d-]+:\(I\)\(RX\)' })) { throw "$f does not inherit the ACE" }
+        }
         ($ace -replace '^.*?(S-1-15-3-1024-)', '$1').Trim()
     }
     Test-Step 'signatures' {
@@ -414,7 +425,7 @@ try {
             }
             else { $vendor++ }
         }
-        foreach ($f in 'andruna-sysd.exe', 'andruna-launch.exe', 'andruna-app.exe', 'Andruna.Manager.exe', 'angle\libEGL.dll', 'angle\libGLESv2.dll', 'Uninstall Andruna.exe') {
+        foreach ($f in 'andruna-sysd.exe', 'andruna-launch.exe', 'andruna-app.exe', 'andruna-elf.exe', 'Andruna.Manager.exe', 'angle\libEGL.dll', 'angle\libGLESv2.dll', 'Uninstall Andruna.exe') {
             $s = Get-AuthenticodeSignature (Join-Path $InstallDir $f)
             if ($Thumbprint -and $s.SignerCertificate.Thumbprint -ne $Thumbprint.ToUpperInvariant()) { throw "$f is signed by $($s.SignerCertificate.Subject)" }
         }
@@ -430,8 +441,10 @@ try {
     }
 
     # 4. sysd and packages.
+    $sysdLog = Join-Path $DataRoot 'logs\sysd.log'
+    $logBefore = if (Test-Path $sysdLog) { @(Get-Content $sysdLog).Count } else { 0 }
     Test-Step 'sysd start and ping' {
-        Start-Process (Join-Path $InstallDir 'andruna-sysd.exe') | Out-Null
+        $script:sysdProc = Start-Process (Join-Path $InstallDir 'andruna-sysd.exe') -PassThru
         $deadline = (Get-Date).AddSeconds(15)
         while (-not $script:conn) {
             try { $script:conn = Connect-Sysd -ExpectedDir $InstallDir -TimeoutMs 1000 }
@@ -442,6 +455,34 @@ try {
         "protocol $v, sysd $($s.Version) pid $($s.Pid)"
     }
     if (-not $conn) { throw 'sysd did not start; the remaining steps need it' }
+
+    # The system root: sysd starts servicemanager and then andruna_inputd
+    # from the installed system\ with the installed andruna-elf.
+    Test-Step 'servicemanager and andruna_inputd under the installed sysd' {
+        $deadline = (Get-Date).AddSeconds(60)
+        $sm = $null
+        $inputd = $null
+        while ((Get-Date) -lt $deadline -and -not ($sm -and $inputd)) {
+            $new = @(Get-Content $sysdLog | Select-Object -Skip $logBefore)
+            $failed = $new | Where-Object { $_ -match 'event=(servicemanager_failed|inputd_failed)' } | Select-Object -First 1
+            if ($failed) { throw "sysd: $failed" }
+            $sm = $new | Where-Object { $_ -match 'event=servicemanager_started' } | Select-Object -First 1
+            $inputd = $new | Where-Object { $_ -match 'event=inputd_started' } | Select-Object -First 1
+            if (-not ($sm -and $inputd)) { Start-Sleep -Milliseconds 250 }
+        }
+        if (-not $sm) { throw 'no servicemanager_started in the sysd log within 60 s' }
+        if (-not $inputd) { throw 'no inputd_started in the sysd log within 60 s' }
+        $elf = Join-Path $InstallDir 'andruna-elf.exe'
+        $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($script:sysdProc.Id)" | Where-Object { $_.ExecutablePath -ieq $elf })
+        $found = foreach ($prog in 'servicemanager', 'andruna_inputd') {
+            $path = Join-Path $InstallDir "system\bin\$prog"
+            $c = $children | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($path, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | Select-Object -First 1
+            if (-not $c) { throw "no running andruna-elf child of sysd for $path" }
+            "$prog pid $($c.ProcessId)"
+        }
+        $ms = if ($inputd -match 'ms=(\S+)') { $Matches[1] } else { '?' }
+        "$($found -join ', ') (andruna-elf.exe of the install, children of sysd $($script:sysdProc.Id)); andruna_inputd ready in $ms ms"
+    }
 
     $apks = [ordered]@{}
     $apks['org.andruna.e2e'] = Join-Path $PSScriptRoot 'fixture\e2e.apk'

@@ -63,6 +63,12 @@ the runtime ([ADR 0043](../docs/decisions/0043-runtime-in-the-installer-and-boot
 | `andruna-app.exe` | `target\<triple>\release\`, like sysd and the launcher |
 | `art\` (`lib64`, `bin`, `javalib`, `icu`, and `tzdata` when built) | the guest ART root: `-ArtRootX64` / `-ArtRootArm64`, else `ANDRUNA_ART_ROOT_X64` / `ANDRUNA_ART_ROOT_ARM64`, else `out\guest\<arch>\art-root` (`python aosp/tools/build_guest.py --arch <arch> sysroot builtins bionic libcxx aosp art`, after `cargo xtask fetch`, `cargo xtask patch` and `python spikes/s1/java/build_boot.py`; arm64 is cross-built on x64) |
 | `angle\`, `gles\` | ANGLE's DLLs ([ADR 0029](../docs/decisions/0029-angle-build-cmake-llvm-mingw.md)) and andruna-gles's guest stubs (see "Graphics runtime" below): `-AngleDirX64` / `-AngleDirArm64` and `-GlesDirX64` / `-GlesDirArm64`, else `ANDRUNA_ANGLE_DIR_<ARCH>` / `ANDRUNA_GLES_DIR_<ARCH>`, else `out\angle\<arch>\bin` and `out\gles\<arch>\guest` |
+| `andruna-elf.exe`, `system\` (`bin\servicemanager`, `bin\andruna_inputd`, `lib64\`, `usr\keylayout`, `usr\keychars`) | the guest loader from `target\<triple>\release\`, and the system root sysd starts servicemanager and andruna_inputd from (see "System root" below): `-SystemRootX64` / `-SystemRootArm64`, else `ANDRUNA_SYSTEM_ROOT_<ARCH>`, else `out\guest\<arch>\system-root` |
+
+Every guest folder above is a stage of the guest build farm
+([docs/plan/ci-build-farm.md](../docs/plan/ci-build-farm.md)):
+`cargo xtask fetch-guest --stage art --stage angle --stage gles --stage input --arch <arch>`
+puts them at the default paths, as the Installer workflow does.
 
 The build checks that each ART root has what andruna-app needs and that
 `libart.so`, the stubs and the DLLs are for the architecture, moves the
@@ -92,8 +98,8 @@ Each architecture's staging folder gets, next to the manager:
 | --- | --- |
 | `andruna-sysd.exe` | `target\<triple>\release\` (`cargo xtask build --arch <arch> --release`) |
 | `andruna-launch.exe` | the same folder |
-
 | `andruna-app.exe` | the same folder (with the runtime) |
+| `andruna-elf.exe` | the same folder (with the runtime; runs the system root's programs) |
 
 `<triple>` is `x86_64-pc-windows-gnullvm` or `aarch64-pc-windows-gnullvm`.
 `build.ps1` builds them first (`cargo xtask build --arch <arch> --release`,
@@ -118,6 +124,24 @@ guest `.so` files are not Windows binaries and are not signed. The test
 programs in `out\gles\<arch>\guest\` (`gles_test`, `gles_window`,
 `gles_demo`) are not shipped.
 
+### System root
+
+sysd starts servicemanager (ADR 0041) and then andruna_inputd (ADR 0054)
+when `system\bin\servicemanager` is next to it, with `andruna-elf.exe`
+from the same folder (`crates/andruna-sysd/src/binder.rs`, `input.rs`).
+The build stages, from the input stage's `system-root`:
+
+| Installed as | Files |
+| --- | --- |
+| `system\bin\` | `servicemanager`, `andruna_inputd` (not the stages' test programs) |
+| `system\lib64\` | the libraries those two need, found by following their `DT_NEEDED` entries in the system root's `lib64` (today bionic with `ld-android.so` and `libdl_android.so`, `libc++.so.1`, liblog, libbase, libcutils, libutils, libvndksupport, libapexsupport, libbinder, libinput; `libandruna_host.so` is andruna-elf's own) |
+| `system\usr\` | the generic key maps (`keylayout\Generic.kl`, `keychars\Generic.kcm`, `Virtual.kcm`) |
+
+The ELF files are stripped like the ART root's, their DWARF goes to the
+symbol archive. The installer removes `system\` before copying, like
+`art\`. The `andrunaRuntime` ACE that `--prepare-runtime` sets on the
+install folder is inherited by `system\` and `andruna-elf.exe`.
+
 The build checks with llvm-objdump that the Rust executables import no DLL
 that llvm-mingw ships (libc++, libunwind, libwinpthread and the like): the
 installer does not carry them, so the executables use only Windows system
@@ -133,7 +157,7 @@ folder). It holds:
 
 | What | Where in the archive | Key |
 | --- | --- | --- |
-| DWARF of every staged guest ELF file (`art\`, `gles\`), split off with `llvm-objcopy --only-keep-debug` before the staged copy is stripped | `.build-id/<xx>/<rest>.debug` | GNU build id (every guest link passes `--build-id=sha1`) |
+| DWARF of every staged guest ELF file (`art\`, `gles\`, `system\`), split off with `llvm-objcopy --only-keep-debug` before the staged copy is stripped | `.build-id/<xx>/<rest>.debug` | GNU build id (every guest link passes `--build-id=sha1`) |
 | A copy of the Rust executables and of ANGLE's DLLs as built, with their DWARF (release builds keep line tables) | `pe/<name>/<CodeView id>/<name>` | CodeView id (`pdb-id=` in crash reports) |
 | The Manager's PDBs (removed from the staging folder) | `dotnet/<path>` | path |
 | `manifest.tsv`: every staged file with its kind, id, shipped size, debug size, installed path and archive path (`-` when it carries no debug information) | | |
@@ -150,8 +174,10 @@ the archives as the `symbols` artifact of the installer workflow.
 `tests/e2e/run.ps1` installs the built installer into a separate folder,
 installs real packages through sysd, runs Java code from one, takes
 screenshots of the manager, uninstalls everything and restores the user's
-profile (`tests/e2e/README.md`). CI builds the installer with the runtime
-for both architectures (`.github/workflows/installer.yml`, unsigned).
+profile (`tests/e2e/README.md`); it checks that the installed sysd runs
+servicemanager and andruna_inputd. CI builds the installer with the
+runtime for both architectures from the guest farm's outputs
+(`.github/workflows/installer.yml`, unsigned).
 
 ## Signing
 
