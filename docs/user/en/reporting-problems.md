@@ -36,6 +36,8 @@ Open an issue on the project's GitHub page,
 - the app's name and where the APK came from (a link if it is public);
 - the problem report `.zip`.
 
+You can write in English or Hebrew.
+
 ## What the maintainer does with it
 
 When an app or Andruna crashes, the log records, for each step of the
