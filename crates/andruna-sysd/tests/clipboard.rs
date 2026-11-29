@@ -85,7 +85,6 @@ public static class RawClip {
 "#;
 
 /// A 2 x 1 BMP file: a red and a blue pixel.
-
 fn bmp() -> Vec<u8> {
     let mut v = Vec::new();
     let pixels: [u8; 8] = [0, 0, 255, 255, 0, 0, 0, 0]; // BGR + pad: red, blue
