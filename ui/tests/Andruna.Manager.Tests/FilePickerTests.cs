@@ -153,12 +153,13 @@ public sealed class WindowsFileDialogTests : IDisposable
         var hwnd = await save.Shown.WaitAsync(TimeSpan.FromSeconds(20));
         // "list", or "list.txt" when Explorer shows known extensions.
         Assert.StartsWith("list", Win.Text(Win.FileNameBox(hwnd)), StringComparison.Ordinal);
-        var target = Path.Combine(_dir, "שמור");
-        Win.Choose(hwnd, target);
-        // The default extension of the filter is added. The folder may come
-        // back in another spelling (a short 8.3 name of the temp folder).
+        // Accept the suggested name (typing into the box is checked with the
+        // open dialog; the save dialog's box differs between Windows editions).
+        Win.Press(hwnd, 1);
+        // The folder may come back in another spelling (a short 8.3 name of
+        // the temp folder).
         var saved = Assert.Single((await save.Result.WaitAsync(TimeSpan.FromSeconds(20)))!);
-        Assert.Equal("שמור.txt", Path.GetFileName(saved));
+        Assert.Equal("list.txt", Path.GetFileName(saved));
         var marker = "marker-" + Guid.NewGuid().ToString("N");
         File.WriteAllText(Path.Combine(_dir, marker), "x");
         Assert.True(File.Exists(Path.Combine(Path.GetDirectoryName(saved)!, marker)), saved);
@@ -471,6 +472,9 @@ internal static class Win
 
 
     /// <summary>Types a path into the file name box and presses the dialog's default button.</summary>
+    /// <summary>Presses a button of the dialog by its control id.</summary>
+    public static void Press(IntPtr dialog, int id) => Send(Child(dialog, id, "Button"), BM_CLICK, IntPtr.Zero, IntPtr.Zero);
+
     public static void Choose(IntPtr dialog, string path)
     {
         // The dialog may still fill in its suggested name after its window
