@@ -28,8 +28,11 @@ neither, and the HIDL interfaces of these packages (structs, unions,
   build generates the NDK backend of `android.hardware.graphics.common`
   (the frozen version Soong's `-ndk_shared` default selects, from its
   `aidl_api` snapshot) and the cpp backend of libgui's `android.gui`
-  interfaces with the host `aidl` (ADR 0026), with Soong's flags. Nothing
-  generated is committed.
+  interfaces with the host `aidl` (ADR 0026), with Soong's flags. The
+  packages they import come along at the versions Soong picks:
+  `android.hardware.common` 2, and for libtonemap's header
+  `android.hardware.graphics.composer3` 5 with `android.hardware.drm.common`
+  1. Nothing generated is committed.
 - **HIDL**: the `types.h` of graphics.common 1.0 to 1.2 are written by
   `aosp/tools/hidl_types_h.py` from the `types.hal` files: only the
   enums, in hidl-gen's form (`enum class Name : underlying`, inherited

@@ -144,6 +144,7 @@ proposed. Code: `aosp/modules/hwui_gen.cmake`, `aosp/modules/libgui.cmake`,
 | --- | --- | --- |
 | `aidl/android/hardware/graphics/common/*.h` (81 types) | hardware/interfaces, frozen version 7 | host aidl, `--lang=ndk --structured --stability=vintf --version=7 --hash=...` |
 | `aidl/android/hardware/common/*.h` (`NativeHandle`, ...) | hardware/interfaces, version 2 (imported by graphics.common 7) | same |
+| `aidl/android/hardware/graphics/composer3/*.h`, `aidl/android/hardware/drm/*.h` | hardware/interfaces, composer3 version 5, drm.common version 1 | same (libtonemap's header uses composer3's `RenderIntent`) |
 | `android/gui/*.h` (80 files), `android/os/*.h` (input constants), `android/view/LayerMetadataKey.h` | frameworks/native `libs/gui/aidl`, `libs/gui/android`, `libs/input`, `aidl/gui` | host aidl, `--lang=cpp` |
 | `android/hardware/graphics/common/1.{0,1,2}/types.h` | hardware/interfaces `types.hal` | `hidl_types_h.py`: the enums only, in hidl-gen's form (ADR 0061) |
 
@@ -162,7 +163,29 @@ Fontations in Andruna's Skia).
 module, `ninja -k 0`) and reports per source; the farm's `hwui` stage runs
 it after the stage and uploads `out/hwui-probe/<arch>.txt`.
 
-PROBE_TABLE
+Results (CI, farm `hwui` stage, x64, run 46202786920):
+
+| Module | Sources | Compile | Do not compile |
+| --- | --- | --- | --- |
+| HWUI (`libhwui_defaults`, android target, with the sysprop accessors) | 106 | **103** (part 1: 65) | `StatsUtils.cpp`, `DeferredLayerUpdater.cpp`, `service/GraphicsStatsService.cpp`: statsd headers (see below) |
+| libui with libui-types (without `Gralloc2.cpp` to `Gralloc5.cpp`) | 19 | **17** | `GraphicBufferAllocator.cpp`, `GraphicBufferMapper.cpp`: they include the HIDL gralloc clients (`<ui/Gralloc2.h>`); replaced by ADR 0062's back end |
+| libgui (`libgui-sources`, `libgui_bufferqueue_sources`, `libgui_window_info_static`, without `bufferqueue/`) | 57 | **57** | none |
+
+Every HWUI source on the path of the RenderNode test now compiles:
+`RenderNode`, `RecordingCanvas`, the Skia display list and recording
+canvas, `RenderThread`, `CanvasContext`, `DrawFrameTask`, `RenderProxy`,
+`EglManager`, `SkiaOpenGLPipeline`, `CacheManager`, `Readback`,
+`HardwareBitmapUploader`, `ShaderCache`, `hwui/Bitmap`. The first round
+of the probe (before the include and `<cmath>` fixes and composer3) had
+94, 9 and 21.
+
+Header set the HWUI side needed besides the generated ones: hardware/libhardware,
+libsync, libtonemap (with composer3's `RenderIntent`), ipcrenderbuffer,
+graphicsenv, BoringSSL (`openssl/sha.h` for the shader cache keys) and,
+for libgui, libhwbinder's headers (`BufferQueueThreadState` asks
+`binderthreadstate` which IPC thread state is current) and libgrallocusage.
+`<ui/Rect.h>` uses `std::round` without `<cmath>`, which the newer libc++
+no longer includes transitively; the targets force-include it.
 
 ### What is not done
 
