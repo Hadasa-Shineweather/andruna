@@ -152,14 +152,10 @@ matters (next steps).
 `framework_basics_with_the_jit_and_the_boot_image` and
 `framework_basics_ahead_of_time_with_the_framework_boot_image`.
 
-State on 2026-11-29 (x64, the farm's ART root, main at df04cb9 with lx's
-memfd and ashmem): the three tests pass in the interpreter, under the JIT
-and with AOT code, and 12 of 12 integration tests of andruna-app pass.
-ApplicationSharedMemory is reported as skipped: libcutils opens
-`/dev/ashmem<boot id>` with the id from /proc/sys/kernel/random/boot_id,
-which lx does not serve yet, and uses memfd only with sys.use_memfd=true
-or the memfd_class SELinux capability. The test accepts a pass or that
-skip; the check passes once lx serves the boot id (or memfd is chosen).
+State on 2026-11-29 (x64, the farm's ART root, main at 08c0348): the
+three tests pass in the interpreter, under the JIT and with AOT code,
+ApplicationSharedMemory included (lx's /dev/ashmem<boot id>), and 12 of
+12 integration tests of andruna-app pass.
 Each runs `tests/framework/src/FrameworkBasics.java` under
 `andruna-app --framework`: SystemClock.uptimeMillis and elapsedRealtime,
 SystemProperties.get/getInt (`ro.build.version.sdk` = 37) and a missing
@@ -173,7 +169,7 @@ default uncaught exception handler (RuntimeInit$KillApplicationHandler)
 and http.agent, MimeTypeMap (png is image/png), Process.myPid, setArgV0,
 getThreadPriority, getElapsedCpuTime and getTotalMemory, and
 ApplicationSharedMemory (create, a value written and read back through a
-read-only descriptor; skipped while lx has no memfd or ashmem). The program also prints the
+read-only descriptor). The program also prints the
 file that holds the AOT code of Handler.dispatchMessage (VMDebug): "none"
 in the interpreter without an image, and
 `/system/framework/x86_64/boot-framework.oat` under the JIT and in AOT
