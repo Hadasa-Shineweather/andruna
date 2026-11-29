@@ -155,8 +155,13 @@ public sealed class WindowsFileDialogTests : IDisposable
         Assert.StartsWith("list", Win.Text(Win.FileNameBox(hwnd)), StringComparison.Ordinal);
         var target = Path.Combine(_dir, "שמור");
         Win.Choose(hwnd, target);
-        // The default extension of the filter is added.
-        Assert.Equal([target + ".txt"], (await save.Result.WaitAsync(TimeSpan.FromSeconds(20)))!);
+        // The default extension of the filter is added. The folder may come
+        // back in another spelling (a short 8.3 name of the temp folder).
+        var saved = Assert.Single((await save.Result.WaitAsync(TimeSpan.FromSeconds(20)))!);
+        Assert.Equal("שמור.txt", Path.GetFileName(saved));
+        var marker = "marker-" + Guid.NewGuid().ToString("N");
+        File.WriteAllText(Path.Combine(_dir, marker), "x");
+        Assert.True(File.Exists(Path.Combine(Path.GetDirectoryName(saved)!, marker)), saved);
 
         var tree = new WindowsFileDialog(Prompt(PickerMode.OpenTree, hebrew: false, _dir));
         tree.Start();
