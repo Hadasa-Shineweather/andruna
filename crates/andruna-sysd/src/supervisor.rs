@@ -319,6 +319,11 @@ impl Supervisor {
             Some(Box::new(move || closer.closed())),
         )?;
         drop(stdin_r);
+        if let Err(e) = self.connect_broker(&server) {
+            // The services that need sysd (clipboard, documents) answer as
+            // with an empty clipboard and no picker; the rest run.
+            warn!("broker_channel_failed", error = e);
+        }
         *fw.server.lock().unwrap_or_else(|e| e.into_inner()) = Some(server.clone());
         if !server.wait_ready(framework::READY_TIMEOUT) {
             if let Some(h) = self.host(framework::SYSTEM_PACKAGE) {
@@ -331,6 +336,27 @@ impl Supervisor {
         }
         info!("system_server_started", ready_ms = t.elapsed().as_millis());
         Ok(server)
+    }
+
+    /// Gives the system server its broker channel (ADR 0073, ADR 0074): a
+    /// sequenced-packet pipe whose end is duplicated into its process and
+    /// named on the control channel (`broker <handle>`, ADR 0089); sysd
+    /// serves the other end, duplicating file handles into the same
+    /// process.
+    fn connect_broker(self: &Arc<Self>, server: &SystemServer) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        let host = self
+            .host(framework::SYSTEM_PACKAGE)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no system server process"))?;
+        let process = host.process().try_clone_to_owned()?;
+        let (ours, theirs) = andruna_seqpacket::SeqPacket::pair()?;
+        let value = theirs.duplicate_into(process.as_raw_handle(), false)? as u64;
+        drop(theirs);
+        self.broker()
+            .serve(ours, crate::broker::Peer::new(process))?;
+        server.give_broker(value)?;
+        info!("broker_channel", handle = value);
+        Ok(())
     }
 
     fn missing_sink(&self) -> apps::MissingSink {

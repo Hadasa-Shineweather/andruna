@@ -15,6 +15,7 @@
 //! launch <seq> <package> <uid> <activity|->           before the app's process starts
 //! task-display <package> <width> <height> <dpi> <Hz>  the monitor of the package's task window
 //! task-config <package> <changes> <configuration...>  its window's configuration (ADR 0088)
+//! broker <handle>                                     the broker channel's end (ADR 0073, ADR 0089)
 //! ```
 //!
 //! `dpi` is the monitor's effective DPI (96 at 100%); the system server
@@ -256,6 +257,13 @@ pub fn task_config_line(package: &str, layout: &WindowLayout, changes: u32) -> S
 /// configuration afterwards (`None`: the package has no task window).
 pub type ActivityHandler = Box<dyn Fn(&str, ActivitySpec) -> Option<WindowLayout> + Send + Sync>;
 
+/// The control line passing the broker channel: the value of the pipe end
+/// sysd duplicated into the system server, which opens it as
+/// `/dev/andruna-handle/<handle>` (ADR 0089).
+pub fn broker_line(handle: u64) -> String {
+    format!("broker {handle}\n")
+}
+
 /// A resumed activity, as the system server reported it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resumed {
@@ -472,6 +480,11 @@ impl SystemServer {
         self.send(&package_line(package, uid, granted))
     }
 
+    /// Names the broker channel's end in the system server's process.
+    pub fn give_broker(&self, handle: u64) -> io::Result<()> {
+        self.send(&broker_line(handle))
+    }
+
     /// Announces a launch; the app's process starts after this.
     pub fn launch(
         &self,
@@ -555,6 +568,7 @@ mod tests {
 
     #[test]
     fn replies() {
+        assert_eq!(broker_line(420), "broker 420\n");
         assert_eq!(parse_reply("@andruna ready"), Some(Reply::Ready));
         assert_eq!(
             parse_reply("@andruna resumed com.example.app com.example.app/.Main 42"),

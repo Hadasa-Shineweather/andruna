@@ -35,6 +35,7 @@ mod ffi;
 pub use ffi::syscall_without_delivery;
 pub mod fs;
 pub mod futex;
+pub mod handles;
 pub mod hostsock;
 pub mod image;
 pub mod inet;
