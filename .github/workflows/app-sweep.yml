@@ -1,0 +1,139 @@
+# The app sweep (x64): docs/plan/phase3/app-sweep.md.
+#
+# farm: the guest farm (guest-farm.yml, ADR 0059) builds or reuses the ART
+#   root and its boot image.
+# sweep: sysd and andruna-app from this commit, then `cargo xtask
+#   app-sweep` over tests/app-sweep/apps.toml: fetch (pinned SHA-256),
+#   inspect, install with dex2oat, start, observe. It fails when an app
+#   does not install and compile (--require install); the later steps are
+#   reported in results.md, honestly "not reached" while main cannot run an
+#   APK's activity.
+
+name: app-sweep
+
+on:
+  push:
+    branches: [p3-app-sweep]
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: Last stage to attempt (install, start, resume, window, interact)
+        default: start
+      apps:
+        description: Packages to run, separated by spaces (empty for all)
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: app-sweep-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  ANDRUNA_LLVM_MINGW: C:\tools\llvm-mingw
+
+jobs:
+  farm:
+    name: guest farm
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/guest-farm.yml
+    with:
+      stages: art,boot-image
+      arches: x64
+
+  sweep:
+    name: app sweep (x64)
+    needs: farm
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: rustup show active-toolchain
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: app-sweep-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: app-sweep-cargo-
+
+      # The pinned APKs; the key changes with the list.
+      - name: Cache APKs
+        uses: actions/cache@v4
+        with:
+          path: .cache/app-sweep
+          key: app-sweep-apks-${{ hashFiles('tests/app-sweep/apps.toml') }}
+          restore-keys: app-sweep-apks-
+
+      - name: Cache llvm-mingw
+        uses: actions/cache@v4
+        with:
+          path: C:\tools\llvm-mingw
+          key: llvm-mingw-${{ runner.arch }}-${{ hashFiles('xtask/src/toolchain.rs') }}
+
+      - name: llvm-mingw
+        run: |
+          cargo xtask toolchain
+          if ($LASTEXITCODE -ne 0) { throw "toolchain failed" }
+
+      # In dependency order: the boot image goes into the ART root's
+      # javalib/x86_64.
+      - name: ART root (farm)
+        uses: actions/download-artifact@v4
+        with:
+          name: guest-art-x64
+          path: .
+
+      - name: Boot image (farm)
+        uses: actions/download-artifact@v4
+        with:
+          name: guest-boot-image-x64
+          path: .
+
+      - name: sysd and andruna-app
+        run: |
+          cargo build -p andruna-sysd -p andruna-app --release --target x86_64-pc-windows-gnullvm
+          if ($LASTEXITCODE -ne 0) { throw "build failed" }
+
+      - name: App sweep
+        timeout-minutes: 45
+        env:
+          STAGE: ${{ inputs.stage || 'start' }}
+          APPS: ${{ inputs.apps || '' }}
+        run: |
+          $sel = @()
+          foreach ($a in ($env:APPS -split '\s+' | Where-Object { $_ })) { $sel += @('--app', $a) }
+          cargo xtask app-sweep --arch x64 --stage $env:STAGE --require install @sel
+          $code = $LASTEXITCODE
+          if (Test-Path out/app-sweep/results.md) {
+            Get-Content out/app-sweep/results.md | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          }
+          if ($code -ne 0) { throw "app sweep failed" }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-sweep-results
+          path: |
+            out/app-sweep/results.json
+            out/app-sweep/results.md
+            out/app-sweep/logs
+            out/app-sweep/root/logs
+          if-no-files-found: warn

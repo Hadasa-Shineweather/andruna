@@ -1,0 +1,340 @@
+# The app sweep: small open-source apps from F-Droid that cover common UI
+# patterns, run by `cargo xtask app-sweep` (docs/plan/phase3/app-sweep.md).
+#
+# Every app is pinned to one F-Droid build: file name, size and SHA-256 come
+# from F-Droid's signed index (index-v2.json). The APKs are downloaded at run
+# time and never committed. Every app has an OSI-approved license, recorded
+# here; none ships native libraries (`abis = []`), so each runs on x64 and
+# arm64 without native code.
+#
+# The other fields are what the index says about the build, checked against
+# the APK: the harness reads the same values through sysd (InspectPackage)
+# and reports any difference. Where the index adds a permission the APK does
+# not declare (READ_EXTERNAL_STORAGE implied by WRITE_EXTERNAL_STORAGE), the
+# list follows the APK.
+#
+# `patterns` names the UI patterns the app exercises (the list in the plan);
+# `why` says why it is in the sweep.
+
+# Where the files are, tried in order: f-droid.org first, then official
+# mirrors (f-droid.org answers automated clients with HTTP 418 at times),
+# then the archives, where F-Droid moves older builds.
+mirrors = [
+    "https://f-droid.org/repo/",
+    "https://ftp.lysator.liu.se/pub/fdroid/repo/",
+    "https://mirrors.dotsrc.org/fdroid/repo/",
+    "https://ftp.fau.de/fdroid/repo/",
+    "https://f-droid.org/archive/",
+    "https://ftp.lysator.liu.se/pub/fdroid/archive/",
+    "https://mirrors.dotsrc.org/fdroid/archive/",
+    "https://ftp.fau.de/fdroid/archive/",
+]
+
+[[app]]
+package = "org.billthefarmer.editor"
+name = "Editor"
+version_name = "1.98"
+version_code = 198
+license = "GPL-3.0-only"
+source = "https://github.com/billthefarmer/editor"
+file = "org.billthefarmer.editor_198.apk"
+size = 269122
+sha256 = "343d17e11d0914e1a7708df2781580a0413e52501c0a41d91f7ef725d9615fe9"
+min_sdk = 21
+target_sdk = 35
+abis = []
+permissions = [
+    "android.permission.MANAGE_EXTERNAL_STORAGE",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "com.android.launcher.permission.INSTALL_SHORTCUT",
+]
+patterns = ["text-input", "open-document", "dialogs", "settings"]
+why = "A plain-Java text editor (260 KiB, no libraries): a large EditText for Hebrew and right-to-left text, opening and saving documents through the system file picker (ACTION_OPEN_DOCUMENT), find and replace dialogs."
+
+[[app]]
+package = "com.omgodse.notally"
+name = "Notally"
+version_name = "6.2"
+version_code = 57
+license = "GPL-3.0-only"
+source = "https://github.com/OmGodse/Notally"
+file = "com.omgodse.notally_57.apk"
+size = 1883907
+sha256 = "545050cd6da0d5ab2b6a3c7c73e8ca26b4de8225db948fa6eb630512ffb0eb56"
+min_sdk = 21
+target_sdk = 35
+abis = []
+permissions = [
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+    "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.SCHEDULE_EXACT_ALARM",
+    "android.permission.WAKE_LOCK",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "com.omgodse.notally.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["notes", "lists", "text-input", "dialogs", "settings"]
+why = "A notes app on AndroidX and Material components (RecyclerView, Room, navigation, preferences): the typical modern single-Activity app with lists, editing and a runtime permission request (microphone)."
+
+[[app]]
+package = "org.woheller69.arity"
+name = "ArityCalc"
+version_name = "1.59"
+version_code = 159
+license = "Apache-2.0"
+source = "https://github.com/woheller69/Arity"
+file = "org.woheller69.arity_159.apk"
+size = 2310895
+sha256 = "2de601e6710e92369f6165fa6e394ab6d1b37f959d5ed6ad1d235e91c8b46387"
+min_sdk = 21
+target_sdk = 35
+abis = []
+permissions = [
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "android.permission.VIBRATE",
+    "org.woheller69.arity.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["calculator", "canvas", "keyboard"]
+why = "A scientific and graphing calculator: a button grid, a custom view that draws function graphs on a Canvas, hardware keyboard input."
+
+[[app]]
+package = "com.bytehamster.flowitgame"
+name = "Flowit"
+version_name = "4.4"
+version_code = 404
+license = "GPL-3.0-only"
+source = "https://github.com/Flowit-Game/Flowit"
+file = "com.bytehamster.flowitgame_404.apk"
+size = 3718136
+sha256 = "4b1375d066534ab6a08d36dd6661d556ee5812f9a363df78631471da821ef132"
+min_sdk = 14
+target_sdk = 37
+abis = []
+permissions = []
+patterns = ["game", "canvas", "touch"]
+why = "A puzzle game without native code and without permissions: a game board drawn on a Canvas, touch input, animations, level lists."
+
+[[app]]
+package = "org.secuso.privacyfriendly2048"
+name = "2048 (Privacy Friendly)"
+version_name = "1.4.2"
+version_code = 100
+license = "GPL-3.0-or-later"
+source = "https://github.com/SecUSo/privacy-friendly-2048"
+file = "org.secuso.privacyfriendly2048_100.apk"
+size = 9294779
+sha256 = "02c799d3d582669daf2acf920093c68d2933f60aa937bb72fa2a805557233fe8"
+min_sdk = 21
+target_sdk = 34
+abis = []
+permissions = [
+    "org.secuso.privacyfriendly2048.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["game", "canvas", "touch", "settings", "dialogs"]
+why = "A second game: swipe gestures, tile animations, a navigation drawer, a first-start tutorial and preference screens; Kotlin on AndroidX."
+
+[[app]]
+package = "se.constructions.andraw"
+name = "AnDraw"
+version_name = "1.0.0"
+version_code = 1
+license = "GPL-3.0-only"
+source = "https://github.com/peterhel/andraw"
+file = "se.constructions.andraw_1.apk"
+size = 714368
+sha256 = "448aa6757a2d40bb8bf56edbf0810cf73bbd30e610214698769083aef5791048"
+min_sdk = 24
+target_sdk = 36
+abis = []
+permissions = []
+patterns = ["drawing", "canvas", "touch"]
+why = "The smallest drawing app in the set (no permissions): finger and stylus strokes on a Canvas, the simplest case of continuous touch input and invalidation."
+
+[[app]]
+package = "org.catrobat.paintroid"
+name = "Pocket Paint"
+version_name = "2.14.0"
+version_code = 54
+license = "AGPL-3.0-or-later"
+source = "https://github.com/Catrobat/Paintroid"
+file = "org.catrobat.paintroid_54.apk"
+size = 3606321
+sha256 = "79f75adbd84f6da3a6a9bed96e7af12ec5fe7f9209463f22f740f323c364c917"
+min_sdk = 21
+target_sdk = 35
+abis = []
+permissions = [
+    "android.permission.INTERNET",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.READ_MEDIA_IMAGES",
+    "android.permission.ACCESS_MEDIA_LOCATION",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+]
+patterns = ["drawing", "canvas", "touch", "open-document", "dialogs"]
+why = "A full image editor: tools, layers, zoom, color picker dialogs, loading and saving images through the media store and the file picker."
+
+[[app]]
+package = "de.szalkowski.activitylauncher"
+name = "Activity Launcher"
+version_name = "2.5.1"
+version_code = 20502
+license = "ISC"
+source = "https://github.com/butzist/ActivityLauncher"
+file = "de.szalkowski.activitylauncher_20502.apk"
+size = 3644089
+sha256 = "6f3b0034f797ea23e1e038a55584c5199fb625d4efcbba078aa511c4630dd5ee"
+min_sdk = 16
+target_sdk = 37
+abis = []
+permissions = [
+    "com.android.launcher.permission.INSTALL_SHORTCUT",
+    "android.permission.QUERY_ALL_PACKAGES",
+    "de.szalkowski.activitylauncher.permission.CREATE_SHORTCUT",
+    "de.szalkowski.activitylauncher.permission.LAUNCH_ACTIVITY",
+    "de.szalkowski.activitylauncher.oss.permission.CREATE_SHORTCUT",
+    "de.szalkowski.activitylauncher.oss.permission.LAUNCH_ACTIVITY",
+    "de.szalkowski.activitylauncher.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["lists", "search", "package-manager"]
+why = "A long, searchable, expandable list built from the package manager (installed packages, their activities and icons) and explicit activity starts: exercises PackageManager queries and intents to other packages."
+
+[[app]]
+package = "com.github.muellerma.coffee"
+name = "Coffee"
+version_name = "2.27"
+version_code = 47
+license = "Apache-2.0"
+source = "https://github.com/mueller-ma/Coffee"
+file = "com.github.muellerma.coffee_47.apk"
+size = 2798019
+sha256 = "ae4688fe48e751517e7a1d56aed27bff10b87daac0d7e28993fb193a7dc8f223"
+min_sdk = 23
+target_sdk = 34
+abis = []
+permissions = [
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.WAKE_LOCK",
+    "android.permission.WRITE_SETTINGS",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+    "com.github.muellerma.coffee.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["settings", "notifications", "services"]
+why = "An app whose main screen is an AndroidX preference screen, with a foreground service, a notification (POST_NOTIFICATIONS request) and a wake lock."
+
+[[app]]
+package = "org.billthefarmer.diary"
+name = "Diary"
+version_name = "1.105"
+version_code = 1105
+license = "GPL-3.0-only"
+source = "https://github.com/billthefarmer/diary"
+file = "org.billthefarmer.diary_1105.apk"
+size = 238619
+sha256 = "979e8cd8702ab5c0440c2cd094de0d6bdf109632857002966e62af5e9add93ef"
+min_sdk = 21
+target_sdk = 28
+abis = []
+permissions = [
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "android.permission.READ_CALENDAR",
+    "android.permission.WRITE_CALENDAR",
+    "android.permission.INTERNET",
+]
+patterns = ["dialogs", "text-input", "webview", "settings"]
+why = "Plain framework code without AndroidX (target SDK 28): date picker and calendar dialogs, a text entry per day, Markdown shown in a WebView, a classic PreferenceActivity."
+
+[[app]]
+package = "be.digitalia.fosdem"
+name = "FOSDEM Companion"
+version_name = "2.3.0"
+version_code = 2300230
+license = "Apache-2.0"
+source = "https://github.com/cbeyls/fosdem-companion-android"
+file = "be.digitalia.fosdem_2300230.apk"
+size = 2199049
+sha256 = "37b1a8bb28b9646edfb70925c9ea34ce1eef12d9b1c5898d3a0dddd69be6a8f5"
+min_sdk = 23
+target_sdk = 36
+abis = []
+permissions = [
+    "android.permission.INTERNET",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.SCHEDULE_EXACT_ALARM",
+]
+patterns = ["networking", "lists", "tabs", "search", "notifications"]
+why = "A networking app: downloads and parses a conference schedule over HTTPS into a Room database, then shows tabbed lists, search and bookmarks with alarms."
+
+[[app]]
+package = "org.billthefarmer.currency"
+name = "Currency"
+version_name = "1.58"
+version_code = 158
+license = "GPL-3.0-only"
+source = "https://github.com/billthefarmer/currency"
+file = "org.billthefarmer.currency_158.apk"
+size = 624523
+sha256 = "fb2583289e09bea7f1c8c3ed742db3a118769f7dc9df312adcb88a3d198a21aa"
+min_sdk = 21
+target_sdk = 35
+abis = []
+permissions = [
+    "android.permission.INTERNET",
+    "android.permission.ACCESS_NETWORK_STATE",
+]
+# F-Droid marks it NonFreeNet: the rates come from the European Central Bank.
+anti_features = ["NonFreeNet"]
+patterns = ["networking", "lists", "text-input", "dialogs"]
+why = "A small plain-Java networking app: fetches exchange rates over HTTPS (HttpURLConnection, XML parsing), checks connectivity, shows a list with numeric input and a chooser dialog."
+
+[[app]]
+package = "com.github.muellerma.stopwatch"
+name = "Stopwatch"
+version_name = "1.7"
+version_code = 8
+license = "Apache-2.0"
+source = "https://github.com/mueller-ma/Stopwatch"
+file = "com.github.muellerma.stopwatch_8.apk"
+size = 775236
+sha256 = "f7a62d1a72457b647f4e260ea87670a64a92007e1462055826c5feb412b96b13"
+min_sdk = 24
+target_sdk = 33
+abis = []
+permissions = [
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+    "android.permission.WAKE_LOCK",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "com.github.muellerma.stopwatch.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["timer", "notifications", "services"]
+why = "A screen that redraws every few milliseconds while a foreground service keeps time: frame pacing, Choreographer and a live notification."
+
+[[app]]
+package = "com.rama.teyin"
+name = "Teyin"
+version_name = "2026.8"
+version_code = 8
+license = "GPL-3.0-or-later"
+source = "https://github.com/rama-io/teyin"
+file = "com.rama.teyin_8.apk"
+size = 1047874
+sha256 = "5f27bd3775a30955ad1f2a000e3d77cca1851cca28b6fa6a9bc8f2ef26198b8f"
+min_sdk = 21
+target_sdk = 37
+abis = []
+permissions = [
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "android.permission.MANAGE_EXTERNAL_STORAGE",
+    "com.rama.teyin.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["file-manager", "lists", "storage"]
+why = "A small file manager: directory lists on shared storage and the all-files access request (MANAGE_EXTERNAL_STORAGE, which Android grants on a system settings screen)."
