@@ -19,6 +19,9 @@
 #   ANDRUNA_GUEST_STAGE=input         stage binder and libinput.so with
 #                                     the input test programs
 #                                     (input/input.cmake)
+#   ANDRUNA_GUEST_STAGE=framework     libutils.so, libandroidfw.so,
+#                                     libandroid_runtime.so,
+#                                     andruna_app_process (framework.cmake)
 #
 # libc++ is built between the bionic and aosp stages with LLVM's runtimes
 # build (build_guest.py, step libcxx).
@@ -30,7 +33,7 @@ get_filename_component(ANDRUNA_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE
 set(ANDRUNA_AOSP_DIR "${ANDRUNA_ROOT}/third_party/aosp" CACHE PATH "AOSP sources")
 get_filename_component(AOSP "${ANDRUNA_AOSP_DIR}" ABSOLUTE)
 set(ANDRUNA_LLVM_PROJECT "" CACHE PATH "llvm-project sources at the compiler's tag")
-set(ANDRUNA_GUEST_STAGE "bionic" CACHE STRING "bionic, aosp, tests, linker-tests, art, binder, hwui or input")
+set(ANDRUNA_GUEST_STAGE "bionic" CACHE STRING "bionic, aosp, tests, linker-tests, art, binder, hwui, input or framework")
 set(ANDRUNA_LLD "${ANDRUNA_LLVM_MINGW}/bin/ld.lld${CMAKE_EXECUTABLE_SUFFIX}")
 if(CMAKE_HOST_WIN32)
   set(ANDRUNA_LLD "${ANDRUNA_LLVM_MINGW}/bin/ld.lld.exe")
@@ -89,6 +92,10 @@ endif()
 if(ANDRUNA_GUEST_STAGE STREQUAL "hwui")
   set(ANDRUNA_AOSP_GRAPHICS ON CACHE BOOL "Also compile Skia and HWUI" FORCE)
 endif()
+if(ANDRUNA_GUEST_STAGE STREQUAL "framework")
+  set(ANDRUNA_AOSP_RUNTIME ON CACHE BOOL "Also compile libart" FORCE)
+  set(ANDRUNA_AOSP_FRAMEWORK ON CACHE BOOL "Also compile the framework's natives" FORCE)
+endif()
 add_subdirectory("${ANDRUNA_ROOT}/aosp" aosp EXCLUDE_FROM_ALL)
 
 if(ANDRUNA_GUEST_STAGE STREQUAL "art")
@@ -97,6 +104,10 @@ if(ANDRUNA_GUEST_STAGE STREQUAL "art")
 endif()
 if(ANDRUNA_GUEST_STAGE STREQUAL "hwui")
   include("${CMAKE_CURRENT_SOURCE_DIR}/hwui.cmake")
+  return()
+endif()
+if(ANDRUNA_GUEST_STAGE STREQUAL "framework")
+  include("${CMAKE_CURRENT_SOURCE_DIR}/framework.cmake")
   return()
 endif()
 

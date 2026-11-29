@@ -669,8 +669,9 @@ mod tests {
         let names: Vec<String> = c.iter().map(|(s, a)| format!("{}-{a}", s.name)).collect();
         assert_eq!(names, ["sysroot-arm64", "host-x64", "binder-arm64"]);
         let all = closure(&["all".into()], &["x64".into(), "arm64".into()]).unwrap();
-        // java and libcore-tests once, the others per architecture.
-        assert_eq!(all.len(), 2 + 2 * (STAGES.len() - 2));
+        // java, libcore-tests and framework-java once, the others per
+        // architecture.
+        assert_eq!(all.len(), 3 + 2 * (STAGES.len() - 3));
     }
 
     #[test]

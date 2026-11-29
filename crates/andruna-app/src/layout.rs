@@ -103,9 +103,49 @@ impl ArtRoot {
         self.dir.join("tzdata")
     }
 
+    /// The framework's jars and framework-res.apk (the guest's
+    /// `/system/framework`), staged by `build_guest.py framework`.
+    pub fn framework(&self) -> PathBuf {
+        self.dir.join("framework")
+    }
+
+    /// Checks the pieces a run with the framework needs.
+    pub fn validate_framework(&self) -> Result<(), String> {
+        let mut missing = vec![];
+        for p in crate::FRAMEWORK_JARS
+            .iter()
+            .chain(["framework-res.apk"].iter())
+            .map(|j| self.framework().join(j))
+            .chain([
+                self.bin().join("andruna_app_process"),
+                self.lib().join("libandroid_runtime.so"),
+            ])
+        {
+            if !p.is_file() {
+                missing.push(p.display().to_string());
+            }
+        }
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "the ART root {} has no framework; missing: {} (aosp/framework/build.py, \
+                 build_guest.py framework)",
+                self.dir.display(),
+                missing.join(", ")
+            ))
+        }
+    }
+
     /// The primary boot image file for this architecture.
     pub fn boot_image(&self) -> PathBuf {
         self.javalib().join(ISA).join("boot.art")
+    }
+
+    /// The first file of the boot image extension with the framework's
+    /// jars (`andruna-app --framework --compile-boot`).
+    pub fn framework_boot_image(&self) -> PathBuf {
+        self.framework().join(ISA).join("boot-framework.art")
     }
 }
 
@@ -166,6 +206,9 @@ impl Layout {
             (ICU_DATA.to_string(), self.art.icu()),
             (TZDATA_APEX.to_string(), self.art.tzdata()),
         ];
+        if self.art.framework().is_dir() {
+            m.push((crate::SYSTEM_FRAMEWORK.to_string(), self.art.framework()));
+        }
         for (i, p) in classpath.iter().enumerate() {
             if !p.is_file() {
                 return Err(format!("class path entry {} not found", p.display()));
@@ -201,6 +244,10 @@ impl Layout {
         std::fs::create_dir_all(self.data.join("data/dalvik-cache").join(ISA))
             .map_err(|e| e.to_string())?;
         std::fs::create_dir_all(self.art.javalib().join(ISA)).map_err(|e| e.to_string())?;
+        if self.art.framework().is_dir() {
+            // Where the boot image extension is written.
+            std::fs::create_dir_all(self.art.framework().join(ISA)).map_err(|e| e.to_string())?;
+        }
         // An ART root staged without time zone data still mounts (every
         // zone is then GMT).
         std::fs::create_dir_all(self.art.tzdata()).map_err(|e| e.to_string())?;

@@ -21,5 +21,9 @@ andruna-ipc = { path = "../andruna-ipc" }
 andruna-linker = { path = "../andruna-linker" }
 andruna-lx = { path = "../andruna-lx" }
 
+[dev-dependencies]
+# A Binder broker for the framework tests (sysd runs it in production).
+andruna-binder = { path = "../andruna-binder" }
+
 [lints]
 workspace = true

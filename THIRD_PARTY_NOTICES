@@ -156,8 +156,9 @@ the NOTICE files named here follow at the end of this file, under
   platform/frameworks/base data/keyboards - Apache-2.0 - NOTICE
 
 The AOSP components below are built by aosp/ but do not ship yet (the
-rest of the binder stage, and the Skia and HWUI stage of phase 3; the
-installer does not carry them). Their full license texts are added when
+rest of the binder stage, the Skia and HWUI stage of phase 3 and the
+framework stage, aosp/framework and aosp/guest/framework; the installer
+does not carry them). Their full license texts are added when
 they ship.
 
 - libbinder_ndk, libandroid_runtime_lazy (guest binder stage) -
@@ -197,6 +198,37 @@ they ship.
   headers: Apache-2.0 or MIT, file headers) - NOTICE
 - libutils (RefBase, String8, Looper, Threads), libvndksupport -
   platform/system/core - Apache-2.0 - libutils/NOTICE, file headers
+- Android framework (framework.jar, framework-location.jar,
+  framework-telecom.jar, framework-res.apk; libandroidfw.so,
+  libandroid_runtime.so) - platform/frameworks/base - Apache-2.0 - NOTICE.
+  Compiled into framework.jar with it (aosp/framework/sources.toml, Soong's
+  static libraries): platform/frameworks/libs/modules-utils (Apache-2.0),
+  platform/frameworks/native AIDL (Apache-2.0 - NOTICE),
+  platform/hardware/interfaces and platform/system/hardware/interfaces
+  frozen AIDL (Apache-2.0), platform/system/security keystore AIDL
+  (Apache-2.0), platform/packages/modules/Connectivity staticlibs/framework
+  (Apache-2.0), platform/system/libsysprop sysprop definitions (Apache-2.0),
+  platform/build tools/aconfig storage readers and aconfig.proto
+  (Apache-2.0), platform/frameworks/proto_logging protos (Apache-2.0),
+  platform/external/perfetto (src/android_sdk/java and generated proto
+  constants, Apache-2.0 - LICENSE), Bouncy Castle repackaged_platform
+  (com.android.internal.org.bouncycastle; MIT, as above),
+  platform/external/protobuf javanano runtime
+  (com.android.framework.protobuf.nano; BSD-3-Clause - LICENSE), mimemap
+  (frameworks/base/mime, Apache-2.0) with Debian's mime.types from
+  platform/external/mime-support (public domain - LICENSE,
+  MODULE_LICENSE_PUBLIC_DOMAIN)
+- framework-connectivity-t.jar and libframework-connectivity-tiramisu-jni.so
+  - platform/packages/modules/Connectivity framework-t - Apache-2.0 - file
+  headers
+- libmeminfo ProcMemInfo (linked into libandroid_runtime.so) -
+  platform/system/memory/libmeminfo - Apache-2.0 - file headers;
+  libprocessgroup headers (the implementation is Andruna's) -
+  platform/system/core - Apache-2.0 - file headers
+- incfs map_ptr (linked into libandroidfw.so) -
+  platform/system/incremental_delivery - Apache-2.0 - NOTICE
+- server_configurable_flags (linked into libandroid_runtime.so) -
+  platform/system/server_configurable_flags - Apache-2.0 - file headers
 
 The components below are compiled into libEGL.dll and libGLESv2.dll,
 built from AOSP's ANGLE by aosp/angle (cargo xtask angle-build, ADR 0029).

@@ -135,7 +135,7 @@ jobs:
           if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) { python -m pip install cmake }
 
       - uses: actions/setup-java@v4
-        if: inputs.reuse == '' && (inputs.stage == 'java' || inputs.stage == 'libcore-tests')
+        if: inputs.reuse == '' && (inputs.stage == 'java' || inputs.stage == 'libcore-tests' || inputs.stage == 'framework-java')
         with:
           distribution: temurin
           java-version: '25'

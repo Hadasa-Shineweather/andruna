@@ -56,8 +56,14 @@ pub fn defaults() -> Vec<(String, String)> {
     };
     [
         ("ro.build.version.sdk", "37"),
+        // major.minor of the SDK (android.os.Build.VERSION.SDK_INT_FULL):
+        // release 17.0 is SDK 37, minor 0 (ADR 0024).
+        ("ro.build.version.sdk_full", "37.0"),
         ("ro.build.version.release", "17"),
         ("ro.build.version.codename", "REL"),
+        // A release build has no development codenames (Build.VERSION
+        // reads the first entry; ADR 0024).
+        ("ro.build.version.all_codenames", "REL"),
         ("ro.build.type", "user"),
         ("ro.build.tags", "release-keys"),
         ("ro.debuggable", "0"),

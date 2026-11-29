@@ -34,6 +34,14 @@ Steps (all output in out/guest/<arch>/ of the repository):
   hwui          Skia, libhwui.so and their guest tests, collected in
                 hwui/out (aosp/guest/hwui.cmake; not in the default step
                 list)
+  framework     libandroidfw.so, libandroid_runtime.so and
+                andruna_app_process (aosp/guest/framework.cmake) into the
+                ART root's lib64 and bin, with the binder stage's libutils,
+                libcutils and libbinder, and the framework's jars and
+                framework-res.apk (out/framework, aosp/framework/build.py)
+                into its framework directory; needs the art and binder
+                steps and the frameworks/base patch; not in the default
+                step list
 
 Usage: python aosp/tools/build_guest.py [--arch x64|arm64] [step...]
 
@@ -368,6 +376,42 @@ def check_no_gs_access(lib_dir):
     print("no %gs: access outside nterp")
 
 
+FRAMEWORK_SYSTEM_LIBS = ("libutils.so", "libcutils.so", "libbinder.so", "libvndksupport.so",
+                         "libapexsupport.so")
+FRAMEWORK_FILES = ("framework.jar", "framework-location.jar", "framework-telecom.jar",
+                   "framework-connectivity-t.jar", "framework-res.apk")
+
+
+def step_framework(arch, out):
+    """The framework's natives built so far, staged into the ART root:
+    lib64 (the .so files), bin (andruna_app_process) and framework (the
+    jars and framework-res.apk, mounted as the guest's /system/framework)."""
+    root = out / "art-root"
+    system = out / "system-root"
+    b = stage(arch, out, "framework", [f"-DANDRUNA_ART_ROOT={root}",
+                                       f"-DANDRUNA_SYSTEM_ROOT={system}",
+                                       f"-DANDRUNA_BINDER_HEADERS={out / 'binder' / 'gen' / 'binder' / 'h'}"])
+    # The binder stage's libraries the framework's natives link.
+    for name in FRAMEWORK_SYSTEM_LIBS:
+        shutil.copy2(system / "lib64" / name, root / "lib64" / name)
+    for f in (b / "out").iterdir():
+        dst = root / ("bin" if f.name == "andruna_app_process" else "lib64") / f.name
+        shutil.copy2(f, dst)
+    fw = Path(os.environ.get("ANDRUNA_FRAMEWORK_OUT", ROOT / "out" / "framework"))
+    (root / "framework").mkdir(parents=True, exist_ok=True)
+    # A boot image extension compiled from earlier jars no longer matches
+    # them (andruna-app --framework --compile-boot compiles it again).
+    ext = root / "framework" / ARCH[arch]["bionic"]
+    for f in ext.glob("boot-framework*") if ext.is_dir() else []:
+        f.unlink()
+    for name in FRAMEWORK_FILES:
+        if (fw / name).exists():
+            shutil.copy2(fw / name, root / "framework" / name)
+        else:
+            print(f"warning: {fw / name} missing (aosp/framework/build.py)")
+    print(f"framework staged in {root}")
+
+
 def step_builtins(arch, out):
     """compiler-rt builtins for arm64 Android (llvm-mingw ships them for
     x86_64 Linux only): every generic and aarch64 source that compiles, and
@@ -438,13 +482,15 @@ def step_hwui(arch, out):
 STEPS = {"sysroot": step_sysroot, "builtins": step_builtins, "bionic": step_bionic,
          "libcxx": step_libcxx, "aosp": step_aosp, "tests": step_tests,
          "linker-tests": step_linker_tests, "binder-tests": step_binder_tests,
-         "art": step_art, "binder": step_binder, "hwui": step_hwui, "input": step_input}
+         "art": step_art, "binder": step_binder, "hwui": step_hwui, "input": step_input,
+         "framework": step_framework}
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--arch", default="x64", choices=ARCH)
-    ap.add_argument("steps", nargs="*", default=[s for s in STEPS if s not in ("art", "binder", "hwui", "input")])
+    ap.add_argument("steps", nargs="*",
+                    default=[s for s in STEPS if s not in ("art", "binder", "hwui", "input", "framework")])
     args = ap.parse_args()
     out = ROOT / "out" / "guest" / args.arch
     out.mkdir(parents=True, exist_ok=True)
