@@ -341,12 +341,16 @@ const MANAGER_START_INTERVAL: Duration = Duration::from_secs(10);
 
 /// What runs when a system dialog is queued and no manager polls: starts
 /// `Andruna.Manager.exe --background` (ADR 0033), at most once every
-/// [`MANAGER_START_INTERVAL`], unless the manager's mutex shows that it
-/// runs. The product instance uses the manager next to sysd. A
+/// [`MANAGER_START_INTERVAL`] unless a manager polled since the last
+/// start (it then ran and ended), and not while the manager's mutex shows
+/// that it runs. The product instance uses the manager next to sysd. A
 /// development instance only starts the one `ANDRUNA_MANAGER_EXE` names,
 /// pointed at this instance (`ANDRUNA_MANAGER_INSTANCE`,
 /// `ANDRUNA_MANAGER_ROOT`, which Debug builds of the manager read).
-fn manager_starter(cfg: &ServerConfig, exe_dir: &std::path::Path) -> Box<dyn Fn() + Send + Sync> {
+fn manager_starter(
+    cfg: &ServerConfig,
+    exe_dir: &std::path::Path,
+) -> Box<dyn Fn(Option<Instant>) + Send + Sync> {
     let product = cfg.instance == DEFAULT_INSTANCE && cfg.root.is_none();
     let exe = std::env::var_os("ANDRUNA_MANAGER_EXE")
         .map(PathBuf::from)
@@ -358,13 +362,15 @@ fn manager_starter(cfg: &ServerConfig, exe_dir: &std::path::Path) -> Box<dyn Fn(
         .ok()
         .map(|e| format!("Local\\Andruna.Manager.{}", e.user().to_string_sid()));
     let last = std::sync::Mutex::new(None::<Instant>);
-    Box::new(move || {
+    Box::new(move |last_poll: Option<Instant>| {
         let Some(exe) = exe.as_ref().filter(|e| e.is_file()) else {
             return;
         };
         {
             let mut l = last.lock().unwrap_or_else(|e| e.into_inner());
-            if l.is_some_and(|t| t.elapsed() < MANAGER_START_INTERVAL) {
+            if l.is_some_and(|t| {
+                t.elapsed() < MANAGER_START_INTERVAL && last_poll.is_none_or(|p| p < t)
+            }) {
                 return;
             }
             *l = Some(Instant::now());

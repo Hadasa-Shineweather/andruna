@@ -22,10 +22,22 @@ namespace Andruna.Manager.Notifications;
 internal sealed class PermissionWindow : Window
 {
     private const int Width = 440;
-    private readonly DialogSession _session;
+    private readonly DialogSession? _session;
     private bool _rendered;
 
-    public PermissionWindow(DialogSession session, PermissionPrompt prompt)
+    /// <summary>
+    /// Creates and closes one dialog that is never shown, so the first real
+    /// request in a background manager does not pay for loading the window,
+    /// XAML and control code (measured in spike S6).
+    /// </summary>
+    public static void WarmUp()
+    {
+        var prompt = new PermissionPrompt(" ", " ", [" "], " ", "a.b", string.Empty,
+            [new PromptButton(" ", DialogChoice.Allow), new PromptButton(" ", DialogChoice.Deny)]);
+        new PermissionWindow(null, prompt).Close();
+    }
+
+    public PermissionWindow(DialogSession? session, PermissionPrompt prompt)
     {
         _session = session;
         Title = prompt.WindowTitle;
@@ -106,6 +118,10 @@ internal sealed class PermissionWindow : Window
         var height = 150 + (prompt.Buttons.Count * 44) + (prompt.Details.Count * 22) + (prompt.Question.Length > 60 ? 26 : 0);
         NativeWindow.CenterOverForeground(this, (int)(Width * scale), (int)(height * scale));
         root.Loaded += (_, _) => FitHeight(root, scale);
+        if (_session is null)
+        {
+            return;
+        }
 
         Closed += (_, _) => _session.Finish(DialogChoice.Dismissed);
 
@@ -116,14 +132,9 @@ internal sealed class PermissionWindow : Window
 #endif
     }
 
-    public ulong Id => _session.Id;
-
-    /// <summary>Closes without reporting: sysd cancelled the dialog.</summary>
-    public void CloseCancelled() => Close();
-
     private void Answer(ushort choice)
     {
-        _session.Finish(choice);
+        _session?.Finish(choice);
         Close();
     }
 
@@ -139,7 +150,7 @@ internal sealed class PermissionWindow : Window
 
         // Rendering runs before the frame is composed; the next idle turn of
         // the UI thread comes after it was handed to the compositor.
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, _session.ReportShown);
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => _session?.ReportShown());
     }
 
     private void FitHeight(FrameworkElement root, double scale)

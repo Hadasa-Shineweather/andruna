@@ -35,6 +35,9 @@ const PRESENT_GRACE: Duration = Duration::from_secs(2);
 /// How often waiting requesters check that the holder's process lives.
 const CHECK_SLICE: Duration = Duration::from_millis(250);
 
+/// How often a queued dialog that no one takes asks again for a manager.
+const NO_HOST_RETRY: Duration = Duration::from_secs(1);
+
 /// A dialog handed to a manager.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Claimed {
@@ -94,14 +97,15 @@ struct State {
     entries: Vec<Entry>,
     /// Cancelled dialogs, by the process that holds them.
     cancelled: HashMap<u32, Vec<u64>>,
-    /// Managers in `wait` right now.
-    waiting: u32,
+    /// The processes in `wait` right now.
+    waiting: Vec<u32>,
     last_poll: Option<Instant>,
     stopped: bool,
 }
 
 type Alive = Box<dyn Fn(u32) -> bool + Send + Sync>;
-type NoHost = Box<dyn Fn() + Send + Sync>;
+/// Called with the time of the last manager poll, if any.
+type NoHost = Box<dyn Fn(Option<Instant>) + Send + Sync>;
 
 /// The dialog queue of one sysd.
 pub struct Dialogs {
@@ -142,8 +146,21 @@ impl Dialogs {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// A live manager polls, or one polled a moment ago. A manager that
+    /// ended while its poll was in flight does not count.
+    fn present(&self, s: &State) -> bool {
+        s.waiting.iter().any(|p| (self.alive)(*p))
+            || s.last_poll.is_some_and(|t| t.elapsed() < PRESENT_GRACE)
+    }
+
+    fn no_host(&self, last_poll: Option<Instant>) {
+        if let Some(f) = &*self.no_host.lock().unwrap_or_else(|e| e.into_inner()) {
+            f(last_poll);
+        }
+    }
+
     fn enqueue(&self, package: &str, body: DialogBody, expires: Instant, awaited: bool) -> u64 {
-        let (id, present) = {
+        let (id, present, last_poll) = {
             let mut s = self.lock();
             let id = s.next_id;
             s.next_id += 1;
@@ -158,12 +175,11 @@ impl Dialogs {
                 choice: None,
                 awaited,
             });
-            let present = s.waiting > 0 || s.last_poll.is_some_and(|t| t.elapsed() < PRESENT_GRACE);
-            (id, present)
+            (id, self.present(&s), s.last_poll)
         };
         self.changed.notify_all();
-        if !present && let Some(f) = &*self.no_host.lock().unwrap_or_else(|e| e.into_inner()) {
-            f();
+        if !present {
+            self.no_host(last_poll);
         }
         id
     }
@@ -186,6 +202,7 @@ impl Dialogs {
         let deadline = start + timeout;
         let host_deadline = start + timeout.min(HOST_WAIT);
         let id = self.enqueue(package, body, host_deadline, true);
+        let mut asked = Instant::now();
         let mut s = self.lock();
         loop {
             self.reclaim(&mut s);
@@ -216,6 +233,16 @@ impl Dialogs {
                     return Err(RequestError::TimedOut);
                 }
                 _ => {}
+            }
+            // Not taken and no manager around (the one that polled ended):
+            // ask for one again.
+            if e.holder.is_none() && asked.elapsed() >= NO_HOST_RETRY && !self.present(&s) {
+                let last_poll = s.last_poll;
+                drop(s);
+                self.no_host(last_poll);
+                asked = Instant::now();
+                s = self.lock();
+                continue;
             }
             let until = if e.holder.is_some() {
                 deadline
@@ -261,8 +288,12 @@ impl Dialogs {
     pub fn wait(&self, pid: u32, timeout: Duration) -> (Vec<u64>, Option<Claimed>) {
         let deadline = Instant::now() + timeout;
         let mut s = self.lock();
-        s.waiting += 1;
+        s.waiting.push(pid);
         let r = loop {
+            // A manager that ended with its poll in flight takes nothing.
+            if !(self.alive)(pid) {
+                break (Vec::new(), None);
+            }
             self.reclaim(&mut s);
             let cancelled = s.cancelled.remove(&pid).unwrap_or_default();
             let now = Instant::now();
@@ -288,8 +319,13 @@ impl Dialogs {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         };
-        s.waiting -= 1;
-        s.last_poll = Some(Instant::now());
+        if let Some(i) = s.waiting.iter().position(|p| *p == pid) {
+            s.waiting.swap_remove(i);
+        }
+        // Only a manager that is still there counts as having just polled.
+        if (self.alive)(pid) {
+            s.last_poll = Some(Instant::now());
+        }
         r
     }
 
@@ -419,7 +455,7 @@ mod tests {
         let d = all_alive();
         let started = Arc::new(AtomicU32::new(0));
         let s2 = started.clone();
-        d.set_no_host_handler(Box::new(move || {
+        d.set_no_host_handler(Box::new(move |_| {
             s2.fetch_add(1, Ordering::SeqCst);
         }));
         let t = Instant::now();
@@ -436,12 +472,42 @@ mod tests {
         let d = Arc::new(all_alive());
         let started = Arc::new(AtomicU32::new(0));
         let s2 = started.clone();
-        d.set_no_host_handler(Box::new(move || {
+        d.set_no_host_handler(Box::new(move |_| {
             s2.fetch_add(1, Ordering::SeqCst);
         }));
         assert_eq!(d.wait(1, Duration::ZERO), (vec![], None));
         d.post("a.b", crash(), CRASH_TTL);
         assert_eq!(started.load(Ordering::SeqCst), 0);
+    }
+
+    /// A manager that ended with its poll in flight neither takes the
+    /// dialog nor counts as present: the request asks for a manager again.
+    #[test]
+    fn a_dead_poller_takes_nothing_and_a_manager_is_asked_for_again() {
+        let alive = Arc::new(AtomicBool::new(true));
+        let a2 = alive.clone();
+        let d = Arc::new(Dialogs::new(Box::new(move |pid| {
+            pid != 20 || a2.load(Ordering::SeqCst)
+        })));
+        let asks = Arc::new(AtomicU32::new(0));
+        let s2 = asks.clone();
+        d.set_no_host_handler(Box::new(move |_| {
+            s2.fetch_add(1, Ordering::SeqCst);
+        }));
+        let d2 = d.clone();
+        let poller = thread::spawn(move || d2.wait(20, Duration::from_secs(10)));
+        thread::sleep(Duration::from_millis(50));
+        alive.store(false, Ordering::SeqCst);
+        let d3 = d.clone();
+        let req = thread::spawn(move || d3.request("a.b", camera(), Duration::from_millis(3500)));
+        assert_eq!(poller.join().unwrap(), (vec![], None));
+        assert_eq!(req.join().unwrap(), Err(RequestError::NoHost));
+        // Asked again once the ended poll no longer counts as present.
+        assert!(
+            asks.load(Ordering::SeqCst) >= 1,
+            "{}",
+            asks.load(Ordering::SeqCst)
+        );
     }
 
     /// The requester's deadline cancels a shown dialog; the holder learns
