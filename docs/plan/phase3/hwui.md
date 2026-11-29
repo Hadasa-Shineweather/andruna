@@ -340,7 +340,7 @@ Windows 11 build 26300, x64, release `andruna-gles-run`.
 | `hwui_scene --window` in an app process, compositor window 480x378 | every check passes; the screenshot (`PrintWindow` with full content, `scratch/hwui-window.png` of the worktree) shows the scene upright under the caption, text and shadow as offscreen |
 | `crates/andruna-gles/tests/buffers.rs` (WARP) | CPU writes reach the texture, an `EGL_NATIVE_BUFFER_ANDROID` image samples them and GPU writes through it reach the CPU, references count; an EGL window surface on a buffer-queue window connects as EGL, renders into dequeued buffers, queues them with `FLIP_V` and keeps the guest's handle current |
 | andruna-gles unit tests | formats, strides, handle parsing |
-| CI | see below |
+| CI | run 46237004872, below |
 
 ### Numbers
 
@@ -357,6 +357,17 @@ GPU, copies 480x360 to system memory). 60 frames, 3 runs each:
 The first frame includes EGL and Skia set-up, shader compilation (no
 shader cache) and the hardware bitmap's first use. Creating the
 `RenderProxy` takes 0.4 to 3.5 ms.
+
+CI (`.github/workflows/hwui.yml`, run 46237004872, WARP, 30 frames):
+
+| Runner | Tests | First frame | Later frames (median) | Readback (median) |
+| --- | --- | --- | --- | --- |
+| windows-latest, x64 | `hwui_load` ok; `hwui_scene` all checks, identical to the reference (largest difference 0); Skia raster and GL identical | 38.4 ms | 0.56 ms | 0.66 ms |
+| windows-11-arm, arm64 (cross-built) | `hwui_load` ok; `hwui_scene` all checks, identical to the x64 WARP reference (largest difference 0); Skia raster within 1 | 57.1 ms | 0.58 ms | 0.76 ms |
+
+The farm's hwui stage (Skia, libui, libgui, libnativewindow,
+libnativedisplay, libhwui, the binder libraries, the test programs) built
+from scratch in 18m35s (x64 leg) and 14m00s (arm64 leg) with 4 jobs.
 
 In the compositor window (GPU, 120 Hz, an unlocked session): first frame
 47.9 ms after the render proxy, then 8.33 ms per frame (median, mean 8.32,
