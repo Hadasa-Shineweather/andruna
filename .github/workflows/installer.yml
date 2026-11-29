@@ -4,8 +4,9 @@
 # architecture come from the guest farm (guest-farm.yml, ADR 0059; arm64 is
 # cross-built there), then one unsigned installer for x64 and arm64 and its
 # symbol archives. Signing needs the maintainer's certificate and is done
-# on the release machine; the end-to-end test (tests/e2e) runs there too,
-# because it installs into the user's profile.
+# on the release machine. The end-to-end test (tests/e2e) runs on the
+# unsigned installer on windows-latest (x64) and windows-11-arm (arm64);
+# the release machine runs it again on the signed one.
 
 name: Installer
 
@@ -124,3 +125,71 @@ jobs:
           name: symbols
           path: out/symbols/Andruna-*-symbols-*.zip
           if-no-files-found: error
+
+  # The end-to-end test (tests/e2e/run.ps1) of the unsigned installer on
+  # each architecture: silent install into the runner's temp folder (the
+  # boot image is written at install, on that machine), sysd with
+  # servicemanager and andruna_inputd, three APKs with dex2oat, Java code
+  # (JIT and AOT), StartPackage in the AppContainer, uninstall and the
+  # profile restore. -Unsigned skips the signature check; screenshots that
+  # cannot be taken without a desktop session are recorded as skipped.
+  e2e:
+    name: end-to-end (${{ matrix.arch }})
+    needs: installer
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Installer
+        uses: actions/download-artifact@v4
+        with:
+          name: installer-with-runtime-unsigned
+          path: out/installer
+
+      - name: Machine
+        shell: pwsh
+        run: |
+          $cpu = (Get-Item 'HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0').GetValue('ProcessorNameString')
+          $os = Get-CimInstance Win32_OperatingSystem
+          "cpu: $cpu, logical processors: $env:NUMBER_OF_PROCESSORS, memory: $([math]::Round($os.TotalVisibleMemorySize / 1MB, 1)) GiB, $($os.Caption) $($os.Version)"
+          "session: $((Get-Process -Id $PID).SessionId), interactive: $([Environment]::UserInteractive)"
+          Get-ChildItem out/installer | Select-Object Name, Length
+
+      # Windows PowerShell 5.1, as on a user's PC.
+      - name: End-to-end test
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'andruna-e2e\Programs\Andruna'
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\e2e\run.ps1 -Unsigned -ScreenshotsOptional -InstallDir $dir -OutDir out\e2e
+          if ($LASTEXITCODE -ne 0) { throw "end-to-end test failed (exit $LASTEXITCODE)" }
+
+      - name: Summary
+        if: always()
+        shell: pwsh
+        run: |
+          "## End-to-end (${{ matrix.arch }})" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          if (Test-Path out/e2e/results.json) {
+            $r = Get-Content out/e2e/results.json -Raw | ConvertFrom-Json
+            "$($r.machine); $($r.cpu); installer $($r.installer_mib) MiB; install $([math]::Round($r.install_ms / 1000, 1)) s; boot image at install $([math]::Round($r.boot_image_ms / 1000, 1)) s`n" |
+              Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          }
+          if (Test-Path out/e2e/results.md) { Get-Content out/e2e/results.md | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-${{ matrix.arch }}
+          path: |
+            out/e2e/results.*
+            out/e2e/sysd.log
+            out/e2e/screenshots

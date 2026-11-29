@@ -28,10 +28,10 @@ administrator rights). Steps, each timed and recorded:
     AppContainer.
  6. Screenshots of the manager (library and app page, English and Hebrew)
     into -ScreenshotDir. The installed manager's window is captured with
-    PrintWindow; on a locked session (where that gives a blank image) pass
-    -ManagerSnapshotExe, a Debug build of the manager (ui/README.md,
-    "Screenshots"), which renders its own window against the installed
-    sysd and real data.
+    PrintWindow; a blank capture fails the step. On a locked session (where
+    that gives a blank image) pass -ManagerSnapshotExe, a Debug build of the
+    manager (ui/README.md, "Screenshots"), which renders its own window
+    against the installed sysd and real data.
  7. Uninstalls the packages through sysd and checks that shortcuts,
     entries and files are gone; installs one again and leaves it for the
     Andruna uninstaller.
@@ -42,6 +42,13 @@ administrator rights). Steps, each timed and recorded:
 
 No Andruna process may be running when it starts (-StopRunning ends the
 ones of this user). Results: <OutDir>\results.json and results.md.
+
+In CI (.github/workflows/installer.yml) the installer is the unsigned build:
+-Unsigned records the signature step as skipped (with the count of unsigned
+and vendor-signed binaries) instead of failing it, and -ScreenshotsOptional
+records a screenshot that cannot be taken (no window, a blank capture
+without a desktop session) as skipped with the reason. A skipped step is
+reported as such in the results and does not fail the run.
 
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File tests\e2e\run.ps1
@@ -56,7 +63,9 @@ param(
     [string] $Thumbprint = $env:ANDRUNA_SIGN_THUMBPRINT,
     [string] $ManagerSnapshotExe,
     [switch] $StopRunning,
-    [switch] $SkipNetwork
+    [switch] $SkipNetwork,
+    [switch] $Unsigned,
+    [switch] $ScreenshotsOptional
 )
 
 $ErrorActionPreference = 'Stop'
@@ -80,7 +89,9 @@ $DataRoot = Join-Path $env:LOCALAPPDATA 'Andruna'
 $Programs = [Environment]::GetFolderPath('Programs')
 $UninstallRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
 $ClassKeys = @('.apk', '.apks', '.xapk', '.apkm', 'Andruna.Package', 'Applications\Andruna.Manager.exe')
-$Isa = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x86_64' }
+# The machine's architecture, also when this PowerShell runs emulated.
+$MachineArch = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
+$Isa = if ($MachineArch -eq 'ARM64') { 'arm64' } else { 'x86_64' }
 $ProcessNames = @('Andruna.Manager', 'andruna-sysd', 'andruna-launch', 'andruna-app', 'andruna-elf')
 $BinaryEye = @{
     File = 'de.markusfisch.android.binaryeye_184.apk'
@@ -99,7 +110,7 @@ foreach ($d in $Backup, $Work) {
 
 $results = [ordered]@{
     started = (Get-Date).ToString('s')
-    machine = "$env:COMPUTERNAME, $env:PROCESSOR_ARCHITECTURE, $((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment]::OSVersion.Version)"
+    machine = "$env:COMPUTERNAME, $MachineArch, $((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment]::OSVersion.Version)"
     cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
     installer = $Installer
     installer_mib = [math]::Round((Get-Item $Installer).Length / 1MB, 1)
@@ -107,23 +118,35 @@ $results = [ordered]@{
     steps = [Collections.Generic.List[object]]::new()
 }
 $failures = [Collections.Generic.List[string]]::new()
+$skips = [Collections.Generic.List[string]]::new()
 
-function Add-Step([string] $Name, [bool] $Ok, [string] $Detail, [double] $Ms = -1) {
-    $results.steps.Add([ordered]@{ step = $Name; ok = $Ok; ms = [math]::Round($Ms, 1); detail = $Detail })
-    $mark = if ($Ok) { 'ok  ' } else { 'FAIL' }
+function Add-Step([string] $Name, [bool] $Ok, [string] $Detail, [double] $Ms = -1, [switch] $Skipped) {
+    $results.steps.Add([ordered]@{ step = $Name; ok = $Ok; skipped = [bool]$Skipped; ms = [math]::Round($Ms, 1); detail = $Detail })
+    $mark = if ($Skipped) { 'skip' } elseif ($Ok) { 'ok  ' } else { 'FAIL' }
     $t = if ($Ms -ge 0) { " ($([math]::Round($Ms)) ms)" } else { '' }
     Write-Host "[$mark] $Name$t - $Detail"
-    if (-not $Ok) { $failures.Add($Name) }
+    if ($Skipped) { $skips.Add($Name) }
+    elseif (-not $Ok) { $failures.Add($Name) }
 }
 
-function Test-Step([string] $Name, [scriptblock] $Body) {
+# A step body that cannot check what it is for (an unsigned build) ends
+# with Skip-Step; the step is recorded as skipped with that reason.
+$SkipPrefix = 'andruna-e2e-skip: '
+function Skip-Step([string] $Reason) { throw "$SkipPrefix$Reason" }
+
+# -SkipOnFailure: a failure is recorded as a skip with its reason (steps
+# that need a desktop session, in CI).
+function Test-Step([string] $Name, [scriptblock] $Body, [switch] $SkipOnFailure) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     try {
         $d = & $Body
         Add-Step $Name $true ([string]($d -join '; ')) $sw.Elapsed.TotalMilliseconds
     }
     catch {
-        Add-Step $Name $false $_.Exception.Message $sw.Elapsed.TotalMilliseconds
+        $m = $_.Exception.Message
+        if ($m.StartsWith($SkipPrefix)) { Add-Step $Name $true $m.Substring($SkipPrefix.Length) $sw.Elapsed.TotalMilliseconds -Skipped }
+        elseif ($SkipOnFailure) { Add-Step $Name $true "not taken: $m" $sw.Elapsed.TotalMilliseconds -Skipped }
+        else { Add-Step $Name $false $m $sw.Elapsed.TotalMilliseconds }
     }
 }
 
@@ -286,6 +309,13 @@ public static class AndrunaE2EShot {
             g.ReleaseHdc(dc);
             if (!ok) return "PrintWindow failed";
             bmp.Save(path, ImageFormat.Png);
+            // A capture without a composed desktop is one colour.
+            int first = bmp.GetPixel(0, 0).ToArgb();
+            bool blank = true;
+            for (int y = 0; y < hh && blank; y += 7)
+                for (int x = 0; x < w; x += 7)
+                    if (bmp.GetPixel(x, y).ToArgb() != first) { blank = false; break; }
+            if (blank) return "blank";
             return w + "x" + hh;
         }
     }
@@ -335,6 +365,8 @@ function Save-ManagerShot([string] $Language, [string[]] $ManagerArgs, [string] 
     Start-Sleep -Milliseconds 800
     $size = [AndrunaE2EShot]::Save($w.MainWindowHandle, $file)
     Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+    if ($size -eq 'PrintWindow failed') { throw 'PrintWindow failed for the manager window' }
+    if ($size -eq 'blank') { throw 'the capture of the manager window is blank (no composed desktop; on a locked session pass -ManagerSnapshotExe)' }
     "$file ($size)"
 }
 
@@ -414,6 +446,10 @@ try {
     }
     Test-Step 'signatures' {
         $files = Get-ChildItem $InstallDir -Recurse -Include *.exe, *.dll
+        if ($Unsigned) {
+            $signed = @($files | Where-Object { (Get-AuthenticodeSignature $_.FullName).SignerCertificate })
+            Skip-Step "unsigned build (-Unsigned): $($files.Count - $signed.Count) of $($files.Count) binaries carry no signature, $($signed.Count) are signed by their vendor; signer and timestamp not checked"
+        }
         $ours = 0
         $vendor = 0
         foreach ($f in $files) {
@@ -596,8 +632,8 @@ try {
 
     # 6. Screenshots of the manager with the installed apps.
     foreach ($lang in @(@('english', 'en'), @('hebrew', 'he'))) {
-        Test-Step "screenshot library ($($lang[1]))" { Save-ManagerShot $lang[0] @() "manager-library-$($lang[1])" }
-        Test-Step "screenshot app page ($($lang[1]))" { Save-ManagerShot $lang[0] @('--app', 'org.andruna.e2e') "manager-app-$($lang[1])" }
+        Test-Step "screenshot library ($($lang[1]))" { Save-ManagerShot $lang[0] @() "manager-library-$($lang[1])" } -SkipOnFailure:$ScreenshotsOptional
+        Test-Step "screenshot app page ($($lang[1]))" { Save-ManagerShot $lang[0] @('--app', 'org.andruna.e2e') "manager-app-$($lang[1])" } -SkipOnFailure:$ScreenshotsOptional
     }
     Get-Process -Name 'Andruna.Manager' -ErrorAction SilentlyContinue | Stop-Process -Force
 
@@ -680,6 +716,10 @@ finally {
     foreach ($p in Get-PackageProfiles) {
         if ($snapshot.appcontainers -notcontains $p) { [void][AndrunaE2E.UserEnv]::DeleteAppContainerProfile($p) }
     }
+    # sysd's log of this run (install, boot image, hosts) before the
+    # restore replaces the data root.
+    $runLog = Join-Path $DataRoot 'logs\sysd.log'
+    if (Test-Path $runLog) { Copy-Item -Force $runLog (Join-Path $OutDir 'sysd.log') }
     try { Restore-Profile $state }
     catch { Add-Step 'restore' $false "$($_.Exception.Message); the backup is in $Backup" }
     $after = Get-ProfileSnapshot
@@ -695,11 +735,12 @@ finally {
 
     $results.finished = (Get-Date).ToString('s')
     $results.failures = @($failures)
+    $results.skipped = @($skips)
     $results | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 (Join-Path $OutDir 'results.json')
     $md = @('| Step | Result | Time | Detail |', '| --- | --- | ---: | --- |')
     foreach ($s in $results.steps) {
         $t = if ($s.ms -ge 0) { "$([math]::Round($s.ms)) ms" } else { '' }
-        $md += "| $($s.step) | $(if ($s.ok) { 'ok' } else { '**failed**' }) | $t | $(($s.detail -replace '\|', '/') -replace "`r?`n", ' ') |"
+        $md += "| $($s.step) | $(if ($s.skipped) { 'skipped' } elseif ($s.ok) { 'ok' } else { '**failed**' }) | $t | $(($s.detail -replace '\|', '/') -replace "`r?`n", ' ') |"
     }
     [IO.File]::WriteAllLines((Join-Path $OutDir 'results.md'), $md, [Text.UTF8Encoding]::new($false))
     Write-Host "Results: $(Join-Path $OutDir 'results.md')"
@@ -708,5 +749,6 @@ if ($failures.Count -gt 0) {
     Write-Host "FAILED: $($failures -join ', ')"
     exit 1
 }
-Write-Host 'All steps passed.'
+if ($skips.Count -gt 0) { Write-Host "Skipped: $($skips -join ', ')" }
+Write-Host "All steps passed ($($results.steps.Count - $skips.Count) passed, $($skips.Count) skipped)."
 
