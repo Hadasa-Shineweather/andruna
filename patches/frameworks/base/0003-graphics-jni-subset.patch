@@ -8,7 +8,8 @@ preload a Vulkan driver (HWUI renders with SkiaGL only, patch 0002);
 HardwareRenderer.createHardwareBitmapFromRenderNode answers null (its
 ImageReader is libmediandk's), as it does off Android; Bitmap records no
 perfetto track events (the perfetto C SDK is not built, so no tracing
-session can enable the category).
+session can enable the category); the EGL blob cache file is not set
+(Andruna's libEGL keeps no blob cache: ANGLE caches programs on the host).
 --- a/libs/hwui/apex/jni_runtime.cpp
 +++ b/libs/hwui/apex/jni_runtime.cpp
 @@ -23,7 +23,9 @@
@@ -98,7 +99,7 @@ session can enable the category).
              // Even though HWUI is rendering with Vulkan, some apps still use
 --- a/libs/hwui/jni/android_graphics_HardwareRenderer.cpp
 +++ b/libs/hwui/jni/android_graphics_HardwareRenderer.cpp
-@@ -35,8 +35,10 @@
+@@ -35,14 +35,18 @@
  #include <include/encode/SkPngEncoder.h>
  #include <inttypes.h>
  #include <log/log.h>
@@ -109,7 +110,15 @@ session can enable the category).
  #include <nativehelper/JNIPlatformHelp.h>
  #ifdef __ANDROID__
  #include <pipeline/skia/PersistentGraphicsCache.h>
-@@ -904,7 +906,7 @@
+ #include <pipeline/skia/ShaderCache.h>
++#if !defined(ANDRUNA)
+ #include <private/EGL/cache.h>
+ #endif
++#endif
+ #include <renderthread/CanvasContext.h>
+ #include <renderthread/RenderProxy.h>
+ #include <renderthread/RenderTask.h>
+@@ -904,7 +908,7 @@
  
  static jobject android_view_ThreadedRenderer_createHardwareBitmapFromRenderNode(JNIEnv* env,
          jobject clazz, jlong renderNodePtr, jint jwidth, jint jheight) {
@@ -118,6 +127,18 @@ session can enable the category).
      RenderNode* renderNode = reinterpret_cast<RenderNode*>(renderNodePtr);
      if (jwidth <= 0 || jheight <= 0) {
          ALOGW("Invalid width %d or height %d", jwidth, jheight);
+@@ -1140,9 +1144,11 @@
+         JNIEnv* env, jobject clazz, jstring openglShaderCachePath, jstring skiaShaderCachePath,
+         jstring skiaPipelineCachePath) {
+ #ifdef __ANDROID__
++#if !defined(ANDRUNA)
+     const char* openglShaderCachePathArray = env->GetStringUTFChars(openglShaderCachePath, NULL);
+     android::egl_set_cache_filename(openglShaderCachePathArray);
+     env->ReleaseStringUTFChars(openglShaderCachePath, openglShaderCachePathArray);
++#endif
+ 
+     const char* skiaShaderCachePathArray = env->GetStringUTFChars(skiaShaderCachePath, NULL);
+     uirenderer::skiapipeline::ShaderCache::get().setFilename(skiaShaderCachePathArray);
 --- a/libs/hwui/jni/Bitmap.cpp
 +++ b/libs/hwui/jni/Bitmap.cpp
 @@ -39,6 +39,7 @@
