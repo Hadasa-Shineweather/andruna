@@ -1,0 +1,149 @@
+"""The framework's calls into mainline modules that are not built (ADR 0075).
+
+On Android every mainline module's jar is on the boot class path. The
+framework build compiles against some of them only as compile-only API stubs
+(sources.toml, `jar = "stub"`) and does not have others at all; at run time
+their classes do not exist. Two kinds of call sites would then end the
+process for a module the app never asked for:
+
+- **Service registration.** SystemServiceRegistry's static initializer and
+  ActivityThread.initializeMainlineModules call each module's initializer
+  (`<Module>FrameworkInitializer.registerServiceWrappers()`,
+  `.initialize()`, `.set<Name>ServiceManager(..)`). For a module that is not
+  built the statement is left out: the module's services are not registered,
+  so `getSystemService` answers null for them, which is Android's answer
+  for a service the device does not have.
+- **Queries listed in QUERIES**, each with the answer that is true when the
+  module is absent (for example: without the SDK sandbox no intent starts a
+  sandbox activity).
+
+Each change is recorded (report.json, "absent_modules"). Line numbers are
+kept, so stack traces match the sources.
+
+Usage (check): absent.py <java file> <class>...   the classes that are not built
+"""
+
+import re
+import sys
+import os
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from stubgen import tokenize  # noqa: E402
+
+# Methods of a module's initializer class that register its services.
+INITIALIZER_CLASS = re.compile(r"\w+Initializer\w*$")
+INITIALIZER_METHOD = re.compile(r"^(registerServiceWrappers?|initialize|set\w+)$")
+
+# (class, static method) -> (the value the call has when the module is not
+# built, why).
+QUERIES = {
+    ("android.app.sdksandbox.sandboxactivity.SdkSandboxActivityAuthority",
+     "isSdkSandboxActivityIntent"):
+        ("false", "the SDK sandbox (AdServices module) is not built: no intent starts a "
+                  "sandbox activity"),
+}
+
+IMPORT = re.compile(r"^\s*import\s+([\w.]+)\s*;", re.M)
+PACKAGE = re.compile(r"^\s*package\s+([\w.]+)\s*;", re.M)
+
+
+def imports(text):
+    """{simple name: qualified name} of the single-type imports, plus the
+    file's own package for names it does not import."""
+    out = {}
+    for m in IMPORT.finditer(text):
+        q = m.group(1)
+        out[q.rsplit(".", 1)[-1]] = q
+    return out
+
+
+def keep_lines(s):
+    """A comment that keeps the line count of `s`."""
+    return "\n" * s.count("\n")
+
+
+def transform(text, is_absent):
+    """(new text or None, [(description, reason)]). `is_absent(qualified
+    class name)` says whether a class is not built."""
+    imp = imports(text)
+    pm = PACKAGE.search(text)
+    pkg = pm.group(1) if pm else ""
+    toks = tokenize(text)
+    edits, done = [], []
+
+    def qualified(simple):
+        return imp.get(simple, f"{pkg}.{simple}" if pkg else simple)
+
+    def close_paren(i):
+        depth = 0
+        for j in range(i, len(toks)):
+            v = toks[j][1]
+            if v == "(":
+                depth += 1
+            elif v == ")":
+                depth -= 1
+                if depth == 0:
+                    return j
+        return None
+
+    i = 0
+    while i + 3 < len(toks):
+        kind, v = toks[i][0], toks[i][1]
+        if kind != "id" or toks[i + 1][1] != "." or toks[i + 2][0] != "id" or toks[i + 3][1] != "(":
+            i += 1
+            continue
+        if i > 0 and toks[i - 1][1] == ".":
+            i += 1
+            continue
+        cls, method = v, toks[i + 2][1]
+        q = qualified(cls)
+        end = close_paren(i + 3)
+        if end is None:
+            break
+        query = QUERIES.get((q, method))
+        if query and is_absent(q):
+            value, why = query
+            s, e = toks[i][2], toks[end][3]
+            edits.append((s, e, value + keep_lines(text[s:e])))
+            done.append((f"{cls}.{method}(..) as {value}", why))
+            i = end + 1
+            continue
+        prev = toks[i - 1][1] if i > 0 else ";"
+        if (prev in (";", "{", "}") and end + 1 < len(toks) and toks[end + 1][1] == ";"
+                and INITIALIZER_CLASS.match(cls) and INITIALIZER_METHOD.match(method)
+                and is_absent(q)):
+            s, e = toks[i][2], toks[end + 1][3]
+            note = f"/* Andruna: {cls} is not built (ADR 0075) */"
+            edits.append((s, e, note + keep_lines(text[s:e])))
+            done.append((f"{cls}.{method}(..) left out", f"{q} is not built"))
+            i = end + 2
+            continue
+        i += 1
+    if not edits:
+        return None, []
+    out = []
+    last = 0
+    for s, e, r in edits:
+        out.append(text[last:s])
+        out.append(r)
+        last = e
+    out.append(text[last:])
+    return "".join(out), done
+
+
+def main(argv):
+    if len(argv) < 1:
+        raise SystemExit(__doc__)
+    absent = set(argv[1:])
+    with open(argv[0], encoding="utf-8") as f:
+        text = f.read()
+    new, done = transform(text, lambda q: q in absent)
+    for d, why in done:
+        print(f"{d}: {why}")
+    if new is not None:
+        sys.stdout.write(new)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
