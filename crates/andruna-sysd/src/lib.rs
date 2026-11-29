@@ -25,6 +25,8 @@ pub mod activity;
 pub mod appcontainer;
 pub mod apps;
 pub mod binder;
+pub mod clipboard;
+
 pub mod diagnostics;
 pub mod dialogs;
 pub mod documents;
