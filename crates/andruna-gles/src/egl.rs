@@ -26,6 +26,7 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::core::Interface;
 
 use crate::angle::angle_fn;
+use crate::queue::QueueSurface;
 use crate::window::WindowSurface;
 
 pub const EGL_FALSE: u32 = 0;
@@ -55,6 +56,11 @@ pub const EGL_PLATFORM_ANGLE_DEVICE_TYPE_D3D_WARP_ANGLE: isize = 0x320B;
 pub const EGL_D3D_TEXTURE_ANGLE: u32 = 0x33A3;
 pub const EGL_D3D11_DEVICE_ANGLE: i32 = 0x33A1;
 pub const EGL_DEVICE_EXT: i32 = 0x322C;
+pub const EGL_EXTENSIONS: i32 = 0x3055;
+pub const EGL_NATIVE_BUFFER_ANDROID: u32 = 0x3140;
+pub const EGL_D3D11_TEXTURE_ANGLE: u32 = 0x3484;
+pub const EGL_IMAGE_PRESERVED_KHR: i64 = 0x30D2;
+pub const EGL_PROTECTED_CONTENT_EXT: i64 = 0x32C0;
 
 /// HAL pixel formats for `EGL_NATIVE_VISUAL_ID`.
 const HAL_RGBA_8888: i32 = 1;
@@ -66,6 +72,8 @@ const HAL_RGB_565: i32 = 4;
 pub enum EglError {
     BadAlloc,
     BadAttribute,
+    BadConfig,
+    BadContext,
     BadDisplay,
     BadMatch,
     BadNativeWindow,
@@ -80,6 +88,8 @@ impl EglError {
         match self {
             EglError::BadAlloc => 0x3003,
             EglError::BadAttribute => 0x3004,
+            EglError::BadConfig => 0x3005,
+            EglError::BadContext => 0x3006,
             EglError::BadDisplay => 0x3008,
             EglError::BadMatch => 0x3009,
             EglError::BadNativeWindow => 0x300B,
@@ -97,6 +107,17 @@ thread_local! {
 
 fn set_error(e: EglError) {
     PENDING.with(|p| p.set(e.code()));
+}
+
+/// Raises an EGL error for the next `eglGetError` (other modules).
+pub(crate) fn raise(e: EglError) {
+    set_error(e);
+}
+
+/// Marks the calling thread as a guest thread and clears this module's
+/// pending error, as every EGL function here does on entry.
+pub(crate) fn enter() {
+    entered();
 }
 
 fn clear_error() {
@@ -117,9 +138,18 @@ fn angle_error() -> i32 {
 
 type Shared = Arc<Mutex<WindowSurface>>;
 
+/// The two kinds of window surfaces.
+#[derive(Clone)]
+enum Kind {
+    /// On one of andruna-gles' windows: a composition swap chain.
+    Window(Shared),
+    /// On a buffer-queue window (a libgui `Surface`, ADR 0072).
+    Queue(Arc<Mutex<QueueSurface>>),
+}
+
 /// A registered window surface and its current ANGLE pbuffer.
 struct Entry {
-    surface: Shared,
+    surface: Kind,
     pbuffer: Arc<std::sync::atomic::AtomicUsize>,
 }
 
@@ -129,7 +159,7 @@ fn surfaces() -> std::sync::MutexGuard<'static, Option<HashMap<usize, Entry>>> {
     SURFACES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn ours(s: usize) -> Option<Shared> {
+fn ours(s: usize) -> Option<Kind> {
     surfaces().as_ref()?.get(&s).map(|e| e.surface.clone())
 }
 
@@ -159,7 +189,10 @@ fn unmap(p: usize) -> usize {
 
 /// The frame statistics of a guest window surface handle.
 pub fn surface_stats(s: usize) -> Option<Arc<Mutex<crate::window::FrameStats>>> {
-    ours(s).map(|w| w.lock().unwrap_or_else(|e| e.into_inner()).stats())
+    match ours(s)? {
+        Kind::Window(w) => Some(w.lock().unwrap_or_else(|e| e.into_inner()).stats()),
+        Kind::Queue(_) => None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -419,6 +452,12 @@ gfn! {
     }
 }
 
+/// `eglGetConfigAttrib` with Android's attributes, for host callers.
+fn get_config_attrib_raw(dpy: usize, config: usize, attr: i32, value: &mut i32) -> u32 {
+    // SAFETY: the host function with a valid out pointer.
+    unsafe { get_config_attrib(dpy, config, attr, value as *mut i32 as usize) }
+}
+
 gfn! {
     unsafe fn get_config_attrib(dpy: usize, config: usize, attr: i32, value: usize) -> u32 {
         crate::guard(EGL_FALSE, || {
@@ -479,8 +518,36 @@ fn create_window_surface(dpy: usize, config: usize, win: usize, list: Vec<(i64, 
         }
     }
     if crate::native_window::lookup(win).is_none() {
-        set_error(EglError::BadNativeWindow);
-        return 0;
+        // SAFETY: a guest pointer passed as EGLNativeWindowType; only its
+        // first word is read before the magic is known.
+        if !unsafe { crate::queue::is_native_window(win) } {
+            set_error(EglError::BadNativeWindow);
+            return 0;
+        }
+        let mut format = 0;
+        if get_config_attrib_raw(dpy, config, EGL_NATIVE_VISUAL_ID, &mut format) != EGL_TRUE {
+            set_error(EglError::BadConfig);
+            return 0;
+        }
+        return match QueueSurface::create(dpy, config, win, format, extra) {
+            Ok(s) => {
+                let pbuffer = s.shared_pbuffer.clone();
+                let s = Arc::new(Mutex::new(s));
+                let h = Arc::as_ptr(&s) as usize;
+                surfaces().get_or_insert_with(HashMap::new).insert(
+                    h,
+                    Entry {
+                        surface: Kind::Queue(s),
+                        pbuffer,
+                    },
+                );
+                h
+            }
+            Err(e) => {
+                set_error(e);
+                0
+            }
+        };
     }
     match WindowSurface::create(dpy, config, win, extra) {
         Ok(s) => {
@@ -490,7 +557,7 @@ fn create_window_surface(dpy: usize, config: usize, win: usize, list: Vec<(i64, 
             surfaces().get_or_insert_with(HashMap::new).insert(
                 h,
                 Entry {
-                    surface: s,
+                    surface: Kind::Window(s),
                     pbuffer,
                 },
             );
@@ -552,8 +619,10 @@ gfn! {
 }
 
 fn swap_ours(s: usize) -> Option<u32> {
-    let w = ours(s)?;
-    let r = w.lock().unwrap_or_else(|e| e.into_inner()).swap();
+    let r = match ours(s)? {
+        Kind::Window(w) => w.lock().unwrap_or_else(|e| e.into_inner()).swap(),
+        Kind::Queue(q) => q.lock().unwrap_or_else(|e| e.into_inner()).swap(),
+    };
     Some(match r {
         Ok(()) => EGL_TRUE,
         Err(e) => {
@@ -615,9 +684,16 @@ gfn! {
             entered();
             let cur = Current::get();
             let h = unmap(cur.draw);
-            if let Some(w) = ours(h) {
-                w.lock().unwrap_or_else(|e| e.into_inner()).interval = interval.clamp(0, 4) as u32;
-                return EGL_TRUE;
+            match ours(h) {
+                Some(Kind::Window(w)) => {
+                    w.lock().unwrap_or_else(|e| e.into_inner()).interval = interval.clamp(0, 4) as u32;
+                    return EGL_TRUE;
+                }
+                Some(Kind::Queue(q)) => {
+                    q.lock().unwrap_or_else(|e| e.into_inner()).set_interval(interval.clamp(0, 4));
+                    return EGL_TRUE;
+                }
+                None => {}
             }
             match angle_fn!("eglSwapInterval", fn(usize, i32) -> u32) {
                 // SAFETY: forwarded.
@@ -698,6 +774,186 @@ surface_fns! {
     prepare_swap = "eglPrepareSwapBuffersANGLE"();
 }
 
+// ---------------------------------------------------------------------------
+// Android native buffers (ADR 0072): AHardwareBuffers of Andruna's gralloc
+// back end are Direct3D 11 textures on ANGLE's device; their EGL images are
+// ANGLE's EGL_D3D11_TEXTURE_ANGLE images of those textures.
+
+/// Extensions andruna-gles adds to the display's extension string:
+/// Android's native buffers (below) and `EGL_KHR_swap_buffers_with_damage`,
+/// whose function andruna-gles implements for every surface (the damage is
+/// a hint; the whole buffer is presented) and which HWUI requires.
+const ANDROID_EXTENSIONS: &[&str] = &[
+    "EGL_ANDROID_get_native_client_buffer",
+    "EGL_ANDROID_image_native_buffer",
+    "EGL_KHR_swap_buffers_with_damage",
+    // On Direct3D 11 event queries (sync.rs).
+    "EGL_KHR_fence_sync",
+    "EGL_KHR_wait_sync",
+];
+
+/// Extension strings with Android's additions, by display (they live as
+/// long as the process, as EGL's own strings do).
+type ExtensionStrings = HashMap<usize, (usize, std::ffi::CString)>;
+static EXTENSIONS: Mutex<Option<ExtensionStrings>> = Mutex::new(None);
+
+gfn! {
+    unsafe fn query_string(dpy: usize, name: i32) -> usize {
+        crate::guard(0, || {
+            entered();
+            let Some(f) = angle_fn!("eglQueryString", fn(usize, i32) -> usize) else {
+                return 0;
+            };
+            // SAFETY: forwarded.
+            let s = unsafe { f(dpy, name) };
+            if name != EGL_EXTENSIONS || dpy == 0 || s == 0 {
+                return s;
+            }
+            let mut g = EXTENSIONS.lock().unwrap_or_else(|e| e.into_inner());
+            let m = g.get_or_insert_with(HashMap::new);
+            if let Some((orig, ext)) = m.get(&dpy)
+                && *orig == s
+            {
+                return ext.as_ptr() as usize;
+            }
+            // SAFETY: ANGLE's NUL-terminated string.
+            let base = unsafe { CStr::from_ptr(s as *const c_char) }.to_string_lossy();
+            let have: Vec<&str> = base.split_whitespace().collect();
+            let mut joined = base.trim_end().to_string();
+            for e in ANDROID_EXTENSIONS {
+                if !have.contains(e) {
+                    joined.push(' ');
+                    joined.push_str(e);
+                }
+            }
+            let c = std::ffi::CString::new(joined).unwrap_or_default();
+            let ptr = c.as_ptr() as usize;
+            // An older string of this display stays valid: leaked, not freed.
+            if let Some((_, old)) = m.insert(dpy, (s, c)) {
+                std::mem::forget(old);
+            }
+            ptr
+        })
+    }
+}
+
+gfn! {
+    /// `EGLClientBuffer eglGetNativeClientBufferANDROID(const AHardwareBuffer*)`:
+    /// the buffer's `ANativeWindowBuffer`, as on Android.
+    unsafe fn get_native_client_buffer(buffer: usize) -> usize {
+        crate::guard(0, || {
+            entered();
+            // SAFETY: the guest's AHardwareBuffer* (EGL contract).
+            let anwb = unsafe { crate::buffer::native_buffer_of_hardware_buffer(buffer) };
+            // SAFETY: an ANativeWindowBuffer found above.
+            match anwb.filter(|b| unsafe { crate::buffer::id_of_native_buffer(*b) }.is_some()) {
+                Some(b) => b,
+                None => {
+                    set_error(EglError::BadParameter);
+                    0
+                }
+            }
+        })
+    }
+}
+
+/// `eglCreateImage[KHR]` for `EGL_NATIVE_BUFFER_ANDROID`.
+fn native_buffer_image(dpy: usize, ctx: usize, buffer: usize, list: Vec<(i64, i64)>) -> usize {
+    if ctx != 0 {
+        set_error(EglError::BadContext);
+        return 0;
+    }
+    // SAFETY: the guest's EGLClientBuffer, an ANativeWindowBuffer (EGL contract).
+    let Some(tex) =
+        unsafe { crate::buffer::id_of_native_buffer(buffer) }.and_then(crate::buffer::texture)
+    else {
+        set_error(EglError::BadParameter);
+        return 0;
+    };
+    let mut attrs: Vec<i32> = Vec::new();
+    for (k, v) in list {
+        match k {
+            EGL_IMAGE_PRESERVED_KHR => attrs.extend([k as i32, v as i32]),
+            // No buffer of Andruna's is protected (allocation refuses it).
+            EGL_PROTECTED_CONTENT_EXT if v == 0 => {}
+            _ => {
+                set_error(EglError::BadParameter);
+                return 0;
+            }
+        }
+    }
+    attrs.push(EGL_NONE);
+    let Some(f) = angle_fn!(
+        "eglCreateImageKHR",
+        fn(usize, usize, u32, usize, usize) -> usize
+    ) else {
+        set_error(EglError::BadDisplay);
+        return 0;
+    };
+    // SAFETY: ANGLE's function with a live texture of its own device and a
+    // terminated list; ANGLE keeps a reference to the texture.
+    let img = unsafe {
+        f(
+            dpy,
+            0,
+            EGL_D3D11_TEXTURE_ANGLE,
+            tex.as_raw() as usize,
+            attrs.as_ptr() as usize,
+        )
+    };
+    if img == 0 && crate::tracing() {
+        crate::log(format_args!(
+            "EGL image of a native buffer: EGL error {:#x}",
+            angle_error()
+        ));
+    }
+    img
+}
+
+gfn! {
+    unsafe fn create_image_khr(dpy: usize, ctx: usize, target: u32, buffer: usize, attribs: usize) -> usize {
+        crate::guard(0, || {
+            entered();
+            if target == EGL_NATIVE_BUFFER_ANDROID {
+                // SAFETY: the guest's EGLint list (EGL contract).
+                let l = unsafe { read_list::<i32>(attribs) };
+                return native_buffer_image(dpy, ctx, buffer, l);
+            }
+            match angle_fn!("eglCreateImageKHR", fn(usize, usize, u32, usize, usize) -> usize) {
+                // SAFETY: forwarded.
+                Some(f) => unsafe { f(dpy, ctx, target, buffer, attribs) },
+                None => 0,
+            }
+        })
+    }
+}
+
+gfn! {
+    unsafe fn create_image(dpy: usize, ctx: usize, target: u32, buffer: usize, attribs: usize) -> usize {
+        crate::guard(0, || {
+            entered();
+            if target == EGL_NATIVE_BUFFER_ANDROID {
+                // SAFETY: the guest's EGLAttrib list (EGL 1.5 contract).
+                let l = unsafe { read_list::<i64>(attribs) };
+                return native_buffer_image(dpy, ctx, buffer, l);
+            }
+            match angle_fn!("eglCreateImage", fn(usize, usize, u32, usize, usize) -> usize) {
+                // SAFETY: forwarded.
+                Some(f) => unsafe { f(dpy, ctx, target, buffer, attribs) },
+                None => 0,
+            }
+        })
+    }
+}
+
+gfn! {
+    /// `void eglBeginFrame(EGLDisplay, EGLSurface)`: Android's libEGL passes
+    /// the start of a frame to drivers that want it; ANGLE has no such
+    /// entry, so there is nothing to tell (as on a device whose driver has
+    /// none).
+    unsafe fn begin_frame(_dpy: usize, _s: usize) -> () {}
+}
+
 /// The EGL functions implemented here, by name.
 pub fn intercepts() -> Vec<(&'static str, usize)> {
     let mut v = vec![
@@ -734,6 +990,15 @@ pub fn intercepts() -> Vec<(&'static str, usize)> {
         ("eglSwapInterval", swap_interval as usize),
         ("eglGetProcAddress", get_proc_address as usize),
         ("eglGetError", get_error as usize),
+        ("eglQueryString", query_string as usize),
+        // Platform-only, C++ linkage in Android's libEGL (eglApi.cpp).
+        ("_Z13eglBeginFramePvS_", begin_frame as usize),
+        (
+            "eglGetNativeClientBufferANDROID",
+            get_native_client_buffer as usize,
+        ),
+        ("eglCreateImageKHR", create_image_khr as usize),
+        ("eglCreateImage", create_image as usize),
     ];
     v.extend(surface_fn_table());
     v

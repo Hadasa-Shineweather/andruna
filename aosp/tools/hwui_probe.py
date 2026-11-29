@@ -3,9 +3,12 @@
 
 Usage: python aosp/tools/hwui_probe.py [--arch x64|arm64] [--report FILE] [target...]
 
-The targets default to libhwui_probe, libui_probe and libgui_probe (OBJECT
-libraries with every source of HWUI, libui and libgui, outside the default
-build; aosp/modules/hwui.cmake and libgui.cmake). The stage is configured
+The targets default to libhwui_objects, libui_objects, libgui_objects,
+libnativewindow_objects and libnativedisplay_objects (the OBJECT libraries
+the stage links into libhwui.so, libui.so, libgui.so, libnativewindow.so
+and libnativedisplay.so; aosp/modules/hwui.cmake and libgui.cmake), for
+finding every source that fails at once after a tag update. The stage is
+configured
 as build_guest.py's hwui step does, the targets are built with
 `ninja -k 0`, and for each target the report lists how many sources
 compiled and, for each that did not, its first error. The exit code is 0
@@ -21,7 +24,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_guest as bg  # noqa: E402
 
-TARGETS = ("libhwui_probe", "libui_probe", "libgui_probe")
+TARGETS = ("libhwui_objects", "libui_objects", "libgui_objects", "libnativewindow_objects",
+           "libnativedisplay_objects")
 
 
 def main():

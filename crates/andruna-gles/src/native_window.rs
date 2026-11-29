@@ -43,11 +43,24 @@ const NATIVE_WINDOW_SURFACE: c_int = 1;
 const NATIVE_WINDOW_SET_USAGE: c_int = 0;
 const NATIVE_WINDOW_CONNECT: c_int = 1;
 const NATIVE_WINDOW_DISCONNECT: c_int = 2;
+const NATIVE_WINDOW_SET_BUFFER_COUNT: c_int = 4;
 const NATIVE_WINDOW_SET_BUFFERS_FORMAT: c_int = 9;
+const NATIVE_WINDOW_SET_SCALING_MODE: c_int = 10;
 const NATIVE_WINDOW_API_CONNECT: c_int = 13;
 const NATIVE_WINDOW_API_DISCONNECT: c_int = 14;
 const NATIVE_WINDOW_SET_BUFFERS_DATASPACE: c_int = 19;
 const NATIVE_WINDOW_SET_SURFACE_DAMAGE: c_int = 20;
+const NATIVE_WINDOW_SET_USAGE64: c_int = 30;
+const NATIVE_WINDOW_GET_LAST_DEQUEUE_START: c_int = 36;
+const NATIVE_WINDOW_SET_DEQUEUE_TIMEOUT: c_int = 37;
+const NATIVE_WINDOW_GET_LAST_DEQUEUE_DURATION: c_int = 38;
+const NATIVE_WINDOW_GET_LAST_QUEUE_DURATION: c_int = 39;
+const NATIVE_WINDOW_SET_CANCEL_INTERCEPTOR: c_int = 41;
+const NATIVE_WINDOW_SET_DEQUEUE_INTERCEPTOR: c_int = 42;
+const NATIVE_WINDOW_SET_PERFORM_INTERCEPTOR: c_int = 43;
+const NATIVE_WINDOW_SET_QUEUE_INTERCEPTOR: c_int = 44;
+const NATIVE_WINDOW_ALLOCATE_BUFFERS: c_int = 45;
+const NATIVE_WINDOW_SET_QUERY_INTERCEPTOR: c_int = 47;
 
 /// `HAL_PIXEL_FORMAT_RGBA_8888`.
 pub const HAL_PIXEL_FORMAT_RGBA_8888: c_int = 1;
@@ -267,11 +280,44 @@ gfn! {
                 // format and connection are fixed by the EGL surface, and
                 // damage is a hint.
                 NATIVE_WINDOW_SET_USAGE
+                | NATIVE_WINDOW_SET_USAGE64
                 | NATIVE_WINDOW_CONNECT
                 | NATIVE_WINDOW_DISCONNECT
                 | NATIVE_WINDOW_API_CONNECT
                 | NATIVE_WINDOW_API_DISCONNECT
                 | NATIVE_WINDOW_SET_SURFACE_DAMAGE => 0,
+                // The swap chain has its own buffers and scaling; nothing is
+                // allocated ahead and nothing waits on a dequeue timeout.
+                NATIVE_WINDOW_SET_BUFFER_COUNT
+                | NATIVE_WINDOW_SET_SCALING_MODE
+                | NATIVE_WINDOW_SET_DEQUEUE_TIMEOUT
+                | NATIVE_WINDOW_ALLOCATE_BUFFERS => 0,
+                // Interceptors (HWUI's ReliableSurface) wrap the buffer queue
+                // functions, which only EGL uses on these windows and which
+                // it does not reach through the window: registering one has
+                // nothing to intercept.
+                NATIVE_WINDOW_SET_CANCEL_INTERCEPTOR
+                | NATIVE_WINDOW_SET_DEQUEUE_INTERCEPTOR
+                | NATIVE_WINDOW_SET_PERFORM_INTERCEPTOR
+                | NATIVE_WINDOW_SET_QUEUE_INTERCEPTOR
+                | NATIVE_WINDOW_SET_QUERY_INTERCEPTOR => 0,
+                NATIVE_WINDOW_GET_LAST_DEQUEUE_START
+                | NATIVE_WINDOW_GET_LAST_DEQUEUE_DURATION
+                | NATIVE_WINDOW_GET_LAST_QUEUE_DURATION => {
+                    let Some(w) = lookup(win as usize) else { return -EINVAL };
+                    if _a == 0 {
+                        return -EINVAL;
+                    }
+                    let s = w.stats.lock().unwrap_or_else(|e| e.into_inner());
+                    let v = match op {
+                        NATIVE_WINDOW_GET_LAST_DEQUEUE_START => s.last_dequeue_start_ns,
+                        NATIVE_WINDOW_GET_LAST_DEQUEUE_DURATION => s.last_dequeue_ns,
+                        _ => s.last_queue_ns,
+                    };
+                    // SAFETY: the caller passes an int64_t* (system/window.h).
+                    unsafe { (_a as *mut i64).write_unaligned(v) };
+                    0
+                }
                 // RGBA_8888 and the default data space are what the swap
                 // chain has; others are not supported yet.
                 NATIVE_WINDOW_SET_BUFFERS_FORMAT if matches!(_a as c_int, 0 | HAL_PIXEL_FORMAT_RGBA_8888) => 0,

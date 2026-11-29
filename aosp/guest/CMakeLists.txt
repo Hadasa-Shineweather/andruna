@@ -14,7 +14,10 @@
 #   ANDRUNA_GUEST_STAGE=binder        libbinder.so, libbinder_ndk.so,
 #                                     servicemanager and their libraries
 #                                     (binder/binder.cmake)
-#   ANDRUNA_GUEST_STAGE=hwui          Skia, libhwui.so and their guest tests
+#   ANDRUNA_GUEST_STAGE=hwui          Skia, libui.so, libgui.so,
+#                                     libnativewindow.so, libnativedisplay.so,
+#                                     libhwui.so (with stage binder's
+#                                     libraries) and their guest tests
 #                                     (hwui.cmake)
 #   ANDRUNA_GUEST_STAGE=input         stage binder and libinput.so with
 #                                     the input test programs
@@ -103,6 +106,9 @@ if(ANDRUNA_GUEST_STAGE STREQUAL "art")
   return()
 endif()
 if(ANDRUNA_GUEST_STAGE STREQUAL "hwui")
+  # libbinder and the core shared libraries (liblog, libbase, libcutils,
+  # libutils) that libui, libgui and libhwui link, built as in stage binder.
+  include("${CMAKE_CURRENT_SOURCE_DIR}/binder/binder.cmake")
   include("${CMAKE_CURRENT_SOURCE_DIR}/hwui.cmake")
   return()
 endif()

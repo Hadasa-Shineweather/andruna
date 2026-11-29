@@ -4,6 +4,7 @@
 Output in out/gles/<arch>/guest of the repository:
 
   libEGL.so libGLESv1_CM.so libGLESv2.so libGLESv3.so libandruna_window.so
+  libandruna_gralloc.so
       the stub libraries (crates/andruna-gles/guest/lib*.c), freestanding
   gles_test
       crates/andruna-gles/tests/guest/gles_test.c, freestanding (no libc):
@@ -34,7 +35,7 @@ CRATE = ROOT / "crates" / "andruna-gles"
 LLVM_MINGW = Path(os.environ.get("ANDRUNA_LLVM_MINGW", "C:/tools/llvm-mingw"))
 ANGLE = Path(os.environ.get("ANDRUNA_ANGLE_SRC", ROOT / "third_party" / "aosp" / "external" / "angle"))
 TRIPLE = {"x64": "x86_64-linux-android29", "arm64": "aarch64-linux-android29"}
-STUBS = ["EGL", "GLESv1_CM", "GLESv2", "GLESv3", "andruna_window"]
+STUBS = ["EGL", "GLESv1_CM", "GLESv2", "GLESv3", "andruna_window", "andruna_gralloc"]
 
 
 def run(cmd):

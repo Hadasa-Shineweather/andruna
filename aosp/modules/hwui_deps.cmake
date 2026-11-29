@@ -1,16 +1,15 @@
-# Libraries libhwui links that no other Andruna module builds yet, as static
-# libraries for the guest build (ANDRUNA_AOSP_GRAPHICS):
+# Libraries libhwui links that no other Andruna module builds yet, for the
+# guest build (ANDRUNA_AOSP_GRAPHICS):
 #
-#   libutils_full      system/core/libutils: libutils_impl_defaults with
-#                      libutils_binder (RefBase, String8/16, Vector, Looper,
-#                      Threads, Trace), the Android target's sources.
-#                      aosp/modules/libutils.cmake builds only the clock
-#                      functions ART needs; the binder stage links the same
-#                      sources into libutils.so (aosp/guest/binder). When
-#                      libhwui.so is linked it uses that shared library.
-#   libvndksupport     system/core/libvndksupport (libutils' misc.cpp)
+#   graphics_core      liblog, libbase, libcutils and libutils as the shared
+#                      libraries the binder stage's build files make
+#                      (aosp/guest/binder/binder.cmake, included by the hwui
+#                      stage), with their headers: every graphics library
+#                      of the stage shares one copy of each, as on Android
+#   libutils_full      the same (system/core/libutils, with RefBase,
+#                      String8/16, Vector, Looper, Threads, Trace)
 #   libminikin         frameworks/minikin/libs/minikin, without the Rust
-#                      parts (patches/frameworks/minikin/0001)
+#                      parts (patches/frameworks/minikin/0001), static
 #   *_aconfig          aconfig flag headers (aosp/tools/aconfig_cc.py; every
 #                      flag at its default value, disabled)
 
@@ -49,34 +48,20 @@ aconfig_cc_package(surfaceflinger_flags_aconfig
   "${AOSP}/frameworks/native/services/surfaceflinger/surfaceflinger_flags.aconfig"
   "${AOSP}/frameworks/native/services/surfaceflinger/surfaceflinger_flags_new.aconfig")
 
-# --- libvndksupport -----------------------------------------------------------
-add_library(libvndksupport STATIC "${_core}/libvndksupport/linker.cpp")
-target_include_directories(libvndksupport PUBLIC "${_core}/libvndksupport/include")
-target_include_directories(libvndksupport PRIVATE "${_core}/libvndksupport/include/vndksupport")
-target_link_libraries(libvndksupport PRIVATE aosp_android liblog)
-
-# --- libutils_full ------------------------------------------------------------
+# --- graphics_core, libutils_full ----------------------------------------------
+# The binder_*_so targets are defined after this file (the stage's build
+# files include binder.cmake); target names resolve when CMake generates.
 set(_u "${_core}/libutils")
-add_library(libutils_full STATIC)
-aosp_sources(libutils_full "${_u}"
-  FileMap.cpp JenkinsHash.cpp LightRefBase.cpp NativeHandle.cpp Printer.cpp
-  StopWatch.cpp SystemClock.cpp Threads.cpp Timers.cpp Tokenizer.cpp misc.cpp
-  # android
-  Trace.cpp
-  # linux
-  Looper.cpp)
-aosp_sources(libutils_full "${_u}/binder"
-  Errors.cpp RefBase.cpp SharedBuffer.cpp String16.cpp String8.cpp
-  StrongPointer.cpp Unicode.cpp VectorImpl.cpp)
-target_compile_definitions(libutils_full PRIVATE
-  ANDROID_UTILS_REF_BASE_DISABLE_IMPLICIT_CONSTRUCTION)
-target_compile_options(libutils_full PRIVATE -fvisibility=protected)
-set_target_properties(libutils_full PROPERTIES CXX_STANDARD 23)
-target_compile_options(libutils_full PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include new>")
-target_include_directories(libutils_full PUBLIC
-  "${_u}/include" "${_u}/binder/include" "${_core}/libsystem/include")
-target_link_libraries(libutils_full PUBLIC aosp_android libcutils liblog libbase)
-target_link_libraries(libutils_full PRIVATE libvndksupport)
+add_library(graphics_core INTERFACE)
+target_include_directories(graphics_core INTERFACE
+  "${_u}/include" "${_u}/binder/include" "${_core}/libsystem/include"
+  "${_core}/libcutils/include" "${_core}/libprocessgroup/include"
+  "${AOSP}/system/logging/liblog/include" "${AOSP}/system/libbase/include"
+  "${AOSP}/external/fmtlib/include")
+target_link_libraries(graphics_core INTERFACE aosp_android
+  binder_utils_so binder_cutils_so binder_base_so binder_log_so)
+add_library(libutils_full INTERFACE)
+target_link_libraries(libutils_full INTERFACE graphics_core)
 
 # --- libminikin ---------------------------------------------------------------
 set(_m "${AOSP}/frameworks/minikin")
@@ -105,4 +90,4 @@ target_include_directories(libminikin PRIVATE
   "${AOSP}/external/googletest/googletest/include")
 target_link_libraries(libminikin PUBLIC aosp_android libharfbuzz_ng libicuuc
   libicuuc_headers libicui18n_headers icu4c_defaults text_flags_aconfig
-  libutils_full libcutils liblog libbase)
+  graphics_core)

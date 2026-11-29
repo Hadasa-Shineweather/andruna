@@ -163,3 +163,13 @@ add_custom_target(graphics_common_hidl_gen DEPENDS "${_hidl_stamp}")
 add_library(graphics_common_hidl INTERFACE)
 add_dependencies(graphics_common_hidl graphics_common_hidl_gen)
 target_include_directories(graphics_common_hidl INTERFACE "${_hidl_out}")
+
+# The generated libgui sources use libgui's and libui's hand-written
+# parcelables (gui/VsyncEventData.h, ui/Rect.h, ...): they compile with
+# libgui's headers (libui_gui_headers, libgui.cmake) and its options.
+foreach(t gui_aidl_a gui_aidl_b gui_aidl_input gui_aidl_view)
+  target_link_libraries(${t} PRIVATE libui_gui_headers)
+  target_compile_options(${t} PRIVATE
+    "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include new>"
+    "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include cmath>" -Wno-invalid-specialization)
+endforeach()

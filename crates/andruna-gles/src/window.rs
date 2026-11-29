@@ -96,6 +96,20 @@ pub struct FrameStats {
     /// is the time from the present until the compositor took the frame.
     pub waits: VecDeque<f64>,
     last_return: i64,
+    /// `CLOCK_MONOTONIC` (ns) when the last wait for a free buffer began,
+    /// and how long it and the last present took (ns): what libnativewindow's
+    /// `ANativeWindow_getLastDequeueStartTime`, `getLastDequeueDuration`
+    /// and `getLastQueueDuration` report.
+    pub last_dequeue_start_ns: i64,
+    pub last_dequeue_ns: i64,
+    pub last_queue_ns: i64,
+}
+
+/// The guest's `CLOCK_MONOTONIC`, in nanoseconds.
+pub fn monotonic_ns() -> i64 {
+    andruna_lx::time::clock_gettime(andruna_lx::linux::time::CLOCK_MONOTONIC)
+        .map(|t| t.as_nanos() as i64)
+        .unwrap_or(0)
 }
 
 const KEEP: usize = 4096;
@@ -328,6 +342,7 @@ impl WindowSurface {
     /// a free buffer.
     pub fn swap(&mut self) -> Result<(), EglError> {
         let t0 = qpc();
+        let n0 = monotonic_ns();
         egl::flush();
         // SAFETY: COM call on a valid swap chain; ANGLE's commands for the
         // back buffer are in the same (protected) immediate context.
@@ -339,6 +354,7 @@ impl WindowSurface {
         self.rebind_after_present();
         self.target.presented(self.width, self.height);
         let tp = qpc();
+        let np = monotonic_ns();
         let (w, h) = clamp_size(self.target.size());
         if (w, h) != (self.width, self.height) {
             self.resize(w, h)?;
@@ -355,6 +371,9 @@ impl WindowSurface {
             push(&mut s.intervals, d);
         }
         s.last_return = t1;
+        s.last_queue_ns = np - n0;
+        s.last_dequeue_start_ns = np;
+        s.last_dequeue_ns = monotonic_ns() - np;
         Ok(())
     }
 

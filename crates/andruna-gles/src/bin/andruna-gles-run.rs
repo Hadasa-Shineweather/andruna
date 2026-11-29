@@ -3,8 +3,11 @@
 //! plus `__andruna_gles_resolve`).
 //!
 //! ```text
-//! andruna-gles-run [-L <dir>]... [--root <dir>] <exe> [args...]
+//! andruna-gles-run [-L <dir>]... [--root <dir>] [--prop k=v]... <exe> [args...]
 //! ```
+//!
+//! `--prop k=v` defines system property `k` for the guest (as in
+//! `andruna-elf run`), for example `debug.hwui.renderer=skiagl`.
 //!
 //! ANGLE's DLLs come from `ANDRUNA_ANGLE_DIR` (or next to this executable);
 //! `ANDRUNA_GLES_DEVICE=warp` selects the software rasterizer;
@@ -39,6 +42,7 @@ fn main_inner() -> Result<i32, String> {
             .extend(p.split(';').filter(|s| !s.is_empty()).map(PathBuf::from));
     }
     let mut root = None;
+    let mut props: Vec<(String, String)> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -54,6 +58,12 @@ fn main_inner() -> Result<i32, String> {
                     args.get(i).ok_or("--root needs a directory")?,
                 ));
             }
+            "--prop" => {
+                i += 1;
+                let kv = args.get(i).ok_or("--prop needs name=value")?;
+                let (k, v) = kv.split_once('=').ok_or("--prop needs name=value")?;
+                props.push((k.to_string(), v.to_string()));
+            }
             _ => break,
         }
         i += 1;
@@ -61,9 +71,16 @@ fn main_inner() -> Result<i32, String> {
     let rest = &args[i..];
     let exe = rest
         .first()
-        .ok_or("usage: andruna-gles-run [-L <dir>]... [--root <dir>] <exe> [args...]")?
+        .ok_or(
+            "usage: andruna-gles-run [-L <dir>]... [--root <dir>] [--prop k=v]... <exe> [args...]",
+        )?
         .clone();
     init_lx(root)?;
+    let props: Vec<(&str, &str)> = props
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    andruna_lx::properties::define(&props);
     andruna_gles::register();
     let name = Path::new(&exe)
         .file_name()

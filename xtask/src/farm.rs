@@ -290,7 +290,7 @@ pub const STAGES: &[Stage] = &[
     },
     Stage {
         name: "hwui",
-        about: "Skia, libhwui.so and the Skia scene test (hwui/out), the HWUI, libui and libgui probe report",
+        about: "Skia, libui, libgui, libnativewindow, libnativedisplay, libhwui and the binder libraries they link, the Skia and HWUI test programs (hwui/out)",
         arch_independent: false,
         wave: 2,
         deps: &[Dep::Same("sysroot"), Dep::Fixed("host", "x64")],
@@ -321,12 +321,11 @@ pub const STAGES: &[Stage] = &[
             "crates/andruna-gles/guest",
             "crates/andruna-gles/tests/guest",
             "crates/andruna-gles/tools/build_guest.py",
+            "tests/hwui",
+            "tests/skia/skia_scene.cpp",
         ],
-        recipe: 2,
-        outputs: &[
-            Out::Tree("out/guest/{arch}/hwui/out"),
-            Out::File("out/hwui-probe/{arch}.txt"),
-        ],
+        recipe: 3,
+        outputs: &[Out::Tree("out/guest/{arch}/hwui/out")],
     },
     Stage {
         name: "framework-java",
@@ -949,20 +948,7 @@ pub fn build(s: &Stage, arch: &str) -> Result<()> {
             let jobs = std::env::var("ANDRUNA_JOBS").unwrap_or_else(|_| "4".into());
             let aidl = root.join("out/host/x64/bin/aidl.exe").display().to_string();
             let env = [("ANDRUNA_JOBS", jobs), ("ANDRUNA_AIDL", aidl)];
-            run_py(&[guest, "--arch", arch, "hwui"], &env)?;
-            // What of HWUI, libui and libgui compiles (docs/plan/phase3/hwui.md);
-            // the report is the result, so the probe never fails the stage.
-            let report = format!("out/hwui-probe/{arch}.txt");
-            run_py(
-                &[
-                    "aosp/tools/hwui_probe.py",
-                    "--arch",
-                    arch,
-                    "--report",
-                    &report,
-                ],
-                &env,
-            )
+            run_py(&[guest, "--arch", arch, "hwui"], &env)
         }
         "java" => run_py(&["spikes/s1/java/build_boot.py", "--skip-verify"], &[]),
         "libcore-tests" => run_py(&["tests/libcore/build.py"], &[]),

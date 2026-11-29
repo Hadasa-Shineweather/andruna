@@ -50,10 +50,13 @@ macro_rules! gfn {
 }
 
 pub mod angle;
+pub mod buffer;
 pub mod callbacks;
 pub mod egl;
 pub mod harness;
 pub mod native_window;
+pub mod queue;
+pub mod sync;
 pub mod thunk;
 pub mod window;
 
@@ -92,7 +95,7 @@ pub(crate) fn index() -> &'static HashMap<&'static str, thunk::Entry> {
 }
 
 /// Host implementations that replace ANGLE's functions or have no ANGLE
-/// counterpart (the window harness).
+/// counterpart (the window harness, the gralloc back end).
 fn host_functions() -> &'static HashMap<&'static str, usize> {
     static H: OnceLock<HashMap<&'static str, usize>> = OnceLock::new();
     H.get_or_init(|| {
@@ -100,6 +103,8 @@ fn host_functions() -> &'static HashMap<&'static str, usize> {
             .into_iter()
             .chain(callbacks::intercepts())
             .chain(harness::symbols())
+            .chain(buffer::symbols())
+            .chain(sync::intercepts())
             .collect()
     })
 }

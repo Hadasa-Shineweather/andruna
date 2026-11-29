@@ -62,6 +62,9 @@ no gralloc HAL and no sync file driver.
   gralloc implementations) gets none and fails honestly.
 - The CPU cost of a missing native fence: none for in-process buffers;
   across processes, presents are paced by the swap chain.
+- Correction (ADR 0072): ANGLE's Direct3D 11 back end does not offer
+  `EGL_KHR_fence_sync`; andruna-gles implements it on Direct3D 11 event
+  queries. ADR 0072 implements the allocator back end and the buffer table.
 - Not implemented in this round: the allocator back end and the host
   buffer table. Until then `GraphicBufferAllocator::allocate` reports
   `NO_INIT` and HWUI falls back to software bitmaps where it can.
