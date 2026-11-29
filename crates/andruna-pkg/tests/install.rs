@@ -511,6 +511,66 @@ fn hooks_run_and_a_failing_hook_rolls_back() {
     );
 }
 
+/// Fails every update, accepts first installs.
+struct FailUpdates;
+
+impl InstallHooks for FailUpdates {
+    fn installed(&self, p: &InstalledPackage<'_>) -> Result<(), String> {
+        if p.update {
+            Err("update refused by the hook".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[test]
+fn a_failed_or_refused_update_keeps_the_previous_files() {
+    let env = Env::with_hooks("rollback", Arc::new(FailUpdates));
+    let mut spec = ApkSpec::new("org.example.rollback");
+    spec.native_abis = vec!["x86_64".into()];
+    let v1 = env.apk("v1.apk", &spec, key());
+    env.store.install(std::slice::from_ref(&v1)).unwrap();
+    let app = env.store.app_dir("org.example.rollback");
+    let before = files(&app);
+    assert!(
+        before.iter().any(|f| f.starts_with("lib/x86_64/")),
+        "{before:?}"
+    );
+    let base = std::fs::read(app.join("base.apk")).unwrap();
+    assert_eq!(base, std::fs::read(&v1).unwrap());
+
+    spec.version_code = 2;
+    spec.native_abis = vec![];
+    let v2 = env.apk("v2.apk", &spec, key());
+    // The hook fails: every file of version 1 is back in place.
+    let e = env.store.install(std::slice::from_ref(&v2)).unwrap_err();
+    assert!(e.message.contains("update refused by the hook"), "{e}");
+    assert_eq!(files(&app), before);
+    assert_eq!(std::fs::read(app.join("base.apk")).unwrap(), base);
+    assert_eq!(
+        env.store.get("org.example.rollback").unwrap().version_code,
+        1
+    );
+
+    // A running app is not replaced, and nothing is touched.
+    let e = env
+        .store
+        .install_unless_running(std::slice::from_ref(&v2), &|p| p == "org.example.rollback")
+        .unwrap_err();
+    assert_eq!(e.code, Code::Io);
+    assert!(e.message.contains("is the app running?"), "{e}");
+    assert_eq!(files(&app), before);
+
+    // No staging, old or trash directories remain.
+    let left: Vec<String> = std::fs::read_dir(env.store.app_root())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, ["org.example.rollback"]);
+}
+
 #[test]
 fn inspect_reports_without_installing() {
     let env = Env::new("inspect");
