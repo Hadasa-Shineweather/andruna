@@ -21,6 +21,14 @@ Direct3D 11 (ADR 0029), window surfaces on DirectComposition (ADR 0030).
   and `WindowSurface` (composition swap chain on the target's
   DirectComposition surface handle, ANGLE pbuffer on its back buffer).
 - `src/native_window.rs`: `ANativeWindow` objects with Android's layout.
+- `src/buffer.rs`: graphic buffers on Direct3D 11 textures (ADR 0072), the
+  host side of libui's gralloc back end, reached through the generated
+  `libandruna_gralloc.so`.
+- `src/queue.rs`: EGL window surfaces on buffer-queue windows (a libgui
+  `Surface`): dequeue, render through a pbuffer on the buffer's texture,
+  queue with `FLIP_V`.
+- `src/sync.rs`: `EGL_KHR_fence_sync` and `EGL_KHR_wait_sync` on Direct3D
+  11 event queries.
 - `src/harness.rs`: a standalone window (or headless target) for tests and
   demos, reachable from guest code through `libandruna_window.so`.
 - `src/bin/andruna-gles-run.rs`: `andruna-elf run` plus the GLES host
