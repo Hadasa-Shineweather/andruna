@@ -152,12 +152,14 @@ matters (next steps).
 `framework_basics_with_the_jit_and_the_boot_image` and
 `framework_basics_ahead_of_time_with_the_framework_boot_image`.
 
-State on 2026-11-29 (x64, the farm's ART root, main at b6c2e9d): the
-three tests pass, 12 of 12 integration tests of andruna-app pass.
-ApplicationSharedMemory is reported as skipped ("Failed to create
-ashmem") because lx has no memfd or ashmem yet; the test accepts a pass
-or that skip, and the check becomes a pass when lx's memfd support is on
-main (it was merged once and reverted after a hang under the JIT).
+State on 2026-11-29 (x64, the farm's ART root, main at df04cb9 with lx's
+memfd and ashmem): the three tests pass in the interpreter, under the JIT
+and with AOT code, and 12 of 12 integration tests of andruna-app pass.
+ApplicationSharedMemory is reported as skipped: libcutils opens
+`/dev/ashmem<boot id>` with the id from /proc/sys/kernel/random/boot_id,
+which lx does not serve yet, and uses memfd only with sys.use_memfd=true
+or the memfd_class SELinux capability. The test accepts a pass or that
+skip; the check passes once lx serves the boot id (or memfd is chosen).
 Each runs `tests/framework/src/FrameworkBasics.java` under
 `andruna-app --framework`: SystemClock.uptimeMillis and elapsedRealtime,
 SystemProperties.get/getInt (`ro.build.version.sdk` = 37) and a missing
