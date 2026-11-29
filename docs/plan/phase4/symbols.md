@@ -118,23 +118,24 @@ and `cargo xtask symbols pack --dir <dir> --out <zip>` are what
 
 ## Sizes
 
-From the Installer workflow, run 46203854723 (2026-11-29, artifact
-`symbols`, 205.4 MiB as GitHub stores it), with the system root in the
-installer (ADR 0067):
+From the Installer workflow (artifact `symbols`), with the system root in
+the installer (ADR 0067):
 
 | | x64 | arm64 |
 | --- | ---: | ---: |
-| `Andruna-0.1.0-symbols-<arch>.zip` | 102.8 MiB | 103.8 MiB |
-| Uncompressed | 376.0 MiB | 400.5 MiB |
+| `Andruna-0.1.0-symbols-<arch>.zip`, run 46233322584 (branch head 167b7f4) | 102.6 MiB | 104.6 MiB |
+| The same, run 46203854723 (before the rebase on lx round 4) | 102.8 MiB | 103.8 MiB |
+| Uncompressed (run 46203854723) | 376.0 MiB | 400.5 MiB |
 | Files in `manifest.tsv` (all archived, none without a build id) | 56 | 56 |
-| Staged folder the archive belongs to | 312.7 MiB | 326.9 MiB |
+| Staged folder the archive belongs to (run 46233322584) | 312.2 MiB | 330.1 MiB |
 | ART root as built / staged | 344.5 / 72.8 MiB | 367.5 / 74.8 MiB |
 | System root staged | 6.0 MiB | 6.3 MiB |
 
-The installer of the same run (both architectures, unsigned) is
-184.1 MiB, so the archives together are a little larger than the
-installer. The local signed build of the same inputs gave the same sizes
-(102.8 and 103.9 MiB).
+The `symbols` artifact of run 46233322584 is 206.0 MiB as GitHub stores
+it. The installer of the same run (both architectures, unsigned) is
+184.8 MiB, so the two archives together are a little larger than the
+installer. The local signed build of the same inputs gave 102.6 and
+104.7 MiB (`C:\dev\andruna\out\symbols`).
 
 ## Limits
 

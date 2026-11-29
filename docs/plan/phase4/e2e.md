@@ -44,13 +44,24 @@ Owner: `installer/`, `tests/e2e/`. Decision: [ADR 0043](../../decisions/0043-run
 | ART root staged (debug sections stripped) | 72.8 MiB |
 | ART root as built / staged (arm64) | 367.5 MiB / 74.8 MiB |
 | Staged folder (manager self-contained, sysd, launcher, andruna-app, art, angle, gles) | x64 294.4 MiB, arm64 307.9 MiB |
-| **Final installer, x64 and arm64, signed** | **176.4 MiB** |
+| **Final installer, x64 and arm64, signed** (2026-11-28) | **176.4 MiB** |
 | Installer, x64 only | 98.8 MiB |
 | Installed (x64, with the boot image) | 328.2 MiB |
 | Boot image written at install (x64, 15 files) | 45.4 MiB |
 | Installer before this work (x64 and arm64, no runtime) | 113.0 MiB |
 
-The final installer is `C:\dev\andruna\out\installer\Andruna-0.1.0-setup-arm64-x64.exe`.
+With the system root and andruna-elf (ADR 0067; 2026-11-29, ANGLE with
+line tables, built from the guest farm's stages):
+
+| | Size |
+| --- | ---: |
+| System root staged (`system\`, 19 files) | x64 6.0 MiB, arm64 6.3 MiB |
+| Staged folder | x64 311.1 MiB, arm64 329.0 MiB |
+| **Final installer, x64 and arm64, signed** | **184.4 MiB** |
+| Installed (x64, with the boot image) | 356.5 MiB |
+
+The final installer is `C:\dev\andruna\out\installer\Andruna-0.1.0-setup-arm64-x64.exe`,
+its symbol archives are in `C:\dev\andruna\out\symbols`.
 
 ## Times (x64, Intel Core Ultra 7 258V, Windows 11 Pro 10.0.26300)
 
@@ -74,16 +85,23 @@ the other runs took seconds.
 
 ## What works end to end (x64, this PC)
 
-`tests/e2e/run.ps1`, last run 2026-11-28 with the final two-architecture
-installer, all 37 steps pass:
+`tests/e2e/run.ps1`, last run 2026-11-29 with the final two-architecture
+installer (branch head 167b7f4, install folder under `scratch\`), all 38
+steps pass:
 
 1. The signed installer installs silently into a separate folder; the
-   runtime files are there; the boot image is written at install; the
-   install folder has the inheritable `andrunaRuntime` read-and-execute
-   ACE and the boot image inherits it; every `.exe` and `.dll` is signed
-   (ours with the project certificate and a timestamp); Andruna's
-   Installed apps entry and Start menu shortcut point at the test folder.
-2. The installed sysd starts and answers over its pipe.
+   runtime files are there, with `andruna-elf.exe` and `system\` (only
+   servicemanager and andruna_inputd in `bin`); the boot image is written
+   at install (dex2oat 3.4 s); the install folder has the inheritable
+   `andrunaRuntime` read-and-execute ACE and the boot image, andruna-elf
+   and the system root's files inherit it; every `.exe` and `.dll` is
+   signed (ours, 10, with the project certificate and a timestamp);
+   Andruna's Installed apps entry and Start menu shortcut point at the
+   test folder.
+2. The installed sysd starts and answers over its pipe, and starts
+   servicemanager and andruna_inputd from the installed system root: both
+   run as `andruna-elf.exe` children of that sysd, andruna_inputd ready in
+   423 ms (`servicemanager_started`, `inputd_started` in its log).
 3. Three real packages install through sysd with dex2oat (`compiled`): the
    test's own `e2e.apk`, the package manager's aapt2/d8/apksigner fixture,
    and Binary Eye from F-Droid (pinned SHA-256). Each gets its Start menu
