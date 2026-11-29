@@ -44,7 +44,10 @@ ended there.
   without a change here.
 - Every change is listed in `report.json` (`absent_modules`) next to the
   repair step's `not_built`.
-- Two more generated parts the launch path needs come with this: the
+- Three more parts the launch path needs come with this: telecom's
+  dependency sources (`telecom_mainline_deps_srcs`, a filegroup whose
+  sources come from a Soong config default; Andruna sets no Soong config
+  variable, so the platform variant) and the
   framework's static libraries that are unstable AIDL interfaces of the
   fetched projects (`dropboxmanager_aidl-java`, the dynamic instrumentation
   and process info interfaces) are compiled into framework.jar, and

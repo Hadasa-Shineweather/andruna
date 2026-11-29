@@ -26,9 +26,11 @@ service implements, the unsupported path, counters), both proposed.
    creates the app's host process (suspended, AppContainer, boot image
    view) with a private Binder channel (its handle value in `Attach::binder`) registered with the package's uid,
    `servicemanager.ready=true`, and `/data/app/<package>` mounted.
-3. The host runs `andruna_app_process --application ... android.app.ActivityThread seq=<n>`:
-   the VM with the framework's boot class path, the framework's natives,
-   the Binder thread pool, then `ActivityThread.main`, which calls
+3. The host runs `andruna_app_process --application --runtime-init ...
+   android.app.ActivityThread seq=<n>`: the VM with the framework's boot
+   class path and its boot image extension, the framework's natives (the
+   graphics ones from libhwui.so, ADR 0076), RuntimeInit.commonInit, the
+   Binder thread pool, then `ActivityThread.main`, which calls
    `IActivityManager.attachApplication(thread, seq)`.
 4. The system server matches the call to the launch (sequence number and
    calling uid), parses the APK with the framework's PackageParser, calls
@@ -37,7 +39,10 @@ service implements, the unsupported path, counters), both proposed.
    then sends one ClientTransaction with LaunchActivityItem and
    ResumeActivityItem.
 5. The app creates the Application and the Activity; onCreate, onStart and
-   onResume run. ResumeActivityItem's post-execute calls
+   onResume run. The test activity's theme is `Theme.NoDisplay` (no window,
+   ADR 0051), so it finishes in onResume, as Android requires; the system
+   server answers `finishActivity` with a DestroyActivityItem (onPause,
+   onStop, onDestroy follow). ResumeActivityItem's post-execute calls
    `IActivityClientController.activityResumed`; the system server writes
    `@andruna resumed <package> <component> <pid>`, which sysd logs as
    `activity_resumed` and `Supervisor::wait_resumed` returns.
@@ -49,15 +54,15 @@ interface is Android's unsupported path and is counted (ADR 0052).
 
 | Service (name) | Interface | Implemented |
 | --- | --- | --- |
-| `activity` | IActivityManager | attachApplication, finishAttachApplication, getContentProvider (settings), refContentProvider, removeContentProvider, checkPermission, handleApplicationWtf, getCurrentUserId, setRenderThread |
+| `activity` | IActivityManager | attachApplication, finishAttachApplication, getContentProvider (settings), refContentProvider, removeContentProvider, checkPermission, handleApplicationCrash (logged), handleApplicationWtf, getCurrentUserId, setRenderThread |
 | `activity_task` | IActivityTaskManager | getActivityClientController |
-| (from `activity_task`) | IActivityClientController | activityIdle, activityResumed, activityTopResumedStateLost, activityPaused, activityStopped, activityDestroyed, reportSizeConfigurations, getDisplayId |
+| (from `activity_task`) | IActivityClientController | activityIdle, activityResumed, activityTopResumedStateLost, activityPaused, activityStopped, activityDestroyed, finishActivity (a DestroyActivityItem), reportSizeConfigurations, getDisplayId |
 | `package` | IPackageManager | getPackageInfo, getApplicationInfo, getActivityInfo, getPackagesForUid, getNameForUid, resolveIntent, hasSystemFeature (false: no features declared yet) |
 | `window` | IWindowManager | openSession, getCurrentAnimatorScale (1), hasNavigationBar (false) |
 | (from `window`) | IWindowSession | addToDisplay, addToDisplayAsUser (ADD_OKAY, an input channel with no input yet), relayout (display frame, no surface), finishDrawing, remove, setOnBackInvokedCallbackInfo |
 | `display` | IDisplayManager | getDisplayInfo (display 0: the primary monitor's size, DPI and refresh rate from sysd), getDisplayIds, registerCallback, registerCallbackWithEventMask, getPreferredWideGamutColorSpaceId (sRGB), getOverlaySupport (none) |
-| `input_method` | IInputMethodManager | addClient, getInputMethodList and getEnabledInputMethodList (empty), getCurrentInputMethodInfoAsUser (none), startInputOrWindowGainedFocus (nothing to bind): no IME installed |
-| `permissionmgr` | IPermissionManager | checkPermission, checkUidPermission |
+| `input_method` | IInputMethodManager | andruna_inputd's (ADR 0054) when sysd runs it; otherwise the system server's: addClient, getInputMethodList and getEnabledInputMethodList (empty), getCurrentInputMethodInfoAsUser (none), startInputOrWindowGainedFocus (nothing to bind): no IME installed |
+| `permissionmgr` | IPermissionManager | checkPermission, checkUidPermission, getSplitPermissions (platform.xml's) |
 | `appops` | IAppOpsService | checkOperation, noteOperation (Android's default mode of each op), checkPackage |
 | `user` | IUserManager | getUserInfo (user 0: main, primary, admin), getProfileIds, getUserSerialNumber, isUserRunning, isUserUnlocked, isUserUnlockingOrUnlocked |
 | `settings` provider | IContentProvider (ContentProvider) | `call` GET_*: not set (callers use their defaults); LIST_*: empty; writes refused |
@@ -141,80 +146,49 @@ build does.
 The test writes sysd's log (`sysd.log`, the hosts' output among it) into
 its root under `target\tmp`, kept when the test fails.
 
-## First run on the framework build
+## Runs on main's framework build
 
-2026-11-29, framework outputs of `p2-framework` (framework.jar of
-2026-11-28 23:59), `p2-app-process-application` built with
-`build_guest.py framework`, `java/services/build.py --stage`.
+2026-11-29, framework-java and framework stages of the guest farm (runs on
+this branch), the hwui stage with the graphics JNI, the binder and input
+stages of main. Fixed by the runs, in the order they were met:
 
-Fixed on this branch by the run:
+1. **System server replies lost.** With `--runtime-init`,
+   `RuntimeInit.main` sends `System.out` to the log in an application
+   process, so `@andruna ready` never reached sysd and the start timed out
+   after 120 s. Replies are written to file descriptor 1 (ADR 0051).
+2. **Mainline modules that are not built.** `ActivityThread.main` threw in
+   `initializeMainlineModules` (NFC, Profiling and others), and
+   SystemServiceRegistry's static initializer, which registers every
+   system service an app can get, had been repaired into a "not built"
+   exception (IDropBoxManagerService was missing and module initializers
+   did not compile). ADR 0075: the registrations of modules that are not
+   built are left out, `isSdkSandboxActivityIntent` is false without the
+   SDK sandbox, the framework's unstable AIDL static libraries
+   (dropboxmanager, dynamic instrumentation, process info) are compiled
+   in, RoSystemFeatures is generated without build-time features, and
+   telecom's dependency sources (a filegroup whose sources come from a
+   Soong config default) are part of the framework.
+3. **attachApplication.** The system server's PackageParser asked
+   `permissionmgr` for the split permissions: implemented with
+   platform.xml's list.
+4. **bindApplication: graphics natives.** `Canvas.setCompatibilityVersion`
+   (then HardwareRenderer, Typeface, Bitmap) had no natives. ADR 0076: the
+   android.graphics JNI is built into libhwui.so and libandroid_runtime
+   registers it from there.
+5. **Fonts.** Typeface loads the system font map in bindApplication:
+   framework processes get `/system/fonts` and a generated fonts.xml
+   (ADR 0046, point 3).
 
-- The system server's AppContainer profile: `android` has no dot, which
-  the package name check refused.
-- The services' unsupported bases follow the framework build's repaired
-  copy of an interface (methods whose types are not built are removed
-  there); javac with `-XDstringConcat=inline` as the framework (ART has no
-  StringConcatFactory); the dex files stored 4-byte aligned in
-  `andruna-services.jar`.
-- The system server creates the application shared memory
-  (`ApplicationSharedMemory.create()`), as Android's system server does.
-- An uncaught exception ends the system server (System.exit(10)), as
-  Android's KillApplicationHandler would; the Binder threads kept it alive
-  before, and sysd waited for `ready` until its timeout.
-- A launch whose app process ends before its activity resumed fails
-  `wait_resumed` at once with the crash summary.
-
-Blockers, in the order the run meets them:
-
-1. **lx: memfd / ashmem and shared mappings.** `ApplicationSharedMemory`
-   (`ashmem_create_region`, then `mmap(MAP_SHARED)`) fails: lx has neither
-   memfd_create nor `/dev/ashmem`, and anonymous `MAP_SHARED` returns
-   ENOSYS. The read-only duplicate goes to the app in `bindApplication`, so
-   the broker must pass it too (ADR 0025 passes regular files). This
-   belongs to the lx and Binder tracks.
-2. **framework build:** `ActivityThread.main` throws
-   `UnsupportedOperationException: Andruna: not built: cannot find symbol
-   (variable TrustedCertificateStore, class ActivityThread)`: the
-   framework compiles against a Conscrypt API without
-   `com.android.org.conscrypt.TrustedCertificateStore`, so the repair
-   removed the call. Framework track.
-3. **The app's uncaught exception handler.** Without
-   `RuntimeInit.commonInit` (not run yet, docs/plan/phase2/framework-build.md)
-   no KillApplicationHandler is installed: after the main thread throws,
-   the Binder pool threads keep the app process alive, and the launch
-   waits until the test's timeout. It needs RuntimeInit or the
-   `android.os.Process` natives (`android_util_Process.cpp`, which needs
-   libprocessgroup and libmeminfo), which `ActivityThread.main` needs
-   anyway (`Process.setArgV0`).
-
-With blocker 1 bypassed locally (not committed: the system server went on
-without the shared memory), the services registered, sysd saw `ready`, and
-the app process started and ran `ActivityThread.main` up to blocker 2.
-
-## What the framework build still has to provide
-
-From a static trace of `ActivityThread.main` to `onResume` at
-android-17.0.0_r1 (for the framework and binder tracks):
-
-- framework.jar with the classes the services use (IActivityManager and the
-  other AIDL stubs, servertransaction, PackageParser, ContentProvider,
-  ApplicationSharedMemory, DisplayInfo, InputChannel).
-- JNI natives beyond the registered subset: Binder, BinderProxy,
-  BinderInternal, ServiceManagerProxy.getNativeServiceManager, Parcel,
-  `Process.setArgV0Native`, ApplicationSharedMemory (`nativeCreate`,
-  `nativeMap`, `nativeReadSystemFeaturesCache`, the nonce block),
-  PropertyInvalidatedCache's NonceStore, GraphicsEnvironment
-  (`setGpuStats`, `hintActivityLaunch`), HardwareRenderer's preload and
-  debugging switches, Canvas.setCompatibilityVersion, the Typeface/Font
-  natives of the system font map, and InputChannel (the window session
-  opens a channel pair).
-- `bindApplication` needs the application shared memory file descriptor;
-  the broker passes only regular files (ADR 0025), so the memfd behind it
-  must be one lx can pass, or the broker learns to pass memfd.
+Earlier, on the `p2-framework` outputs: the system server's AppContainer
+profile name (`android` has no dot), the services' bases following the
+framework's repaired interfaces (now read from the compiled classes),
+inline string concatenation and aligned dex in `andruna-services.jar`,
+the application shared memory created by the system server, an uncaught
+exception ending the system server, and a launch failing at once when the
+app process ends.
 
 ## Not done
 
-- onResume and its timing (blockers above).
 - After onResume, `handleResumeActivity` adds the decor view: ViewRootImpl
   needs Choreographer (DisplayEventReceiver), SurfaceControl, the input
   natives and HWUI. The window session answers honestly (a window with no
