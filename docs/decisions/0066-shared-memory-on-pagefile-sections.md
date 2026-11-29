@@ -24,7 +24,12 @@ only between processes that receive a handle.
   device recognizes a section and installs a shared memory object for it.
   A write-sealed object is passed as a read-only section handle.
 - `/dev/ashmem` is lx's own device. The ashmem requests are answered on
-  memfd descriptors too, as newer Linux kernels do.
+  memfd descriptors too, as newer Linux kernels do. Newer libcutils opens
+  `/dev/ashmem<boot_id>` with the id of `/proc/sys/kernel/random/boot_id`;
+  lx serves that name too. The boot id is a UUID derived from Windows'
+  boot time (`SystemTimeOfDayInformation`), so every process sees the same
+  one until the next boot (setting the system clock changes it), where
+  Linux draws it at random once per boot.
 - A section has a fixed size. While an object is neither mapped nor
   passed, a size change replaces its section (contents kept). Once mapped
   or passed it can shrink and grow back, but not grow past its section

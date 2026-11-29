@@ -8,7 +8,11 @@
 //! Linux), and in them `exe`, `cmdline`, `stat`, `status`, `maps`,
 //! `mounts`, `mountinfo` ([`super::mounts`]), `fd/`
 //! (links to the open files), `task/` (one directory per thread with
-//! `comm`, `stat` and `status`). Everything else under `/proc` is `ENOENT`.
+//! `comm`, `stat` and `status`); `/proc/version`, `/proc/loadavg`,
+//! `/proc/mounts`, `/proc/sys/kernel/{pid_max,osrelease,ostype,version,
+//! hostname}` and `/proc/sys/kernel/random/{boot_id,uuid}` (the boot id
+//! is derived from Windows' boot time, [`crate::sysinfo::boot_id`]; `uuid`
+//! is random on every read). Everything else under `/proc` is `ENOENT`.
 //! The processor lists `/sys/devices/system/cpu/{online,possible,present}`
 //! are served the same way.
 //!
@@ -169,11 +173,30 @@ pub fn lookup(p: &LinuxPath) -> SysResult<Node> {
                     "ostype",
                     "version",
                     "hostname",
+                    "random",
                 ]
                 .iter()
-                .map(|n| entry(n, if n.starts_with('.') { DT_DIR } else { DT_REG }))
+                .map(|n| {
+                    let dir = n.starts_with('.') || *n == "random";
+                    entry(n, if dir { DT_DIR } else { DT_REG })
+                })
                 .collect(),
             ));
+        }
+        (b"sys", [b"kernel", b"random"]) => {
+            return Ok(Node::Dir(vec![
+                entry(".", DT_DIR),
+                entry("..", DT_DIR),
+                entry("boot_id", DT_REG),
+                entry("uuid", DT_REG),
+            ]));
+        }
+        (b"sys", [b"kernel", b"random", f]) => {
+            return match *f {
+                b"boot_id" => file(format!("{}\n", crate::sysinfo::boot_id()).into_bytes()),
+                b"uuid" => file(format!("{}\n", crate::sysinfo::random_uuid()).into_bytes()),
+                _ => Err(Errno::ENOENT),
+            };
         }
         (b"sys", [b"kernel", f]) => {
             let u = crate::sysinfo::uname();
