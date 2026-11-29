@@ -87,11 +87,14 @@ pub enum Event {
         layout: WindowLayout,
         changes: u32,
     },
-    /// The window moved to another display.
+    /// The window moved to another display (also sent for its first
+    /// one): the monitor's size in pixels, its DPI and refresh period.
     Display {
         window: WindowId,
         target: Option<TargetId>,
         dpi: u32,
+        size: Size,
+        refresh_period_ns: Option<i64>,
     },
     /// Input for the window (when no input channel is attached).
     /// `delivered_ns` is when the compositor produced it, on the uptime
@@ -160,6 +163,7 @@ enum Cmd {
     ResizeSurface(WindowId, SurfaceId, u32, u32),
     SetSurfaceOrientation(WindowId, SurfaceId, Option<u32>),
     SetCaptionColor(WindowId, Option<u32>),
+    SetActivity(WindowId, ActivitySpec),
     SetTitle(WindowId, String),
     FirstFrame(WindowId),
     SetImeCaret(WindowId, Rect),
@@ -336,6 +340,16 @@ impl Compositor {
     }
 
     /// The title bar color (the app's status bar color), or the backdrop.
+    /// The window's activity as its manifest declares it (resizability,
+    /// minimum size, orientation, aspect limits, target SDK; ADR 0031),
+    /// known once the framework parsed the package. A non-resizable
+    /// activity gets its fixed content size (size compatibility mode) and
+    /// a window without a resize border; the window is laid out again,
+    /// which reports a configuration change when one results.
+    pub fn set_activity(&self, w: WindowId, activity: ActivitySpec) -> io::Result<()> {
+        self.send(Cmd::SetActivity(w, activity))
+    }
+
     pub fn set_caption_color(&self, w: WindowId, rgb: Option<u32>) -> io::Result<()> {
         self.send(Cmd::SetCaptionColor(w, rgb))
     }
@@ -670,6 +684,38 @@ fn command(c: Cmd) {
                     let _ = s.gfx.commit();
                 }
             });
+        }
+        Cmd::SetActivity(w, activity) => {
+            let changed = with_window(w, |_, win| {
+                if win.spec.activity == activity {
+                    return None;
+                }
+                let was_resizeable = win.spec.activity.resizeable;
+                let mon = win::monitor_of(win.hwnd);
+                win.fixed_dp = (!activity.resizeable)
+                    .then(|| config::fixed_content_dp(&activity, mon.work.size(), win.dpi));
+                win.spec.activity = activity;
+                Some((win.hwnd, was_resizeable, win.fixed_dp, win.dpi, mon.work.size()))
+            })
+            .flatten();
+            if let Some((h, was_resizeable, fixed_dp, dpi, work)) = changed {
+                win::set_resizable(h, activity.resizeable);
+                let min = config::min_client_size(&activity, fixed_dp, dpi);
+                MIN_SIZE.with(|m| m.borrow_mut().insert(h.0, min));
+                if was_resizeable != activity.resizeable || !activity.resizeable {
+                    let size = config::initial_client_size(&activity, fixed_dp, work, dpi);
+                    win::set_client_size(h, size);
+                } else {
+                    let now = win::client_size(h);
+                    if now.width < min.width || now.height < min.height {
+                        win::set_client_size(
+                            h,
+                            Size::new(now.width.max(min.width), now.height.max(min.height)),
+                        );
+                    }
+                }
+                relayout(h);
+            }
         }
         Cmd::SetCaptionColor(w, c) => {
             let h = with_window(w, |s, win| {
@@ -1064,11 +1110,9 @@ fn relayout(h: Hwnd) {
             w.dpi = dpi;
             w.monitor = mon.handle;
             let target = vsync::monitor_target(mon.handle);
-            if !w.display_events.is_empty() {
-                let period = display_period(&s.gfx, target);
-                for c in &w.display_events {
-                    c.set_display(target, period);
-                }
+            let period = display_period(&s.gfx, target);
+            for c in &w.display_events {
+                c.set_display(target, period);
             }
             MIN_SIZE.with(|ms| {
                 ms.borrow_mut().insert(
@@ -1080,6 +1124,8 @@ fn relayout(h: Hwnd) {
                 window: w.id,
                 target,
                 dpi,
+                size: mon.rect.size(),
+                refresh_period_ns: period,
             });
         }
         let buttons_left = win::caption_button_bounds(h)

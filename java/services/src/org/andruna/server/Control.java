@@ -25,7 +25,14 @@ import java.util.Map;
  * display &lt;width&gt; &lt;height&gt; &lt;dpi&gt; &lt;refresh Hz&gt;
  * package &lt;name&gt; &lt;uid&gt; &lt;permission,...|-&gt;
  * launch &lt;seq&gt; &lt;package&gt; &lt;uid&gt; &lt;activity|-&gt;
+ * task-display &lt;package&gt; &lt;width&gt; &lt;height&gt; &lt;dpi&gt; &lt;refresh Hz&gt;
+ * task-config &lt;package&gt; &lt;changes&gt; &lt;configuration...&gt; | none
  * </pre>
+ *
+ * <p>{@code dpi} is a monitor's effective DPI (96 at 100%); the display's
+ * density follows ADR 0031 ({@link DisplaySpec#densityDpi}). The task lines
+ * describe the monitor and the configuration of a package's task window
+ * (ADR 0088, {@link TaskConfig}).
  */
 public final class Control {
     private static final String TAG = "AndrunaControl";
@@ -61,25 +68,58 @@ public final class Control {
         }
     }
 
-    /** The PC's primary display, as sysd measured it. */
+    /** A monitor, as sysd measured it. */
     public static final class DisplaySpec {
         public final int width;
         public final int height;
+        /** Effective DPI (96 at 100%). */
         public final int dpi;
         public final float refreshRate;
 
-        DisplaySpec(int width, int height, int dpi, float refreshRate) {
+        public DisplaySpec(int width, int height, int dpi, float refreshRate) {
             this.width = width;
             this.height = height;
             this.dpi = dpi;
             this.refreshRate = refreshRate;
         }
+
+        /**
+         * Android's densityDpi for the monitor: one dp is one Windows
+         * effective pixel, {@code dpi * 160 / 96} rounded (ADR 0031).
+         */
+        public int densityDpi() {
+            return (dpi * android.util.DisplayMetrics.DENSITY_DEFAULT + 48) / 96;
+        }
+
+        public boolean sameAs(DisplaySpec o) {
+            return o != null && o.width == width && o.height == height && o.dpi == dpi
+                    && Float.compare(o.refreshRate, refreshRate) == 0;
+        }
+
+        @Override
+        public String toString() {
+            return width + "x" + height + " " + dpi + " dpi " + refreshRate + " Hz";
+        }
+    }
+
+    /** Hears about task windows (the activity and display services). */
+    public interface TaskListener {
+        /** The package's task window is on {@code display} now. */
+        void onTaskDisplay(String packageName, DisplaySpec display);
+
+        /** The package's task window has configuration {@code config}. */
+        void onTaskConfig(String packageName, TaskConfig config);
     }
 
     private final Map<Long, Launch> mLaunches = new HashMap<>();
     private final Map<String, Pkg> mPackages = new HashMap<>();
     private DisplaySpec mDisplay;
     private boolean mHello;
+    private final Map<String, DisplaySpec> mTaskDisplays = new HashMap<>();
+    private final Map<String, TaskConfig> mTaskConfigs = new HashMap<>();
+    /** Task configuration lines received per package ("none" included). */
+    private final Map<String, Integer> mTaskConfigCount = new HashMap<>();
+    private final List<TaskListener> mListeners = new ArrayList<>();
 
     /**
      * Standard output itself: RuntimeInit.main redirects System.out and
@@ -97,9 +137,69 @@ public final class Control {
         }
     }
 
+    public void addTaskListener(TaskListener l) {
+        synchronized (mListeners) {
+            mListeners.add(l);
+        }
+    }
+
+    private List<TaskListener> listeners() {
+        synchronized (mListeners) {
+            return new ArrayList<>(mListeners);
+        }
+    }
+
     /** Applies one control line; false for a line it does not accept. */
-    public synchronized boolean apply(String line) {
+    public boolean apply(String line) {
         String[] w = line.trim().split(" ");
+        // Listeners run outside the lock (they call into the app).
+        if (w.length > 0 && w[0].equals("task-display")) {
+            DisplaySpec d;
+            synchronized (this) {
+                try {
+                    if (w.length != 6) {
+                        return false;
+                    }
+                    d = new DisplaySpec(Integer.parseInt(w[2]), Integer.parseInt(w[3]),
+                            Integer.parseInt(w[4]), Float.parseFloat(w[5]));
+                } catch (NumberFormatException e) {
+                    return false;
+                }
+                mTaskDisplays.put(w[1], d);
+            }
+            for (TaskListener l : listeners()) {
+                l.onTaskDisplay(w[1], d);
+            }
+            return true;
+        }
+        if (w.length > 0 && w[0].equals("task-config")) {
+            TaskConfig c = null;
+            synchronized (this) {
+                if (w.length < 3) {
+                    return false;
+                }
+                if (!(w.length == 3 && w[2].equals("none"))) {
+                    try {
+                        c = TaskConfig.parse(w, 2);
+                    } catch (NumberFormatException e) {
+                        return false;
+                    }
+                    mTaskConfigs.put(w[1], c);
+                }
+                mTaskConfigCount.merge(w[1], 1, Integer::sum);
+                notifyAll();
+            }
+            if (c != null) {
+                for (TaskListener l : listeners()) {
+                    l.onTaskConfig(w[1], c);
+                }
+            }
+            return true;
+        }
+        return applyLocked(w);
+    }
+
+    private synchronized boolean applyLocked(String[] w) {
         try {
             switch (w[0]) {
                 case "andruna-system":
@@ -181,6 +281,43 @@ public final class Control {
             }
         }
         return mDisplay;
+    }
+
+    /** The monitor of the package's task window, else the primary display. */
+    public synchronized DisplaySpec displayFor(String packageName) {
+        DisplaySpec d = packageName != null ? mTaskDisplays.get(packageName) : null;
+        return d != null ? d : mDisplay;
+    }
+
+    /** The package's task window configuration, or null when it has none. */
+    public synchronized TaskConfig taskConfig(String packageName) {
+        return mTaskConfigs.get(packageName);
+    }
+
+    /** How many task configuration lines arrived for the package. */
+    public synchronized int taskConfigCount(String packageName) {
+        return mTaskConfigCount.getOrDefault(packageName, 0);
+    }
+
+    /**
+     * Waits until more than {@code seen} task configuration lines arrived
+     * for the package (sysd's answer to an {@code activity} reply) or
+     * {@code timeoutMs}; returns the configuration, null when it has none.
+     */
+    public synchronized TaskConfig awaitTaskConfig(String packageName, int seen, long timeoutMs) {
+        long end = System.currentTimeMillis() + timeoutMs;
+        while (taskConfigCount(packageName) <= seen) {
+            long left = end - System.currentTimeMillis();
+            if (left <= 0) {
+                break;
+            }
+            try {
+                wait(left);
+            } catch (InterruptedException e) {
+                break;
+            }
+        }
+        return mTaskConfigs.get(packageName);
     }
 
     /** Reads standard input until it closes (sysd ended). */

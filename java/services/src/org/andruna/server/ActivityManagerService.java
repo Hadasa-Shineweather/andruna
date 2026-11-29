@@ -129,7 +129,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                     0 /* debugMode */, false /* enableBinderTracking */,
                     false /* trackAllocation */, false /* restrictedBackupMode */,
                     false /* persistent */,
-                    DisplayManagerService.configuration(mControl.display()),
+                    DisplayManagerService.configuration(mControl.displayFor(l.packageName)),
                     CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO, null /* services */,
                     new Bundle() /* coreSettings */, Build.UNKNOWN /* buildSerial */,
                     null /* autofillOptions */, null /* contentCaptureOptions */,

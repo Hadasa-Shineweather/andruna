@@ -34,13 +34,13 @@ public final class SystemServer {
             throw new IllegalStateException("sysd sent no display line");
         }
         Packages packages = new Packages(control);
-        ActivityTaskManagerService atm = new ActivityTaskManagerService(display);
+        ActivityTaskManagerService atm = new ActivityTaskManagerService(control);
         Map<String, Binder> s = new LinkedHashMap<>();
         s.put(PackageManagerService.NAME, new PackageManagerService(packages, control));
         s.put(PermissionManagerService.NAME, new PermissionManagerService(packages));
         s.put(AppOpsService.NAME, new AppOpsService(packages));
         s.put(UserManagerService.NAME, new UserManagerService());
-        s.put(DisplayManagerService.NAME, new DisplayManagerService(display));
+        s.put(DisplayManagerService.NAME, new DisplayManagerService(control));
         s.put(WindowManagerService.NAME, new WindowManagerService(display));
         s.put(InputMethodManagerService.NAME, new InputMethodManagerService());
         s.put(ActivityTaskManagerService.NAME, atm);

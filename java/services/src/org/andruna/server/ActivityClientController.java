@@ -131,8 +131,12 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
 
     @Override
     public void reportSizeConfigurations(IBinder token, SizeConfigurationBuckets sizeConfigurations) {
-        // Kept by the real system to decide relaunches on resizes; the
-        // display does not change yet.
+        // The size buckets of the activity's resources: size changes within
+        // them do not relaunch it (ConfigChanges).
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        if (r != null) {
+            mAtm.setSizeBuckets(r, sizeConfigurations);
+        }
     }
 
     @Override
