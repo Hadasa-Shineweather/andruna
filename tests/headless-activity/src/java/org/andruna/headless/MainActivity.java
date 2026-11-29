@@ -6,8 +6,12 @@ import android.os.SystemClock;
 import android.util.Log;
 
 /**
- * An activity with no content: it reports each lifecycle step on standard
- * output (which sysd logs) and in the log, with the process's uptime.
+ * A headless activity: its theme is Theme.NoDisplay, Android's theme for an
+ * activity that shows no window, so no window is added when it resumes. As
+ * Android requires of such an activity, it finishes before onResume
+ * completes; the system then takes it through onPause, onStop and
+ * onDestroy. Each lifecycle step is reported on standard output (which sysd
+ * logs) and in the log, with the process's uptime.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "HeadlessActivity";
@@ -35,5 +39,24 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         step("onResume");
+        finish();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        step("onPause");
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        step("onStop");
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        step("onDestroy");
     }
 }

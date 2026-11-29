@@ -5,6 +5,7 @@ import android.app.IActivityClientController;
 import android.app.IActivityTaskManager;
 import android.app.IApplicationThread;
 import android.app.servertransaction.ClientTransaction;
+import android.app.servertransaction.DestroyActivityItem;
 import android.app.servertransaction.LaunchActivityItem;
 import android.app.servertransaction.ResumeActivityItem;
 import android.content.ComponentName;
@@ -92,6 +93,21 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
     public synchronized ActivityRecord record(IBinder token) {
         return mActivities.get(token);
+    }
+
+    synchronized void remove(IBinder token) {
+        mActivities.remove(token);
+    }
+
+    /** Asks the app to destroy {@code r} (finishing). */
+    void destroy(ActivityRecord r) throws RemoteException {
+        synchronized (this) {
+            r.state = "finishing";
+        }
+        ClientTransaction t = new ClientTransaction(r.app);
+        t.addTransactionItem(new DestroyActivityItem(r.token, true /* finishing */));
+        Slog.i(TAG, "finishing " + r.component.flattenToShortString());
+        r.app.scheduleTransaction(t);
     }
 
     /**

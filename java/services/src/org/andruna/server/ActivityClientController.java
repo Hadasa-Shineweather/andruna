@@ -2,6 +2,7 @@ package org.andruna.server;
 
 import android.app.HandoffActivityData;
 import android.app.IActivityClientController;
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.os.Binder;
 import android.os.Bundle;
@@ -21,7 +22,7 @@ import org.andruna.server.gen.UnsupportedIActivityClientController;
  * ({@code @andruna resumed <package> <component> <pid>}).
  *
  * <p>Implemented: activityIdle, activityResumed, activityTopResumedStateLost,
- * activityPaused, activityStopped, activityDestroyed,
+ * activityPaused, activityStopped, activityDestroyed, finishActivity,
  * reportSizeConfigurations, getDisplayId. Other methods: Android's
  * unsupported path.
  */
@@ -101,6 +102,31 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
     @Override
     public void activityDestroyed(IBinder token) {
         state(token, "destroyed");
+        mAtm.remove(token);
+    }
+
+    /**
+     * The activity finishes: it is destroyed (the app's transaction executor
+     * takes it through onPause and onStop first), as ActivityRecord.finishIfPossible
+     * does for an activity with no result to deliver.
+     */
+    @Override
+    public boolean finishActivity(IBinder token, int resultCode, Intent resultData,
+            int finishTask) {
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        if (r == null) {
+            return false;
+        }
+        long ident = Binder.clearCallingIdentity();
+        try {
+            mAtm.destroy(r);
+        } catch (RemoteException e) {
+            Slog.w(TAG, "cannot finish " + r.component.flattenToShortString(), e);
+            return false;
+        } finally {
+            Binder.restoreCallingIdentity(ident);
+        }
+        return true;
     }
 
     @Override

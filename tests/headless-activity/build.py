@@ -40,7 +40,10 @@ def run(*args):
 def main():
     tools, android_jar = sdk()
     tool = lambda name: os.path.join(tools, name)
-    work = tempfile.mkdtemp(prefix="andruna-headless-")
+    # Inside the checkout's out directory, never outside the repository.
+    scratch = os.path.join(HERE, "..", "..", "out", "headless-activity")
+    os.makedirs(scratch, exist_ok=True)
+    work = tempfile.mkdtemp(prefix="build-", dir=scratch)
     try:
         linked = os.path.join(work, "linked.apk")
         run(tool("aapt2.exe"), "link", "-o", linked, "-I", android_jar,
