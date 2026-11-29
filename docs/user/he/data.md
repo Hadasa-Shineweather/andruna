@@ -1,0 +1,32 @@
+<div dir="rtl">
+
+# איפה הנתונים נשמרים
+
+[English](../en/data.md) | [המדריך למשתמש](README.md)
+
+כל מה ש-Andruna שומרת נמצא בפרופיל המשתמש שלכם. שום דבר לא נכתב בשביל
+משתמשים אחרים במחשב.
+
+| תיקייה | מה יש בה |
+| --- | --- |
+| `%LOCALAPPDATA%\Programs\Andruna` | התוכנה Andruna וסביבת ההרצה של Android. נמחקת כשמסירים את Andruna. |
+| `%LOCALAPPDATA%\Andruna\app\<package>` | קובצי החבילה המותקנים של כל אפליקציה והקוד המהודר שלה. |
+| `%LOCALAPPDATA%\Andruna\data\<package>` | הנתונים הפרטיים של כל אפליקציה: ההגדרות, החשבונות והקבצים שלה. רק האפליקציה הזו (ואתם) יכולים לפתוח אותה. |
+| `%LOCALAPPDATA%\Andruna\system` | רשימת האפליקציות המותקנות (`packages.json`) וההגדרות של האפליקציה Andruna (`manager.json`). |
+| `%LOCALAPPDATA%\Andruna\logs` | היומנים של השירות (`sysd.log`) ושל האפליקציות (`host.log`). כל קובץ מוחלף כשהוא מגיע ל-1 MB, ונשמרים ארבעה קבצים ישנים. |
+| `%LOCALAPPDATA%\Andruna\diagnostics` | ספירת הפונקציות החסרות של כל אפליקציה (ראו אבחון). |
+| `%LOCALAPPDATA%\Andruna\documents` | הרישום של אילו קבצים שלכם נתתם לאיזו אפליקציה. |
+| `%LOCALAPPDATA%\Andruna\cache` | קבצים זמניים ש-Andruna יכולה ליצור מחדש. |
+
+כדי לפתוח את התיקייה, הדביקו `%LOCALAPPDATA%\Andruna` בשורת הכתובת של סייר
+הקבצים.
+
+- **הסרת אפליקציה** מוחקת את תיקיית ה-`app` שלה, ואת תיקיית ה-`data` שלה
+  אלא אם בחרתם לשמור את הנתונים.
+- **הסרת Andruna** שואלת אם להסיר את האפליקציות ואת הנתונים שלהן. אם עניתם
+  "לא", התיקייה `%LOCALAPPDATA%\Andruna` נשארת. אפשר למחוק אותה בעצמכם
+  אחרי ההסרה.
+
+<!-- Sources: as in docs/user/en/data.md. -->
+
+</div>
