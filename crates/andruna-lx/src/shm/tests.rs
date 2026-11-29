@@ -245,3 +245,54 @@ fn received_section_is_the_same_memory() {
     fs::close(p).unwrap();
     fs::close(q).unwrap();
 }
+
+/// ART's JIT code cache with two views (`jit_memory_region.cc`): one
+/// shared mapping of the whole memfd, its code part remapped in place as
+/// executable (`RemapAtEnd`: `munmap` of the tail, `MAP_FIXED` at the
+/// same address and offset), and a second, writable view of the code part
+/// elsewhere. Code written through the writable view must be what the
+/// executable view shows.
+#[test]
+fn jit_dual_view() {
+    const CAP: usize = 4 << 20;
+    const DIV: usize = 2 << 20;
+    let fd = memfd_create(b"jit-cache", MFD_ALLOW_SEALING).unwrap();
+    fs::ftruncate(fd, CAP as i64).unwrap();
+    FDS.fcntl(fd, F_ADD_SEALS, u64::from(F_SEAL_SHRINK | F_SEAL_GROW))
+        .unwrap();
+    let data = mmap(CAP, PROT_READ | PROT_WRITE, MAP_SHARED, fd).unwrap();
+    crate::mem::munmap(data + DIV, CAP - DIV).unwrap();
+    let exec = crate::mem::mmap(
+        data + DIV,
+        CAP - DIV,
+        PROT_READ | PROT_EXEC,
+        MAP_SHARED | MAP_FIXED,
+        fd,
+        DIV as i64,
+    )
+    .unwrap();
+    assert_eq!(exec, data + DIV);
+    let rw = crate::mem::mmap(
+        0,
+        CAP - DIV,
+        PROT_READ | PROT_WRITE,
+        MAP_SHARED,
+        fd,
+        DIV as i64,
+    )
+    .unwrap();
+    // The data part stays shared with the object.
+    put(data + 100, b"data");
+    let mut buf = [0u8; 4];
+    assert_eq!(fs::pread(fd, UserBuf::from_mut(&mut buf), 100), Ok(4));
+    assert_eq!(&buf, b"data");
+    // Code written through the writable view shows in the executable one.
+    put(rw + 4096 * 3 + 8, b"code");
+    assert_eq!(bytes(exec + 4096 * 3 + 8, 4), b"code");
+    put(rw + (CAP - DIV) - 4, b"last");
+    assert_eq!(bytes(exec + (CAP - DIV) - 4, 4), b"last");
+    crate::mem::mprotect(rw, 4096, PROT_READ).unwrap();
+    crate::mem::munmap(rw, CAP - DIV).unwrap();
+    crate::mem::munmap(data, CAP).unwrap();
+    fs::close(fd).unwrap();
+}

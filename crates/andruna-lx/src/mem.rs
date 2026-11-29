@@ -1101,7 +1101,9 @@ impl AddressSpace {
             })
             .collect();
         for v in dedup(hidden) {
-            self.materialize(v)?;
+            if !self.split_shared_view(v, start, end)? {
+                self.materialize(v)?;
+            }
         }
         Ok(())
     }
