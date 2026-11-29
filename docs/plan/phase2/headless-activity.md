@@ -111,18 +111,25 @@ building). Debug test build, release andruna-app.
 ## Running the end-to-end test
 
 ```
-cargo xtask fetch-guest --stage framework --stage input --arch x64
+cargo xtask fetch-guest --stage framework --stage input --stage hwui --stage gles --arch x64
         # ART root with the framework (framework-java, framework stages),
-        # system root with libbinder, servicemanager and andruna_inputd
-cargo xtask fetch-guest --stage boot-image --arch x64   # or andruna-app --compile-boot
+        # system root with libbinder, servicemanager and andruna_inputd,
+        # libhwui.so with the graphics JNI (hwui/out), the guest GLES libraries
+cargo build -p andruna-app -p andruna-linker --release   # andruna-app.exe, andruna-elf.exe
+target\release\andruna-app.exe --art-root out\guest\x64\art-root --compile-boot
+target\release\andruna-app.exe --art-root out\guest\x64\art-root --framework --compile-boot
 python java/services/build.py --stage out/guest/x64/art-root
         # andruna-services.jar; its bases from out/framework/framework-classes.jar
-cargo build -p andruna-app -p andruna-linker --release   # andruna-app.exe, andruna-elf.exe
 set ANDRUNA_APP_EXE=%CD%\target\release\andruna-app.exe
 set ANDRUNA_REQUIRE_GUEST=1
 set ANDRUNA_REQUIRE_FRAMEWORK=1
 cargo test -p andruna-sysd --test headless -- --nocapture
 ```
+
+The test stages the graphics libraries (libhwui.so, libgui, libui,
+libnativewindow, libnativedisplay) from `out/guest/x64/hwui/out` into the
+system root's `lib64` and the guest GLES libraries into `gles` beside its
+copy of andruna-app, where the installed runtime has them (ADR 0076).
 
 The test prints install time, start time and start to onResume (with the
 system server's start, then a second start with it running).
