@@ -109,6 +109,17 @@ fn set_error(e: EglError) {
     PENDING.with(|p| p.set(e.code()));
 }
 
+/// Raises an EGL error for the next `eglGetError` (other modules).
+pub(crate) fn raise(e: EglError) {
+    set_error(e);
+}
+
+/// Marks the calling thread as a guest thread and clears this module's
+/// pending error, as every EGL function here does on entry.
+pub(crate) fn enter() {
+    entered();
+}
+
 fn clear_error() {
     PENDING.with(|p| p.set(0));
 }
@@ -768,9 +779,18 @@ surface_fns! {
 // back end are Direct3D 11 textures on ANGLE's device; their EGL images are
 // ANGLE's EGL_D3D11_TEXTURE_ANGLE images of those textures.
 
-/// Extensions andruna-gles adds to the display's extension string.
-const ANDROID_EXTENSIONS: &str =
-    "EGL_ANDROID_get_native_client_buffer EGL_ANDROID_image_native_buffer";
+/// Extensions andruna-gles adds to the display's extension string:
+/// Android's native buffers (below) and `EGL_KHR_swap_buffers_with_damage`,
+/// whose function andruna-gles implements for every surface (the damage is
+/// a hint; the whole buffer is presented) and which HWUI requires.
+const ANDROID_EXTENSIONS: &[&str] = &[
+    "EGL_ANDROID_get_native_client_buffer",
+    "EGL_ANDROID_image_native_buffer",
+    "EGL_KHR_swap_buffers_with_damage",
+    // On Direct3D 11 event queries (sync.rs).
+    "EGL_KHR_fence_sync",
+    "EGL_KHR_wait_sync",
+];
 
 /// Extension strings with Android's additions, by display (they live as
 /// long as the process, as EGL's own strings do).
@@ -798,7 +818,14 @@ gfn! {
             }
             // SAFETY: ANGLE's NUL-terminated string.
             let base = unsafe { CStr::from_ptr(s as *const c_char) }.to_string_lossy();
-            let joined = format!("{} {ANDROID_EXTENSIONS}", base.trim_end());
+            let have: Vec<&str> = base.split_whitespace().collect();
+            let mut joined = base.trim_end().to_string();
+            for e in ANDROID_EXTENSIONS {
+                if !have.contains(e) {
+                    joined.push(' ');
+                    joined.push_str(e);
+                }
+            }
             let c = std::ffi::CString::new(joined).unwrap_or_default();
             let ptr = c.as_ptr() as usize;
             // An older string of this display stays valid: leaked, not freed.
@@ -812,16 +839,19 @@ gfn! {
 
 gfn! {
     /// `EGLClientBuffer eglGetNativeClientBufferANDROID(const AHardwareBuffer*)`:
-    /// the buffer itself (an `ANativeWindowBuffer`), as on Android.
+    /// the buffer's `ANativeWindowBuffer`, as on Android.
     unsafe fn get_native_client_buffer(buffer: usize) -> usize {
         crate::guard(0, || {
             entered();
             // SAFETY: the guest's AHardwareBuffer* (EGL contract).
-            if unsafe { crate::buffer::id_of_native_buffer(buffer) }.is_some() {
-                buffer
-            } else {
-                set_error(EglError::BadParameter);
-                0
+            let anwb = unsafe { crate::buffer::native_buffer_of_hardware_buffer(buffer) };
+            // SAFETY: an ANativeWindowBuffer found above.
+            match anwb.filter(|b| unsafe { crate::buffer::id_of_native_buffer(*b) }.is_some()) {
+                Some(b) => b,
+                None => {
+                    set_error(EglError::BadParameter);
+                    0
+                }
             }
         })
     }
@@ -916,6 +946,14 @@ gfn! {
     }
 }
 
+gfn! {
+    /// `void eglBeginFrame(EGLDisplay, EGLSurface)`: Android's libEGL passes
+    /// the start of a frame to drivers that want it; ANGLE has no such
+    /// entry, so there is nothing to tell (as on a device whose driver has
+    /// none).
+    unsafe fn begin_frame(_dpy: usize, _s: usize) -> () {}
+}
+
 /// The EGL functions implemented here, by name.
 pub fn intercepts() -> Vec<(&'static str, usize)> {
     let mut v = vec![
@@ -953,6 +991,8 @@ pub fn intercepts() -> Vec<(&'static str, usize)> {
         ("eglGetProcAddress", get_proc_address as usize),
         ("eglGetError", get_error as usize),
         ("eglQueryString", query_string as usize),
+        // Platform-only, C++ linkage in Android's libEGL (eglApi.cpp).
+        ("_Z13eglBeginFramePvS_", begin_frame as usize),
         (
             "eglGetNativeClientBufferANDROID",
             get_native_client_buffer as usize,

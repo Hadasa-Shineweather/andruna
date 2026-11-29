@@ -10,6 +10,7 @@
 #include <andruna/gralloc.h>
 #include <android-base/stringprintf.h>
 #include <cutils/native_handle.h>
+#include <inttypes.h>
 #include <log/log.h>
 #include <ui/PixelFormat.h>
 #include <unistd.h>

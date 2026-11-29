@@ -19,6 +19,8 @@
 #   graphics_tonemap         libtonemap (static)
 #   graphics_shaders         libshaders (static)
 #   graphics_blobcache       libEGL_blobCache (static)
+#   graphics_ipcrenderbuffer libipcrenderbuffer_static (HWUI's out-of-process
+#                            rendering recorder; libgui has its command buffer)
 #
 # The OBJECT libraries become the shared libraries of the hwui stage
 # (aosp/guest/hwui.cmake), which links them with libbinder from the binder
@@ -102,6 +104,15 @@ aosp_sources(graphics_blobcache "${_fn}/opengl/libs/EGL"
 libgui_target(graphics_blobcache)
 target_include_directories(graphics_blobcache PUBLIC "${_fn}/opengl/libs/EGL")
 target_link_libraries(graphics_blobcache PRIVATE egl_flags_aconfig libz)
+# BlobCache.cpp uses std::lower_bound without including <algorithm>.
+target_compile_options(graphics_blobcache PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include algorithm>")
+
+add_library(graphics_ipcrenderbuffer STATIC)
+aosp_sources(graphics_ipcrenderbuffer "${_fn}/libs/ipcrenderbuffer/src"
+  RenderBufferOps.cpp RenderBufferDebugUtils.cpp IPCRecordingCanvas.cpp)
+libgui_target(graphics_ipcrenderbuffer)
+target_include_directories(graphics_ipcrenderbuffer PUBLIC "${_fn}/libs/ipcrenderbuffer/include")
+target_link_libraries(graphics_ipcrenderbuffer PRIVATE libskia)
 
 # --- libui ---------------------------------------------------------------------
 add_library(libui_objects OBJECT)

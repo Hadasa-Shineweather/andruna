@@ -125,7 +125,8 @@ graphics_shared(hwui_so libhwui.so "${AOSP}/frameworks/base/libs/hwui/libhwui.ma
 # --- tests -------------------------------------------------------------------------
 add_executable(hwui_scene "${ANDRUNA_ROOT}/tests/hwui/hwui_scene.cpp")
 hwui_target(hwui_scene)
-target_link_libraries(hwui_scene PRIVATE libhwui_objects libskia graphics_hwui_deps)
+target_link_libraries(hwui_scene PRIVATE libhwui_objects libskia graphics_hwui_deps
+  "${ANDRUNA_GLES_DIR}/libandruna_window.so")
 target_link_options(hwui_scene PRIVATE -Wl,--allow-shlib-undefined)
 guest_executable(hwui_scene)
 

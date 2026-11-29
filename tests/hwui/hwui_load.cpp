@@ -18,15 +18,18 @@ int main() {
         return 1;
     }
     std::printf("ok: dlopen(libhwui.so)\n");
-    // android::MinikinFontSkiaFactory::init() (LIBHWUI_PLATFORM): registers
-    // HWUI's minikin font factory.
-    auto init = reinterpret_cast<void (*)()>(dlsym(h, "_ZN7android21MinikinFontSkiaFactory4initEv"));
-    if (init == nullptr) {
-        std::printf("FAILED: dlsym(MinikinFontSkiaFactory::init): %s\n", dlerror());
+    // android::uirenderer::logBitmapDecode(const SkImageInfo&, bool)
+    // (LIBHWUI_PLATFORM): with no statsd it returns before reading the
+    // image info (ADR 0071), so a zeroed one is enough.
+    auto log = reinterpret_cast<void (*)(const void*, bool)>(
+            dlsym(h, "_ZN7android10uirenderer15logBitmapDecodeERK11SkImageInfob"));
+    if (log == nullptr) {
+        std::printf("FAILED: dlsym(logBitmapDecode): %s\n", dlerror());
         return 2;
     }
-    init();
-    std::printf("ok: MinikinFontSkiaFactory::init\n");
+    alignas(16) unsigned char info[64] = {};
+    log(info, false);
+    std::printf("ok: logBitmapDecode\n");
     // Symbols outside the version script stay local.
     if (dlsym(h, "_ZN7android10uirenderer12renderthread11RenderProxy15syncAndDrawFrameEv") != nullptr) {
         std::printf("FAILED: an internal symbol is exported\n");

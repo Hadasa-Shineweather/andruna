@@ -58,6 +58,7 @@
 #include "hwui/MinikinSkia.h"
 #include "hwui/Paint.h"
 #include "hwui/Typeface.h"
+#include "renderthread/DrawFrameTask.h"
 #include "renderthread/RenderProxy.h"
 #include "utils/TypefaceUtils.h"
 
@@ -209,7 +210,11 @@ void record(Scene& s) {
              minikin::Bidi::DEFAULT_RTL);
     c->drawBitmap(*s.image, 20, 240, nullptr);
     if (s.hardwareImage) c->drawBitmap(*s.hardwareImage, 140, 240, nullptr);
+    // Children drawn with Z enabled are reordered by elevation and cast
+    // shadows, as a ViewGroup draws them.
+    c->enableZ(true);
     c->drawRenderNode(s.card.get());
+    c->enableZ(false);
     c->finishRecording(s.root.get());
     s.root->setPropertyFieldsDirty(0xFFFFFFFF);
 }
@@ -265,10 +270,15 @@ double ms(nsecs_t d) {
 }
 
 // Draws `frames` frames; returns each frame's time.
-std::vector<double> drawFrames(RenderProxy& proxy, int frames,
-                               const std::function<void(int)>& afterFrame) {
+std::vector<double> drawFrames(RenderProxy& proxy, RenderNode& card, int frames,
+                               const std::function<void(int)>& afterFrame, bool print = true) {
     std::vector<double> times;
     for (int i = 0; i < frames; i++) {
+        // The card moves by a pixel and back, as in an animation, so every
+        // frame has damage (HWUI skips frames without); the last frame has
+        // it in place.
+        card.mutateStagingProperties().setTranslationX((frames - 1 - i) % 2);
+        card.setPropertyFieldsDirty(RenderNode::TRANSLATION_X);
         nsecs_t vsync = systemTime(SYSTEM_TIME_MONOTONIC);
         UiFrameInfoBuilder(proxy.frameInfo())
                 .setVsync(vsync, UiFrameInfoBuilder::INVALID_VSYNC_ID,
@@ -276,24 +286,25 @@ std::vector<double> drawFrames(RenderProxy& proxy, int frames,
                           UiFrameInfoBuilder::UNKNOWN_FRAME_INTERVAL);
         // Every frame is drawn in full, as HWUI's benchmarks do.
         proxy.forceDrawNextFrame();
-        proxy.syncAndDrawFrame();
+        int result = proxy.syncAndDrawFrame();
+        if (result & SyncResult::FrameDropped) std::printf("frame %d dropped\n", i);
         proxy.fence();
         nsecs_t done = systemTime(SYSTEM_TIME_MONOTONIC);
         times.push_back(ms(done - vsync));
-        std::printf("frame %d: %.2f ms\n", i, times.back());
+        if (print) std::printf("frame %d: %.2f ms\n", i, times.back());
         if (afterFrame) afterFrame(i);
     }
     return times;
 }
 
-void summarize(const std::vector<double>& t) {
+void summarize(const std::vector<double>& t, const char* what = "frames") {
     if (t.size() < 2) return;
     std::vector<double> rest(t.begin() + 1, t.end());
     std::sort(rest.begin(), rest.end());
     double sum = 0;
     for (double v : rest) sum += v;
-    std::printf("frames: first %.2f ms, then median %.2f ms, mean %.2f ms, max %.2f ms (%zu)\n",
-                t[0], rest[rest.size() / 2], sum / rest.size(), rest.back(), rest.size());
+    std::printf("%s: first %.2f ms, then median %.2f ms, mean %.2f ms, max %.2f ms (%zu)\n",
+                what, t[0], rest[rest.size() / 2], sum / rest.size(), rest.back(), rest.size());
 }
 
 int runOffscreen(RenderProxy& proxy, Scene& s, const char* png, int frames) {
@@ -305,7 +316,9 @@ int runOffscreen(RenderProxy& proxy, Scene& s, const char* png, int frames) {
     Frame last;
     int acquired = 0;
     bool flipped = true, sized = true, locked = true;
-    auto times = drawFrames(proxy, frames, [&](int) {
+    std::vector<double> readback;
+    auto times = drawFrames(proxy, *s.card, frames, [&](int) {
+        nsecs_t t0 = systemTime(SYSTEM_TIME_MONOTONIC);
         BufferItem item;
         if (consumer->acquireBuffer(&item, 0, false) != OK) return;
         acquired++;
@@ -324,6 +337,7 @@ int runOffscreen(RenderProxy& proxy, Scene& s, const char* png, int frames) {
                 std::memcpy(&last.px[y * kWidth], rows + src * gb->getStride(), kWidth * 4);
             }
             gb->unlock();
+            readback.push_back(ms(systemTime(SYSTEM_TIME_MONOTONIC) - t0));
         } else {
             locked = false;
         }
@@ -338,6 +352,9 @@ int runOffscreen(RenderProxy& proxy, Scene& s, const char* png, int frames) {
         check(writePng(last, png), "write the PNG");
     }
     summarize(times);
+    // Acquiring the frame and locking it for the CPU waits for the GPU to
+    // finish it and copies it to system memory.
+    summarize(readback, "readback");
     proxy.setSurface(nullptr);
     return 0;
 }
@@ -347,11 +364,11 @@ int runWindow(RenderProxy& proxy, Scene& s, int frames) {
     check(w != nullptr, "window");
     if (!w) return 0;
     proxy.setSurface(w);
-    auto times = drawFrames(proxy, frames, nullptr);
+    auto times = drawFrames(proxy, *s.card, frames, nullptr);
     // Keep presenting until the host closes the window (an app process) or
     // for about two seconds (a harness window).
     for (int i = 0; i < 2000 && andruna_window_is_open(w); i++) {
-        drawFrames(proxy, 1, nullptr);
+        drawFrames(proxy, *s.card, 1, nullptr, false);
         if (i > 120 && !getenv("HWUI_SCENE_KEEP_OPEN")) break;
     }
     summarize(times);

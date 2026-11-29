@@ -149,10 +149,8 @@ fn guest_buffer(w: u32, h: u32) -> GuestBuffer {
     );
     let mut info = Info::default();
     // SAFETY: the host function with a valid out parameter.
-    assert_eq!(
-        unsafe { alloc(w, h, buffer::RGBA_8888, USAGE, 1, &mut info) },
-        0
-    );
+    let r = unsafe { alloc(w, h, buffer::RGBA_8888, USAGE, 1, &mut info) };
+    assert_eq!(r, 0);
     let handle = Box::new([
         12,
         0,

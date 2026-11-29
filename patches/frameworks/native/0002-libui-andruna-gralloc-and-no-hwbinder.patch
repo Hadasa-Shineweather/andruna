@@ -10,36 +10,43 @@ layout metadata).
 
 BufferQueueThreadState asks hwbinder for the calling uid and pid when a
 HIDL call is being served. Andruna builds no HIDL runtime (ADR 0061), so
-every call is a binder call.
+every call is a binder call; a thread without IPC state serves none, and
+the caller is this process (what a new IPC state would report), so the
+binder driver is not opened just to ask.
 diff --git a/libs/gui/BufferQueueThreadState.cpp b/libs/gui/BufferQueueThreadState.cpp
-index 976c9b9..12e27b4 100644
+index 976c9b9..85a322c 100644
 --- a/libs/gui/BufferQueueThreadState.cpp
 +++ b/libs/gui/BufferQueueThreadState.cpp
-@@ -25,7 +25,10 @@
+@@ -25,7 +25,14 @@
  namespace android {
  
  uid_t BufferQueueThreadState::getCallingUid() {
 -#ifndef NO_BINDER
 +#if defined(ANDRUNA)
 +    // No hwbinder in Andruna (no HIDL runtime): every call is a binder call.
-+    return IPCThreadState::self()->getCallingUid();
++    // A thread that has no IPC state is serving no call: the caller is this
++    // process, which is what a new IPC state would report, without opening
++    // the binder driver for it.
++    IPCThreadState* ipc = IPCThreadState::selfOrNull();
++    return ipc ? ipc->getCallingUid() : getuid();
 +#elif !defined(NO_BINDER)
      if (getCurrentServingCall() == BinderCallType::HWBINDER) {
          return hardware::IPCThreadState::self()->getCallingUid();
      }
-@@ -36,7 +39,9 @@ uid_t BufferQueueThreadState::getCallingUid() {
+@@ -36,7 +43,10 @@ uid_t BufferQueueThreadState::getCallingUid() {
  }
  
  pid_t BufferQueueThreadState::getCallingPid() {
 -#ifndef NO_BINDER
 +#if defined(ANDRUNA)
-+    return IPCThreadState::self()->getCallingPid();
++    IPCThreadState* ipc = IPCThreadState::selfOrNull();
++    return ipc ? ipc->getCallingPid() : getpid();
 +#elif !defined(NO_BINDER)
      if (getCurrentServingCall() == BinderCallType::HWBINDER) {
          return hardware::IPCThreadState::self()->getCallingPid();
      }
 diff --git a/libs/ui/GraphicBufferAllocator.cpp b/libs/ui/GraphicBufferAllocator.cpp
-index 0eb67e2..0a311f0 100644
+index 0eb67e2..bab6887 100644
 --- a/libs/ui/GraphicBufferAllocator.cpp
 +++ b/libs/ui/GraphicBufferAllocator.cpp
 @@ -33,10 +33,15 @@
@@ -58,19 +65,26 @@ index 0eb67e2..0a311f0 100644
  #include <ui/GraphicBufferMapper.h>
  
  namespace android {
-@@ -52,6 +57,10 @@ KeyedVector<buffer_handle_t,
+@@ -52,6 +57,9 @@ KeyedVector<buffer_handle_t,
      GraphicBufferAllocator::alloc_rec_t> GraphicBufferAllocator::sAllocList;
  
  GraphicBufferAllocator::GraphicBufferAllocator() : mMapper(GraphicBufferMapper::getInstance()) {
 +#if defined(ANDRUNA)
 +    mAllocator = std::make_unique<const AndrunaGrallocAllocator>(mMapper.getGrallocMapper());
-+    return;
-+#endif
++#else
      switch (mMapper.getMapperVersion()) {
          case GraphicBufferMapper::GRALLOC_5:
              mAllocator = std::make_unique<const Gralloc5Allocator>(
+@@ -70,6 +78,7 @@ GraphicBufferAllocator::GraphicBufferAllocator() : mMapper(GraphicBufferMapper::
+                     reinterpret_cast<const Gralloc2Mapper&>(mMapper.getGrallocMapper()));
+             break;
+     }
++#endif
+     LOG_ALWAYS_FATAL_IF(!mAllocator->isLoaded(),
+                         "Failed to load matching allocator for mapper version %d",
+                         mMapper.getMapperVersion());
 diff --git a/libs/ui/GraphicBufferMapper.cpp b/libs/ui/GraphicBufferMapper.cpp
-index 91c760e..a07e35b 100644
+index 91c760e..a201db3 100644
 --- a/libs/ui/GraphicBufferMapper.cpp
 +++ b/libs/ui/GraphicBufferMapper.cpp
 @@ -35,10 +35,15 @@
@@ -89,18 +103,20 @@ index 91c760e..a07e35b 100644
  #include <ui/GraphicBuffer.h>
  
  #include <system/graphics.h>
-@@ -58,6 +63,10 @@ static bool requireMapper4() {
+@@ -58,15 +63,25 @@ static bool requireMapper4() {
  }
  
  void GraphicBufferMapper::preloadHal() {
 +#if defined(ANDRUNA)
 +    // Nothing to preload: the back end is part of libui.
-+    return;
-+#endif
++#else
      if (!requireMapper4()) {
          Gralloc2Mapper::preload();
          Gralloc3Mapper::preload();
-@@ -67,6 +76,13 @@ void GraphicBufferMapper::preloadHal() {
+     }
+     Gralloc4Mapper::preload();
+     Gralloc5Mapper::preload();
++#endif
  }
  
  GraphicBufferMapper::GraphicBufferMapper() {
@@ -109,8 +125,15 @@ index 91c760e..a07e35b 100644
 +    // has no plane layout metadata: the behavior libui expects of version 3.
 +    mMapper = std::make_unique<const AndrunaGrallocMapper>();
 +    mMapperVersion = Version::GRALLOC_3;
-+    return;
-+#endif
++#else
      mMapper = std::make_unique<const Gralloc5Mapper>();
      if (mMapper->isLoaded()) {
          mMapperVersion = Version::GRALLOC_5;
+@@ -91,6 +106,7 @@ GraphicBufferMapper::GraphicBufferMapper() {
+     }
+ 
+     LOG_ALWAYS_FATAL("gralloc-mapper is missing");
++#endif
+ }
+ 
+ void GraphicBufferMapper::dumpBuffer(buffer_handle_t bufferHandle, std::string& result,

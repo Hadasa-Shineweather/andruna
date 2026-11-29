@@ -56,6 +56,7 @@ pub mod egl;
 pub mod harness;
 pub mod native_window;
 pub mod queue;
+pub mod sync;
 pub mod thunk;
 pub mod window;
 
@@ -103,6 +104,7 @@ fn host_functions() -> &'static HashMap<&'static str, usize> {
             .chain(callbacks::intercepts())
             .chain(harness::symbols())
             .chain(buffer::symbols())
+            .chain(sync::intercepts())
             .collect()
     })
 }

@@ -89,7 +89,8 @@ def main():
 
     env = dict(os.environ)
     env["ANDRUNA_GUEST_ENV"] = ";".join(filter(None, [
-        "ANDROID_I18N_ROOT=/apex/com.android.i18n", env.get("ANDRUNA_GUEST_ENV", "")]))
+        "ANDROID_I18N_ROOT=/apex/com.android.i18n", "ANDROID_TZDATA_ROOT=/apex/com.android.tzdata",
+        env.get("ANDRUNA_GUEST_ENV", "")]))
     angle = ROOT / "out" / "angle" / a.arch / "bin"
     if "ANDRUNA_ANGLE_DIR" not in env and angle.is_dir():
         env["ANDRUNA_ANGLE_DIR"] = str(angle)

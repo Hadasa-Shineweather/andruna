@@ -483,9 +483,12 @@ def step_hwui(arch, out):
     b = stage(arch, out, "hwui", hwui_args(arch))
     dst = b / "out"
     dst.mkdir(exist_ok=True)
+    # Without DWARF (the symbol tables stay): libhwui.so and the test
+    # programs carry Skia's, about 200 MB each with it.
+    strip = LLVM_MINGW / "bin" / "llvm-strip.exe"
     for name in HWUI_PROGRAMS + HWUI_LIBRARIES:
         if (b / name).exists():
-            shutil.copy2(b / name, dst / name)
+            run([strip, "--strip-debug", b / name, "-o", dst / name])
 
 
 STEPS = {"sysroot": step_sysroot, "builtins": step_builtins, "bionic": step_bionic,

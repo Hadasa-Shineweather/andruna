@@ -499,6 +499,40 @@ pub unsafe fn id_of_native_buffer(p: usize) -> Option<u64> {
     unsafe { id_of_handle(b.handle) }
 }
 
+/// The `ANativeWindowBuffer` inside a guest `AHardwareBuffer*`.
+///
+/// An `AHardwareBuffer` is a libui `GraphicBuffer`, which derives from
+/// `ANativeObjectBase<ANativeWindowBuffer, GraphicBuffer, RefBase>`;
+/// `AHardwareBuffer_to_ANativeWindowBuffer` is a `static_cast` to the
+/// `ANativeWindowBuffer` base. With the Itanium C++ ABI the polymorphic
+/// `RefBase` is the primary base, so the buffer struct follows it (at 16
+/// bytes on LP64). The base is found by its magic and version (the size of
+/// `ANativeWindowBuffer`) among the first words, so a buffer passed as an
+/// `ANativeWindowBuffer*` itself is accepted too.
+///
+/// # Safety
+///
+/// `p` is null or points at a guest `GraphicBuffer` or `ANativeWindowBuffer`
+/// (at least 64 readable bytes).
+pub unsafe fn native_buffer_of_hardware_buffer(p: usize) -> Option<usize> {
+    if p == 0 || !p.is_multiple_of(8) {
+        return None;
+    }
+    for off in (0..=48).step_by(8) {
+        // SAFETY: inside the object (contract); `common` is 8-aligned.
+        let (magic, version) = unsafe {
+            let w = (p + off) as *const c_int;
+            (w.read(), w.add(1).read())
+        };
+        if magic == ANDROID_NATIVE_BUFFER_MAGIC
+            && version == size_of::<NativeWindowBuffer>() as c_int
+        {
+            return Some(p + off);
+        }
+    }
+    None
+}
+
 // ---------------------------------------------------------------------------
 // The guest API (libandruna_gralloc.so).
 

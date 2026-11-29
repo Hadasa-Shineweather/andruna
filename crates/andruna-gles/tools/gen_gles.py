@@ -142,6 +142,9 @@ WINDOW = [
     ("andruna_window_resize", ("usize", "i32", "i32"), "i32"),
 ]
 
+# Platform-only libEGL functions with no ANGLE counterpart (host functions).
+EGL_PLATFORM = ["_Z13eglBeginFramePvS_"]
+
 # The host side of the guest's gralloc back end (src/buffer.rs, ADR 0072).
 GRALLOC = [
     "andruna_gralloc_allocate",
@@ -195,6 +198,9 @@ def generate(angle):
                     libs["GLESv1_CM"].append(n)
                 if any(h.startswith(("GLES2/", "GLES3/")) for h in headers):
                     libs["GLESv2"].append(n)
+    # Android's libEGL also exports eglBeginFrame, a platform-only function
+    # with C++ linkage (eglApi.cpp) that HWUI calls; a host function.
+    libs["EGL"].extend(EGL_PLATFORM)
     # The harness functions are host functions (no ANGLE entry, no thunk).
     for n, _p, _r in WINDOW:
         libs["andruna_window"].append(n)

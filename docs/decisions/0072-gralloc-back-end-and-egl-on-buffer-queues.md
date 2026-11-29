@@ -40,11 +40,24 @@ its own windows (composition swap chains, ADR 0030).
   back with `UpdateSubresource` at unlock (write usages). No fence is ever
   produced; one handed in is closed (ADR 0062).
 - **Native buffer images.** `eglGetNativeClientBufferANDROID` returns the
-  buffer itself when it is one of Andruna's; `eglCreateImage[KHR]` with
-  `EGL_NATIVE_BUFFER_ANDROID` becomes ANGLE's `EGL_D3D11_TEXTURE_ANGLE`
-  image of its texture. `eglQueryString(EGL_EXTENSIONS)` adds
-  `EGL_ANDROID_get_native_client_buffer` and
-  `EGL_ANDROID_image_native_buffer`.
+  buffer's `ANativeWindowBuffer` (inside a `GraphicBuffer` it follows the
+  polymorphic `RefBase`, found by its magic and size) when it is one of
+  Andruna's; `eglCreateImage[KHR]` with `EGL_NATIVE_BUFFER_ANDROID` becomes
+  ANGLE's `EGL_D3D11_TEXTURE_ANGLE` image of its texture.
+- **Fence syncs.** ANGLE's Direct3D 11 back end has no
+  `EGL_KHR_fence_sync`, which ADR 0062 counted on and HWUI's hardware
+  bitmap upload needs. andruna-gles implements `EGL_KHR_fence_sync` and
+  `EGL_KHR_wait_sync` (and EGL 1.5's sync functions) on Direct3D 11 event
+  queries ended on ANGLE's immediate context: a client wait polls the query
+  (flushing when asked), a server wait returns at once because every
+  context of the display executes in order on that one context.
+- **Extensions.** `eglQueryString(EGL_EXTENSIONS)` adds
+  `EGL_ANDROID_get_native_client_buffer`, `EGL_ANDROID_image_native_buffer`,
+  the two sync extensions and `EGL_KHR_swap_buffers_with_damage` (HWUI
+  requires it; andruna-gles' swap with damage presents the whole buffer on
+  every surface). `libEGL.so` also exports Android's platform-only
+  `eglBeginFrame` (C++ linkage, as Android's libEGL), which has nothing to
+  tell ANGLE.
 - **EGL on buffer queues.** `eglCreateWindowSurface` on an `ANativeWindow`
   that is not one of andruna-gles' windows (checked by its magic) drives it
   as Android's EGL does: `NATIVE_WINDOW_API_EGL` connect, the config's
@@ -75,4 +88,6 @@ its own windows (composition swap chains, ADR 0030).
   window channel (ADR 0062).
 - If the guest terminates ANGLE's default display, its buffers belong to
   a device that is gone; HWUI never terminates it.
+- A fence wait spins (yielding) until the GPU reaches the query; HWUI waits
+  on one per hardware bitmap upload.
 - Consumers that ignore the buffer transform see EGL content upside down.

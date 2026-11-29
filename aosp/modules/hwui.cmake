@@ -151,4 +151,7 @@ hwui_target(libhwui_objects)
 # keys and libsync, shared there, are static here).
 target_compile_options(libhwui_objects PRIVATE -Wno-implicit-fallthrough)
 target_link_libraries(libhwui_objects PUBLIC graphics_blobcache graphics_shaders
-  graphics_tonemap graphics_sync libcrypto_static libz)
+  graphics_tonemap graphics_sync graphics_ipcrenderbuffer libcrypto_static libz
+  # ICU's data comes from the file libandroidicuinit maps; the stub data
+  # library defines the symbol the common library refers to.
+  libicuuc_stubdata)

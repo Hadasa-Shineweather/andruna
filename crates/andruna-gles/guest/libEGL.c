@@ -7,7 +7,7 @@
 
 extern void *__andruna_gles_resolve(const char *name);
 
-static const char *const andruna_names[114] = {
+static const char *const andruna_names[115] = {
     "eglChooseConfig",
     "eglCopyBuffers",
     "eglCreateContext",
@@ -122,12 +122,13 @@ static const char *const andruna_names[114] = {
     "eglWaitSyncKHR",
     "eglPostSubBufferNV",
     "eglStreamConsumerGLTextureExternalAttribsNV",
+    "_Z13eglBeginFramePvS_",
 };
 
-__attribute__((visibility("hidden"))) void *andruna_slots[114];
+__attribute__((visibility("hidden"))) void *andruna_slots[115];
 
 __attribute__((constructor(101))) static void andruna_bind(void) {
-  for (unsigned i = 0; i < 114; i++) andruna_slots[i] = __andruna_gles_resolve(andruna_names[i]);
+  for (unsigned i = 0; i < 115; i++) andruna_slots[i] = __andruna_gles_resolve(andruna_names[i]);
 }
 
 #if defined(__x86_64__)
@@ -262,3 +263,4 @@ STUB(110, eglSwapBuffersWithDamageKHR)
 STUB(111, eglWaitSyncKHR)
 STUB(112, eglPostSubBufferNV)
 STUB(113, eglStreamConsumerGLTextureExternalAttribsNV)
+STUB(114, _Z13eglBeginFramePvS_)
