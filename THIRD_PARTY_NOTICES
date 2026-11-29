@@ -156,8 +156,9 @@ the NOTICE files named here follow at the end of this file, under
   platform/frameworks/base data/keyboards - Apache-2.0 - NOTICE
 
 The AOSP components below are built by aosp/ but do not ship yet (the
-rest of the binder stage, and the Skia and HWUI stage of phase 3; the
-installer does not carry them). Their full license texts are added when
+rest of the binder stage, the Skia and HWUI stage of phase 3 and the
+framework stage, aosp/framework and aosp/guest/framework; the installer
+does not carry them). Their full license texts are added when
 they ship.
 
 - libbinder_ndk, libandroid_runtime_lazy (guest binder stage) -
@@ -217,8 +218,9 @@ they ship.
   (frameworks/base/mime, Apache-2.0) with Debian's mime.types from
   platform/external/mime-support (public domain - LICENSE,
   MODULE_LICENSE_PUBLIC_DOMAIN)
-- framework-connectivity-t.jar - platform/packages/modules/Connectivity
-  framework-t - Apache-2.0 - file headers
+- framework-connectivity-t.jar and libframework-connectivity-tiramisu-jni.so
+  - platform/packages/modules/Connectivity framework-t - Apache-2.0 - file
+  headers
 - libmeminfo ProcMemInfo (linked into libandroid_runtime.so) -
   platform/system/memory/libmeminfo - Apache-2.0 - file headers;
   libprocessgroup headers (the implementation is Andruna's) -
