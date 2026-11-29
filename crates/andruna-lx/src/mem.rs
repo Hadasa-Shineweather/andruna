@@ -46,8 +46,7 @@
 //!   the end of a view stay taken (hidden) until the rest of the view is
 //!   unmapped; a later fixed mapping there first turns the view's other
 //!   pages into copies ([`file`]).
-//! - Shared anonymous mappings are views of a pagefile-backed section
-//!   ([`crate::shm`]), shared inside this process (there is no `fork`).
+//! - Shared anonymous mappings fail with `ENOSYS`.
 //! - `MAP_32BIT` returns `ENOMEM` for now (TODO: `MEM_ADDRESS_REQUIREMENTS`).
 
 mod file;
@@ -303,11 +302,6 @@ pub fn mmap(
         r?
     } else if flags & MAP_ANONYMOUS == 0 {
         map_file(addr, len, prot, flags, fd, offset)?
-    } else if matches!(flags & MAP_TYPE, MAP_SHARED | MAP_SHARED_VALIDATE) {
-        if !(offset as u64).is_multiple_of(PAGE_SIZE as u64) {
-            return Err(Errno::EINVAL);
-        }
-        map_shared_anonymous(addr, len, prot, flags)?
     } else {
         lock(&SPACE).mmap(addr, len, prot, flags, fd, offset)?
     };
@@ -358,30 +352,7 @@ fn map_file(
     if shared && prot & PROT_WRITE != 0 && file.access() != O_RDWR {
         return Err(Errno::EACCES);
     }
-    if let Some(s) = file.downcast::<crate::shm::Shm>() {
-        s.check_map(prot, shared)?;
-    }
     file::map(file, addr, len, prot, flags, offset as u64, shared)
-}
-
-/// A shared anonymous mapping: a view of a new shared memory object
-/// ([`crate::shm`]) of the mapping's size.
-fn map_shared_anonymous(addr: usize, len: usize, prot: u32, flags: u32) -> SysResult<usize> {
-    let len_p = match page_round_up(len) {
-        Some(0) | None => return Err(Errno::EINVAL),
-        Some(l) if l > USER_END => return Err(Errno::ENOMEM),
-        Some(l) => l,
-    };
-    if flags & MAP_HUGETLB != 0 {
-        return Err(Errno::ENOMEM);
-    }
-    let shm = crate::shm::Shm::anonymous(len_p as u64)?;
-    shm.check_map(prot, true)?;
-    let file = Arc::new(crate::fd::OpenFile::new(
-        Box::new(shm),
-        crate::linux::fcntl::O_RDWR,
-    ));
-    file::map(file, addr, len, prot, flags & !MAP_ANONYMOUS, 0, true)
 }
 
 /// Anonymous memory outside the boot image region, for the parts of a
@@ -737,8 +708,8 @@ impl AddressSpace {
         };
         match flags & MAP_TYPE {
             MAP_PRIVATE => {}
-            // Shared anonymous memory is a view of a section
-            // (`map_shared_anonymous`), not a table allocation.
+            // Shared anonymous memory (between processes after fork, or
+            // through memfd) is not supported yet.
             MAP_SHARED | MAP_SHARED_VALIDATE => return Err(Errno::ENOSYS),
             _ => return Err(Errno::EINVAL),
         }

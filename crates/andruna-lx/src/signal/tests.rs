@@ -381,68 +381,6 @@ fn futex_wait_is_interrupted() {
     restore(SIGUSR1, old);
 }
 
-/// A process-directed signal interrupts one of the threads that can take
-/// it, not every one a sender woke: the bionic test
-/// `time.timer_create_SIGEV_SIGNAL` saw its `usleep` end at once with no
-/// handler run when another thread took the timer's signal.
-#[test]
-fn process_signal_interrupts_one_sleeping_thread() {
-    let _g = serial();
-    let old = set_action(SIGUSR1, usr_count as usize, 0);
-    USR_COUNT.store(0, Ordering::SeqCst);
-    let word = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-    let (tx, rx) = std::sync::mpsc::channel();
-    // One thread in a futex wait, one in a timed sleep (nanosleep's path).
-    let w = word.clone();
-    let tx1 = tx.clone();
-    let futex_waiter = std::thread::spawn(move || {
-        let _ = current();
-        tx1.send(()).unwrap();
-        // As a futex user does: wait until the word changes (a wake-up
-        // without a change is allowed to be spurious).
-        let mut eintr = false;
-        while w.load(Ordering::SeqCst) == 0 {
-            if crate::futex::wait(&w, 0, None) == Err(Errno::EINTR) {
-                eintr = true;
-            }
-            deliver_at_syscall_exit();
-        }
-        eintr
-    });
-    let sleeper = std::thread::spawn(move || {
-        let _ = current();
-        tx.send(()).unwrap();
-        let t0 = std::time::Instant::now();
-        let r = crate::time::nanosleep(&Timespec {
-            tv_sec: 1,
-            tv_nsec: 0,
-        });
-        deliver_at_syscall_exit();
-        (r.is_err(), t0.elapsed())
-    });
-    rx.recv().unwrap();
-    rx.recv().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    // The sender blocks the signal, so it is queued for the process.
-    let mask = sigprocmask(SIG_BLOCK, Some(sigbit(SIGUSR1)), 8).unwrap();
-    kill(crate::process::getpid(), SIGUSR1, None).unwrap();
-    sigprocmask(SIG_SETMASK, Some(mask), 8).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    word.store(1, Ordering::SeqCst);
-    crate::futex::wake(word.as_ptr() as usize, 1);
-    let futex_eintr = futex_waiter.join().unwrap();
-    let (slept_eintr, slept) = sleeper.join().unwrap();
-    assert_eq!(USR_COUNT.load(Ordering::SeqCst), 1);
-    assert!(futex_eintr != slept_eintr, "{futex_eintr} {slept_eintr}");
-    if futex_eintr {
-        // The futex waiter took it; the sleeper slept its whole second.
-        assert!(slept >= std::time::Duration::from_millis(990), "{slept:?}");
-    } else {
-        assert!(slept < std::time::Duration::from_millis(900), "{slept:?}");
-    }
-    restore(SIGUSR1, old);
-}
-
 // ---- stack overflow ---------------------------------------------------------
 
 /// ART's implicit check: every frame probes `GAP` bytes below its stack

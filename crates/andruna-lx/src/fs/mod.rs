@@ -18,18 +18,13 @@ pub mod dev;
 pub mod file;
 pub mod modes;
 pub mod mount;
-pub mod mounts;
 mod names;
 pub mod path;
 pub mod proc;
-pub mod statfs;
 pub mod stream;
-pub mod times;
 
 pub use modes::{fchmod, fchmodat, fchown, fchownat, umask};
 pub use names::*;
-pub use statfs::{fstatfs, statfs};
-pub use times::utimensat;
 
 use std::sync::{Arc, RwLock};
 

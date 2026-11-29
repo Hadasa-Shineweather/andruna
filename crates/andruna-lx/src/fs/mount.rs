@@ -162,31 +162,6 @@ impl MountTable {
         Some(out)
     }
 
-    /// The mounts, parents before children: (Linux mount point, Windows
-    /// directory in `\\?\` form, not NUL-terminated).
-    pub fn entries(&self) -> Vec<(Vec<u8>, Vec<u16>)> {
-        let mut v: Vec<&Mount> = self.mounts.iter().collect();
-        v.sort_by(|a, b| {
-            a.linux
-                .len()
-                .cmp(&b.linux.len())
-                .then(a.linux.cmp(&b.linux))
-        });
-        v.into_iter()
-            .map(|m| {
-                let mut p = Vec::new();
-                for c in &m.linux {
-                    p.push(b'/');
-                    p.extend_from_slice(c);
-                }
-                if p.is_empty() {
-                    p.push(b'/');
-                }
-                (p, m.windows.clone())
-            })
-            .collect()
-    }
-
     /// The Windows path of `path`, NUL-terminated. `ENOENT` when no mount
     /// covers it.
     pub fn resolve(&self, path: &LinuxPath) -> SysResult<Vec<u16>> {

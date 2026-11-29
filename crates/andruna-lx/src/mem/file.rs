@@ -69,17 +69,14 @@ pub(super) fn map(
         Some(l) if l > USER_END => return Err(Errno::ENOMEM),
         Some(l) => l,
     };
-    let size = mapped_size(&file)?;
+    let size = u64::try_from(file.stat()?.size).unwrap_or(0);
     let data = if off < size {
         (size - off).min(len_p as u64) as usize
     } else {
         0
     };
-    let rf = Backing::of(&file);
-    let ident = rf
-        .as_ref()
-        .and_then(|r| r.identity().ok())
-        .unwrap_or((0, 0));
+    let rf = file.downcast::<RegularFile>();
+    let ident = rf.and_then(|r| r.identity().ok()).unwrap_or((0, 0));
     let no_write = shared && file.access() != O_RDWR;
     let mut s = lock(&SPACE);
     let id = s.next_file;
@@ -106,7 +103,7 @@ pub(super) fn map(
         no_write,
     };
     let r = match rf.filter(|_| data > 0) {
-        Some(rf) => match s.map_view(&rf, &m) {
+        Some(rf) => match s.map_view(rf, &m) {
             Some(r) => r,
             None => s.map_copy(&file, &m),
         },
@@ -121,60 +118,6 @@ pub(super) fn map(
         Err(e) => {
             s.forget_files(vec![id]);
             Err(e)
-        }
-    }
-}
-
-/// The bytes a mapping of `file` can show: the file's size, or a shared
-/// memory object's (an ashmem descriptor's `stat` reports a device).
-fn mapped_size(file: &OpenFile) -> SysResult<u64> {
-    if let Some(s) = file.downcast::<crate::shm::Shm>() {
-        return Ok(s.size());
-    }
-    Ok(u64::try_from(file.stat()?.size).unwrap_or(0))
-}
-
-/// What a view can be made of: a file, or a shared memory object
-/// ([`crate::shm`]).
-enum Backing<'a> {
-    File(&'a RegularFile),
-    Shm(&'a crate::shm::Shm),
-}
-
-impl<'a> Backing<'a> {
-    fn of(file: &'a OpenFile) -> Option<Self> {
-        if let Some(r) = file.downcast::<RegularFile>() {
-            Some(Self::File(r))
-        } else {
-            file.downcast::<crate::shm::Shm>().map(Self::Shm)
-        }
-    }
-
-    fn identity(&self) -> SysResult<(u64, u64)> {
-        match self {
-            Self::File(r) => r.identity(),
-            Self::Shm(s) => Ok(s.identity()),
-        }
-    }
-
-    /// A section for a view. A shared memory object has one section, whose
-    /// maximum protection allows every view.
-    fn section(
-        &self,
-        shared: bool,
-        writable: bool,
-        exec: bool,
-    ) -> SysResult<crate::sys::OwnedHandle> {
-        match self {
-            Self::File(r) => r.section(shared, writable, exec),
-            Self::Shm(s) => s.section(),
-        }
-    }
-
-    fn write_back(&self, buf: UserBuf, off: u64) -> SysResult<usize> {
-        match self {
-            Self::File(r) => r.write_back(buf, off),
-            Self::Shm(s) => s.write_back(buf, off),
         }
     }
 }
@@ -195,7 +138,7 @@ struct Request {
 impl AddressSpace {
     /// Maps `m` as a view of `rf`'s file. `None` when Windows cannot (the
     /// caller makes a copy), `Some(Err)` for errors Linux reports.
-    fn map_view(&mut self, rf: &Backing, m: &Request) -> Option<SysResult<usize>> {
+    fn map_view(&mut self, rf: &RegularFile, m: &Request) -> Option<SysResult<usize>> {
         let delta = (m.off % GRANULARITY as u64) as usize;
         let voff = m.off - delta as u64;
         let data_p = page_round_up(m.data)?;
@@ -363,10 +306,10 @@ impl AddressSpace {
         if !fm.shared || fm.file.access() != O_RDWR {
             return;
         }
-        let Some(rf) = Backing::of(&fm.file) else {
+        let Some(rf) = fm.file.downcast::<RegularFile>() else {
             return;
         };
-        let size = mapped_size(&fm.file).unwrap_or(0);
+        let size = fm.file.stat().map(|s| s.size as u64).unwrap_or(0);
         let off = fm.offset(start);
         if off >= size {
             return;
@@ -608,7 +551,7 @@ pub(super) fn remap(
     let to = map(fm.file.clone(), 0, new, tmp, flags, fm.off0, shared)?;
     if !shared {
         // The old pages inside the file (those past it are not readable).
-        let size = mapped_size(&fm.file)?;
+        let size = u64::try_from(fm.file.stat()?.size).unwrap_or(0);
         let n = page_round_up(size.saturating_sub(fm.off0).min(old as u64) as usize).unwrap_or(0);
         // SAFETY: both ranges are lx mappings: the old one readable for
         // `n <= old` bytes, the new one writable and longer.

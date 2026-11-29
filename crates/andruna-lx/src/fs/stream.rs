@@ -101,34 +101,6 @@ impl FileOps for HostStream {
         }
     }
 
-    /// `FIONREAD` on a pipe: the bytes waiting in it (`PeekNamedPipe`).
-    /// A console is not a Linux terminal in lx, so it and redirected files
-    /// have no control requests (`ENOTTY`; a reader then uses `lseek`).
-    fn ioctl(&self, _file: &OpenFile, cmd: u32, arg: usize) -> SysResult<i64> {
-        if cmd != crate::linux::ioctl::FIONREAD || self.mode & 0o170000 != S_IFIFO {
-            return Err(Errno::ENOTTY);
-        }
-        let mut avail = 0u32;
-        // SAFETY: a live pipe handle; only the count is written, into a
-        // local.
-        unsafe {
-            windows::Win32::System::Pipes::PeekNamedPipe(
-                self.h(),
-                None,
-                0,
-                None,
-                Some(&mut avail),
-                None,
-            )
-        }
-        .or_else(|e| match e.code().0 as u32 {
-            // ERROR_BROKEN_PIPE: the writer is gone, nothing is left.
-            0x8007_006d => Ok(()),
-            c => Err(Errno::from_win32(c & 0xffff)),
-        })?;
-        crate::fd::put_int(arg, avail.min(i32::MAX as u32) as i32)
-    }
-
     fn stat(&self) -> SysResult<StatData> {
         Ok(StatData {
             mode: self.mode,

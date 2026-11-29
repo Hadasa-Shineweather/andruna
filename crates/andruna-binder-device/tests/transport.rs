@@ -149,27 +149,6 @@ fn run_context_manager() {
                     andruna_lx::fs::close(fd).unwrap();
                     buf[..n].to_vec()
                 }
-                4 => {
-                    // Shared memory: map the passed descriptor, reply with
-                    // what it holds, then write into it.
-                    // SAFETY: offsets inside the delivered buffer.
-                    let off = unsafe { (tr.offsets as *const u64).read_unaligned() } as usize;
-                    let obj: flat_binder_object = read_at(&data, off).unwrap();
-                    let fd = obj.binder as u32 as i32;
-                    let m =
-                        andruna_lx::mem::mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)
-                            .unwrap();
-                    // SAFETY: the mapping just made, 4096 bytes.
-                    let got = unsafe { std::slice::from_raw_parts(m as *const u8, 32) }.to_vec();
-                    let msg = b"written by the server";
-                    // SAFETY: as above, writable.
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(msg.as_ptr(), (m + 64) as *mut u8, msg.len())
-                    };
-                    andruna_lx::mem::munmap(m, 4096).unwrap();
-                    andruna_lx::fs::close(fd).unwrap();
-                    got
-                }
                 3 => {
                     let mut v = tr.sender_pid.to_ne_bytes().to_vec();
                     v.extend_from_slice(&tr.sender_euid.to_ne_bytes());
@@ -268,42 +247,6 @@ fn run_client() {
     let r = call(&d, 2, TF_ACCEPT_FDS, &data, &[0]);
     assert_eq!(r, b"passed through binder");
     println!("FD_PASSING ok");
-
-    // Shared memory: a memfd and an ashmem region, mapped here and in the
-    // server; each side sees what the other wrote.
-    let memfd = andruna_lx::shm::memfd_create(b"binder-test", 0).unwrap();
-    andruna_lx::fs::ftruncate(memfd, 4096).unwrap();
-    let ashmem = andruna_lx::fs::openat(AT_FDCWD, b"/dev/ashmem", O_RDWR, 0).unwrap();
-    let f = FDS.get(ashmem).unwrap();
-    f.ops()
-        .ioctl(&f, andruna_lx::shm::ASHMEM_SET_SIZE, 4096)
-        .unwrap();
-    for (fd, what) in [(memfd, "memfd"), (ashmem, "ashmem")] {
-        let m = andruna_lx::mem::mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0).unwrap();
-        let mut hello = [0u8; 32];
-        hello[..what.len()].copy_from_slice(what.as_bytes());
-        // SAFETY: the mapping just made, 4096 bytes, writable.
-        unsafe { core::ptr::copy_nonoverlapping(hello.as_ptr(), m as *mut u8, 32) };
-        let obj = flat_binder_object {
-            hdr_type: BINDER_TYPE_FD,
-            flags: 0,
-            binder: u64::from(fd as u32),
-            cookie: 0,
-        };
-        let mut data = Vec::new();
-        push(&mut data, &obj);
-        let r = call(&d, 4, TF_ACCEPT_FDS, &data, &[0]);
-        assert_eq!(r, hello, "{what}: the server read the client's bytes");
-        // SAFETY: as above.
-        let back = unsafe { std::slice::from_raw_parts((m + 64) as *const u8, 21) };
-        assert_eq!(
-            back, b"written by the server",
-            "{what}: the client sees the server's write"
-        );
-        andruna_lx::mem::munmap(m, 4096).unwrap();
-        andruna_lx::fs::close(fd).unwrap();
-    }
-    println!("SHARED_MEMORY ok");
 
     // Death notification of the context manager.
     let mut w = Vec::new();
@@ -408,7 +351,6 @@ fn two_processes_through_the_broker() {
     println!("{text}");
     assert!(out.status.success(), "client failed");
     assert!(text.contains("FD_PASSING ok"));
-    assert!(text.contains("SHARED_MEMORY ok"));
     assert!(text.contains("DEATH ok"));
     assert!(text.contains("POLL ok"));
     let sm_out = sm.wait_with_output().unwrap();

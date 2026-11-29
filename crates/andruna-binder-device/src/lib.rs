@@ -11,12 +11,11 @@
 //!   itself received.
 //! - A blocked `BINDER_WRITE_READ` is not interrupted by signals.
 //! - File descriptors can be passed when they are regular files (their
-//!   Windows handle is duplicated), shared memory objects (`memfd`,
-//!   ashmem: their section is duplicated, ADR 0066) or sockets connected
-//!   to another process (`andruna_lx::hostsock`, such as an
-//!   `InputChannel` end: the pipe is duplicated and the receiver gets such
-//!   a socket again); other descriptors arrive as `-1` in the receiver and
-//!   the transaction fails in the broker.
+//!   Windows handle is duplicated) or sockets connected to another process
+//!   (`andruna_lx::hostsock`, such as an `InputChannel` end: the pipe is
+//!   duplicated and the receiver gets such a socket again); other
+//!   descriptors arrive as `-1` in the receiver and the transaction fails
+//!   in the broker.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -29,7 +28,6 @@ use andruna_lx::fd::{FDS, FileOps, OpenFile};
 use andruna_lx::fs::file::RegularFile;
 use andruna_lx::linux::fcntl::O_RDWR;
 use andruna_lx::linux::stat::{S_IFCHR, StatData};
-use andruna_lx::shm::Shm;
 
 use andruna_binder::sys;
 use andruna_binder::transport::*;
@@ -327,10 +325,6 @@ impl Conn {
 }
 
 /// The Windows handle of descriptor `fd`, for passing it in a transaction.
-///
-/// A regular file passes its file handle; a shared memory object
-/// (`memfd`, ashmem) passes its section, so the receiver maps the same
-/// pages (read-only when the object is write-sealed).
 fn fd_handle(fd: i32) -> Option<u32> {
     let f = FDS.get(fd).ok()?;
     if let Some(h) = andruna_lx::hostsock::host_handle(&f) {
@@ -339,12 +333,8 @@ fn fd_handle(fd: i32) -> Option<u32> {
         return u32::try_from(h as usize).ok();
     }
     let any: &dyn Any = f.ops();
-    let h = if let Some(rf) = any.downcast_ref::<RegularFile>() {
-        rf.raw_handle()
-    } else {
-        any.downcast_ref::<Shm>()?.export_raw().ok()?
-    };
-    u32::try_from(h.0 as usize).ok()
+    let rf = any.downcast_ref::<RegularFile>()?;
+    u32::try_from(rf.raw_handle().0 as usize).ok()
 }
 
 /// A descriptor for a handle the broker duplicated into this process.
@@ -359,14 +349,9 @@ fn install_fd(h: u32) -> i32 {
         return andruna_lx::hostsock::adopt_handle(owned, true, 0).unwrap_or(-1);
     }
     // SAFETY: the broker duplicated the handle into this process for this
-    // transaction; nothing else owns it. A section becomes a shared memory
-    // object, anything else a file.
-    let ops: Box<dyn FileOps> = match unsafe { Shm::adopt_raw(handle) } {
-        Some(shm) => Box::new(shm),
-        // SAFETY: as above; the handle was not taken.
-        None => Box::new(unsafe { RegularFile::from_raw_handle(handle) }),
-    };
-    let file = Arc::new(OpenFile::new(ops, O_RDWR));
+    // transaction; nothing else owns it.
+    let rf = unsafe { RegularFile::from_raw_handle(handle) };
+    let file = Arc::new(OpenFile::new(Box::new(rf), O_RDWR));
     FDS.insert(file, true, 0).unwrap_or(-1)
 }
 
