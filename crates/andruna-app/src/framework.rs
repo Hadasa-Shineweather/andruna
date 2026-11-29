@@ -2,12 +2,15 @@
 //! `ActivityThread.main`, or the system server
 //! ([ADR 0051](../../../docs/decisions/0051-system-server-process.md)).
 //!
-//! Both run `andruna_app_process --application` from the ART root
-//! (aosp/guest/andruna_app_process.cpp, `AndroidRuntime::start`, ADR 0024)
-//! with the framework's boot class path ([`crate::framework_boot_classpath`],
-//! the jars of the ART root's `framework` directory, mounted as
-//! `/system/framework`). `--application` starts the Binder thread pool
-//! before `main`, as `app_process` does for a zygote child. libbinder and
+//! Both run `andruna_app_process --application --runtime-init` from the ART
+//! root (aosp/guest/andruna_app_process.cpp, `AndroidRuntime::start`, ADR
+//! 0024) with the framework's boot class path
+//! ([`crate::framework_boot_classpath`], the jars of the ART root's
+//! `framework` directory, mounted as `/system/framework`). `--runtime-init`
+//! runs `RuntimeInit.main` first (commonInit: the uncaught exception
+//! handlers that end the process, time zone, logging), and
+//! `--application` starts the Binder thread pool before `main`, as
+//! `app_process` does for a zygote child. libbinder and
 //! the libraries it needs come from the **system root** (`lib64`, the
 //! directory sysd's servicemanager runs from), searched before the ART
 //! root's.
@@ -24,8 +27,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    ART_APEX, BOOT_IMAGE, ICU_DATA, JAVALIB, Layout, Mode, Plan, SYSTEM_FRAMEWORK, TZDATA_APEX,
-    framework_boot_classpath,
+    ART_APEX, BOOT_IMAGE, FRAMEWORK_BOOT_IMAGE, ICU_DATA, JAVALIB, Layout, Mode, Plan,
+    SYSTEM_FRAMEWORK, TZDATA_APEX, framework_boot_classpath,
 };
 
 /// The program that starts the framework (`AndroidRuntime::start`).
@@ -113,12 +116,17 @@ pub fn plan(start: &Start, layout: &Layout, system: Option<&SystemRoot>) -> Resu
     let mut argv = vec![
         format!("{ART_APEX}/bin/{APP_PROCESS}"),
         "--application".into(),
+        "--runtime-init".into(),
     ];
     argv.push(format!("-Xbootclasspath:{bcp}"));
     argv.push(format!("-Xbootclasspath-locations:{bcp}"));
-    // The boot image covers the ART module's jars; the framework's jars
-    // after them are opened without one.
-    argv.push(if image {
+    // The boot image covers the ART module's jars, its extension (when
+    // compiled, `andruna-app --framework --compile-boot`) the framework's;
+    // without the extension the framework's jars are opened without one.
+    let extension = image && art.framework_boot_image().is_file();
+    argv.push(if extension {
+        format!("-Ximage:{BOOT_IMAGE}:{FRAMEWORK_BOOT_IMAGE}")
+    } else if image {
         format!("-Ximage:{BOOT_IMAGE}")
     } else {
         format!("-Ximage:{JAVALIB}/none.art")
@@ -249,7 +257,7 @@ mod tests {
         let p = plan(&start, &layout, Some(&sys)).unwrap();
         assert_eq!(p.exe, layout.art.bin().join(APP_PROCESS));
         assert_eq!(p.argv[0], "/apex/com.android.art/bin/andruna_app_process");
-        assert_eq!(p.argv[1], "--application");
+        assert_eq!(p.argv[1..3], ["--application", "--runtime-init"]);
         let n = p.argv.len();
         assert_eq!(&p.argv[n - 3..], ["-Xmx128m", ACTIVITY_THREAD, "seq=7"]);
         // No boot image in this tree: ART starts without one.
