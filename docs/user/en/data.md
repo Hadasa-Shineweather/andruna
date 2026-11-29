@@ -1,0 +1,37 @@
+# Where your data lives
+
+[עברית](../he/data.md) | [User guide](README.md)
+
+Everything Andruna stores is in your own user profile. Nothing is written
+for other users of the PC.
+
+| Folder | What is in it |
+| --- | --- |
+| `%LOCALAPPDATA%\Programs\Andruna` | The Andruna program and Android's runtime. Removed when you uninstall Andruna. |
+| `%LOCALAPPDATA%\Andruna\app\<package>` | Each app's installed package files and its compiled code. |
+| `%LOCALAPPDATA%\Andruna\data\<package>` | Each app's private data: its settings, sign-ins and files. Only that app (and you) can open it. |
+| `%LOCALAPPDATA%\Andruna\system` | The list of installed apps (`packages.json`) and the Andruna app's settings (`manager.json`). |
+| `%LOCALAPPDATA%\Andruna\logs` | Logs of the service (`sysd.log`) and of the apps (`host.log`). Each file is rotated at 1 MB; four old files are kept. |
+| `%LOCALAPPDATA%\Andruna\diagnostics` | Counts of missing functions per app (see Diagnostics). |
+| `%LOCALAPPDATA%\Andruna\documents` | The record of which of your files you gave to which app. |
+| `%LOCALAPPDATA%\Andruna\cache` | Temporary files Andruna can recreate. |
+
+To open the folder, paste `%LOCALAPPDATA%\Andruna` into File Explorer's
+address bar.
+
+- **Uninstalling an app** removes its `app` folder, and its `data` folder
+  unless you chose to keep the data.
+- **Uninstalling Andruna** asks whether to remove the apps and their data.
+  If you answer No, `%LOCALAPPDATA%\Andruna` stays. You can delete the
+  folder yourself after uninstalling.
+
+<!-- Sources: docs/spec/02-architecture.md "Data on disk";
+installer/README.md (install folder; uninstall question);
+crates/andruna-sysd/src/lib.rs (logs, app, diagnostics dirs);
+crates/andruna-pkg/src/store.rs and db.rs (app, data, system\packages.json,
+cache\dex2oat); crates/andruna-sysd/src/supervisor.rs (documents,
+cache\clipboard, cache\boot-image); ui/README.md "Settings file"
+(system\manager.json); crates/andruna-sysd/src/log.rs (MAX_FILE_BYTES 1 MiB,
+KEEP_FILES 4); ui/src/Andruna.Manager.Core/ViewModels/DiagnosticsViewModel.cs
+(sysd.log, host.log); crates/andruna-sysd/src/appcontainer/mod.rs (data
+directory DACL). -->

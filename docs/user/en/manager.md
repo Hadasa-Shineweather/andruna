@@ -1,0 +1,80 @@
+# The Andruna app
+
+[עברית](../he/manager.md) | [User guide](README.md)
+
+The Andruna app (in Start: "Andruna") is where you install and manage
+Android apps. It has three pages on the left: **Library**, **Diagnostics**
+and **Settings**.
+
+Andruna's work is done by a background service, the Andruna service. It
+starts when you open the Andruna app or an Android app, and stops by itself
+when neither has been open for 30 seconds. If the service is not running or
+does not answer, the pages say so instead of showing an empty list.
+
+## Library
+
+- Your installed apps, with icon, name, version and size, sorted by name.
+- **Search apps** filters the list.
+- **Install APK**, or drag a package file onto the page, opens the install
+  dialog ([Installing an Android app](installing-apps.md)).
+- Choose an app to open its page.
+
+## App page
+
+- **Open** starts the app. In this preview this ends with a message that
+  the app could not be started ([why](status.md)).
+- **Pin to Start** makes sure the app's Start menu entry exists and tells
+  you how to pin it: Windows lets only you pin apps.
+- **Permissions**: what the app asks for.
+- **Storage**: the size of the app and of its data, and when it was
+  installed.
+- **Diagnostics** opens the Diagnostics page for this app.
+- **Uninstall**, with "Keep the app's data".
+- **Clear data**, **Window size** and **Graphics processor** show "Not
+  available yet in this preview".
+
+## Diagnostics
+
+- Whether the Andruna service runs.
+- **Recent app crashes**, explained in plain language.
+- **Missing functions**: parts of Android that Andruna does not provide yet
+  and that an app called, most-called first. This helps us decide what to
+  build next.
+- **Logs**: the last 200 lines of the service log and the apps log, and
+  **Open logs folder**.
+- **Save problem report** ([Reporting a problem](reporting-problems.md)).
+
+## Settings
+
+- **Language**: as Windows, Hebrew or English. A change asks you to restart
+  Andruna; in Hebrew the whole window is laid out from right to left.
+- **Theme**: as Windows, light or dark.
+- **About**: the version, the processor architecture, the service state,
+  and **Third-party notices** (the licenses of the components Andruna
+  includes).
+
+## Windows Andruna shows for apps
+
+- **Crash dialog.** When an app stops unexpectedly, a small window says
+  which app stopped and why, with **Open again**, **Report a problem**
+  (opens Diagnostics for that app) and **Close**.
+- **Permission requests.** When an app asks for a sensitive permission,
+  Andruna asks you in its own window: "While using the app", "Only this
+  time" or "Don't allow" for camera, microphone and location; "Allow" or
+  "Don't allow" for others. Since apps do not run yet in this preview, you
+  will not see this window yet.
+- **Notifications** of Android apps will appear as Windows notifications
+  from "Andruna", with the app's name. Not yet in this preview.
+
+The Andruna app may keep running without a window while the service runs,
+to show these windows and notifications. It exits when the service stops.
+
+<!-- Sources: ui/README.md "Pages", "Command line and instances" (background
+manager exits when sysd is gone), "System dialogs", "Notifications";
+ui/src/Andruna.Manager/MainWindow.xaml (three navigation items);
+ui/src/Andruna.Manager/Pages/AppPage.xaml (not available yet: clear data,
+window size, GPU); strings in ui/src/Andruna.Manager/Strings/en-US/Resources.resw.
+Service idle stop: crates/andruna-sysd/src/lib.rs DEFAULT_IDLE_TIMEOUT,
+crates/andruna-sysd/src/activity.rs. Apps do not run yet:
+docs/plan/phase4/e2e.md step 5; no notification producer:
+crates/andruna-sysd/src/events.rs. -->

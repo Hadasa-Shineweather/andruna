@@ -1,0 +1,59 @@
+# Permissions and isolation
+
+[עברית](../he/permissions-and-isolation.md) | [User guide](README.md)
+
+## Each app in its own box
+
+Every Android app you install gets its own Windows **AppContainer**: a
+sandbox that Windows itself enforces, the same kind Windows uses for apps
+from the Microsoft Store. The app's process runs inside it with low rights.
+In plain terms:
+
+- The app can read and write **only its own data folder**. It can read its
+  own installed files and Andruna's runtime files, and nothing else on
+  your disk.
+- It **cannot see your documents, pictures or other folders**, and it
+  cannot see the data of other Android apps.
+- It cannot change Andruna or Windows.
+- If something goes wrong when Andruna sets up the sandbox, the app does
+  not start. Andruna never falls back to running an app without it.
+
+When an app should open one of your files, Windows' own file dialog will
+open, outside the app's box, and the app gets only the file you chose.
+(The file dialog is ready; apps do not run yet in this preview.)
+
+## Permissions
+
+Android apps declare the permissions they want. Andruna shows them in the
+install dialog and on the app's page.
+
+- **Internet.** An app that declares the Internet permission may use the
+  network. For an app without it, Windows blocks connections to the
+  internet.
+- **Local network.** Access to devices on your home network is given only
+  if the app has Android's local network permission.
+- **Camera, microphone, location.** Andruna will ask you in a dialog when
+  an app wants them, and Windows' own privacy settings for Andruna apply as
+  well: both must allow it. These devices are not available in this
+  preview.
+
+## What isolation does not cover
+
+- Andruna protects your PC from apps; it does not make a malicious app
+  safe to use. Its own data inside its box, and what you type into it, is
+  still the app's.
+- Install apps only from sources you trust. Andruna checks that a package
+  was not changed since the developer signed it, and that updates come from
+  the same developer, but it cannot tell whether the developer is honest.
+
+<!-- Sources: docs/spec/04-security.md "Isolation: one AppContainer per
+package", "Honest limits, stated to users" (the first preview ships with
+isolation on); crates/andruna-sysd/src/appcontainer/mod.rs (data directory
+DACL, APK directory read-only, andrunaRuntime capability, "nothing falls back
+to running outside the container", capabilities_for: INTERNET to
+internetClient, ACCESS_LOCAL_NETWORK to privateNetworkClientServer);
+docs/plan/phase2/app-lifecycle.md (token SID checked); docs/plan/phase4/e2e.md
+step 5; spike S7 docs/plan/spike-results/S7.md. File dialog:
+docs/plan/phase4/clipboard-and-files.md. Permission dialog: ui/README.md
+"System dialogs". Camera, microphone, location: roadmap phase 6. Package
+trust: docs/plan/phase2/pkg.md "Signatures". -->
