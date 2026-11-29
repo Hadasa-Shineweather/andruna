@@ -68,6 +68,8 @@ target_link_libraries(androidfw_so PRIVATE libziparchive libz)
 
 fw_so(android_runtime_so libandroid_runtime.so androidfw_so system_root_binder "${SYSLIB}/libdl_android.so"
   WHOLE libandroid_runtime_jni libserver_configurable_flags)
+# dlopen of libhwui.so (aosp/guest/graphics/graphics_jni_loader.cpp).
+target_link_libraries(android_runtime_so PRIVATE -ldl)
 
 # TrafficStats' natives, loaded by framework-connectivity-t.jar.
 set(ANDRUNA_FRAMEWORK_OUT "${ANDRUNA_ROOT}/out/framework" CACHE PATH "aosp/framework/build.py's output")

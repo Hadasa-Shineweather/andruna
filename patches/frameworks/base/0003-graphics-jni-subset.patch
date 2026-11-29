@@ -1,0 +1,166 @@
+Graphics JNI: the registered subset Andruna builds, without media, perfetto and Vulkan.
+
+Under ANDRUNA, libhwui's android.graphics natives leave out what needs
+libraries Andruna does not build: Movie (libgif), YuvImage (libultrahdr's
+JPEG encoder) and the PDF classes (pdfium) are not registered, so their
+native methods throw UnsatisfiedLinkError; zygote_preload_graphics does not
+preload a Vulkan driver (HWUI renders with SkiaGL only, patch 0002);
+HardwareRenderer.createHardwareBitmapFromRenderNode answers null (its
+ImageReader is libmediandk's), as it does off Android; Bitmap records no
+perfetto track events (the perfetto C SDK is not built, so no tracing
+session can enable the category).
+--- a/libs/hwui/apex/jni_runtime.cpp
++++ b/libs/hwui/apex/jni_runtime.cpp
+@@ -23,7 +23,9 @@
+ #include <android/log.h>
+ #include <nativehelper/JNIHelp.h>
+ #include <sys/cdefs.h>
++#if !defined(ANDRUNA)
+ #include <vulkan/vulkan.h>
++#endif
+ 
+ extern int register_android_graphics_Bitmap(JNIEnv*);
+ extern int register_android_graphics_BitmapFactory(JNIEnv*);
+@@ -37,13 +39,17 @@
+ extern int register_android_graphics_drawable_AnimatedImageDrawable(JNIEnv*);
+ extern int register_android_graphics_Interpolator(JNIEnv* env);
+ extern int register_android_graphics_MaskFilter(JNIEnv* env);
++#if !defined(ANDRUNA)
+ extern int register_android_graphics_Movie(JNIEnv* env);
++#endif
+ extern int register_android_graphics_NinePatch(JNIEnv*);
+ extern int register_android_graphics_PathEffect(JNIEnv* env);
+ extern int register_android_graphics_Shader(JNIEnv* env);
+ extern int register_android_graphics_RenderEffect(JNIEnv* env);
+ extern int register_android_graphics_Typeface(JNIEnv* env);
++#if !defined(ANDRUNA)
+ extern int register_android_graphics_YuvImage(JNIEnv* env);
++#endif
+ 
+ namespace android {
+ 
+@@ -70,8 +76,12 @@
+ extern int register_android_graphics_drawable_VectorDrawable(JNIEnv* env);
+ extern int register_android_graphics_fonts_Font(JNIEnv* env);
+ extern int register_android_graphics_fonts_FontFamily(JNIEnv* env);
++#if !defined(ANDRUNA)
+ extern int register_android_graphics_pdf_PdfDocument(JNIEnv* env);
++#endif
++#if !defined(ANDRUNA)
+ extern int register_android_graphics_pdf_PdfEditor(JNIEnv* env);
++#endif
+ extern int register_android_graphics_text_MeasuredText(JNIEnv* env);
+ extern int register_android_graphics_text_LineBreaker(JNIEnv *env);
+ extern int register_android_graphics_text_TextShaper(JNIEnv *env);
+@@ -123,7 +133,9 @@
+             REG_JNI(register_android_graphics_Interpolator),
+             REG_JNI(register_android_graphics_MaskFilter),
+             REG_JNI(register_android_graphics_Matrix),
++#if !defined(ANDRUNA)
+             REG_JNI(register_android_graphics_Movie),
++#endif
+             REG_JNI(register_android_graphics_NinePatch),
+             REG_JNI(register_android_graphics_Paint),
+             REG_JNI(register_android_graphics_Path),
+@@ -136,15 +148,21 @@
+             REG_JNI(register_android_graphics_RenderEffect),
+             REG_JNI(register_android_graphics_TextureLayer),
+             REG_JNI(register_android_graphics_Typeface),
++#if !defined(ANDRUNA)
+             REG_JNI(register_android_graphics_YuvImage),
++#endif
+             REG_JNI(register_android_graphics_animation_NativeInterpolatorFactory),
+             REG_JNI(register_android_graphics_animation_RenderNodeAnimator),
+             REG_JNI(register_android_graphics_drawable_AnimatedVectorDrawable),
+             REG_JNI(register_android_graphics_drawable_VectorDrawable),
+             REG_JNI(register_android_graphics_fonts_Font),
+             REG_JNI(register_android_graphics_fonts_FontFamily),
++#if !defined(ANDRUNA)
+             REG_JNI(register_android_graphics_pdf_PdfDocument),
++#endif
++#if !defined(ANDRUNA)
+             REG_JNI(register_android_graphics_pdf_PdfEditor),
++#endif
+             REG_JNI(register_android_graphics_text_MeasuredText),
+             REG_JNI(register_android_graphics_text_LineBreaker),
+             REG_JNI(register_android_graphics_text_TextShaper),
+@@ -191,9 +209,11 @@
+         // Preload GL driver if HWUI renders with GL backend.
+         eglGetDisplay(EGL_DEFAULT_DISPLAY);
+     } else {
++#if !defined(ANDRUNA)
+         // Preload Vulkan driver if HWUI renders with Vulkan backend.
+         uint32_t apiVersion;
+         vkEnumerateInstanceVersion(&apiVersion);
++#endif
+ 
+         if (Properties::initializeGlAlways()) {
+             // Even though HWUI is rendering with Vulkan, some apps still use
+--- a/libs/hwui/jni/android_graphics_HardwareRenderer.cpp
++++ b/libs/hwui/jni/android_graphics_HardwareRenderer.cpp
+@@ -35,8 +35,10 @@
+ #include <include/encode/SkPngEncoder.h>
+ #include <inttypes.h>
+ #include <log/log.h>
++#if !defined(ANDRUNA)
+ #include <media/NdkImage.h>
+ #include <media/NdkImageReader.h>
++#endif
+ #include <nativehelper/JNIPlatformHelp.h>
+ #ifdef __ANDROID__
+ #include <pipeline/skia/PersistentGraphicsCache.h>
+@@ -904,7 +906,7 @@
+ 
+ static jobject android_view_ThreadedRenderer_createHardwareBitmapFromRenderNode(JNIEnv* env,
+         jobject clazz, jlong renderNodePtr, jint jwidth, jint jheight) {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) && !defined(ANDRUNA)
+     RenderNode* renderNode = reinterpret_cast<RenderNode*>(renderNodePtr);
+     if (jwidth <= 0 || jheight <= 0) {
+         ALOGW("Invalid width %d or height %d", jwidth, jheight);
+--- a/libs/hwui/jni/Bitmap.cpp
++++ b/libs/hwui/jni/Bitmap.cpp
+@@ -39,6 +39,7 @@
+ #include "android/binder_parcel.h"
+ #endif
+ #include "android_nio_utils.h"
++#if !defined(ANDRUNA)
+ #include "perfetto/public/abi/track_event_abi.h"
+ #include "perfetto/public/producer.h"
+ #include "perfetto/public/protos/trace/track_event/track_event.pzc.h"
+@@ -46,6 +47,7 @@
+ #include "perfetto/public/te_macros.h"
+ #include "perfetto/public/track_event.h"
+ #include "trace_categories.h"
++#endif
+ 
+ #define DEBUG_PARCEL 0
+ 
+@@ -182,6 +184,19 @@
+ 
+ namespace bitmap {
+ 
++#if defined(ANDRUNA)
++// Andruna: the perfetto C SDK is not built, so there is no tracing session
++// to send bitmap track events to; they are not recorded, as when no session
++// enables the category.
++static void traceSliceBeginWithGlobalFlow(const char*, uint64_t, int64_t, int32_t, int32_t,
++                                          int32_t, int32_t, bool, int32_t, uint64_t) {}
++static void traceSliceBeginWithGlobalTerminatingFlow(const char*, uint64_t, int64_t, int32_t,
++                                                     int32_t, int32_t, int32_t, bool, int32_t,
++                                                     uint64_t) {}
++static void traceSliceBegin(const char*, uint64_t, int64_t, int32_t, int32_t, int32_t, int32_t,
++                            bool, int32_t) {}
++static void traceSliceEnd(void) {}
++#else
+ #define PROTO_FIELDS(size, width, height, density, config, is_mutable, pixel_storage_type,         \
+                      bitmap_id)                                                                    \
+     PERFETTO_TE_PROTO_FIELDS(PERFETTO_TE_PROTO_FIELD_NESTED(                                       \
+@@ -225,6 +240,7 @@
+ static void traceSliceEnd(void) {
+     PERFETTO_TE(tracing_perfetto::track_event_categories::bitmap, PERFETTO_TE_SLICE_END());
+ }
++#endif
+ 
+ // Assert that bitmap's SkAlphaType is consistent with isPremultiplied.
+ static void assert_premultiplied(const SkImageInfo& info, bool isPremultiplied) {
