@@ -473,7 +473,23 @@ internal static class Win
     /// <summary>Types a path into the file name box and presses the dialog's default button.</summary>
     public static void Choose(IntPtr dialog, string path)
     {
-        SendText(FileNameBox(dialog), WM_SETTEXT, IntPtr.Zero, path);
+        // The dialog may still fill in its suggested name after its window
+        // appears: set the text until it stays.
+        var box = FileNameBox(dialog);
+        for (var i = 0; i < 20; i++)
+        {
+            SendText(box, WM_SETTEXT, IntPtr.Zero, path);
+            Thread.Sleep(100);
+            if (Text(box) == path)
+            {
+                Thread.Sleep(200);
+                if (Text(box) == path)
+                {
+                    break;
+                }
+            }
+        }
+
         Send(Child(dialog, 1, "Button"), BM_CLICK, IntPtr.Zero, IntPtr.Zero);
     }
 
