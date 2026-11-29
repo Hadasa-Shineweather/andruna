@@ -87,6 +87,7 @@ Errors map to exceptions: Denied to `SecurityException`, NotFound to
 | `ClipboardService` | `clipboard`: setPrimaryClip, setPrimaryClipAsPackage, clearPrimaryClip, getPrimaryClip, getPrimaryClipDescription, hasPrimaryClip, hasClipboardText, add/removePrimaryClipChangedListener, getPrimaryClipSource (null), areClipboardAccessNotificationsEnabledForUser (false); a refused or failed call is an empty clipboard |
 | `BrokerProvider` | `org.andruna.documents` and `org.andruna.clipboard` as `IContentProvider`s from the activity manager's `getContentProvider`: openFile, openAssetFile, openTypedAssetFile, getType (DocQuery), getTypeAsync, getStreamTypes, `call` createDocument and deleteDocument; `query` and the rest throw `UnsupportedOperationException` and are counted (no `CursorWindow` natives) |
 | `Pickers` | `startActivity` with ACTION_OPEN_DOCUMENT, ACTION_GET_CONTENT, ACTION_CREATE_DOCUMENT, ACTION_OPEN_DOCUMENT_TREE: DocPick on a thread, then an `ActivityResultItem` to the calling activity (onPause, onActivityResult, onResume) |
+| `UriGrantsManagerService` | `uri_grants`: takePersistableUriPermission and releasePersistableUriPermission (DocPersist, documents authority only; others `SecurityException` as Android answers without a grant), getUriPermissions (DocPersisted, for `getPersistedUriPermissions`) |
 | `ActivityTaskManagerService.startActivity` | the pickers; other intents `START_INTENT_NOT_RESOLVED` (ActivityNotFoundException), counted |
 
 sysd (`Supervisor::connect_broker`) makes the pipe pair when it starts
@@ -126,8 +127,6 @@ Windows itself.
   server.
 - Document queries (`query`, so `DocumentFile` names and sizes) need the
   `CursorWindow` natives; `queryRoots` and `queryChildDocuments` with them.
-- `takePersistableUriPermission` and `getPersistedUriPermissions` (the
-  activity manager's URI grant methods) are not wired to DocPersist yet.
 - "Pasted from" notice (Android 12), the IME exception to the focus
   rule, RTF, Explorer file lists on the clipboard.
 - MediaStore, `ACTION_GET_CONTENT` with read-only grants, rename and

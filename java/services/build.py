@@ -53,6 +53,7 @@ INTERFACES = [
     "com.android.internal.app.IAppOpsService",
     "android.os.IUserManager",
     "android.content.IClipboard",
+    "android.app.IUriGrantsManager",
 ]
 # The phase 1 outputs (d8 and the boot jars); ANDRUNA_S1_OUT points to
 # another checkout's out/s1.
