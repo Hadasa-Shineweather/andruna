@@ -35,11 +35,11 @@ line to the running instance and exits.
 | `--app <package>` | The page of one installed app |
 | `--diagnostics <package>` | Diagnostics with that app selected (the crash dialog's "Report a problem") |
 | `--install <file>`, or a package file alone | The install dialog (the `.apk` file association) |
-| `--background` | No window: only the notification and crash bridge |
+| `--background` | No window: only the notification bridge and the system dialogs |
 | `--unregister` | Removes the Windows notification registration and exits (the uninstaller) |
 
 Without a window the manager keeps running while sysd runs, and exits when
-sysd is gone and no crash dialog is open
+sysd is gone and no system dialog is open
 ([ADR 0033](../docs/decisions/0033-manager-notification-bridge.md)).
 andruna-launch starts it with `--background` after it started an app.
 
@@ -89,7 +89,21 @@ andruna-launch starts it with `--background` after it started an app.
 - **Crash dialog** (P-23): when an app process ends abnormally, a small
   window says which app stopped and why (the runtime's reason, or the exit
   code explained), with "Open again", "Report a problem" (Diagnostics for
-  that app) and "Close".
+  that app) and "Close". It comes from sysd's dialog queue (below); only a
+  sysd without the queue makes the manager show it for the AppCrashed event.
+- **System dialogs** (P-22, P-23,
+  [ADR 0070](../docs/decisions/0070-system-dialogs-hosted-by-the-manager.md)):
+  `Dialogs/DialogPump` long-polls WaitDialog on a connection of its own and
+  reports the first frame and the user's choice on a second one (both
+  passive, so a background manager does not keep sysd running).
+  `Notifications/DialogPresenter` opens a window per dialog, centered over
+  the window in the foreground (the app). The runtime permission dialog
+  shows the app's icon and label and one question per permission group:
+  "While using the app", "Only this time", "Don't allow" for camera,
+  microphone and location, else "Allow", "Don't allow". Escape or the close
+  button answer "dismissed"; no button is the default. A background manager
+  builds one permission window at start without showing it, so the first
+  dialog does not pay for loading its code.
 
 Package and version strings inside Hebrew text are isolated as left to
 right (U+2066 ... U+2069) so they read correctly.
@@ -128,19 +142,24 @@ the client.
   Such a connection does not keep sysd running.
 - Requests an older sysd does not know are answered `UnknownRequest`; the
   pages then say "not available yet" for that feature.
+- System dialogs (WaitDialog, DialogShown, FinishDialog, 0x0020 range)
+  use two connections of their own; see "System dialogs" above.
 - Error responses keep their code; each code has a localized message
   (`ServiceMessages.ForError`). Unknown codes are failures.
 
 The codec is tested against the golden payloads the Rust encoder writes:
 `crates/andruna-ipc/tests/golden/v1.txt` (basics), `v1-pkg.txt` (package
-manager) and `v1-events.txt` (events and diagnostics). The test-only pipe
+manager), `v1-events.txt` (events and diagnostics) and `v1-dialogs.txt`
+(system dialogs). The test-only pipe
 server in `tests/` speaks the same protocol.
 
 If sysd does not answer and `andruna-sysd.exe` is next to the manager, the
 manager starts it (at most once every 10 s) and retries the connection for
-up to 3 s; in the background it never starts sysd. The architecture names
-Binder for the manager in the long run (02-architecture.md, IPC); this pipe
-is the bring-up channel.
+up to 3 s; in the background it never starts sysd. The manager stays on this pipe
+and does not use Binder
+([ADR 0069](../docs/decisions/0069-manager-talks-to-sysd-over-the-pipe.md)).
+sysd starts a background manager itself when it queues a dialog and none
+polls.
 
 ## Screenshots
 
@@ -149,13 +168,16 @@ session):
 
 - `ANDRUNA_MANAGER_SNAPSHOT=<file.png>` renders the main window, with an
   open dialog drawn over it, 5 s after start, then exits.
-  `ANDRUNA_MANAGER_SNAPSHOT_CRASH=<file.png>` does the same for a crash
-  dialog. Mica and the caption buttons are drawn by the system and are not
+  `ANDRUNA_MANAGER_SNAPSHOT_CRASH=<file.png>` and
+  `ANDRUNA_MANAGER_SNAPSHOT_DIALOG=<file.png>` do the same for a crash
+  dialog and a permission dialog. Mica and the caption buttons are drawn by the system and are not
   in the image.
 - `ANDRUNA_MANAGER_INSTANCE`, `ANDRUNA_MANAGER_ROOT` and
   `ANDRUNA_MANAGER_SETTINGS` point the manager at a development sysd
   instance (`andruna-sysd --instance <name> --root <dir>`), data tree and
-  settings file, so the user's Andruna is not touched.
+  settings file, so the user's Andruna is not touched. A Release build
+  made with `-p:AndrunaDevOverrides=true` reads them too (measurements of
+  an optimized build; never shipped).
 - `ANDRUNA_SCREENSHOTS=<folder> dotnet test ui/tests/Andruna.Manager.Tests
   --filter Screenshots` renders every page in Hebrew and English, light and
   dark, against the tests' fake sysd with demo apps (the only place the

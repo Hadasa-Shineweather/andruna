@@ -92,8 +92,8 @@ platform register and NDK code does not use it. This must be verified in
 | Between | Mechanism |
 | --- | --- |
 | App processes and sysd | Binder, implemented by `andruna-binder` over shared memory sections and wait-on-address style signaling |
-| Manager and sysd | Binder as well (the manager uses a small C# client library), so there is one IPC system |
-| Launcher and sysd | A named pipe with a minimal protocol (start package, focus window) |
+| Manager and sysd | The launcher's named-pipe protocol (`andruna-ipc`), extended with the manager's requests, events and system dialogs ([ADR 0069](../decisions/0069-manager-talks-to-sysd-over-the-pipe.md)); the manager is not a Binder peer |
+| Launcher and sysd | The same named pipe (start package, focus window) |
 
 ## Data on disk
 
