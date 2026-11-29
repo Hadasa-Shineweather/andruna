@@ -15,13 +15,8 @@
 # that pass now are removed, and failures that the missing providers hid are
 # listed under their own causes. The S1 runner has no expectations here.
 
-# --- lx-syscall (6) --------------------------------------------------
+# --- lx-syscall (1) --------------------------------------------------
 libcore.java.nio.file.LinuxFileSystemTest#dataFilestore | lx-syscall | no FileStore for /data: /data is not a mount of its own in andruna-app's tree (only /)
-libcore.java.nio.file.WatchServiceTest#test_cancel | lx-syscall | inotify: fewer events than expected in one poll (events arrive asynchronously, ms after the change)
-libcore.java.nio.file.WatchServiceTest#test_multipleKeys | lx-syscall | inotify: a stale ENTRY_MODIFY before ENTRY_DELETE (Windows repeats a modified entry when it updates its metadata; dropped since lx round 4, not yet measured)
-libcore.java.nio.file.WatchServiceTest#test_multipleServices | lx-syscall | inotify: a stale ENTRY_MODIFY before ENTRY_DELETE (Windows repeats a modified entry when it updates its metadata; dropped since lx round 4, not yet measured)
-libcore.java.nio.file.WatchServiceTest#test_removeTarget | lx-syscall | inotify: a stale ENTRY_MODIFY before ENTRY_DELETE (Windows repeats a modified entry when it updates its metadata; dropped since lx round 4, not yet measured)
-libcore.java.nio.file.WatchServiceTest#test_singleFile | lx-syscall | inotify: fewer events than expected in one poll, intermittent (passed in run 46232902528) (events arrive asynchronously, ms after the change)
 
 # --- bootclasspath (1) ------------------------------------------------
 libcore.java.util.PropertiesTest#storeToXml_withCharset_andBack | bootclasspath | no XML transformer (Xalan is not on the boot class path)

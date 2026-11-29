@@ -17,41 +17,40 @@ interpreter and the JIT. The harness is in [tests/libcore](../../../tests/libcor
 
 ## Round 4 of andruna-lx
 
-Branch `p1-lx-round4` at `26cc857` (lx round 4: inotify, file times,
-`statfs`, `FIONREAD`, mounts, internet sockets, memfd), CI
-`libcore-tests.yml` run 46230690984 (`windows-latest`, the farm's ART
-root and test jar). Before: run 46092071393 (main of round 3).
+Branch `p1-lx-round4` (lx round 4: inotify, file times, `statfs`,
+`FIONREAD`, mounts, internet sockets, memfd), CI `libcore-tests.yml` on
+`windows-latest` with the farm's ART root and test jar. Before: run
+46092071393 (round 3).
 
-| Mode | Before | After |
-| --- | --- | --- |
-| Interpreter | 3092 of 3146, 98.3% | **3111 of 3146, 98.9%** |
-| JIT | 3092 of 3146, 98.3% | **3111 of 3146, 98.9%** |
+| Mode | Before | `26cc857` (run 46230690984) | `fcb9500` (run 46234097307) |
+| --- | --- | --- | --- |
+| Interpreter | 3092 of 3146, 98.3% | 3111, 98.9% | **3118 of 3146, 99.1%** |
+| JIT | 3092 of 3146, 98.3% | 3111, 98.9% | **3118 of 3146, 99.1%** |
 
-Both modes agree test by test. 21 of the 29 `lx-syscall` tests pass now
-and their lines are removed from `expectations.txt`: inotify (`WatchService`
-registration, `test_singleDirectory`, `test_EventMask`, the six
-`LinuxPathTest#test_register` cases), file times (4), `/proc/mounts`
-(`rootFilestore`, `test_getFileStores`), `statvfs`, `FIONREAD` (2),
-`/dev/null`, and the `tcgetattr` `ENOTTY` cases. Two `triage` tests passed
-in both modes too (`OldFileWriterTest#test_handleEarlyEOFChar_2`,
-`OldThreadTest#test_yield`, timing); their lines stay.
+Both modes agree test by test, with no unexpected failure. 28 of the 29
+`lx-syscall` tests pass and their lines are removed from
+`expectations.txt`:
 
-The 8 left, with their causes:
+- inotify (14): `WatchService` registration, the six
+  `LinuxPathTest#test_register` cases, and `WatchServiceTest`
+  (`test_singleDirectory`, `test_EventMask`, `test_removeTarget`,
+  `test_multipleKeys`, `test_multipleServices`, `test_cancel`,
+  `test_singleFile`). The last five needed two changes after `26cc857`:
+  Windows reports a file as modified when it deletes it, and reports a
+  modified entry again when it updates the directory's copy of its
+  metadata; lx drops both (`inotify::tests::delete_is_not_reported_as_a_modification`,
+  `one_write_is_one_modification`).
+- File times (4), `/proc/mounts` (`rootFilestore`, `test_getFileStores`),
+  `statvfs`, `FIONREAD` (2), `/dev/null`, the `tcgetattr` `ENOTTY` cases (2).
+- Sockets (2, `InterruptedStreamTest` socket channels): they failed on
+  `localhost` (bionic's own resolver had no name server and no hosts
+  file); andruna-app now writes Android's `/system/etc/hosts` (ADR 0065).
 
-- `InterruptedStreamTest` socket channels (2): `localhost` did not
-  resolve. Without a netd client library bionic uses its own resolver,
-  which finds no name server; andruna-app now writes Android's
-  `/system/etc/hosts` (ADR 0065), not yet measured.
-- `WatchServiceTest#test_removeTarget`, `test_multipleKeys`,
-  `test_multipleServices`: Windows reports a deleted file as modified
-  before removing it; lx drops that event since `b18a53c`, not yet
-  measured here (`inotify::tests::delete_is_not_reported_as_a_modification`).
-- `WatchServiceTest#test_cancel`, `test_singleFile`: one poll returns
-  fewer events than the test expects; inotify events arrive a few
-  milliseconds after the change, where Linux queues them before the
-  system call returns.
-- `LinuxFileSystemTest#dataFilestore`: `/data` is not a mount of its own
-  in andruna-app's tree.
+Left: `LinuxFileSystemTest#dataFilestore` (`/data` is not a mount of its
+own in andruna-app's tree). Two `triage` tests passed in every run too
+(`OldFileWriterTest#test_handleEarlyEOFChar_2`, `OldThreadTest#test_yield`,
+timing); their lines stay. arm64: `art-arm64.yml` runs the same harness
+([ARM64](#arm64)); its round 4 run is in `lx-conformance.md`.
 
 ## How it is measured
 
