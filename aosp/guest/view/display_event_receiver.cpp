@@ -165,8 +165,9 @@ public:
             return fd;
         }
         mFd = fd;
+        // As DisplayEventDispatcher::initialize: a negative result fails.
         if (mLooper->addFd(mFd, 0, Looper::EVENT_INPUT, sp<LooperCallback>::fromExisting(this),
-                           nullptr) != 1) {
+                           nullptr) < 0) {
             close(mFd);
             mFd = -1;
             return -EINVAL;

@@ -134,6 +134,12 @@ fn choreographer_frames_follow_the_monitor() {
     drop(inherited);
     drop(app_end);
     c.attach_input(w, InputPublisher::new(comp_end)).unwrap();
+    // Display event connections go into the app's process.
+    c.set_app_process(
+        w,
+        std::os::windows::io::AsRawHandle::as_raw_handle(&child) as usize,
+    )
+    .unwrap();
     let drain = |r: Box<dyn std::io::Read + Send>| {
         std::thread::spawn(move || {
             let mut s = String::new();

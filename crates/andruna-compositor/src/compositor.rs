@@ -164,6 +164,7 @@ enum Cmd {
     SetSurfaceOrientation(WindowId, SurfaceId, Option<u32>),
     SetCaptionColor(WindowId, Option<u32>),
     SetActivity(WindowId, ActivitySpec),
+    SetAppProcess(WindowId, usize),
     SetTitle(WindowId, String),
     FirstFrame(WindowId),
     SetImeCaret(WindowId, Rect),
@@ -348,6 +349,15 @@ impl Compositor {
     /// which reports a configuration change when one results.
     pub fn set_activity(&self, w: WindowId, activity: ActivitySpec) -> io::Result<()> {
         self.send(Cmd::SetActivity(w, activity))
+    }
+
+    /// The window's app process (a handle with `PROCESS_DUP_HANDLE` the
+    /// caller keeps open while the app runs): handles the app asks for on
+    /// the window channel (display event connections, ADR 0087) are
+    /// duplicated into it. Also taken from the first surface or input
+    /// channel offered with a process.
+    pub fn set_app_process(&self, w: WindowId, process: usize) -> io::Result<()> {
+        self.send(Cmd::SetAppProcess(w, process))
     }
 
     pub fn set_caption_color(&self, w: WindowId, rgb: Option<u32>) -> io::Result<()> {
@@ -684,6 +694,9 @@ fn command(c: Cmd) {
                     let _ = s.gfx.commit();
                 }
             });
+        }
+        Cmd::SetAppProcess(w, process) => {
+            with_window(w, |_, win| win.app_process = Some(process));
         }
         Cmd::SetActivity(w, activity) => {
             let changed = with_window(w, |_, win| {
