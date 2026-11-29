@@ -248,7 +248,11 @@ fn one_write_is_one_modification() {
     std::thread::sleep(std::time::Duration::from_millis(200));
     ev.extend(read_events(fd, 0));
     let masks: Vec<u32> = ev.iter().map(|e| e.mask).collect();
-    assert_eq!(masks.iter().filter(|m| **m == IN_MODIFY).count(), 1, "{masks:x?}");
+    assert_eq!(
+        masks.iter().filter(|m| **m == IN_MODIFY).count(),
+        1,
+        "{masks:x?}"
+    );
     fs::close(fd).unwrap();
 }
 
