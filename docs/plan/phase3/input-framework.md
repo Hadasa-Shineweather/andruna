@@ -148,20 +148,55 @@ Release build, 190 key events one at a time after warm-up:
 | andruna_inputd start to `input` and `input_method` registered | 78 to 93 ms (release andruna-elf), 137 to 151 ms (debug) |
 | Message sizes | key 104 bytes, one-pointer motion 312 bytes, finished 24 bytes, timeline 32 bytes (Android's) |
 
-## The framework side (origin/p2-framework)
+## The framework side (branch p3-input-java)
 
-When libandroid_runtime grows its input JNI, it links `libinput.so` from
-stage input and registers, unmodified: `android_view_InputChannel.cpp`
-(the parcelled `InputChannelCore` carries the socket descriptor),
-`android_view_InputEventReceiver.cpp` and `android_view_InputEventSender.cpp`
-(InputConsumer on the app's Looper), `android_view_KeyEvent.cpp`,
-`android_view_MotionEvent.cpp`, `android_view_KeyCharacterMap.cpp`,
-`android_view_InputDevice.cpp`, `android_view_VelocityTracker.cpp`. The
-window manager's `IWindowSession.addToDisplay` then returns the
-compositor's `InputChannel` end in its reply (the descriptor travels
-through Binder as its pipe). `InputManagerGlobal` and
-`InputMethodManager` find `input` and `input_method` in servicemanager.
-
+- **Input natives in libandroid_runtime** (`aosp/modules/framework_natives.cmake`):
+  `android_view_InputChannel.cpp`, `android_view_InputEventReceiver.cpp`,
+  `android_view_InputEventSender.cpp`, `android_view_KeyEvent.cpp`,
+  `android_view_MotionEvent.cpp`, `android_view_KeyCharacterMap.cpp`,
+  `android_view_InputDevice.cpp`, `android_view_VelocityTracker.cpp`,
+  unmodified, registered when the system root has stage input's
+  `libinput.so` and its generated AIDL headers (`ANDRUNA_INPUT_HEADERS`).
+  libandroid_runtime links `libinput.so`, which is staged into the ART
+  root's `lib64`; the farm's framework stage now builds stage input (which
+  includes stage binder) before the framework. Two departures, each for a
+  library libandroid_runtime does not link: InputEventReceiver reads
+  HWUI's `FrameInfo.h` and `FrameMetricsObserver.h` header-only (searched
+  last, `-idirafter`), and MotionEvent's `AMatrix_getContents` (libhwui's)
+  is renamed to a lazy copy that finds it in `libhwui.so` on first use
+  (`aosp/guest/graphics/input_jni_matrix.cpp`, as ADR 0076 does for the
+  graphics natives).
+- **The InputChannel the app gets**: the window session returns an
+  `InputChannel` whose descriptor is the compositor's pipe. The system
+  server receives the pipe end as a handle and opens it as
+  `/dev/andruna-handle/<value>` (ADR 0089, a `SOCK_SEQPACKET` socket);
+  `java/services` `InputChannels.fromHandle` / `fromFd` wrap it in an
+  `InputChannel` by reading libinput's `InputChannelCore` parcel layout
+  (name, `ParcelFileDescriptor`, token) after the "initialized" flag, as
+  `InputChannel.readFromParcel` expects. Binder carries it to the app as
+  its pipe (andruna-binder-device), where `ViewRootImpl`'s
+  `WindowInputEventReceiver` reads it unmodified. Asking sysd for the
+  window's channel from `addToDisplay` is the window session's part
+  (branch p3-window-surfaces).
+- **Test in an app process** (`tests/framework/src/FrameworkInput.java`,
+  `cargo test -p andruna-app --test run framework_input`): the test is the
+  dispatcher (`InputChannelPublisher`); `andruna-app --framework
+  --adopt-handles` runs `FrameworkInput` with the app's end as an inherited
+  handle; the program builds the `InputChannel` as above and consumes it
+  with an `InputEventReceiver` on its Looper. Checked: focus; `KEYCODE_A`
+  down and up (scan code, device, source); a touch down and up with
+  `getX`/`getRawX` (window offset); a mouse hover; Escape; a finished
+  signal for every event. With libhwui's natives present the events also
+  go to a layout with a Button and an EditText: the tap clicks the button
+  (CLICK), and Hebrew text committed through the EditText's
+  `InputConnection` (where `IRemoteInputConnection.commitText` from
+  andruna_inputd ends, through `RemoteInputConnectionImpl`) is its text
+  (TEXT); `ANDRUNA_REQUIRE_VIEWS=1` makes their absence a failure.
+- **An Activity with a Button and an EditText through ViewRootImpl**
+  (addToDisplay's channel, the IME path from andruna_inputd over Binder)
+  needs activities with a window: onResume on the framework build
+  (docs/plan/phase2/headless-activity.md) and the window session's
+  surface and channel (phase 3).
 ## Not done in this round
 
 - **`EditorInfo`** is skipped (the connection is found from the end of
@@ -171,10 +206,10 @@ through Binder as its pipe). `InputManagerGlobal` and
   after the text; the caret position the IME reports needs a
   `setSelection` with the editor's absolute composition start.
 - **The InputChannel handed to the app**: sysd creates it on request
-  (`WindowManager::input_channel`), but nothing in the app asks yet; the
-  framework's window session (`IWindowSession.addToDisplay`) is the
-  caller, and until it exists apps keep getting input on the window
-  channel.
+  (`WindowManager::input_channel`) and the system server can wrap a
+  passed pipe (`InputChannels`, above); `addToDisplay` asking sysd for
+  it is the window session's work. Until then apps keep getting input on
+  the window channel.
 - **Pointer icons** (`setPointerIcon` answers false), the installed
   input method queries of `InputMethodManager`, and starting
   andruna_inputd off sysd's start-up path (it is started serially after
