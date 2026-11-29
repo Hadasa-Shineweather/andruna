@@ -148,7 +148,13 @@ public class FrameworkBasics {
             view.close();
             shm.close();
         } catch (RuntimeException e) {
-            check("ApplicationSharedMemory", false, e);
+            if (String.valueOf(e.getMessage()).startsWith("Failed to create ashmem")) {
+                // The guest kernel has no memfd or ashmem yet (lx): reported,
+                // not counted, until it does.
+                System.out.println("SKIP ApplicationSharedMemory: " + e.getMessage());
+            } else {
+                check("ApplicationSharedMemory", false, e);
+            }
         }
 
         // Where the framework's code runs from: the file holding the AOT code

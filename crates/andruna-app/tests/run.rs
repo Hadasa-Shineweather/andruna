@@ -369,13 +369,19 @@ fn framework_basics(mode: &str, extra: &[&str]) -> Option<Out> {
         "RuntimeInit http.agent",
         "MimeTypeMap png",
         "Process.setArgV0",
-        "ApplicationSharedMemory",
     ] {
         assert!(
             o.stdout.contains(&format!("PASS {check}")),
             "{check} passes"
         );
     }
+    // ApplicationSharedMemory needs memfd or ashmem from lx; without them
+    // the program reports it as skipped.
+    assert!(
+        o.stdout.contains("PASS ApplicationSharedMemory")
+            || o.stdout
+                .contains("SKIP ApplicationSharedMemory: Failed to create ashmem")
+    );
     assert!(o.stdout.contains("ALL PASSED"));
     assert_eq!(o.code, 0);
     // android.util.Log reaches the logd stand-in (W and above on stderr).

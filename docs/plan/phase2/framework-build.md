@@ -152,13 +152,12 @@ matters (next steps).
 `framework_basics_with_the_jit_and_the_boot_image` and
 `framework_basics_ahead_of_time_with_the_framework_boot_image`.
 
-State on 2026-11-29 (x64, the farm's ART root): with andruna-app built
-before lx's memfd and ashmem support (main before 5d9e5d1), every check
-passes except ApplicationSharedMemory ("Failed to create ashmem", which
-that lx did not have). With andruna-app on current main, ART hangs after
-VM creation under the framework in every mode, and dalvikvm under the JIT
-too (reported; the fix belongs to lx), so the framework tests fail there
-until that is fixed.
+State on 2026-11-29 (x64, the farm's ART root, main at b6c2e9d): the
+three tests pass, 12 of 12 integration tests of andruna-app pass.
+ApplicationSharedMemory is reported as skipped ("Failed to create
+ashmem") because lx has no memfd or ashmem yet; the test accepts a pass
+or that skip, and the check becomes a pass when lx's memfd support is on
+main (it was merged once and reverted after a hang under the JIT).
 Each runs `tests/framework/src/FrameworkBasics.java` under
 `andruna-app --framework`: SystemClock.uptimeMillis and elapsedRealtime,
 SystemProperties.get/getInt (`ro.build.version.sdk` = 37) and a missing
@@ -172,7 +171,7 @@ default uncaught exception handler (RuntimeInit$KillApplicationHandler)
 and http.agent, MimeTypeMap (png is image/png), Process.myPid, setArgV0,
 getThreadPriority, getElapsedCpuTime and getTotalMemory, and
 ApplicationSharedMemory (create, a value written and read back through a
-read-only descriptor). The program also prints the
+read-only descriptor; skipped while lx has no memfd or ashmem). The program also prints the
 file that holds the AOT code of Handler.dispatchMessage (VMDebug): "none"
 in the interpreter without an image, and
 `/system/framework/x86_64/boot-framework.oat` under the JIT and in AOT
