@@ -15,6 +15,7 @@
 //!   activities, permissions).
 //! - [`sig`]: APK signature verification (schemes v1, v2, v3, v3.1).
 //! - [`icon`]: the launcher icon rendered to `.ico` and `.png`.
+//! - [`tree`]: file moves between directories (the install swap).
 //! - `sys`: Windows API wrappers; all `unsafe` code of the crate.
 
 pub mod apk;
@@ -30,6 +31,7 @@ pub mod manifest;
 pub mod sig;
 pub mod store;
 pub mod sys;
+pub mod tree;
 pub mod zip;
 
 #[cfg(feature = "testkit")]

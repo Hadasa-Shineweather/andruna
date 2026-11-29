@@ -149,7 +149,8 @@ pub fn install(ctx: &Context, raw: &[String]) -> Response {
         Err(r) => return *r,
     };
     info!("install_started", apks = paths.len());
-    match ctx.store.install(&paths) {
+    let running = |p: &str| ctx.supervisor.host_pid(p).is_some();
+    match ctx.store.install_unless_running(&paths, &running) {
         Ok(r) => {
             for w in &r.warnings {
                 warn!("install_warning", package = r.record.package, detail = w);
@@ -161,7 +162,9 @@ pub fn install(ctx: &Context, raw: &[String]) -> Response {
                 updated = r.updated,
                 compile = r.compile.as_str(),
                 compile_detail = r.compile.message(),
-                shortcuts = r.shortcuts
+                shortcuts = r.shortcuts,
+                total_ms = format!("{:.1}", r.timings.total().as_secs_f64() * 1000.0),
+                steps_ms = r.timings.summary()
             );
             Response::Installed(InstallOutcome {
                 package: r.record.package.clone(),
@@ -205,9 +208,15 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
             format!("{package} is running; close it first"),
         );
     }
+    let started = std::time::Instant::now();
     match ctx.store.uninstall(package, keep_data) {
         Ok(_) => {
-            info!("uninstalled", package = package, keep_data = keep_data);
+            info!(
+                "uninstalled",
+                package = package,
+                keep_data = keep_data,
+                ms = format!("{:.1}", started.elapsed().as_secs_f64() * 1000.0)
+            );
             // Android revokes an uninstalled app's URI grants.
             ctx.supervisor.documents().forget_package(package);
             Response::Uninstalled

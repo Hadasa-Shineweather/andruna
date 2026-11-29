@@ -140,7 +140,10 @@ Editor run directly takes 0.8 s, and the time is spent before
 `appcontainer_profile` in sysd's log. This is the slow directory operation
 already seen in docs/plan/phase2/pkg.md (newly written files and renames,
 most likely scanned by the antivirus; the data root was inside the
-repository checkout). Not diagnosed further here.
+repository checkout). Diagnosed and fixed on branch `p4-pkg-perf`: the
+rename of the staging directory was held for 60 s; installs now move
+files instead and take 0.3 to 1.8 s here
+([pkg.md](../phase2/pkg.md#install-time-no-directory-renames-2026-11-29-branch-p4-pkg-perf)).
 
 **CI** ([run 46241853260](https://github.com/abaye123/andruna/actions/runs/46241853260),
 windows-latest): the same result for all 14 apps (fetched, inspected,
