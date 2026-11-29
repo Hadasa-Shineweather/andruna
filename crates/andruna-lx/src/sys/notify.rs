@@ -25,6 +25,7 @@ pub struct Change {
     pub name: Vec<u16>,
     pub attributes: u32,
     pub write_time: i64,
+    pub size: i64,
 }
 
 /// What a wait for changes ended with.
@@ -164,6 +165,7 @@ fn parse(buf: &[u64], len: usize) -> Vec<Change> {
             name,
             attributes: rec.FileAttributes,
             write_time: rec.LastModificationTime,
+            size: rec.FileSize,
         });
         if rec.NextEntryOffset == 0 {
             break;
