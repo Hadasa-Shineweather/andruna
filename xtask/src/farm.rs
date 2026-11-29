@@ -392,6 +392,7 @@ pub const STAGES: &[Stage] = &[
             "system/incremental_delivery",
             "system/libhwbinder",
             "system/libprocinfo",
+            "system/memory/libmeminfo",
             "system/server_configurable_flags",
             "system/timezone",
             "system/unwinding",
