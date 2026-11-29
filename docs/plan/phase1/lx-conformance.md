@@ -47,8 +47,17 @@ branch (after):
 | libbase (367 tests) | 324 pass, 27 fail, 16 end the process | 324 pass, 27 fail, 16 end the process |
 | bionic tests (1327 listed, 34 death tests excluded) | 1194 pass, 68 fail, 13 skipped, 13 end the process | 1194 pass, 68 fail, 13 skipped, 13 end the process |
 
-The same tests pass, fail and end the process (the failing and ending
-lists equal round 3's, above). The suites exercise little of what this
+CI, `art-arm64.yml` run 46230688210 (branch at `26cc857`, the farm's
+guest objects; `windows-11-arm` Cobalt 100 and `windows-latest`, 4 logical
+processors each):
+
+| Suite | x64 (`windows-latest`) | arm64 (`windows-11-arm`) |
+| --- | --- | --- |
+| libbase (367 tests) | 324 pass, 27 fail, 16 end the process | 324 pass, 27 fail, 16 end the process |
+| bionic tests (34 death tests excluded) | 1327 listed: 1194 pass, 68 fail, 13 skipped, 13 end the process | 1329 listed: 1194 pass, 68 fail, 15 skipped, 13 end the process |
+
+The same tests pass, fail and end the process as in round 3 on both
+architectures (the failing and ending lists equal round 3's, above). The suites exercise little of what this
 round adds (inotify, sockets other than `AF_UNIX`, memfd); the lx unit
 tests and the libcore tests cover it ([libcore-tests.md](libcore-tests.md),
 round 4). The "before" column is round 3's record: a local "before" run
@@ -58,10 +67,11 @@ another agent's build used the machine, so it is not a measurement.
 **`time.timer_create_SIGEV_SIGNAL`.** Cause found and fixed (below). The
 POSIX timer tests (`timer_create_SIGEV_SIGNAL`, `_NULL`, `timer_settime_*`,
 `timer_create_multiple`, `timer_disarm_terminates`, `timer_delete_*`) run
-100 times in one process (`--gtest_repeat=100`): x64 laptop 100 of 100
-before and after (the race does not show on this machine); the arm64 CI
-job "Timer tests repeated" in `art-arm64.yml` runs the same on
-`windows-11-arm` and x64.
+100 times in one process (`--gtest_repeat=100`, step "Timer tests
+repeated" of `art-arm64.yml`): **100 of 100 on arm64** and 100 of 100 on
+x64 in run 46230688210, where round 3 saw the test fail in 1 of 3 arm64
+suite runs. On the x64 laptop 100 of 100 before and after (the race does
+not show on that machine).
 
 ### What lx gained in round 4
 
