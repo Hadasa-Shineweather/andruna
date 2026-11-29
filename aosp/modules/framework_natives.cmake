@@ -96,6 +96,9 @@ set(ANDRUNA_FRAMEWORK_JNI
   # android.os.GraphicsEnvironment (layers, ANGLE, the GPU stats sent to
   # the gpu service when it runs), on libgraphicsenv below.
   "android_os_GraphicsEnvironment.cpp"    register_android_os_GraphicsEnvironment
+  # Activity.getDlWarning (performStart), ActivityThread's malloc controls.
+  "android_app_Activity.cpp"              register_android_app_Activity
+  "android_app_ActivityThread.cpp"        register_android_app_ActivityThread
 )
 set(_srcs)
 set(_inc "${CMAKE_CURRENT_BINARY_DIR}/gen/andruna_reg_jni")
