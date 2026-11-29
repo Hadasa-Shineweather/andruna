@@ -449,7 +449,7 @@ fn framework_program(dex: &str) -> Option<(PathBuf, PathBuf)> {
 /// The system server's configuration change decisions (ADR 0088) on the
 /// framework's Configuration, ActivityInfo and SizeConfigurationBuckets.
 #[test]
-fn configuration_changes_decide_relaunch_or_on_configuration_changed() {
+fn framework_configuration_changes_decide_relaunch_or_on_configuration_changed() {
     let Some((root, dex)) = framework_program("configchangescheck.dex") else {
         return;
     };
