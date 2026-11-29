@@ -28,6 +28,8 @@ import org.andruna.server.gen.UnsupportedIActivityManager;
 import java.io.FileDescriptor;
 import java.io.IOException;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * {@code activity}: app processes attach here. On attachApplication the
@@ -36,8 +38,9 @@ import java.util.Collections;
  * and given its activity ({@link ActivityTaskManagerService#launch}).
  *
  * <p>Implemented: attachApplication, finishAttachApplication,
- * getContentProvider (the settings provider; other authorities have no
- * provider: null, as for an authority nothing provides), refContentProvider,
+ * getContentProvider (the settings provider and the providers of sysd's
+ * data, {@link BrokerProvider}; other authorities have no provider: null,
+ * as for an authority nothing provides), refContentProvider,
  * removeContentProvider, checkPermission, handleApplicationCrash (logged; the
  * app's handler then ends its process), handleApplicationWtf (not fatal),
  * getCurrentUserId, setRenderThread. Other methods: Android's unsupported
@@ -51,6 +54,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     private final Packages mPackages;
     private final ActivityTaskManagerService mAtm;
     private final SettingsProvider mSettings;
+    private final Map<String, BrokerProvider> mBrokerProviders = new HashMap<>();
     private final Coverage mCoverage;
     private final FileDescriptor mSharedMemoryFd;
 
@@ -82,6 +86,11 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
 
     public Coverage coverage() {
         return mCoverage;
+    }
+
+    /** Serves {@code p} for its authority. */
+    public void addProvider(BrokerProvider p) {
+        mBrokerProviders.put(p.authority(), p);
     }
 
     @Override
@@ -155,6 +164,10 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             String callingPackage, String name, int userId, boolean stable) {
         if (SettingsProvider.AUTHORITY.equals(name)) {
             return mSettings.holder();
+        }
+        BrokerProvider p = mBrokerProviders.get(name);
+        if (p != null) {
+            return p.holder();
         }
         return null;
     }

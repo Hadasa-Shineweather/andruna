@@ -1,0 +1,298 @@
+package org.andruna.server;
+
+import android.os.Binder;
+import android.os.ParcelFileDescriptor;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.util.Slog;
+
+import java.io.FileDescriptor;
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+
+/**
+ * The system server's end of the broker channel to sysd (ADR 0073, ADR
+ * 0074): one sequenced-packet socket, calls written by any Binder thread
+ * (one writer at a time, so the parts of a message stay together), replies
+ * matched to their call by sequence number on a reader thread, sysd's
+ * notices (sequence 0) handed to a listener.
+ *
+ * <p>sysd duplicates the channel's pipe end into this process and names it
+ * on the control channel ({@code broker <handle>}); the end is opened as
+ * {@code /dev/andruna-handle/<handle>} (ADR 0089). File handles in replies
+ * are opened the same way ({@link #adopt}).
+ */
+public final class Broker {
+    private static final String TAG = "AndrunaBroker";
+    /** The directory of handles sysd passed (andruna-lx handles.rs). */
+    public static final String HANDLE_DIR = "/dev/andruna-handle/";
+    /** How long a clipboard or document call may take. */
+    public static final long CALL_TIMEOUT_MS = 15_000;
+
+    private static final Object sLock = new Object();
+    private static Broker sInstance;
+
+    private final FileDescriptor mFd;
+    private final Object mWriteLock = new Object();
+    private final Map<Long, BrokerCodec.Message[]> mPending = new HashMap<>();
+    private long mNextSeq = 1;
+    private boolean mClosed;
+    private volatile Consumer<BrokerCodec.Message> mNotices;
+
+    private Broker(FileDescriptor fd) {
+        mFd = fd;
+    }
+
+    /** Connects to the channel sysd passed as {@code handle}. */
+    public static Broker connect(long handle) throws IOException {
+        FileDescriptor fd = openHandle(handle, OsConstants.O_RDWR);
+        Broker b = new Broker(fd);
+        Thread t = new Thread(b::readLoop, "andruna-broker");
+        t.setDaemon(true);
+        t.start();
+        synchronized (sLock) {
+            Broker old = sInstance;
+            sInstance = b;
+            sLock.notifyAll();
+            if (old != null) {
+                old.close();
+            }
+        }
+        Slog.i(TAG, "broker channel connected");
+        return b;
+    }
+
+    /**
+     * The channel; waits up to {@code waitMs} for sysd's control line.
+     * Null when there is none (a system server without sysd's broker).
+     */
+    public static Broker get(long waitMs) {
+        long end = System.currentTimeMillis() + waitMs;
+        synchronized (sLock) {
+            while (sInstance == null && System.currentTimeMillis() < end) {
+                try {
+                    sLock.wait(Math.max(1, end - System.currentTimeMillis()));
+                } catch (InterruptedException e) {
+                    break;
+                }
+            }
+            return sInstance;
+        }
+    }
+
+    /** Opens a handle sysd duplicated into this process (ADR 0089). */
+    static FileDescriptor openHandle(long handle, int flags) throws IOException {
+        if (handle <= 0) {
+            throw new IOException("no handle");
+        }
+        try {
+            return Os.open(HANDLE_DIR + handle, flags | OsConstants.O_CLOEXEC, 0);
+        } catch (ErrnoException e) {
+            throw new IOException("cannot adopt handle " + handle + ": " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * A {@link ParcelFileDescriptor} for a file handle in a reply, with the
+     * access of {@code mode} ({@code ParcelFileDescriptor.parseMode}'s
+     * modes; sysd already opened, truncated or created the file).
+     */
+    public static ParcelFileDescriptor adopt(BrokerCodec.Message reply, String mode)
+            throws IOException {
+        int m = ParcelFileDescriptor.parseMode(mode);
+        int acc = m & ParcelFileDescriptor.MODE_READ_WRITE;
+        int flags = acc == ParcelFileDescriptor.MODE_READ_WRITE ? OsConstants.O_RDWR
+                : acc == ParcelFileDescriptor.MODE_WRITE_ONLY ? OsConstants.O_WRONLY
+                : OsConstants.O_RDONLY;
+        if ((m & ParcelFileDescriptor.MODE_APPEND) != 0) {
+            flags |= OsConstants.O_APPEND;
+        }
+        return new ParcelFileDescriptor(openHandle(reply.handle, flags));
+    }
+
+    public void setNoticeListener(Consumer<BrokerCodec.Message> l) {
+        mNotices = l;
+    }
+
+    /** The caller of the current Binder call, for a call to sysd. */
+    public static BrokerCodec.Caller caller(Control control, String callingPackage) {
+        int uid = Binder.getCallingUid();
+        List<Control.Pkg> pkgs = control.packagesForUid(uid);
+        if (callingPackage != null) {
+            for (Control.Pkg p : pkgs) {
+                if (p.name.equals(callingPackage)) {
+                    return new BrokerCodec.Caller(uid, callingPackage);
+                }
+            }
+            // As Android's services: a package the caller does not run as.
+            throw new SecurityException("uid " + uid + " is not " + callingPackage);
+        }
+        if (pkgs.isEmpty()) {
+            throw new SecurityException("uid " + uid + " has no package");
+        }
+        return new BrokerCodec.Caller(uid, pkgs.get(0).name);
+    }
+
+    /**
+     * Sends {@code call} and waits for its reply ({@code timeoutMs} 0: no
+     * limit, for pickers that wait for the user). An error reply is thrown
+     * as its exception.
+     */
+    public BrokerCodec.Message call(BrokerCodec.Message call, long timeoutMs) throws IOException {
+        BrokerCodec.Message[] slot = new BrokerCodec.Message[1];
+        long seq;
+        synchronized (mPending) {
+            if (mClosed) {
+                throw new IOException("the broker channel is closed");
+            }
+            seq = mNextSeq++;
+            if (mNextSeq > 0xFFFFFFFFL) {
+                mNextSeq = 1;
+            }
+            mPending.put(seq, slot);
+        }
+        try {
+            write(BrokerCodec.parts(call.kind, seq, BrokerCodec.body(call)));
+            long end = System.currentTimeMillis() + timeoutMs;
+            synchronized (slot) {
+                while (slot[0] == null) {
+                    long left = timeoutMs == 0 ? 0 : end - System.currentTimeMillis();
+                    if (timeoutMs != 0 && left <= 0) {
+                        throw new IOException("sysd did not answer in " + timeoutMs + " ms");
+                    }
+                    synchronized (mPending) {
+                        if (mClosed && slot[0] == null) {
+                            throw new IOException("the broker channel closed");
+                        }
+                    }
+                    try {
+                        slot.wait(timeoutMs == 0 ? 1000 : Math.min(left, 1000));
+                    } catch (InterruptedException e) {
+                        throw new IOException("interrupted");
+                    }
+                }
+            }
+        } finally {
+            synchronized (mPending) {
+                mPending.remove(seq);
+            }
+        }
+        BrokerCodec.Message r = slot[0];
+        if (r.kind == BrokerCodec.ERROR) {
+            throw exception(r);
+        }
+        return r;
+    }
+
+    /** The exception of an error reply, as crates/andruna-ipc names it. */
+    static IOException exception(BrokerCodec.Message r) {
+        String m = r.errorMessage;
+        switch (r.errorCode) {
+            case BrokerCodec.E_DENIED:
+                throw new SecurityException(m);
+            case BrokerCodec.E_NOT_FOUND:
+                return new FileNotFoundException(m);
+            case BrokerCodec.E_INVALID:
+                throw new IllegalArgumentException(m);
+            case BrokerCodec.E_UNSUPPORTED:
+                throw new UnsupportedOperationException(m);
+            case BrokerCodec.E_NO_DIALOG_HOST:
+                return new NoDialogHostException(m);
+            default:
+                return new IOException(m);
+        }
+    }
+
+    /** No manager runs to show the picker. */
+    public static final class NoDialogHostException extends IOException {
+        NoDialogHostException(String m) {
+            super(m);
+        }
+    }
+
+    private void write(List<byte[]> parts) throws IOException {
+        synchronized (mWriteLock) {
+            for (byte[] p : parts) {
+                try {
+                    int n = Os.write(mFd, p, 0, p.length);
+                    if (n != p.length) {
+                        throw new IOException("short write on the broker channel");
+                    }
+                } catch (ErrnoException e) {
+                    throw new IOException("broker channel: " + e.getMessage(), e);
+                }
+            }
+        }
+    }
+
+    private void readLoop() {
+        byte[] buf = new byte[BrokerCodec.PART_HEADER + BrokerCodec.PART_BODY + 4096];
+        BrokerCodec.Assembler asm = new BrokerCodec.Assembler();
+        while (true) {
+            int n;
+            try {
+                n = Os.read(mFd, buf, 0, buf.length);
+            } catch (ErrnoException | java.io.InterruptedIOException e) {
+                if (e instanceof ErrnoException ee && ee.errno == OsConstants.EINTR) {
+                    continue;
+                }
+                Slog.w(TAG, "broker channel read failed", e);
+                break;
+            }
+            if (n <= 0) {
+                break;
+            }
+            BrokerCodec.Message m;
+            try {
+                m = asm.push(buf, n);
+            } catch (BrokerCodec.DecodeException e) {
+                Slog.w(TAG, "bad broker message: " + e.getMessage());
+                continue;
+            }
+            if (m == null) {
+                continue;
+            }
+            if (m.seq == 0) {
+                Consumer<BrokerCodec.Message> l = mNotices;
+                if (l != null) {
+                    try {
+                        l.accept(m);
+                    } catch (RuntimeException e) {
+                        Slog.w(TAG, "notice listener failed", e);
+                    }
+                }
+                continue;
+            }
+            BrokerCodec.Message[] slot;
+            synchronized (mPending) {
+                slot = mPending.get(m.seq);
+            }
+            if (slot == null) {
+                Slog.w(TAG, "reply to no call (seq " + m.seq + ")");
+                continue;
+            }
+            synchronized (slot) {
+                slot[0] = m;
+                slot.notifyAll();
+            }
+        }
+        Slog.i(TAG, "broker channel closed");
+        close();
+    }
+
+    private void close() {
+        synchronized (mPending) {
+            mClosed = true;
+            for (BrokerCodec.Message[] slot : mPending.values()) {
+                synchronized (slot) {
+                    slot.notifyAll();
+                }
+            }
+        }
+    }
+}

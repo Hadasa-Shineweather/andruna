@@ -1,0 +1,285 @@
+//! Golden parts of the broker channel (`andruna_ipc::broker`), in
+//! `tests/golden/v1-broker.txt`. The system server's Java codec
+//! (`java/services/src/org/andruna/server/broker/BrokerCodec.java`) is
+//! tested against the same file (`python java/services/build.py --test`).
+//! `ANDRUNA_BLESS=1 cargo test -p andruna-ipc --test golden_broker`
+//! rewrites it after an intended change.
+
+use andruna_ipc::broker::{
+    Call, Caller, Clip, ClipImage, ClipItem, DocumentInfo, ErrorCode, Grant, Message, Notice,
+    PickAction, Reply, decode_single, doc_flags,
+};
+
+const PATH: &str = "tests/golden/v1-broker.txt";
+
+fn app() -> Caller {
+    Caller {
+        uid: 10_042,
+        package: "com.example.notes".into(),
+    }
+}
+
+fn clip() -> Clip {
+    Clip {
+        label: "\u{5e7}\u{5d9}\u{5e9}\u{5d5}\u{5e8}".into(),
+        mime_types: vec!["text/plain".into(), "text/html".into()],
+        sensitive: true,
+        timestamp_ms: 1_795_000_000_000,
+        source: "com.example.notes".into(),
+        items: vec![
+            ClipItem {
+                text: Some("\u{5e9}\u{5dc}\u{5d5}\u{5dd} world".into()),
+                html: Some("<b>\u{5e9}\u{5dc}\u{5d5}\u{5dd}</b>".into()),
+                uri: None,
+                image: None,
+            },
+            ClipItem {
+                text: None,
+                html: None,
+                uri: Some("content://org.andruna.clipboard/image/7".into()),
+                image: Some(ClipImage {
+                    mime_type: "image/png".into(),
+                    bytes: vec![0x89, b'P', b'N', b'G'],
+                }),
+            },
+        ],
+    }
+}
+
+fn messages() -> Vec<(&'static str, u32, Message)> {
+    let c = app();
+    vec![
+        (
+            "call.clip_set",
+            1,
+            Message::Call(Call::ClipSet {
+                caller: c.clone(),
+                clip: clip(),
+            }),
+        ),
+        (
+            "call.clip_get",
+            2,
+            Message::Call(Call::ClipGet { caller: c.clone() }),
+        ),
+        (
+            "call.clip_description",
+            3,
+            Message::Call(Call::ClipDescription { caller: c.clone() }),
+        ),
+        (
+            "call.clip_has",
+            4,
+            Message::Call(Call::ClipHas { caller: c.clone() }),
+        ),
+        (
+            "call.clip_clear",
+            5,
+            Message::Call(Call::ClipClear { caller: c.clone() }),
+        ),
+        (
+            "call.clip_watch",
+            6,
+            Message::Call(Call::ClipWatch {
+                caller: c.clone(),
+                on: true,
+            }),
+        ),
+        (
+            "call.clip_open",
+            7,
+            Message::Call(Call::ClipOpen {
+                caller: c.clone(),
+                uri: "content://org.andruna.clipboard/image/7".into(),
+            }),
+        ),
+        (
+            "call.doc_pick",
+            8,
+            Message::Call(Call::DocPick {
+                caller: c.clone(),
+                action: PickAction::Create,
+                mime_types: vec!["text/plain".into()],
+                multiple: false,
+                suggested_name: "\u{5d3}\u{5d5}\u{5d7}.txt".into(),
+                initial_uri: String::new(),
+            }),
+        ),
+        (
+            "call.doc_pick_tree",
+            9,
+            Message::Call(Call::DocPick {
+                caller: c.clone(),
+                action: PickAction::OpenTree,
+                mime_types: vec![],
+                multiple: false,
+                suggested_name: String::new(),
+                initial_uri: "content://org.andruna.documents/tree/ab".into(),
+            }),
+        ),
+        (
+            "call.doc_open",
+            10,
+            Message::Call(Call::DocOpen {
+                caller: c.clone(),
+                uri: "content://org.andruna.documents/document/ab".into(),
+                mode: "rw".into(),
+            }),
+        ),
+        (
+            "call.doc_query",
+            11,
+            Message::Call(Call::DocQuery {
+                caller: c.clone(),
+                uri: "u".into(),
+            }),
+        ),
+        (
+            "call.doc_children",
+            12,
+            Message::Call(Call::DocChildren {
+                caller: c.clone(),
+                uri: "u".into(),
+            }),
+        ),
+        (
+            "call.doc_create",
+            13,
+            Message::Call(Call::DocCreate {
+                caller: c.clone(),
+                parent_uri: "u".into(),
+                mime_type: "text/plain".into(),
+                display_name: "b.txt".into(),
+            }),
+        ),
+        (
+            "call.doc_delete",
+            14,
+            Message::Call(Call::DocDelete {
+                caller: c.clone(),
+                uri: "u".into(),
+            }),
+        ),
+        (
+            "call.doc_persist",
+            15,
+            Message::Call(Call::DocPersist {
+                caller: c.clone(),
+                uri: "u".into(),
+                take: false,
+            }),
+        ),
+        (
+            "call.doc_persisted",
+            16,
+            Message::Call(Call::DocPersisted { caller: c.clone() }),
+        ),
+        ("reply.done", 17, Message::Reply(Reply::Done)),
+        ("reply.clip", 18, Message::Reply(Reply::Clip(Some(clip())))),
+        ("reply.clip_none", 19, Message::Reply(Reply::Clip(None))),
+        (
+            "reply.has",
+            20,
+            Message::Reply(Reply::Has {
+                has_clip: true,
+                has_text: false,
+            }),
+        ),
+        (
+            "reply.handle",
+            21,
+            Message::Reply(Reply::Handle {
+                handle: 0x1A4,
+                size: 12,
+            }),
+        ),
+        (
+            "reply.docs",
+            22,
+            Message::Reply(Reply::Docs(vec![
+                DocumentInfo {
+                    uri: "content://org.andruna.documents/tree/ab/document/ab%2Fc.txt".into(),
+                    document_id: "ab/c.txt".into(),
+                    display_name: "c.txt".into(),
+                    mime_type: "text/plain".into(),
+                    size: 3,
+                    last_modified_ms: 1_795_000_000_123,
+                    flags: doc_flags::SUPPORTS_WRITE | doc_flags::SUPPORTS_DELETE,
+                },
+                DocumentInfo {
+                    uri: "content://org.andruna.documents/tree/ab".into(),
+                    document_id: "ab".into(),
+                    display_name: "\u{5de}\u{5e1}\u{5de}\u{5db}\u{5d9}\u{5dd}".into(),
+                    mime_type: "vnd.android.document/directory".into(),
+                    size: 0,
+                    last_modified_ms: -1,
+                    flags: doc_flags::DIR_SUPPORTS_CREATE,
+                },
+            ])),
+        ),
+        (
+            "reply.grants",
+            23,
+            Message::Reply(Reply::Grants(vec![Grant {
+                uri: "u".into(),
+                read: true,
+                write: false,
+                persisted_ms: 9,
+            }])),
+        ),
+        (
+            "reply.error",
+            24,
+            Message::Reply(Reply::error(ErrorCode::Denied, "no grant")),
+        ),
+        (
+            "notice.clip_changed",
+            0,
+            Message::Notice(Notice::ClipChanged {
+                callers: vec![
+                    c,
+                    Caller {
+                        uid: 10_050,
+                        package: "org.example.b".into(),
+                    },
+                ],
+            }),
+        ),
+    ]
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn render() -> String {
+    let mut s = String::from(
+        "# Golden parts of the broker channel, version 1 (crates/andruna-ipc/src/broker.rs).\n\
+         # <name> <seq> <part hex: header and body>\n\
+         # Generated by crates/andruna-ipc/tests/golden_broker.rs; do not edit by hand.\n",
+    );
+    for (name, seq, m) in messages() {
+        let parts = m.encode(seq);
+        assert_eq!(parts.len(), 1, "{name} fits one part");
+        assert_eq!(decode_single(&parts[0]).unwrap(), (seq, m), "{name}");
+        s.push_str(&format!("{name} {seq} {}\n", hex(&parts[0])));
+    }
+    s
+}
+
+#[test]
+fn golden_broker_parts() {
+    let want = render();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(PATH);
+    if std::env::var_os("ANDRUNA_BLESS").is_some() {
+        std::fs::write(&path, &want).unwrap();
+        return;
+    }
+    let have = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .replace("\r\n", "\n");
+    assert_eq!(
+        have, want,
+        "{PATH} differs; ANDRUNA_BLESS=1 rewrites it after an intended change"
+    );
+}
