@@ -208,6 +208,8 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
     match ctx.store.uninstall(package, keep_data) {
         Ok(_) => {
             info!("uninstalled", package = package, keep_data = keep_data);
+            // Android revokes an uninstalled app's URI grants.
+            ctx.supervisor.documents().forget_package(package);
             Response::Uninstalled
         }
         Err(e) => {

@@ -163,6 +163,25 @@ impl Context {
                     Err(e) => report_error(e, id),
                 }
             }
+            Request::FinishPicker { id, paths } => {
+                let Some(pid) = self.dialog_host(peer_pid) else {
+                    return not_a_dialog_host();
+                };
+                let n = paths.len();
+                match self.supervisor.dialogs().finish_picked(pid, id, paths) {
+                    Ok(d) => {
+                        info!(
+                            "dialog_finished",
+                            id = id,
+                            package = d.package,
+                            kind = dialog_kind(&d.body),
+                            paths = n
+                        );
+                        Response::DialogFinished
+                    }
+                    Err(e) => report_error(e, id),
+                }
+            }
             Request::RequestDialog {
                 package,
                 body,
@@ -249,6 +268,30 @@ impl Context {
         }
         let kind = dialog_kind(&body);
         info!("dialog_requested", package = package, kind = kind);
+        if let andruna_ipc::DialogBody::FilePicker(picker) = body {
+            // Through the documents service, as the system server's
+            // picker call goes: the answer is the granted documents.
+            return match self.supervisor.documents().pick(&package, picker) {
+                Ok((docs, shown_us)) => Response::PickResult {
+                    shown_us,
+
+                    documents: docs
+                        .into_iter()
+                        .map(|d| andruna_ipc::PickedDocument {
+                            uri: d.uri,
+                            display_name: d.display_name,
+                            mime_type: d.mime_type,
+                            size: d.size,
+                        })
+                        .collect(),
+                },
+                Err(crate::documents::DocError::NoDialogHost) => {
+                    warn!("dialog_no_host", package = package, kind = kind);
+                    Response::error(ErrorCode::NoDialogHost, "no manager took the dialog")
+                }
+                Err(e) => Response::error(ErrorCode::Internal, e.to_string()),
+            };
+        }
         match self.supervisor.dialogs().request(
             &package,
             body,
@@ -300,6 +343,7 @@ impl Context {
                                 | Request::WaitDialog { .. }
                                 | Request::DialogShown { .. }
                                 | Request::FinishDialog { .. }
+                                | Request::FinishPicker { .. }
                         )
                     {
                         passive = true;
@@ -416,6 +460,8 @@ fn dialog_kind(b: &andruna_ipc::DialogBody) -> &'static str {
     match b {
         andruna_ipc::DialogBody::Permission(_) => "permission",
         andruna_ipc::DialogBody::Crash(_) => "crash",
+        andruna_ipc::DialogBody::FilePicker(_) => "file_picker",
+
         andruna_ipc::DialogBody::Unknown(_) => "unknown",
     }
 }

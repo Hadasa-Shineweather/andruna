@@ -105,6 +105,12 @@ impl fmt::Display for SandboxError {
 
 impl std::error::Error for SandboxError {}
 
+/// `n` random bytes from the system's preferred generator (also for
+/// tokens of other services, such as document grants).
+pub(crate) fn random_bytes(n: usize) -> std::io::Result<Vec<u8>> {
+    win::random(n)
+}
+
 /// The per-install salt of a package's AppContainer identity: 16 random
 /// bytes as 32 lowercase hex digits. Stored with the package.
 #[derive(Clone, Debug, PartialEq, Eq)]

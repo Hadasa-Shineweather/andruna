@@ -1,5 +1,5 @@
 //! System dialogs that the manager shows for sysd (ADR 0069, ADR 0070):
-//! runtime permission requests and crash dialogs.
+//! runtime permission requests, crash dialogs and file pickers (ADR 0074).
 //!
 //! sysd's services queue a dialog with [`Dialogs::request`] (and wait for
 //! the user's choice) or [`Dialogs::post`] (no one waits: the crash
@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use andruna_ipc::DialogBody;
+use andruna_ipc::{DialogBody, choice};
 
 /// How long a requested dialog waits for a manager to take it.
 pub const HOST_WAIT: Duration = Duration::from_secs(15);
@@ -47,13 +47,16 @@ pub struct Claimed {
 }
 
 /// The user's answer to a requested dialog.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
     /// See `andruna_ipc::choice`.
     pub choice: u16,
     /// From the request to the manager's report that the dialog was on
     /// screen; 0 when it did not report it.
     pub shown_us: u64,
+    /// The Windows paths the user chose in a file picker (empty for other
+    /// dialogs and when the picker was dismissed).
+    pub paths: Vec<String>,
 }
 
 /// Why [`Dialogs::request`] has no answer.
@@ -73,7 +76,8 @@ pub enum RequestError {
 pub enum ReportError {
     /// No such dialog, or the caller does not hold it.
     Unknown,
-    /// Not an answer this dialog can have.
+    /// Not an answer this dialog can have (for a file picker: not a
+    /// picker, or a number of paths it does not accept).
     InvalidChoice,
 }
 
@@ -87,6 +91,7 @@ struct Entry {
     holder: Option<u32>,
     shown_us: u64,
     choice: Option<u16>,
+    paths: Vec<String>,
     /// A requester waits for the choice (else the entry ends with it).
     awaited: bool,
 }
@@ -173,6 +178,7 @@ impl Dialogs {
                 holder: None,
                 shown_us: 0,
                 choice: None,
+                paths: Vec::new(),
                 awaited,
             });
             (id, self.present(&s), s.last_poll)
@@ -212,8 +218,12 @@ impl Dialogs {
             let e = &s.entries[i];
             if let Some(choice) = e.choice {
                 let shown_us = e.shown_us;
-                s.entries.remove(i);
-                return Ok(Outcome { choice, shown_us });
+                let e = s.entries.remove(i);
+                return Ok(Outcome {
+                    choice,
+                    shown_us,
+                    paths: e.paths,
+                });
             }
             let now = Instant::now();
             if s.stopped {
@@ -347,16 +357,48 @@ impl Dialogs {
     /// The holder `pid` reports the user's choice in dialog `id`. Returns
     /// the dialog's package and body.
     pub fn finish(&self, pid: u32, id: u64, choice: u16) -> Result<Claimed, ReportError> {
+        // A picker's PICKED comes with paths (`finish_picked`).
+        self.finish_with(pid, id, choice, Vec::new(), |b, c, _| {
+            b.accepts(c) && !(matches!(b, DialogBody::FilePicker(_)) && c != choice::DISMISSED)
+        })
+    }
+
+    /// The holder `pid` reports the paths the user chose in file picker
+    /// `id`.
+    pub fn finish_picked(
+        &self,
+        pid: u32,
+        id: u64,
+        paths: Vec<String>,
+    ) -> Result<Claimed, ReportError> {
+        self.finish_with(
+            pid,
+            id,
+            choice::PICKED,
+            paths,
+            |b, _, n| matches!(b, DialogBody::FilePicker(f) if f.accepts_count(n)),
+        )
+    }
+
+    fn finish_with(
+        &self,
+        pid: u32,
+        id: u64,
+        choice: u16,
+        paths: Vec<String>,
+        valid: impl Fn(&DialogBody, u16, usize) -> bool,
+    ) -> Result<Claimed, ReportError> {
         let mut s = self.lock();
         let i = s
             .entries
             .iter()
             .position(|e| e.id == id && e.holder == Some(pid) && e.choice.is_none())
             .ok_or(ReportError::Unknown)?;
-        if !s.entries[i].body.accepts(choice) {
+        if !valid(&s.entries[i].body, choice, paths.len()) {
             return Err(ReportError::InvalidChoice);
         }
         let e = &mut s.entries[i];
+        e.paths = paths;
         let done = Claimed {
             id,
             package: e.package.clone(),
@@ -392,7 +434,7 @@ impl Dialogs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use andruna_ipc::{CrashDialog, PermissionDialog, choice};
+    use andruna_ipc::{CrashDialog, FilePickerDialog, PermissionDialog, PickerMode};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::thread;
@@ -559,6 +601,53 @@ mod tests {
         thread::sleep(Duration::from_millis(60));
         assert_eq!(d.wait(3, Duration::ZERO).1, None);
         assert!(d.is_empty(), "{b} expired");
+    }
+
+    /// A picker is answered with paths, in the number it accepts, or
+    /// dismissed; a plain PICKED without paths is refused.
+    #[test]
+    fn a_picker_returns_the_chosen_paths() {
+        let d = Arc::new(all_alive());
+        let body = DialogBody::FilePicker(FilePickerDialog {
+            mode: PickerMode::Open,
+            mime_types: vec![],
+            patterns: vec![],
+            multiple: false,
+            suggested_name: String::new(),
+            initial_dir: String::new(),
+        });
+        let d2 = d.clone();
+        let b2 = body.clone();
+        let req = thread::spawn(move || d2.request("a.b", b2, Duration::from_secs(10)));
+        let c = d.wait(5, Duration::from_secs(5)).1.unwrap();
+        assert_eq!(c.body, body);
+        assert_eq!(
+            d.finish(5, c.id, choice::PICKED),
+            Err(ReportError::InvalidChoice)
+        );
+        assert_eq!(
+            d.finish_picked(5, c.id, vec!["a".into(), "b".into()]),
+            Err(ReportError::InvalidChoice)
+        );
+        assert_eq!(
+            d.finish_picked(6, c.id, vec!["a".into()]),
+            Err(ReportError::Unknown)
+        );
+        d.finish_picked(5, c.id, vec![r"C:\x\a.txt".into()])
+            .unwrap();
+        let out = req.join().unwrap().unwrap();
+        assert_eq!(out.choice, choice::PICKED);
+        assert_eq!(out.paths, vec![r"C:\x\a.txt".to_string()]);
+        // Paths are refused for other dialogs.
+        let d2 = d.clone();
+        let req = thread::spawn(move || d2.request("a.b", camera(), Duration::from_secs(10)));
+        let c = d.wait(5, Duration::from_secs(5)).1.unwrap();
+        assert_eq!(
+            d.finish_picked(5, c.id, vec!["a".into()]),
+            Err(ReportError::InvalidChoice)
+        );
+        d.finish(5, c.id, choice::DENY).unwrap();
+        assert!(req.join().unwrap().unwrap().paths.is_empty());
     }
 
     #[test]
