@@ -49,8 +49,12 @@ Both modes agree test by test, with no unexpected failure. 28 of the 29
 Left: `LinuxFileSystemTest#dataFilestore` (`/data` is not a mount of its
 own in andruna-app's tree). Two `triage` tests passed in every run too
 (`OldFileWriterTest#test_handleEarlyEOFChar_2`, `OldThreadTest#test_yield`,
-timing); their lines stay. arm64: `art-arm64.yml` runs the same harness
-([ARM64](#arm64)); its round 4 run is in `lx-conformance.md`.
+timing); their lines stay.
+
+arm64 (`art-arm64.yml` run 46237024766, `windows-11-arm`, the same
+expectations): **3118 of 3146, 99.1%** in the interpreter and with the
+JIT, no unexpected failure; the same two `triage` tests pass. So x64 and
+arm64 give the same result in both modes.
 
 ## How it is measured
 
