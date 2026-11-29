@@ -50,11 +50,110 @@ dependencies, ABI and split policy), and the shortcut convention of
   arguments, icon, AppUserModelID); the Installed apps entry is read back
   from the registry (tests use a key under `Software\Andruna\Tests`).
 
-Observed on the development machine: renaming a freshly written directory
-in `%TEMP%` took 60 s at times (later 26 ms for the same operation), which
-slowed the install tests to minutes. Install swaps directories by rename;
-if this shows up on users' machines (antivirus scanning new files), the
-staging step needs another look. Not seen in CI.
+## Install time: no directory renames (2026-11-29, branch `p4-pkg-perf`)
+
+**Symptom.** On the development machine (Core Ultra 7 258V, Windows 11 Pro
+10.0.26300, ESET real-time protection `ekrn.exe`, Defender off, Windows
+Search on) installs of the app sweep took 60.8 to 84.3 s at times, and the
+install tests minutes; CI took about 2.5 s per app.
+
+**Measurement.** The store now times each install step (`Timings` in
+`InstallReport`; sysd logs `total_ms` and `steps_ms` in its `installed`
+event, `profile_ms` in `appcontainer_profile`, `dirs_ms` in the new
+`appcontainer_dirs`, and `ms` in `uninstalled`). The first sweep
+(`cargo xtask app-sweep --stage install`, APKs downloaded in that run):
+
+| App | Total | Swap (directory rename) | dex2oat | Hook (profile + ACLs) | Rest |
+| --- | --- | --- | --- | --- | --- |
+| Editor | 61,968 ms | 60,010 ms | 1,764 ms | 91 ms | 103 ms |
+| Notally | 60,836 ms | 60,010 ms | 751 ms | 32 ms | 43 ms |
+| ArityCalc | 9,466 ms | 8,662 ms | 654 ms | 31 ms | 119 ms |
+| 2048 | 5,048 ms | 3,238 ms | 1,731 ms | 22 ms | 57 ms |
+| AnDraw | 5,412 ms | 4,682 ms | 661 ms | 29 ms | 40 ms |
+
+All the time went into one call: `MoveFileExW` renaming
+`app\.staging-<random>\` to `app\<package>\`, held for exactly 60.0 s
+twice (a time limit, not work). The uninstall right after, which renamed
+the same directory aside, ended 20.3 s after Editor's install (0.1 s for
+the next apps). Everything else was
+small: staging copy 1 to 5 ms, parse and verify 3 to 12 ms,
+`CreateAppContainerProfile` 80 ms (first) then about 20 ms,
+`SetNamedSecurityInfoW` on both directories 8 ms, shortcuts 20 to 80 ms,
+database 3 to 8 ms (one file rename).
+
+A PowerShell reproduction in the repository's scratch directory, a
+directory holding one file written a moment before:
+
+| Operation | Times (ms) |
+| --- | --- |
+| rename of the directory (8 MB file) | 46,569, 8,465, 210, 156, 15 |
+| in the next loop, same conditions: rename of a fresh file, move of a fresh file to another directory | 1 to 3, 0 to 1 |
+| in the same loop: rename of a directory holding a fresh 5-byte text file | 6,852, 60, 60, 16 |
+| rename of an empty directory, populate a new directory by file moves | 0 to 8, 2 to 10 |
+
+**Cause** (inferred from the measurements; the filter's internals were not
+inspected, `fltmc` needs elevation). A directory cannot be renamed while
+files below it are open, and the scanner's file system filter opens every
+new file to scan it. The filter holds the directory rename until its scans
+of the files below finish (up to a 60 s limit) instead of letting it fail.
+Renaming a file is not held. How long the hold
+lasts depends on the scanner's queue and cache: files it has seen before
+(the same APKs again, re-signed copies) wait 0.1 to 6 s, files it has not
+seen up to 60 s. The rename of the staging directory, and at uninstall the
+rename of the fresh package directory, hit it. Whether the search indexer
+contributes was not separated (it was running); CI runners have no
+third-party scanner, which fits CI's 2.5 s per app.
+
+**Fix** (`src/tree.rs`, `store.rs`): the store never renames a directory.
+An install still builds the package in `app\.staging-<random>\`; the swap
+then moves the previous version's files one by one to
+`app\.old-<random>\` and the new files one by one into `app\<package>\`
+(which keeps its name and its AppContainer DACL), creating subdirectories
+as needed. Every move is recorded (`tree::Moves`); a failure before the
+database record is written (the data directory, the AppContainer hook, the
+database) puts every file back: the new ones into staging, the old ones
+into the package directory. Uninstall and the data directory removal move
+files to `.trash-<random>` the same way. File renames retry with backoff
+(10 ms doubling, about 2.5 s in all) only on `ERROR_SHARING_VIOLATION`.
+Leftover `.staging-`, `.old-` and `.trash-` directories under `app\` and
+`data\` are removed at the next start. A running app is no longer detected
+by a failing directory rename: sysd passes its supervisor's view to
+`Store::install_unless_running`, and replacing a running app is refused as
+before (`Busy`). ACLs are unchanged: one `SetNamedSecurityInfoW` per
+directory (8 ms) is not worth changing. Test: an update whose hook fails,
+and an update of a running app, leave every file of the previous version
+in place and no leftover directories.
+
+**Numbers after** (same machine, `--stage install`, three sweeps of the 14
+apps; a sweep with the old code on the same, now known, APKs for
+comparison):
+
+| | Install median | Install worst | Swap median | Swap worst |
+| --- | --- | --- | --- | --- |
+| before, first sweep (fresh downloads) | 735 ms | 61,968 ms | 137 ms | 60,010 ms |
+| before, two more sweeps | 611 to 786 ms | 1,744 to 2,780 ms | 75 to 96 ms | 553 to 1,595 ms |
+| after, three sweeps | 653 to 740 ms | 1,668 to 1,789 ms | 13 to 14 ms | 17 to 19 ms |
+
+Alternating A/B through the store sysd opens (`andruna_sysd::open_store`,
+AppContainer hook and dex2oat included), each run on the 14 APKs re-signed
+with a new key just before, three runs each (42 installs):
+
+| | Install median | Install worst | Swap median | Swap worst | Uninstall median | Uninstall worst |
+| --- | --- | --- | --- | --- | --- | --- |
+| before | 694 ms | 7,390 ms | 87 ms | 6,421 ms | 40 ms | 379 ms |
+| after | 522 ms | 1,414 ms | 14 ms | 27 ms | 110 ms | 508 ms |
+
+The worst install after is dex2oat (2048, 1.5 to 1.6 s). Uninstall is
+70 ms slower in the median (each file is moved before the delete) and no
+longer waits on the scanner. The 60 s case itself could not be produced on
+demand after the first sweep (the scanner knows the files now); the rename
+that took it is gone. `cargo test -p andruna-pkg --test install`: 15.2,
+1.2 and 5.5 s before (8 tests), 0.6 to 2.1 s after (9 tests).
+
+Crash safety is as before: a crash in the middle of the swap can leave a
+package directory with files of both versions or none (before, a crash
+between the two renames left none); the database still names the old
+version, and reinstalling repairs it.
 
 ## Not done / next
 
