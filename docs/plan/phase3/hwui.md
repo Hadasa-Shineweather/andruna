@@ -258,13 +258,8 @@ and generating `fonts.xml` at install or first start.
 
 ## Next steps
 
-1. **Generated graphics headers.** The aidl compiler is built as a host
-   tool on the framework branch (`aosp/host`, `build_host.py`). With it on
-   main: add hardware/interfaces (graphics/common AIDL) to the lock and
-   generate the NDK backend headers, and libgui's cpp backend headers.
-   The HIDL `types.h` of graphics.common 1.0 to 1.2 need hidl-gen (or a
-   small `ANDRUNA` patch to `<ui/GraphicTypes.h>` that drops the HIDL
-   aliases, which HWUI does not use).
+1. **Generated graphics headers.** Done in part 2 (ADR 0061, no HIDL
+   compiler).
 2. **libbinder** (now on main: the `binder` guest stage builds
    `libbinder.so` and `libutils.so`) and then **libgui** and **libui**: HWUI
    uses `Surface`/`ANativeWindow`, `SurfaceControl`, transactions and
@@ -283,10 +278,10 @@ and generating `fonts.xml` at install or first start.
    andruna-compositor's surface handle in the app process (ADR 0032),
    with vsync from its `VsyncSource` driving `DrawFrameTask` through
    Choreographer.
-5. Small items: a patch for `TypefaceUtils.cpp`'s Fontations reference,
-   `libui-types` (ColorSpace), hardware/libhardware headers, libtonemap
-   and libshaders, BoringSSL for the shader cache keys, statsd stubs or the
-   statsd client libraries, x64 libjpeg SIMD (needs an assembler; NASM is
+5. Small items (the Fontations patch, libui-types, hardware/libhardware,
+   libtonemap and BoringSSL headers are done in part 2): libtonemap and
+   libshaders as libraries, BoringSSL linked for the shader cache keys,
+   statsd (part 2), x64 libjpeg SIMD (needs an assembler; NASM is
    not used), Vulkan (`libvulkan`, Skia's Vulkan sources) if ever wanted.
 6. **Fonts**: the Windows font mount and generated `fonts.xml` (see above),
    and the decision on ADR 0046.
