@@ -190,6 +190,8 @@ set(_hwui_jni
   jni/Utils.cpp jni/fonts/Font.cpp jni/fonts/FontFamily.cpp
   jni/text/LineBreaker.cpp jni/text/MeasuredText.cpp jni/text/TextShaper.cpp
   jni/text/GraphemeBreak.cpp
+  # The linux target's (Android included).
+  platform/linux/utils/SharedLib.cpp
   # The android target's.
   jni/android_graphics_TextureLayer.cpp
   # android_graphics_apex.
@@ -211,3 +213,7 @@ target_include_directories(libhwui_jni_objects PRIVATE "${_h}/apex"
   "${AOSP}/frameworks/native/libs/binder/include")
 target_link_libraries(libhwui_jni_objects PUBLIC libandroidfw libziparchive libz
   binder_ndk_so binder_so)
+# libnativehelper_lazy, as Android links it: libnativehelper's functions
+# looked up in libnativehelper.so (the ART root's, already in the process)
+# when first called.
+target_sources(libhwui_jni_objects PRIVATE "${AOSP}/libnativehelper/libnativehelper_lazy.c")

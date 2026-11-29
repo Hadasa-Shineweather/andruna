@@ -124,7 +124,7 @@ add_library(libandroid_runtime_jni STATIC
   # Andruna: the android.graphics natives from libhwui.so (ADR 0076).
   "${CMAKE_CURRENT_LIST_DIR}/../guest/graphics/graphics_jni_loader.cpp")
 set_source_files_properties("${_jni}/AndroidRuntime.cpp" PROPERTIES COMPILE_OPTIONS
-  "SHELL:-include ${CMAKE_CURRENT_LIST_DIR}/../guest/graphics/graphics_jni_loader.h")
+  "-include;${CMAKE_CURRENT_LIST_DIR}/../guest/graphics/graphics_jni_loader.h")
 aconfig_cc_library(android_core_jni_flags_lib "${_jni}/flags.aconfig")
 target_include_directories(libandroid_runtime_jni PUBLIC "${_jni}" "${_jni}/include")
 target_include_directories(libandroid_runtime_jni PRIVATE
