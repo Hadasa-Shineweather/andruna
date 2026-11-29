@@ -1,6 +1,6 @@
 # 0067 - The system root in the installer
 
-**Status:** proposed, 2026-11-29 (phase 4; the maintainer delegated the
+**Status:** accepted, 2026-11-29
 decision and reviews it)
 
 ## Context
