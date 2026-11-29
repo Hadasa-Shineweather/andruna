@@ -81,8 +81,14 @@ if (-not $Installer) {
         Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
     if (-not $Installer) { throw 'no installer in out\installer; build it with installer\build.ps1' }
 }
-$Installer = [IO.Path]::GetFullPath($Installer)
-$InstallDir = [IO.Path]::GetFullPath($InstallDir)
+# Absolute paths against PowerShell's current location (sysd takes only
+# absolute package paths, and relative options are given in CI).
+function ConvertTo-FullPath([string] $Path) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path) }
+$Installer = ConvertTo-FullPath $Installer
+$InstallDir = ConvertTo-FullPath $InstallDir
+$OutDir = ConvertTo-FullPath $OutDir
+$ScreenshotDir = ConvertTo-FullPath $ScreenshotDir
+if ($ManagerSnapshotExe) { $ManagerSnapshotExe = ConvertTo-FullPath $ManagerSnapshotExe }
 Import-Module (Join-Path $PSScriptRoot 'SysdPipe.psm1') -Force
 
 $DataRoot = Join-Path $env:LOCALAPPDATA 'Andruna'
@@ -296,6 +302,7 @@ public static class AndrunaE2EShot {
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
     // PW_RENDERFULLCONTENT: the window as DWM composes it, also when it is
     // covered or the session is locked.
@@ -308,6 +315,9 @@ public static class AndrunaE2EShot {
             bool ok = PrintWindow(h, dc, 2);
             g.ReleaseHdc(dc);
             if (!ok) return "PrintWindow failed";
+            // A right-to-left window (WS_EX_LAYOUTRTL, the Hebrew UI) comes
+            // back mirrored; flip it to what the screen shows.
+            if ((GetWindowLong(h, -20) & 0x400000) != 0) bmp.RotateFlip(RotateFlipType.RotateNoneFlipX);
             bmp.Save(path, ImageFormat.Png);
             // A capture without a composed desktop is one colour.
             int first = bmp.GetPixel(0, 0).ToArgb();
