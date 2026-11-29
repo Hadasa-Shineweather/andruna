@@ -229,3 +229,23 @@ fn event_layout() {
     };
     assert_eq!(e.size(), 16);
 }
+
+#[test]
+fn delete_is_not_reported_as_a_modification() {
+    let d = crate::fs::tests::test_dir("inotify-delete");
+    let f = format!("{d}/gone");
+    let w = fs::openat(AT_FDCWD, f.as_bytes(), O_CREAT | O_WRONLY, 0o644).unwrap();
+    fs::write(w, UserBuf::from_ref(b"data")).unwrap();
+    fs::close(w).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let fd = inotify_init1(IN_NONBLOCK).unwrap();
+    let wd = add_watch(fd, d.as_bytes(), IN_MODIFY | IN_ATTRIB | IN_DELETE).unwrap();
+    fs::unlinkat(AT_FDCWD, f.as_bytes(), 0).unwrap();
+    let mut ev = read_events(fd, 1);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    ev.extend(read_events(fd, 0));
+    let masks: Vec<u32> = ev.iter().map(|e| e.mask).collect();
+    assert_eq!(masks, [IN_DELETE], "{masks:x?}");
+    assert_eq!(ev[0].wd, wd);
+    fs::close(fd).unwrap();
+}

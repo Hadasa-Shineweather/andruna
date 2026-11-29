@@ -69,7 +69,17 @@ fn find_registered(p: &LinuxPath) -> Option<Registered> {
         .iter()
         .find(|(n, _, _)| *n == p.components[1].as_slice())
         .cloned();
-    found.or_else(|| (p.components[1] == b"ashmem").then(ashmem))
+    found.or_else(|| is_ashmem(&p.components[1]).then(ashmem))
+}
+
+/// `/dev/ashmem`, and `/dev/ashmem<boot_id>` as newer libcutils opens it
+/// (the boot id of `/proc/sys/kernel/random/boot_id`).
+fn is_ashmem(name: &[u8]) -> bool {
+    match name.strip_prefix(b"ashmem") {
+        Some([]) => true,
+        Some(rest) => rest == crate::sysinfo::boot_id().as_bytes(),
+        None => false,
+    }
 }
 
 /// `/dev/ashmem`, lx's own ([`crate::shm`]): the misc character device

@@ -186,6 +186,17 @@ impl Layout {
             std::fs::create_dir_all(self.data.join(d))
                 .map_err(|e| format!("cannot create {}: {e}", self.data.join(d).display()))?;
         }
+        // Android's hosts file: bionic's resolver answers localhost from
+        // it without a name server (ADR 0065).
+        let hosts = self.data.join("system/etc/hosts");
+        if !hosts.exists() {
+            std::fs::create_dir_all(self.data.join("system/etc")).map_err(|e| e.to_string())?;
+            std::fs::write(
+                &hosts,
+                "127.0.0.1       localhost\n::1             ip6-localhost\n",
+            )
+            .map_err(|e| format!("cannot write {}: {e}", hosts.display()))?;
+        }
         // The dalvik-cache of this architecture, as on Android.
         std::fs::create_dir_all(self.data.join("data/dalvik-cache").join(ISA))
             .map_err(|e| e.to_string())?;

@@ -3,8 +3,59 @@
 
 use super::*;
 use crate::fs;
-use crate::linux::fcntl::{AT_FDCWD, SEEK_SET};
+use crate::linux::fcntl::{AT_FDCWD, O_RDONLY, SEEK_SET};
 use crate::linux::mman::*;
+
+/// The contents of a `/proc` file.
+fn read_file(p: &[u8]) -> String {
+    let fd = fs::openat(AT_FDCWD, p, O_RDONLY, 0).unwrap();
+    let mut b = [0u8; 128];
+    let n = fs::read(fd, UserBuf::from_mut(&mut b)).unwrap();
+    fs::close(fd).unwrap();
+    String::from_utf8(b[..n].to_vec()).unwrap()
+}
+
+/// Android 17's libcutils opens `/dev/ashmem<boot_id>`.
+#[test]
+fn boot_id_and_the_ashmem_name_with_it() {
+    let id = read_file(b"/proc/sys/kernel/random/boot_id");
+    assert_eq!(id.len(), 37, "{id:?}");
+    assert!(id.ends_with('\n'));
+    let id = id.trim_end();
+    let parts: Vec<&str> = id.split('-').collect();
+    assert_eq!(
+        parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
+        [8, 4, 4, 4, 12]
+    );
+    assert!(
+        id.bytes()
+            .all(|c| c == b'-' || c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    );
+    assert_eq!(&parts[2][..1], "4");
+    // Stable; uuid is new on every read.
+    assert_eq!(read_file(b"/proc/sys/kernel/random/boot_id").trim_end(), id);
+    let u1 = read_file(b"/proc/sys/kernel/random/uuid");
+    let u2 = read_file(b"/proc/sys/kernel/random/uuid");
+    assert_eq!(u1.len(), 37);
+    assert_ne!(u1, u2);
+    let name = format!("/dev/ashmem{id}");
+    let fd = fs::openat(AT_FDCWD, name.as_bytes(), O_RDWR | O_CLOEXEC, 0).unwrap();
+    assert_eq!(crate::fd::ioctl(fd, ASHMEM_SET_SIZE, 4096), Ok(0));
+    let m = mmap(4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd).unwrap();
+    put(m, b"x");
+    crate::mem::munmap(m, 4096).unwrap();
+    fs::close(fd).unwrap();
+    assert!(fs::fstatat(AT_FDCWD, name.as_bytes(), 0).is_ok());
+    assert_eq!(
+        fs::openat(
+            AT_FDCWD,
+            b"/dev/ashmem00000000-0000-4000-8000-000000000000",
+            O_RDWR,
+            0
+        ),
+        Err(Errno::ENOENT)
+    );
+}
 
 fn mmap(len: usize, prot: u32, flags: u32, fd: i32) -> SysResult<usize> {
     crate::mem::mmap(0, len, prot, flags, fd, 0)

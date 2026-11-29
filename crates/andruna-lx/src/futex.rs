@@ -511,15 +511,26 @@ mod tests {
     #[test]
     fn wait_times_out() {
         let w = AtomicU32::new(0);
-        let t = Timespec {
-            tv_sec: 0,
-            tv_nsec: 30_000_000,
-        };
         let start = Instant::now();
-        assert_eq!(
-            futex(&w, FUTEX_WAIT | PRIV, 0, Some(&t), 0),
-            Err(Errno::ETIMEDOUT)
-        );
+        // A wake-up may be spurious (WaitOnAddress, as FUTEX_WAIT on
+        // Linux): callers wait again, and so does the test, for the time
+        // left. Under load one sleep can end early that way.
+        loop {
+            let left = Duration::from_millis(30).saturating_sub(start.elapsed());
+            let t = if left.is_zero() {
+                Timespec::default()
+            } else {
+                Timespec {
+                    tv_sec: 0,
+                    tv_nsec: left.as_nanos() as i64,
+                }
+            };
+            match futex(&w, FUTEX_WAIT | PRIV, 0, Some(&t), 0) {
+                Err(Errno::ETIMEDOUT) => break,
+                Ok(_) => assert!(start.elapsed() < Duration::from_secs(5), "never timed out"),
+                r => panic!("{r:?}"),
+            }
+        }
         assert!(start.elapsed() >= Duration::from_millis(30));
         // Absolute deadline in the past, realtime clock.
         assert_eq!(

@@ -73,6 +73,29 @@ pub fn idle_time() -> Option<(u64, u32)> {
     Some((buf[0], cpus))
 }
 
+/// The time Windows booted (FILETIME units), from
+/// `SystemTimeOfDayInformation`: the same value in every process until
+/// the next boot (Windows moves it only when the system time is set).
+pub fn boot_time() -> Option<i64> {
+    use windows::Wdk::System::SystemInformation::{
+        NtQuerySystemInformation, SystemTimeOfDayInformation,
+    };
+    // SYSTEM_TIMEOFDAY_INFORMATION: BootTime, CurrentTime, TimeZoneBias,
+    // TimeZoneId, Reserved, BootTimeBias, SleepTimeBias (48 bytes).
+    let mut buf = [0i64; 6];
+    let mut len = 0u32;
+    // SAFETY: `buf` is writable for the size passed and 8-byte aligned.
+    let st = unsafe {
+        NtQuerySystemInformation(
+            SystemTimeOfDayInformation,
+            buf.as_mut_ptr().cast::<c_void>(),
+            size_of_val(&buf) as u32,
+            &mut len,
+        )
+    };
+    (st.is_ok() && len >= 8 && buf[0] > 0).then_some(buf[0])
+}
+
 /// The process's peak working set and page fault count.
 pub fn process_counters() -> (u64, u64) {
     let mut c = VM_COUNTERS::default();

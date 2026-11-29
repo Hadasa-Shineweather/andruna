@@ -146,6 +146,51 @@ pub fn loadavg() -> [f64; 3] {
     l.avg
 }
 
+/// Formats 16 bytes as a version 4 UUID (`8-4-4-4-12` lower-case hex).
+fn uuid_text(mut b: [u8; 16]) -> String {
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
+}
+
+/// `/proc/sys/kernel/random/boot_id` without the newline: a UUID that is
+/// the same in every process until Windows boots again. Linux draws it at
+/// random once per boot; lx derives it from Windows' boot time (two
+/// FNV-1a hashes of it), which every process reads alike and which changes
+/// with each boot. Setting the system clock moves Windows' boot time, and
+/// with it this value.
+pub fn boot_id() -> String {
+    let t = os::boot_time().unwrap_or(0).to_le_bytes();
+    let fnv = |seed: u64| {
+        let mut h = seed;
+        for &x in b"andruna boot id".iter().chain(t.iter()) {
+            h ^= u64::from(x);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h
+    };
+    let (a, b) = (fnv(0xcbf2_9ce4_8422_2325), fnv(0x6c62_272e_07bb_0142));
+    let mut v = [0u8; 16];
+    v[..8].copy_from_slice(&a.to_le_bytes());
+    v[8..].copy_from_slice(&b.to_le_bytes());
+    uuid_text(v)
+}
+
+/// `/proc/sys/kernel/random/uuid`: a new random UUID on every read.
+pub fn random_uuid() -> String {
+    let mut v = [0u8; 16];
+    let _ = crate::sys::random::fill(&mut v);
+    uuid_text(v)
+}
+
 /// `/proc/loadavg`.
 pub fn proc_loadavg() -> Vec<u8> {
     let a = loadavg();

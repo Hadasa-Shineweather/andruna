@@ -1,5 +1,9 @@
 # lx conformance
 
+**Round 4** (2026-11-29, branch `p1-lx-round4`): what apps need next,
+[below](#round-4-what-apps-need-next). The suites are unchanged; the
+intermittent `time.timer_create_SIGEV_SIGNAL` is fixed.
+
 **Status:** 2026-11-28, third phase 1 round of the andruna-lx track
 (branch `p1-lx-round3`). The phase 1 exit criterion "lx conformance suite
 green" is measured here with the suites of S4 round 2 / S8: libbase's gtest
@@ -27,6 +31,101 @@ bionic, libc++, libbase and the tests at the pinned AOSP tag), the same
 machine (Intel Core Ultra 7 258V, Windows 11 build 26300, shared with other
 work), and andruna-elf built from `main` at `40d7f82` (before) and from
 this branch (after), release, `x86_64-pc-windows-msvc` host.
+
+## Round 4: what apps need next
+
+### Results
+
+x64, the maintainer's laptop (Core Ultra 7 258V, shared with other
+agents' builds), guest objects from the build farm (`cargo xtask
+fetch-guest --stage tests --arch x64`, built at `54da885`), andruna-elf
+release `x86_64-pc-windows-gnullvm` from `54da885` (before) and this
+branch (after):
+
+| Suite | Before (round 3 record) | After |
+| --- | --- | --- |
+| libbase (367 tests) | 324 pass, 27 fail, 16 end the process | 324 pass, 27 fail, 16 end the process |
+| bionic tests (1327 listed, 34 death tests excluded) | 1194 pass, 68 fail, 13 skipped, 13 end the process | 1194 pass, 68 fail, 13 skipped, 13 end the process |
+
+The same tests pass, fail and end the process (the failing and ending
+lists equal round 3's, above). The suites exercise little of what this
+round adds (inotify, sockets other than `AF_UNIX`, memfd); the lx unit
+tests and the libcore tests cover it ([libcore-tests.md](libcore-tests.md),
+round 4). The "before" column is round 3's record: a local "before" run
+on the same objects stopped with `0xC0000142` (process start failed) while
+another agent's build used the machine, so it is not a measurement.
+
+**`time.timer_create_SIGEV_SIGNAL`.** Cause found and fixed (below). The
+POSIX timer tests (`timer_create_SIGEV_SIGNAL`, `_NULL`, `timer_settime_*`,
+`timer_create_multiple`, `timer_disarm_terminates`, `timer_delete_*`) run
+100 times in one process (`--gtest_repeat=100`): x64 laptop 100 of 100
+before and after (the race does not show on this machine); the arm64 CI
+job "Timer tests repeated" in `art-arm64.yml` runs the same on
+`windows-11-arm` and x64.
+
+### What lx gained in round 4
+
+- **Process-directed signals interrupt one thread.** A signal queued for
+  the process woke every guest thread that could take it, and each
+  interruptible wait (`futex`, `nanosleep`, blocking reads, `poll`)
+  returned `EINTR` without taking the signal. When another thread took it
+  first, the sleeper returned `EINTR` with no handler run: bionic's
+  `usleep` in `timer_create_SIGEV_SIGNAL` ended at once and the count was
+  0. A woken wait now claims the signal for its thread (moves it to the
+  thread's own pending list) before returning `EINTR`, and sleeps again
+  when another thread took it. `signal::tests::process_signal_interrupts_one_sleeping_thread`
+  failed 4 of 10 runs before and passes 15 of 15 after.
+- **Shared memory** (ADR 0066): `memfd_create` with seals
+  (`F_ADD_SEALS`/`F_GET_SEALS`: seal, shrink, grow, write, future write,
+  exec; `MFD_ALLOW_SEALING`, `MFD_NOEXEC_SEAL`), `/dev/ashmem` (name,
+  size, protection mask, pin, file id; also answered on memfd
+  descriptors), and `MAP_SHARED | MAP_ANONYMOUS`, all on pagefile-backed
+  sections. Binder passes such descriptors as their sections; a
+  two-process test maps a memfd and an ashmem region on both sides.
+- **inotify** on `ReadDirectoryChangesExW` (create, delete, moves with a
+  cookie, modify and attribute changes, delete-self, ignored, overflow;
+  `read`, `poll`, `epoll`, `FIONREAD`). Deviations in `src/inotify.rs`:
+  no open, close or access events; events arrive a few milliseconds
+  after the change.
+- **File times**: `utimensat` (and `futimens` through a NULL path) with
+  `UTIME_NOW`, `UTIME_OMIT`, 100 ns precision, the change time set.
+- **`statfs`/`fstatfs`** (bionic's `statvfs`): the volume's clusters and
+  type, `f_fsid` = `st_dev`; Linux pseudo file systems for `/proc`, lx's
+  devices, pipes, sockets and other descriptor objects.
+- **`/proc/mounts`, `/proc/self/mounts`, `/proc/self/mountinfo`** from
+  lx's mount table, each mount described as a bind mount of its Windows
+  volume with the device number `stat` reports.
+- **ioctls**: `FIONREAD` on pipes, Unix sockets (the next datagram's size
+  for datagram sockets), regular files and host pipes, `SIOCOUTQ`;
+  `FIONBIO`, `FIOCLEX`, `FIONCLEX` on every descriptor; `TCGETS` on
+  anything that is not a terminal stays `ENOTTY`.
+- **Internet sockets** (`AF_INET`, `AF_INET6`, TCP and UDP) on Winsock,
+  and name resolution through netd's DNS proxy protocol answered by
+  Windows (ADR 0065); design and deviations in `src/inet/mod.rs`.
+
+### ART hang found after the part 1 merge, fixed
+
+Merging the shared memory part made dalvikvm hang at start under the JIT
+(and the framework track saw a hang in the interpreter): with
+`memfd_create` available, ART's JIT code cache maps a memfd instead of
+falling back to anonymous memory. Two lx bugs showed:
+
+- A mapping that becomes a section view ignored its address hint. ART
+  looks for free addresses below 4 GiB (`msync` probes, page by page) and
+  maps there with a hint, unmapping and retrying until the mapping lands
+  where it asked; `ANDRUNA_STRACE` showed `msync` returning `ENOMEM`
+  across the low 4 GiB for ever. A view now starts at a free hint that has
+  its 64 KiB alignment (`shm::tests::shared_view_honors_a_free_hint`).
+- ART's dual view (`RemapAtEnd`: `munmap` of the end of the shared
+  mapping, `MAP_FIXED` at the same address and offset as executable, a
+  second writable view elsewhere) turned the shared view into private
+  copies, so code written through the writable view never reached the
+  executable one. The shared view is now split into smaller views of the
+  same section (`shm::tests::jit_dual_view`, which failed before).
+
+Verified: dalvikvm Hello with `--mode jit --no-boot-image` (hung before)
+and `--mode int`, and `ANDRUNA_REQUIRE_GUEST=1 cargo test -p andruna-app
+--release` (9 of 9 run tests) with the farm ART root, on x64.
 
 ## Round 3 results (x64)
 
