@@ -91,6 +91,15 @@ jobs:
           # xtask's symbol archive tests build and crash a guest program.
           ANDRUNA_REQUIRE_LLVM_MINGW: "1"
 
+      # The system server's code that needs no framework (the broker codec
+      # against the Rust golden parts), on the host JDK.
+      - name: Java host tests
+        if: matrix.arch == 'x64'
+        run: |
+          $env:PATH = "$env:JAVA_HOME_21_X64\bin;$env:PATH"
+          python java/services/build.py --test
+          if ($LASTEXITCODE -ne 0) { throw "Java host tests failed" }
+
   # AOSP layers 1 and 2 (liblog, libbase, libziparchive, libartbase,
   # libdexfile, ...) built with CMake and Ninja. About 25 s per
   # architecture on an 8-thread laptop and 2 minutes on a hosted runner,
