@@ -1,0 +1,1767 @@
+//! `cargo xtask app-sweep`: installs and starts the open-source apps of
+//! `tests/app-sweep/apps.toml` through a real sysd and records how far each
+//! one gets (docs/plan/phase3/app-sweep.md).
+//!
+//! The steps, in order: the APK is fetched (pinned SHA-256, mirrors tried in
+//! order), inspected and installed by sysd (andruna-pkg, dex2oat at
+//! install), started with `StartPackage`, and then observed through sysd's
+//! log: the host process says hello, `Application.onCreate`, the launcher
+//! activity's `onResume`, the first frame of its window, and whether it is
+//! still alive after the survival time. Every step that does not happen is
+//! reported with the reason, never assumed.
+//!
+//! The manifest, the log parser and the report are plain code (tested on
+//! every platform); talking to sysd is Windows only.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::util::{Context, Error, Result};
+
+/// The apps file, relative to the repository root.
+pub const APPS_FILE: &str = "tests/app-sweep/apps.toml";
+
+/// Licenses accepted for sweep apps: OSI-approved, as SPDX identifiers.
+pub const OSI_LICENSES: &[&str] = &[
+    "Apache-2.0",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "0BSD",
+    "Zlib",
+    "MPL-2.0",
+    "EPL-2.0",
+    "GPL-2.0-only",
+    "GPL-2.0-or-later",
+    "GPL-3.0-only",
+    "GPL-3.0-or-later",
+    "LGPL-2.1-only",
+    "LGPL-2.1-or-later",
+    "LGPL-3.0-only",
+    "LGPL-3.0-or-later",
+    "AGPL-3.0-only",
+    "AGPL-3.0-or-later",
+    "EUPL-1.2",
+];
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub mirrors: Vec<String>,
+    #[serde(rename = "app")]
+    pub apps: Vec<App>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct App {
+    pub package: String,
+    pub name: String,
+    pub version_name: String,
+    pub version_code: u64,
+    pub license: String,
+    pub source: String,
+    pub file: String,
+    pub size: u64,
+    pub sha256: String,
+    pub min_sdk: u32,
+    pub target_sdk: u32,
+    pub abis: Vec<String>,
+    pub permissions: Vec<String>,
+    #[serde(default)]
+    pub anti_features: Vec<String>,
+    pub patterns: Vec<String>,
+    pub why: String,
+}
+
+impl Manifest {
+    pub fn parse(text: &str) -> Result<Self> {
+        let m: Self = toml::from_str(text).context(|| format!("{APPS_FILE}"))?;
+        m.check()?;
+        Ok(m)
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        let text =
+            std::fs::read_to_string(path).context(|| format!("cannot read {}", path.display()))?;
+        Self::parse(&text)
+    }
+
+    /// The rules every entry follows (see the file's header).
+    fn check(&self) -> Result<()> {
+        if self.mirrors.is_empty() {
+            return Err(Error::msg("apps.toml: no mirrors"));
+        }
+        for m in &self.mirrors {
+            if !m.starts_with("https://") || !m.ends_with('/') {
+                return Err(Error::msg(format!(
+                    "apps.toml: mirror `{m}` must be https and end with /"
+                )));
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for a in &self.apps {
+            let bad = |what: &str| Err(Error::msg(format!("apps.toml: {}: {what}", a.package)));
+            if !seen.insert(a.package.clone()) {
+                return bad("listed twice");
+            }
+            if a.file != format!("{}_{}.apk", a.package, a.version_code) {
+                return bad("file is not <package>_<version_code>.apk");
+            }
+            if a.sha256.len() != 64 || !a.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return bad("sha256 is not 64 hex digits");
+            }
+            if a.sha256.bytes().any(|b| b.is_ascii_uppercase()) {
+                return bad("sha256 must be lowercase");
+            }
+            if !OSI_LICENSES.contains(&a.license.as_str()) {
+                return bad("license is not an OSI-approved SPDX identifier on the list");
+            }
+            if !a.source.starts_with("https://") {
+                return bad("source is not an https URL");
+            }
+            if a.why.trim().is_empty() || a.patterns.is_empty() {
+                return bad("needs patterns and why");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// How far the sweep goes (`--stage`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Stage {
+    Install,
+    Start,
+    Resume,
+    Window,
+    Interact,
+}
+
+impl Stage {
+    pub fn parse(s: &str) -> Result<Self> {
+        Ok(match s {
+            "install" => Self::Install,
+            "start" => Self::Start,
+            "resume" => Self::Resume,
+            "window" => Self::Window,
+            "interact" => Self::Interact,
+            _ => {
+                return Err(Error::msg(format!(
+                    "--stage `{s}`: use install, start, resume, window or interact"
+                )));
+            }
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Install => "install",
+            Self::Start => "start",
+            Self::Resume => "resume",
+            Self::Window => "window",
+            Self::Interact => "interact",
+        }
+    }
+}
+
+/// The steps of one app, in order, with the stage that attempts them.
+pub const STEPS: &[(&str, &str, Stage)] = &[
+    ("fetched", "Fetched", Stage::Install),
+    ("inspected", "Inspected", Stage::Install),
+    ("installed", "Installed", Stage::Install),
+    ("compiled", "Compiled", Stage::Install),
+    ("process_started", "Process", Stage::Start),
+    ("application_created", "onCreate", Stage::Start),
+    ("activity_resumed", "onResume", Stage::Resume),
+    ("first_frame", "Frame", Stage::Window),
+    ("survived", "Survived", Stage::Start),
+    ("interacted", "Input", Stage::Interact),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    /// The step happened (seen, not assumed).
+    Reached,
+    /// The step was attempted and did not happen.
+    Failed,
+    /// An earlier step stopped the app, or what the step needs does not
+    /// exist yet; `detail` says which.
+    NotReached,
+    /// Beyond the `--stage` of this run.
+    NotAttempted,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct StepResult {
+    pub step: &'static str,
+    pub status: Status,
+    pub detail: String,
+    /// Milliseconds from `StartPackage` (process and later steps) or the
+    /// duration of the step (fetch, inspect, install).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ms: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Inspected {
+    pub version_code: u64,
+    pub version_name: String,
+    pub label: String,
+    pub min_sdk: u32,
+    pub target_sdk: u32,
+    pub signature_scheme: u8,
+    pub native_abis: Vec<String>,
+    pub selected_abi: String,
+    pub permissions: Vec<String>,
+    /// Where the APK differs from apps.toml.
+    pub differences: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Missing {
+    pub name: String,
+    pub calls: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Failure {
+    /// The step where it happened.
+    pub step: &'static str,
+    /// `refused`, `crash:<kind>`, `exit`, `error`.
+    pub kind: String,
+    pub summary: String,
+    /// `cargo xtask symbolize` output for a native crash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub symbolized: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct AppResult {
+    pub package: String,
+    pub name: String,
+    pub version_name: String,
+    pub version_code: u64,
+    pub license: String,
+    pub patterns: Vec<String>,
+    pub steps: Vec<StepResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inspected: Option<Inspected>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_pid: Option<u32>,
+    pub missing_functions: Vec<Missing>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_failure: Option<Failure>,
+    /// The app's lines of sysd's log, relative to the output directory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+}
+
+impl AppResult {
+    pub fn new(app: &App) -> Self {
+        Self {
+            package: app.package.clone(),
+            name: app.name.clone(),
+            version_name: app.version_name.clone(),
+            version_code: app.version_code,
+            license: app.license.clone(),
+            patterns: app.patterns.clone(),
+            steps: vec![],
+            inspected: None,
+            host_pid: None,
+            missing_functions: vec![],
+            first_failure: None,
+            log: None,
+        }
+    }
+
+    pub fn step(&self, name: &str) -> Option<&StepResult> {
+        self.steps.iter().find(|s| s.step == name)
+    }
+
+    pub fn reached(&self, name: &str) -> bool {
+        self.step(name).is_some_and(|s| s.status == Status::Reached)
+    }
+
+    /// Records a step; the name must be one of [`STEPS`].
+    pub fn set(&mut self, step: &'static str, status: Status, detail: impl Into<String>) {
+        self.set_ms(step, status, detail, None);
+    }
+
+    pub fn set_ms(
+        &mut self,
+        step: &'static str,
+        status: Status,
+        detail: impl Into<String>,
+        ms: Option<f64>,
+    ) {
+        debug_assert!(STEPS.iter().any(|s| s.0 == step), "unknown step {step}");
+        let r = StepResult {
+            step,
+            status,
+            detail: detail.into(),
+            ms,
+        };
+        match self.steps.iter_mut().find(|s| s.step == step) {
+            Some(s) => *s = r,
+            None => self.steps.push(r),
+        }
+    }
+
+    pub fn fail(&mut self, step: &'static str, kind: &str, summary: impl Into<String>) {
+        if self.first_failure.is_none() {
+            self.first_failure = Some(Failure {
+                step,
+                kind: kind.into(),
+                summary: summary.into(),
+                symbolized: None,
+            });
+        }
+    }
+
+    /// Fills every step not recorded yet: beyond `stage` it was not
+    /// attempted; otherwise it was not reached, for `reason`.
+    pub fn finish(&mut self, stage: Stage, reason: &str) {
+        for (name, _, needs) in STEPS {
+            if self.step(name).is_some() {
+                continue;
+            }
+            let (status, detail) = if *needs > stage {
+                (
+                    Status::NotAttempted,
+                    format!("beyond --stage {}", stage.name()),
+                )
+            } else {
+                (Status::NotReached, reason.to_string())
+            };
+            self.set(name, status, detail);
+        }
+        let order = |s: &StepResult| STEPS.iter().position(|x| x.0 == s.step).unwrap_or(99);
+        self.steps.sort_by_key(order);
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Report {
+    pub generated: String,
+    pub commit: String,
+    pub arch: String,
+    pub stage: Stage,
+    pub survive_s: u64,
+    pub runtime: String,
+    pub apps: Vec<AppResult>,
+}
+
+impl Report {
+    pub fn markdown(&self) -> String {
+        let mut s = String::new();
+        let _ = writeln!(s, "# App sweep results\n");
+        let _ = writeln!(
+            s,
+            "Commit `{}`, {}, `--stage {}`, survival time {} s, {}. Runtime: {}.\n",
+            self.commit,
+            self.arch,
+            self.stage.name(),
+            self.survive_s,
+            self.generated,
+            self.runtime
+        );
+        s.push_str("| App | Version | License |");
+        for (_, title, _) in STEPS {
+            let _ = write!(s, " {title} |");
+        }
+        s.push_str(" Missing functions | First failure |\n|---|---|---|");
+        for _ in STEPS {
+            s.push_str("---|");
+        }
+        s.push_str("---|---|\n");
+        for a in &self.apps {
+            let _ = write!(
+                s,
+                "| {} (`{}`) | {} | {} |",
+                md(&a.name),
+                a.package,
+                md(&a.version_name),
+                a.license
+            );
+            for (name, _, _) in STEPS {
+                let cell = match a.step(name).map(|x| x.status) {
+                    Some(Status::Reached) => "yes",
+                    Some(Status::Failed) => "**no**",
+                    Some(Status::NotReached) => "not reached",
+                    Some(Status::NotAttempted) | None => "not run",
+                };
+                let _ = write!(s, " {cell} |");
+            }
+            let missing: u64 = a.missing_functions.iter().map(|m| m.calls).sum();
+            let _ = write!(s, " {} ({} calls) |", a.missing_functions.len(), missing);
+            match &a.first_failure {
+                Some(f) => {
+                    let _ = writeln!(s, " {}: {} |", f.step, md(&short(&f.summary, 160)));
+                }
+                None => s.push_str(" - |\n"),
+            }
+        }
+        s.push_str("\n## Details\n");
+        for a in &self.apps {
+            let _ = writeln!(s, "\n### {} {}\n", md(&a.name), md(&a.version_name));
+            for st in &a.steps {
+                let ms = st.ms.map(|m| format!(" ({m:.0} ms)")).unwrap_or_default();
+                let _ = writeln!(
+                    s,
+                    "- {}: {}{}{}",
+                    st.step,
+                    status_word(st.status),
+                    ms,
+                    if st.detail.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" - {}", md(&short(&st.detail, 400)))
+                    }
+                );
+            }
+            if let Some(i) = &a.inspected
+                && !i.differences.is_empty()
+            {
+                let _ = writeln!(
+                    s,
+                    "- differences from apps.toml: {}",
+                    md(&i.differences.join("; "))
+                );
+            }
+            if !a.missing_functions.is_empty() {
+                let top: Vec<String> = a
+                    .missing_functions
+                    .iter()
+                    .take(5)
+                    .map(|m| format!("`{}` x{}", m.name, m.calls))
+                    .collect();
+                let _ = writeln!(s, "- missing functions (top 5): {}", top.join(", "));
+            }
+            if let Some(f) = &a.first_failure
+                && let Some(sym) = &f.symbolized
+            {
+                let _ = writeln!(s, "- symbolized:\n\n```\n{}\n```", sym.trim_end());
+            }
+        }
+        s
+    }
+}
+
+fn status_word(s: Status) -> &'static str {
+    match s {
+        Status::Reached => "reached",
+        Status::Failed => "failed",
+        Status::NotReached => "not reached",
+        Status::NotAttempted => "not attempted",
+    }
+}
+
+/// Escapes text for a Markdown table cell.
+fn md(s: &str) -> String {
+    s.replace('|', "\\|").replace('\n', " ")
+}
+
+fn short(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut t: String = s.chars().take(max).collect();
+    t.push_str("...");
+    t
+}
+
+/// One line of sysd's log (logfmt, `crates/andruna-sysd/src/log.rs`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogLine {
+    pub raw: String,
+    pub fields: Vec<(String, String)>,
+}
+
+impl LogLine {
+    /// The last value of `key`: sysd writes its own `pid` first and the
+    /// event's `pid` field after it.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.fields
+            .iter()
+            .rev()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+
+    pub fn event(&self) -> &str {
+        self.fields
+            .iter()
+            .find(|(k, _)| k == "event")
+            .map_or("", |(_, v)| v.as_str())
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.get("pid").and_then(|p| p.parse().ok())
+    }
+
+    /// Milliseconds since the Unix epoch of `ts`.
+    pub fn time_ms(&self) -> Option<i64> {
+        parse_ts_ms(self.get("ts")?)
+    }
+}
+
+/// Parses one logfmt line: `key=value` pairs, values bare or quoted with
+/// `\"`, `\\`, `\n`, `\r`, `\t` and `\u{..}` escapes.
+pub fn parse_logfmt(line: &str) -> Option<LogLine> {
+    let mut fields = vec![];
+    let mut it = line.trim_end_matches(['\r', '\n']).chars().peekable();
+    loop {
+        while it.peek() == Some(&' ') {
+            it.next();
+        }
+        if it.peek().is_none() {
+            break;
+        }
+        let mut key = String::new();
+        loop {
+            match it.next() {
+                Some('=') => break,
+                Some(' ') | None => return None,
+                Some(c) => key.push(c),
+            }
+        }
+        let mut value = String::new();
+        if it.peek() == Some(&'"') {
+            it.next();
+            loop {
+                match it.next()? {
+                    '"' => break,
+                    '\\' => match it.next()? {
+                        'n' => value.push('\n'),
+                        'r' => value.push('\r'),
+                        't' => value.push('\t'),
+                        'u' => {
+                            if it.next()? != '{' {
+                                return None;
+                            }
+                            let mut hex = String::new();
+                            loop {
+                                match it.next()? {
+                                    '}' => break,
+                                    c => hex.push(c),
+                                }
+                            }
+                            value.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+                        }
+                        c => value.push(c),
+                    },
+                    c => value.push(c),
+                }
+            }
+        } else {
+            while let Some(&c) = it.peek() {
+                if c == ' ' {
+                    break;
+                }
+                value.push(c);
+                it.next();
+            }
+        }
+        fields.push((key, value));
+    }
+    if fields.is_empty() {
+        return None;
+    }
+    Some(LogLine {
+        raw: line.trim_end_matches(['\r', '\n']).to_string(),
+        fields,
+    })
+}
+
+/// `2026-11-27T10:00:00.123Z` as milliseconds since the Unix epoch.
+pub fn parse_ts_ms(ts: &str) -> Option<i64> {
+    let ts = ts.strip_suffix('Z')?;
+    let (date, time) = ts.split_once('T')?;
+    let mut d = date.split('-').map(|x| x.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let (hms, frac) = time.split_once('.').unwrap_or((time, "0"));
+    let mut t = hms.split(':').map(|x| x.parse::<i64>().ok());
+    let (hh, mm, ss) = (t.next()??, t.next()??, t.next()??);
+    let frac_ms: i64 = format!("{frac:0<3}")[..3].parse().ok()?;
+    // Days from the civil date (proleptic Gregorian).
+    let y2 = if m <= 2 { y - 1 } else { y };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(((days * 24 + hh) * 60 + mm) * 60_000 + ss * 1000 + frac_ms)
+}
+
+/// What sysd's log says about one start of a package.
+#[derive(Debug, Default)]
+pub struct Observation {
+    pub created: Option<LogLine>,
+    pub hello: Option<LogLine>,
+    pub running: Option<LogLine>,
+    pub refused: Option<String>,
+    pub start_failed: Option<String>,
+    pub attached: Option<LogLine>,
+    pub created_app: Option<LogLine>,
+    pub resumed: Option<LogLine>,
+    pub launch_failed: Option<String>,
+    pub first_frame: Option<LogLine>,
+    pub window_opened: Option<LogLine>,
+    pub crashed: Option<LogLine>,
+    pub exited: Option<LogLine>,
+    pub pid: Option<u32>,
+    /// Every line of the package (after the start).
+    pub lines: Vec<LogLine>,
+}
+
+impl Observation {
+    /// Reads the lines of `package` from `lines` (oldest first), from the
+    /// last start of the package on (its last `host_created`, or the last
+    /// refused start when no host was created), so that an earlier start in
+    /// the same log does not count.
+    pub fn from_lines(package: &str, lines: &[LogLine]) -> Self {
+        let mine: Vec<&LogLine> = lines
+            .iter()
+            .filter(|l| l.get("package") == Some(package))
+            .collect();
+        let start = mine
+            .iter()
+            .rposition(|l| l.event() == "host_created")
+            .or_else(|| {
+                mine.iter().rposition(|l| {
+                    matches!(l.event(), "host_start_failed" | "start_package_refused")
+                })
+            })
+            .unwrap_or(mine.len());
+        let mut o = Self::default();
+        for l in &mine[start..] {
+            let first = |slot: &mut Option<LogLine>| {
+                if slot.is_none() {
+                    *slot = Some((*l).clone());
+                }
+            };
+            match l.event() {
+                "host_created" => {
+                    first(&mut o.created);
+                    o.pid = o.pid.or(l.pid());
+                }
+                "host_hello" => first(&mut o.hello),
+                "host_running" => first(&mut o.running),
+                "host_refused" => {
+                    if o.refused.is_none() {
+                        o.refused = l.get("message").map(String::from);
+                    }
+                }
+                "host_start_failed" | "start_package_refused" => {
+                    if o.start_failed.is_none() {
+                        o.start_failed = l
+                            .get("error")
+                            .or(l.get("reason"))
+                            .or(l.get("message"))
+                            .map(String::from);
+                    }
+                }
+                "app_attached" => first(&mut o.attached),
+                "application_created" => first(&mut o.created_app),
+                "activity_resumed" => first(&mut o.resumed),
+                "launch_failed" => {
+                    if o.launch_failed.is_none() {
+                        o.launch_failed = l.get("reason").map(String::from);
+                    }
+                }
+                "first_frame" => first(&mut o.first_frame),
+                "task_window_opened" => first(&mut o.window_opened),
+                "app_crashed" => first(&mut o.crashed),
+                "host_exited" => first(&mut o.exited),
+                _ => {}
+            }
+            o.lines.push((*l).clone());
+        }
+        o
+    }
+
+    /// The lines of a native crash report (andruna-linker frames).
+    pub fn has_native_frames(&self) -> bool {
+        self.lines.iter().any(|l| {
+            l.event() == "app_output"
+                && l.get("line")
+                    .is_some_and(|t| t.contains("[andruna-linker]") && t.contains('#'))
+        })
+    }
+
+    /// Milliseconds from the start of the host to `l`.
+    pub fn since_created(&self, l: &LogLine) -> Option<f64> {
+        let a = self.created.as_ref()?.time_ms()?;
+        Some((l.time_ms()? - a) as f64)
+    }
+}
+
+/// Reads `sysd.log` and its rotated files (`sysd.<n>.log`), oldest first.
+pub fn read_logs(dir: &Path) -> Vec<LogLine> {
+    let mut out = vec![];
+    for n in (0..=4).rev() {
+        let p = if n == 0 {
+            dir.join("sysd.log")
+        } else {
+            dir.join(format!("sysd.{n}.log"))
+        };
+        if let Ok(bytes) = std::fs::read(&p) {
+            for line in String::from_utf8_lossy(&bytes).lines() {
+                if let Some(l) = parse_logfmt(line) {
+                    out.push(l);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Fills the start steps of `r` from an observation. `alive_for` is how
+/// long the harness watched the host after the start; `survive` the time
+/// the app must stay up.
+pub fn record_start(
+    r: &mut AppResult,
+    o: &Observation,
+    start_error: Option<&str>,
+    alive_for: std::time::Duration,
+    survive: std::time::Duration,
+    stage: Stage,
+) {
+    let ms = |l: &Option<LogLine>| l.as_ref().and_then(|l| o.since_created(l));
+    r.host_pid = o.pid;
+    let refusal = o
+        .refused
+        .clone()
+        .or(o.start_failed.clone())
+        .or(start_error.map(String::from));
+    // Process.
+    match (&o.created, &o.hello) {
+        (Some(c), Some(_)) => {
+            let detail = format!(
+                "andruna-app pid {} in its AppContainer{}",
+                c.pid().unwrap_or(0),
+                if o.running.is_some() {
+                    ", runtime running"
+                } else {
+                    ""
+                }
+            );
+            r.set_ms("process_started", Status::Reached, detail, ms(&o.hello));
+        }
+        (Some(c), None) => {
+            r.set(
+                "process_started",
+                Status::Failed,
+                format!(
+                    "host pid {} created but never said hello{}",
+                    c.pid().unwrap_or(0),
+                    refusal
+                        .as_deref()
+                        .map(|m| format!(": {m}"))
+                        .unwrap_or_default()
+                ),
+            );
+            r.fail(
+                "process_started",
+                "error",
+                refusal.clone().unwrap_or("no hello".into()),
+            );
+        }
+        (None, _) => {
+            let why = refusal
+                .clone()
+                .unwrap_or_else(|| "no host_created in sysd's log".into());
+            r.set("process_started", Status::Failed, why.clone());
+            r.fail("process_started", "error", why);
+        }
+    }
+    let crash = o.crashed.as_ref().map(|c| {
+        (
+            c.get("kind").unwrap_or("Other").to_string(),
+            c.get("summary").unwrap_or("").to_string(),
+        )
+    });
+    let exit = o.exited.as_ref().map(|e| {
+        format!(
+            "the host exited with code {} after {} ms",
+            e.get("code").unwrap_or("?"),
+            e.get("run_ms").unwrap_or("?")
+        )
+    });
+    // Why the later steps did not happen, in order of precedence.
+    let stopper = if let Some(m) = &o.refused {
+        Some(("refused", format!("the host refused the start: {m}")))
+    } else if let Some((k, s)) = &crash {
+        Some(("crash", format!("crashed ({k}): {s}")))
+    } else if let Some(m) = &o.launch_failed {
+        Some(("refused", format!("the launch failed: {m}")))
+    } else if let Some(m) = &o.start_failed {
+        Some(("refused", format!("start failed: {m}")))
+    } else if let Some(m) = start_error {
+        Some(("refused", format!("StartPackage: {m}")))
+    } else {
+        exit.clone().map(|e| ("exit", e))
+    };
+    if let Some((kind, why)) = &stopper {
+        let step = if r.reached("process_started") {
+            if o.resumed.is_some() {
+                "survived"
+            } else {
+                "application_created"
+            }
+        } else {
+            "process_started"
+        };
+        let kind = match (*kind, &crash) {
+            ("crash", Some((k, _))) => format!("crash:{k}"),
+            (k, _) => k.to_string(),
+        };
+        r.fail(step, &kind, why.clone());
+    }
+    let reason = |default: &str| {
+        stopper
+            .as_ref()
+            .map(|(_, w)| w.clone())
+            .unwrap_or_else(|| default.to_string())
+    };
+    // Application.onCreate: reported by the system server, or implied by
+    // onResume of an activity of the same process.
+    if let Some(l) = &o.created_app {
+        r.set_ms(
+            "application_created",
+            Status::Reached,
+            "",
+            o.since_created(l),
+        );
+    } else if let Some(l) = &o.resumed {
+        r.set_ms(
+            "application_created",
+            Status::Reached,
+            "implied by onResume",
+            o.since_created(l),
+        );
+    } else if r.reached("process_started") {
+        let detail = if o.attached.is_some() {
+            reason("attached to the system server; no onCreate report")
+        } else {
+            reason(
+                "no framework start in this runtime (no app_attached or application_created in the log)",
+            )
+        };
+        r.set("application_created", Status::NotReached, detail);
+    }
+    if stage >= Stage::Resume {
+        if let Some(l) = &o.resumed {
+            r.set_ms(
+                "activity_resumed",
+                Status::Reached,
+                l.get("component").unwrap_or("").to_string(),
+                o.since_created(l),
+            );
+        } else if r.reached("process_started") {
+            r.set(
+                "activity_resumed",
+                Status::NotReached,
+                reason("no activity_resumed for the package in sysd's log"),
+            );
+        }
+    }
+    if stage >= Stage::Window {
+        if let Some(l) = &o.first_frame {
+            r.set_ms(
+                "first_frame",
+                Status::Reached,
+                format!(
+                    "{}x{}",
+                    l.get("width").unwrap_or("?"),
+                    l.get("height").unwrap_or("?")
+                ),
+                o.since_created(l),
+            );
+        } else if r.reached("process_started") {
+            let mut d = reason("no first_frame from the app's surface in sysd's log");
+            if o.window_opened.is_some() {
+                d.push_str(" (sysd opened the task window with its splash)");
+            }
+            r.set("first_frame", Status::NotReached, d);
+        }
+    }
+    if r.reached("process_started") {
+        if o.exited.is_some() || crash.is_some() || o.refused.is_some() {
+            r.set("survived", Status::Failed, reason("the host ended"));
+        } else if alive_for >= survive {
+            r.set(
+                "survived",
+                Status::Reached,
+                format!("alive {} s after the start", alive_for.as_secs()),
+            );
+        } else {
+            r.set(
+                "survived",
+                Status::NotReached,
+                format!("watched for {} s only", alive_for.as_secs()),
+            );
+        }
+    }
+    if stage >= Stage::Interact {
+        r.set(
+            "interacted",
+            Status::NotReached,
+            "the harness has no input scripts yet",
+        );
+    }
+}
+
+/// Options of `cargo xtask app-sweep`.
+#[derive(Debug)]
+pub struct Options {
+    pub apps: Vec<String>,
+    pub stage: Stage,
+    pub arch: crate::build_cmd::Arch,
+    pub out: PathBuf,
+    pub cache: PathBuf,
+    /// A directory with andruna-sysd.exe, andruna-app.exe and art\ (an
+    /// installed Andruna or a staged one); staged from the build when not
+    /// given.
+    pub runtime: Option<PathBuf>,
+    pub bin_dir: Option<PathBuf>,
+    pub art_root: Option<PathBuf>,
+    pub survive: std::time::Duration,
+    pub timeout: std::time::Duration,
+    pub keep_installed: bool,
+    /// Fail the command when an app does not reach every step of this
+    /// stage.
+    pub require: Option<Stage>,
+}
+
+/// The steps an app must reach for `--require <stage>`.
+pub fn required_steps(stage: Stage) -> Vec<&'static str> {
+    let mut v = vec!["fetched", "inspected", "installed", "compiled"];
+    if stage >= Stage::Start {
+        v.push("process_started");
+    }
+    if stage >= Stage::Resume {
+        v.extend(["application_created", "activity_resumed"]);
+    }
+    if stage >= Stage::Window {
+        v.extend(["first_frame", "survived"]);
+    }
+    if stage >= Stage::Interact {
+        v.push("interacted");
+    }
+    v
+}
+
+/// Compares what sysd read from the APK with apps.toml.
+pub fn differences(app: &App, i: &Inspected, package: &str) -> Vec<String> {
+    let mut d = vec![];
+    if package != app.package {
+        d.push(format!("package {package}"));
+    }
+    if i.version_code != app.version_code {
+        d.push(format!("version code {}", i.version_code));
+    }
+    if i.version_name != app.version_name {
+        d.push(format!("version name {}", i.version_name));
+    }
+    if i.min_sdk != app.min_sdk {
+        d.push(format!("min SDK {}", i.min_sdk));
+    }
+    if i.target_sdk != app.target_sdk {
+        d.push(format!("target SDK {}", i.target_sdk));
+    }
+    let set = |v: &[String]| v.iter().cloned().collect::<BTreeSet<_>>();
+    if set(&i.native_abis) != set(&app.abis) {
+        d.push(format!("native ABIs {:?}", i.native_abis));
+    }
+    let (have, want) = (set(&i.permissions), set(&app.permissions));
+    for p in have.difference(&want) {
+        d.push(format!("permission {p} not in apps.toml"));
+    }
+    for p in want.difference(&have) {
+        d.push(format!("permission {p} not in the APK"));
+    }
+    d
+}
+
+pub fn run(o: &Options) -> Result<()> {
+    let manifest = Manifest::load(&crate::util::repo_root().join(APPS_FILE))?;
+    let mut apps: Vec<App> = manifest.apps.clone();
+    if !o.apps.is_empty() {
+        for want in &o.apps {
+            if !apps.iter().any(|a| &a.package == want) {
+                return Err(Error::msg(format!("--app {want}: not in {APPS_FILE}")));
+            }
+        }
+        apps.retain(|a| o.apps.contains(&a.package));
+    }
+    imp::run(o, &manifest, &apps)
+}
+
+#[cfg(not(windows))]
+mod imp {
+    use super::*;
+
+    pub fn run(_: &Options, _: &Manifest, _: &[App]) -> Result<()> {
+        Err(Error::msg("app-sweep runs on Windows only"))
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    use super::*;
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use andruna_ipc::{Client, CompileStatus, Endpoint, Request, Response};
+
+    use crate::util;
+
+    /// The sysd instance the sweep runs (its own pipe and mutex).
+    const INSTANCE: &str = "app-sweep";
+
+    struct Sysd {
+        child: Child,
+        client: Client,
+        endpoint: Endpoint,
+        root: PathBuf,
+    }
+
+    impl Sysd {
+        fn start(runtime: &Path, root: &Path) -> Result<Self> {
+            let exe = runtime.join("andruna-sysd.exe");
+            let endpoint = Endpoint::for_current_user(INSTANCE)?;
+            if Client::connect(&endpoint, Duration::from_millis(200)).is_ok() {
+                return Err(Error::msg(format!(
+                    "a sysd already serves the `{INSTANCE}` instance; end it first (a stale andruna-sysd process)"
+                )));
+            }
+            let child = Command::new(&exe)
+                .args(["--instance", INSTANCE, "--root"])
+                .arg(root)
+                .args(["--idle-timeout-ms", "3600000"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .context(|| format!("cannot start {}", exe.display()))?;
+            let client = Client::connect(&endpoint, Duration::from_secs(30))
+                .map_err(|e| Error::msg(format!("sysd did not answer: {e}")))?;
+            Ok(Self {
+                child,
+                client,
+                endpoint,
+                root: root.to_path_buf(),
+            })
+        }
+
+        fn request(&mut self, req: &Request) -> Result<Response> {
+            match self.client.request(req) {
+                Ok(r) => Ok(r),
+                Err(_) => {
+                    // A dropped connection: connect again once.
+                    self.client = Client::connect(&self.endpoint, Duration::from_secs(10))
+                        .map_err(|e| Error::msg(format!("sysd: {e}")))?;
+                    self.client
+                        .request(req)
+                        .map_err(|e| Error::msg(format!("sysd: {e}")))
+                }
+            }
+        }
+
+        fn logs(&self) -> Vec<LogLine> {
+            read_logs(&self.root.join("logs"))
+        }
+
+        fn stop(mut self) {
+            // The hosts are in sysd's kill-on-close job and end with it.
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    pub fn run(o: &Options, manifest: &Manifest, apps: &[App]) -> Result<()> {
+        std::fs::create_dir_all(&o.out)?;
+        std::fs::create_dir_all(&o.cache)?;
+        let runtime = match &o.runtime {
+            Some(r) => std::path::absolute(r)?,
+            None => stage_runtime(o)?,
+        };
+        let root = o.out.join("root");
+        util::remove_dir_all_if_exists(&root)?;
+        std::fs::create_dir_all(&root)?;
+        let root = std::path::absolute(&root)?;
+        prepare_runtime(&runtime, &root)?;
+        let logs_out = o.out.join("logs");
+        std::fs::create_dir_all(&logs_out)?;
+
+        println!(
+            "app-sweep: {} app(s), --stage {}",
+            apps.len(),
+            o.stage.name()
+        );
+        let mut sysd = Sysd::start(&runtime, &root)?;
+        let mut results = vec![];
+        for app in apps {
+            println!("app-sweep: {} {}", app.package, app.version_name);
+            let r = sweep_one(&mut sysd, o, manifest, app, &logs_out);
+            print_summary(&r);
+            results.push(r);
+        }
+        sysd.stop();
+
+        let report = Report {
+            generated: utc_now(),
+            commit: util::output(Command::new("git").args(["rev-parse", "--short=12", "HEAD"]))
+                .unwrap_or_else(|_| "unknown".into()),
+            arch: o.arch.name().into(),
+            stage: o.stage,
+            survive_s: o.survive.as_secs(),
+            runtime: runtime.display().to_string(),
+            apps: results,
+        };
+        let json = serde_json::to_string_pretty(&report).map_err(|e| Error::msg(e.to_string()))?;
+        std::fs::write(o.out.join("results.json"), json + "\n")?;
+        std::fs::write(o.out.join("results.md"), report.markdown())?;
+        println!(
+            "app-sweep: wrote {} and results.md",
+            o.out.join("results.json").display()
+        );
+        if let Some(req) = o.require {
+            let mut short = vec![];
+            for a in &report.apps {
+                for s in required_steps(req) {
+                    if !a.reached(s) {
+                        short.push(format!("{} ({s})", a.package));
+                        break;
+                    }
+                }
+            }
+            if !short.is_empty() {
+                return Err(Error::msg(format!(
+                    "--require {}: not reached by {}",
+                    req.name(),
+                    short.join(", ")
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn print_summary(r: &AppResult) {
+        let mut line = String::new();
+        for s in &r.steps {
+            let mark = match s.status {
+                Status::Reached => "+",
+                Status::Failed => "!",
+                Status::NotReached => "-",
+                Status::NotAttempted => ".",
+            };
+            let _ = write!(line, " {mark}{}", s.step);
+        }
+        println!("  {line}");
+        if let Some(f) = &r.first_failure {
+            println!("  first failure at {}: {}", f.step, short(&f.summary, 300));
+        }
+    }
+
+    fn sweep_one(
+        sysd: &mut Sysd,
+        o: &Options,
+        manifest: &Manifest,
+        app: &App,
+        logs_out: &Path,
+    ) -> AppResult {
+        let mut r = AppResult::new(app);
+        let t = Instant::now();
+        let apk = match fetch(app, &manifest.mirrors, &o.cache) {
+            Ok((p, from)) => {
+                r.set_ms("fetched", Status::Reached, from, Some(ms(t)));
+                p
+            }
+            Err(e) => {
+                r.set("fetched", Status::Failed, e.to_string());
+                r.fail("fetched", "error", e.to_string());
+                r.finish(o.stage, "the APK could not be fetched");
+                return r;
+            }
+        };
+        let apk = std::path::absolute(&apk).unwrap_or(apk);
+        let paths = vec![apk.display().to_string()];
+
+        let t = Instant::now();
+        match sysd.request(&Request::InspectPackage {
+            paths: paths.clone(),
+            locale: "en".into(),
+        }) {
+            Ok(Response::PackageDetails(d)) => {
+                let mut i = Inspected {
+                    version_code: d.version_code,
+                    version_name: d.version_name.clone(),
+                    label: d.label.clone(),
+                    min_sdk: d.min_sdk,
+                    target_sdk: d.target_sdk,
+                    signature_scheme: d.signature_scheme,
+                    native_abis: d.native_abis.clone(),
+                    selected_abi: d.selected_abi.clone(),
+                    permissions: d.permissions.clone(),
+                    differences: vec![],
+                };
+                i.differences = differences(app, &i, &d.package);
+                let detail = format!(
+                    "label \"{}\", signature scheme v{}, SDK {}/{}",
+                    d.label, d.signature_scheme, d.min_sdk, d.target_sdk
+                );
+                r.set_ms("inspected", Status::Reached, detail, Some(ms(t)));
+                r.inspected = Some(i);
+            }
+            other => {
+                let e = describe(other);
+                r.set("inspected", Status::Failed, e.clone());
+                r.fail("inspected", "error", e);
+                r.finish(o.stage, "sysd did not accept the APK");
+                return r;
+            }
+        }
+
+        let t = Instant::now();
+        match sysd.request(&Request::InstallPackage { paths }) {
+            Ok(Response::Installed(out)) => {
+                r.set_ms(
+                    "installed",
+                    Status::Reached,
+                    format!("{} Start menu shortcut(s) in the test root", out.shortcuts),
+                    Some(ms(t)),
+                );
+                match out.compile {
+                    CompileStatus::Compiled => r.set("compiled", Status::Reached, "dex2oat"),
+                    c => {
+                        let what = format!("{c:?}: {}", out.compile_message);
+                        r.set("compiled", Status::Failed, what.clone());
+                        r.fail("compiled", "error", what);
+                    }
+                }
+            }
+            other => {
+                let e = describe(other);
+                r.set("installed", Status::Failed, e.clone());
+                r.fail("installed", "error", e);
+                r.finish(o.stage, "the install failed");
+                return r;
+            }
+        }
+
+        if o.stage >= Stage::Start {
+            start_and_watch(sysd, o, app, &mut r, logs_out);
+        }
+
+        if let Ok(Response::MissingFunctions { entries, .. }) =
+            sysd.request(&Request::GetMissingFunctions {
+                package: app.package.clone(),
+            })
+        {
+            r.missing_functions = entries
+                .into_iter()
+                .map(|m| Missing {
+                    name: m.name,
+                    calls: m.calls,
+                })
+                .collect();
+        }
+
+        if !o.keep_installed {
+            match sysd.request(&Request::UninstallPackage {
+                package: app.package.clone(),
+                keep_data: false,
+            }) {
+                Ok(Response::Uninstalled) => {}
+                other => println!("  uninstall: {}", describe(other)),
+            }
+        }
+        r.finish(o.stage, "an earlier step did not complete");
+        r
+    }
+
+    fn start_and_watch(
+        sysd: &mut Sysd,
+        o: &Options,
+        app: &App,
+        r: &mut AppResult,
+        logs_out: &Path,
+    ) {
+        let t0 = Instant::now();
+        let started = sysd.request(&Request::StartPackage {
+            package: app.package.clone(),
+        });
+        let (start_error, started_pid) = match started {
+            Ok(Response::Started { pid, .. }) => (None, Some(pid)),
+            other => (Some(describe(other)), None),
+        };
+        // Watch the log until the host ended or the steps of the stage were
+        // seen and the survival time passed (or the time limit).
+        let deadline = t0 + o.timeout.max(o.survive);
+        let mut obs;
+        loop {
+            obs = Observation::from_lines(&app.package, &sysd.logs());
+            let ended = obs.exited.is_some()
+                || (started_pid.is_none() && obs.refused.is_some())
+                || (started_pid.is_none()
+                    && obs.created.is_none()
+                    && t0.elapsed() > Duration::from_secs(5));
+            let seen = match o.stage {
+                Stage::Install | Stage::Start => true,
+                Stage::Resume => obs.resumed.is_some(),
+                Stage::Window | Stage::Interact => obs.first_frame.is_some(),
+            };
+            if ended || (seen && t0.elapsed() >= o.survive) || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let alive_for = t0.elapsed();
+        if obs.pid.is_none() {
+            obs.pid = started_pid;
+        }
+        record_start(
+            r,
+            &obs,
+            start_error.as_deref(),
+            alive_for,
+            o.survive,
+            o.stage,
+        );
+
+        // A native crash: symbolize the app's lines.
+        let lines: String = obs.lines.iter().map(|l| format!("{}\n", l.raw)).collect();
+        let log_file = logs_out.join(format!("{}.log", app.package));
+        if std::fs::write(&log_file, &lines).is_ok() {
+            r.log = Some(format!("logs/{}.log", app.package));
+        }
+        let native = obs
+            .crashed
+            .as_ref()
+            .is_some_and(|c| c.get("kind") == Some("NativeFault"))
+            || obs.has_native_frames();
+        if native && let Some(f) = r.first_failure.as_mut() {
+            f.symbolized = Some(
+                match crate::symbols::symbolize(&log_file, &crate::symbols::default_archives()) {
+                    Ok(s) => s,
+                    Err(e) => format!("symbolize failed: {e}"),
+                },
+            );
+        }
+
+        // End the app if it still runs (the harness stops it; this is not
+        // a crash of the app and is not counted as one).
+        if obs.exited.is_none()
+            && let Some(pid) = obs.pid
+        {
+            let _ = Command::new("taskkill")
+                .args(["/F", "/PID", &pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let until = Instant::now() + Duration::from_secs(15);
+            while Instant::now() < until {
+                let o2 = Observation::from_lines(&app.package, &sysd.logs());
+                if o2.exited.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+    }
+
+    fn describe(r: Result<Response>) -> String {
+        match r {
+            Ok(Response::Error { code, message }) => format!("{code:?}: {message}"),
+            Ok(other) => format!("unexpected answer {other:?}"),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    fn ms(t: Instant) -> f64 {
+        t.elapsed().as_secs_f64() * 1000.0
+    }
+
+    /// Downloads the APK into the cache unless a verified copy is there.
+    /// Returns its path and where it came from.
+    fn fetch(app: &App, mirrors: &[String], cache: &Path) -> Result<(PathBuf, String)> {
+        let dst = cache.join(&app.file);
+        if dst.is_file() && util::sha256_file(&dst)? == app.sha256 {
+            return Ok((dst, "cached, SHA-256 verified".into()));
+        }
+        let tmp = cache.join(format!("{}.part", app.file));
+        let mut tried = vec![];
+        for m in mirrors {
+            let url = format!("{m}{}", app.file);
+            let _ = std::fs::remove_file(&tmp);
+            let ok = Command::new("curl.exe")
+                .args(["-fsSL", "--retry", "2", "--max-time", "300", "-o"])
+                .arg(&tmp)
+                .arg(&url)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if !ok {
+                tried.push(format!("{url}: download failed"));
+                continue;
+            }
+            let got = util::sha256_file(&tmp)?;
+            if got != app.sha256 {
+                tried.push(format!("{url}: SHA-256 {got}"));
+                continue;
+            }
+            let _ = std::fs::remove_file(&dst);
+            std::fs::rename(&tmp, &dst)?;
+            return Ok((dst, format!("{url}, SHA-256 verified")));
+        }
+        let _ = std::fs::remove_file(&tmp);
+        Err(Error::msg(format!(
+            "no mirror served the pinned file: {}",
+            tried.join("; ")
+        )))
+    }
+
+    /// Copies sysd, andruna-app and the ART root into `<out>\runtime`, the
+    /// layout of an install (ADR 0043), unless they are there already.
+    fn stage_runtime(o: &Options) -> Result<PathBuf> {
+        let root = util::repo_root();
+        let bin = o.bin_dir.clone().unwrap_or_else(|| {
+            root.join("target")
+                .join(o.arch.rust_target())
+                .join("release")
+        });
+        let art = o.art_root.clone().unwrap_or_else(|| {
+            root.join("out")
+                .join("guest")
+                .join(o.arch.name())
+                .join("art-root")
+        });
+        for f in ["andruna-sysd.exe", "andruna-app.exe"] {
+            if !bin.join(f).is_file() {
+                return Err(Error::msg(format!(
+                    "{} is missing: build it with `cargo build -p andruna-sysd -p andruna-app --release --target {}` or pass --bin-dir",
+                    bin.join(f).display(),
+                    o.arch.rust_target()
+                )));
+            }
+        }
+        if !art.join("lib64").join("libart.so").is_file() {
+            return Err(Error::msg(format!(
+                "no ART root at {}: run `cargo xtask fetch-guest --stage art --stage boot-image --arch {}` or pass --art-root",
+                art.display(),
+                o.arch.name()
+            )));
+        }
+        let dst = std::path::absolute(o.out.join("runtime"))?;
+        std::fs::create_dir_all(&dst)?;
+        for f in ["andruna-sysd.exe", "andruna-app.exe"] {
+            copy_if_changed(&bin.join(f), &dst.join(f))?;
+        }
+        copy_tree(&art, &dst.join("art"))?;
+        Ok(dst)
+    }
+
+    fn copy_if_changed(from: &Path, to: &Path) -> Result<()> {
+        let a = std::fs::metadata(from)?;
+        if let Ok(b) = std::fs::metadata(to)
+            && a.len() == b.len()
+            && b.modified().ok() >= a.modified().ok()
+        {
+            return Ok(());
+        }
+        std::fs::copy(from, to).context(|| format!("cannot copy {}", from.display()))?;
+        Ok(())
+    }
+
+    fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from).context(|| format!("cannot read {}", from.display()))? {
+            let e = e?;
+            let p = e.path();
+            let q = to.join(e.file_name());
+            if e.file_type()?.is_dir() {
+                copy_tree(&p, &q)?;
+            } else {
+                copy_if_changed(&p, &q)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The installer's step: the runtime capability on the install folder
+    /// and the boot image when it is missing.
+    fn prepare_runtime(runtime: &Path, root: &Path) -> Result<()> {
+        let t = Instant::now();
+        let status = Command::new(runtime.join("andruna-sysd.exe"))
+            .arg("--prepare-runtime")
+            .arg("--root")
+            .arg(root)
+            .status()
+            .context(|| "cannot run andruna-sysd --prepare-runtime".to_string())?;
+        if !status.success() {
+            return Err(Error::msg(format!(
+                "andruna-sysd --prepare-runtime failed ({status}); see {}",
+                root.join("logs").join("sysd.log").display()
+            )));
+        }
+        println!(
+            "app-sweep: runtime prepared in {:.1} s ({})",
+            t.elapsed().as_secs_f64(),
+            runtime.display()
+        );
+        Ok(())
+    }
+
+    fn utc_now() -> String {
+        let d = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let secs = d.as_secs() as i64;
+        let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+        // Civil date from days (inverse of parse_ts_ms).
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + i64::from(month <= 2);
+        format!(
+            "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+            rem / 3600,
+            rem / 60 % 60,
+            rem % 60
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn manifest() -> Manifest {
+        Manifest::load(&crate::util::repo_root().join(APPS_FILE)).unwrap()
+    }
+
+    #[test]
+    fn the_apps_file_follows_its_rules() {
+        let m = manifest();
+        assert!((10..=15).contains(&m.apps.len()), "{} apps", m.apps.len());
+        for a in &m.apps {
+            assert!(a.abis.is_empty(), "{}: native code", a.package);
+        }
+        let text = std::fs::read_to_string(crate::util::repo_root().join(APPS_FILE)).unwrap();
+        assert!(!text.contains(['\u{2013}', '\u{2014}']), "en or em dash");
+    }
+
+    #[test]
+    fn manifest_rules_reject_bad_entries() {
+        let good = std::fs::read_to_string(crate::util::repo_root().join(APPS_FILE)).unwrap();
+        let bad_license = good.replacen("license = \"ISC\"", "license = \"Proprietary\"", 1);
+        assert!(Manifest::parse(&bad_license).is_err());
+        let bad_sha = good.replacen("sha256 = \"3", "sha256 = \"X", 1);
+        assert!(Manifest::parse(&bad_sha).is_err());
+        let bad_file = good.replacen("_198.apk", "_199.apk", 1);
+        assert!(Manifest::parse(&bad_file).is_err());
+    }
+
+    #[test]
+    fn logfmt_lines() {
+        let l = parse_logfmt(
+            r#"ts=2026-11-27T10:00:00.123Z level=info pid=10 event=host_refused package=a.b pid=42 message="the \"x\" entry\n2" u="\u{41}""#,
+        )
+        .unwrap();
+        assert_eq!(l.event(), "host_refused");
+        assert_eq!(l.pid(), Some(42));
+        assert_eq!(l.get("message"), Some("the \"x\" entry\n2"));
+        assert_eq!(l.get("u"), Some("A"));
+        assert_eq!(l.time_ms(), Some(1_795_773_600_123));
+        assert!(parse_logfmt("not a log line").is_none());
+        assert!(parse_logfmt("a=\"unterminated").is_none());
+    }
+
+    #[test]
+    fn timestamps() {
+        assert_eq!(parse_ts_ms("1970-01-01T00:00:00.000Z"), Some(0));
+        assert_eq!(parse_ts_ms("2000-03-01T00:00:01.5Z"), Some(951_868_801_500));
+        assert_eq!(parse_ts_ms("2026-11-27 10:00"), None);
+    }
+
+    fn lines(text: &str) -> Vec<LogLine> {
+        text.lines().filter_map(parse_logfmt).collect()
+    }
+
+    fn app() -> App {
+        manifest().apps[0].clone()
+    }
+
+    #[test]
+    fn a_refused_framework_start_is_reported_as_such() {
+        let a = app();
+        let log = lines(&format!(
+            "ts=2026-11-29T10:00:00.000Z level=info pid=1 event=installed package={p}\n\
+             ts=2026-11-29T10:00:01.000Z level=info pid=1 event=host_created package={p} pid=7 create_ms=1\n\
+             ts=2026-11-29T10:00:01.100Z level=info pid=1 event=host_started package={p} activity=- pid=7\n\
+             ts=2026-11-29T10:00:01.200Z level=info pid=1 event=host_hello package={p} pid=7 version=2\n\
+             ts=2026-11-29T10:00:01.250Z level=error pid=1 event=host_refused package={p} pid=7 message=\"the framework entry is not available\"\n\
+             ts=2026-11-29T10:00:01.300Z level=info pid=1 event=host_exited package={p} pid=7 code=1 run_ms=300\n",
+            p = a.package
+        ));
+        let o = Observation::from_lines(&a.package, &log);
+        let mut r = AppResult::new(&a);
+        for s in ["fetched", "inspected", "installed", "compiled"] {
+            r.set(s, Status::Reached, "");
+        }
+        record_start(
+            &mut r,
+            &o,
+            Some("HostStartFailed: the framework entry is not available"),
+            Duration::from_millis(400),
+            Duration::from_secs(10),
+            Stage::Window,
+        );
+        r.finish(Stage::Window, "earlier");
+        assert_eq!(r.host_pid, Some(7));
+        let st = |n: &str| r.step(n).unwrap().status;
+        assert_eq!(st("process_started"), Status::Reached);
+        assert_eq!(r.step("process_started").unwrap().ms, Some(200.0));
+        assert_eq!(st("application_created"), Status::NotReached);
+        assert!(
+            r.step("activity_resumed")
+                .unwrap()
+                .detail
+                .contains("framework entry is not available")
+        );
+        assert_eq!(st("first_frame"), Status::NotReached);
+        assert_eq!(st("survived"), Status::Failed);
+        assert_eq!(st("interacted"), Status::NotAttempted);
+        let f = r.first_failure.as_ref().unwrap();
+        assert_eq!(
+            (f.step, f.kind.as_str()),
+            ("application_created", "refused")
+        );
+        let md = Report {
+            generated: "t".into(),
+            commit: "c".into(),
+            arch: "x64".into(),
+            stage: Stage::Window,
+            survive_s: 10,
+            runtime: "r".into(),
+            apps: vec![r],
+        }
+        .markdown();
+        assert!(md.contains("| yes | not reached |"), "{md}");
+    }
+
+    #[test]
+    fn a_resumed_app_that_stays_up() {
+        let a = app();
+        let p = &a.package;
+        let log = lines(&format!(
+            "ts=2026-11-29T10:00:00.000Z level=info pid=1 event=host_exited package={p} pid=3 code=0 run_ms=9\n\
+             ts=2026-11-29T10:00:01.000Z level=info pid=1 event=host_created package={p} pid=8\n\
+             ts=2026-11-29T10:00:01.010Z level=info pid=1 event=host_hello package={p} pid=8\n\
+             ts=2026-11-29T10:00:01.500Z level=info pid=1 event=app_attached package={p} pid=8 seq=1\n\
+             ts=2026-11-29T10:00:02.000Z level=info pid=1 event=activity_resumed package={p} component={p}/.Main pid=8\n\
+             ts=2026-11-29T10:00:02.100Z level=info pid=1 event=first_frame package={p} pid=8 width=800 height=600 ms=5\n"
+        ));
+        let o = Observation::from_lines(p, &log);
+        assert!(
+            o.exited.is_none(),
+            "the exit of an earlier start does not count"
+        );
+        let mut r = AppResult::new(&a);
+        record_start(
+            &mut r,
+            &o,
+            None,
+            Duration::from_secs(11),
+            Duration::from_secs(10),
+            Stage::Window,
+        );
+        r.finish(Stage::Window, "x");
+        for s in [
+            "process_started",
+            "application_created",
+            "activity_resumed",
+            "first_frame",
+            "survived",
+        ] {
+            assert_eq!(r.step(s).unwrap().status, Status::Reached, "{s}");
+        }
+        assert_eq!(r.step("first_frame").unwrap().ms, Some(1100.0));
+        assert!(r.first_failure.is_none());
+    }
+
+    #[test]
+    fn a_crash_stops_the_later_steps() {
+        let a = app();
+        let p = &a.package;
+        let log = lines(&format!(
+            "ts=2026-11-29T10:00:01.000Z level=info pid=1 event=host_created package={p} pid=9\n\
+             ts=2026-11-29T10:00:01.010Z level=info pid=1 event=host_hello package={p} pid=9\n\
+             ts=2026-11-29T10:00:01.020Z level=info pid=1 event=app_output package={p} pid=9 stream=stderr line=\"[andruna-linker]   #0 0x1 a.so+0x1\"\n\
+             ts=2026-11-29T10:00:01.030Z level=warn pid=1 event=app_crashed package={p} pid=9 kind=NativeFault summary=\"SIGSEGV\"\n\
+             ts=2026-11-29T10:00:01.040Z level=info pid=1 event=host_exited package={p} pid=9 code=2 run_ms=40\n"
+        ));
+        let o = Observation::from_lines(p, &log);
+        assert!(o.has_native_frames());
+        let mut r = AppResult::new(&a);
+        record_start(
+            &mut r,
+            &o,
+            None,
+            Duration::from_secs(1),
+            Duration::from_secs(10),
+            Stage::Start,
+        );
+        r.finish(Stage::Start, "x");
+        let f = r.first_failure.as_ref().unwrap();
+        assert_eq!(f.kind, "crash:NativeFault");
+        assert_eq!(r.step("survived").unwrap().status, Status::Failed);
+        assert_eq!(
+            r.step("activity_resumed").unwrap().status,
+            Status::NotAttempted
+        );
+    }
+
+    #[test]
+    fn required_steps_grow_with_the_stage() {
+        assert_eq!(required_steps(Stage::Install).len(), 4);
+        assert!(required_steps(Stage::Start).contains(&"process_started"));
+        assert!(!required_steps(Stage::Start).contains(&"survived"));
+        assert!(required_steps(Stage::Window).contains(&"survived"));
+    }
+
+    #[test]
+    fn differences_are_listed() {
+        let a = app();
+        let mut i = Inspected {
+            version_code: a.version_code,
+            version_name: a.version_name.clone(),
+            min_sdk: a.min_sdk,
+            target_sdk: a.target_sdk,
+            permissions: a.permissions.clone(),
+            ..Default::default()
+        };
+        assert!(differences(&a, &i, &a.package).is_empty());
+        i.permissions.push("android.permission.CAMERA".into());
+        i.target_sdk += 1;
+        let d = differences(&a, &i, &a.package);
+        assert_eq!(d.len(), 2, "{d:?}");
+    }
+}

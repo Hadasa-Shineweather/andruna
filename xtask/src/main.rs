@@ -3,6 +3,7 @@
 mod angle;
 mod aosp;
 mod aosp_build;
+mod app_sweep;
 mod build_cmd;
 mod farm;
 mod farm_runs;
@@ -27,6 +28,22 @@ Commands:
         out/angle/<arch>/bin. Needs `fetch --project external/angle
         --project external/zlib`. Uses $CMAKE_BUILD_PARALLEL_LEVEL jobs
         (default 4). Sign the DLLs with `sign <file>...`.
+  app-sweep [--app <package>]... [--stage install|start|resume|window|interact]
+            [--arch x64|arm64] [--out <dir>] [--cache <dir>] [--runtime <dir>]
+            [--bin-dir <dir>] [--art-root <dir>] [--survive <s>] [--timeout <s>]
+            [--keep-installed] [--require install|start|resume|window|interact]
+        Fetch the apps of tests/app-sweep/apps.toml (pinned SHA-256, mirrors
+        in order; cache default .cache/app-sweep), install each through a
+        sysd of its own (instance app-sweep, data root <out>/root), start it
+        and record how far it gets: installed, compiled, process started,
+        Application.onCreate, onResume, first frame, alive after --survive
+        seconds (default 10), missing functions, the first failure
+        (symbolized for a native crash). --stage (default start) is the last
+        stage attempted. The runtime is staged into <out>/runtime from
+        --bin-dir (default target/<triple>/release) and --art-root (default
+        out/guest/<arch>/art-root) unless --runtime names an install folder.
+        Writes <out>/results.json and results.md (default out/app-sweep).
+        --require fails the command when an app misses a step of that stage.
   aosp-build [--arch x64|arm64] [--runtime] [--keep-going] [--target <name>]...
         Configure and build the AOSP modules in aosp/ with CMake and Ninja
         (llvm-mingw) into out/aosp/<arch>, after applying patches/ to the
@@ -327,6 +344,49 @@ fn run(args: &[String]) -> Result<()> {
                 source,
                 dry_run,
             })
+        }
+        "app-sweep" => {
+            let arch = match opts.value("--arch")? {
+                Some(a) => build_cmd::Arch::parse(&a)?,
+                None => build_cmd::Arch::host(),
+            };
+            let root = util::repo_root();
+            let secs = |v: Option<String>, name: &str, d: u64| -> Result<std::time::Duration> {
+                match v {
+                    None => Ok(std::time::Duration::from_secs(d)),
+                    Some(v) => v.parse().map(std::time::Duration::from_secs).map_err(|_| {
+                        Error::msg(format!("`{name}` `{v}` is not a number of seconds"))
+                    }),
+                }
+            };
+            let o = app_sweep::Options {
+                apps: opts.values("--app")?,
+                stage: match opts.value("--stage")? {
+                    Some(s) => app_sweep::Stage::parse(&s)?,
+                    None => app_sweep::Stage::Start,
+                },
+                arch,
+                out: opts
+                    .value("--out")?
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| root.join("out").join("app-sweep")),
+                cache: opts
+                    .value("--cache")?
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| root.join(".cache").join("app-sweep")),
+                runtime: opts.value("--runtime")?.map(PathBuf::from),
+                bin_dir: opts.value("--bin-dir")?.map(PathBuf::from),
+                art_root: opts.value("--art-root")?.map(PathBuf::from),
+                survive: secs(opts.value("--survive")?, "--survive", 10)?,
+                timeout: secs(opts.value("--timeout")?, "--timeout", 60)?,
+                keep_installed: opts.flag("--keep-installed"),
+                require: match opts.value("--require")? {
+                    Some(s) => Some(app_sweep::Stage::parse(&s)?),
+                    None => None,
+                },
+            };
+            opts.finish()?;
+            app_sweep::run(&o)
         }
         "toolchain" => {
             let dir = opts.value("--dir")?.map(PathBuf::from);
