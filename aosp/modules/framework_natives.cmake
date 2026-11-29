@@ -93,6 +93,9 @@ set(ANDRUNA_FRAMEWORK_JNI
   # android.os.Process (setArgV0, thread priorities, uids, memory): cgroup
   # operations fail (no cgroups), memory from /proc when the guest has it.
   "android_util_Process.cpp"              register_android_os_Process
+  # android.os.GraphicsEnvironment (layers, ANGLE, the GPU stats sent to
+  # the gpu service when it runs), on libgraphicsenv below.
+  "android_os_GraphicsEnvironment.cpp"    register_android_os_GraphicsEnvironment
 )
 set(_srcs)
 set(_inc "${CMAKE_CURRENT_BINARY_DIR}/gen/andruna_reg_jni")
@@ -122,7 +125,13 @@ add_library(libandroid_runtime_jni STATIC
   # Andruna: the two hwbinder functions the Binder JNI reaches (no HIDL).
   "${CMAKE_CURRENT_LIST_DIR}/../guest/hwbinder_minimal.cpp"
   # Andruna: the android.graphics natives from libhwui.so (ADR 0076).
-  "${CMAKE_CURRENT_LIST_DIR}/../guest/graphics/graphics_jni_loader.cpp")
+  "${CMAKE_CURRENT_LIST_DIR}/../guest/graphics/graphics_jni_loader.cpp"
+  # libgraphicsenv (frameworks/native/libs/graphicsenv), which
+  # GraphicsEnvironment's natives call; Android links it as a shared library.
+  "${AOSP}/frameworks/native/libs/graphicsenv/FeatureOverrides.cpp"
+  "${AOSP}/frameworks/native/libs/graphicsenv/GpuStatsInfo.cpp"
+  "${AOSP}/frameworks/native/libs/graphicsenv/GraphicsEnv.cpp"
+  "${AOSP}/frameworks/native/libs/graphicsenv/IGpuService.cpp")
 set_source_files_properties("${_jni}/AndroidRuntime.cpp" PROPERTIES COMPILE_OPTIONS
   "-include;${CMAKE_CURRENT_LIST_DIR}/../guest/graphics/graphics_jni_loader.h")
 aconfig_cc_library(android_core_jni_flags_lib "${_jni}/flags.aconfig")
@@ -130,6 +139,8 @@ target_include_directories(libandroid_runtime_jni PUBLIC "${_jni}" "${_jni}/incl
 target_include_directories(libandroid_runtime_jni PRIVATE
   "${_inc}"
   "${AOSP}/frameworks/native/libs/tracing_perfetto/include"
+  "${AOSP}/frameworks/native/libs/graphicsenv/include"
+  "${AOSP}/art/libnativeloader/include"
   "${AOSP}/frameworks/native/include"
   "${AOSP}/bionic/libc/platform"
   "${AOSP}/libnativehelper/header_only_include"
