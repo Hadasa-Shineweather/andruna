@@ -194,6 +194,20 @@ pub fn mutex_exists(name: &str) -> bool {
     }
 }
 
+/// The foreground window and the process that owns it.
+pub fn foreground_window() -> Option<(isize, u32)> {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // SAFETY: no arguments; a null window means none.
+    let h = unsafe { GetForegroundWindow() };
+    if h.is_invalid() {
+        return None;
+    }
+    let mut pid = 0u32;
+    // SAFETY: `h` is a window handle; a stale one yields 0.
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    Some((h.0 as isize, pid))
+}
+
 /// Whether process `pid` still runs. A process this one may not open is
 /// taken as running.
 pub fn process_alive(pid: u32) -> bool {

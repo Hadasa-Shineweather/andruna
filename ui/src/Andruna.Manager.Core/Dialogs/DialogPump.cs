@@ -12,11 +12,11 @@ namespace Andruna.Manager.Core.Dialogs;
 public sealed class DialogSession
 {
     private readonly Action<DialogSession> _shown;
-    private readonly Action<DialogSession, ushort> _finished;
+    private readonly Action<DialogSession, ushort, IReadOnlyList<string>?> _finished;
     private int _shownOnce;
     private int _finishedOnce;
 
-    internal DialogSession(SysdDialog dialog, Action<DialogSession> shown, Action<DialogSession, ushort> finished)
+    internal DialogSession(SysdDialog dialog, Action<DialogSession> shown, Action<DialogSession, ushort, IReadOnlyList<string>?> finished)
     {
         Dialog = dialog;
         _shown = shown;
@@ -44,7 +44,19 @@ public sealed class DialogSession
     {
         if (Interlocked.Exchange(ref _finishedOnce, 1) == 0)
         {
-            _finished(this, choice);
+            _finished(this, choice, null);
+        }
+    }
+
+    /// <summary>
+    /// The paths the user chose in a file picker (FinishPicker); none is
+    /// "closed without a choice". Later calls are ignored.
+    /// </summary>
+    public void FinishPicked(IReadOnlyList<string>? paths)
+    {
+        if (Interlocked.Exchange(ref _finishedOnce, 1) == 0)
+        {
+            _finished(this, paths is { Count: > 0 } ? DialogChoice.Picked : DialogChoice.Dismissed, paths is { Count: > 0 } ? paths : null);
         }
     }
 
@@ -60,6 +72,9 @@ public interface IDialogPresenter
 
     /// <summary>The crash dialog; the session gets the choice.</summary>
     void ShowCrash(DialogSession session, CrashReport report);
+
+    /// <summary>A file picker (the Windows file dialog); the session gets the chosen paths.</summary>
+    void ShowFilePicker(DialogSession session, FilePickerPrompt prompt);
 
     /// <summary>sysd cancelled the dialog (its requester gave up): close it without a choice.</summary>
     void Close(ulong id);
@@ -188,7 +203,7 @@ public sealed class DialogPump(
             return;
         }
 
-        var session = new DialogSession(d, s => Report(SysdRequestKind.Shown, s.Id, 0), Finished);
+        var session = new DialogSession(d, s => Report(SysdRequestKind.Shown, s.Id, 0, null), Finished);
         switch (d.Body)
         {
             case DialogBody.Permission:
@@ -200,9 +215,13 @@ public sealed class DialogPump(
                 presenter.ShowCrash(session, NotificationBridge.Explain(
                     d.Package, d.Label, c.Pid, c.ExitCode, c.Reason, DateTimeOffset.Now, strings));
                 break;
+            case DialogBody.FilePicker:
+                Track(session);
+                presenter.ShowFilePicker(session, FilePickerPrompt.For(d, strings));
+                break;
             default:
                 // A type this manager does not know: closed without a choice.
-                Report(SysdRequestKind.Finish, d.Id, DialogChoice.Dismissed);
+                Report(SysdRequestKind.Finish, d.Id, DialogChoice.Dismissed, null);
                 break;
         }
     }
@@ -215,18 +234,18 @@ public sealed class DialogPump(
         }
     }
 
-    private void Finished(DialogSession s, ushort choice)
+    private void Finished(DialogSession s, ushort choice, IReadOnlyList<string>? paths)
     {
         lock (_lock)
         {
             _open.Remove(s.Id);
         }
 
-        Report(SysdRequestKind.Finish, s.Id, choice);
+        Report(SysdRequestKind.Finish, s.Id, choice, paths);
     }
 
     /// <summary>Sends reports one after another, off the caller's (UI) thread.</summary>
-    private void Report(SysdRequestKind kind, ulong id, ushort choice)
+    private void Report(SysdRequestKind kind, ulong id, ushort choice, IReadOnlyList<string>? paths)
     {
         lock (_lock)
         {
@@ -236,6 +255,10 @@ public sealed class DialogPump(
                     if (kind == SysdRequestKind.Shown)
                     {
                         await reporter.DialogShownAsync(id).ConfigureAwait(false);
+                    }
+                    else if (paths is not null)
+                    {
+                        await reporter.FinishPickerAsync(id, paths).ConfigureAwait(false);
                     }
                     else
                     {

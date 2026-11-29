@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use andruna_ipc::{
@@ -29,7 +29,11 @@ use crate::activity::Activity;
 use crate::apps::bootimage::BootImage;
 use crate::apps::store::{PackageStore, RecordStore};
 use crate::apps::{self, ExitReport, HostConfig, HostProcess, StartContext, StartError};
+use crate::broker::Broker;
+use crate::clipboard::Clipboard;
 use crate::dialogs::Dialogs;
+use crate::documents::Documents;
+
 use crate::events::Events;
 use crate::sys::{self, Job};
 use crate::wm::{TaskSpec, WindowManager};
@@ -83,6 +87,12 @@ pub struct Supervisor {
     events: Arc<Events>,
     /// The crash dialog goes here.
     dialogs: Arc<Dialogs>,
+    /// Grants of the user's files (Storage Access Framework, ADR 0074).
+    documents: Arc<Documents>,
+    /// The Windows clipboard for apps (ADR 0073); its focus rule is set
+    /// on first use ([`Supervisor::clipboard`]).
+    clipboard: Arc<Clipboard>,
+    clipboard_wired: Once,
     /// Set by [`Supervisor::shutdown`]: hosts ending after it did not crash.
     stopping: AtomicBool,
     /// Task windows.
@@ -110,6 +120,12 @@ impl Supervisor {
         store: Box<dyn PackageStore>,
         activity: Arc<Activity>,
     ) -> io::Result<Self> {
+        let layout_root = layout.root.clone();
+        let dialogs = Arc::new(Dialogs::default());
+        let documents = Arc::new(Documents::new(
+            layout.root.join("documents"),
+            dialogs.clone(),
+        ));
         Ok(Self {
             config,
             layout,
@@ -123,7 +139,12 @@ impl Supervisor {
             exited: Condvar::new(),
             activity,
             events: Arc::new(Events::new()),
-            dialogs: Arc::new(Dialogs::default()),
+            dialogs,
+            documents,
+            clipboard: Arc::new(Clipboard::windows(
+                layout_root.join("cache").join("clipboard"),
+            )),
+            clipboard_wired: Once::new(),
             stopping: AtomicBool::new(false),
             windows: WindowManager::new(),
             close_wired: AtomicBool::new(false),
@@ -177,6 +198,43 @@ impl Supervisor {
     /// The system dialogs the manager shows.
     pub fn dialogs(&self) -> &Arc<Dialogs> {
         &self.dialogs
+    }
+
+    /// The documents service (file pickers and grants).
+    pub fn documents(&self) -> &Arc<Documents> {
+        &self.documents
+    }
+
+    /// The package whose window has the focus: one of sysd's task
+    /// windows, or a window of an app process (the earlier path).
+    pub fn focused_package(&self) -> Option<String> {
+        let (hwnd, pid) = crate::sys::foreground_window()?;
+        if pid == std::process::id() {
+            return self.windows.package_of_native(hwnd);
+        }
+        self.package_for_pid(pid)
+    }
+
+    /// The clipboard service. Apps read it only while their window has
+    /// the focus.
+    pub fn clipboard(self: &Arc<Self>) -> &Arc<Clipboard> {
+        self.clipboard_wired.call_once(|| {
+            let me = Arc::downgrade(self);
+            self.clipboard.set_focus(Box::new(move |package| {
+                me.upgrade()
+                    .and_then(|s| s.focused_package())
+                    .is_some_and(|p| p == package)
+            }));
+        });
+        &self.clipboard
+    }
+
+    /// The services of the broker channel to the system server.
+    pub fn broker(self: &Arc<Self>) -> Arc<Broker> {
+        Arc::new(Broker::new(
+            self.clipboard().clone(),
+            self.documents.clone(),
+        ))
     }
 
     /// The package whose host process has this process id.

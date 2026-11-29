@@ -337,6 +337,19 @@ internal static class TestWire
                 U16(o.Choice);
                 U64(o.ShownUs);
                 break;
+            case SysdResponse.PickResult { Value: var p }:
+                kind = SysdWire.Kind.PickResult;
+                U64(p.ShownUs);
+                U32((uint)p.Documents.Count);
+                foreach (var d in p.Documents)
+                {
+                    Str(d.Uri);
+                    Str(d.DisplayName);
+                    Str(d.MimeType);
+                    U64(d.Size);
+                }
+
+                break;
             case SysdResponse.Error e:
                 kind = SysdWire.Kind.Error;
                 U16((ushort)e.Code);
@@ -379,6 +392,22 @@ internal static class TestWire
                 b.AddRange(BitConverter.GetBytes(c.Pid));
                 b.AddRange(BitConverter.GetBytes(c.ExitCode));
                 Str(c.Reason);
+                break;
+            case DialogBody.FilePicker f:
+                type = SysdWire.DialogType.FilePicker;
+                b.Add((byte)f.Mode);
+                foreach (var list in new[] { f.MimeTypes, f.Patterns })
+                {
+                    b.AddRange(BitConverter.GetBytes((uint)list.Count));
+                    foreach (var s in list)
+                    {
+                        Str(s);
+                    }
+                }
+
+                b.Add(f.Multiple ? (byte)1 : (byte)0);
+                Str(f.SuggestedName);
+                Str(f.InitialDir);
                 break;
             case DialogBody.Unknown u:
                 type = u.Type;
@@ -448,6 +477,7 @@ internal static class TestWire
             {
                 SysdWire.DialogType.Permission => new DialogBody.Permission(Str(), Strs(), payload[at++] == 1),
                 SysdWire.DialogType.Crash => new DialogBody.Crash(U32(), U32(), Str()),
+                SysdWire.DialogType.FilePicker => new DialogBody.FilePicker((PickerMode)payload[at++], Strs(), Strs(), payload[at++] == 1, Str(), Str()),
                 _ => new DialogBody.Unknown(type),
             };
             at = end;
@@ -479,6 +509,7 @@ internal static class TestWire
             SysdWire.Kind.DialogShown => new SysdRequest(kind) { DialogId = U64() },
             SysdWire.Kind.FinishDialog => new SysdRequest(kind) { DialogId = U64(), Choice = U16() },
             SysdWire.Kind.RequestDialog => new SysdRequest(kind, Str()) { Dialog = Body(), TimeoutMs = U32() },
+            SysdWire.Kind.FinishPicker => new SysdRequest(kind) { DialogId = U64(), Paths = Strs() },
             SysdWire.Kind.ReportMissingFunctions => new SysdRequest(kind)
             {
                 Entries = Enumerable.Range(0, (int)U32()).Select(_ => new MissingFunction(Str(), U64())).ToList(),

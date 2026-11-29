@@ -25,8 +25,13 @@ pub mod activity;
 pub mod appcontainer;
 pub mod apps;
 pub mod binder;
+pub mod broker;
+pub mod clipboard;
+
 pub mod diagnostics;
 pub mod dialogs;
+pub mod documents;
+
 pub mod events;
 pub mod host;
 pub mod input;

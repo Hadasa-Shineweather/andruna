@@ -1,0 +1,280 @@
+//! The broker channel end to end: sysd's `Broker::serve` on one end of a
+//! real sequenced-packet pipe, this test as the system server on the
+//! other. Documents are real files and pickers go through sysd's dialog
+//! queue (a thread answers as the manager); file handles come back
+//! duplicated into this process. The clipboard here is in memory (its
+//! Windows side is tests/clipboard.rs).
+
+use std::fs;
+use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use andruna_ipc::broker::{
+    Assembler, Call, Caller, Clip, ClipItem, ErrorCode, Message, Notice, PickAction, Reply,
+};
+use andruna_ipc::{DialogBody, choice};
+use andruna_seqpacket::{Send as How, SeqPacket};
+use andruna_sysd::broker::{self, Broker, Peer};
+use andruna_sysd::clipboard::{Backend, Clipboard, Content};
+use andruna_sysd::dialogs::Dialogs;
+use andruna_sysd::documents::Documents;
+
+const APP: &str = "com.example.notes";
+const MANAGER: u32 = 31;
+
+/// The Windows clipboard's behavior in memory (sequence numbers, one
+/// content), for this test only.
+#[derive(Default)]
+struct Memory {
+    seq: AtomicU32,
+    content: Mutex<Content>,
+}
+
+impl Backend for Memory {
+    fn sequence(&self) -> u32 {
+        self.seq.load(Ordering::SeqCst)
+    }
+    fn read(&self) -> io::Result<(u32, Content)> {
+        Ok((self.sequence(), self.content.lock().unwrap().clone()))
+    }
+    fn write(&self, c: &Content) -> io::Result<u32> {
+        *self.content.lock().unwrap() = c.clone();
+        Ok(self.seq.fetch_add(1, Ordering::SeqCst) + 1)
+    }
+    fn clear(&self) -> io::Result<u32> {
+        self.write(&Content::default())
+    }
+    fn watch(&self, _: Arc<dyn Fn(u32) + Send + Sync>) -> io::Result<()> {
+        Ok(())
+    }
+    fn image_formats(&self, b: &[u8], _: &str) -> io::Result<(Vec<u8>, Vec<u8>)> {
+        Ok((b.to_vec(), Vec::new()))
+    }
+}
+
+struct Client {
+    pipe: SeqPacket,
+    seq: u32,
+    asm: Assembler,
+    notices: Vec<Notice>,
+}
+
+impl Client {
+    fn send(&mut self, call: Call) -> u32 {
+        self.seq += 1;
+        for p in Message::Call(call).encode(self.seq) {
+            self.pipe.send(&p, How::Block).unwrap();
+        }
+        self.seq
+    }
+
+    fn reply_to(&mut self, seq: u32) -> Reply {
+        loop {
+            let part = self.pipe.recv(Some(Duration::from_secs(20))).unwrap();
+            match self.asm.push(&part).unwrap() {
+                None => {}
+                Some((s, Message::Reply(r))) if s == seq => return r,
+                Some((0, Message::Notice(n))) => self.notices.push(n),
+                Some(other) => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    fn call(&mut self, call: Call) -> Reply {
+        let s = self.send(call);
+        self.reply_to(s)
+    }
+}
+
+fn caller(p: &str) -> Caller {
+    Caller {
+        uid: 10_050,
+        package: p.into(),
+    }
+}
+
+#[test]
+fn the_system_server_brokers_documents_and_the_clipboard() {
+    let root = std::env::temp_dir().join(format!("andruna-broker-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let file = root.join("\u{5d3}\u{5d5}\u{5d7}.txt");
+    fs::write(&file, "\u{5ea}\u{5d5}\u{5db}\u{5df}").unwrap();
+
+    let dialogs = Arc::new(Dialogs::new(Box::new(|_| true)));
+    let documents = Arc::new(Documents::new(root.join("state"), dialogs.clone()));
+    let clipboard = Arc::new(Clipboard::new(
+        Box::new(Memory::default()),
+        root.join("clip"),
+    ));
+    clipboard.set_focus(Box::new(|p| p == APP));
+    let b = Arc::new(Broker::new(clipboard, documents));
+    let (ours, theirs) = SeqPacket::pair().unwrap();
+    let served = b.serve(ours, Peer::current().unwrap()).unwrap();
+    let mut c = Client {
+        pipe: theirs,
+        seq: 0,
+        asm: Assembler::default(),
+        notices: Vec::new(),
+    };
+
+    // ACTION_OPEN_DOCUMENT: the picker call waits for the user while
+    // other calls are answered.
+    let pick = c.send(Call::DocPick {
+        caller: caller(APP),
+        action: PickAction::Open,
+        mime_types: vec!["text/*".into()],
+        multiple: false,
+        suggested_name: String::new(),
+        initial_uri: String::new(),
+    });
+    assert_eq!(
+        c.call(Call::DocPersisted {
+            caller: caller(APP)
+        }),
+        Reply::Grants(vec![])
+    );
+    let d2 = dialogs.clone();
+    let path = file.display().to_string();
+    let manager = thread::spawn(move || {
+        let claimed = d2.wait(MANAGER, Duration::from_secs(10)).1.unwrap();
+        let DialogBody::FilePicker(p) = &claimed.body else {
+            panic!()
+        };
+        assert!(p.patterns.contains(&"*.txt".to_string()));
+        assert_eq!(claimed.package, APP);
+        d2.finish_picked(MANAGER, claimed.id, vec![path]).unwrap();
+    });
+    let docs = match c.reply_to(pick) {
+        Reply::Docs(d) => d,
+        r => panic!("{r:?}"),
+    };
+    manager.join().unwrap();
+    let uri = docs[0].uri.clone();
+
+    // openFileDescriptor(uri, "rw"): a handle in this process.
+    let (h, size) = match c.call(Call::DocOpen {
+        caller: caller(APP),
+        uri: uri.clone(),
+        mode: "rw".into(),
+    }) {
+        Reply::Handle { handle, size } => (handle, size),
+        r => panic!("{r:?}"),
+    };
+    assert_eq!(size, 8);
+    // SAFETY: sysd duplicated this handle into this process for us.
+    let mut f = unsafe { broker::adopt(h) };
+    let mut s = String::new();
+    f.read_to_string(&mut s).unwrap();
+    assert_eq!(s, "\u{5ea}\u{5d5}\u{5db}\u{5df}");
+    f.write_all(b"!").unwrap();
+    drop(f);
+    assert!(fs::read_to_string(&file).unwrap().ends_with('!'));
+    // Another app, or a bad package name, gets nothing.
+    match c.call(Call::DocOpen {
+        caller: caller("com.example.other"),
+        uri: uri.clone(),
+        mode: "r".into(),
+    }) {
+        Reply::Error { code, .. } => assert_eq!(code, ErrorCode::Denied),
+        r => panic!("{r:?}"),
+    }
+    match c.call(Call::DocQuery {
+        caller: caller("nodots"),
+        uri: uri.clone(),
+    }) {
+        Reply::Error { code, .. } => assert_eq!(code, ErrorCode::Invalid),
+        r => panic!("{r:?}"),
+    }
+    assert_eq!(
+        c.call(Call::DocPersist {
+            caller: caller(APP),
+            uri: uri.clone(),
+            take: true,
+        }),
+        Reply::Done
+    );
+    match c.call(Call::DocPersisted {
+        caller: caller(APP),
+    }) {
+        Reply::Grants(g) => assert_eq!(g[0].uri, uri),
+        r => panic!("{r:?}"),
+    }
+
+    // A dismissed picker: no documents.
+    let pick = c.send(Call::DocPick {
+        caller: caller(APP),
+        action: PickAction::OpenTree,
+        mime_types: vec![],
+        multiple: false,
+        suggested_name: String::new(),
+        initial_uri: String::new(),
+    });
+    let claimed = dialogs.wait(MANAGER, Duration::from_secs(10)).1.unwrap();
+    dialogs
+        .finish(MANAGER, claimed.id, choice::DISMISSED)
+        .unwrap();
+    assert_eq!(c.reply_to(pick), Reply::Docs(vec![]));
+
+    // The clipboard: a long Hebrew text travels in several parts; the
+    // focused app reads it and its listener is told.
+    assert_eq!(
+        c.call(Call::ClipWatch {
+            caller: caller(APP),
+            on: true,
+        }),
+        Reply::Done
+    );
+    let long = "\u{5d0}\u{5d1}\u{5d2} ".repeat(40_000);
+    assert_eq!(
+        c.call(Call::ClipSet {
+            caller: caller(APP),
+            clip: Clip {
+                label: "l".into(),
+                mime_types: vec!["text/plain".into()],
+                items: vec![ClipItem {
+                    text: Some(long.clone()),
+                    ..ClipItem::default()
+                }],
+                ..Clip::default()
+            },
+        }),
+        Reply::Done
+    );
+    match c.call(Call::ClipGet {
+        caller: caller(APP),
+    }) {
+        Reply::Clip(Some(clip)) => {
+            assert_eq!(clip.items[0].text.as_deref(), Some(long.as_str()));
+            assert_eq!(clip.source, APP);
+        }
+        r => panic!("{r:?}"),
+    }
+    assert_eq!(
+        c.call(Call::ClipGet {
+            caller: caller("com.example.background")
+        }),
+        Reply::Clip(None)
+    );
+    assert_eq!(
+        c.call(Call::ClipHas {
+            caller: caller(APP)
+        }),
+        Reply::Has {
+            has_clip: true,
+            has_text: true
+        }
+    );
+    assert_eq!(
+        c.notices,
+        vec![Notice::ClipChanged {
+            callers: vec![caller(APP)]
+        }]
+    );
+
+    drop(c);
+    served.join().unwrap();
+}

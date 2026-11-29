@@ -23,6 +23,33 @@ public static class DialogChoice
     public const ushort CrashOpenAgain = 2;
 
     public const ushort CrashReport = 3;
+
+    /// <summary>File picker: the user chose paths (only through FinishPicker, 0x0024, which carries them).</summary>
+    public const ushort Picked = 1;
+}
+
+/// <summary>What a file picker asks for (Android's Storage Access Framework intents).</summary>
+public enum PickerMode : byte
+{
+    /// <summary>ACTION_OPEN_DOCUMENT: existing files.</summary>
+    Open = 1,
+
+    /// <summary>ACTION_CREATE_DOCUMENT: a new file, named by the user.</summary>
+    Create = 2,
+
+    /// <summary>ACTION_OPEN_DOCUMENT_TREE: a folder.</summary>
+    OpenTree = 3,
+}
+
+/// <summary>A document sysd granted after a file picker (PickResult, 0x8024).</summary>
+public sealed record PickedDocument(string Uri, string DisplayName, string MimeType, ulong Size);
+
+/// <summary>The answer to RequestDialog with a file picker (0x8024): the granted documents, empty when dismissed.</summary>
+public sealed record PickOutcome(ulong ShownUs, IReadOnlyList<PickedDocument> Documents)
+{
+    public bool Equals(PickOutcome? other) => other is not null && ShownUs == other.ShownUs && Documents.SequenceEqual(other.Documents);
+
+    public override int GetHashCode() => Documents.Count;
 }
 
 /// <summary>What a system dialog asks.</summary>
@@ -43,6 +70,27 @@ public abstract record DialogBody
 
     /// <summary>An app process that ended abnormally (type 2).</summary>
     public sealed record Crash(uint Pid, uint ExitCode, string Reason) : DialogBody;
+
+    /// <summary>
+    /// A file picker for an app (type 3): the MIME types it accepts, the
+    /// Windows patterns sysd derived from them (empty: all files), whether
+    /// several files may be chosen, the suggested name (create) and the
+    /// folder to start in.
+    /// </summary>
+    public sealed record FilePicker(
+        PickerMode Mode,
+        IReadOnlyList<string> MimeTypes,
+        IReadOnlyList<string> Patterns,
+        bool Multiple,
+        string SuggestedName,
+        string InitialDir) : DialogBody
+    {
+        public bool Equals(FilePicker? other) => other is not null &&
+            (Mode, Multiple, SuggestedName, InitialDir) == (other.Mode, other.Multiple, other.SuggestedName, other.InitialDir) &&
+            MimeTypes.SequenceEqual(other.MimeTypes) && Patterns.SequenceEqual(other.Patterns);
+
+        public override int GetHashCode() => SuggestedName.GetHashCode(StringComparison.Ordinal);
+    }
 
     /// <summary>A type this version does not know; it is answered <see cref="DialogChoice.Dismissed"/>.</summary>
     public sealed record Unknown(ushort Type) : DialogBody;

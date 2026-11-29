@@ -684,4 +684,46 @@
   <data name="SysdErrorDialogTimedOut" xml:space="preserve">
     <value>לא התקבלה תשובה לבקשה בזמן.</value>
   </data>
+  <data name="PickerTitleOpen" xml:space="preserve">
+    <value>האפליקציה {0} מבקשת לפתוח קובץ</value>
+  </data>
+  <data name="PickerTitleOpenMany" xml:space="preserve">
+    <value>האפליקציה {0} מבקשת לפתוח קבצים</value>
+  </data>
+  <data name="PickerTitleCreate" xml:space="preserve">
+    <value>האפליקציה {0} מבקשת לשמור קובץ</value>
+  </data>
+  <data name="PickerTitleTree" xml:space="preserve">
+    <value>האפליקציה {0} מבקשת גישה לתיקייה</value>
+  </data>
+  <data name="PickerButtonOpen" xml:space="preserve">
+    <value>פתיחה</value>
+  </data>
+  <data name="PickerButtonSave" xml:space="preserve">
+    <value>שמירה</value>
+  </data>
+  <data name="PickerButtonTree" xml:space="preserve">
+    <value>שימוש בתיקייה הזו</value>
+  </data>
+  <data name="PickerFileNameLabel" xml:space="preserve">
+    <value>שם הקובץ:</value>
+  </data>
+  <data name="PickerTypeImages" xml:space="preserve">
+    <value>תמונות</value>
+  </data>
+  <data name="PickerTypeVideos" xml:space="preserve">
+    <value>סרטונים</value>
+  </data>
+  <data name="PickerTypeAudio" xml:space="preserve">
+    <value>קובצי שמע</value>
+  </data>
+  <data name="PickerTypeText" xml:space="preserve">
+    <value>מסמכי טקסט</value>
+  </data>
+  <data name="PickerTypeSupported" xml:space="preserve">
+    <value>קבצים נתמכים</value>
+  </data>
+  <data name="PickerTypeAll" xml:space="preserve">
+    <value>כל הקבצים</value>
+  </data>
 </root>

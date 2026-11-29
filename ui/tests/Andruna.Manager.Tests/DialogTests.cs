@@ -18,6 +18,10 @@ public class DialogGoldenTests
 
     private static readonly DialogBody Camera = new DialogBody.Permission("android.permission-group.CAMERA", ["android.permission.CAMERA"], true);
 
+    private static DialogBody.FilePicker Picker(PickerMode mode) => new(
+        mode, ["image/*", "application/pdf"], ["*.png", "*.jpg", "*.pdf"], mode == PickerMode.Open,
+        mode == PickerMode.Create ? "דוח.pdf" : string.Empty, @"C:\Users\user\Pictures");
+
     public static TheoryData<string, SysdRequest> Requests => new()
     {
         { "request.wait_dialog", SysdRequest.WaitDialog("he-IL", 25_000) },
@@ -25,6 +29,9 @@ public class DialogGoldenTests
         { "request.finish_dialog", SysdRequest.FinishDialog(5, DialogChoice.AllowOnce) },
         { "request.request_dialog_permission", SysdRequest.RequestDialog("com.example.camera", Camera, 60_000) },
         { "request.request_dialog_crash", SysdRequest.RequestDialog("com.example.app", new DialogBody.Crash(4242, 0xC0000005, "java.lang.IllegalStateException: boom"), 1000) },
+        { "request.request_dialog_picker_open", SysdRequest.RequestDialog("com.example.notes", Picker(PickerMode.Open), 600_000) },
+        { "request.request_dialog_picker_create", SysdRequest.RequestDialog("com.example.notes", Picker(PickerMode.Create), 600_000) },
+        { "request.finish_picker", SysdRequest.FinishPicker(9, [@"C:\Users\user\Pictures\a.png", @"C:\Users\user\Pictures\תמונה.jpg"]) },
     };
 
     public static TheoryData<string, SysdResponse> Responses => new()
@@ -39,6 +46,12 @@ public class DialogGoldenTests
         { "response.dialog_shown_noted", new SysdResponse.DialogShownNoted() },
         { "response.dialog_finished", new SysdResponse.DialogFinished() },
         { "response.dialog_result", new SysdResponse.DialogResult(new DialogOutcome(DialogChoice.Deny, 41_250)) },
+        { "response.dialogs_picker_tree", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(9, "com.example.notes", "Notes", string.Empty, Picker(PickerMode.OpenTree)))) },
+        {
+            "response.pick_result", new SysdResponse.PickResult(new PickOutcome(52_000, [
+                new PickedDocument("content://org.andruna.documents/document/0123456789abcdef0123456789abcdef", "תמונה.jpg", "image/jpeg", 48_213)]))
+        },
+        { "response.pick_result_cancelled", new SysdResponse.PickResult(new PickOutcome(0, [])) },
         { "response.error_no_dialog_host", new SysdResponse.Error(SysdErrorCode.NoDialogHost, "no manager") },
         { "response.error_unknown_dialog", new SysdResponse.Error(SysdErrorCode.UnknownDialog, "x") },
         { "response.error_invalid_choice", new SysdResponse.Error(SysdErrorCode.InvalidChoice, "x") },
@@ -64,6 +77,7 @@ public class DialogGoldenTests
         Assert.Equal(id, gotId);
         Assert.Equal(request.Kind, decoded.Kind);
         Assert.Equal(request.Dialog, decoded.Dialog);
+        Assert.Equal(request.Paths ?? [], decoded.Paths ?? []);
     }
 
     [Theory]
@@ -121,6 +135,16 @@ internal sealed class RecordingDialogs : IDialogPresenter
         lock (this)
         {
             Crashes.Add((session, report));
+        }
+    }
+
+    public List<(DialogSession Session, FilePickerPrompt Prompt)> Pickers { get; } = [];
+
+    public void ShowFilePicker(DialogSession session, FilePickerPrompt prompt)
+    {
+        lock (this)
+        {
+            Pickers.Add((session, prompt));
         }
     }
 
@@ -235,8 +259,96 @@ public class DialogPumpTests
         }
     }
 
+    /// <summary>
+    /// File pickers: the pump shows the Windows file dialog's prompt, reports
+    /// the chosen paths with FinishPicker and a closed picker as dismissed,
+    /// and closes a picker sysd cancelled.
+    /// </summary>
+    [Fact]
+    public async Task FilePickers_ReportPaths_OrDismissal()
+    {
+        var reports = new List<SysdRequest>();
+        var polls = 0;
+        var open = new DialogBody.FilePicker(PickerMode.Open, ["image/*"], ["*.png", "*.jpg"], true, string.Empty, @"C:\Users\u\Pictures");
+        var create = new DialogBody.FilePicker(PickerMode.Create, ["text/plain"], ["*.txt"], false, "notes.txt", string.Empty);
+        var tree = new DialogBody.FilePicker(PickerMode.OpenTree, [], [], false, string.Empty, string.Empty);
+        await using var sysd = new FakeSysd((id, req) =>
+        {
+            switch (req.Kind)
+            {
+                case SysdWire.Kind.WaitDialog:
+                    var batch = Interlocked.Increment(ref polls) switch
+                    {
+                        1 => new DialogBatch([], new SysdDialog(20, "com.example.notes", "פתקים", string.Empty, open)),
+                        2 => new DialogBatch([], new SysdDialog(21, "com.example.notes", "פתקים", string.Empty, create)),
+                        3 => new DialogBatch([], new SysdDialog(22, "com.example.notes", "פתקים", string.Empty, tree)),
+                        4 => new DialogBatch([22], null),
+                        _ => null,
+                    };
+                    if (batch is null)
+                    {
+                        Thread.Sleep(20);
+                        batch = new DialogBatch([], null);
+                    }
+
+                    return TestWire.Encode(new SysdResponse.Dialogs(batch), id);
+                case SysdWire.Kind.DialogShown:
+                    return TestWire.Encode(new SysdResponse.DialogShownNoted(), id);
+                case SysdWire.Kind.FinishDialog or SysdWire.Kind.FinishPicker:
+                    lock (reports)
+                    {
+                        reports.Add(req);
+                    }
+
+                    return TestWire.Encode(new SysdResponse.DialogFinished(), id);
+                default:
+                    return FakeSysd.Answer(id, req, []);
+            }
+        });
+        using var waiter = sysd.Client();
+        using var reporter = sysd.Client();
+        var shown = new RecordingDialogs();
+        var pump = new DialogPump(waiter, reporter, shown, Strings, "he-IL", TimeSpan.FromMilliseconds(10), waitMs: 50);
+        using var cts = new CancellationTokenSource();
+        var run = pump.RunAsync(() => true, cts.Token);
+
+        await Until(() => shown.Closed.Count == 1);
+        Assert.Equal(3, shown.Pickers.Count);
+        var (s1, p1) = shown.Pickers[0];
+        Assert.Equal(PickerMode.Open, p1.Mode);
+        Assert.Equal("PickerTitleOpenMany:\u2068פתקים\u2069", p1.Title);
+        Assert.Equal("PickerTypeImages", p1.FilterName);
+        Assert.Equal("*.png;*.jpg", p1.FilterSpec);
+        Assert.True(p1.Multiple);
+        Assert.Null(p1.DefaultExtension);
+        var (s2, p2) = shown.Pickers[1];
+        Assert.Equal(("PickerTitleCreate:\u2068פתקים\u2069", "PickerButtonSave", "notes.txt", "txt"), (p2.Title, p2.OkLabel, p2.SuggestedName, p2.DefaultExtension));
+        var (s3, p3) = shown.Pickers[2];
+        Assert.Equal(("PickerButtonTree", "PickerTypeAll", "*.*"), (p3.OkLabel, p3.FilterName, p3.FilterSpec));
+        Assert.Equal([22ul], shown.Closed);
+
+        s1.FinishPicked([@"C:\Users\u\Pictures\a.png", @"C:\Users\u\Pictures\ב.jpg"]);
+        s1.FinishPicked([@"C:\other"]);
+        s2.FinishPicked(null);
+        // Cancelled: nothing is reported when the dialog then closes.
+        s3.FinishPicked([@"C:\x"]);
+        await Until(() => pump.OpenCount == 0);
+        await pump.ReportsDone;
+        cts.Cancel();
+        await run;
+
+        lock (reports)
+        {
+            Assert.Equal(2, reports.Count);
+            Assert.Equal((SysdWire.Kind.FinishPicker, 20ul), (reports[0].Kind, reports[0].DialogId));
+            Assert.Equal([@"C:\Users\u\Pictures\a.png", @"C:\Users\u\Pictures\ב.jpg"], reports[0].Paths!);
+            Assert.Equal((SysdWire.Kind.FinishDialog, 21ul, DialogChoice.Dismissed), (reports[1].Kind, reports[1].DialogId, reports[1].Choice));
+        }
+    }
+
     [Fact]
     public async Task AnOldSysd_EndsThePump_AsUnsupported()
+
     {
         await using var sysd = FakeSysd.Running();
         using var waiter = sysd.Client();

@@ -791,3 +791,99 @@ fn request_dialog_needs_the_test_flag() {
         r => panic!("{r:?}"),
     }
 }
+
+/// A file picker through the pipe, as the manager answers it: sysd
+/// grants the chosen file and the requester gets its content URI.
+#[test]
+fn a_file_picker_is_answered_with_paths_and_granted() {
+    use andruna_ipc::{FilePickerDialog, PickerMode};
+    let f = Fixture::new("picker");
+    let file = f.root.join("\u{5e1}\u{5e4}\u{5e8}.txt");
+    fs::write(&file, "abc").unwrap();
+    let picker = andruna_ipc::DialogBody::FilePicker(FilePickerDialog {
+        mode: PickerMode::Open,
+        mime_types: vec!["text/plain".into()],
+        patterns: vec!["*.txt".into()],
+        multiple: false,
+        suggested_name: String::new(),
+        initial_dir: f.root.display().to_string(),
+    });
+    let endpoint = f.endpoint.clone();
+    let body = picker.clone();
+    let requester = std::thread::spawn(move || {
+        let mut c = Client::connect(&endpoint, Duration::from_secs(5)).unwrap();
+        c.request(&Request::RequestDialog {
+            package: "com.example.notes".into(),
+            body,
+            timeout_ms: 20_000,
+        })
+        .unwrap()
+    });
+    let mut manager = f.client();
+    let d = match manager
+        .request(&Request::WaitDialog {
+            locale: "en-US".into(),
+            timeout_ms: 10_000,
+        })
+        .unwrap()
+    {
+        Response::Dialogs {
+            dialog: Some(d), ..
+        } => d,
+        r => panic!("{r:?}"),
+    };
+    assert_eq!(d.body, picker);
+    manager.request(&Request::DialogShown { id: d.id }).unwrap();
+    // PICKED needs paths; two paths are too many for this picker.
+    for bad in [
+        Request::FinishDialog {
+            id: d.id,
+            choice: andruna_ipc::choice::PICKED,
+        },
+        Request::FinishPicker {
+            id: d.id,
+            paths: vec!["C:\\a".into(), "C:\\b".into()],
+        },
+    ] {
+        match manager.request(&bad).unwrap() {
+            Response::Error { code, .. } => assert_eq!(code, ErrorCode::InvalidChoice),
+            r => panic!("{r:?}"),
+        }
+    }
+    assert_eq!(
+        manager
+            .request(&Request::FinishPicker {
+                id: d.id,
+                paths: vec![file.display().to_string()],
+            })
+            .unwrap(),
+        Response::DialogFinished
+    );
+    match requester.join().unwrap() {
+        Response::PickResult {
+            shown_us,
+            documents,
+        } => {
+            assert!(shown_us > 0);
+            assert_eq!(documents.len(), 1);
+            assert!(
+                documents[0]
+                    .uri
+                    .starts_with("content://org.andruna.documents/document/")
+            );
+            assert_eq!(documents[0].display_name, "\u{5e1}\u{5e4}\u{5e8}.txt");
+            assert_eq!(documents[0].mime_type, "text/plain");
+            assert_eq!(documents[0].size, 3);
+            let (mut file, _) = f
+                .ctx
+                .supervisor
+                .documents()
+                .open("com.example.notes", &documents[0].uri, "r")
+                .unwrap();
+            let mut s = String::new();
+            file.read_to_string(&mut s).unwrap();
+            assert_eq!(s, "abc");
+        }
+        r => panic!("{r:?}"),
+    }
+}

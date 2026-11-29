@@ -25,7 +25,10 @@ use std::io::{self, Read, Write};
 mod dialogs;
 mod events;
 
-pub use dialogs::{CrashDialog, Dialog, DialogBody, PermissionDialog, choice};
+pub use dialogs::{
+    CrashDialog, Dialog, DialogBody, FilePickerDialog, PermissionDialog, PickedDocument,
+    PickerMode, choice,
+};
 pub use events::{
     Event, EventKind, MAX_MISSING_FUNCTIONS, MAX_WAIT_MS, MissingFunction, Notification,
     is_valid_activity_name,
@@ -68,6 +71,7 @@ mod kind {
     pub const DIALOG_SHOWN: u16 = 0x0021;
     pub const FINISH_DIALOG: u16 = 0x0022;
     pub const REQUEST_DIALOG: u16 = 0x0023;
+    pub const FINISH_PICKER: u16 = 0x0024;
 
     pub const PONG: u16 = 0x8001;
     pub const STATUS_REPLY: u16 = 0x8002;
@@ -85,6 +89,7 @@ mod kind {
     pub const DIALOG_SHOWN_NOTED: u16 = 0x8021;
     pub const DIALOG_FINISHED: u16 = 0x8022;
     pub const DIALOG_RESULT: u16 = 0x8023;
+    pub const PICK_RESULT: u16 = 0x8024;
     pub const ERROR: u16 = 0x80FF;
 }
 
@@ -267,6 +272,11 @@ pub enum Request {
         body: DialogBody,
         timeout_ms: u32,
     },
+    /// From the manager: the user chose `paths` (Windows paths) in file
+    /// picker `id`; answered with [`Response::DialogFinished`]. A picker
+    /// closed without a choice is answered with
+    /// [`Request::FinishDialog`] and [`choice::DISMISSED`].
+    FinishPicker { id: u64, paths: Vec<String> },
 }
 
 /// State reported by [`Response::Status`].
@@ -345,6 +355,13 @@ pub enum Response {
         /// From the request to the manager's report that the dialog was
         /// on screen, in microseconds; 0 when it never reported it.
         shown_us: u64,
+    },
+    /// The answer to [`Request::RequestDialog`] with a file picker: the
+    /// documents sysd granted to the package (empty when the user closed
+    /// the picker).
+    PickResult {
+        shown_us: u64,
+        documents: Vec<PickedDocument>,
     },
     Error {
         code: ErrorCode,
@@ -761,6 +778,12 @@ impl Request {
                 w.u32(*timeout_ms);
                 w
             }
+            Self::FinishPicker { id: d, paths } => {
+                let mut w = Writer::new(kind::FINISH_PICKER, id);
+                w.u64(*d);
+                w.strs(paths);
+                w
+            }
         };
         w.0
     }
@@ -810,6 +833,10 @@ impl Request {
                 package: r.str()?,
                 body: dialogs::read_body(&mut r)?,
                 timeout_ms: r.u32()?,
+            },
+            kind::FINISH_PICKER => Self::FinishPicker {
+                id: r.u64()?,
+                paths: r.strs()?,
             },
             k => return Err(DecodeError::UnknownKind(k)),
         };
@@ -953,6 +980,15 @@ impl Response {
                 w.u64(*shown_us);
                 w
             }
+            Self::PickResult {
+                shown_us,
+                documents,
+            } => {
+                let mut w = Writer::new(kind::PICK_RESULT, id);
+                w.u64(*shown_us);
+                dialogs::write_documents(&mut w, documents);
+                w
+            }
             Self::Error { code, message } => {
                 let mut w = Writer::new(kind::ERROR, id);
                 w.u16(code.to_u16());
@@ -1069,6 +1105,10 @@ impl Response {
             kind::DIALOG_RESULT => Self::DialogResult {
                 choice: r.u16()?,
                 shown_us: r.u64()?,
+            },
+            kind::PICK_RESULT => Self::PickResult {
+                shown_us: r.u64()?,
+                documents: dialogs::read_documents(&mut r)?,
             },
             kind::ERROR => Self::Error {
                 code: ErrorCode::from_u16(r.u16()?),

@@ -5,8 +5,24 @@
 //! rewrites it after an intended change.
 
 use andruna_ipc::{
-    CrashDialog, Dialog, DialogBody, ErrorCode, PermissionDialog, Request, Response, choice,
+    CrashDialog, Dialog, DialogBody, ErrorCode, FilePickerDialog, PermissionDialog, PickedDocument,
+    PickerMode, Request, Response, choice,
 };
+
+fn picker(mode: PickerMode) -> DialogBody {
+    DialogBody::FilePicker(FilePickerDialog {
+        mode,
+        mime_types: vec!["image/*".into(), "application/pdf".into()],
+        patterns: vec!["*.png".into(), "*.jpg".into(), "*.pdf".into()],
+        multiple: mode == PickerMode::Open,
+        suggested_name: if mode == PickerMode::Create {
+            "\u{5d3}\u{5d5}\u{5d7}.pdf".into()
+        } else {
+            String::new()
+        },
+        initial_dir: r"C:\Users\user\Pictures".into(),
+    })
+}
 
 fn camera() -> DialogBody {
     DialogBody::Permission(PermissionDialog {
@@ -61,6 +77,35 @@ fn requests() -> Vec<(&'static str, u32, Request)> {
                     reason: "java.lang.IllegalStateException: boom".into(),
                 }),
                 timeout_ms: 1000,
+            },
+        ),
+        (
+            "request.request_dialog_picker_open",
+            25,
+            Request::RequestDialog {
+                package: "com.example.notes".into(),
+                body: picker(PickerMode::Open),
+                timeout_ms: 600_000,
+            },
+        ),
+        (
+            "request.request_dialog_picker_create",
+            26,
+            Request::RequestDialog {
+                package: "com.example.notes".into(),
+                body: picker(PickerMode::Create),
+                timeout_ms: 600_000,
+            },
+        ),
+        (
+            "request.finish_picker",
+            27,
+            Request::FinishPicker {
+                id: 9,
+                paths: vec![
+                    r"C:\Users\user\Pictures\a.png".into(),
+                    "C:\\Users\\user\\Pictures\\\u{5ea}\u{5de}\u{5d5}\u{5e0}\u{5d4}.jpg".into(),
+                ],
             },
         ),
     ]
@@ -127,6 +172,43 @@ fn responses() -> Vec<(&'static str, u32, Response)> {
             Response::DialogResult {
                 choice: choice::DENY,
                 shown_us: 41_250,
+            },
+        ),
+        (
+            "response.dialogs_picker_tree",
+            30,
+            Response::Dialogs {
+                cancelled: vec![],
+                dialog: Some(Dialog {
+                    id: 9,
+                    package: "com.example.notes".into(),
+                    label: "Notes".into(),
+                    icon_png: String::new(),
+                    body: picker(PickerMode::OpenTree),
+                }),
+            },
+        ),
+        (
+            "response.pick_result",
+            31,
+            Response::PickResult {
+                shown_us: 52_000,
+                documents: vec![PickedDocument {
+                    uri:
+                        "content://org.andruna.documents/document/0123456789abcdef0123456789abcdef"
+                            .into(),
+                    display_name: "\u{5ea}\u{5de}\u{5d5}\u{5e0}\u{5d4}.jpg".into(),
+                    mime_type: "image/jpeg".into(),
+                    size: 48_213,
+                }],
+            },
+        ),
+        (
+            "response.pick_result_cancelled",
+            32,
+            Response::PickResult {
+                shown_us: 0,
+                documents: vec![],
             },
         ),
         (

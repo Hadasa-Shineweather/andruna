@@ -30,7 +30,7 @@ public sealed class RealSysdTests : IDisposable
         }
     }
 
-    private static string? FindSysd([CallerFilePath] string here = "")
+    internal static string? FindSysd([CallerFilePath] string here = "")
     {
         var fromEnv = Environment.GetEnvironmentVariable("ANDRUNA_SYSD_EXE");
         if (!string.IsNullOrEmpty(fromEnv))

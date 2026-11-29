@@ -54,6 +54,9 @@ public interface IDialogClient
 
     /// <summary>The user's choice (FinishDialog, 0x0022; see <see cref="DialogChoice"/>).</summary>
     Task<SysdResult<bool>> FinishDialogAsync(ulong id, ushort choice, CancellationToken ct = default);
+
+    /// <summary>The paths the user chose in a file picker (FinishPicker, 0x0024).</summary>
+    Task<SysdResult<bool>> FinishPickerAsync(ulong id, IReadOnlyList<string> paths, CancellationToken ct = default);
 }
 
 /// <summary>
@@ -194,10 +197,29 @@ public sealed class SysdClient : ISysdClient, IDialogClient, IDisposable
         return r.Value is SysdResponse.DialogFinished ? SysdResult<bool>.Ok(true) : Unexpected<bool>(r);
     }
 
+    public async Task<SysdResult<bool>> FinishPickerAsync(ulong id, IReadOnlyList<string> paths, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(SysdRequest.FinishPicker(id, paths), ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.DialogFinished ? SysdResult<bool>.Ok(true) : Unexpected<bool>(r);
+    }
+
+    /// <summary>
+    /// Test trigger (sysd with <c>--test-dialogs</c> only): queues a file
+    /// picker and waits for the documents sysd granted (RequestDialog with a
+    /// picker, answered with PickResult, 0x8024).
+    /// </summary>
+    public async Task<SysdResult<PickOutcome>> RequestPickerAsync(string package, DialogBody.FilePicker picker, uint timeoutMs, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(SysdRequest.RequestDialog(package, picker, timeoutMs), ct, TimeSpan.FromMilliseconds(timeoutMs) + _callTimeout)
+            .ConfigureAwait(false);
+        return r.Value is SysdResponse.PickResult p ? SysdResult<PickOutcome>.Ok(p.Value) : Unexpected<PickOutcome>(r);
+    }
+
     /// <summary>
     /// Test trigger (sysd with <c>--test-dialogs</c> only): queues a dialog
     /// and waits for the choice (RequestDialog, 0x0023).
     /// </summary>
+
     public async Task<SysdResult<DialogOutcome>> RequestDialogAsync(string package, DialogBody dialog, uint timeoutMs, CancellationToken ct = default)
     {
         var r = await RequestAsync(SysdRequest.RequestDialog(package, dialog, timeoutMs), ct, TimeSpan.FromMilliseconds(timeoutMs) + _callTimeout)

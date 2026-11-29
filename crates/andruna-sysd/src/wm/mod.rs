@@ -338,6 +338,20 @@ impl WindowManager {
         self.running()?.native_window(window).ok().flatten()
     }
 
+    /// The package whose task window is the Windows window `hwnd`.
+    pub fn package_of_native(&self, hwnd: isize) -> Option<String> {
+        let tasks: Vec<(WindowId, String)> = self
+            .state()
+            .tasks
+            .iter()
+            .map(|(w, t)| (*w, t.package.clone()))
+            .collect();
+        tasks
+            .into_iter()
+            .find(|(w, _)| self.native_window(*w) == Some(hwnd))
+            .map(|(_, p)| p)
+    }
+
     /// The window as displayed.
     pub fn screenshot(&self, window: WindowId) -> io::Result<Image> {
         self.running()

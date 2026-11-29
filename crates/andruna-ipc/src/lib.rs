@@ -14,6 +14,7 @@
 //!
 //! See README.md for the message list.
 
+pub mod broker;
 pub mod host;
 pub mod pipe;
 pub mod proto;
@@ -23,8 +24,9 @@ pub use pipe::{
     Client, Connection, DEFAULT_INSTANCE, Endpoint, Error, PipeListener, PipeSecurity, Waker,
 };
 pub use proto::{
-    CompileStatus, CrashDialog, Dialog, DialogBody, ErrorCode, Event, EventKind, InstallOutcome,
-    MissingFunction, Notification, PROTOCOL_VERSION, PackageDetails, PackageInfo, PermissionDialog,
-    Request, Response, Status, choice, is_valid_activity_name, is_valid_package_name,
+    CompileStatus, CrashDialog, Dialog, DialogBody, ErrorCode, Event, EventKind, FilePickerDialog,
+    InstallOutcome, MissingFunction, Notification, PROTOCOL_VERSION, PackageDetails, PackageInfo,
+    PermissionDialog, PickedDocument, PickerMode, Request, Response, Status, choice,
+    is_valid_activity_name, is_valid_package_name,
 };
 pub use sys::Sid;

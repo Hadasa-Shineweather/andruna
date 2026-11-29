@@ -56,6 +56,14 @@ What exists now:
   and `input_method`) started after servicemanager when it is in the
   system root; the task windows' IME text and keyboard layout changes go
   to it. See [input into the framework](../../docs/plan/phase3/input-framework.md).
+- **Clipboard** (`clipboard/`, ADR 0073): apps' clipboard is the Windows
+  clipboard (text, HTML, images, URIs as text); only the focused app
+  reads it; sensitive clips stay out of clipboard history.
+- **Documents** (`documents/`, ADR 0074): file pickers through the dialog
+  queue, grants by random token in `content://org.andruna.documents/`
+  URIs, files opened by sysd and passed as handles, persisted grants.
+- **Broker channel** (`broker.rs`): the system server's calls for the
+  clipboard and documents. See [clipboard and file pickers](../../docs/plan/phase4/clipboard-and-files.md).
 
 **Runtime** (`src/runtime.rs`, [ADR 0043](../../docs/decisions/0043-runtime-in-the-installer-and-boot-image-at-install.md)):
 `andruna-sysd --prepare-runtime` (run by the installer) grants the

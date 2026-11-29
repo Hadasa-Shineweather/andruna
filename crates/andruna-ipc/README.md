@@ -62,7 +62,8 @@ stays open.
 | WaitDialog | 0x0020 | `str` locale, `u32` timeout ms | Dialogs (0x8020): `u32` count, `u64` cancelled ids, `bool` has dialog, dialog |
 | DialogShown | 0x0021 | `u64` id | DialogShownNoted (0x8021) |
 | FinishDialog | 0x0022 | `u64` id, `u16` choice | DialogFinished (0x8022) |
-| RequestDialog | 0x0023 | `str` package, dialog body, `u32` timeout ms | DialogResult (0x8023): `u16` choice, `u64` request to shown, us (0: not reported) |
+| RequestDialog | 0x0023 | `str` package, dialog body, `u32` timeout ms | DialogResult (0x8023): `u16` choice, `u64` request to shown, us (0: not reported); for a file picker PickResult (0x8024): `u64` request to shown, us, `u32` count, (`str` uri, `str` display name, `str` MIME type, `u64` size) each |
+| FinishPicker | 0x0024 | `u64` id, `strs` paths | DialogFinished (0x8022) |
 | (any) | | | Error (0x80FF): `u16` code, `str` message |
 
 `strs` is a `u32` count followed by that many strings. A locale is a tag
@@ -171,6 +172,7 @@ u16 type, u32 body length, body
 | --- | --- | --- | --- |
 | 1 | Permission | `str` group, `strs` permissions, `bool` one-time offered | 0 dismissed, 1 allow (or "while using the app"), 2 only this time (one-time only), 3 don't allow |
 | 2 | Crash | `u32` pid, `u32` exit code, `str` reason | 0 dismissed, 1 close, 2 open again, 3 report a problem |
+| 3 | File picker | `u8` mode (1 open, 2 create, 3 folder), `strs` MIME types, `strs` patterns (empty: all files), `bool` multiple, `str` suggested name, `str` initial folder | 0 dismissed (FinishDialog), 1 picked (only through FinishPicker with the paths: one, or more when multiple) |
 
 Unknown types are skipped and answered 0. RequestDialog is a test
 trigger: sysd accepts it only with `--test-dialogs` (else NotPermitted)
@@ -180,8 +182,47 @@ answered before the request's timeout (the holder then gets it as
 cancelled). `tests/golden/v1-dialogs.txt` (checked by
 `tests/golden_dialogs.rs`) holds the golden payloads of this range.
 
+A file picker's paths go to sysd's documents service, which grants them
+to the app ([ADR 0074](../../docs/decisions/0074-document-grants-by-handle.md));
+the requester of a test picker gets the granted documents (PickResult).
+
 Launcher and manager speak this pipe protocol; app processes use Binder
 ([ADR 0069](../../docs/decisions/0069-manager-talks-to-sysd-over-the-pipe.md)).
+
+## Broker channel
+
+`broker.rs` is the channel between sysd and the system server for the
+services sysd brokers: the clipboard ([ADR 0073](../../docs/decisions/0073-clipboard-brokered-by-sysd.md))
+and documents (ADR 0074). It runs on a sequenced-packet pipe
+(`andruna-seqpacket`); a message may span parts of at most 60 KiB:
+
+```
+u16 version (1), u16 kind, u32 seq, u8 more, body
+```
+
+Strings and byte strings have `u32` lengths here (clipboard text may be
+long). Every call carries the calling app (`u32` uid, `str` package);
+the reply has the call's `seq`, notices have `seq` 0.
+
+| Call | Kind | Reply |
+| --- | --- | --- |
+| ClipSet | 0x0301 | Done (0x0381) |
+| ClipGet | 0x0302 | Clip (0x0382), none when empty or the caller is not focused |
+| ClipDescription | 0x0303 | Clip without items |
+| ClipHas | 0x0304 | Has (0x0384): `bool` clip, `bool` text |
+| ClipClear | 0x0305 | Done |
+| ClipWatch | 0x0306 | Done; then ClipChanged notices (0x03C0) |
+| ClipOpen | 0x0307 | Handle (0x0385): `u64` handle in the system server, `u64` size |
+| DocPick | 0x0310 | Docs (0x0386) |
+| DocOpen | 0x0311 | Handle |
+| DocQuery | 0x0312 | Docs (one) |
+| DocChildren | 0x0313 | Docs |
+| DocCreate | 0x0314 | Docs (one) |
+| DocDelete | 0x0315 | Done |
+| DocPersist | 0x0316 | Done |
+| DocPersisted | 0x0317 | Grants (0x0387) |
+| (any) | | Error (0x03FF): `u16` code (1 denied, 2 not found, 3 invalid, 4 no dialog host, 5 I/O, 6 unsupported), `str` message |
+
 
 ## Host channel
 
