@@ -13,8 +13,8 @@ since part 2, what Android's `libhwui` links:
   the statsd module's `libstatssocket.so`. `service/GraphicsStatsService.cpp`
   is the system server's graphics stats service: it merges jank histograms
   into protobuf files (`protos/graphicsstats.proto`, libprotobuf-cpp-lite)
-  and answers statsd's pulls. Andruna has no statsd, no protobuf compiler
-  and no protobuf runtime in the guest build.
+  and answers statsd's pulls. Andruna has no statsd and no protobuf
+  runtime in the guest's native build.
 - **Vulkan.** HWUI's Vulkan pipeline (`VulkanManager`, `VulkanSurface`,
   `SkiaVulkanPipeline`, the Vulkan functor drawables) calls Skia's Vulkan
   back end and `libvulkan`; Andruna's Skia has no Vulkan (ADR 0045) and
@@ -35,8 +35,12 @@ since part 2, what Android's `libhwui` links:
   so `StatsUtils` skips its atoms; `stats_write` returns `-ENOENT`, the
   failure of a write when statsd's socket does not exist, and HWUI ignores
   it as it does on a device. Generating the header is not worth a host
-  protobuf build while nothing would receive the atoms; a statsd-compatible
-  service would be a separate decision.
+  `stats-log-api-gen` (C++ with protobuf's descriptors) while nothing would
+  receive the atoms. The framework build now reads
+  `frameworks/proto_logging` for its Java logging classes
+  (`aosp/framework/gen_statslog.py`); a C++ output of that generator can
+  replace the hand-written header without changing this decision. A
+  statsd-compatible service would be a separate decision.
 - **GraphicsStatsService is not built.** It belongs to the system server
   (its JNI is not part of this libhwui either) and needs protobuf and
   statsd. Apps keep their own frame statistics (`JankTracker`,
