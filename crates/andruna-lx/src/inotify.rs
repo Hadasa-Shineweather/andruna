@@ -229,8 +229,24 @@ impl Drop for Inotify {
 /// What one watch thread watches.
 struct Target {
     wd: i32,
+    /// The watched directory's Windows path (not NUL-terminated).
+    dir: Vec<u16>,
     /// For a watched file, its name in the directory (Windows form).
     file: Option<Vec<u16>>,
+}
+
+impl Target {
+    /// Whether the entry `name` of the directory still exists.
+    fn exists(&self, name: &[u16]) -> bool {
+        let sep = u16::from(b'\\');
+        let mut p = self.dir.clone();
+        if p.last() != Some(&sep) {
+            p.push(sep);
+        }
+        p.extend_from_slice(name);
+        p.push(0);
+        crate::sys::file::attributes(&p).is_some()
+    }
 }
 
 /// Turns one Windows change into events for the watch.
@@ -295,6 +311,9 @@ fn translate(
         // Windows reports a subdirectory as modified when its own entries
         // change; Linux reports nothing for that in the parent.
         FILE_ACTION_MODIFIED if isdir != 0 => true,
+        // Windows reports a file it deletes as modified first; Linux
+        // reports only the deletion.
+        FILE_ACTION_MODIFIED if !t.exists(&c.name) => true,
         FILE_ACTION_MODIFIED => {
             let before = times.insert(c.name.clone(), c.write_time);
             let ev = match before {
@@ -424,6 +443,7 @@ impl Inotify {
         drop(ws);
         let t = Target {
             wd,
+            dir: target.dir[..target.dir.len() - 1].to_vec(),
             file: target.file,
         };
         let weak = Arc::downgrade(&self.inner);

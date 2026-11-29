@@ -39,6 +39,10 @@ policies.
   per-network selection); it is guest build work outside lx.
 
 ## Consequences
+- Until the guest library exists, bionic uses its own resolver: andruna-app
+  writes Android's `/system/etc/hosts` (`localhost`, `ip6-localhost`) into
+  the guest tree, so `localhost` resolves from the file; other names fail
+  (no name server is configured), honestly.
 - Names resolve as Windows resolves them; Android's private DNS, DNS64 and
   per-network resolver settings do not apply. `netid` is ignored.
 - Other proxy commands (`resnsend` for `android_res_nsend`, `getdnsnetid`)
