@@ -232,6 +232,11 @@ impl AddressSpace {
                 return None;
             }
             (v, m.addr)
+        } else if let Some(v) = self.hinted_view(m.addr, delta, m.len) {
+            // A hint is used when the range is free, as on Linux (ART
+            // probes for free low addresses and retries until a mapping
+            // lands at its hint).
+            (v, v + delta)
         } else {
             let need = delta + m.len;
             let v = match self.find_free(need, GRANULARITY) {
@@ -440,6 +445,37 @@ impl AddressSpace {
             }
             _ => Ok(()),
         }
+    }
+
+    /// The view start for a mapping hinted at `addr` (`delta` bytes into
+    /// its first 64 KiB block, `len` bytes): when the hint has the view's
+    /// alignment and the range is free, its placeholders are prepared and
+    /// the view start returned; `None` otherwise (nothing changed).
+    fn hinted_view(&mut self, addr: usize, delta: usize, len: usize) -> Option<usize> {
+        let hint = addr & !(PAGE_SIZE - 1);
+        if hint == 0 || hint % GRANULARITY != delta {
+            return None;
+        }
+        let v = hint.checked_sub(delta)?;
+        let end = hint.checked_add(len)?;
+        if v < MIN_ADDR || end > USER_END {
+            return None;
+        }
+        self.prepare_fixed(v, end, true).ok()?;
+        let one_reservation = self
+            .reservations
+            .range(..=v)
+            .next_back()
+            .is_some_and(|(_, e)| *e >= end);
+        let free = self
+            .pieces(v, end)
+            .iter()
+            .all(|p| matches!(p, Piece::Own { kind, .. } if kind.is_placeholder()));
+        if !(one_reservation && free) {
+            self.collect_reservations(v, end);
+            return None;
+        }
+        Some(v)
     }
 
     /// Makes room for a fixed mapping of `[start, end)` over hidden pages

@@ -296,3 +296,24 @@ fn jit_dual_view() {
     crate::mem::munmap(data, CAP).unwrap();
     fs::close(fd).unwrap();
 }
+
+/// A shared mapping lands at a free hint, as on Linux: ART looks for free
+/// addresses below 4 GiB and maps there with a hint, retrying (forever)
+/// until the mapping lands where it asked.
+#[test]
+fn shared_view_honors_a_free_hint() {
+    let fd = memfd_create(b"hint", 0).unwrap();
+    fs::ftruncate(fd, 1 << 20).unwrap();
+    // Find a free 64 KiB-aligned range low in the address space.
+    let probe = mmap(1 << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1).unwrap();
+    crate::mem::munmap(probe, 1 << 20).unwrap();
+    let hint = probe & !0xffff;
+    let a = crate::mem::mmap(hint, 1 << 20, PROT_READ, MAP_SHARED, fd, 0).unwrap();
+    assert_eq!(a, hint);
+    // An occupied hint gives another address, not an error.
+    let b = crate::mem::mmap(hint, 1 << 20, PROT_READ, MAP_SHARED, fd, 0).unwrap();
+    assert_ne!(b, hint);
+    crate::mem::munmap(a, 1 << 20).unwrap();
+    crate::mem::munmap(b, 1 << 20).unwrap();
+    fs::close(fd).unwrap();
+}
