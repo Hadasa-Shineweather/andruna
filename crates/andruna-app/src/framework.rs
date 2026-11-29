@@ -173,6 +173,9 @@ pub fn plan(start: &Start, layout: &Layout, system: Option<&SystemRoot>) -> Resu
         search.push(s.lib());
     }
     search.push(art.lib());
+    // libhwui.so (in the system root, ADR 0076) links the guest GLES
+    // libraries.
+    search.extend(crate::gles_guest_dir(crate::exe_dir().as_deref()));
     Ok(Plan {
         exe: art.bin().join(APP_PROCESS),
         argv,
@@ -269,7 +272,7 @@ mod tests {
             .find(|e| e.starts_with("BOOTCLASSPATH="))
             .unwrap();
         assert!(bcp.contains(":/system/framework/framework.jar"), "{bcp}");
-        assert_eq!(p.search, vec![sys.lib(), layout.art.lib()]);
+        assert_eq!(p.search[..2], [sys.lib(), layout.art.lib()]);
         prepare(&start, &layout.data).unwrap();
         assert!(layout.data.join("data/user/0/com.example.app").is_dir());
         assert!(layout.data.join("data/user_de/0/com.example.app").is_dir());
@@ -295,7 +298,7 @@ mod tests {
             p.env
                 .contains(&"CLASSPATH=/system/framework/andruna-services.jar".to_string())
         );
-        assert_eq!(p.search, vec![layout.art.lib()]);
+        assert_eq!(p.search[0], layout.art.lib());
         assert!(
             plan(
                 &Start {

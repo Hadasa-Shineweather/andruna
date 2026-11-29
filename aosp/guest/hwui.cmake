@@ -120,7 +120,8 @@ target_link_libraries(graphics_hwui_deps INTERFACE graphics_gui_so graphics_ui_s
 # What the graphics JNI links for assets and nine-patch chunks: the same
 # library (aosp/modules/libandroidfw.cmake) as the framework stage's
 # libandroidfw.so, which app processes load.
-add_library(graphics_androidfw_so SHARED)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/androidfw_so.c" "")
+add_library(graphics_androidfw_so SHARED "${CMAKE_CURRENT_BINARY_DIR}/androidfw_so.c")
 target_link_libraries(graphics_androidfw_so PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,libandroidfw>"
   libincfs_utils libziparchive libz binder_so graphics_core)
 graphics_shared(graphics_androidfw_so libandroidfw.so)
