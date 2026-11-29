@@ -156,6 +156,15 @@ pub enum Sysno {
     Membarrier,
     Mincore,
     Msync,
+    // Round 4.
+    Statfs,
+    Fstatfs,
+    Utimensat,
+    InotifyInit,
+    InotifyInit1,
+    InotifyAddWatch,
+    InotifyRmWatch,
+    MemfdCreate,
 }
 
 /// One architecture's numbering.
@@ -317,6 +326,14 @@ pub const X86_64: Table = Table(&[
     (324, Sysno::Membarrier),
     (27, Sysno::Mincore),
     (26, Sysno::Msync),
+    (137, Sysno::Statfs),
+    (138, Sysno::Fstatfs),
+    (280, Sysno::Utimensat),
+    (253, Sysno::InotifyInit),
+    (294, Sysno::InotifyInit1),
+    (254, Sysno::InotifyAddWatch),
+    (255, Sysno::InotifyRmWatch),
+    (319, Sysno::MemfdCreate),
 ]);
 
 pub const AARCH64: Table = Table(&[
@@ -442,6 +459,13 @@ pub const AARCH64: Table = Table(&[
     (283, Sysno::Membarrier),
     (232, Sysno::Mincore),
     (227, Sysno::Msync),
+    (43, Sysno::Statfs),
+    (44, Sysno::Fstatfs),
+    (88, Sysno::Utimensat),
+    (26, Sysno::InotifyInit1),
+    (27, Sysno::InotifyAddWatch),
+    (28, Sysno::InotifyRmWatch),
+    (279, Sysno::MemfdCreate),
 ]);
 
 #[cfg(target_arch = "x86_64")]

@@ -18,13 +18,18 @@ pub mod dev;
 pub mod file;
 pub mod modes;
 pub mod mount;
+pub mod mounts;
 mod names;
 pub mod path;
 pub mod proc;
+pub mod statfs;
 pub mod stream;
+pub mod times;
 
 pub use modes::{fchmod, fchmodat, fchown, fchownat, umask};
 pub use names::*;
+pub use statfs::{fstatfs, statfs};
+pub use times::utimensat;
 
 use std::sync::{Arc, RwLock};
 
@@ -511,6 +516,57 @@ pub fn fstatat(dirfd: i32, path: &[u8], flags: u32) -> SysResult<StatData> {
         return Err(Errno::ENOTDIR);
     }
     Ok(stat_from_info(&info))
+}
+
+/// What an inotify watch of a path watches ([`crate::inotify`]).
+pub(crate) struct WatchTarget {
+    /// The directory to watch (NUL-terminated Windows path): the path
+    /// itself, or the directory of a watched file.
+    pub dir: Vec<u16>,
+    /// For a file, its name in `dir` (Windows form).
+    pub file: Option<Vec<u16>>,
+    pub is_dir: bool,
+    /// (volume, file id) of the watched object.
+    pub ident: (u64, u64),
+}
+
+/// Resolves `path` for an inotify watch (following a final symbolic link
+/// when `follow`).
+pub(crate) fn watch_target(path: &[u8], follow: bool) -> SysResult<WatchTarget> {
+    let r = resolve_at(AT_FDCWD, path)?;
+    let (_h, info) = open_handle(
+        &r,
+        FILE_READ_ATTRIBUTES.0,
+        OPEN_EXISTING,
+        FILE_FLAGS_AND_ATTRIBUTES(0),
+        !follow,
+    )?;
+    let ident = (info.volume, info.file_id);
+    if info.directory {
+        return Ok(WatchTarget {
+            dir: r.windows,
+            file: None,
+            is_dir: true,
+            ident,
+        });
+    }
+    let w = &r.windows[..r.windows.len() - 1];
+    let sep = w
+        .iter()
+        .rposition(|&c| c == u16::from(b'\\'))
+        .ok_or(Errno::ENOENT)?;
+    let mut dir = w[..sep].to_vec();
+    // A drive root keeps its separator.
+    if dir.last() == Some(&u16::from(b':')) {
+        dir.push(u16::from(b'\\'));
+    }
+    dir.push(0);
+    Ok(WatchTarget {
+        dir,
+        file: Some(w[sep + 1..].to_vec()),
+        is_dir: false,
+        ident,
+    })
 }
 
 pub fn fstat(fd: i32) -> SysResult<StatData> {

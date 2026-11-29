@@ -433,12 +433,61 @@ impl FdTable {
                 f.set_fl(arg as u32);
                 Ok(0)
             }
+            crate::shm::F_ADD_SEALS | crate::shm::F_GET_SEALS => {
+                crate::shm::fcntl_seals(fd, cmd, arg)
+            }
             _ => {
                 // Validate the descriptor first, as Linux does.
                 self.get(fd)?;
                 Err(Errno::EINVAL)
             }
         }
+    }
+}
+
+/// Writes an `int` result of an `ioctl` to the caller's `arg`.
+pub fn put_int(arg: usize, v: i32) -> SysResult<i64> {
+    if arg == 0 {
+        return Err(Errno::EFAULT);
+    }
+    // SAFETY: the caller's `int` (the request's contract); lx writes it
+    // as bytes, without forming a reference.
+    let buf = unsafe { UserBuf::new(arg as *mut u8, 4) };
+    crate::pipe::copy_to_user(buf, 0, &v.to_ne_bytes())?;
+    Ok(0)
+}
+
+/// Reads an `int` argument of an `ioctl` from the caller's `arg`.
+pub fn get_int(arg: usize) -> SysResult<i32> {
+    if arg == 0 {
+        return Err(Errno::EFAULT);
+    }
+    // SAFETY: as in `put_int`; read only.
+    let buf = unsafe { UserBuf::new(arg as *mut u8, 4) };
+    let b = crate::pipe::copy_from_user(buf, 0, 4)?;
+    Ok(i32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// `ioctl`: the requests Linux handles for every descriptor
+/// (`FIOCLEX`, `FIONCLEX`, `FIONBIO`), then the object's own
+/// ([`FileOps::ioctl`]; `ENOTTY` for objects without control requests,
+/// for example `TCGETS` on anything that is not a terminal).
+pub fn ioctl(fd: i32, cmd: u32, arg: usize) -> SysResult<i64> {
+    use crate::linux::ioctl::*;
+    let f = FDS.get(fd)?;
+    match cmd {
+        FIOCLEX | FIONCLEX => FDS.set_cloexec(fd, cmd == FIOCLEX).map(|()| 0),
+        FIONBIO => {
+            let on = get_int(arg)? != 0;
+            let fl = f.status_flags();
+            f.set_fl(if on {
+                fl | O_NONBLOCK
+            } else {
+                fl & !O_NONBLOCK
+            });
+            Ok(0)
+        }
+        _ => f.ops().ioctl(&f, cmd, arg),
     }
 }
 

@@ -69,14 +69,17 @@ pub(super) fn map(
         Some(l) if l > USER_END => return Err(Errno::ENOMEM),
         Some(l) => l,
     };
-    let size = u64::try_from(file.stat()?.size).unwrap_or(0);
+    let size = mapped_size(&file)?;
     let data = if off < size {
         (size - off).min(len_p as u64) as usize
     } else {
         0
     };
-    let rf = file.downcast::<RegularFile>();
-    let ident = rf.and_then(|r| r.identity().ok()).unwrap_or((0, 0));
+    let rf = Backing::of(&file);
+    let ident = rf
+        .as_ref()
+        .and_then(|r| r.identity().ok())
+        .unwrap_or((0, 0));
     let no_write = shared && file.access() != O_RDWR;
     let mut s = lock(&SPACE);
     let id = s.next_file;
@@ -103,7 +106,7 @@ pub(super) fn map(
         no_write,
     };
     let r = match rf.filter(|_| data > 0) {
-        Some(rf) => match s.map_view(rf, &m) {
+        Some(rf) => match s.map_view(&rf, &m) {
             Some(r) => r,
             None => s.map_copy(&file, &m),
         },
@@ -122,6 +125,63 @@ pub(super) fn map(
     }
 }
 
+/// The bytes a mapping of `file` can show: the file's size, or a shared
+/// memory object's (an ashmem descriptor's `stat` reports a device).
+fn mapped_size(file: &OpenFile) -> SysResult<u64> {
+    if let Some(s) = file.downcast::<crate::shm::Shm>() {
+        return Ok(s.size());
+    }
+    Ok(u64::try_from(file.stat()?.size).unwrap_or(0))
+}
+
+/// What a view can be made of: a file, or a shared memory object
+/// ([`crate::shm`]).
+enum Backing<'a> {
+    File(&'a RegularFile),
+    Shm(&'a crate::shm::Shm),
+}
+
+impl<'a> Backing<'a> {
+    fn of(file: &'a OpenFile) -> Option<Self> {
+        if let Some(r) = file.downcast::<RegularFile>() {
+            Some(Self::File(r))
+        } else {
+            file.downcast::<crate::shm::Shm>().map(Self::Shm)
+        }
+    }
+
+    fn identity(&self) -> SysResult<(u64, u64)> {
+        match self {
+            Self::File(r) => r.identity(),
+            Self::Shm(s) => Ok(s.identity()),
+        }
+    }
+
+    /// A section for a view. A shared memory object has one section, whose
+    /// maximum protection allows every view.
+    fn section(
+        &self,
+        shared: bool,
+        writable: bool,
+        exec: bool,
+    ) -> SysResult<crate::sys::OwnedHandle> {
+        match self {
+            Self::File(r) => r.section(shared, writable, exec),
+            Self::Shm(s) => s.section(),
+        }
+    }
+
+    fn write_back(&self, buf: UserBuf, off: u64) -> SysResult<usize> {
+        match self {
+            Self::File(r) => r.write_back(buf, off),
+            Self::Shm(s) => s.write_back(buf, off),
+        }
+    }
+}
+
+/// Adjacent Linux mappings of a view: start, end and their spans.
+type Group = (usize, usize, Vec<(usize, Span)>);
+
 /// One file mapping request (page-rounded length, `data` bytes of file).
 struct Request {
     id: u32,
@@ -138,7 +198,7 @@ struct Request {
 impl AddressSpace {
     /// Maps `m` as a view of `rf`'s file. `None` when Windows cannot (the
     /// caller makes a copy), `Some(Err)` for errors Linux reports.
-    fn map_view(&mut self, rf: &RegularFile, m: &Request) -> Option<SysResult<usize>> {
+    fn map_view(&mut self, rf: &Backing, m: &Request) -> Option<SysResult<usize>> {
         let delta = (m.off % GRANULARITY as u64) as usize;
         let voff = m.off - delta as u64;
         let data_p = page_round_up(m.data)?;
@@ -172,6 +232,11 @@ impl AddressSpace {
                 return None;
             }
             (v, m.addr)
+        } else if let Some(v) = self.hinted_view(m.addr, delta, m.len) {
+            // A hint is used when the range is free, as on Linux (ART
+            // probes for free low addresses and retries until a mapping
+            // lands at its hint).
+            (v, v + delta)
         } else {
             let need = delta + m.len;
             let v = match self.find_free(need, GRANULARITY) {
@@ -306,10 +371,10 @@ impl AddressSpace {
         if !fm.shared || fm.file.access() != O_RDWR {
             return;
         }
-        let Some(rf) = fm.file.downcast::<RegularFile>() else {
+        let Some(rf) = Backing::of(&fm.file) else {
             return;
         };
-        let size = fm.file.stat().map(|s| s.size as u64).unwrap_or(0);
+        let size = mapped_size(&fm.file).unwrap_or(0);
         let off = fm.offset(start);
         if off >= size {
             return;
@@ -380,6 +445,183 @@ impl AddressSpace {
             }
             _ => Ok(()),
         }
+    }
+
+    /// The view start for a mapping hinted at `addr` (`delta` bytes into
+    /// its first 64 KiB block, `len` bytes): when the hint has the view's
+    /// alignment and the range is free, its placeholders are prepared and
+    /// the view start returned; `None` otherwise (nothing changed).
+    fn hinted_view(&mut self, addr: usize, delta: usize, len: usize) -> Option<usize> {
+        let hint = addr & !(PAGE_SIZE - 1);
+        if hint == 0 || hint % GRANULARITY != delta {
+            return None;
+        }
+        let v = hint.checked_sub(delta)?;
+        let end = hint.checked_add(len)?;
+        if v < MIN_ADDR || end > USER_END {
+            return None;
+        }
+        self.prepare_fixed(v, end, true).ok()?;
+        let one_reservation = self
+            .reservations
+            .range(..=v)
+            .next_back()
+            .is_some_and(|(_, e)| *e >= end);
+        let free = self
+            .pieces(v, end)
+            .iter()
+            .all(|p| matches!(p, Piece::Own { kind, .. } if kind.is_placeholder()));
+        if !(one_reservation && free) {
+            self.collect_reservations(v, end);
+            return None;
+        }
+        Some(v)
+    }
+
+    /// Makes room for a fixed mapping of `[start, end)` over hidden pages
+    /// of the shared view at `view` without copies: the view is unmapped
+    /// and its Linux mappings are mapped again as smaller views of the
+    /// same section, at the same addresses and offsets, outside the fixed
+    /// range. The pages are the section's, so nothing is lost and every
+    /// mapping stays coherent (ART's JIT code cache remaps the end of a
+    /// shared memfd mapping this way). `false` (nothing changed) when the
+    /// view is private or its mappings cannot be views on their own; the
+    /// caller then makes copies.
+    pub(super) fn split_shared_view(
+        &mut self,
+        view: usize,
+        start: usize,
+        end: usize,
+    ) -> SysResult<bool> {
+        let Some(&vend) = self.views.get(&view) else {
+            return Ok(true);
+        };
+        let spans: Vec<(usize, Span)> = self
+            .spans
+            .range(view..vend)
+            .map(|(k, s)| (*k, *s))
+            .collect();
+        let Some(file) = spans.iter().find_map(|(_, s)| s.kind.file()) else {
+            return Ok(false);
+        };
+        let Some(fm) = self.files.get(&file) else {
+            return Ok(false);
+        };
+        if !fm.shared {
+            return Ok(false);
+        }
+        let (addr0, off0) = (fm.addr0, fm.off0);
+        let Some(backing) = Backing::of(&fm.file) else {
+            return Ok(false);
+        };
+        // Groups of adjacent Linux mappings, each to become one view
+        // starting on the 64 KiB block below it.
+        let mut groups: Vec<Group> = Vec::new();
+        for (s, sp) in spans {
+            let Kind::View { hidden, .. } = sp.kind else {
+                return Ok(false);
+            };
+            if hidden {
+                continue;
+            }
+            match groups.last_mut() {
+                Some((_, ge, v)) if *ge == s => {
+                    *ge = sp.end;
+                    v.push((s, sp));
+                }
+                _ => groups.push((s, sp.end, vec![(s, sp)])),
+            }
+        }
+        let mut prev_end = view;
+        let mut plan = Vec::new();
+        for (gs, ge, v) in groups {
+            let vs = gs & !(GRANULARITY - 1);
+            // Inside the old view, clear of the fixed range and of the
+            // previous group.
+            if vs < view.max(prev_end) || !(ge <= start || vs >= end) {
+                return Ok(false);
+            }
+            let Some(off) = (off0 as i128 + vs as i128 - addr0 as i128).try_into().ok() else {
+                return Ok(false);
+            };
+            prev_end = ge;
+            plan.push((vs, gs, ge, off, v));
+        }
+        let (no_write, no_exec) = match self.spans.get(&plan.first().map_or(view, |p| p.1)) {
+            Some(Span {
+                kind: Kind::View {
+                    no_write, no_exec, ..
+                },
+                ..
+            }) => (*no_write, *no_exec),
+            _ => (false, false),
+        };
+        let writable = !no_write;
+        let exec = !no_exec;
+        let sec = backing.section(true, writable, exec)?;
+        let max = match (writable, exec) {
+            (false, false) => PAGE_READONLY,
+            (false, true) => PAGE_EXECUTE_READ,
+            (true, false) => PAGE_READWRITE,
+            (true, true) => PAGE_EXECUTE_READWRITE,
+        };
+        section::unmap(view)?;
+        self.replace_with_placeholder(view, vend);
+        self.views.remove(&view);
+        for (vs, gs, ge, off, v) in plan {
+            self.split_at(vs)?;
+            self.split_at(ge)?;
+            if self.spans.range(vs..ge).count() > 1 {
+                section::coalesce(vs, ge - vs)?;
+                self.replace_with_placeholder(vs, ge);
+            }
+            section::map(&sec, vs, off, ge - vs, max)?;
+            self.spans.remove(&vs);
+            if gs > vs {
+                let _ = os::protect(vs, gs - vs, PAGE_NOACCESS);
+                self.spans.insert(
+                    vs,
+                    Span {
+                        end: gs,
+                        kind: Kind::View {
+                            view: vs,
+                            prot: PROT_NONE,
+                            file,
+                            hidden: true,
+                            dirty: false,
+                            no_write,
+                            no_exec,
+                        },
+                    },
+                );
+            }
+            for (s, sp) in v {
+                if let Kind::View { prot, .. } = sp.kind {
+                    os::protect(s, sp.end - s, view_protection(prot, true))?;
+                }
+                let kind = match sp.kind {
+                    Kind::View {
+                        prot,
+                        dirty,
+                        no_write,
+                        no_exec,
+                        ..
+                    } => Kind::View {
+                        view: vs,
+                        prot,
+                        file,
+                        hidden: false,
+                        dirty,
+                        no_write,
+                        no_exec,
+                    },
+                    k => k,
+                };
+                self.spans.insert(s, Span { end: sp.end, kind });
+            }
+            self.views.insert(vs, ge);
+        }
+        Ok(true)
     }
 
     /// Turns the view at `view` into copies: each Linux mapping in it
@@ -551,7 +793,7 @@ pub(super) fn remap(
     let to = map(fm.file.clone(), 0, new, tmp, flags, fm.off0, shared)?;
     if !shared {
         // The old pages inside the file (those past it are not readable).
-        let size = u64::try_from(fm.file.stat()?.size).unwrap_or(0);
+        let size = mapped_size(&fm.file)?;
         let n = page_round_up(size.saturating_sub(fm.off0).min(old as u64) as usize).unwrap_or(0);
         // SAFETY: both ranges are lx mappings: the old one readable for
         // `n <= old` bytes, the new one writable and longer.

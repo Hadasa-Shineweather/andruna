@@ -9,8 +9,9 @@
 //! joins data sent with descriptors to data sent before or after it, as on
 //! Linux.
 //!
-//! Other address families (`AF_INET`, `AF_INET6`, `AF_NETLINK`, ...) are
-//! not provided by lx yet and fail with `EAFNOSUPPORT`.
+//! `AF_INET` and `AF_INET6` are [`crate::inet`]; other address families
+//! (`AF_NETLINK`, ...) are not provided by lx yet and fail with
+//! `EAFNOSUPPORT`.
 //!
 //! # Deviations from Linux
 //!
@@ -208,6 +209,32 @@ pub fn register_sink(path: &str, sink: Sink) -> SysResult<()> {
 
 fn sink_at(n: &Name) -> Option<Sink> {
     lock(&SINKS).iter().find(|(m, _)| m == n).map(|(_, s)| *s)
+}
+
+/// A stream service the host process provides at a file-system name (the
+/// resolver at `/dev/socket/dnsproxyd`, [`crate::inet::dns`]). Each
+/// connection runs it on a thread of its own with the server end of the
+/// connection.
+pub type Service = fn(Socket);
+
+static SERVICES: Mutex<Vec<(Name, Service)>> = Mutex::new(Vec::new());
+
+/// Makes stream connections to the absolute Linux path `path` go to
+/// `service` while no socket of this process is bound there.
+pub fn register_service(path: &str, service: Service) -> SysResult<()> {
+    let p = crate::fs::path::normalize(b"/", path.as_bytes())?;
+    let name = Name::Path(p.to_bytes());
+    let mut g = lock(&SERVICES);
+    g.retain(|(n, _)| *n != name);
+    g.push((name, service));
+    Ok(())
+}
+
+fn service_at(n: &Name) -> Option<Service> {
+    lock(&SERVICES)
+        .iter()
+        .find(|(m, _)| m == n)
+        .map(|(_, s)| *s)
 }
 
 #[derive(Debug, Default)]
@@ -442,7 +469,15 @@ impl Socket {
                 return Err(Errno::EINVAL);
             }
         }
-        let listener = target.ok_or_else(|| missing(&name))?;
+        let listener = match target {
+            Some(l) => l,
+            None => match service_at(&name) {
+                Some(svc) if self.inner.ty == SOCK_STREAM => {
+                    return self.connect_service(name, svc);
+                }
+                _ => return Err(missing(&name)),
+            },
+        };
         if listener.ty != self.inner.ty {
             return Err(Errno::EPROTOTYPE);
         }
@@ -481,6 +516,34 @@ impl Socket {
         }
         lock(&self.inner.state).peer = Some(Peer {
             rx: server.rx.clone(),
+            name: Some(name),
+            sink: None,
+        });
+        waitq::notify();
+        Ok(())
+    }
+
+    /// Connects to a host [`Service`]: its end runs on a new thread.
+    fn connect_service(&self, name: Name, svc: Service) -> SysResult<()> {
+        let server = Inner::new(self.inner.ty);
+        let my_name = lock(&self.inner.state).name.clone();
+        {
+            let mut ss = lock(&server.state);
+            ss.name = Some(name.clone());
+            ss.peer = Some(Peer {
+                rx: self.inner.rx.clone(),
+                name: my_name,
+                sink: None,
+            });
+        }
+        let srx = server.rx.clone();
+        let end = Socket { inner: server };
+        std::thread::Builder::new()
+            .name("lx-service".into())
+            .spawn(move || svc(end))
+            .map_err(|_| Errno::EAGAIN)?;
+        lock(&self.inner.state).peer = Some(Peer {
+            rx: srx,
             name: Some(name),
             sink: None,
         });
@@ -940,6 +1003,37 @@ impl FileOps for Socket {
         Some(format!("socket:[{}]", self.inner.ino).into_bytes())
     }
 
+    /// `SIOCINQ` (`FIONREAD`): unread bytes of a stream or
+    /// sequenced-packet socket, the size of the next datagram of a
+    /// datagram socket (Linux's `unix_inq_len`); `SIOCOUTQ`: bytes sent
+    /// and not yet read by the peer. A listening socket is `EINVAL`.
+    fn ioctl(&self, _file: &OpenFile, cmd: u32, arg: usize) -> SysResult<i64> {
+        use crate::linux::ioctl::{FIONREAD, TIOCOUTQ};
+        match cmd {
+            FIONREAD => {
+                if lock(&self.inner.state).backlog.is_some() {
+                    return Err(Errno::EINVAL);
+                }
+                let q = lock(&self.inner.rx);
+                let n = if self.inner.ty == SOCK_DGRAM {
+                    q.msgs.front().map_or(0, |m| m.data.len())
+                } else {
+                    q.msgs.iter().map(|m| m.data.len() - m.read).sum()
+                };
+                crate::fd::put_int(arg, n.min(i32::MAX as usize) as i32)
+            }
+            TIOCOUTQ => {
+                let st = lock(&self.inner.state);
+                if st.backlog.is_some() {
+                    return Err(Errno::EINVAL);
+                }
+                let n = st.peer.as_ref().map_or(0, |p| lock(&p.rx).bytes);
+                crate::fd::put_int(arg, n.min(i32::MAX as usize) as i32)
+            }
+            _ => Err(Errno::ENOTTY),
+        }
+    }
+
     fn poll(&self) -> u32 {
         let st = lock(&self.inner.state);
         if let Some((q, _)) = &st.backlog {
@@ -1249,5 +1343,36 @@ mod tests {
             Err(Errno::ECONNREFUSED)
         );
         crate::fs::close(c).unwrap();
+    }
+
+    #[test]
+    fn fionread_and_outq() {
+        use crate::fd::ioctl;
+        use crate::linux::ioctl::{FIONREAD, TCGETS, TIOCOUTQ};
+        let mut n = -1i32;
+        let np = &mut n as *mut i32 as usize;
+        let [a, b] = socketpair(AF_UNIX, SOCK_STREAM, 0).unwrap();
+        send(a, b"hello", &[]).unwrap();
+        send(a, b"abc", &[]).unwrap();
+        assert_eq!(ioctl(a, TIOCOUTQ, np), Ok(0));
+        assert_eq!(n, 8);
+        assert_eq!(ioctl(b, FIONREAD, np), Ok(0));
+        assert_eq!(n, 8);
+        recv(b, 2, 0).unwrap();
+        assert_eq!(ioctl(b, FIONREAD, np), Ok(0));
+        assert_eq!(n, 6);
+        assert_eq!(ioctl(b, TCGETS, np), Err(Errno::ENOTTY));
+        crate::fs::close(a).unwrap();
+        crate::fs::close(b).unwrap();
+        // Datagrams: the size of the next one.
+        let [a, b] = socketpair(AF_UNIX, SOCK_DGRAM, 0).unwrap();
+        assert_eq!(ioctl(b, FIONREAD, np), Ok(0));
+        assert_eq!(n, 0);
+        send(a, b"hello", &[]).unwrap();
+        send(a, b"abc", &[]).unwrap();
+        assert_eq!(ioctl(b, FIONREAD, np), Ok(0));
+        assert_eq!(n, 5);
+        crate::fs::close(a).unwrap();
+        crate::fs::close(b).unwrap();
     }
 }

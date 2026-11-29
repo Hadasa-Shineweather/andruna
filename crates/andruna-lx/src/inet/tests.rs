@@ -1,0 +1,759 @@
+//! Internet socket tests, through the system call dispatch (the path
+//! guest code takes) on loopback.
+
+use std::net::IpAddr;
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::linux::errno::*;
+use crate::linux::syscall_nr::{NATIVE, Sysno};
+
+/// `struct msghdr` (LP64).
+#[repr(C)]
+#[derive(Default)]
+struct MsgHdr {
+    name: u64,
+    namelen: u32,
+    _pad: u32,
+    iov: u64,
+    iovlen: u64,
+    control: u64,
+    controllen: u64,
+    flags: i32,
+    _pad2: u32,
+}
+
+const _: () = assert!(size_of::<MsgHdr>() == 56);
+
+fn sys(s: Sysno, a: [i64; 6]) -> Result<i64, i32> {
+    // SAFETY: every caller passes pointers to live buffers of the sizes
+    // the call expects.
+    let r = unsafe { crate::syscall_without_delivery(NATIVE.number(s).unwrap(), a) };
+    if r < 0 {
+        Err(crate::errno::errno())
+    } else {
+        Ok(r)
+    }
+}
+
+fn p<T>(v: &T) -> i64 {
+    v as *const T as i64
+}
+
+fn pm<T>(v: &mut T) -> i64 {
+    v as *mut T as i64
+}
+
+fn socket(domain: i32, ty: i32) -> i32 {
+    sys(
+        Sysno::Socket,
+        [i64::from(domain), i64::from(ty), 0, 0, 0, 0],
+    )
+    .unwrap() as i32
+}
+
+fn close(fd: i32) {
+    sys(Sysno::Close, [i64::from(fd), 0, 0, 0, 0, 0]).unwrap();
+}
+
+fn v4(ip: [u8; 4], port: u16) -> Vec<u8> {
+    linux_sockaddr(&SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::from(ip), port)))
+}
+
+fn v6(ip: Ipv6Addr, port: u16) -> Vec<u8> {
+    linux_sockaddr(&SocketAddr::V6(SocketAddrV6::new(ip, port, 0, 0)))
+}
+
+fn bind(fd: i32, a: &[u8]) -> Result<i64, i32> {
+    sys(
+        Sysno::Bind,
+        [i64::from(fd), a.as_ptr() as i64, a.len() as i64, 0, 0, 0],
+    )
+}
+
+fn connect(fd: i32, a: &[u8]) -> Result<i64, i32> {
+    sys(
+        Sysno::Connect,
+        [i64::from(fd), a.as_ptr() as i64, a.len() as i64, 0, 0, 0],
+    )
+}
+
+fn name(fd: i32, peer: bool) -> Result<SocketAddr, i32> {
+    let mut b = [0u8; 128];
+    let mut len = 128i32;
+    let s = if peer {
+        Sysno::Getpeername
+    } else {
+        Sysno::Getsockname
+    };
+    sys(s, [i64::from(fd), pm(&mut b), pm(&mut len), 0, 0, 0])?;
+    Ok(from_linux(&b[..len as usize]).unwrap())
+}
+
+fn send(fd: i32, data: &[u8], flags: i32) -> Result<i64, i32> {
+    sys(
+        Sysno::Sendto,
+        [
+            i64::from(fd),
+            data.as_ptr() as i64,
+            data.len() as i64,
+            i64::from(flags),
+            0,
+            0,
+        ],
+    )
+}
+
+fn sendto(fd: i32, data: &[u8], to: &[u8]) -> Result<i64, i32> {
+    sys(
+        Sysno::Sendto,
+        [
+            i64::from(fd),
+            data.as_ptr() as i64,
+            data.len() as i64,
+            0,
+            to.as_ptr() as i64,
+            to.len() as i64,
+        ],
+    )
+}
+
+fn recv(fd: i32, max: usize, flags: i32) -> Result<Vec<u8>, i32> {
+    let mut b = vec![0u8; max];
+    let n = sys(
+        Sysno::Recvfrom,
+        [
+            i64::from(fd),
+            b.as_mut_ptr() as i64,
+            max as i64,
+            i64::from(flags),
+            0,
+            0,
+        ],
+    )?;
+    b.truncate(n as usize);
+    Ok(b)
+}
+
+fn recvfrom(fd: i32, max: usize, flags: i32) -> Result<(Vec<u8>, i64, SocketAddr), i32> {
+    let mut b = vec![0u8; max];
+    let mut a = [0u8; 128];
+    let mut len = 128i32;
+    let n = sys(
+        Sysno::Recvfrom,
+        [
+            i64::from(fd),
+            b.as_mut_ptr() as i64,
+            max as i64,
+            i64::from(flags),
+            pm(&mut a),
+            pm(&mut len),
+        ],
+    )?;
+    b.truncate((n as usize).min(max));
+    Ok((b, n, from_linux(&a[..len as usize]).unwrap()))
+}
+
+fn getopt(fd: i32, level: i32, opt: i32) -> Result<i32, i32> {
+    let mut v = 0i32;
+    let mut len = 4i32;
+    sys(
+        Sysno::Getsockopt,
+        [
+            i64::from(fd),
+            i64::from(level),
+            i64::from(opt),
+            pm(&mut v),
+            pm(&mut len),
+            0,
+        ],
+    )?;
+    Ok(v)
+}
+
+fn setopt(fd: i32, level: i32, opt: i32, v: i32) -> Result<i64, i32> {
+    sys(
+        Sysno::Setsockopt,
+        [i64::from(fd), i64::from(level), i64::from(opt), p(&v), 4, 0],
+    )
+}
+
+fn ioctl_int(fd: i32, cmd: u32) -> Result<i32, i32> {
+    let mut v = -1i32;
+    sys(
+        Sysno::Ioctl,
+        [i64::from(fd), i64::from(cmd), pm(&mut v), 0, 0, 0],
+    )?;
+    Ok(v)
+}
+
+fn poll1(fd: i32, events: u32, ms: i32) -> u32 {
+    let mut fds = [PollFd {
+        fd,
+        events: events as i16,
+        revents: 0,
+    }];
+    // ppoll: arm64 has no poll.
+    let ts = crate::linux::time::Timespec {
+        tv_sec: i64::from(ms / 1000),
+        tv_nsec: i64::from(ms % 1000) * 1_000_000,
+    };
+    let tp = if ms < 0 { 0 } else { p(&ts) };
+    sys(Sysno::Ppoll, [pm(&mut fds), 1, tp, 0, 8, 0]).unwrap();
+    fds[0].revents as u16 as u32
+}
+
+/// A listening TCP socket on the loopback address and its port.
+fn listener(family: i32) -> (i32, u16) {
+    let l = socket(family, SOCK_STREAM | SOCK_CLOEXEC);
+    let a = if family == 2 {
+        v4([127, 0, 0, 1], 0)
+    } else {
+        v6(Ipv6Addr::LOCALHOST, 0)
+    };
+    bind(l, &a).unwrap();
+    sys(Sysno::Listen, [i64::from(l), 8, 0, 0, 0, 0]).unwrap();
+    let port = name(l, false).unwrap().port();
+    assert_ne!(port, 0);
+    (l, port)
+}
+
+fn accept(l: i32, flags: i32) -> Result<(i32, SocketAddr), i32> {
+    let mut a = [0u8; 128];
+    let mut len = 128i32;
+    let fd = sys(
+        Sysno::Accept4,
+        [
+            i64::from(l),
+            pm(&mut a),
+            pm(&mut len),
+            i64::from(flags),
+            0,
+            0,
+        ],
+    )?;
+    Ok((fd as i32, from_linux(&a[..len as usize]).unwrap()))
+}
+
+/// A connected TCP pair over loopback (client, server).
+fn tcp_pair(family: i32) -> (i32, i32) {
+    let (l, port) = listener(family);
+    let c = socket(family, SOCK_STREAM);
+    let a = if family == 2 {
+        v4([127, 0, 0, 1], port)
+    } else {
+        v6(Ipv6Addr::LOCALHOST, port)
+    };
+    connect(c, &a).unwrap();
+    let (s, _) = accept(l, 0).unwrap();
+    close(l);
+    (c, s)
+}
+
+#[test]
+fn tcp_loopback_blocking() {
+    let (l, port) = listener(2);
+    assert_eq!(getopt(l, SOL_SOCKET, SO_ACCEPTCONN), Ok(1));
+    let t = std::thread::spawn(move || {
+        let c = socket(2, SOCK_STREAM);
+        connect(c, &v4([127, 0, 0, 1], port)).unwrap();
+        assert_eq!(send(c, b"hello", 0), Ok(5));
+        // The server's reply, then its FIN.
+        let r = recv(c, 16, MSG_WAITALL).unwrap();
+        assert_eq!(r, b"world");
+        assert_eq!(recv(c, 16, 0), Ok(Vec::new()));
+        let local = name(c, false).unwrap();
+        close(c);
+        local
+    });
+    let (s, peer) = accept(l, SOCK_CLOEXEC).unwrap();
+    assert_eq!(peer.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+    // Wait until the data is there, then look at it without taking it.
+    assert_ne!(poll1(s, POLLIN, 5000) & POLLIN, 0);
+    assert_eq!(ioctl_int(s, SIOCINQ), Ok(5));
+    assert_eq!(recv(s, 2, MSG_PEEK), Ok(b"he".to_vec()));
+    assert_eq!(recv(s, 16, 0), Ok(b"hello".to_vec()));
+    assert_eq!(name(s, true).unwrap(), peer);
+    // write/read on the descriptor work as send/recv.
+    let w = sys(
+        Sysno::Write,
+        [i64::from(s), b"world".as_ptr() as i64, 5, 0, 0, 0],
+    );
+    assert_eq!(w, Ok(5));
+    sys(
+        Sysno::Shutdown,
+        [i64::from(s), i64::from(SHUT_WR), 0, 0, 0, 0],
+    )
+    .unwrap();
+    // Send after shutdown: EPIPE (MSG_NOSIGNAL: no SIGPIPE).
+    assert_eq!(send(s, b"x", MSG_NOSIGNAL), Err(EPIPE));
+    let local = t.join().unwrap();
+    assert_eq!(local, peer);
+    // The client is gone: end of file, and poll reports the hang-up.
+    assert_eq!(recv(s, 16, 0), Ok(Vec::new()));
+    let ev = poll1(s, POLLIN | POLLRDHUP, 1000);
+    assert_ne!(ev & POLLRDHUP, 0, "{ev:#x}");
+    assert_ne!(ev & POLLHUP, 0, "{ev:#x}");
+    close(s);
+    close(l);
+}
+
+#[test]
+fn tcp_nonblocking_connect_and_poll() {
+    let (l, port) = listener(2);
+    let c = socket(2, SOCK_STREAM | SOCK_NONBLOCK);
+    // Not connected yet: Linux reports POLLOUT | POLLHUP.
+    assert_eq!(poll1(c, POLLIN | POLLOUT, 0), POLLOUT | POLLHUP);
+    match connect(c, &v4([127, 0, 0, 1], port)) {
+        Err(EINPROGRESS) => {
+            // Still in progress, or already done on loopback.
+            let again = connect(c, &v4([127, 0, 0, 1], port));
+            assert!(matches!(again, Err(EALREADY) | Err(EISCONN)), "{again:?}");
+        }
+        r => assert_eq!(r, Ok(0)),
+    }
+    let ev = poll1(c, POLLOUT, 5000);
+    assert_eq!(ev & (POLLOUT | POLLERR), POLLOUT, "{ev:#x}");
+    assert_eq!(getopt(c, SOL_SOCKET, SO_ERROR), Ok(0));
+    assert_eq!(connect(c, &v4([127, 0, 0, 1], port)), Err(EISCONN));
+    let (s, _) = accept(l, SOCK_NONBLOCK).unwrap();
+    // Nothing to read yet.
+    assert_eq!(recv(s, 16, 0), Err(EAGAIN));
+    assert_eq!(recv(c, 16, MSG_DONTWAIT), Err(EAGAIN));
+    assert_eq!(poll1(s, POLLIN, 0) & POLLIN, 0);
+    // The listener has nothing pending.
+    let fl = sys(Sysno::Fcntl, [i64::from(l), 3, 0, 0, 0, 0]).unwrap();
+    sys(
+        Sysno::Fcntl,
+        [i64::from(l), 4, fl | i64::from(O_NONBLOCK), 0, 0, 0],
+    )
+    .unwrap();
+    assert_eq!(accept(l, 0).map(|_| ()), Err(EAGAIN));
+    assert_eq!(send(c, b"abc", 0), Ok(3));
+    assert_ne!(poll1(s, POLLIN, 5000) & POLLIN, 0);
+    assert_eq!(recv(s, 16, 0), Ok(b"abc".to_vec()));
+    for fd in [c, s, l] {
+        close(fd);
+    }
+}
+
+#[test]
+fn tcp_refused_connection() {
+    // A port bound but not listening refuses connections. (A port bound
+    // and closed again can be the client's own next ephemeral port, and a
+    // TCP connection to itself succeeds.)
+    let tmp = socket(2, SOCK_STREAM);
+    bind(tmp, &v4([127, 0, 0, 1], 0)).unwrap();
+    let port = name(tmp, false).unwrap().port();
+    let to = v4([127, 0, 0, 1], port);
+
+    let c = socket(2, SOCK_STREAM);
+    let t0 = Instant::now();
+    assert_eq!(connect(c, &to), Err(ECONNREFUSED));
+    let took = t0.elapsed();
+    // Windows retries SYNs on a reset for about two seconds unless told
+    // not to (`SIO_TCP_INITIAL_RTO`).
+    assert!(took < Duration::from_millis(1500), "{took:?}");
+    close(c);
+
+    let c = socket(2, SOCK_STREAM | SOCK_NONBLOCK);
+    assert_eq!(connect(c, &to), Err(EINPROGRESS));
+    let ev = poll1(c, POLLOUT, 5000);
+    assert_ne!(ev & POLLERR, 0, "{ev:#x}");
+    assert_ne!(ev & POLLHUP, 0, "{ev:#x}");
+    assert_eq!(getopt(c, SOL_SOCKET, SO_ERROR), Ok(ECONNREFUSED));
+    // Read once.
+    assert_eq!(getopt(c, SOL_SOCKET, SO_ERROR), Ok(0));
+    close(c);
+    close(tmp);
+}
+
+#[test]
+fn udp_loopback() {
+    let a = socket(2, SOCK_DGRAM);
+    let b = socket(2, SOCK_DGRAM | SOCK_NONBLOCK);
+    bind(a, &v4([127, 0, 0, 1], 0)).unwrap();
+    bind(b, &v4([0, 0, 0, 0], 0)).unwrap();
+    let pa = name(a, false).unwrap().port();
+    let pb = name(b, false).unwrap().port();
+    assert_eq!(getopt(a, SOL_SOCKET, SO_TYPE), Ok(SOCK_DGRAM));
+    assert_eq!(getopt(a, SOL_SOCKET, SO_PROTOCOL), Ok(IPPROTO_UDP));
+    // Unconnected without an address.
+    assert_eq!(send(a, b"x", 0), Err(EDESTADDRREQ));
+    assert_eq!(recv(b, 16, 0), Err(EAGAIN));
+    // To 0.0.0.0, which Linux sends to on loopback.
+    assert_eq!(sendto(a, b"datagram", &v4([0, 0, 0, 0], pb)), Ok(8));
+    assert_ne!(poll1(b, POLLIN, 5000) & POLLIN, 0);
+    assert_eq!(ioctl_int(b, SIOCINQ), Ok(8));
+    // Truncated, with the real length on request.
+    let (d, n, from) = recvfrom(b, 4, MSG_TRUNC).unwrap();
+    assert_eq!((d.as_slice(), n), (b"data".as_slice(), 8));
+    assert_eq!(
+        from,
+        SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, pa))
+    );
+    // A connected socket sends without an address; an empty datagram.
+    connect(b, &v4([127, 0, 0, 1], pa)).unwrap();
+    assert_eq!(name(b, true).unwrap().port(), pa);
+    assert_eq!(send(b, b"", 0), Ok(0));
+    assert_eq!(send(b, b"two", 0), Ok(3));
+    assert_eq!(recv(a, 16, 0), Ok(Vec::new()));
+    // recvmsg into two buffers.
+    let mut x = [0u8; 2];
+    let mut y = [0u8; 8];
+    let iov = [[x.as_mut_ptr() as u64, 2], [y.as_mut_ptr() as u64, 8]];
+    let mut nb = [0u8; 128];
+    let mut m = MsgHdr {
+        name: nb.as_mut_ptr() as u64,
+        namelen: 128,
+        iov: iov.as_ptr() as u64,
+        iovlen: 2,
+        ..MsgHdr::default()
+    };
+    let r = sys(Sysno::Recvmsg, [i64::from(a), pm(&mut m), 0, 0, 0, 0]);
+    assert_eq!(r, Ok(3));
+    assert_eq!((&x, &y[..1]), (b"tw", b"o".as_slice()));
+    assert_eq!(from_linux(&nb[..m.namelen as usize]).unwrap().port(), pb);
+    close(a);
+    close(b);
+}
+
+#[test]
+fn ipv6_and_dual_stack() {
+    let (c, s) = tcp_pair(10);
+    assert_eq!(getopt(c, SOL_SOCKET, SO_DOMAIN), Ok(10));
+    assert_eq!(name(s, true).unwrap().ip(), IpAddr::V6(Ipv6Addr::LOCALHOST));
+    assert_eq!(send(c, b"v6", 0), Ok(2));
+    assert_eq!(recv(s, 8, 0), Ok(b"v6".to_vec()));
+    close(c);
+    close(s);
+
+    // Linux's default is dual-stack: an AF_INET6 socket on :: accepts
+    // IPv4 clients, seen as v4-mapped addresses.
+    let l = socket(10, SOCK_STREAM);
+    assert_eq!(getopt(l, IPPROTO_IPV6, IPV6_V6ONLY), Ok(0));
+    bind(l, &v6(Ipv6Addr::UNSPECIFIED, 0)).unwrap();
+    sys(Sysno::Listen, [i64::from(l), 4, 0, 0, 0, 0]).unwrap();
+    let port = name(l, false).unwrap().port();
+    let c = socket(2, SOCK_STREAM);
+    connect(c, &v4([127, 0, 0, 1], port)).unwrap();
+    let (s, peer) = accept(l, 0).unwrap();
+    let mapped = Ipv4Addr::LOCALHOST.to_ipv6_mapped();
+    assert_eq!(peer.ip(), IpAddr::V6(mapped));
+    // A v6 socket takes only AF_INET6 for bind.
+    let o = socket(10, SOCK_STREAM);
+    assert_eq!(bind(o, &v4([127, 0, 0, 1], 0)), Err(EAFNOSUPPORT));
+    // An AF_INET socket refuses AF_INET6 addresses.
+    assert_eq!(bind(c, &v6(Ipv6Addr::LOCALHOST, 0)), Err(EAFNOSUPPORT));
+    for fd in [o, c, s, l] {
+        close(fd);
+    }
+}
+
+#[test]
+fn epoll_edge_triggered() {
+    let (c, s) = tcp_pair(2);
+    let ep = sys(Sysno::EpollCreate1, [0; 6]).unwrap() as i32;
+    let ev = EpollEvent {
+        events: EPOLLIN | EPOLLET,
+        data: 7,
+    };
+    sys(
+        Sysno::EpollCtl,
+        [
+            i64::from(ep),
+            i64::from(EPOLL_CTL_ADD),
+            i64::from(s),
+            p(&ev),
+            0,
+            0,
+        ],
+    )
+    .unwrap();
+    let mut out = [EpollEvent::default(); 4];
+    let wait = |out: &mut [EpollEvent; 4], ms: i64| {
+        // epoll_pwait: arm64 has no epoll_wait.
+        sys(Sysno::EpollPwait, [i64::from(ep), pm(out), 4, ms, 0, 8]).unwrap()
+    };
+    assert_eq!(wait(&mut out, 0), 0);
+    send(c, b"one", 0).unwrap();
+    assert_eq!(wait(&mut out, 5000), 1);
+    let data = out[0].data;
+    assert_eq!(data, 7);
+    // Read until EAGAIN, as an edge-triggered reader does.
+    let fl = sys(Sysno::Fcntl, [i64::from(s), 3, 0, 0, 0, 0]).unwrap();
+    sys(
+        Sysno::Fcntl,
+        [i64::from(s), 4, fl | i64::from(O_NONBLOCK), 0, 0, 0],
+    )
+    .unwrap();
+    assert_eq!(recv(s, 16, 0), Ok(b"one".to_vec()));
+    assert_eq!(recv(s, 16, 0), Err(EAGAIN));
+    // An event the watcher records after the data was already seen (the
+    // socket's first FD_WRITE) may give one more report, which an
+    // edge-triggered reader tolerates; after that, nothing until new data.
+    std::thread::sleep(Duration::from_millis(100));
+    wait(&mut out, 0);
+    assert_eq!(wait(&mut out, 50), 0);
+    // New data is a new edge.
+    send(c, b"two", 0).unwrap();
+    assert_eq!(wait(&mut out, 5000), 1);
+    for fd in [ep, c, s] {
+        close(fd);
+    }
+}
+
+#[test]
+fn options() {
+    let (c, s) = tcp_pair(2);
+    assert_eq!(getopt(c, SOL_SOCKET, SO_TYPE), Ok(SOCK_STREAM));
+    assert_eq!(getopt(c, SOL_SOCKET, SO_PROTOCOL), Ok(IPPROTO_TCP));
+    assert_eq!(getopt(c, SOL_SOCKET, SO_DOMAIN), Ok(2));
+    assert_eq!(getopt(c, SOL_SOCKET, SO_ACCEPTCONN), Ok(0));
+    setopt(c, IPPROTO_TCP, TCP_NODELAY, 1).unwrap();
+    assert_eq!(getopt(c, IPPROTO_TCP, TCP_NODELAY), Ok(1));
+    setopt(c, SOL_SOCKET, SO_KEEPALIVE, 1).unwrap();
+    assert_eq!(getopt(c, SOL_SOCKET, SO_KEEPALIVE), Ok(1));
+    setopt(c, SOL_SOCKET, SO_REUSEADDR, 1).unwrap();
+    assert_eq!(getopt(c, SOL_SOCKET, SO_REUSEADDR), Ok(1));
+    // Linux reports twice the value set.
+    setopt(c, SOL_SOCKET, SO_RCVBUF, 65536).unwrap();
+    assert_eq!(getopt(c, SOL_SOCKET, SO_RCVBUF), Ok(131072));
+    setopt(c, IPPROTO_IP, IP_TTL, 33).unwrap();
+    assert_eq!(getopt(c, IPPROTO_IP, IP_TTL), Ok(33));
+    assert_eq!(setopt(c, IPPROTO_IP, IP_TTL, 0), Err(EINVAL));
+    // Options lx does not provide are refused honestly.
+    assert_eq!(getopt(c, IPPROTO_TCP, 11), Err(ENOPROTOOPT));
+    assert_eq!(setopt(c, SOL_SOCKET, SO_REUSEPORT, 1), Err(ENOPROTOOPT));
+    assert_eq!(getopt(c, IPPROTO_IPV6, IPV6_V6ONLY), Err(ENOPROTOOPT));
+    // A receive timeout ends a blocking receive with EAGAIN.
+    let tv = [0i64, 100_000];
+    sys(
+        Sysno::Setsockopt,
+        [
+            i64::from(s),
+            i64::from(SOL_SOCKET),
+            i64::from(SO_RCVTIMEO),
+            p(&tv),
+            16,
+            0,
+        ],
+    )
+    .unwrap();
+    let t0 = Instant::now();
+    assert_eq!(recv(s, 8, 0), Err(EAGAIN));
+    assert!(t0.elapsed() >= Duration::from_millis(90));
+    // Linger in Linux's layout.
+    let lg = [1i32, 3];
+    sys(
+        Sysno::Setsockopt,
+        [
+            i64::from(c),
+            i64::from(SOL_SOCKET),
+            i64::from(SO_LINGER),
+            p(&lg),
+            8,
+            0,
+        ],
+    )
+    .unwrap();
+    let mut got = [0i32; 2];
+    let mut len = 8i32;
+    sys(
+        Sysno::Getsockopt,
+        [
+            i64::from(c),
+            i64::from(SOL_SOCKET),
+            i64::from(SO_LINGER),
+            pm(&mut got),
+            pm(&mut len),
+            0,
+        ],
+    )
+    .unwrap();
+    assert_eq!((got, len), ([1, 3], 8));
+    // Unknown address family and socket types.
+    assert_eq!(
+        sys(Sysno::Socket, [2, i64::from(SOCK_RAW), 1, 0, 0, 0]),
+        Err(EPERM)
+    );
+    assert_eq!(
+        sys(
+            Sysno::Socket,
+            [2, i64::from(SOCK_DGRAM), i64::from(IPPROTO_TCP), 0, 0, 0]
+        ),
+        Err(EPROTONOSUPPORT)
+    );
+    // socketpair stays AF_UNIX only.
+    let mut sv = [0i32; 2];
+    assert!(sys(Sysno::Socketpair, [2, 1, 0, pm(&mut sv), 0, 0]).is_err());
+    close(c);
+    close(s);
+}
+
+#[test]
+fn readv_writev_and_reset() {
+    let (c, s) = tcp_pair(2);
+    let (a, b) = (b"ab".to_vec(), b"cde".to_vec());
+    let iov = [[a.as_ptr() as u64, 2], [b.as_ptr() as u64, 3]];
+    assert_eq!(
+        sys(Sysno::Writev, [i64::from(c), p(&iov), 2, 0, 0, 0]),
+        Ok(5)
+    );
+    let mut x = [0u8; 1];
+    let mut y = [0u8; 8];
+    let iov = [[x.as_mut_ptr() as u64, 1], [y.as_mut_ptr() as u64, 8]];
+    assert_ne!(poll1(s, POLLIN, 5000) & POLLIN, 0);
+    std::thread::sleep(Duration::from_millis(20));
+    let got = sys(Sysno::Readv, [i64::from(s), p(&iov), 2, 0, 0, 0]).unwrap();
+    assert_eq!(got, 5);
+    assert_eq!((&x, &y[..4]), (b"a", b"bcde".as_slice()));
+    // Unread data at close makes the closing side send a reset; the peer
+    // sees ECONNRESET once, then end of file.
+    send(c, b"unread", 0).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    close(s);
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let ev = poll1(c, POLLIN, 5000);
+        seen.push((ev, recv(c, 16, 0)));
+    }
+    assert!(seen.iter().any(|(_, r)| *r == Err(ECONNRESET)), "{seen:?}");
+    assert_eq!(seen.last().unwrap().1, Ok(Vec::new()), "{seen:?}");
+    assert_eq!(send(c, b"x", MSG_NOSIGNAL), Err(EPIPE));
+    close(c);
+}
+
+#[test]
+fn recv_is_interrupted_by_a_signal() {
+    use crate::linux::signal::*;
+    crate::signal::install_handler();
+    let sig = SIGRTMIN + 9;
+    // A handler, so that the signal is not discarded as ignored; it never
+    // runs (the dispatch below does not deliver, and the signal is taken
+    // back with sigtimedwait).
+    let act = KernelSigaction {
+        handler: 0x1000,
+        flags: 0,
+        restorer: 0,
+        mask: 0,
+    };
+    let prev = crate::signal::sigaction(sig, Some(act), 8).unwrap();
+    let (c, s) = tcp_pair(2);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let t = std::thread::spawn(move || {
+        crate::signal::sigprocmask(SIG_SETMASK, Some(0), 8).unwrap();
+        tx.send(crate::process::gettid()).unwrap();
+        let r = recv(s, 16, 0);
+        crate::signal::sigprocmask(SIG_BLOCK, Some(1 << (sig - 1)), 8).unwrap();
+        let w = crate::signal::sigtimedwait(1 << (sig - 1), Some(&Default::default()), 8);
+        (r, w.map(|i| i.si_signo))
+    });
+    let tid = rx.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    crate::signal::tgkill(None, tid, sig, None).unwrap();
+    let (r, w) = t.join().unwrap();
+    crate::signal::sigaction(sig, Some(prev), 8).unwrap();
+    assert_eq!(r, Err(EINTR));
+    assert_eq!(w, Ok(sig));
+    close(c);
+    close(s);
+}
+
+// ---- the resolver ------------------------------------------------------------
+
+fn be32(b: &[u8], at: &mut usize) -> i32 {
+    let v = i32::from_be_bytes(b[*at..*at + 4].try_into().unwrap());
+    *at += 4;
+    v
+}
+
+/// Parses a getaddrinfo answer as bionic does: (family, socktype,
+/// address, canonical name) per result.
+fn parse_gai(b: &[u8]) -> Vec<(i32, i32, SocketAddr, Option<String>)> {
+    assert_eq!(&b[..4], b"222\0", "{b:?}");
+    let mut at = 4;
+    let mut out = Vec::new();
+    while be32(b, &mut at) == 1 {
+        let _flags = be32(b, &mut at);
+        let family = be32(b, &mut at);
+        let socktype = be32(b, &mut at);
+        let _protocol = be32(b, &mut at);
+        let len = be32(b, &mut at) as usize;
+        let addr = from_linux(&b[at..at + len]).unwrap();
+        at += len;
+        let n = be32(b, &mut at) as usize;
+        let canon = (n > 0).then(|| {
+            assert_eq!(b[at + n - 1], 0);
+            String::from_utf8(b[at..at + n - 1].to_vec()).unwrap()
+        });
+        at += n;
+        out.push((family, socktype, addr, canon));
+    }
+    assert_eq!(at, b.len());
+    out
+}
+
+#[test]
+fn resolver_answers() {
+    let r = parse_gai(&dns::answer(b"getaddrinfo 127.0.0.1 80 4 2 1 6 0"));
+    assert_eq!(r.len(), 1);
+    let (family, socktype, addr, _) = &r[0];
+    assert_eq!((*family, *socktype), (2, SOCK_STREAM));
+    assert_eq!(*addr, "127.0.0.1:80".parse::<SocketAddr>().unwrap());
+    // IPv6 literal, no hints.
+    let r = parse_gai(&dns::answer(b"getaddrinfo ::1 ^ -1 -1 -1 -1 0"));
+    assert!(
+        r.iter()
+            .all(|(f, _, a, _)| *f == 10 && a.ip() == Ipv6Addr::LOCALHOST)
+    );
+    assert!(!r.is_empty());
+    // A name Windows resolves without the network.
+    let r = parse_gai(&dns::answer(b"getaddrinfo localhost http 2 0 1 0 0"));
+    assert!(!r.is_empty());
+    assert!(
+        r.iter()
+            .all(|(_, _, a, _)| a.ip().is_loopback() && a.port() == 80)
+    );
+    // Failures: 401 with a length of 4.
+    let bad = dns::answer(b"getaddrinfo 1.2.3.4 80 4 77 0 0 0");
+    assert_eq!(&bad[..8], b"401\0\0\0\0\x04");
+    assert_eq!(&dns::answer(b"frobnicate"), b"500\0");
+    // gethostbyname: name, no aliases, AF_INET, length 4, the address.
+    let h = dns::answer(b"gethostbyname 0 127.0.0.1 2");
+    assert_eq!(&h[..4], b"222\0");
+    let mut at = 4;
+    let n = be32(&h, &mut at) as usize;
+    at += n;
+    assert_eq!(be32(&h, &mut at), 0);
+    assert_eq!((be32(&h, &mut at), be32(&h, &mut at)), (2, 4));
+    assert_eq!(be32(&h, &mut at), 4);
+    assert_eq!(&h[at..at + 4], &[127, 0, 0, 1]);
+    at += 4;
+    assert_eq!(be32(&h, &mut at), 0);
+    assert_eq!(at, h.len());
+}
+
+#[test]
+fn resolver_over_the_proxy_socket() {
+    dns::register().unwrap();
+    let fd = socket(crate::socket::AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC);
+    let mut a = (crate::socket::AF_UNIX as u16).to_ne_bytes().to_vec();
+    a.extend_from_slice(dns::PROXY_PATH.as_bytes());
+    a.push(0);
+    connect(fd, &a).unwrap();
+    let cmd = b"getaddrinfo 127.0.0.1 443 4 2 1 6 100\0";
+    assert_eq!(send(fd, cmd, 0), Ok(cmd.len() as i64));
+    let mut reply = Vec::new();
+    loop {
+        let r = recv(fd, 4096, 0).unwrap();
+        if r.is_empty() {
+            break;
+        }
+        reply.extend(r);
+    }
+    let r = parse_gai(&reply);
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].2, "127.0.0.1:443".parse::<SocketAddr>().unwrap());
+    close(fd);
+}

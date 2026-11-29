@@ -121,6 +121,14 @@ jobs:
             out/s1/tools
           key: art-guest-arm64-v2-${{ hashFiles('aosp/aosp.lock', 'aosp/**', 'patches/**', 'spikes/s1/java/**', 'xtask/src/toolchain.rs') }}
 
+      # build_boot.py compiles Java 21 sources; the runner's default JDK is
+      # older.
+      - uses: actions/setup-java@v4
+        if: steps.guest-cache.outputs.cache-hit != 'true'
+        with:
+          distribution: temurin
+          java-version: '25'
+
       - name: Boot class path
         if: steps.guest-cache.outputs.cache-hit != 'true'
         run: |
@@ -617,11 +625,25 @@ jobs:
         run: |
           python crates/andruna-linker/tools/run_gtest.py "$env:GUEST/tests/bionic_tests" -L "$env:GUEST/sysroot/usr/lib" -L "$env:GUEST/tests" --elf target/${{ matrix.target }}/release/andruna-elf.exe --out "$env:OUT/bionic_tests-results.json" --timeout 120 *>&1 | Tee-Object "$env:OUT/bionic_tests.txt"
 
+      # The POSIX timer tests 100 times in one process (lx round 4: a
+      # process signal interrupted every sleeping thread, which made
+      # time.timer_create_SIGEV_SIGNAL fail now and then on arm64).
+      - name: Timer tests repeated
+        continue-on-error: true
+        run: |
+          $f = "$env:OUT/timer-repeat.txt"
+          $filter = 'time.timer_create_SIGEV_SIGNAL:time.timer_create_NULL:time.timer_settime_*:time.timer_create_multiple:time.timer_disarm_terminates:time.timer_delete_*'
+          & target/${{ matrix.target }}/release/andruna-elf.exe run -L "$env:GUEST/sysroot/usr/lib" -L "$env:GUEST/tests" "$env:GUEST/tests/bionic_tests" "--gtest_filter=$filter" --gtest_repeat=100 *>&1 |
+            ForEach-Object { "$_" } | Where-Object { $_ -match '^\[  (PASSED|FAILED) ' } | Tee-Object $f
+          $failed = (Select-String -Path $f -Pattern '^\[  FAILED  \] time\.' -ErrorAction SilentlyContinue).Count
+          $passed = (Select-String -Path $f -Pattern '^\[  PASSED  \]' -ErrorAction SilentlyContinue).Count
+          "repeats passed: $passed of 100, failed test lines: $failed" | Tee-Object -Append $f
+
       - name: Summary
         if: always()
         run: |
           "## lx conformance (${{ matrix.arch }})" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
-          foreach ($f in 'machine.txt', 'stack-overflow.txt', 'libbase_test.txt', 'bionic_tests.txt') {
+          foreach ($f in 'machine.txt', 'stack-overflow.txt', 'libbase_test.txt', 'bionic_tests.txt', 'timer-repeat.txt') {
             $p = "$env:OUT/$f"
             if (Test-Path $p) {
               Write-Output "===== $f"

@@ -15,6 +15,8 @@
 //!   boot image region mapped by sysd.
 //! - [`futex`], [`time`], [`process`], [`sched`]: synchronization,
 //!   clocks, identity, `prctl`, scheduling policy and affinity.
+//! - [`socket`]: Unix domain sockets; [`inet`]: internet sockets on
+//!   Winsock and the resolver.
 //! - [`signal`]: actions, masks, alternate stacks, Linux signal frames for
 //!   Windows exceptions and queued signals.
 //! - [`properties`]: the read-only system property area bionic maps.
@@ -35,6 +37,8 @@ pub mod fs;
 pub mod futex;
 pub mod hostsock;
 pub mod image;
+pub mod inet;
+pub mod inotify;
 pub mod linux;
 pub mod mem;
 pub mod pipe;
@@ -43,6 +47,7 @@ pub mod process;
 pub mod properties;
 pub mod rlimit;
 pub mod sched;
+pub mod shm;
 pub mod signal;
 pub mod socket;
 mod sys;

@@ -5,7 +5,8 @@
 //!
 //! Present: `/proc/self` and `/proc/<pid>` (this process only),
 //! `/proc/thread-self`, `/proc/<tid>` for each thread (not listed, as on
-//! Linux), and in them `exe`, `cmdline`, `stat`, `status`, `maps`, `fd/`
+//! Linux), and in them `exe`, `cmdline`, `stat`, `status`, `maps`,
+//! `mounts`, `mountinfo` ([`super::mounts`]), `fd/`
 //! (links to the open files), `task/` (one directory per thread with
 //! `comm`, `stat` and `status`). Everything else under `/proc` is `ENOENT`.
 //! The processor lists `/sys/devices/system/cpu/{online,possible,present}`
@@ -136,6 +137,7 @@ pub fn lookup(p: &LinuxPath) -> SysResult<Node> {
             entry("thread-self", DT_LNK),
             entry("version", DT_REG),
             entry("loadavg", DT_REG),
+            entry("mounts", DT_LNK),
             entry("sys", DT_DIR),
             entry(&pid.to_string(), DT_DIR),
         ]));
@@ -149,6 +151,7 @@ pub fn lookup(p: &LinuxPath) -> SysResult<Node> {
     match (first, rest) {
         (b"version", []) => return file(crate::sysinfo::proc_version()),
         (b"loadavg", []) => return file(crate::sysinfo::proc_loadavg()),
+        (b"mounts", []) => return Ok(Node::Link(b"self/mounts".to_vec())),
         (b"sys", []) => {
             return Ok(Node::Dir(vec![
                 entry(".", DT_DIR),
@@ -215,13 +218,23 @@ fn process_node(pid: u32, tid: u32, rest: &[&[u8]]) -> SysResult<Node> {
     let Some((&first, rest)) = rest.split_first() else {
         return Ok(Node::Dir(
             [
-                ".", "..", "exe", "cmdline", "stat", "status", "maps", "fd", "task",
+                ".",
+                "..",
+                "exe",
+                "cmdline",
+                "stat",
+                "status",
+                "maps",
+                "mounts",
+                "mountinfo",
+                "fd",
+                "task",
             ]
             .iter()
             .map(|n| {
                 let k = match *n {
                     "exe" => DT_LNK,
-                    "cmdline" | "stat" | "status" | "maps" => DT_REG,
+                    "cmdline" | "stat" | "status" | "maps" | "mounts" | "mountinfo" => DT_REG,
                     _ => DT_DIR,
                 };
                 entry(n, k)
@@ -241,6 +254,8 @@ fn process_node(pid: u32, tid: u32, rest: &[&[u8]]) -> SysResult<Node> {
         (b"status", []) => Ok(file(status(pid, (tid != pid).then_some(tid)))),
         (b"stat", []) => Ok(file(stat_line(pid, tid)?)),
         (b"maps", []) => Ok(file(crate::mem::maps())),
+        (b"mounts", []) => Ok(file(super::mounts::proc_mounts())),
+        (b"mountinfo", []) => Ok(file(super::mounts::proc_mountinfo())),
         (b"fd", []) => {
             let mut v = vec![entry(".", DT_DIR), entry("..", DT_DIR)];
             for fd in FDS.open_fds() {
@@ -408,6 +423,12 @@ fn stat_line(pid: u32, tid: u32) -> SysResult<Vec<u8>> {
     let mut s = f.join(" ");
     s.push('\n');
     Ok(s.into_bytes())
+}
+
+/// The device number of `/proc` files (`proc` is the 22nd anonymous
+/// device, `0:22`); the property area reports it too.
+pub fn stat_dev() -> u64 {
+    0x16
 }
 
 /// `stat` of a node.

@@ -167,3 +167,64 @@ pub type Stat = StatX86_64;
 /// `struct stat` of the architecture being built.
 #[cfg(target_arch = "aarch64")]
 pub type Stat = StatAarch64;
+
+/// `struct statfs` (the same on x86_64 and arm64: `asm-generic/statfs.h`
+/// with 64-bit words, 120 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Statfs {
+    pub f_type: i64,
+    pub f_bsize: i64,
+    pub f_blocks: u64,
+    pub f_bfree: u64,
+    pub f_bavail: u64,
+    pub f_files: u64,
+    pub f_ffree: u64,
+    pub f_fsid: [i32; 2],
+    pub f_namelen: i64,
+    pub f_frsize: i64,
+    pub f_flags: i64,
+    pub f_spare: [i64; 4],
+}
+
+const _: () = {
+    assert!(size_of::<Statfs>() == 120);
+    assert!(offset_of!(Statfs, f_bsize) == 8);
+    assert!(offset_of!(Statfs, f_blocks) == 16);
+    assert!(offset_of!(Statfs, f_bavail) == 32);
+    assert!(offset_of!(Statfs, f_ffree) == 48);
+    assert!(offset_of!(Statfs, f_fsid) == 56);
+    assert!(offset_of!(Statfs, f_namelen) == 64);
+    assert!(offset_of!(Statfs, f_frsize) == 72);
+    assert!(offset_of!(Statfs, f_flags) == 80);
+    assert!(offset_of!(Statfs, f_spare) == 88);
+};
+
+/// `statfs` magic numbers (`linux/magic.h`).
+pub const PROC_SUPER_MAGIC: i64 = 0x9fa0;
+pub const DEVTMPFS_MAGIC: i64 = 0x0102_1994;
+pub const PIPEFS_MAGIC: i64 = 0x5049_5045;
+pub const SOCKFS_MAGIC: i64 = 0x534f_434b;
+pub const ANON_INODE_FS_MAGIC: i64 = 0x0904_1934;
+/// `NTFS_SB_MAGIC`: "NTFS".
+pub const NTFS_SB_MAGIC: i64 = 0x5346_544e;
+pub const MSDOS_SUPER_MAGIC: i64 = 0x4d44;
+pub const EXFAT_SUPER_MAGIC: i64 = 0x2011_bab0;
+
+/// `statfs` `f_flags` (`ST_*`, from the mount flags).
+pub const ST_RDONLY: i64 = 0x1;
+pub const ST_NOSUID: i64 = 0x2;
+pub const ST_NODEV: i64 = 0x4;
+pub const ST_NOEXEC: i64 = 0x8;
+pub const ST_VALID: i64 = 0x20;
+pub const ST_RELATIME: i64 = 0x1000;
+
+/// The major number of a device number, as bionic's `major()`.
+pub fn dev_major(dev: u64) -> u32 {
+    (((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff)) as u32
+}
+
+/// The minor number of a device number, as bionic's `minor()`.
+pub fn dev_minor(dev: u64) -> u32 {
+    ((dev & 0xff) | ((dev >> 12) & !0xff)) as u32
+}

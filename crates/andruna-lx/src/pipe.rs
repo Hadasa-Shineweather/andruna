@@ -225,6 +225,17 @@ impl FileOps for PipeEnd {
         self.shared.events.load(Ordering::SeqCst)
     }
 
+    /// `FIONREAD`: the bytes in the pipe (Linux answers on either end).
+    fn ioctl(&self, _file: &OpenFile, cmd: u32, arg: usize) -> SysResult<i64> {
+        match cmd {
+            crate::linux::ioctl::FIONREAD => {
+                let n = lock(&self.shared.state).buf.len();
+                crate::fd::put_int(arg, n as i32)
+            }
+            _ => Err(Errno::ENOTTY),
+        }
+    }
+
     fn poll(&self) -> u32 {
         let s = lock(&self.shared.state);
         if self.write {
@@ -337,5 +348,41 @@ mod tests {
         fs::close(w).unwrap();
         assert_eq!(pipe2(O_DIRECT), Err(Errno::EINVAL));
         assert_eq!(pipe2(0x1), Err(Errno::EINVAL));
+    }
+
+    #[test]
+    fn ioctls_on_pipes() {
+        use crate::fd::ioctl;
+        use crate::linux::ioctl::*;
+        let [r, w] = pipe2(0).unwrap();
+        let mut n = -1i32;
+        let np = &mut n as *mut i32 as usize;
+        assert_eq!(ioctl(r, FIONREAD, np), Ok(0));
+        assert_eq!(n, 0);
+        assert_eq!(fs::write(w, UserBuf::from_ref(b"hello")), Ok(5));
+        assert_eq!(ioctl(r, FIONREAD, np), Ok(0));
+        assert_eq!(n, 5);
+        n = -1;
+        assert_eq!(ioctl(w, FIONREAD, np), Ok(0));
+        assert_eq!(n, 5);
+        // Not a terminal: tcgetattr fails with ENOTTY.
+        let mut termios = [0u8; 60];
+        let tp = termios.as_mut_ptr() as usize;
+        assert_eq!(ioctl(r, TCGETS, tp), Err(Errno::ENOTTY));
+        // The requests every descriptor has.
+        let mut on = 1i32;
+        assert_eq!(ioctl(r, FIONBIO, &mut on as *mut i32 as usize), Ok(0));
+        assert_ne!(FDS.get(r).unwrap().status_flags() & O_NONBLOCK, 0);
+        on = 0;
+        assert_eq!(ioctl(r, FIONBIO, &mut on as *mut i32 as usize), Ok(0));
+        assert_eq!(FDS.get(r).unwrap().status_flags() & O_NONBLOCK, 0);
+        assert_eq!(ioctl(r, FIOCLEX, 0), Ok(0));
+        assert!(FDS.cloexec(r).unwrap());
+        assert_eq!(ioctl(r, FIONCLEX, 0), Ok(0));
+        assert!(!FDS.cloexec(r).unwrap());
+        assert_eq!(ioctl(r, FIONREAD, 0), Err(Errno::EFAULT));
+        fs::close(r).unwrap();
+        fs::close(w).unwrap();
+        assert_eq!(ioctl(r, FIONREAD, np), Err(Errno::EBADF));
     }
 }

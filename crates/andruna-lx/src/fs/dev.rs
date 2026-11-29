@@ -65,10 +65,28 @@ fn find_registered(p: &LinuxPath) -> Option<Registered> {
     if p.components.len() != 2 || p.components[0] != b"dev" {
         return None;
     }
-    crate::util::read(&REGISTERED)
+    let found = crate::util::read(&REGISTERED)
         .iter()
         .find(|(n, _, _)| *n == p.components[1].as_slice())
-        .cloned()
+        .cloned();
+    found.or_else(|| (p.components[1] == b"ashmem").then(ashmem))
+}
+
+/// `/dev/ashmem`, lx's own ([`crate::shm`]): the misc character device
+/// 10:58, mode 0666 as on Android.
+fn ashmem() -> Registered {
+    (
+        b"ashmem",
+        crate::shm::open_ashmem,
+        StatData {
+            dev: 5,
+            mode: S_IFCHR | 0o666,
+            nlink: 1,
+            rdev: (10 << 8) | 58,
+            blksize: 4096,
+            ..StatData::default()
+        },
+    )
 }
 
 /// The opener of the registered device at `p`, if `p` names one.
