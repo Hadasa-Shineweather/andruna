@@ -194,7 +194,20 @@ pub fn prepare(start: &Start, data: &Path) -> Result<(), String> {
         let p = data.join(d);
         std::fs::create_dir_all(&p).map_err(|e| format!("cannot create {}: {e}", p.display()))?;
     }
+    // The system fonts (ADR 0046): Typeface loads them in bindApplication.
+    if let Some(fonts) = crate::fonts::windows_fonts_dir() {
+        crate::fonts::write_config(data, &fonts)?;
+    }
     Ok(())
+}
+
+/// The mounts a framework process gets besides the layout's: the system
+/// fonts at `/system/fonts` (ADR 0046).
+pub fn mounts() -> Vec<(String, PathBuf)> {
+    crate::fonts::windows_fonts_dir()
+        .map(|d| (crate::fonts::SYSTEM_FONTS.to_string(), d))
+        .into_iter()
+        .collect()
 }
 
 #[cfg(test)]
@@ -207,11 +220,14 @@ mod tests {
         fn new() -> Self {
             use std::sync::atomic::{AtomicU32, Ordering};
             static N: AtomicU32 = AtomicU32::new(0);
-            let p = std::env::temp_dir().join(format!(
-                "andruna-app-fw-{}-{}",
-                std::process::id(),
-                N.fetch_add(1, Ordering::Relaxed)
-            ));
+            // Inside the build tree, never outside the repository.
+            let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/tmp")
+                .join(format!(
+                    "andruna-app-fw-{}-{}",
+                    std::process::id(),
+                    N.fetch_add(1, Ordering::Relaxed)
+                ));
             let _ = std::fs::remove_dir_all(&p);
             std::fs::create_dir_all(&p).unwrap();
             Self(p)

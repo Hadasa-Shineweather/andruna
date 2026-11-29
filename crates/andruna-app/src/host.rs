@@ -297,7 +297,8 @@ fn start(a: &Attach, from_sysd: File) -> Result<std::convert::Infallible, String
 }
 
 fn start_framework(a: &Attach, from_sysd: File) -> Result<std::convert::Infallible, String> {
-    let (start, system, mounts) = framework_for(a)?;
+    let (start, system, mut mounts) = framework_for(a)?;
+    mounts.extend(framework::mounts());
     if let Some(b) = &a.boot_image {
         adopt_boot_image(b)?;
     }

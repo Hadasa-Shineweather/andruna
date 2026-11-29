@@ -25,8 +25,9 @@ launch when it attaches, and sysd is where StartPackage arrives.
   one extra capability, `andrunaSystem`, which sysd grants read access to
   each launched package's code directory. It sees all installed code at
   `/data/app` (read-only, as on a device).
-- It runs `andruna_app_process --application` (AndroidRuntime::start,
-  ADR 0024, plus the Binder thread pool) with
+- It runs `andruna_app_process --application --runtime-init`
+  (AndroidRuntime::start, ADR 0024: RuntimeInit.main first, with its
+  uncaught exception handlers, then the Binder thread pool) with
   `/system/framework/andruna-services.jar` as its class path and
   `org.andruna.server.SystemServer` as main class, which registers the
   services with servicemanager under Android's names and prints
@@ -37,9 +38,11 @@ launch when it attaches, and sysd is where StartPackage arrives.
   `launch <seq> <package> <uid> <activity|->` before sysd creates the app's
   process. Replies are standard output lines starting with `@andruna `
   (`ready`, `attached`, `resumed`, `failed`, `missing`); other output is
-  logged as before.
+  logged as before. They are written to file descriptor 1 itself:
+  RuntimeInit.main sends `System.out` to the log in an application
+  process.
 - **App processes** with the framework entry run `andruna_app_process
-  --application` with `android.app.ActivityThread` and `seq=<n>`, get a
+  --application --runtime-init` with `android.app.ActivityThread` and `seq=<n>`, get a
   private Binder channel (an inherited handle named in `Attach::binder`,
   host protocol 3, after ADR 0056's version 2) with the package's uid (from andruna-pkg's
   database, registered with the broker before the process runs), the
@@ -48,7 +51,13 @@ launch when it attaches, and sysd is where StartPackage arrives.
   number and calling uid; the system server binds the application and
   sends one ClientTransaction with LaunchActivityItem and
   ResumeActivityItem, as ActivityTaskSupervisor does. The app's
-  `activityResumed` is reported to sysd (`@andruna resumed`).
+  `activityResumed` is reported to sysd (`@andruna resumed`). An activity
+  that finishes (`finishActivity`) is sent a DestroyActivityItem, which
+  takes it through onPause and onStop to onDestroy.
+- **Headless** (phase 2) means an activity whose theme is Android's
+  `Theme.NoDisplay`: no window is added when it resumes, and, as Android
+  requires, it finishes before onResume completes. An activity with a
+  window needs the compositor's surface and display events (phase 3).
 - Hardware and Windows-facing services stay in Rust in sysd (not part of
   this decision); the spec's "inside sysd" now reads "in the system server
   process sysd starts".
