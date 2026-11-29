@@ -13,10 +13,32 @@ RuntimeInit needs.
 
 ## Decision (proposed)
 - `andruna-app --framework` runs `andruna_app_process` (aosp/guest), a
-  small Andruna program that calls AndroidRuntime::start(<main class>)
-  directly: the same VM creation and native registration as app_process,
-  without RuntimeInit. main() receives the class name as its first
+  small Andruna program with app_process's start outside the zygote:
+  AndroidRuntime::start("com.android.internal.os.RuntimeInit") with
+  `--runtime-init`, whose main runs preForkInit (MimeMap) and commonInit
+  (the default uncaught exception handlers, the time zone supplier,
+  java.util.logging's handler, http.agent, TrafficStats' socket tagger),
+  then nativeFinishInit calls back into the program, which starts the
+  Binder thread pool (`--application`) and runs <main class>.main, as
+  AppRuntime::onStarted does. main() receives the class name as its first
   argument, as every class started by AndroidRuntime::start does.
+- framework-connectivity-t.jar (packages/modules/Connectivity
+  framework-t, TrafficStats and the network statistics API) is built from
+  its sources as its own boot class path jar, because commonInit uses
+  TrafficStats; the other module APIs stay compile-only.
+- android.os.Process's natives are registered. The guest has no cgroups:
+  libprocessgroup's API is an Andruna stand-in where every cgroup and task
+  profile operation fails with ENOSYS (setThreadGroup, setProcessGroup and
+  getProcessGroup throw, as on a kernel without cgroups); priorities,
+  uids, setArgV0 and the /proc readers are the real code. Memory figures
+  come from libmeminfo's ProcMemInfo and an Andruna SysMemInfo reader of
+  /proc/meminfo; where the guest has no such file the call reports
+  failure (getFreeMemory throws its "SysMemInfo read failed" exception).
+- mimemap's resources include Debian's mime.types from
+  external/mime-support, a table of MIME types that AOSP records as
+  public domain ("legacy_unencumbered"); it is data, not code, and is
+  accepted under ADR 0006's public domain rule, listed in
+  THIRD_PARTY_NOTICES.
 - The boot class path is the ART module's jars, then framework.jar,
   framework-location.jar, framework-telecom.jar in /system/framework (the
   ART root's `framework` directory, mounted by andruna-app). The primary
@@ -38,13 +60,16 @@ RuntimeInit needs.
   see both (Build.VERSION.SDK_INT_FULL, ACTIVE_CODENAMES).
 - The framework's Looper uses Binder (calling identity), so the process
   needs `/dev/binder`, from sysd's broker.
-- This path is replaced by the zygote/RuntimeInit path once Binder,
-  system_server and the module jars RuntimeInit needs exist.
+- The zygote (ZygoteInit, fork and specialize) replaces this start once
+  system_server exists.
 
 ## Consequences
 - Java programs and tests use Looper, Handler, SystemClock, Log,
   SystemProperties and the system Resources now, with the framework's own
   code and natives.
-- Behavior that depends on RuntimeInit (the default uncaught exception
-  handler that reports to ActivityManager, the HTTP user agent property,
-  socket tagging) is absent until then.
+- Every framework process has RuntimeInit's state (uncaught exception
+  handlers, http.agent, MimeMap, socket tagger) before its main runs; an
+  uncaught exception is reported to ActivityManager once system_server
+  exists, and only logged before.
+- Applications that move threads between cgroups get the errors a kernel
+  without cgroups gives.

@@ -10,6 +10,10 @@
 #                           aosp/modules/framework_natives.cmake, with
 #                           libcutils and server_configurable_flags folded in
 #   andruna_app_process     AndroidRuntime::start() for one main class
+#   libframework-connectivity-tiramisu-jni.so
+#                           TrafficStats' natives (Connectivity framework-t/jni,
+#                           fetched by aosp/framework/build.py), socket
+#                           tagging without netd
 
 set(ANDRUNA_ART_ROOT "" CACHE PATH "The ART root of the art stage (out/guest/<arch>/art-root)")
 if(NOT EXISTS "${ANDRUNA_ART_ROOT}/lib64/libnativehelper.so")
@@ -65,6 +69,24 @@ target_link_libraries(androidfw_so PRIVATE libziparchive libz)
 fw_so(android_runtime_so libandroid_runtime.so androidfw_so system_root_binder "${SYSLIB}/libdl_android.so"
   WHOLE libandroid_runtime_jni libserver_configurable_flags)
 
+# TrafficStats' natives, loaded by framework-connectivity-t.jar.
+set(ANDRUNA_FRAMEWORK_OUT "${ANDRUNA_ROOT}/out/framework" CACHE PATH "aosp/framework/build.py's output")
+set(_ctj "${ANDRUNA_FRAMEWORK_OUT}/deps/packages/modules/Connectivity/framework-t/jni")
+if(NOT EXISTS "${_ctj}/android_net_TrafficStats.cpp")
+  message(FATAL_ERROR "${_ctj} is missing; run aosp/framework/build.py first")
+endif()
+add_library(connectivity_t_jni SHARED "${_ctj}/android_net_TrafficStats.cpp" "${_ctj}/onload.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/socket_tagging_unavailable.cpp")
+target_include_directories(connectivity_t_jni PRIVATE
+  "${AOSP}/libnativehelper/include" "${AOSP}/libnativehelper/include_jni"
+  "${AOSP}/frameworks/native/include")
+target_link_libraries(connectivity_t_jni PRIVATE aosp_android art_root_log art_root_nativehelper)
+target_include_directories(connectivity_t_jni PRIVATE
+  $<TARGET_PROPERTY:liblog,INTERFACE_INCLUDE_DIRECTORIES>)
+set_target_properties(connectivity_t_jni PROPERTIES OUTPUT_NAME "libframework-connectivity-tiramisu-jni.so")
+guest_shared(connectivity_t_jni libframework-connectivity-tiramisu-jni.so)
+target_link_options(connectivity_t_jni PRIVATE -Wl,--no-undefined)
+
 add_executable(andruna_app_process "${CMAKE_CURRENT_SOURCE_DIR}/andruna_app_process.cpp")
 # Only the headers of the static libraries: their code is in the .so files.
 foreach(lib libandroid_runtime_jni libutils_framework)
@@ -88,6 +110,6 @@ add_custom_target(framework_install ALL
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${FW_OUT}"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different
     $<TARGET_FILE:androidfw_so> $<TARGET_FILE:android_runtime_so>
-    $<TARGET_FILE:andruna_app_process> "${FW_OUT}"
-  DEPENDS androidfw_so android_runtime_so andruna_app_process
+    $<TARGET_FILE:andruna_app_process> $<TARGET_FILE:connectivity_t_jni> "${FW_OUT}"
+  DEPENDS androidfw_so android_runtime_so andruna_app_process connectivity_t_jni
   VERBATIM)

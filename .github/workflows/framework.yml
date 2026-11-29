@@ -119,6 +119,7 @@ jobs:
           Get-ChildItem out/guest/x64/art-root/framework/x86_64 | Select-Object Name, Length
 
       - name: Framework tests
+        timeout-minutes: 20
         run: |
           $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
           cargo test -p andruna-app --release --target x86_64-pc-windows-gnullvm --test run framework -- --nocapture --test-threads 1

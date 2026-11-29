@@ -359,6 +359,8 @@ pub const STAGES: &[Stage] = &[
             Out::File("out/framework/framework-telecom-classes.jar"),
             Out::File("out/framework/report.json"),
             Out::Tree("out/framework/boot-module"),
+            // TrafficStats' JNI sources for the framework stage.
+            Out::Tree("out/framework/deps/packages/modules/Connectivity/framework-t/jni"),
             Out::File("out/framework-tests/frameworkbasics.dex"),
         ],
     },
@@ -402,6 +404,7 @@ pub const STAGES: &[Stage] = &[
             Out::File("out/guest/{arch}/art-root/bin/andruna_app_process"),
             Out::File("out/guest/{arch}/art-root/lib64/libandroidfw.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libandroid_runtime.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libframework-connectivity-tiramisu-jni.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libutils.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libcutils.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libbinder.so"),

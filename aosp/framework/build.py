@@ -582,6 +582,7 @@ def fetch_sources(entries):
             continue  # a project of aosp.lock, fetched by cargo xtask fetch
         dirs = (e.get("java", []) + e.get("aidl", []) + e.get("aidl_include", [])
                 + [r["dir"] for r in e.get("resources", [])]
+                + e.get("native", [])
                 + e.get("aconfig", []) + e.get("implicit", []) + e.get("sysprop", [])
                 + e.get("nano", []) + [x["dir"] for x in e.get("xsd", [])]
                 + [v["dir"] for v in e.get("aidl_versioned", [])])

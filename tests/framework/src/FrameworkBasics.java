@@ -24,6 +24,7 @@ public class FrameworkBasics {
 
     private static void check(String name, boolean ok, Object detail) {
         System.out.println((ok ? "PASS " : "FAIL ") + name + ": " + detail);
+        System.out.flush();
         if (!ok) {
             failures.add(name);
         }
@@ -45,6 +46,8 @@ public class FrameworkBasics {
     }
 
     public static void main(String[] args) throws Exception {
+        System.out.println("main: " + String.join(" ", args));
+        System.out.flush();
         // SystemClock: monotonic clocks from the natives.
         long up1 = SystemClock.uptimeMillis();
         long el1 = SystemClock.elapsedRealtime();
@@ -131,18 +134,22 @@ public class FrameworkBasics {
 
         // ApplicationSharedMemory: a memfd mapped read-write, then read-only
         // through a second descriptor.
-        com.android.internal.os.ApplicationSharedMemory shm =
-                com.android.internal.os.ApplicationSharedMemory.create();
-        shm.setCurrentAnimatorScale(0.5f);
-        float scale = shm.getCurrentAnimatorScale();
-        java.io.FileDescriptor ro = shm.getReadOnlyFileDescriptor();
-        com.android.internal.os.ApplicationSharedMemory view =
-                com.android.internal.os.ApplicationSharedMemory.fromFileDescriptor(ro, false);
-        float seen = view.getCurrentAnimatorScale();
-        check("ApplicationSharedMemory", scale == 0.5f && seen == 0.5f && !view.isMutable(),
-                "scale " + scale + ", read-only view " + seen);
-        view.close();
-        shm.close();
+        try {
+            com.android.internal.os.ApplicationSharedMemory shm =
+                    com.android.internal.os.ApplicationSharedMemory.create();
+            shm.setCurrentAnimatorScale(0.5f);
+            float scale = shm.getCurrentAnimatorScale();
+            java.io.FileDescriptor ro = shm.getReadOnlyFileDescriptor();
+            com.android.internal.os.ApplicationSharedMemory view =
+                    com.android.internal.os.ApplicationSharedMemory.fromFileDescriptor(ro, false);
+            float seen = view.getCurrentAnimatorScale();
+            check("ApplicationSharedMemory", scale == 0.5f && seen == 0.5f && !view.isMutable(),
+                    "scale " + scale + ", read-only view " + seen);
+            view.close();
+            shm.close();
+        } catch (RuntimeException e) {
+            check("ApplicationSharedMemory", false, e);
+        }
 
         // Where the framework's code runs from: the file holding the AOT code
         // of a framework method (the boot image extension's oat file when it

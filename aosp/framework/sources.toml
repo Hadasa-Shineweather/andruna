@@ -20,6 +20,7 @@
 #   aidl_include    AIDL import roots only (parcelable declarations)
 #   aconfig         directories whose .aconfig declarations become flag
 #                   classes (all flags disabled, like every other flag)
+#   native          directories only fetched, for the guest stage framework
 #   resources       Java resources put into the jar after d8 ({dir, files,
 #                   prefix, format}; "" is the project's root; format
 #                   "mime.types" or "vendor.mime.types" minimizes the file
@@ -52,6 +53,8 @@ jar = "framework-connectivity-t"
 java = ["framework-t/src"]
 aidl = ["framework-t/src"]
 aidl_include = ["framework/aidl-export"]
+# TrafficStats' JNI, built by the guest stage framework (aosp/guest/framework.cmake).
+native = ["framework-t/jni"]
 
 [[source]]
 project = "packages/modules/Connectivity"

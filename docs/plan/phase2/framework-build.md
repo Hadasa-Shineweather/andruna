@@ -26,7 +26,17 @@ andruna-app --art-root out\guest\x64\art-root --framework ^
     --classpath out\framework-tests\frameworkbasics.dex FrameworkBasics
 ```
 
-CI: `.github/workflows/framework.yml` runs all of it on x64 and the
+Instead of building the stages locally, `cargo xtask fetch-guest --stage
+framework` installs the guest farm's outputs (ADR 0059): the farm stages
+`framework-java` (out/framework: the jars, framework-res.apk, the classes
+jars, boot-module, report.json, TrafficStats' JNI sources;
+out/framework-tests/frameworkbasics.dex) and `framework` (the natives,
+the binder stage's libraries and the jars staged into the ART root; fetch
+it after art, whose tree replaces the ART root).
+
+CI: `.github/workflows/framework.yml` runs the farm for `framework` and
+`boot-image` on x64 (building or reusing each stage by its input key),
+then builds andruna-app, compiles the boot image extension and runs the
 framework tests of andruna-app with `ANDRUNA_REQUIRE_FRAMEWORK=1`.
 
 ## Host tools
@@ -48,15 +58,25 @@ framework tests of andruna-app with `ANDRUNA_REQUIRE_FRAMEWORK=1`.
 | --- | --- | --- |
 | framework.jar | `framework-non-updatable-sources` (6172 Java and 2368 AIDL files of frameworks/base and frameworks/native), its generated sources and static libraries | see "Not built" |
 | framework-location.jar, framework-telecom.jar | location/java, telecomm/framework/java | their own jars on the boot class path, as on Android |
+| framework-connectivity-t.jar | packages/modules/Connectivity framework-t/src (TrafficStats, NetworkStats, ...) | a module jar on the boot class path, because RuntimeInit.commonInit uses TrafficStats; the other module APIs stay compile-only |
 | framework-res.apk | core/res with aapt2 (`--private-symbols com.android.internal`, `-x`, sparse encoding), the remote color resources | R.java and Manifest.java for framework.jar |
 | libandroidfw.so | libs/androidfw | without the PNG, backup and CursorWindow sources |
 | libandroid_runtime.so | AndroidRuntime.cpp and the JNI sources listed in `aosp/modules/framework_natives.cmake` | links the binder stage's libutils, libcutils and libbinder |
-| andruna_app_process | `aosp/guest/andruna_app_process.cpp` | AndroidRuntime::start for one main class (ADR 0024) |
-| boot image extension | `andruna-app --framework --compile-boot`: dex2oat with `--boot-image` (the ART module's primary image) over the three framework jars, filter `speed`, into the ART root's `framework/<isa>/boot-framework*.{art,oat,vdex}` | loaded after the primary image (`-Ximage:<primary>:/system/framework/boot-framework.art`) when it exists; `build_guest.py framework` deletes it when it stages new jars |
+| andruna_app_process | `aosp/guest/andruna_app_process.cpp` | `--runtime-init` (andruna-app always passes it): AndroidRuntime::start of RuntimeInit, then the main class from onStarted, as app_process outside the zygote; `--application`: the Binder thread pool first (ADR 0024) |
+| libframework-connectivity-tiramisu-jni.so | Connectivity framework-t/jni (fetched by build.py) | TrafficStats' natives; socket tagging fails with ENOSYS (no netd, `aosp/guest/socket_tagging_unavailable.cpp`) |
+| boot image extension | `andruna-app --framework --compile-boot`: dex2oat with `--boot-image` (the ART module's primary image) over the framework jars, filter `speed`, into the ART root's `framework/<isa>/boot-framework*.{art,oat,vdex}` | loaded after the primary image (`-Ximage:<primary>:/system/framework/boot-framework.art`) when it exists; `build_guest.py framework` deletes it when it stages new jars |
 
 The boot class path of a run with the framework is the ART module's jars,
-then framework.jar, framework-location.jar and framework-telecom.jar
-(BOOTCLASSPATH and `-Xbootclasspath`, in Android's order).
+then framework.jar, framework-location.jar, framework-telecom.jar and
+framework-connectivity-t.jar (BOOTCLASSPATH and `-Xbootclasspath`, in
+Android's order). javac compiles the framework against Conscrypt's and
+Bouncy Castle's classes (out/s1/java/classes), which are on the boot class
+path, so the framework's uses of com.android.org.conscrypt
+(TrustedCertificateStore in ActivityThread.main, KeyChain,
+NetworkSecurityConfig, ...) are built instead of left out. mimemap
+(DefaultMimeMapFactory) is compiled into framework.jar with its resources
+(res/android.mime.types, res/vendor.mime.types and Debian's mime.types,
+minimized as the mimemap genrules do).
 
 ## Natives registered
 
@@ -66,9 +86,16 @@ android.content.res.AssetManager, ApkAssets, StringBlock, XmlBlock,
 ResourceTimer, Configuration, android.os.Binder, Parcel, ServiceManager,
 ServiceManagerNative (on the binder stage's libbinder; hwbinder is two
 functions that report no hwbinder thread, `aosp/guest/hwbinder_minimal.cpp`),
-com.android.internal.os.RuntimeInit, ZygoteInit.nativeZygoteInit. Every
-other class with natives (graphics, views, Process, database, media,
-camera, ...) throws UnsatisfiedLinkError when a native is called.
+com.android.internal.os.RuntimeInit, ZygoteInit.nativeZygoteInit,
+com.android.internal.os.ApplicationSharedMemory,
+android.app.PropertyInvalidatedCache, android.os.Process (thread
+priorities, uids, setArgV0 and the /proc readers are AOSP's code; cgroup
+operations fail with ENOSYS because the guest has no cgroups,
+`aosp/guest/processgroup_unavailable.cpp`; getFreeMemory and
+getAvailableMemory read /proc/meminfo with `aosp/guest/sysmeminfo_proc.cpp`
+and throw where the guest has none; getPss and getRss use libmeminfo's
+ProcMemInfo). Every other class with natives (graphics, views, database,
+media, camera, ...) throws UnsatisfiedLinkError when a native is called.
 
 android.os.Looper calls Binder.clearCallingIdentity, so a process that runs
 the framework needs `/dev/binder`: sysd's broker in production, a broker
@@ -76,7 +103,7 @@ the test starts in `crates/andruna-app/tests/run.rs`.
 
 ## Not built (stubs and left-out parts)
 
-- Module APIs (DeviceConfig, Connectivity, Bluetooth, Wi-Fi, Permission,
+- Module APIs (DeviceConfig, Connectivity except framework-t, Bluetooth, Wi-Fi, Permission,
   AppSearch, IKE, HealthFitness, MediaProvider, Media, StatsD) are
   compile-only stubs from their sources; their classes are not on the boot
   class path, so code that uses them fails with NoClassDefFoundError.
@@ -85,7 +112,7 @@ the test starts in `crates/andruna-app/tests/run.rs`.
   dependency is missing; such methods throw
   `UnsupportedOperationException("Andruna: not built: ...")`.
 - HIDL interfaces, the perfetto SDK natives, HWUI and every graphics
-  native, RuntimeInit.commonInit.
+  native.
 
 ## Numbers
 
@@ -121,9 +148,17 @@ matters (next steps).
 ## Verification
 
 `cargo test -p andruna-app --release --test run framework` with
-`ANDRUNA_REQUIRE_FRAMEWORK=1`: `framework_basics_in_the_interpreter` and
+`ANDRUNA_REQUIRE_FRAMEWORK=1`: `framework_basics_in_the_interpreter`,
 `framework_basics_with_the_jit_and_the_boot_image` and
-`framework_basics_ahead_of_time_with_the_framework_boot_image` pass.
+`framework_basics_ahead_of_time_with_the_framework_boot_image`.
+
+State on 2026-11-29 (x64, the farm's ART root): with andruna-app built
+before lx's memfd and ashmem support (main before 5d9e5d1), every check
+passes except ApplicationSharedMemory ("Failed to create ashmem", which
+that lx did not have). With andruna-app on current main, ART hangs after
+VM creation under the framework in every mode, and dalvikvm under the JIT
+too (reported; the fix belongs to lx), so the framework tests fail there
+until that is fixed.
 Each runs `tests/framework/src/FrameworkBasics.java` under
 `andruna-app --framework`: SystemClock.uptimeMillis and elapsedRealtime,
 SystemProperties.get/getInt (`ro.build.version.sdk` = 37) and a missing
@@ -132,7 +167,12 @@ logd stand-in on stderr), Looper.prepare, Handler.sendMessage and
 postDelayed (delivered after 52 to 71 ms for 50 ms), and from
 Resources.getSystem() (framework-res.apk): android.R.string.ok ("OK"),
 cancel ("Cancel"), com.android.internal.R.integer.config_shortAnimTime
-(200), the Configuration and DisplayMetrics. The program also prints the
+(200), the Configuration and DisplayMetrics; after RuntimeInit, the
+default uncaught exception handler (RuntimeInit$KillApplicationHandler)
+and http.agent, MimeTypeMap (png is image/png), Process.myPid, setArgV0,
+getThreadPriority, getElapsedCpuTime and getTotalMemory, and
+ApplicationSharedMemory (create, a value written and read back through a
+read-only descriptor). The program also prints the
 file that holds the AOT code of Handler.dispatchMessage (VMDebug): "none"
 in the interpreter without an image, and
 `/system/framework/x86_64/boot-framework.oat` under the JIT and in AOT
@@ -147,9 +187,8 @@ natives and the extension were not built for arm64).
 1. Run Java Binder between two andruna-app processes
    (aosp/guest/binder/java/BinderEchoTest.java) with sysd's broker and
    servicemanager.
-2. Build the module jars the framework needs at run time
-   (framework-connectivity, framework-statsd, framework-configinfrastructure)
-   so RuntimeInit runs and andruna_app_process becomes app_process.
+2. Build the other module jars the framework needs at run time
+   (framework-connectivity, framework-statsd, framework-configinfrastructure).
 3. A boot profile (frameworks/base/config/boot-image-profile.txt through
    profman) and preloaded classes for the extension, filter speed-profile,
    for its size and app start-up time.
