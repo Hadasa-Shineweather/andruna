@@ -22,8 +22,10 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
+mod dialogs;
 mod events;
 
+pub use dialogs::{CrashDialog, Dialog, DialogBody, PermissionDialog, choice};
 pub use events::{
     Event, EventKind, MAX_MISSING_FUNCTIONS, MAX_WAIT_MS, MissingFunction, Notification,
     is_valid_activity_name,
@@ -60,6 +62,13 @@ mod kind {
     pub const UNINSTALL_PACKAGE: u16 = 0x0008;
     pub const LIST_PACKAGE_INFO: u16 = 0x0009;
 
+    // 0x0020..=0x002F (responses 0x8020..=0x802F): system dialogs shown by
+    // the manager. See proto/dialogs.rs.
+    pub const WAIT_DIALOG: u16 = 0x0020;
+    pub const DIALOG_SHOWN: u16 = 0x0021;
+    pub const FINISH_DIALOG: u16 = 0x0022;
+    pub const REQUEST_DIALOG: u16 = 0x0023;
+
     pub const PONG: u16 = 0x8001;
     pub const STATUS_REPLY: u16 = 0x8002;
     pub const STARTED: u16 = 0x8003;
@@ -72,6 +81,10 @@ mod kind {
     pub const INSTALLED: u16 = 0x8007;
     pub const UNINSTALLED: u16 = 0x8008;
     pub const PACKAGE_INFOS: u16 = 0x8009;
+    pub const DIALOGS: u16 = 0x8020;
+    pub const DIALOG_SHOWN_NOTED: u16 = 0x8021;
+    pub const DIALOG_FINISHED: u16 = 0x8022;
+    pub const DIALOG_RESULT: u16 = 0x8023;
     pub const ERROR: u16 = 0x80FF;
 }
 
@@ -230,6 +243,30 @@ pub enum Request {
     /// either fully qualified or starting with `.`); answered with
     /// [`Response::Started`].
     StartActivity { package: String, activity: String },
+    /// From the manager: the next system dialog to show, and the dialogs
+    /// it holds that were cancelled (their requester gave up); answered
+    /// with [`Response::Dialogs`] as soon as there is either, or empty
+    /// after `timeout_ms` (at most [`MAX_WAIT_MS`]). The dialog is the
+    /// caller's from then on: only its process may report it shown or
+    /// finished. `locale` selects the app label. A connection that sends
+    /// this is passive, as with [`Request::WaitEvents`].
+    WaitDialog { locale: String, timeout_ms: u32 },
+    /// From the manager: dialog `id` is on screen; answered with
+    /// [`Response::DialogShownNoted`].
+    DialogShown { id: u64 },
+    /// From the manager: the user's choice in dialog `id` (see
+    /// [`choice`]); answered with [`Response::DialogFinished`].
+    FinishDialog { id: u64, choice: u16 },
+    /// Test trigger (sysd started with `--test-dialogs` only): queue a
+    /// dialog for `package` and wait up to `timeout_ms` for the choice;
+    /// answered with [`Response::DialogResult`]. In the product, sysd's
+    /// own services queue dialogs (crashes now, the permission service
+    /// later).
+    RequestDialog {
+        package: String,
+        body: DialogBody,
+        timeout_ms: u32,
+    },
 }
 
 /// State reported by [`Response::Status`].
@@ -293,6 +330,22 @@ pub enum Response {
         /// Sorted by package name.
         packages: Vec<PackageInfo>,
     },
+    Dialogs {
+        /// Dialogs this caller holds that were cancelled: the manager
+        /// closes them without a choice.
+        cancelled: Vec<u64>,
+        /// The next dialog to show, now held by the caller.
+        dialog: Option<Dialog>,
+    },
+    DialogShownNoted,
+    DialogFinished,
+    DialogResult {
+        /// The user's choice (see [`choice`]).
+        choice: u16,
+        /// From the request to the manager's report that the dialog was
+        /// on screen, in microseconds; 0 when it never reported it.
+        shown_us: u64,
+    },
     Error {
         code: ErrorCode,
         message: String,
@@ -344,6 +397,16 @@ pub enum ErrorCode {
     InvalidSplits,
     /// Writing the package to disk, the database or the Start menu failed.
     InstallFailed,
+    /// No manager took the dialog in time (none runs, or it cannot be
+    /// started).
+    NoDialogHost,
+    /// The dialog does not exist or the caller does not hold it.
+    UnknownDialog,
+    /// The choice is not an answer this dialog can have.
+    InvalidChoice,
+    /// The manager showed the dialog but the user did not choose in time;
+    /// the dialog was cancelled.
+    DialogTimedOut,
     /// A code this version does not know.
     Other(u16),
 }
@@ -370,6 +433,10 @@ impl ErrorCode {
             Self::Downgrade => 16,
             Self::InvalidSplits => 17,
             Self::InstallFailed => 18,
+            Self::NoDialogHost => 48,
+            Self::UnknownDialog => 49,
+            Self::InvalidChoice => 50,
+            Self::DialogTimedOut => 51,
             Self::Other(c) => c,
         }
     }
@@ -395,6 +462,10 @@ impl ErrorCode {
             16 => Self::Downgrade,
             17 => Self::InvalidSplits,
             18 => Self::InstallFailed,
+            48 => Self::NoDialogHost,
+            49 => Self::UnknownDialog,
+            50 => Self::InvalidChoice,
+            51 => Self::DialogTimedOut,
             c => Self::Other(c),
         }
     }
@@ -662,6 +733,34 @@ impl Request {
                 w.str(activity);
                 w
             }
+            Self::WaitDialog { locale, timeout_ms } => {
+                let mut w = Writer::new(kind::WAIT_DIALOG, id);
+                w.str(locale);
+                w.u32(*timeout_ms);
+                w
+            }
+            Self::DialogShown { id: d } => {
+                let mut w = Writer::new(kind::DIALOG_SHOWN, id);
+                w.u64(*d);
+                w
+            }
+            Self::FinishDialog { id: d, choice } => {
+                let mut w = Writer::new(kind::FINISH_DIALOG, id);
+                w.u64(*d);
+                w.u16(*choice);
+                w
+            }
+            Self::RequestDialog {
+                package,
+                body,
+                timeout_ms,
+            } => {
+                let mut w = Writer::new(kind::REQUEST_DIALOG, id);
+                w.str(package);
+                dialogs::write_body(&mut w, body);
+                w.u32(*timeout_ms);
+                w
+            }
         };
         w.0
     }
@@ -697,6 +796,20 @@ impl Request {
             kind::START_ACTIVITY => Self::StartActivity {
                 package: r.str()?,
                 activity: r.str()?,
+            },
+            kind::WAIT_DIALOG => Self::WaitDialog {
+                locale: r.str()?,
+                timeout_ms: r.u32()?,
+            },
+            kind::DIALOG_SHOWN => Self::DialogShown { id: r.u64()? },
+            kind::FINISH_DIALOG => Self::FinishDialog {
+                id: r.u64()?,
+                choice: r.u16()?,
+            },
+            kind::REQUEST_DIALOG => Self::RequestDialog {
+                package: r.str()?,
+                body: dialogs::read_body(&mut r)?,
+                timeout_ms: r.u32()?,
             },
             k => return Err(DecodeError::UnknownKind(k)),
         };
@@ -820,6 +933,26 @@ impl Response {
                 }
                 w
             }
+            Self::Dialogs { cancelled, dialog } => {
+                let mut w = Writer::new(kind::DIALOGS, id);
+                dialogs::write_ids(&mut w, cancelled);
+                match dialog {
+                    Some(d) => {
+                        w.u8(1);
+                        dialogs::write_dialog(&mut w, d);
+                    }
+                    None => w.u8(0),
+                }
+                w
+            }
+            Self::DialogShownNoted => Writer::new(kind::DIALOG_SHOWN_NOTED, id),
+            Self::DialogFinished => Writer::new(kind::DIALOG_FINISHED, id),
+            Self::DialogResult { choice, shown_us } => {
+                let mut w = Writer::new(kind::DIALOG_RESULT, id);
+                w.u16(*choice);
+                w.u64(*shown_us);
+                w
+            }
             Self::Error { code, message } => {
                 let mut w = Writer::new(kind::ERROR, id);
                 w.u16(code.to_u16());
@@ -922,6 +1055,21 @@ impl Response {
                 }
                 Self::PackageInfos { packages }
             }
+            kind::DIALOGS => {
+                let cancelled = dialogs::read_ids(&mut r)?;
+                let dialog = if r.bool()? {
+                    Some(dialogs::read_dialog(&mut r)?)
+                } else {
+                    None
+                };
+                Self::Dialogs { cancelled, dialog }
+            }
+            kind::DIALOG_SHOWN_NOTED => Self::DialogShownNoted,
+            kind::DIALOG_FINISHED => Self::DialogFinished,
+            kind::DIALOG_RESULT => Self::DialogResult {
+                choice: r.u16()?,
+                shown_us: r.u64()?,
+            },
             kind::ERROR => Self::Error {
                 code: ErrorCode::from_u16(r.u16()?),
                 message: r.str()?,

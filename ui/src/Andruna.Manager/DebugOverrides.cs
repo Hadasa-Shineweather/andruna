@@ -4,7 +4,9 @@ namespace Andruna.Manager;
 /// Debug builds only: environment variables that point the manager at a
 /// development sysd instance and data tree and at a separate settings file,
 /// so screenshots and manual tests never touch the user's real Andruna.
-/// Release builds ignore them.
+/// Release builds ignore them, unless built with
+/// <c>-p:AndrunaDevOverrides=true</c> (measurements of an optimized build
+/// against a development sysd; never shipped).
 /// <list type="bullet">
 /// <item><c>ANDRUNA_MANAGER_INSTANCE</c>: the sysd instance name (as <c>andruna-sysd --instance</c>).</item>
 /// <item><c>ANDRUNA_MANAGER_ROOT</c>: the data tree (as <c>andruna-sysd --root</c>).</item>
@@ -13,7 +15,7 @@ namespace Andruna.Manager;
 /// </summary>
 internal static class DebugOverrides
 {
-#if DEBUG
+#if DEBUG || ANDRUNA_DEV_OVERRIDES
     public static string? PipeName => Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_INSTANCE") is { Length: > 0 } instance
         ? Core.Sysd.SysdEndpoint.PipeNameForCurrentUser(instance)
         : null;

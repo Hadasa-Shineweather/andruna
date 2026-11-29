@@ -11,6 +11,7 @@ use andruna_ipc::{
 };
 
 use crate::activity::Activity;
+use crate::dialogs::{ReportError, RequestError};
 use crate::supervisor::Supervisor;
 use crate::{Layout, diagnostics, info, pkg, warn};
 
@@ -25,6 +26,8 @@ pub struct Context {
     /// The package store (andruna-pkg).
     pub store: Arc<andruna_pkg::store::Store>,
     pub started: Instant,
+    /// `--test-dialogs`: clients may queue dialogs with `RequestDialog`.
+    pub test_dialogs: bool,
 }
 
 impl Context {
@@ -121,6 +124,50 @@ impl Context {
                     ),
                 }
             }
+            Request::WaitDialog { locale, timeout_ms } => {
+                self.wait_dialog(peer_pid, &locale, timeout_ms)
+            }
+            Request::DialogShown { id } => {
+                let Some(pid) = self.dialog_host(peer_pid) else {
+                    return not_a_dialog_host();
+                };
+                match self.supervisor.dialogs().shown(pid, id) {
+                    Ok((package, shown_us)) => {
+                        info!(
+                            "dialog_shown",
+                            id = id,
+                            package = package,
+                            manager_pid = pid,
+                            shown_ms = format!("{:.1}", shown_us as f64 / 1000.0)
+                        );
+                        Response::DialogShownNoted
+                    }
+                    Err(e) => report_error(e, id),
+                }
+            }
+            Request::FinishDialog { id, choice } => {
+                let Some(pid) = self.dialog_host(peer_pid) else {
+                    return not_a_dialog_host();
+                };
+                match self.supervisor.dialogs().finish(pid, id, choice) {
+                    Ok(d) => {
+                        info!(
+                            "dialog_finished",
+                            id = id,
+                            package = d.package,
+                            kind = dialog_kind(&d.body),
+                            choice = choice
+                        );
+                        Response::DialogFinished
+                    }
+                    Err(e) => report_error(e, id),
+                }
+            }
+            Request::RequestDialog {
+                package,
+                body,
+                timeout_ms,
+            } => self.request_dialog(peer_pid, package, body, timeout_ms),
             Request::StartActivity { package, activity } => {
                 match self.supervisor.start_activity(&package, &activity) {
                     Ok((pid, already_running)) => Response::Started {
@@ -139,6 +186,87 @@ impl Context {
                     }
                 }
             }
+        }
+    }
+
+    /// The process that may hold dialogs: a known client that is not an
+    /// app process (an app never answers its own permission request).
+    fn dialog_host(&self, peer_pid: Option<u32>) -> Option<u32> {
+        peer_pid.filter(|p| self.supervisor.package_for_pid(*p).is_none())
+    }
+
+    fn wait_dialog(&self, peer_pid: Option<u32>, locale: &str, timeout_ms: u32) -> Response {
+        let Some(pid) = self.dialog_host(peer_pid) else {
+            return not_a_dialog_host();
+        };
+        let timeout = Duration::from_millis(u64::from(timeout_ms.min(proto::MAX_WAIT_MS)));
+        let (cancelled, claimed) = self.supervisor.dialogs().wait(pid, timeout);
+        let dialog = claimed.map(|c| {
+            // The dialog appears over the app the user works in, whose
+            // window is sysd's: let the manager take the foreground.
+            crate::sys::allow_foreground(pid);
+            let (label, icon_png) = pkg::label_and_icon(&self.store, &c.package, locale);
+            info!(
+                "dialog_claimed",
+                id = c.id,
+                package = c.package,
+                kind = dialog_kind(&c.body),
+                manager_pid = pid
+            );
+            andruna_ipc::Dialog {
+                id: c.id,
+                package: c.package,
+                label,
+                icon_png,
+                body: c.body,
+            }
+        });
+        Response::Dialogs { cancelled, dialog }
+    }
+
+    fn request_dialog(
+        &self,
+        peer_pid: Option<u32>,
+        package: String,
+        body: andruna_ipc::DialogBody,
+        timeout_ms: u32,
+    ) -> Response {
+        let from_app = peer_pid.is_some_and(|p| self.supervisor.package_for_pid(p).is_some());
+        if !self.test_dialogs || from_app {
+            return Response::error(
+                ErrorCode::NotPermitted,
+                "dialogs are requested by sysd's services; RequestDialog needs --test-dialogs",
+            );
+        }
+        if !andruna_ipc::is_valid_package_name(&package) {
+            return Response::error(
+                ErrorCode::InvalidPackageName,
+                format!("`{package}` is not a valid package name"),
+            );
+        }
+        if matches!(body, andruna_ipc::DialogBody::Unknown(_)) {
+            return Response::error(ErrorCode::Malformed, "unknown dialog type");
+        }
+        let kind = dialog_kind(&body);
+        info!("dialog_requested", package = package, kind = kind);
+        match self.supervisor.dialogs().request(
+            &package,
+            body,
+            Duration::from_millis(u64::from(timeout_ms)),
+        ) {
+            Ok(o) => Response::DialogResult {
+                choice: o.choice,
+                shown_us: o.shown_us,
+            },
+            Err(RequestError::NoHost) => {
+                warn!("dialog_no_host", package = package, kind = kind);
+                Response::error(ErrorCode::NoDialogHost, "no manager took the dialog")
+            }
+            Err(RequestError::TimedOut) => Response::error(
+                ErrorCode::DialogTimedOut,
+                "the dialog was shown but not answered in time",
+            ),
+            Err(RequestError::Stopped) => Response::error(ErrorCode::Internal, "sysd is stopping"),
         }
     }
 
@@ -163,7 +291,17 @@ impl Context {
             let id = proto::decode_header(&payload).map(|h| h.id).unwrap_or(0);
             let (resp, keep_open) = match Request::decode(&payload) {
                 Ok((_, req)) => {
-                    if !passive && matches!(req, Request::WaitEvents { .. }) {
+                    // The event stream and the dialog host's connections do
+                    // not keep sysd running (the background manager).
+                    if !passive
+                        && matches!(
+                            req,
+                            Request::WaitEvents { .. }
+                                | Request::WaitDialog { .. }
+                                | Request::DialogShown { .. }
+                                | Request::FinishDialog { .. }
+                        )
+                    {
                         passive = true;
                         self.activity.connection_passive();
                     }
@@ -272,4 +410,32 @@ impl Server {
             let _ = t.join();
         }
     }
+}
+
+fn dialog_kind(b: &andruna_ipc::DialogBody) -> &'static str {
+    match b {
+        andruna_ipc::DialogBody::Permission(_) => "permission",
+        andruna_ipc::DialogBody::Crash(_) => "crash",
+        andruna_ipc::DialogBody::Unknown(_) => "unknown",
+    }
+}
+
+fn report_error(e: ReportError, id: u64) -> Response {
+    match e {
+        ReportError::Unknown => Response::error(
+            ErrorCode::UnknownDialog,
+            format!("dialog {id} is not held by this process"),
+        ),
+        ReportError::InvalidChoice => Response::error(
+            ErrorCode::InvalidChoice,
+            format!("not an answer dialog {id} can have"),
+        ),
+    }
+}
+
+fn not_a_dialog_host() -> Response {
+    Response::error(
+        ErrorCode::NotPermitted,
+        "app processes do not show system dialogs",
+    )
 }

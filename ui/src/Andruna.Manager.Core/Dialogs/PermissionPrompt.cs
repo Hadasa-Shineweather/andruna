@@ -1,0 +1,91 @@
+using Andruna.Manager.Core.Localization;
+using Andruna.Manager.Core.Sysd;
+using Andruna.Manager.Core.ViewModels;
+
+namespace Andruna.Manager.Core.Dialogs;
+
+/// <summary>One answer button of a system dialog.</summary>
+public sealed record PromptButton(string Text, ushort Choice);
+
+/// <summary>
+/// A runtime permission request as the user reads it (P-22): the app's icon
+/// and label, one question for the permission group, and Android's answers:
+/// "While using the app", "Only this time" and "Don't allow" for the groups
+/// with one-time grants (camera, microphone, location), else "Allow" and
+/// "Don't allow". No answer is the default: Enter does not grant.
+/// </summary>
+public sealed record PermissionPrompt(
+    string WindowTitle,
+    string Question,
+    IReadOnlyList<string> Details,
+    string Label,
+    string Package,
+    string IconPngPath,
+    IReadOnlyList<PromptButton> Buttons)
+{
+    public bool Equals(PermissionPrompt? other) => other is not null &&
+        (WindowTitle, Question, Label, Package, IconPngPath) == (other.WindowTitle, other.Question, other.Label, other.Package, other.IconPngPath) &&
+        Details.SequenceEqual(other.Details) && Buttons.SequenceEqual(other.Buttons);
+
+    public override int GetHashCode() => Question.GetHashCode(StringComparison.Ordinal);
+
+    private const string GroupPrefix = "android.permission-group.";
+
+    /// <summary>The prompt for a permission dialog; the label is isolated as its own direction inside the sentence.</summary>
+    public static PermissionPrompt For(SysdDialog dialog, IStrings strings)
+    {
+        var p = (DialogBody.Permission)dialog.Body;
+        var label = Isolate(string.IsNullOrWhiteSpace(dialog.Label) ? dialog.Package : dialog.Label);
+        var group = p.Group.StartsWith(GroupPrefix, StringComparison.Ordinal) ? p.Group[GroupPrefix.Length..] : p.Group;
+        var question = group switch
+        {
+            "CALENDAR" => strings.Format("PermissionAskCalendar", label),
+            "CALL_LOG" => strings.Format("PermissionAskCallLog", label),
+            "CAMERA" => strings.Format("PermissionAskCamera", label),
+            "CONTACTS" => strings.Format("PermissionAskContacts", label),
+            "LOCATION" => strings.Format("PermissionAskLocation", label),
+            "MICROPHONE" => strings.Format("PermissionAskMicrophone", label),
+            "NEARBY_DEVICES" => strings.Format("PermissionAskNearbyDevices", label),
+            "NOTIFICATIONS" => strings.Format("PermissionAskNotifications", label),
+            "PHONE" => strings.Format("PermissionAskPhone", label),
+            "READ_MEDIA_AURAL" => strings.Format("PermissionAskMusic", label),
+            "READ_MEDIA_VISUAL" => strings.Format("PermissionAskPhotos", label),
+            "SENSORS" => strings.Format("PermissionAskSensors", label),
+            "ACTIVITY_RECOGNITION" => strings.Format("PermissionAskActivity", label),
+            "SMS" => strings.Format("PermissionAskSms", label),
+            "STORAGE" => strings.Format("PermissionAskStorage", label),
+            _ => null,
+        };
+
+        // A group without its own sentence: the generic question and what each permission does.
+        IReadOnlyList<string> details = question is null
+            ? Permissions.Describe(p.Permissions, strings).Select(i => i.Description).Distinct(StringComparer.Ordinal).ToList()
+            : [];
+        question ??= strings.Format("PermissionAskOther", label);
+
+        IReadOnlyList<PromptButton> buttons = p.OneTime
+            ?
+            [
+                new(strings.Get("PermissionWhileUsing"), DialogChoice.Allow),
+                new(strings.Get("PermissionOnlyThisTime"), DialogChoice.AllowOnce),
+                new(strings.Get("PermissionDeny"), DialogChoice.Deny),
+            ]
+            :
+            [
+                new(strings.Get("PermissionAllow"), DialogChoice.Allow),
+                new(strings.Get("PermissionDeny"), DialogChoice.Deny),
+            ];
+
+        return new PermissionPrompt(
+            strings.Get("PermissionWindowTitle"),
+            question,
+            details,
+            dialog.Label,
+            dialog.Package,
+            dialog.IconPngPath,
+            buttons);
+    }
+
+    /// <summary>First-strong isolation (U+2068 ... U+2069): a Latin label reads correctly inside a Hebrew sentence and the reverse.</summary>
+    private static string Isolate(string s) => "⁨" + s + "⁩";
+}

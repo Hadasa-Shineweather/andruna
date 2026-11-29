@@ -214,8 +214,10 @@ shell), logcat, JDWP forwarding for debugging.
 ## Andruna.Manager (WinUI 3)
 
 C#, Windows App SDK, unpackaged deployment (installed by our installer).
-Talks to sysd through Binder. Also hosts system dialogs (permissions,
-install confirmation, account chooser, crash dialog) so they look native.
+Talks to sysd over the `andruna-ipc` named pipe, not Binder ([ADR 0069](../decisions/0069-manager-talks-to-sysd-over-the-pipe.md)).
+Also hosts system dialogs (permissions, install confirmation, account
+chooser, crash dialog) so they look native: sysd queues them and the
+manager takes them with `WaitDialog` ([ADR 0070](../decisions/0070-system-dialogs-hosted-by-the-manager.md)).
 
 ## Cross-cutting: missing function counters
 

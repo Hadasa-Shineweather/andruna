@@ -1,0 +1,256 @@
+using Andruna.Manager.Core.Events;
+using Andruna.Manager.Core.Localization;
+using Andruna.Manager.Core.Sysd;
+
+namespace Andruna.Manager.Core.Dialogs;
+
+/// <summary>
+/// One system dialog on screen: reports to sysd that it is shown and,
+/// exactly once, the user's choice (closing the window without a choice is
+/// <see cref="DialogChoice.Dismissed"/>).
+/// </summary>
+public sealed class DialogSession
+{
+    private readonly Action<DialogSession> _shown;
+    private readonly Action<DialogSession, ushort> _finished;
+    private int _shownOnce;
+    private int _finishedOnce;
+
+    internal DialogSession(SysdDialog dialog, Action<DialogSession> shown, Action<DialogSession, ushort> finished)
+    {
+        Dialog = dialog;
+        _shown = shown;
+        _finished = finished;
+    }
+
+    public SysdDialog Dialog { get; }
+
+    public ulong Id => Dialog.Id;
+
+    /// <summary>True once the choice was reported (or the dialog was cancelled).</summary>
+    public bool IsFinished => Volatile.Read(ref _finishedOnce) != 0;
+
+    /// <summary>The dialog is on screen (its first frame was drawn).</summary>
+    public void ReportShown()
+    {
+        if (Interlocked.Exchange(ref _shownOnce, 1) == 0)
+        {
+            _shown(this);
+        }
+    }
+
+    /// <summary>The user's choice; later calls are ignored.</summary>
+    public void Finish(ushort choice)
+    {
+        if (Interlocked.Exchange(ref _finishedOnce, 1) == 0)
+        {
+            _finished(this, choice);
+        }
+    }
+
+    /// <summary>sysd cancelled the dialog: nothing more is reported.</summary>
+    internal void MarkCancelled() => Interlocked.Exchange(ref _finishedOnce, 1);
+}
+
+/// <summary>Shows system dialogs (WinUI windows in the app, a recorder in tests).</summary>
+public interface IDialogPresenter
+{
+    /// <summary>A runtime permission request; the session gets the choice.</summary>
+    void ShowPermission(DialogSession session, PermissionPrompt prompt);
+
+    /// <summary>The crash dialog; the session gets the choice.</summary>
+    void ShowCrash(DialogSession session, CrashReport report);
+
+    /// <summary>sysd cancelled the dialog (its requester gave up): close it without a choice.</summary>
+    void Close(ulong id);
+}
+
+/// <summary>
+/// The manager's side of the system dialogs (ADR 0069, ADR 0070): a long
+/// poll on WaitDialog (0x0020) on a connection of its own, which hands this
+/// process the next dialog sysd queued; the dialog is shown, and its first
+/// frame and the user's choice are reported on a second connection, so a
+/// report never waits behind the poll. Both connections are passive: they
+/// do not keep sysd running.
+/// </summary>
+public sealed class DialogPump(
+    IDialogClient waiter,
+    IDialogClient reporter,
+    IDialogPresenter presenter,
+    IStrings strings,
+    string locale,
+    TimeSpan? retryDelay = null,
+    uint waitMs = 25_000)
+{
+    private readonly TimeSpan _retryDelay = retryDelay ?? TimeSpan.FromSeconds(3);
+    private readonly Dictionary<ulong, DialogSession> _open = [];
+    private readonly Lock _lock = new();
+    private Task _reports = Task.CompletedTask;
+
+    /// <summary>Dialogs on screen.</summary>
+    public int OpenCount
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _open.Count;
+            }
+        }
+    }
+
+    /// <summary>The reports sent so far, in order (DialogShown, FinishDialog), for tests and logs.</summary>
+    public Task ReportsDone
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _reports;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Runs until cancelled. Ends with <see cref="EventPumpEnd.Unsupported"/>
+    /// when sysd does not know WaitDialog, and when sysd is gone and
+    /// <paramref name="waitForService"/> says not to wait.
+    /// </summary>
+    public async Task<EventPumpEnd> RunAsync(Func<bool> waitForService, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            SysdResult<DialogBatch> r;
+            try
+            {
+                r = await waiter.WaitDialogAsync(locale, waitMs, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return EventPumpEnd.Cancelled;
+            }
+
+            if (r.IsOk)
+            {
+                Deliver(r.Value!);
+                continue;
+            }
+
+            if (r.IsUnsupported)
+            {
+                return EventPumpEnd.Unsupported;
+            }
+
+            if (r.Outcome == SysdOutcome.WrongServerUser)
+            {
+                return EventPumpEnd.Untrusted;
+            }
+
+            if (r.Outcome == SysdOutcome.NotRunning && !waitForService())
+            {
+                return EventPumpEnd.ServiceGone;
+            }
+
+            try
+            {
+                await Task.Delay(_retryDelay, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return EventPumpEnd.Cancelled;
+            }
+        }
+
+        return EventPumpEnd.Cancelled;
+    }
+
+    private void Deliver(DialogBatch batch)
+    {
+        foreach (var id in batch.Cancelled)
+        {
+            DialogSession? s;
+            lock (_lock)
+            {
+                if (_open.Remove(id, out s))
+                {
+                    s.MarkCancelled();
+                }
+            }
+
+            if (s is not null)
+            {
+                presenter.Close(id);
+            }
+        }
+
+        if (batch.Dialog is not { } d)
+        {
+            return;
+        }
+
+        var session = new DialogSession(d, s => Report(SysdRequestKind.Shown, s.Id, 0), Finished);
+        switch (d.Body)
+        {
+            case DialogBody.Permission:
+                Track(session);
+                presenter.ShowPermission(session, PermissionPrompt.For(d, strings));
+                break;
+            case DialogBody.Crash c:
+                Track(session);
+                presenter.ShowCrash(session, NotificationBridge.Explain(
+                    d.Package, d.Label, c.Pid, c.ExitCode, c.Reason, DateTimeOffset.Now, strings));
+                break;
+            default:
+                // A type this manager does not know: closed without a choice.
+                Report(SysdRequestKind.Finish, d.Id, DialogChoice.Dismissed);
+                break;
+        }
+    }
+
+    private void Track(DialogSession s)
+    {
+        lock (_lock)
+        {
+            _open[s.Id] = s;
+        }
+    }
+
+    private void Finished(DialogSession s, ushort choice)
+    {
+        lock (_lock)
+        {
+            _open.Remove(s.Id);
+        }
+
+        Report(SysdRequestKind.Finish, s.Id, choice);
+    }
+
+    /// <summary>Sends reports one after another, off the caller's (UI) thread.</summary>
+    private void Report(SysdRequestKind kind, ulong id, ushort choice)
+    {
+        lock (_lock)
+        {
+            _reports = _reports.ContinueWith(
+                async _ =>
+                {
+                    if (kind == SysdRequestKind.Shown)
+                    {
+                        await reporter.DialogShownAsync(id).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await reporter.FinishDialogAsync(id, choice).ConfigureAwait(false);
+                    }
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.None,
+                TaskScheduler.Default).Unwrap();
+        }
+    }
+
+    private enum SysdRequestKind
+    {
+        Shown,
+        Finish,
+    }
+}

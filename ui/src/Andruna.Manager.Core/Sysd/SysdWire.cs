@@ -49,6 +49,12 @@ public static class SysdWire
         public const ushort GetMissingFunctions = 0x0011;
         public const ushort ReportMissingFunctions = 0x0012;
 
+        // System dialogs (0x0020..=0x002F).
+        public const ushort WaitDialog = 0x0020;
+        public const ushort DialogShown = 0x0021;
+        public const ushort FinishDialog = 0x0022;
+        public const ushort RequestDialog = 0x0023;
+
         public const ushort Pong = 0x8001;
         public const ushort StatusReply = 0x8002;
         public const ushort Started = 0x8003;
@@ -61,6 +67,10 @@ public static class SysdWire
         public const ushort Events = 0x8010;
         public const ushort MissingFunctions = 0x8011;
         public const ushort Reported = 0x8012;
+        public const ushort Dialogs = 0x8020;
+        public const ushort DialogShownNoted = 0x8021;
+        public const ushort DialogFinished = 0x8022;
+        public const ushort DialogResult = 0x8023;
         public const ushort Error = 0x80FF;
     }
 
@@ -70,6 +80,13 @@ public static class SysdWire
         public const ushort NotificationPosted = 1;
         public const ushort NotificationRemoved = 2;
         public const ushort AppCrashed = 3;
+    }
+
+    /// <summary>Dialog types inside a dialog.</summary>
+    public static class DialogType
+    {
+        public const ushort Permission = 1;
+        public const ushort Crash = 2;
     }
 
     /// <summary>Encodes a request payload (without the length prefix).</summary>
@@ -102,6 +119,22 @@ public static class SysdWire
             case Kind.WaitEvents:
                 w.U64(request.Epoch);
                 w.U64(request.After);
+                w.U32(request.TimeoutMs);
+                break;
+            case Kind.WaitDialog:
+                w.Str(request.Locale ?? string.Empty);
+                w.U32(request.TimeoutMs);
+                break;
+            case Kind.DialogShown:
+                w.U64(request.DialogId);
+                break;
+            case Kind.FinishDialog:
+                w.U64(request.DialogId);
+                w.U16(request.Choice);
+                break;
+            case Kind.RequestDialog:
+                w.Str(request.Package ?? string.Empty);
+                w.Body(request.Dialog ?? new DialogBody.Unknown(0));
                 w.U32(request.TimeoutMs);
                 break;
             case Kind.ReportMissingFunctions:
@@ -171,6 +204,10 @@ public static class SysdWire
             Kind.Events => new SysdResponse.Events(r.EventBatch()),
             Kind.MissingFunctions => new SysdResponse.MissingFunctions(new MissingFunctionReport(r.U64(), r.MissingFunctions())),
             Kind.Reported => new SysdResponse.Reported(),
+            Kind.Dialogs => new SysdResponse.Dialogs(r.DialogBatch()),
+            Kind.DialogShownNoted => new SysdResponse.DialogShownNoted(),
+            Kind.DialogFinished => new SysdResponse.DialogFinished(),
+            Kind.DialogResult => new SysdResponse.DialogResult(new DialogOutcome(r.U16(), r.U64())),
             Kind.Error => new SysdResponse.Error(SysdErrorCodes.FromWire(r.U16()), r.Str()),
             _ => throw new SysdProtocolException($"unknown message kind 0x{kind:x4}"),
         };
@@ -238,6 +275,41 @@ public static class SysdWire
             U32(id);
         }
 
+        private Writer()
+        {
+        }
+
+        /// <summary>A dialog body: type, length, then the fields of that type.</summary>
+        public void Body(DialogBody dialog)
+        {
+            var b = new Writer();
+            ushort type;
+            switch (dialog)
+            {
+                case DialogBody.Permission p:
+                    type = DialogType.Permission;
+                    b.Str(p.Group);
+                    b.Strs(p.Permissions);
+                    b.U8(p.OneTime ? (byte)1 : (byte)0);
+                    break;
+                case DialogBody.Crash c:
+                    type = DialogType.Crash;
+                    b.U32(c.Pid);
+                    b.U32(c.ExitCode);
+                    b.Str(c.Reason);
+                    break;
+                case DialogBody.Unknown u:
+                    type = u.Type;
+                    break;
+                default:
+                    throw new ArgumentException("unknown dialog body", nameof(dialog));
+            }
+
+            U16(type);
+            U32((uint)b._bytes.Count);
+            _bytes.AddRange(b._bytes);
+        }
+
         public byte[] ToArray() => [.. _bytes];
 
         public void Strs(IReadOnlyList<string> values)
@@ -271,7 +343,7 @@ public static class SysdWire
             _bytes.AddRange(bytes);
         }
 
-        private void U16(ushort v)
+        public void U16(ushort v)
         {
             _bytes.Add((byte)v);
             _bytes.Add((byte)(v >> 8));
@@ -424,6 +496,46 @@ public static class SysdWire
             return new SysdEventBatch(epoch, next, missed, events);
         }
 
+        public DialogBatch DialogBatch()
+        {
+            var n = Count(8);
+            var cancelled = new List<ulong>(n);
+            for (var i = 0; i < n; i++)
+            {
+                cancelled.Add(U64());
+            }
+
+            SysdDialog? dialog = null;
+            if (Bool())
+            {
+                var id = U64();
+                var package = Str();
+                var label = Str();
+                var icon = Str();
+                dialog = new SysdDialog(id, package, label, icon, DialogBodyOf());
+            }
+
+            return new DialogBatch(cancelled, dialog);
+        }
+
+        private DialogBody DialogBodyOf()
+        {
+            var type = U16();
+            var body = new Reader(Take((int)Math.Min(U32(), (uint)int.MaxValue)));
+            DialogBody d = type switch
+            {
+                DialogType.Permission => new DialogBody.Permission(body.Str(), body.StrList(), body.Bool()),
+                DialogType.Crash => new DialogBody.Crash(body.U32(), body.U32(), body.Str()),
+                _ => new DialogBody.Unknown(type),
+            };
+            if (d is not DialogBody.Unknown)
+            {
+                body.End();
+            }
+
+            return d;
+        }
+
         public readonly void End()
         {
             if (!_rest.IsEmpty)
@@ -465,6 +577,12 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
 
     public IReadOnlyList<MissingFunction>? Entries { get; init; }
 
+    public ulong DialogId { get; init; }
+
+    public ushort Choice { get; init; }
+
+    public DialogBody? Dialog { get; init; }
+
     public static SysdRequest Ping { get; } = new(SysdWire.Kind.Ping);
 
     public static SysdRequest Status { get; } = new(SysdWire.Kind.Status);
@@ -495,6 +613,16 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
 
     public static SysdRequest ReportMissingFunctions(IReadOnlyList<MissingFunction> entries) =>
         new(SysdWire.Kind.ReportMissingFunctions) { Entries = entries };
+
+    public static SysdRequest WaitDialog(string locale, uint timeoutMs) =>
+        new(SysdWire.Kind.WaitDialog) { Locale = locale, TimeoutMs = timeoutMs };
+
+    public static SysdRequest DialogShown(ulong id) => new(SysdWire.Kind.DialogShown) { DialogId = id };
+
+    public static SysdRequest FinishDialog(ulong id, ushort choice) => new(SysdWire.Kind.FinishDialog) { DialogId = id, Choice = choice };
+
+    public static SysdRequest RequestDialog(string package, DialogBody dialog, uint timeoutMs) =>
+        new(SysdWire.Kind.RequestDialog, package) { Dialog = dialog, TimeoutMs = timeoutMs };
 }
 
 /// <summary>A response from sysd.</summary>
@@ -537,6 +665,14 @@ public abstract record SysdResponse
     public sealed record MissingFunctions(MissingFunctionReport Value) : SysdResponse;
 
     public sealed record Reported : SysdResponse;
+
+    public sealed record Dialogs(DialogBatch Value) : SysdResponse;
+
+    public sealed record DialogShownNoted : SysdResponse;
+
+    public sealed record DialogFinished : SysdResponse;
+
+    public sealed record DialogResult(DialogOutcome Value) : SysdResponse;
 
     public sealed record Error(SysdErrorCode Code, string Message) : SysdResponse;
 }

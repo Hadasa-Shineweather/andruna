@@ -83,8 +83,29 @@ public class Screenshots
             WriteIcon(Path.Combine(icons, a.Package + ".png"), a.Color), [a.Package + ".MainActivity"], 1_795_000_000_000, a.Size, "Andruna.App." + a.Package);
 
         var crashSent = 1;
+
+        // The system dialog the next WaitDialog hands out (sysd's dialog queue), once.
+        DialogBody? nextDialog = null;
+        byte[] Dialog(uint id, SysdRequest req)
+        {
+            var body = Interlocked.Exchange(ref nextDialog, null);
+            if (body is null)
+            {
+                return Delay(() => TestWire.Encode(new SysdResponse.Dialogs(new DialogBatch([], null)), id));
+            }
+
+            var he = req.Locale?.StartsWith("he", StringComparison.Ordinal) == true;
+            var dialog = body is DialogBody.Crash
+                ? new SysdDialog(7, "com.example.notes", he ? "פתקים" : "Notes", string.Empty, body)
+                : new SysdDialog(8, "org.example.maps", he ? "מפות העיר" : "City Maps", WriteIcon(Path.Combine(icons, "org.example.maps.png"), 0x1565C0), body);
+            return TestWire.Encode(new SysdResponse.Dialogs(new DialogBatch([], dialog)), id);
+        }
+
         byte[]? Handle(uint id, SysdRequest req) => req.Kind switch
         {
+            SysdWire.Kind.WaitDialog => Dialog(id, req),
+            SysdWire.Kind.DialogShown => TestWire.Encode(new SysdResponse.DialogShownNoted(), id),
+            SysdWire.Kind.FinishDialog => TestWire.Encode(new SysdResponse.DialogFinished(), id),
             SysdWire.Kind.Status => Status(id),
             SysdWire.Kind.InspectPackage when req.Paths is [var p] && p == bigApk => TestWire.Encode(new SysdResponse.Details(new PackageDetails(
                 "org.example.travel", 1207, "12.0.7", req.Locale?.StartsWith("he", StringComparison.Ordinal) == true ? "מסלולי טיול" : "Trip Planner", 26, 35,
@@ -144,8 +165,19 @@ public class Screenshots
                     Volatile.Write(ref statusFaultedFirst, false);
                 }
 
-                Volatile.Write(ref crashSent, 0);
+                Volatile.Write(ref nextDialog, new DialogBody.Crash(8812, 0xC0000005, string.Empty));
                 Run(["--background"], settings, root, "ANDRUNA_MANAGER_SNAPSHOT_CRASH", Path.Combine(output, $"crash-{suffix}.png"));
+
+                // Runtime permission requests (P-22): a group with "only this time", and one without.
+                foreach (var (name, body) in new (string, DialogBody)[]
+                         {
+                             ("permission-location", new DialogBody.Permission("android.permission-group.LOCATION", ["android.permission.ACCESS_FINE_LOCATION"], true)),
+                             ("permission-contacts", new DialogBody.Permission("android.permission-group.CONTACTS", ["android.permission.READ_CONTACTS"], false)),
+                         })
+                {
+                    Volatile.Write(ref nextDialog, body);
+                    Run(["--background"], settings, root, "ANDRUNA_MANAGER_SNAPSHOT_DIALOG", Path.Combine(output, $"{name}-{suffix}.png"));
+                }
             }
         }
 

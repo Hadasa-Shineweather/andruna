@@ -26,6 +26,7 @@ pub mod appcontainer;
 pub mod apps;
 pub mod binder;
 pub mod diagnostics;
+pub mod dialogs;
 pub mod events;
 pub mod host;
 pub mod input;
@@ -120,11 +121,14 @@ pub struct ServerConfig {
     pub app_exe: Option<PathBuf>,
     /// The ART root; `art` next to the app host when not given.
     pub art_root: Option<PathBuf>,
+    /// `--test-dialogs`: clients may queue system dialogs with
+    /// `RequestDialog` (tests and measurements; never in the product).
+    pub test_dialogs: bool,
 }
 
 pub const USAGE: &str = "\
 usage: andruna-sysd [--instance <name>] [--root <dir>] [--idle-timeout-ms <n>] [--ready-event <handle>]
-                    [--app-exe <andruna-app.exe>] [--art-root <dir>]
+                    [--app-exe <andruna-app.exe>] [--art-root <dir>] [--test-dialogs]
        andruna-sysd --host <package> [--activity <name>] [--root <dir>]
        andruna-sysd --prepare-runtime [--root <dir>]";
 
@@ -139,6 +143,7 @@ pub fn parse_args(args: &[String]) -> Result<Mode, String> {
     let mut app_exe = None;
     let mut art_root = None;
     let mut prepare_runtime = false;
+    let mut test_dialogs = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = || {
@@ -185,6 +190,7 @@ pub fn parse_args(args: &[String]) -> Result<Mode, String> {
                 activity = Some(a);
             }
             "--prepare-runtime" => prepare_runtime = true,
+            "--test-dialogs" => test_dialogs = true,
             other => return Err(format!("unexpected argument `{other}`")),
         }
     }
@@ -207,6 +213,7 @@ pub fn parse_args(args: &[String]) -> Result<Mode, String> {
             ready_event,
             app_exe,
             art_root,
+            test_dialogs,
         }),
     })
 }
@@ -326,6 +333,69 @@ pub fn open_store(layout: &Layout, product: bool) -> std::io::Result<andruna_pkg
     Store::open(cfg).map_err(|e| std::io::Error::other(format!("package store: {e}")))
 }
 
+/// The manager's file name next to sysd.
+const MANAGER_EXE: &str = "Andruna.Manager.exe";
+
+/// At most one manager start per this interval.
+const MANAGER_START_INTERVAL: Duration = Duration::from_secs(10);
+
+/// What runs when a system dialog is queued and no manager polls: starts
+/// `Andruna.Manager.exe --background` (ADR 0033), at most once every
+/// [`MANAGER_START_INTERVAL`] unless a manager polled since the last
+/// start (it then ran and ended), and not while the manager's mutex shows
+/// that it runs. The product instance uses the manager next to sysd. A
+/// development instance only starts the one `ANDRUNA_MANAGER_EXE` names,
+/// pointed at this instance (`ANDRUNA_MANAGER_INSTANCE`,
+/// `ANDRUNA_MANAGER_ROOT`, which Debug builds of the manager read).
+fn manager_starter(
+    cfg: &ServerConfig,
+    exe_dir: &std::path::Path,
+) -> Box<dyn Fn(Option<Instant>) + Send + Sync> {
+    let product = cfg.instance == DEFAULT_INSTANCE && cfg.root.is_none();
+    let exe = std::env::var_os("ANDRUNA_MANAGER_EXE")
+        .map(PathBuf::from)
+        .or_else(|| product.then(|| exe_dir.join(MANAGER_EXE)));
+    let instance = cfg.instance.clone();
+    let root = cfg.root.clone();
+    // The mutex the manager holds while it runs (ADR 0033).
+    let mutex = Endpoint::for_current_user(&cfg.instance)
+        .ok()
+        .map(|e| format!("Local\\Andruna.Manager.{}", e.user().to_string_sid()));
+    let last = std::sync::Mutex::new(None::<Instant>);
+    Box::new(move |last_poll: Option<Instant>| {
+        let Some(exe) = exe.as_ref().filter(|e| e.is_file()) else {
+            return;
+        };
+        {
+            let mut l = last.lock().unwrap_or_else(|e| e.into_inner());
+            if l.is_some_and(|t| {
+                t.elapsed() < MANAGER_START_INTERVAL && last_poll.is_none_or(|p| p < t)
+            }) {
+                return;
+            }
+            *l = Some(Instant::now());
+        }
+        if mutex.as_deref().is_some_and(sys::mutex_exists) {
+            return;
+        }
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("--background")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if !product {
+            cmd.env("ANDRUNA_MANAGER_INSTANCE", &instance);
+            if let Some(r) = &root {
+                cmd.env("ANDRUNA_MANAGER_ROOT", r);
+            }
+        }
+        match cmd.spawn() {
+            Ok(c) => info!("manager_started", pid = c.id(), reason = "dialog"),
+            Err(e) => warn!("manager_start_failed", error = e),
+        }
+    })
+}
+
 fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
     let endpoint = Endpoint::for_current_user(&cfg.instance)?;
     let Some(instance_mutex) = sys::create_single_instance_mutex(&endpoint.mutex_name())? else {
@@ -386,7 +456,11 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         supervisor: supervisor.clone(),
         store,
         started: Instant::now(),
+        test_dialogs: cfg.test_dialogs,
     });
+    supervisor
+        .dialogs()
+        .set_no_host_handler(manager_starter(cfg, &exe_dir));
     let server = Server::spawn(listener, ctx)?;
 
     // Binder: the broker, and servicemanager when configured.

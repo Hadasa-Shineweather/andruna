@@ -1,5 +1,7 @@
 using System.Runtime.InteropServices;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Windows.Graphics;
 using WinRT.Interop;
 
 namespace Andruna.Manager;
@@ -32,6 +34,45 @@ internal static class NativeWindow
 
     /// <summary>Brings the window to the foreground (allowed when the activation came from the user).</summary>
     public static void SetForeground(Window window) => SetForegroundWindow(Handle(window));
+
+    /// <summary>
+    /// Sizes the window (physical pixels) and centers it over the window in
+    /// the foreground (the app that asked), or on the primary display's work
+    /// area when there is none.
+    /// </summary>
+    public static void CenterOverForeground(Window window, int width, int height)
+    {
+        var area = DisplayArea.Primary.WorkArea;
+        var fg = GetForegroundWindow();
+        var x = area.X + ((area.Width - width) / 2);
+        var y = area.Y + ((area.Height - height) / 2);
+        if (fg != 0 && fg != GetShellWindow() && GetWindowRect(fg, out var r) && r.Right - r.Left > 0)
+        {
+            var display = DisplayArea.GetFromRect(new RectInt32(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top), DisplayAreaFallback.Primary).WorkArea;
+            x = Math.Clamp(r.Left + ((r.Right - r.Left - width) / 2), display.X, Math.Max(display.X, display.X + display.Width - width));
+            y = Math.Clamp(r.Top + ((r.Bottom - r.Top - height) / 2), display.Y, Math.Max(display.Y, display.Y + display.Height - height));
+        }
+
+        window.AppWindow.MoveAndResize(new RectInt32(x, y, width, height));
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint GetShellWindow();
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern bool GetWindowRect(nint hwnd, out Rect rect);
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern bool SetForegroundWindow(nint hwnd);

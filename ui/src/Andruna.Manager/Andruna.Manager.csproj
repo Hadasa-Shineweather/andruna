@@ -26,6 +26,8 @@
     <SatelliteResourceLanguages>en;he</SatelliteResourceLanguages>
     <!-- Program.cs has its own Main: single instance and activation redirection. -->
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+    <!-- Measurements only: an optimized build that reads the development overrides (DebugOverrides.cs). -->
+    <DefineConstants Condition="'$(AndrunaDevOverrides)' == 'true'">$(DefineConstants);ANDRUNA_DEV_OVERRIDES</DefineConstants>
   </PropertyGroup>
 
   <!-- `dotnet build -r win-arm64` selects the ARM64 platform, `-r win-x64` x64. -->

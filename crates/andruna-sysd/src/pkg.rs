@@ -77,6 +77,27 @@ fn label_of(labels: &[(String, String)], locale: &str, package: &str) -> String 
     andruna_pkg::apk::label_for(labels, locale).unwrap_or_else(|| package.to_string())
 }
 
+/// The label of an installed package in `loc` and its icon PNG (empty
+/// when it has none); the package name and no icon when it is not
+/// installed.
+pub fn label_and_icon(store: &Store, package: &str, loc: &str) -> (String, String) {
+    match store.get(package) {
+        Some(r) => {
+            let icon = if r.has_icon {
+                store
+                    .app_dir(package)
+                    .join("icon.png")
+                    .display()
+                    .to_string()
+            } else {
+                String::new()
+            };
+            (label_of(&r.labels, &locale(loc), package), icon)
+        }
+        None => (package.to_string(), String::new()),
+    }
+}
+
 pub fn inspect(store: &Store, raw: &[String], loc: &str) -> Response {
     let paths = match paths(raw) {
         Ok(p) => p,

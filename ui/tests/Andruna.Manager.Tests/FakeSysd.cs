@@ -307,6 +307,36 @@ internal static class TestWire
             case SysdResponse.Reported:
                 kind = SysdWire.Kind.Reported;
                 break;
+            case SysdResponse.Dialogs { Value: var batch }:
+                kind = SysdWire.Kind.Dialogs;
+                U32((uint)batch.Cancelled.Count);
+                foreach (var c in batch.Cancelled)
+                {
+                    U64(c);
+                }
+
+                body.Add(batch.Dialog is null ? (byte)0 : (byte)1);
+                if (batch.Dialog is { } dialog)
+                {
+                    U64(dialog.Id);
+                    Str(dialog.Package);
+                    Str(dialog.Label);
+                    Str(dialog.IconPngPath);
+                    body.AddRange(DialogBody(dialog.Body));
+                }
+
+                break;
+            case SysdResponse.DialogShownNoted:
+                kind = SysdWire.Kind.DialogShownNoted;
+                break;
+            case SysdResponse.DialogFinished:
+                kind = SysdWire.Kind.DialogFinished;
+                break;
+            case SysdResponse.DialogResult { Value: var o }:
+                kind = SysdWire.Kind.DialogResult;
+                U16(o.Choice);
+                U64(o.ShownUs);
+                break;
             case SysdResponse.Error e:
                 kind = SysdWire.Kind.Error;
                 U16((ushort)e.Code);
@@ -317,6 +347,47 @@ internal static class TestWire
         }
 
         return Header(SysdWire.ProtocolVersion, kind, id).Concat(body).ToArray();
+    }
+
+    /// <summary>A dialog body as sysd writes it: type, length, fields.</summary>
+    public static byte[] DialogBody(DialogBody dialog)
+    {
+        var b = new List<byte>();
+        void Str(string s)
+        {
+            var bytes = Encoding.UTF8.GetBytes(s);
+            b.AddRange(BitConverter.GetBytes((ushort)bytes.Length));
+            b.AddRange(bytes);
+        }
+
+        ushort type;
+        switch (dialog)
+        {
+            case DialogBody.Permission p:
+                type = SysdWire.DialogType.Permission;
+                Str(p.Group);
+                b.AddRange(BitConverter.GetBytes((uint)p.Permissions.Count));
+                foreach (var s in p.Permissions)
+                {
+                    Str(s);
+                }
+
+                b.Add(p.OneTime ? (byte)1 : (byte)0);
+                break;
+            case DialogBody.Crash c:
+                type = SysdWire.DialogType.Crash;
+                b.AddRange(BitConverter.GetBytes(c.Pid));
+                b.AddRange(BitConverter.GetBytes(c.ExitCode));
+                Str(c.Reason);
+                break;
+            case DialogBody.Unknown u:
+                type = u.Type;
+                break;
+            default:
+                throw new ArgumentException(dialog.GetType().Name);
+        }
+
+        return [.. BitConverter.GetBytes(type), .. BitConverter.GetBytes((uint)b.Count), .. b];
     }
 
     public static byte[] Header(ushort version, ushort kind, uint id)
@@ -361,6 +432,28 @@ internal static class TestWire
             return v;
         }
 
+        ushort U16()
+        {
+            var v = BinaryPrimitives.ReadUInt16LittleEndian(payload.AsSpan(at));
+            at += 2;
+            return v;
+        }
+
+        DialogBody Body()
+        {
+            var type = U16();
+            var len = (int)U32();
+            var end = at + len;
+            DialogBody d = type switch
+            {
+                SysdWire.DialogType.Permission => new DialogBody.Permission(Str(), Strs(), payload[at++] == 1),
+                SysdWire.DialogType.Crash => new DialogBody.Crash(U32(), U32(), Str()),
+                _ => new DialogBody.Unknown(type),
+            };
+            at = end;
+            return d;
+        }
+
         List<string> Strs()
         {
             var n = U32();
@@ -382,6 +475,10 @@ internal static class TestWire
             SysdWire.Kind.UninstallPackage => new SysdRequest(kind, Str()) { KeepData = payload[at++] == 1 },
             SysdWire.Kind.ListPackageInfo => new SysdRequest(kind) { Locale = Str() },
             SysdWire.Kind.WaitEvents => new SysdRequest(kind) { Epoch = U64(), After = U64(), TimeoutMs = U32() },
+            SysdWire.Kind.WaitDialog => new SysdRequest(kind) { Locale = Str(), TimeoutMs = U32() },
+            SysdWire.Kind.DialogShown => new SysdRequest(kind) { DialogId = U64() },
+            SysdWire.Kind.FinishDialog => new SysdRequest(kind) { DialogId = U64(), Choice = U16() },
+            SysdWire.Kind.RequestDialog => new SysdRequest(kind, Str()) { Dialog = Body(), TimeoutMs = U32() },
             SysdWire.Kind.ReportMissingFunctions => new SysdRequest(kind)
             {
                 Entries = Enumerable.Range(0, (int)U32()).Select(_ => new MissingFunction(Str(), U64())).ToList(),

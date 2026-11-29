@@ -59,6 +59,10 @@ stays open.
 | WaitEvents | 0x0010 | `u64` epoch, `u64` after, `u32` timeout ms | Events (0x8010): `u64` epoch, `u64` next, `bool` missed, `u32` count, events |
 | GetMissingFunctions | 0x0011 | `str` package | MissingFunctions (0x8011): `u64` updated ms, `u32` count, (`str` name, `u64` calls) each, most-called first |
 | ReportMissingFunctions | 0x0012 | `u32` count, (`str` name, `u64` calls) each | Reported (0x8012) |
+| WaitDialog | 0x0020 | `str` locale, `u32` timeout ms | Dialogs (0x8020): `u32` count, `u64` cancelled ids, `bool` has dialog, dialog |
+| DialogShown | 0x0021 | `u64` id | DialogShownNoted (0x8021) |
+| FinishDialog | 0x0022 | `u64` id, `u16` choice | DialogFinished (0x8022) |
+| RequestDialog | 0x0023 | `str` package, dialog body, `u32` timeout ms | DialogResult (0x8023): `u16` choice, `u64` request to shown, us (0: not reported) |
 | (any) | | | Error (0x80FF): `u16` code, `str` message |
 
 `strs` is a `u32` count followed by that many strings. A locale is a tag
@@ -82,8 +86,9 @@ Error codes: 1 UnsupportedVersion, 2 Malformed, 3 UnknownRequest,
 4 InvalidPackageName, 5 NotInstalled, 6 NotRunning, 7 NoWindow,
 8 HostStartFailed, 9 Busy, 10 Internal, 11 InvalidPackage,
 12 InvalidSignature, 13 SignerMismatch, 14 IncompatibleAbi, 15 SdkTooNew,
-16 Downgrade, 17 InvalidSplits, 18 InstallFailed, 32 NotPermitted. Clients
-treat unknown codes as failures.
+16 Downgrade, 17 InvalidSplits, 18 InstallFailed, 32 NotPermitted,
+48 NoDialogHost, 49 UnknownDialog, 50 InvalidChoice, 51 DialogTimedOut.
+Clients treat unknown codes as failures.
 
 The package manager messages (0x0006 to 0x000A) have their golden payloads
 in `tests/golden/v1-pkg.txt`. Install and inspect run synchronously on the
@@ -100,9 +105,11 @@ To keep parallel work from colliding:
 | --- | --- |
 | 0x0001..=0x000F | sysd basics and the package manager (install, uninstall, package details) |
 | 0x0010..=0x001F | events, crash reports, diagnostics (manager and launcher) |
+| 0x0020..=0x002F | system dialogs shown by the manager |
 
 Responses use the same number with the high bit set. Error codes 11..=31
-belong to the package manager, 32..=47 to the 0x0010 range. StartActivity
+belong to the package manager, 32..=47 to the 0x0010 range, 48..=63 to
+the 0x0020 range. StartActivity
 (0x000A) is defined with the package manager messages; sysd implements it
 with the launcher.
 
@@ -141,8 +148,40 @@ the message; anyone else gets NotPermitted). sysd adds reports to
 `tests/golden/v1-events.txt` (checked by `tests/golden_events.rs`) holds
 the golden payloads of this range.
 
-Launcher and sysd speak this pipe protocol; app processes and the manager
-will use Binder once it exists, as the architecture says.
+### System dialogs (0x0020)
+
+sysd queues dialogs (a runtime permission request, a crash) and the
+manager shows them ([ADR 0070](../../docs/decisions/0070-system-dialogs-hosted-by-the-manager.md)).
+The manager long-polls WaitDialog on a passive connection (as WaitEvents;
+DialogShown and FinishDialog make a connection passive too). The answer
+lists the dialogs this process holds that were cancelled (close them
+without a choice) and hands it the next dialog, which only this process
+may then report shown or finish. App host processes get NotPermitted. A
+dialog:
+
+```
+u64 id
+str package
+str label       (in the WaitDialog locale; the package name when none)
+str icon PNG    (empty when none)
+u16 type, u32 body length, body
+```
+
+| Type | Dialog | Body | Choices |
+| --- | --- | --- | --- |
+| 1 | Permission | `str` group, `strs` permissions, `bool` one-time offered | 0 dismissed, 1 allow (or "while using the app"), 2 only this time (one-time only), 3 don't allow |
+| 2 | Crash | `u32` pid, `u32` exit code, `str` reason | 0 dismissed, 1 close, 2 open again, 3 report a problem |
+
+Unknown types are skipped and answered 0. RequestDialog is a test
+trigger: sysd accepts it only with `--test-dialogs` (else NotPermitted)
+and answers when the dialog is finished, with NoDialogHost when no
+manager took it within 15 s, or DialogTimedOut when it was shown but not
+answered before the request's timeout (the holder then gets it as
+cancelled). `tests/golden/v1-dialogs.txt` (checked by
+`tests/golden_dialogs.rs`) holds the golden payloads of this range.
+
+Launcher and manager speak this pipe protocol; app processes use Binder
+([ADR 0069](../../docs/decisions/0069-manager-talks-to-sysd-over-the-pipe.md)).
 
 ## Host channel
 

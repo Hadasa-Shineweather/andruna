@@ -1,0 +1,22 @@
+[package]
+name = "andruna-spike-s6"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Spike S6: the broker and a guest-like Binder peer for the C# Binder client prototype (throwaway)"
+
+# Standalone project: not a member of the root workspace.
+[workspace]
+
+[[bin]]
+name = "s6-binder-peer"
+path = "src/main.rs"
+
+[dependencies]
+andruna-binder = { path = "../../../crates/andruna-binder" }
+andruna-binder-device = { path = "../../../crates/andruna-binder-device" }
+andruna-lx = { path = "../../../crates/andruna-lx" }
+
+[profile.release]
+opt-level = 3
+debug = 1
