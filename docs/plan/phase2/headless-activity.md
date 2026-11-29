@@ -106,11 +106,12 @@ building). Debug test build, release andruna-app.
 ## Running the end-to-end test
 
 ```
-python aosp/framework/build.py                     # framework.jar, framework-classes.jar
-cargo xtask fetch-guest --stage binder --arch x64  # libbinder, servicemanager (CI-built): out/guest/x64/system-root
-                                                   # (or: python aosp/tools/build_guest.py binder)
-python aosp/tools/build_guest.py framework         # andruna_app_process, libandroid_runtime (Binder JNI)
+cargo xtask fetch-guest --stage framework --stage input --arch x64
+        # ART root with the framework (framework-java, framework stages),
+        # system root with libbinder, servicemanager and andruna_inputd
+cargo xtask fetch-guest --stage boot-image --arch x64   # or andruna-app --compile-boot
 python java/services/build.py --stage out/guest/x64/art-root
+        # andruna-services.jar; its bases from out/framework/framework-classes.jar
 cargo build -p andruna-app -p andruna-linker --release   # andruna-app.exe, andruna-elf.exe
 set ANDRUNA_APP_EXE=%CD%\target\release\andruna-app.exe
 set ANDRUNA_REQUIRE_GUEST=1
@@ -125,21 +126,20 @@ servicemanager comes from `ANDRUNA_SERVICEMANAGER` (with
 `out/guest/x64/system-root`); its `lib64` is also searched for libbinder
 by the framework processes.
 
-`andruna_app_process --application` (the Binder thread pool before
-`main`) is a change to the framework branch's files
-(aosp/guest/andruna_app_process.cpp, framework.cmake, linking the binder
-stage's libbinder as its natives already do). It is on branch
-`p2-app-process-application`: `p2-framework` (cd389f6) and two commits, the
-`--application` switch and the ApplicationSharedMemory and
-PropertyInvalidatedCache JNI registrations, for that branch to take. This
-branch's andruna-app passes `--application` and the framework's
-`andruna-app --framework` code comes from `p2-framework` (ADR 0024).
+Framework processes run `andruna_app_process --application
+--runtime-init` (main's framework stage): RuntimeInit.commonInit installs
+the uncaught exception handlers that end the process, then the Binder
+thread pool starts and `main` runs. With andruna_inputd in the system root
+the test starts it as sysd does, and the system server leaves
+`input_method` to it (ADR 0052).
 
 `java/services/build.py` takes d8 and the boot jars from `out/s1`, or
-from `ANDRUNA_S1_OUT` (another checkout's `out/s1`).
+from `ANDRUNA_S1_OUT` (another checkout's `out/s1`); without d8 in the
+default `out/s1` it downloads the pinned build-tools as the framework
+build does.
 
 The test writes sysd's log (`sysd.log`, the hosts' output among it) into
-its root under `%TEMP%`, kept when the test fails.
+its root under `target\tmp`, kept when the test fails.
 
 ## First run on the framework build
 

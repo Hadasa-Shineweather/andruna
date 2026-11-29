@@ -38,9 +38,12 @@ HWUI part 3 left the JNI out.
   stage. Without libhwui.so on the library path the graphics classes are not
   registered and the process goes on; with it, a failed registration fails
   the runtime's start as any other.
-- Framework processes search the hwui stage's libraries after the system
-  root's (`ANDRUNA_HWUI_LIB`, default `out/guest/<arch>/hwui/out`, and the
-  andruna-gles guest libraries libhwui.so needs).
+- libhwui.so and the graphics libraries it links (libgui, libui,
+  libnativewindow, libnativedisplay) belong in the system root's `lib64`,
+  which framework processes search first; andruna-gles' guest GLES
+  libraries are in `gles` beside andruna-app (ADR 0048), which framework
+  processes search too. The headless test stages both from the hwui and
+  gles stages' outputs.
 
 ## Consequences
 - Apps get Android's own android.graphics, Typeface and HardwareRenderer
