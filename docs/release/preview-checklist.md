@@ -2,7 +2,7 @@
 
 What must be true before Andruna 0.1.0 is published as the first public
 preview (roadmap phase 4). Each row has its status on main as of
-2026-11-29 (main at `e390ee6`) and a footnote with the evidence. The
+2026-11-29 (main at `6dc56d1`) and a footnote with the evidence. The
 maintainer closes each phase and decides the release.
 
 Status words: **Done** (evidence on main), **Partial** (some of the

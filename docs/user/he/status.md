@@ -79,9 +79,10 @@ adb: docs/spec/01-product.md P-40 (L). -->
 
 ## בעיות ידועות
 
-- **התקנות איטיות כשיש אנטי-וירוס.** התקנה של Andruna או של אפליקציה
-  נמשכת לפעמים עד דקה במקום כמה שניות, כנראה כי האנטי-וירוס סורק את
-  הקבצים החדשים. ההתקנה מסתיימת, צריך רק לחכות.
+- **התקנת Andruna יכולה להיות איטית כשיש אנטי-וירוס.** תוכנית ההתקנה של
+  Andruna נמשכת לפעמים עד דקה במקום 10 עד 30 שניות, כנראה כי האנטי-וירוס
+  סורק את הקבצים החדשים. ההתקנה מסתיימת, צריך רק לחכות. התקנה של אפליקציה
+  נמשכת בדרך כלל כשנייה.
 - **אזהרה על "מפרסם לא ידוע".** התצוגה המקדימה חתומה באישור של הפרויקט
   עצמו, ש-Windows לא מכירה. ייתכן ש-Windows SmartScreen יציג אזהרה לפני
   שתוכנית ההתקנה רצה. פרטים ב[התקנת Andruna](install.md).
@@ -91,8 +92,8 @@ adb: docs/spec/01-product.md P-40 (L). -->
   CI; גרסת ARM64 נבדקה רק על מכונות CI, לא על מחשב ARM64 פיזי.
 - במדריך עדיין אין צילומי מסך.
 
-<!-- Slow installs: e2e.md "Times" and pkg.md "Observed on the development
-machine". Certificate: installer/README.md "Signing". Signatures: pkg.md.
+<!-- Slow installs: e2e.md "Times"; app installs: pkg.md "Install time: no
+directory renames" (main 6dc56d1). Certificate: installer/README.md "Signing". Signatures: pkg.md.
 Tested machines: e2e.md "In CI on x64 and ARM64" and "Not done / not
 verified". -->
 

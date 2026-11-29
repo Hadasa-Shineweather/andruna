@@ -80,9 +80,10 @@ adb: docs/spec/01-product.md P-40 (L). -->
 
 ## Known issues
 
-- **Slow installs with an antivirus.** Installing Andruna or an app
-  sometimes takes up to a minute instead of a few seconds, most likely
-  because the antivirus scans the new files. It finishes; wait for it.
+- **Installing Andruna can be slow with an antivirus.** The Andruna
+  installer sometimes takes up to a minute instead of 10 to 30 seconds,
+  most likely because the antivirus scans the new files. It finishes; wait
+  for it. Installing an app usually takes about a second.
 - **"Unknown publisher" warning.** The preview is signed with the project's
   own certificate, which Windows does not know. Windows SmartScreen may
   warn before the installer runs. See [Installing Andruna](install.md).
@@ -92,8 +93,9 @@ adb: docs/spec/01-product.md P-40 (L). -->
   machines; ARM64 only on CI machines, not on a physical ARM64 PC.
 - This guide has no screenshots yet.
 
-<!-- Slow installs: e2e.md "Times" (65 s, 52 s, 38 s) and pkg.md
-"Observed on the development machine".
+<!-- Slow installs: e2e.md "Times" (silent install 8.4 to 65.0 s; CI
+15.2 to 30.5 s). App installs: pkg.md "Install time: no directory renames"
+(0.5 to 1.8 s after the fix on main 6dc56d1).
 Certificate: installer/README.md "Signing" (self-signed development
 certificate). Signatures: pkg.md "Signatures v2/v3 (and v1)".
 Tested machines: e2e.md "In CI on x64 and ARM64" and "Not done / not

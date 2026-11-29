@@ -1,6 +1,6 @@
 # Andruna 0.1.0 preview: release notes (draft)
 
-**Draft.** Not released. Numbers and links are from main at `e390ee6`
+**Draft.** Not released. Numbers and links are from main at `6dc56d1`
 (2026-11-29) and must be checked again on the release build
 ([checklist](preview-checklist.md)).
 
@@ -73,7 +73,8 @@ and 371 MB (ARM64). Installing a 7 MB app with compilation: about 1 s.
 
 ## Known issues
 
-- Installs can take up to a minute when an antivirus scans the new files.
+- Installing Andruna can take up to a minute when an antivirus scans the
+  new files.
 - After uninstalling Andruna with "keep apps" and installing it again, the
   apps' Start menu entries are not recreated.
 - APK signature scheme v4 and DSA keys are not supported.
