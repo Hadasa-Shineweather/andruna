@@ -695,7 +695,13 @@ fn command(c: Cmd) {
                 win.fixed_dp = (!activity.resizeable)
                     .then(|| config::fixed_content_dp(&activity, mon.work.size(), win.dpi));
                 win.spec.activity = activity;
-                Some((win.hwnd, was_resizeable, win.fixed_dp, win.dpi, mon.work.size()))
+                Some((
+                    win.hwnd,
+                    was_resizeable,
+                    win.fixed_dp,
+                    win.dpi,
+                    mon.work.size(),
+                ))
             })
             .flatten();
             if let Some((h, was_resizeable, fixed_dp, dpi, work)) = changed {
