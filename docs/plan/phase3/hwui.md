@@ -187,6 +187,13 @@ for libgui, libhwbinder's headers (`BufferQueueThreadState` asks
 `<ui/Rect.h>` uses `std::round` without `<cmath>`, which the newer libc++
 no longer includes transitively; the targets force-include it.
 
+The same run (46202786920) builds the stage for x64 and arm64 with the
+new headers and patches and runs the Skia scene test on the farm output:
+raster and GL on WARP identical to the references (0 pixels over the
+tolerance) on x64, raster on the arm64 runner passes. Raster frames
+4.2/2.7 ms; the first GL frame took 8.3 s there (ANGLE built in the same
+job, cold shader compilation on WARP), the second 8.1 ms.
+
 ### What is not done
 
 - **`libhwui.so` is not linked and nothing is drawn through HWUI yet.**
