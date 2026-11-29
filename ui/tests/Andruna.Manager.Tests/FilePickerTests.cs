@@ -151,7 +151,8 @@ public sealed class WindowsFileDialogTests : IDisposable
         var save = new WindowsFileDialog(Prompt(PickerMode.Create, hebrew: false, _dir));
         save.Start();
         var hwnd = await save.Shown.WaitAsync(TimeSpan.FromSeconds(20));
-        Assert.Equal("list.txt", Win.Text(Win.FileNameBox(hwnd)));
+        // "list", or "list.txt" when Explorer shows known extensions.
+        Assert.StartsWith("list", Win.Text(Win.FileNameBox(hwnd)), StringComparison.Ordinal);
         var target = Path.Combine(_dir, "שמור");
         Win.Choose(hwnd, target);
         // The default extension of the filter is added.
