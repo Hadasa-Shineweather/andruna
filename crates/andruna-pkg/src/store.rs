@@ -11,10 +11,14 @@
 //!
 //! An install builds the complete package directory in
 //! `app\.staging-<random>\` from copies of the given files (so the files
-//! verified are the files installed), then swaps it in with renames and
-//! records it; any failure before the record is written rolls back, and an
-//! update restores the previous version. Installs and uninstalls are
-//! serialized.
+//! verified are the files installed), then swaps it in and records it; any
+//! failure before the record is written rolls back, and an update restores
+//! the previous version. Installs and uninstalls are serialized.
+//!
+//! The swap moves files, never directories: the previous version's files
+//! go to `app\.old-<random>\`, the new ones from staging into
+//! `app\<package>\`, which keeps its name ([`crate::tree`] says why: the
+//! rename of a directory of fresh files can block for a minute).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -28,6 +32,7 @@ use crate::desktop::{Desktop, LauncherShortcut};
 use crate::error::{Code, Error, Result};
 use crate::hooks::{InstallHooks, InstalledPackage};
 use crate::sys::{self, MappedFile};
+use crate::tree::{self, Moves};
 use crate::zip::{self, Archive};
 use crate::{icon, manifest};
 
@@ -170,19 +175,42 @@ fn dir_size(p: &Path) -> u64 {
     total
 }
 
-/// Removes a directory tree, first renaming it aside so that a partial
-/// delete never leaves a half package under its real name.
+/// Removes a directory tree, first moving its files aside so that a
+/// partial delete never leaves a half package under its real name. Files
+/// are moved one by one, not the directory ([`crate::tree`]).
 fn remove_tree(p: &Path) {
     if !p.exists() {
         return;
     }
     let trash = p.with_file_name(format!(".trash-{}", random_hex(8)));
-    let target = if std::fs::rename(p, &trash).is_ok() {
-        trash
-    } else {
-        p.to_path_buf()
-    };
-    let _ = std::fs::remove_dir_all(target);
+    // What cannot be moved is deleted in place.
+    let _ = Moves::new().move_tree(p, &trash);
+    let _ = std::fs::remove_dir_all(&trash);
+    let _ = std::fs::remove_dir_all(p);
+}
+
+/// The files of a package directory being replaced: the previous version
+/// moved aside, the new one moved in, each move recorded for a rollback.
+struct Swap<'a> {
+    app_dir: &'a Path,
+    old_dir: PathBuf,
+    had_dir: bool,
+    old: Moves,
+    new: Moves,
+}
+
+impl Swap<'_> {
+    /// Puts the new files back into staging and the previous ones back
+    /// into the package directory.
+    fn restore(&mut self) {
+        self.new.undo();
+        tree::remove_empty_dirs(self.app_dir);
+        self.old.undo();
+        if !self.had_dir {
+            let _ = std::fs::remove_dir_all(self.app_dir);
+        }
+        let _ = std::fs::remove_dir_all(&self.old_dir);
+    }
 }
 
 /// Copies the inputs into `dir` as `in-<n>.apk`, extracting APKs from
@@ -301,8 +329,12 @@ impl Store {
     }
 
     /// Removes staging, trash and old directories a crash left behind.
+    /// (Package names never start with a dot.)
     fn clean_leftovers(&self) {
-        if let Ok(rd) = std::fs::read_dir(self.app_root()) {
+        for root in [self.app_root(), self.cfg.root.join("data")] {
+            let Ok(rd) = std::fs::read_dir(root) else {
+                continue;
+            };
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 if name.starts_with(".staging-")
@@ -370,14 +402,24 @@ impl Store {
 
     /// Installs or updates a package from an APK set.
     pub fn install(&self, paths: &[PathBuf]) -> Result<InstallReport> {
+        self.install_unless_running(paths, &|_| false)
+    }
+
+    /// Installs or updates a package, refusing to replace an installed
+    /// version while `running(package)` says the app runs (its files may
+    /// be open; Android stops an app before it replaces it).
+    pub fn install_unless_running(
+        &self,
+        paths: &[PathBuf],
+        running: &dyn Fn(&str) -> bool,
+    ) -> Result<InstallReport> {
         let mut db = self.lock();
         let app_root = self.app_root();
         std::fs::create_dir_all(&app_root).map_err(io_err(&app_root))?;
         let staging = app_root.join(format!(".staging-{}", random_hex(8)));
-        let result = self.install_locked(&mut db, paths, &staging);
-        if result.is_err() {
-            let _ = std::fs::remove_dir_all(&staging);
-        }
+        let result = self.install_locked(&mut db, paths, &staging, running);
+        // After a successful install only empty directories are left.
+        let _ = std::fs::remove_dir_all(&staging);
         result
     }
 
@@ -386,6 +428,7 @@ impl Store {
         db: &mut Database,
         paths: &[PathBuf],
         staging: &Path,
+        running: &dyn Fn(&str) -> bool,
     ) -> Result<InstallReport> {
         let mut t = Timings::start();
         let staged = stage_inputs(paths, &staging.join("in"))?;
@@ -398,6 +441,12 @@ impl Store {
         t.mark("parse_verify");
         let package = set.package().to_string();
         let old = db.get(&package).cloned();
+        if old.is_some() && running(&package) {
+            return Err(Error::new(
+                Code::Io,
+                format!("cannot replace {package} (is the app running?): it runs; close it first"),
+            ));
+        }
         if let Some(old) = &old {
             if !set.base.signing.can_update(&old.signing) {
                 return Err(Error::new(
@@ -419,7 +468,7 @@ impl Store {
         }
         // Final file names.
         let base_path = staging.join("base.apk");
-        std::fs::rename(&set.base.path, &base_path).map_err(io_err(&base_path))?;
+        tree::rename_file(&set.base.path, &base_path).map_err(io_err(&base_path))?;
         let mut set = set;
         set.base.path = base_path.clone();
         for s in &mut set.splits {
@@ -435,7 +484,7 @@ impl Store {
                 })
                 .collect();
             let dst = staging.join(format!("split_{safe}.apk"));
-            std::fs::rename(&s.path, &dst).map_err(io_err(&dst))?;
+            tree::rename_file(&s.path, &dst).map_err(io_err(&dst))?;
             s.path = dst;
         }
         let _ = std::fs::remove_dir_all(staging.join("in"));
@@ -515,37 +564,37 @@ impl Store {
         };
         t.mark("record");
 
-        // Swap the directories.
+        // Swap the files: the previous version aside, the new one in.
         let app_dir = self.app_dir(&package);
-        let old_dir = self.app_root().join(format!(".old-{}", random_hex(8)));
-        let had_dir = app_dir.exists();
-        if had_dir {
-            std::fs::rename(&app_dir, &old_dir).map_err(|e| {
-                Error::new(
+        let mut swap = Swap {
+            app_dir: &app_dir,
+            old_dir: self.app_root().join(format!(".old-{}", random_hex(8))),
+            had_dir: app_dir.exists(),
+            old: Moves::new(),
+            new: Moves::new(),
+        };
+        if swap.had_dir {
+            let moved = swap.old.move_tree(&app_dir, &swap.old_dir);
+            if let Err(e) = moved {
+                swap.restore();
+                return Err(Error::new(
                     Code::Io,
                     format!(
                         "cannot replace {} (is the app running?): {e}",
                         app_dir.display()
                     ),
-                )
-            })?;
+                ));
+            }
+            tree::remove_empty_dirs(&app_dir);
         }
-        let restore = |new_in_place: bool| {
-            if new_in_place {
-                let _ = std::fs::rename(&app_dir, staging);
-            }
-            if had_dir {
-                let _ = std::fs::rename(&old_dir, &app_dir);
-            }
-        };
-        if let Err(e) = std::fs::rename(staging, &app_dir) {
-            restore(false);
+        if let Err(e) = swap.new.move_tree(staging, &app_dir) {
+            swap.restore();
             return Err(io_err(&app_dir)(e));
         }
         t.mark("swap");
         let data_dir = self.data_dir(&package);
         if let Err(e) = std::fs::create_dir_all(&data_dir) {
-            restore(true);
+            swap.restore();
             return Err(io_err(&data_dir)(e));
         }
         let hook = self.cfg.hooks.installed(&InstalledPackage {
@@ -555,7 +604,7 @@ impl Store {
             update: old.is_some(),
         });
         if let Err(e) = hook {
-            restore(true);
+            swap.restore();
             return Err(Error::new(Code::Io, format!("install hook failed: {e}")));
         }
         t.mark("hook");
@@ -625,13 +674,14 @@ impl Store {
                     d.remove_uninstall_entry(k);
                 }
             }
-            restore(true);
+            swap.restore();
             return Err(e);
         }
         t.mark("database");
-        if had_dir {
-            remove_tree(&old_dir);
-        }
+        swap.old.commit();
+        swap.new.commit();
+        // Already under a leftover name: no rename first.
+        let _ = std::fs::remove_dir_all(&swap.old_dir);
         t.mark("cleanup");
         Ok(InstallReport {
             record: rec,
@@ -660,21 +710,27 @@ impl Store {
         // then nothing has changed.
         let app_dir = self.app_dir(package);
         let trash = self.app_root().join(format!(".trash-{}", random_hex(8)));
-        if app_dir.exists() {
-            std::fs::rename(&app_dir, &trash).map_err(|e| {
-                Error::new(
-                    Code::Io,
-                    format!(
-                        "cannot remove {} (is the app running?): {e}",
-                        app_dir.display()
-                    ),
-                )
-            })?;
+        let mut moves = Moves::new();
+        if app_dir.exists()
+            && let Err(e) = moves.move_tree(&app_dir, &trash)
+        {
+            moves.undo();
+            let _ = std::fs::remove_dir_all(&trash);
+            return Err(Error::new(
+                Code::Io,
+                format!(
+                    "cannot remove {} (is the app running?): {e}",
+                    app_dir.display()
+                ),
+            ));
         }
         if let Err(e) = db.remove(package) {
-            let _ = std::fs::rename(&trash, &app_dir);
+            moves.undo();
+            let _ = std::fs::remove_dir_all(&trash);
             return Err(e);
         }
+        moves.commit();
+        let _ = std::fs::remove_dir_all(&app_dir);
         if let Some(d) = &self.cfg.desktop {
             d.remove_shortcuts(
                 &rec.launchers
