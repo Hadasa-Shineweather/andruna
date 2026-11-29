@@ -18,7 +18,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::apk::{self, ApkSet, ParsedApk};
 use crate::arsc::ResTable;
@@ -83,6 +83,46 @@ pub struct InstallReport {
     pub shortcuts: usize,
     /// Non-fatal problems (icon, shortcuts, uninstall entry).
     pub warnings: Vec<String>,
+    /// How long each step of the install took, in order.
+    pub timings: Timings,
+}
+
+/// The duration of each install step, for the log.
+#[derive(Clone, Debug, Default)]
+pub struct Timings {
+    pub steps: Vec<(&'static str, Duration)>,
+    last: Option<Instant>,
+}
+
+impl Timings {
+    fn start() -> Self {
+        Self {
+            steps: Vec::new(),
+            last: Some(Instant::now()),
+        }
+    }
+
+    /// Records the time since the previous mark as step `name`.
+    fn mark(&mut self, name: &'static str) {
+        let now = Instant::now();
+        let since = self.last.map(|l| now - l).unwrap_or_default();
+        self.steps.push((name, since));
+        self.last = Some(now);
+    }
+
+    /// The whole install.
+    pub fn total(&self) -> Duration {
+        self.steps.iter().map(|(_, d)| *d).sum()
+    }
+
+    /// `stage=1.2 parse=30.4 ...` in milliseconds.
+    pub fn summary(&self) -> String {
+        self.steps
+            .iter()
+            .map(|(n, d)| format!("{n}={:.1}", d.as_secs_f64() * 1000.0))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
 }
 
 pub struct Store {
@@ -347,12 +387,15 @@ impl Store {
         paths: &[PathBuf],
         staging: &Path,
     ) -> Result<InstallReport> {
+        let mut t = Timings::start();
         let staged = stage_inputs(paths, &staging.join("in"))?;
+        t.mark("stage");
         let apks = staged
             .iter()
             .map(|p| apk::parse_file(p))
             .collect::<Result<Vec<_>>>()?;
         let set = apk::assemble(apks, &self.cfg.abis)?;
+        t.mark("parse_verify");
         let package = set.package().to_string();
         let old = db.get(&package).cloned();
         if let Some(old) = &old {
@@ -396,6 +439,7 @@ impl Store {
             s.path = dst;
         }
         let _ = std::fs::remove_dir_all(staging.join("in"));
+        t.mark("name_files");
 
         let mut warnings = Vec::new();
         // Native libraries.
@@ -407,6 +451,7 @@ impl Store {
                 extract_libs(&a.path, abi, &dir)?;
             }
         }
+        t.mark("libs");
         // Icon.
         let pres = presentation(&set.base)?;
         let has_icon = match &pres.icon {
@@ -420,12 +465,14 @@ impl Store {
                 false
             }
         };
+        t.mark("icon");
         // Code.
         let compile = if set.base.manifest.has_code {
             self.cfg.compiler.compile(&base_path)
         } else {
             Outcome::NoCode
         };
+        t.mark("compile");
         let now = now_ms();
         let m = &set.base.manifest;
         let launchers: Vec<Launcher> = m
@@ -466,6 +513,7 @@ impl Store {
             compile: compile.as_str().into(),
             uninstall_key: None,
         };
+        t.mark("record");
 
         // Swap the directories.
         let app_dir = self.app_dir(&package);
@@ -494,6 +542,7 @@ impl Store {
             restore(false);
             return Err(io_err(&app_dir)(e));
         }
+        t.mark("swap");
         let data_dir = self.data_dir(&package);
         if let Err(e) = std::fs::create_dir_all(&data_dir) {
             restore(true);
@@ -509,6 +558,7 @@ impl Store {
             restore(true);
             return Err(Error::new(Code::Io, format!("install hook failed: {e}")));
         }
+        t.mark("hook");
 
         // Desktop integration (non-fatal).
         let mut shortcuts = 0;
@@ -560,6 +610,7 @@ impl Store {
             }
         }
 
+        t.mark("desktop");
         if let Err(e) = db.put(rec.clone()) {
             if let Some(d) = &self.cfg.desktop {
                 d.remove_shortcuts(
@@ -577,15 +628,18 @@ impl Store {
             restore(true);
             return Err(e);
         }
+        t.mark("database");
         if had_dir {
             remove_tree(&old_dir);
         }
+        t.mark("cleanup");
         Ok(InstallReport {
             record: rec,
             updated: old.is_some(),
             compile,
             shortcuts,
             warnings,
+            timings: t,
         })
     }
 

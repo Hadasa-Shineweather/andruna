@@ -182,6 +182,7 @@ pub fn sandbox(package: &str, salt: &Salt) -> Result<Sandbox, SandboxError> {
 /// ([`prepare_dirs`]).
 pub fn install(layout: &Layout, package: &str, salt: &Salt) -> Result<Sandbox, SandboxError> {
     let profile = profile_name(package, salt)?;
+    let started = std::time::Instant::now();
     let (sid, created) = win::create_profile(
         &profile,
         &format!("Andruna: {package}"),
@@ -196,14 +197,21 @@ pub fn install(layout: &Layout, package: &str, salt: &Salt) -> Result<Sandbox, S
         package = package,
         profile = profile,
         sid = sid.to_string_sid(),
-        created = created
+        created = created,
+        profile_ms = format!("{:.1}", started.elapsed().as_secs_f64() * 1000.0)
     );
     let sb = Sandbox {
         package: package.to_string(),
         profile,
         sid,
     };
+    let started = std::time::Instant::now();
     prepare_dirs(layout, &sb)?;
+    crate::info!(
+        "appcontainer_dirs",
+        package = package,
+        dirs_ms = format!("{:.1}", started.elapsed().as_secs_f64() * 1000.0)
+    );
     Ok(sb)
 }
 

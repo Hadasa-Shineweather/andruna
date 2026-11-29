@@ -161,7 +161,9 @@ pub fn install(ctx: &Context, raw: &[String]) -> Response {
                 updated = r.updated,
                 compile = r.compile.as_str(),
                 compile_detail = r.compile.message(),
-                shortcuts = r.shortcuts
+                shortcuts = r.shortcuts,
+                total_ms = format!("{:.1}", r.timings.total().as_secs_f64() * 1000.0),
+                steps_ms = r.timings.summary()
             );
             Response::Installed(InstallOutcome {
                 package: r.record.package.clone(),
