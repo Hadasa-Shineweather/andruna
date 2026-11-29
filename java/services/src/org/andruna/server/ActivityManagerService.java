@@ -35,7 +35,8 @@ import java.util.Collections;
  * <p>Implemented: attachApplication, finishAttachApplication,
  * getContentProvider (the settings provider; other authorities have no
  * provider: null, as for an authority nothing provides), refContentProvider,
- * removeContentProvider, checkPermission, handleApplicationWtf (not fatal),
+ * removeContentProvider, checkPermission, handleApplicationCrash (logged; the
+ * app's handler then ends its process), handleApplicationWtf (not fatal),
  * getCurrentUserId, setRenderThread. Other methods: Android's unsupported
  * path.
  */
@@ -166,6 +167,17 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     @Override
     public int checkPermission(String permission, int pid, int uid) {
         return Permissions.check(permission, uid);
+    }
+
+    @Override
+    public void handleApplicationCrash(IBinder app,
+            ApplicationErrorReport.ParcelableCrashInfo crashInfo) {
+        // Android's system server shows the crash dialog and kills the
+        // process; the app's KillApplicationHandler ends it after this call
+        // returns, and sysd reports the exit.
+        Slog.e(TAG, "crash of pid " + Binder.getCallingPid() + ": "
+                + (crashInfo != null ? crashInfo.exceptionClassName + ": "
+                        + crashInfo.exceptionMessage : ""));
     }
 
     @Override
