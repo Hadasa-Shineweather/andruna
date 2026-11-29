@@ -32,8 +32,8 @@ internal sealed class PermissionWindow : Window
     /// </summary>
     public static void WarmUp()
     {
-        var prompt = new PermissionPrompt(" ", " ", [" "], " ", "a.b", string.Empty,
-            [new PromptButton(" ", DialogChoice.Allow), new PromptButton(" ", DialogChoice.Deny)]);
+        var prompt = new PermissionPrompt(" ", " ", new[] { " " }, " ", "a.b", string.Empty,
+            new[] { new PromptButton(" ", DialogChoice.Allow), new PromptButton(" ", DialogChoice.Deny) });
         new PermissionWindow(null, prompt).Close();
     }
 
