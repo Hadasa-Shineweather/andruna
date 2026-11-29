@@ -145,6 +145,9 @@ pub struct Options {
     /// the framework's natives registered (andruna_app_process,
     /// AndroidRuntime::start).
     pub framework: bool,
+    /// Handles another process duplicated into this one open as
+    /// `/dev/andruna-handle/<value>` (`--adopt-handles`, ADR 0089).
+    pub adopt_handles: bool,
     pub action: Action,
 }
 
@@ -172,6 +175,8 @@ options:
                        the window channel's inherited handles
                        (section:capacity:to_app:to_compositor, hex); the
                        guest's windows are then the compositor's surfaces
+  --adopt-handles      handles passed to this process (inherited or
+                       duplicated) open as /dev/andruna-handle/<value>
   -X<option>, -D<name>=<value>, -verbose:<what>
                        passed to ART";
 
@@ -184,6 +189,30 @@ fn split_classpath(s: &str) -> Vec<PathBuf> {
 
 /// Parses the arguments after the program name.
 pub fn parse(args: &[String]) -> Result<Options, String> {
+    // --adopt-handles among the options (before the action and its
+    // arguments, which belong to the program).
+    let action = args
+        .iter()
+        .position(|a| {
+            matches!(
+                a.as_str(),
+                "--classpath" | "-cp" | "-classpath" | "--exec" | "--compile" | "--compile-boot"
+            )
+        })
+        .unwrap_or(args.len());
+    let adopt_handles = args[..action].iter().any(|a| a == "--adopt-handles");
+    let rest: Vec<String> = args
+        .iter()
+        .enumerate()
+        .filter(|(i, a)| *i >= action || *a != "--adopt-handles")
+        .map(|(_, a)| a.clone())
+        .collect();
+    let mut o = parse_options(&rest)?;
+    o.adopt_handles = adopt_handles;
+    Ok(o)
+}
+
+fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut art_root = None;
     let mut data = None;
     let mut mode = Mode::Jit;
@@ -228,6 +257,7 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
                     art_options,
                     compositor,
                     framework: false,
+                    adopt_handles: false,
                     action: Action::Exec {
                         exe,
                         args: args[i + 1..].to_vec(),
@@ -281,6 +311,7 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
                     art_options,
                     compositor,
                     framework,
+                    adopt_handles: false,
                     action: Action::Run {
                         classpath,
                         class,
@@ -325,6 +356,7 @@ fn finish(
         art_options,
         compositor,
         framework: false,
+        adopt_handles: false,
         action,
     })
 }
@@ -792,6 +824,22 @@ mod tests {
                 classpath: vec!["a.dex".into()]
             }
         );
+    }
+
+    #[test]
+    fn adopt_handles_is_an_option_not_a_program_argument() {
+        let o = parse(&s(&[
+            "--adopt-handles",
+            "--framework",
+            "--classpath",
+            "a.dex",
+            "M",
+        ]))
+        .unwrap();
+        assert!(o.adopt_handles && o.framework);
+        let o = parse(&s(&["--classpath", "a.dex", "M", "--adopt-handles"])).unwrap();
+        assert!(!o.adopt_handles);
+        assert!(matches!(o.action, Action::Run { ref args, .. } if args == &["--adopt-handles"]));
     }
 
     #[test]

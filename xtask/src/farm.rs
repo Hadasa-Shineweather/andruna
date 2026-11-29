@@ -367,6 +367,7 @@ pub const STAGES: &[Stage] = &[
             // TrafficStats' JNI sources for the framework stage.
             Out::Tree("out/framework/deps/packages/modules/Connectivity/framework-t/jni"),
             Out::File("out/framework-tests/frameworkbasics.dex"),
+            Out::File("out/framework-tests/frameworkinput.dex"),
             Out::File("out/framework-tests/choreographerframes.dex"),
             Out::File("out/framework-tests/configchangescheck.dex"),
         ],

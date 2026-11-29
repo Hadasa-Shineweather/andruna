@@ -195,6 +195,7 @@ pub fn options_for(a: &Attach) -> Result<Options, String> {
         art_options,
         compositor: a.window.clone(),
         framework: false,
+        adopt_handles: false,
         action,
     })
 }

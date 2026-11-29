@@ -19,6 +19,7 @@ dependencies = [
  "andruna-ipc",
  "andruna-linker",
  "andruna-lx",
+ "andruna-seqpacket",
 ]
 
 [[package]]
