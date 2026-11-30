@@ -13,7 +13,9 @@ session can enable the category); the EGL blob cache file is not set
 without libandroid.so (not built yet) Java HardwareBuffer objects cannot be
 wrapped or made: the helpers report it and answer null instead of aborting
 the process when the natives are registered, and a Java Surface has no
-native window (android.view.Surface's natives are not built either).
+native window (android.view.Surface's natives are not built either), and
+SurfaceControl.Transaction, whose class cannot be initialized without
+SurfaceControl's natives, is not looked up as a requirement.
 --- a/libs/hwui/apex/jni_runtime.cpp
 +++ b/libs/hwui/apex/jni_runtime.cpp
 @@ -23,7 +23,9 @@
@@ -122,7 +124,19 @@ native window (android.view.Surface's natives are not built either).
  #include <renderthread/CanvasContext.h>
  #include <renderthread/RenderProxy.h>
  #include <renderthread/RenderTask.h>
-@@ -891,6 +895,12 @@
+@@ -380,6 +384,11 @@
+ #ifdef __ANDROID__
+     RenderProxy* proxy = reinterpret_cast<RenderProxy*>(ptr);
+     SurfaceComposerClient::Transaction* transaction = proxy->gatherPendingTransactions(frameNum);
++#if defined(ANDRUNA)
++    if (gTransactionClassInfo.ctor == nullptr) {
++        return nullptr;
++    }
++#endif
+     return env->NewObject(gTransactionClassInfo.clazz, gTransactionClassInfo.ctor,
+                           reinterpret_cast<jlong>(transaction));
+ #else
+@@ -891,6 +900,12 @@
              vm, env->NewGlobalRef(jCopyRequest),
              ::android::uirenderer::Rect(left, top, right, bottom));
      ANativeWindow* window = fromSurface(env, jsurface);
@@ -135,7 +149,7 @@ native window (android.view.Surface's natives are not built either).
      RenderProxy::copySurfaceInto(window, std::move(copyRequest));
      ANativeWindow_release(window);
  }
-@@ -904,7 +914,7 @@
+@@ -904,7 +919,7 @@
  
  static jobject android_view_ThreadedRenderer_createHardwareBitmapFromRenderNode(JNIEnv* env,
          jobject clazz, jlong renderNodePtr, jint jwidth, jint jheight) {
@@ -144,7 +158,7 @@ native window (android.view.Surface's natives are not built either).
      RenderNode* renderNode = reinterpret_cast<RenderNode*>(renderNodePtr);
      if (jwidth <= 0 || jheight <= 0) {
          ALOGW("Invalid width %d or height %d", jwidth, jheight);
-@@ -1140,9 +1150,11 @@
+@@ -1140,9 +1155,11 @@
          JNIEnv* env, jobject clazz, jstring openglShaderCachePath, jstring skiaShaderCachePath,
          jstring skiaPipelineCachePath) {
  #ifdef __ANDROID__
@@ -156,7 +170,7 @@ native window (android.view.Surface's natives are not built either).
  
      const char* skiaShaderCachePathArray = env->GetStringUTFChars(skiaShaderCachePath, NULL);
      uirenderer::skiapipeline::ShaderCache::get().setFilename(skiaShaderCachePathArray);
-@@ -1364,6 +1376,14 @@
+@@ -1364,14 +1381,33 @@
      void* handle_ = SharedLib::openSharedLib("libandroid_runtime");
  #endif
      fromSurface = (ANW_fromSurface)SharedLib::getSymbol(handle_, "ANativeWindow_fromSurface");
@@ -171,6 +185,25 @@ native window (android.view.Surface's natives are not built either).
      LOG_ALWAYS_FATAL_IF(fromSurface == nullptr,
                          "Failed to find required symbol ANativeWindow_fromSurface!");
  
+ #ifdef __ANDROID__
+     jclass transactionClazz = FindClassOrDie(env, "android/view/SurfaceControl$Transaction");
+     gTransactionClassInfo.clazz = MakeGlobalRefOrDie(env, transactionClazz);
++#if defined(ANDRUNA)
++    // Andruna: SurfaceControl's natives are not built yet, so
++    // SurfaceControl.Transaction cannot be initialized; renderers have no
++    // surface (above), so no transaction is ever handed to Java.
++    gTransactionClassInfo.ctor = env->GetMethodID(gTransactionClassInfo.clazz, "<init>", "(J)V");
++    if (gTransactionClassInfo.ctor == nullptr) {
++        env->ExceptionClear();
++        ALOGW("SurfaceControl.Transaction is not available");
++    }
++#else
+     gTransactionClassInfo.ctor =
+             GetMethodIDOrDie(env, gTransactionClassInfo.clazz, "<init>", "(J)V");
++#endif
+ 
+     jclass consumer = FindClassOrDie(env, "java/util/function/Consumer");
+     gTransactionConsumer.accept =
 --- a/libs/hwui/jni/Bitmap.cpp
 +++ b/libs/hwui/jni/Bitmap.cpp
 @@ -39,6 +39,7 @@
