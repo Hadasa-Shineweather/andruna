@@ -192,7 +192,23 @@ Release build, 190 key events one at a time after warm-up:
   `InputConnection` (where `IRemoteInputConnection.commitText` from
   andruna_inputd ends, through `RemoteInputConnectionImpl`) is its text
   (TEXT); `ANDRUNA_REQUIRE_VIEWS=1` makes their absence a failure.
-- **An Activity with a Button and an EditText through ViewRootImpl**
+- **Verified** (2026-12-01, x64, local, framework stage of farm run
+  46287055300: `libandroid_runtime.so` with the eight input natives and
+  `libinput.so` in the ART root; release andruna-app):
+  `ANDRUNA_REQUIRE_FRAMEWORK=1 cargo test -p andruna-app --release --test
+  run framework_input` passes: READY, FOCUS 1, `KEYCODE_A` down and up
+  (scan 30, device 1, source 0x101), touch down and up at (200, 100) with
+  raw (300, 150), mouse hover with tool type 3, Escape, DONE; publish to
+  finished median 262 / 276 / 316 us, max 416 / 469 / 724 us (three runs,
+  six events each, through the framework's receiver, against 39 to 42 us
+  for libinput's bare consumer above: the difference is the Java
+  receiver, ART without its boot image here, and the JNI dispatch). The
+  widgets were not made in that process ("VIEWS unavailable": no
+  servicemanager and no libhwui there), so CLICK and TEXT are not checked
+  yet. `InputEventReceiver` takes the channel over: the program reads
+  the channel's name before creating it.
+- **Not verified**: the CI farm build of this branch's later commits
+  (Actions is unavailable now), arm64.- **An Activity with a Button and an EditText through ViewRootImpl**
   (addToDisplay's channel, the IME path from andruna_inputd over Binder)
   needs activities with a window: onResume on the framework build
   (docs/plan/phase2/headless-activity.md) and the window session's
