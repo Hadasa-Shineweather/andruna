@@ -246,8 +246,10 @@ public final class Control {
                     long handle = Long.parseLong(w[1]);
                     try {
                         Broker.connect(handle);
+                        reply("broker connected");
                     } catch (java.io.IOException e) {
                         Slog.w(TAG, "cannot open the broker channel", e);
+                        reply("broker failed " + e.getMessage());
                     }
                     return true;
                 }

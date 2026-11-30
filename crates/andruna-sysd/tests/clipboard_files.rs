@@ -171,10 +171,19 @@ fn copy_paste_and_open_a_document_from_an_app() {
     let path = file.display().to_string();
     let manager = std::thread::spawn(move || {
         let me = std::process::id();
-        let (_, claimed) = dialogs.wait(me, Duration::from_secs(240));
-        let claimed = claimed.expect("the app's picker reached the dialog queue");
+        let end = Instant::now() + Duration::from_secs(240);
+        // Other dialogs (a crash report) are not the manager's test here.
+        let claimed = loop {
+            let left = end.saturating_duration_since(Instant::now());
+            let (_, claimed) = dialogs.wait(me, left);
+            let claimed = claimed.expect("the app's picker reached the dialog queue");
+            if matches!(claimed.body, DialogBody::FilePicker(_)) {
+                break claimed;
+            }
+            eprintln!("not a picker: {:?}", claimed.body);
+        };
         let DialogBody::FilePicker(p) = &claimed.body else {
-            panic!("not a file picker: {:?}", claimed.body);
+            unreachable!()
         };
         assert_eq!(claimed.package, PACKAGE);
         assert_eq!(p.mime_types, ["text/plain"]);
