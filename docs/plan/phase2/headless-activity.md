@@ -1,17 +1,24 @@
 # Phase 2: a test APK's Activity reaches onResume headless
 
-**Status:** 2026-11-29, x64. The end-to-end test now runs on the
-framework build of branch `p2-framework` (framework.jar, libandroid_runtime
-with the Binder JNI) and the binder stage: the system server starts through
-sysd (package `android`, uid 1000, its AppContainer), its services
-register with servicemanager and it reports `ready`; the app's host process
-then starts `ActivityThread.main` with its Binder channel. **onResume is not
-reached yet**: the first blockers are outside this track (see "First run on
-the framework build" below). Decisions:
-[ADR 0051](../../decisions/0051-system-server-process.md) (the system
-server process and its control channel) and
-[ADR 0052](../../decisions/0052-framework-services-coverage.md) (what each
-service implements, the unsupported path, counters), both proposed.
+**Status:** 2026-12-01, x64, on main's framework build (guest farm stages
+framework-java, framework and hwui built from this branch). The system
+server starts through sysd and reports `ready` in about 0.7 s; the app's
+host process runs `ActivityThread.main`, attaches (`attachApplication`
+matched, the APK parsed) and reaches `bindApplication`. **onResume is not
+reached yet.** The last fix that run needs (patch 0003: SurfaceControl's
+Transaction class optional while SurfaceControl's natives are not built)
+is committed but not built: GitHub Actions stopped starting jobs on
+2026-11-30 ("recent account payments have failed"), so the guest farm
+cannot rebuild libhwui.so, and AOSP is not built locally. See "Runs on
+main's framework build" and "Next" below. Decisions: [ADR
+0051](../../decisions/0051-system-server-process.md) (the system server,
+its control channel, what headless means), [ADR
+0052](../../decisions/0052-framework-services-coverage.md) (what each
+service implements), [ADR
+0075](../../decisions/0075-framework-without-absent-modules.md) (calls into
+mainline modules that are not built), [ADR
+0076](../../decisions/0076-graphics-jni-in-libhwui.md) (the graphics JNI),
+all proposed.
 
 ## The path
 
@@ -102,11 +109,12 @@ building). Debug test build, release andruna-app.
 
 | | |
 | --- | ---: |
-| Install of headless.apk without dex2oat (parse, verify, records, AppContainer) | 59 / 93 / 139 / 285 / 70 ms (5 runs) |
-| dex2oat of headless.apk (boot image of the 5 ART jars) | 883 ms (first), 305 / 318 / 565 ms |
-| System server start to `ready` (AppContainer, ART with framework.jar, 9 services registered) | 647 / 741 ms (2 runs) |
-| App host process created, to `Hello` | 30 ms, 18 ms |
-| Start to onResume | not reached yet (below) |
+| Install of headless.apk without dex2oat (parse, verify, records, AppContainer) | 59 / 93 / 139 / 285 / 70 ms (5 runs, 2026-11-28); 67 / 53 / 53 ms (2026-12-01) |
+| dex2oat of headless.apk (boot image of the 5 ART jars) | 883 ms (first), 305 / 318 / 565 ms; 271 / 169 / 178 ms (2026-12-01) |
+| System server: AppContainer launch to `ready` (ART with the framework and its boot image extension, 8 services registered, input_method from andruna_inputd) | 675 ms (2026-11-29) |
+| App host process created to `attached` (ActivityThread.main, attachApplication, the APK parsed by the system server) | 624 ms (2026-11-29) |
+| andruna_inputd start | 176 ms |
+| Start to onResume | not reached yet (above) |
 
 ## Running the end-to-end test
 
@@ -193,6 +201,24 @@ inline string concatenation and aligned dex in `andruna-services.jar`,
 the application shared memory created by the system server, an uncaught
 exception ending the system server, and a launch failing at once when the
 app process ends.
+
+## Next
+
+1. When GitHub Actions runs again: `gh workflow run guest-farm.yml --ref
+   p2-headless-activity -f stages=hwui,framework -f arches=x64`, fetch the
+   stages and rerun the test. The run with the libhwui.so built before
+   patch 0003's last change ended every framework process at graphics
+   registration (`Unable to find method <init>` on
+   SurfaceControl$Transaction, whose static initializer needs
+   SurfaceControl's natives).
+2. What bindApplication meets after the graphics natives (from the sources,
+   not run yet): GraphicsEnvironment.setup (its natives and libgraphicsenv
+   are now built into libandroid_runtime), Typeface's system font map (the
+   fonts of ADR 0046 point 3 are mounted), then LoadedApk.makeApplication
+   and the activity's launch. Activity.performStart's getDlWarning and
+   ActivityThread's malloc controls are registered.
+3. libandroid.so and the Surface, SurfaceControl and HardwareBuffer natives
+   (libandroid_runtime with libgui), for windows (phase 3).
 
 ## Not done
 
