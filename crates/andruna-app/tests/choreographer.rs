@@ -196,9 +196,25 @@ fn choreographer_frames_follow_the_monitor() {
     let p = period_ns as f64;
     // Choreographer took its interval from the vsync events: the display's.
     assert!((interval as f64 - p).abs() < p * 0.05, "{interval} vs {p}");
-    // Frames come one display period apart (the median; the first frames
-    // of a just started process may miss some).
-    assert!((median as f64 - p).abs() < p * 0.1, "{median} vs {p}");
+    let min = value(&out, "min_ns").expect("min");
+    // Never faster than the display.
+    assert!(min as f64 > p * 0.9, "{min} vs {p}");
+    // Frames follow the compositor clock: one display period apart (the
+    // median) while the clock ticks every period. Where the clock itself
+    // skips ticks (WARP without a physical display on CI runners, a
+    // throttled or heavily loaded desktop: its measured mean interval is
+    // above its period), frames are whole periods apart, at most the
+    // clock's measured mean.
+    let clock_mean = clock.as_secs_f64() * 1e9;
+    if clock_mean < p * 1.1 {
+        assert!((median as f64 - p).abs() < p * 0.1, "{median} vs {p}");
+    } else {
+        let n = (median as f64 / p).round();
+        assert!(
+            (median as f64 - n * p).abs() < p * 0.1 && median as f64 <= clock_mean * 1.1 + p,
+            "{median} vs {p} (clock mean {clock_mean})"
+        );
+    }
     assert!(out.contains("ids_increasing true"), "vsync ids increase");
     assert!(status.success(), "{status:?}");
 }

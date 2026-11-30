@@ -71,7 +71,7 @@ Machine: Core Ultra 7 258V, Intel Arc 140V, 2880x1800 panel at 120 Hz
 | andruna-compositor `tests/activity.rs` | `set_activity` with a non-resizable portrait activity: the window gets its fixed portrait size; maximized it keeps its dp size; the same attributes again change nothing |
 | andruna-sysd unit tests (`framework`) | `activity` and `configured` replies, `task-display` and `task-config` lines from a real `config::compute` layout, an `activity` reply always answered (`none` without a task window) |
 | andruna-app `tests/run.rs` `framework_configuration_changes_decide_relaunch_or_on_configuration_changed` | In ART with the framework (13 checks, `tests/framework/src/ConfigChangesCheck.java` compiled with the services' `ConfigChanges` and `TaskConfig`): merged configuration, nothing for an equal one, a window move delivers without relaunch, portrait resize relaunches without `configChanges` and calls onConfigurationChanged with them, resources unused, size buckets (within: no relaunch; across: relaunch), a 200% monitor relaunches for density unless handled, a non-resizable activity in its fixed size does not relaunch |
-| andruna-app `tests/choreographer.rs` | `ChoreographerFrames.java` in an app process with the window channel: the framework's Choreographer (or, without the graphics natives that DisplayManagerGlobal needs, a DisplayEventReceiver driven as Choreographer drives it) for 240 frames; asserts the frame interval from the vsync events is the monitor's period and the median frame time interval is one period, vsync ids increase. Needs this branch's libandroid_runtime: run in CI (framework workflow), see below |
+| andruna-app `tests/choreographer.rs` | `ChoreographerFrames.java` in an app process with the window channel: the framework's Choreographer (or, without the graphics natives that DisplayManagerGlobal needs, a DisplayEventReceiver driven as Choreographer drives it) for 240 frames; asserts the frame interval from the vsync events is the monitor's period, no frame comes faster than it, the median frame time interval is one period while the compositor clock ticks every period (whole periods, at most the clock's measured mean, where it skips ticks), vsync ids increase. Needs this branch's libandroid_runtime (the farm's framework stage) |
 | Services | `java/services/build.py` compiles and dexes with the framework's classes |
 | JNI | `display_event_receiver.cpp` compiled `-fsyntax-only -Wall -Wextra` for `x86_64-linux-android37` against the sysroot and AOSP headers; the full build is the farm's framework stage |
 
@@ -86,8 +86,21 @@ Machine: Core Ultra 7 258V, Intel Arc 140V, 2880x1800 panel at 120 Hz
 | Without presenting (desktop idle, dynamic refresh rate) | median 8.333 ms, but one stall of 290 to 520 ms per 2 s (the compositor clock stops ticking for the idle desktop); an app that draws presents |
 | Configuration check program (13 checks) in ART, debug andruna-app | 0.33 s per run |
 
-The Choreographer numbers in an app process come from the framework
-workflow run (below) once the farm built this branch's natives.
+Choreographer in an app process (`tests/choreographer.rs`, release
+andruna-app, the framework natives the farm built for this branch,
+framework run 46290202078; DisplayEventReceiver mode, since the run has no
+libhwui.so for DisplayManagerGlobal's ColorSpace):
+
+| Where | Result |
+| --- | --- |
+| This machine, 120 Hz panel, first run (2026-12-01) | 240 vsyncs, frame interval 8.333 ms (from the records), median frame time interval 8.333 ms, min 8.333 ms; mean 16.4 ms with stalls up to 267 ms; 4 frame timelines, ids increasing |
+| Same, three later runs, the desktop's compositor clock itself measuring 29.9 / 61.8 / 36.5 ms per tick (memory under 2 GB free, other builds running) | frame interval 8.333 ms; median 25.0 / 16.7 / 8.3 ms (whole periods, following the clock) |
+| CI x64 and arm64 (windows-latest, windows-11-arm, WARP, 64 Hz virtual display; clock measured 21.0 and 23.7 ms) | 240 vsyncs, frame interval 15.625 ms, median 31.25 ms, min 15.62 ms, ids increasing, 4 timelines; the assertion then required one period, the test now compares with the clock as above |
+
+The display event path itself (Rust, `tests/display_events.rs`) gave 120
+of 120 intervals of one period on this machine on 2026-11-29, and on the
+CI arm64 runner (15.625 ms period) 48 intervals of one period, 65 of two,
+7 longer: there the runner's clock and WARP drawing skip ticks.
 
 ## Not done
 
@@ -101,7 +114,12 @@ workflow run (below) once the farm built this branch's natives.
   `DisplayEventReceiver` still asks for SurfaceFlinger; a libgui patch
   onto the same host function and records (ADR 0087).
 - Choreographer in CI depends on the runner's compositor clock; the test
-  reports "skipped" where it does not tick.
+  reports "skipped" where it does not tick. The latest commits (the clock
+  comparison, `set_app_process`) were not run in CI: GitHub Actions did
+  not start jobs (account billing) on 2026-12-01.
+- The framework's Choreographer class itself (not only the receiver it
+  uses) needs libhwui.so in the ART root for DisplayManagerGlobal; the
+  headless test stages it, the andruna-app tests do not yet.
 - Per-window refresh rate requests (`setFrameRate`, frame rate
   overrides), multiple modes per monitor, HDR: not reported.
 - A window on a monitor whose rate changes without moving (dynamic
