@@ -26,7 +26,12 @@ HWUI part 3 left the JNI out.
   UnsatisfiedLinkError. `createHardwareBitmapFromRenderNode` answers null
   (its ImageReader is libmediandk's), as it does off Android; Bitmap records
   no perfetto track events (no perfetto SDK, so no session can enable them);
-  no Vulkan driver is preloaded (SkiaGL only).
+  no Vulkan driver is preloaded (SkiaGL only). Until libandroid.so and the
+  Surface and SurfaceControl natives are built, Java HardwareBuffer objects
+  cannot be wrapped or made (the helpers answer null), a Java Surface has
+  no native window for HardwareRenderer, and SurfaceControl.Transaction is
+  not required at registration; on Android these abort the process when
+  missing, which would end every framework process here.
 - **libandroidfw** (assets, nine-patch chunks) becomes a module file
   (aosp/modules/libandroidfw.cmake) that both stages build from; the hwui
   stage links its graphics JNI against its libandroidfw.so, the framework
