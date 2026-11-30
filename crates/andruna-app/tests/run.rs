@@ -550,13 +550,15 @@ fn framework_input_events_reach_the_receiver() {
     }
 
     let mut finished = 0usize;
+    let mut latencies: Vec<i64> = Vec::new();
     let mut wait_finished = |p: &mut InputChannelPublisher, want: usize| {
         let end = Instant::now() + Duration::from_secs(20);
         while finished < want {
             let _ = wake_rx.recv_timeout(Duration::from_millis(50));
             for r in p.take_replies() {
-                if let Reply::Finished { .. } = r {
+                if let Reply::Finished { latency_ns, .. } = r {
                     finished += 1;
+                    latencies.push(latency_ns);
                 }
             }
             assert!(Instant::now() < end, "{finished} of {want} events finished");
@@ -672,6 +674,13 @@ fn framework_input_events_reach_the_receiver() {
     expect("DONE");
     let status = child.0.wait().unwrap();
     assert_eq!(status.code(), Some(0));
+    latencies.sort_unstable();
+    println!(
+        "framework input: {} events finished, publish to finished median {:.1} us, max {:.1} us",
+        latencies.len(),
+        latencies[latencies.len() / 2] as f64 / 1000.0,
+        latencies[latencies.len() - 1] as f64 / 1000.0
+    );
 }
 
 /// A framework test program of `tests/framework/build.py` (next to

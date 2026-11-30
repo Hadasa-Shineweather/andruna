@@ -143,6 +143,11 @@ public class FrameworkInput {
         public int getUserId() {
             return 0;
         }
+
+        @Override
+        public int getDeviceId() {
+            return 0;
+        }
     }
 
     /** The button and the text field, laid out as a window would. */
@@ -244,8 +249,10 @@ public class FrameworkInput {
             sRoot = null;
             out("VIEWS unavailable: " + t);
         }
+        // The receiver takes the channel over; its name is read first.
+        String name = ch.getName();
         Receiver r = new Receiver(ch, Looper.myLooper());
-        out("READY " + ch.getName());
+        out("READY " + name);
         if (sEdit != null) {
             // The text the input method service delivers: committed through
             // the EditText's own InputConnection, as RemoteInputConnectionImpl
