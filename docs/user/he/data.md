@@ -11,8 +11,8 @@
 | --- | --- |
 | `%LOCALAPPDATA%\Programs\Andruna` | התוכנה Andruna וסביבת ההרצה של Android. נמחקת כשמסירים את Andruna. |
 | `%LOCALAPPDATA%\Andruna\app\<package>` | קובצי החבילה המותקנים של כל אפליקציה והקוד המהודר שלה. |
-| `%LOCALAPPDATA%\Andruna\data\<package>` | הנתונים הפרטיים של כל אפליקציה: ההגדרות, החשבונות והקבצים שלה. רק האפליקציה הזו (ואתם) יכולים לפתוח אותה. |
-| `%LOCALAPPDATA%\Andruna\system` | רשימת האפליקציות המותקנות (`packages.json`) וההגדרות של האפליקציה Andruna (`manager.json`). |
+| `%LOCALAPPDATA%\Andruna\data\<package>` | הנתונים הפרטיים של כל אפליקציה: ההגדרות, החשבונות והקבצים שלה. רק האפליקציה הזו (ואתם) יכולים לפתוח אותה. מוצפנת בדיסק כש-Windows מציעה זאת ([פרטיות](privacy.md)). |
+| `%LOCALAPPDATA%\Andruna\system` | רשימת האפליקציות המותקנות (`packages.json`), ההגדרות של האפליקציה Andruna (`manager.json`) והמפתחות של האפליקציות (`keystore`, מוצפן). |
 | `%LOCALAPPDATA%\Andruna\logs` | היומנים של השירות (`sysd.log`) ושל האפליקציות (`host.log`). כל קובץ מוחלף כשהוא מגיע ל-1 MB, ונשמרים ארבעה קבצים ישנים. |
 | `%LOCALAPPDATA%\Andruna\diagnostics` | ספירת הפונקציות החסרות של כל אפליקציה (ראו אבחון). |
 | `%LOCALAPPDATA%\Andruna\documents` | הרישום של אילו קבצים שלכם נתתם לאיזו אפליקציה. |

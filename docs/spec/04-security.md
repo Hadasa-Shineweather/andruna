@@ -13,6 +13,24 @@ own native code in its process. Andruna must keep it from:
 
 Not in scope: a malicious user, kernel exploits, side channels.
 
+### At rest
+
+Andruna also protects app secrets and app data on disk, so that a copied
+disk or profile, or another ordinary program of the same user, cannot
+read them easily:
+
+- App keys (the Android Keystore) are in the TPM, or encrypted with DPAPI
+  where there is none ([ADR 0091](../decisions/0091-android-keystore-backed-by-the-tpm.md)).
+- App data directories are encrypted with NTFS EFS where Windows offers
+  it ([ADR 0092](../decisions/0092-app-data-encrypted-at-rest.md)).
+
+Honest limits: Windows binds DPAPI, EFS, the TPM provider and file ACLs
+to the user, not to a program. A program running as the same user can
+read app data as the user can, and can ask Windows to use the user's
+keys; a program running as administrator can do anything. These layers
+stop theft of a copy and casual reading; they do not stop malware that
+runs as the user or as administrator.
+
 ## Isolation: one AppContainer per package
 
 - Every package gets an AppContainer profile at install (SID derived from the
@@ -32,6 +50,10 @@ Not in scope: a malicious user, kernel exploits, side channels.
   consents apply.
 - The app's data directory, its APK directory and the runtime files are the
   only file system locations the container can reach (ACLs set at install).
+  The user keeps access to them: Windows admits an AppContainer process
+  only where both the user and the package are granted, so no ACL can
+  admit the container and exclude the user's other processes (verified,
+  ADR 0092).
 - GPU access: AppContainer processes can use D3D11; verify ANGLE and DComp
   under the container in spike S7.
 
@@ -63,6 +85,22 @@ access and the channel to sysd in
 - Google account master tokens and other credentials live only in sysd,
   encrypted with DPAPI. Apps receive scoped tokens through `AccountManager`.
 - No secret is passed on a command line or in an environment variable.
+- **Android Keystore** ([ADR 0091](../decisions/0091-android-keystore-backed-by-the-tpm.md)):
+  served by sysd (`andruna-keystore`) behind the system server's
+  keystore2 service. RSA-2048, P-256 and P-384 private keys are created
+  non-exportable in the TPM (Microsoft Platform Crypto Provider) when the
+  TPM can serve every use the key allows, and report
+  `TRUSTED_ENVIRONMENT`; other private keys are in the Microsoft Software
+  Key Storage Provider (DPAPI) and report `SOFTWARE`. AES and HMAC keys
+  are kept in per-package files encrypted under a store key that only the
+  TPM (or DPAPI without a TPM) unwraps. Namespaces are per package, from
+  the caller's identity. There is no key attestation: requests for it
+  fail with `ATTESTATION_KEYS_NOT_PROVISIONED`, and no Google-rooted chain
+  is produced. Diagnostics shows which protection is in use.
+- **App data at rest** ([ADR 0092](../decisions/0092-app-data-encrypted-at-rest.md)):
+  `data\` and every `data\<package>` are encrypted with NTFS EFS where
+  Windows offers it (not on Windows Home or where a policy turns it off;
+  Diagnostics says so). EFS keys are the user's.
 
 ## Package trust
 
