@@ -35,8 +35,10 @@ ended there.
     fetched), are left out. The module's services are not registered, so
     `getSystemService` answers null for them: Android's answer for a
     service the device does not have.
-  - **Service registrations** of SystemServiceRegistry
-    (`registerService(...)` statements) whose fetcher names a type that is
+  - **Service registrations** (SystemServiceRegistry's `registerService(...)`
+    statements, a module initializer's
+    `SystemServiceRegistry.register...Service(...)`) whose fetcher names a
+    type that is
     not built (not a framework source, not on the boot class path) are
     left out the same way: that one service is not registered. Without
     this, the repair step replaces the whole registration method, and

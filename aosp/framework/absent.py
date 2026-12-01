@@ -13,9 +13,10 @@ process for a module the app never asked for:
   built the statement is left out: the module's services are not registered,
   so `getSystemService` answers null for them, which is Android's answer
   for a service the device does not have.
-- **Service registrations of the registry** (SystemServiceRegistry's
-  `registerService(...)` statements) whose fetcher uses a class that is not
-  built are left out: the service is not registered, as above. Without
+- **Service registrations** (SystemServiceRegistry's `registerService(...)`
+  statements, a module initializer's
+  `SystemServiceRegistry.register...Service(...)`) whose fetcher uses a
+  class that is not built are left out: the service is not registered, as above. Without
   this the repair step turns the whole registry into a "not built"
   exception for one missing manager class.
 - **Queries listed in QUERIES**, each with the answer that is true when the
@@ -70,6 +71,7 @@ def keep_lines(s):
 
 # Classes whose `registerService(...)` statements are checked.
 REGISTRIES = {"android.app.SystemServiceRegistry"}
+REGISTER = re.compile(r"^register\w*Service$")
 TYPE_NAME = re.compile(r"[A-Z]\w*[a-z]\w*$")
 
 
@@ -131,7 +133,8 @@ def transform(text, is_absent, is_built_type=None):
             continue
         i += 1
     this_class = f"{pkg}." + _top_class(text) if pkg else _top_class(text)
-    if is_built_type is not None and this_class in REGISTRIES:
+    if is_built_type is not None and (this_class in REGISTRIES
+                                      or "SystemServiceRegistry.register" in text):
         taken = [(a, b) for a, b, _ in edits]
         # Types declared in this file (nested fetcher classes and the like).
         declared = set(re.findall(r"\b(?:class|interface|enum|record)\s+(\w+)", text))
@@ -139,13 +142,21 @@ def transform(text, is_absent, is_built_type=None):
         declared |= set(re.findall(r"<\s*(\w+)\s*(?:extends\s+[\w.<>]+\s*)?>\s+\w", text))
         j = 0
         while j + 1 < len(toks):
-            if (toks[j][1] == "registerService" and toks[j + 1][1] == "("
-                    and j > 0 and toks[j - 1][1] in (";", "{", "}")):
+            # registerService(..) in the registry, or
+            # SystemServiceRegistry.register<Kind>Service(..) in a module's
+            # initializer.
+            start = j
+            if (toks[j][1] == "SystemServiceRegistry" and j + 3 < len(toks)
+                    and toks[j + 1][1] == "."):
+                j += 2
+            if (REGISTER.match(toks[j][1]) and toks[j + 1][1] == "("
+                    and start > 0 and toks[start - 1][1] in (";", "{", "}")
+                    and (start != j or this_class in REGISTRIES)):
                 end = close_paren(j + 1)
                 if end is None or end + 1 >= len(toks) or toks[end + 1][1] != ";":
                     j += 1
                     continue
-                s0, e0 = toks[j][2], toks[end + 1][3]
+                s0, e0 = toks[start][2], toks[end + 1][3]
                 names = {toks[k][1] for k in range(j, end + 1)
                          if toks[k][0] == "id" and TYPE_NAME.match(toks[k][1])
                          and len(toks[k][1]) > 1 and toks[k - 1][1] != "."
@@ -155,11 +166,11 @@ def transform(text, is_absent, is_built_type=None):
                 if missing and not overlaps:
                     note = "/* Andruna: service not built (ADR 0075) */"
                     edits.append((s0, e0, note + keep_lines(text[s0:e0])))
-                    done.append((f"registerService(..) with {missing[0]} left out",
+                    done.append((f"{toks[j][1]}(..) with {missing[0]} left out",
                                  f"{', '.join(missing)} not built"))
                 j = end + 2
                 continue
-            j += 1
+            j = start + 1
         edits.sort()
     if not edits:
         return None, []
