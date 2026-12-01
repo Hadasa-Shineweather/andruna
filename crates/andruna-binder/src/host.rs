@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crate::broker::{Broker, BufferMap, ProcEnv, ProcId, errno::*};
+use crate::broker::{Broker, BufferMap, Park, ProcEnv, ProcId, ReadSink, errno::*};
 use crate::sys;
 use crate::transport::*;
 use crate::uapi::flat_binder_object;
@@ -357,6 +357,51 @@ impl Client {
     }
 }
 
+/// A lane's reply side: where a parked read's result goes (ADR 0102). The
+/// thread that gives the guest thread work writes the reply into the lane
+/// and wakes the guest; the lane's broker thread is not woken.
+struct LaneSink {
+    base: *mut u8,
+    resp: Wake,
+}
+
+// SAFETY: the lane stays mapped and the event open until the lane's thread
+// unparks (`Broker::unpark`, under the broker's lock, before it returns);
+// `complete` is only called under that lock while the read is parked.
+unsafe impl Send for LaneSink {}
+// SAFETY: as above; `complete` writes the lane only while the guest waits
+// for it.
+unsafe impl Sync for LaneSink {}
+
+impl LaneSink {
+    /// Writes a reply into the lane (header and read stream).
+    fn write(&self, write_consumed: usize, read: Result<&[u8], i32>) {
+        let mut out = LaneHeader {
+            write_consumed: write_consumed as u64,
+            ..LaneHeader::default()
+        };
+        match read {
+            Ok(r) => {
+                let n = r.len().min(LANE_READ_MAX);
+                out.read_len = n as u64;
+                // SAFETY: the read area of the lane holds LANE_READ_MAX
+                // bytes; the broker wrote at most the read's capacity.
+                unsafe { core::ptr::copy_nonoverlapping(r.as_ptr(), self.base.add(LANE_READ), n) };
+            }
+            Err(e) => out.status = -e,
+        }
+        // SAFETY: the header at the start of the lane.
+        unsafe { self.base.cast::<LaneHeader>().write_volatile(out) };
+    }
+}
+
+impl ReadSink for LaneSink {
+    fn complete(&self, write_consumed: usize, read: Result<Vec<u8>, i32>) {
+        self.write(write_consumed, read.as_deref().map_err(|e| *e));
+        self.resp.post();
+    }
+}
+
 /// The broker thread of one guest thread.
 fn lane_loop(
     b: &Broker,
@@ -376,7 +421,27 @@ fn lane_loop(
             Wake::new(base, false, sys::raw(resp)),
         )
     };
-    let hot = Hot::default();
+    let sink = Arc::new(LaneSink { base, resp: respw });
+    serve_lane(b, id, tid, base, &reqw, &respw, &sink, quit);
+    // No parked read may complete into the lane once this thread is gone.
+    b.unpark(id, tid);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serve_lane(
+    b: &Broker,
+    id: ProcId,
+    tid: i32,
+    base: *mut u8,
+    reqw: &Wake,
+    respw: &Wake,
+    sink: &Arc<LaneSink>,
+    quit: &AtomicBool,
+) {
+    // The next request after an answered call comes as soon as the guest
+    // continues; after a parked read only once the guest got work. Each
+    // kind of wait has its own history (ADR 0102).
+    let (hot_done, hot_parked) = (SpinHistory::default(), SpinHistory::default());
     // A new lane starts at 0; the guest may already have posted.
     let mut seen = 0;
     let alive = || !quit.load(Ordering::SeqCst);
@@ -395,37 +460,29 @@ fn lane_loop(
         // SAFETY: inside the lane. The guest may write it concurrently
         // (only to hurt itself); the broker reads each value once.
         let write = unsafe { std::slice::from_raw_parts(base.add(LANE_WRITE), wl) };
-        let r = b.write_read(
+        let r = b.write_read_park(
             id,
             tid,
             write,
             cap,
             h.flags & LANE_FIRST_READ != 0,
             h.flags & LANE_NONBLOCK != 0,
+            sink.clone(),
         );
-        let mut out = LaneHeader::default();
-        match r {
-            Ok(r) => {
-                out.write_consumed = r.write_consumed as u64;
-                out.read_len = r.read.len() as u64;
-                // SAFETY: the read area of the lane holds `cap` bytes.
-                unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        r.read.as_ptr(),
-                        base.add(LANE_READ),
-                        r.read.len(),
-                    )
-                };
+        let waited = match r {
+            Ok(Park::Done(r)) => {
+                sink.write(r.write_consumed, Ok(&r.read));
+                hot_done.wait(|spin| respw.post_then_wait(reqw, seen, spin, 1000, &alive))
             }
             Err((e, consumed)) => {
-                out.status = -e;
-                out.write_consumed = consumed as u64;
+                sink.write(consumed, Err(e));
+                hot_done.wait(|spin| respw.post_then_wait(reqw, seen, spin, 1000, &alive))
             }
-        }
-        // SAFETY: the header at the start of the lane.
-        unsafe { base.cast::<LaneHeader>().write_volatile(out) };
-        hot.mark();
-        if !respw.post_then_wait(&reqw, seen, spin_budget(&hot), 1000, &alive) {
+            // The reply goes out when the thread gets work; the next
+            // request comes after it.
+            Ok(Park::Parked { .. }) => hot_parked.wait(|spin| reqw.wait(seen, spin, 1000, &alive)),
+        };
+        if !waited {
             return;
         }
     }

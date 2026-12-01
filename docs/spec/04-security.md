@@ -43,7 +43,7 @@ user or as administrator.
 
 | Android permission | AppContainer capability / mechanism |
 | --- | --- |
-| `INTERNET` | `internetClient` (and `privateNetworkClientServer` only if Android local network access is granted) |
+| `INTERNET` | `internetClient` and `privateNetworkClientServer` (internet and local network; see [Network access](#network-access)) |
 | `CAMERA` | Brokered by sysd: the app never opens the camera device itself |
 | `RECORD_AUDIO` | Brokered by sysd |
 | `ACCESS_*_LOCATION` | Brokered by sysd |
@@ -59,6 +59,42 @@ user or as administrator.
   ADR 0092).
 - GPU access: AppContainer processes can use D3D11; verify ANGLE and DComp
   under the container in spike S7.
+
+### Network access
+
+Verified on real container processes by
+`crates/andruna-sysd/tests/appcontainer_network.rs` (the probes go
+through lx's system call dispatch, the path guest code takes);
+[ADR 0100](../decisions/0100-network-access-follows-the-internet-permission.md),
+[ADR 0101](../decisions/0101-loopback-stays-within-the-package.md).
+
+- **`INTERNET`** gives `internetClient` and `privateNetworkClientServer`.
+  Android's separate local network permission is behind an aconfig flag
+  that is disabled in Andruna's build, so on Android `INTERNET` alone
+  reaches the local network; `ACCESS_LOCAL_NETWORK` alone gives nothing.
+  Name resolution (lx's resolver, ADR 0065), TCP, UDP and TLS work.
+- **Without `INTERNET`** lx gives Android's answers from the token: an
+  internet socket fails with `EACCES` at creation, and so does a
+  connection to `/dev/socket/dnsproxyd`; bionic's fallback resolves only
+  `localhost`, and Java reports `UnknownHostException` for other names.
+  Windows alone would drop UDP silently, so a receive would wait for its
+  timeout.
+- **The local network** is what Windows counts as private: the subnets of
+  networks the user marked Private (or Domain). On a Public network the
+  devices around the PC count as the internet: an app connects to them,
+  but they cannot connect to an app's servers.
+- **Loopback** works within a package: a process reaches its own
+  listening sockets and those of the package's other processes on
+  `127.0.0.1`, `::1` and the wildcard addresses. Loopback to or from
+  another package or a program outside any container is blocked by
+  Windows (the guest sees `ETIMEDOUT` after about a second). No package
+  gets a loopback exemption: it would open every local server on the PC
+  to every app.
+- **Listening sockets** need no firewall rule: an app listening on
+  `0.0.0.0` or `::` brings up no Windows Defender Firewall prompt;
+  inbound connections are decided by the container's capabilities.
+- Not verified yet: a network with the Private profile, and inbound
+  connections from another device.
 
 ### Warm processes and AppContainer
 

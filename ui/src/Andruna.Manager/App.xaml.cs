@@ -112,7 +112,7 @@ public partial class App : Application
         _runningMutex = new Mutex(false, $@"Local\Andruna.Manager.{SysdEndpoint.CurrentUserSid().Value}");
 
         _toasts = new ToastPresenter(Language);
-        _toasts.Invoked += (_, package) => _dispatcher.TryEnqueue(() => OpenFromNotification(package));
+        _toasts.Invoked += (_, arguments) => _dispatcher.TryEnqueue(() => OpenFromNotification(arguments));
         AppInstance.GetCurrent().Activated += (_, a) => _dispatcher.TryEnqueue(() => HandleActivation(a, redirected: true));
 
         HandleActivation(_activation, redirected: false);
@@ -160,7 +160,7 @@ public partial class App : Application
         switch (activation.Kind)
         {
             case ExtendedActivationKind.AppNotification when activation.Data is AppNotificationActivatedEventArgs n:
-                OpenFromNotification(NotificationBridge.PackageToOpen(n.Argument));
+                OpenFromNotification(n.Argument);
                 EnsureBridge();
                 ExitIfIdle();
                 break;
@@ -183,9 +183,11 @@ public partial class App : Application
         }
     }
 
-    private void OpenFromNotification(string? package)
+    /// <summary>A notification click: the app, at the activity its content intent starts (ADR 0096).</summary>
+    private void OpenFromNotification(string arguments)
     {
-        if (package is not null && !Launcher.TryOpen(package, null, out _))
+        if (NotificationBridge.TargetToOpen(arguments) is var (package, activity)
+            && !Launcher.TryOpen(package, activity, out _))
         {
             Show(new LaunchRequest("app", package));
         }

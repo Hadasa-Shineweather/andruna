@@ -51,6 +51,9 @@ policies.
 - Inside the AppContainer, Windows' resolver needs network access: without
   `internetClient` (ADR 0007, 0036) lookups of non-local names fail and the
   guest sees `EAI_NODATA`. Not yet verified inside a container.
+  (Amended by ADR 0100, 2026-12-01: verified in a container; a process
+  without `internetClient` cannot connect to the proxy at all, `EACCES`
+  as netd's socket gives an app without `INTERNET`.)
 - Unverified: the exact error values netd writes after `401` (bionic does
   not read them), and whether newer bionic versions send other commands.
   The command and answer layouts above were checked against the pinned

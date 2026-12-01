@@ -31,14 +31,23 @@
 //!
 //! # Network access in the AppContainer
 //!
-//! Apps run in an AppContainer (ADR 0007, 0036). Outbound connections need
-//! the `internetClient` capability (granted for `android.permission.INTERNET`),
-//! the local network `privateNetworkClientServer`. Without them Windows
-//! fails the operation (`WSAEACCES`, sometimes an unreachable network),
-//! and the guest sees that result: `EACCES` or `ENETUNREACH`. Windows also
-//! blocks loopback connections between an AppContainer and other processes
-//! unless a loopback exemption is configured; a guest connecting to a
-//! server outside its container on 127.0.0.1 sees the connection fail.
+//! Apps run in an AppContainer (ADR 0007, 0036) whose capabilities follow
+//! the package's permissions (ADR 0100): `android.permission.INTERNET`
+//! gives `internetClient` (the internet) and `privateNetworkClientServer`
+//! (the local network, both directions). lx reads the token once
+//! ([`network_allowed`]): in a container without `internetClient`, an
+//! internet socket fails with `EACCES` at creation and so does a
+//! connection to the resolver ([`dns`]), as Android refuses both to an
+//! app without `INTERNET`. Without this, Windows would let the socket be
+//! created and then fail TCP connections with `EACCES` but drop UDP
+//! datagrams silently, so a receive would wait for its timeout.
+//!
+//! Loopback follows Windows' AppContainer rules (ADR 0101): a process
+//! reaches listening sockets of its own package's processes on
+//! `127.0.0.1` and `::1`, but not those of other packages or of programs
+//! outside any container, and they cannot reach its listening sockets.
+//! Such a connection is dropped by Windows; the guest sees `ETIMEDOUT`
+//! after about a second (Windows' loopback retry), not `ECONNREFUSED`.
 //!
 //! # Deviations from Linux
 //!
@@ -1579,6 +1588,8 @@ fn check_args(domain: i32, ty: i32, protocol: i32) -> SysResult<(u16, i32, i32)>
         10 => AF_INET6,
         _ => return Err(Errno::EAFNOSUPPORT),
     };
+    // As Android's kernel, before the type and protocol are looked at.
+    check_access()?;
     let base = ty & SOCK_TYPE_MASK;
     let protocol = match (base, protocol) {
         (SOCK_STREAM, 0 | IPPROTO_TCP) => IPPROTO_TCP,
@@ -1623,6 +1634,27 @@ fn install(s: InetSocket, flags: i32) -> SysResult<i32> {
 pub fn socket(domain: i32, ty: i32, protocol: i32) -> SysResult<i32> {
     let (family, base, protocol) = check_args(domain, ty, protocol)?;
     install(new_socket(family, base, protocol)?, ty)
+}
+
+/// Whether this process may use the network as an app holding Android's
+/// `INTERNET` permission: always outside an AppContainer, and inside one
+/// when the token has the `internetClient` capability, which sysd grants
+/// for that permission (ADR 0100). Read once from the token, which cannot
+/// change while the process runs.
+pub fn network_allowed() -> bool {
+    static ALLOWED: OnceLock<bool> = OnceLock::new();
+    *ALLOWED.get_or_init(|| os::app_container_internet().unwrap_or(true))
+}
+
+/// `EACCES` unless [`network_allowed`]: what Android gives an app without
+/// `INTERNET` (it is not in the `inet` group) for an internet socket and
+/// for a connection to netd's resolver socket.
+pub fn check_access() -> SysResult<()> {
+    if network_allowed() {
+        Ok(())
+    } else {
+        Err(Errno::EACCES)
+    }
 }
 
 /// The internet socket behind `fd`, with its description.

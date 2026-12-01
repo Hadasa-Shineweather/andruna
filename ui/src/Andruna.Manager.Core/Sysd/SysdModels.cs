@@ -91,12 +91,29 @@ public sealed record MissingFunctionReport(ulong UpdatedMs, IReadOnlyList<Missin
     public override int GetHashCode() => UpdatedMs.GetHashCode();
 }
 
+/// <summary>PNG bytes, compared by content.</summary>
+public sealed record PngImage(byte[] Bytes)
+{
+    public bool Equals(PngImage? other) => other is not null && Bytes.AsSpan().SequenceEqual(other.Bytes);
+
+    public override int GetHashCode() => Bytes.Length;
+}
+
 /// <summary>An event from the sysd event stream (0x8010).</summary>
 public abstract record SysdEvent(ulong Seq, ulong TimeMs)
 {
-    /// <summary>An app posted or updated a notification (type 1).</summary>
-    public sealed record NotificationPosted(ulong Seq, ulong TimeMs, string Package, int Id, string Tag, string Channel, string Title, string Text)
-        : SysdEvent(Seq, TimeMs);
+    /// <summary>
+    /// An app posted or updated a notification (type 1). <paramref name="Importance"/>
+    /// is the channel's (Android's IMPORTANCE_*, 3 when sysd did not send it),
+    /// <paramref name="Activity"/> the activity the click opens (empty: the
+    /// launcher activity), <paramref name="Icon"/> the small icon (ADR 0096).
+    /// </summary>
+    public sealed record NotificationPosted(ulong Seq, ulong TimeMs, string Package, int Id, string Tag, string Channel, string Title, string Text,
+        byte Importance = NotificationPosted.DefaultImportance, string Activity = "", PngImage? Icon = null)
+        : SysdEvent(Seq, TimeMs)
+    {
+        public const byte DefaultImportance = 3;
+    }
 
     /// <summary>An app cancelled a notification (type 2).</summary>
     public sealed record NotificationRemoved(ulong Seq, ulong TimeMs, string Package, int Id, string Tag) : SysdEvent(Seq, TimeMs);

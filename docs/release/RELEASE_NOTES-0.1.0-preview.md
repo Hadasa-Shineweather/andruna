@@ -1,7 +1,8 @@
 # Andruna 0.1.0 preview: release notes (draft)
 
-**Draft.** Not released. Numbers and links are from main at `6dc56d1`
-(2026-11-29) and must be checked again on the release build
+**Draft.** Not released. Numbers and links are from main at `7327c0c`
+(2026-12-01); the installer numbers are from the CI run of 2026-11-29.
+All must be checked again on the release build
 ([checklist](preview-checklist.md)).
 
 The first public preview of Andruna, which is being built to run Android
@@ -40,9 +41,11 @@ run it.
 - **Windows integration.** Each app gets a Start menu entry with its own
   icon and an entry in Windows "Installed apps".
 - **Isolation.** Every app process runs in its own Windows AppContainer,
-  with access only to its own data folder.
+  with access only to its own data folder. An app reaches the network
+  only if it has Android's Internet permission, and never reaches other
+  programs on your PC through it.
 - **The Andruna app.** Library, app page, Diagnostics (crashes, missing
-  functions, logs, problem report) and Settings, in English and Hebrew
+  functions, logs, problem report, how app keys are protected) and Settings, in English and Hebrew
   (right to left), light and dark.
 - **Problem reports.** A `.zip` with a summary and the logs, no app data.
   Crash lines are resolved against symbol archives kept for each release.
@@ -58,6 +61,12 @@ run it.
 - No sound, camera, location, sensors, Bluetooth or web views.
 - No automatic updates. Install a newer version over this one.
 
+In development builds, a test app's activity already starts without a
+window, with Android's system services in their own isolated process, and
+Android's notification, clipboard and file picker services run on Andruna's Windows
+side. None of that is in this preview, which does not include the Android
+framework.
+
 The full list: [What works and what does not yet](../user/en/status.md).
 
 ## Tested on
@@ -70,6 +79,12 @@ The full list: [What works and what does not yet](../user/en/status.md).
 
 Install of the whole product: 15 to 30 s in CI; installed size 358 MB (x64)
 and 371 MB (ARM64). Installing a 7 MB app with compilation: about 1 s.
+
+Memory: Andruna's service uses about 45 MB of private memory while it
+runs. In a development build with the Android framework, Android's system
+services and one test app without a window used about 390 MB. We suggest
+8 GB of RAM at least and 16 GB for several apps (x64, one app; apps with
+windows are not measured yet). See [System requirements](../user/en/requirements.md).
 
 ## Known issues
 
@@ -95,4 +110,7 @@ Third-party notices.
 <!-- Sources: docs/plan/phase4/e2e.md (all numbers, CI run 46259222311, steps
 1 to 9, "Not done / not verified"); docs/plan/phase2/pkg.md; installer/README.md;
 ui/README.md; docs/plan/phase3/app-sweep.md; roadmap phases 5 to 8;
-docs/user/en/status.md. -->
+docs/user/en/status.md. Network: ADR 0100, 0101. Key protection:
+docs/plan/phase4/keystore.md. Development builds:
+docs/plan/phase2/headless-activity.md, docs/plan/phase4/clipboard-and-files.md
+"The Java side". Memory: docs/plan/phase4/memory.md. -->

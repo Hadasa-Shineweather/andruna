@@ -375,6 +375,24 @@ public static class SysdWire
         }
     }
 
+    /// <summary>
+    /// A NotificationPosted body: six fields, then importance, activity and
+    /// icon when the encoder wrote them (ADR 0096).
+    /// </summary>
+    private static SysdEvent.NotificationPosted ReadNotification(ref Reader body, ulong seq, ulong time)
+    {
+        var n = new SysdEvent.NotificationPosted(seq, time, body.Str(), body.I32(), body.Str(), body.Str(), body.Str(), body.Str());
+        if (body.AtEnd)
+        {
+            return n;
+        }
+
+        var importance = body.U8();
+        var activity = body.Str();
+        var icon = body.Bytes();
+        return n with { Importance = importance, Activity = activity, Icon = icon.Length > 0 ? new PngImage(icon) : null };
+    }
+
     private ref struct Reader(ReadOnlySpan<byte> bytes)
     {
         private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
@@ -496,8 +514,7 @@ public static class SysdWire
                 var body = new Reader(Take((int)Math.Min(U32(), (uint)int.MaxValue)));
                 SysdEvent e = type switch
                 {
-                    EventType.NotificationPosted => new SysdEvent.NotificationPosted(
-                        seq, time, body.Str(), body.I32(), body.Str(), body.Str(), body.Str(), body.Str()),
+                    EventType.NotificationPosted => ReadNotification(ref body, seq, time),
                     EventType.NotificationRemoved => new SysdEvent.NotificationRemoved(seq, time, body.Str(), body.I32(), body.Str()),
                     EventType.AppCrashed => new SysdEvent.AppCrashed(seq, time, body.Str(), body.U32(), body.U32(), body.Str()),
                     _ => new SysdEvent.Unknown(seq, time, type),
@@ -566,6 +583,11 @@ public static class SysdWire
 
             return d;
         }
+
+        public readonly bool AtEnd => _rest.IsEmpty;
+
+        /// <summary>Bytes: a u32 length, then the bytes.</summary>
+        public byte[] Bytes() => Take(checked((int)Math.Min(U32(), (uint)int.MaxValue))).ToArray();
 
         public readonly void End()
         {

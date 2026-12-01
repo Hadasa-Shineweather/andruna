@@ -57,7 +57,19 @@ pub struct Notification {
     pub channel: String,
     pub title: String,
     pub text: String,
+    /// The channel's importance, Android's `IMPORTANCE_*` (0 none to 5
+    /// max; 3 default). Older encoders do not write it: 3.
+    pub importance: u8,
+    /// The activity the content intent starts (a class name), empty for
+    /// the app's launcher activity.
+    pub activity: String,
+    /// The small icon as a PNG, empty when the system server sent none.
+    pub icon_png: Vec<u8>,
 }
+
+/// Importance of a notification whose encoder did not send one
+/// (`IMPORTANCE_DEFAULT`).
+pub const DEFAULT_IMPORTANCE: u8 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EventKind {
@@ -145,6 +157,11 @@ pub(super) fn write_event(w: &mut Writer, e: &Event) {
             body.str(&n.channel);
             body.str(&n.title);
             body.str(&n.text);
+            // Added after the first six fields; readers take them when the
+            // body has them.
+            body.u8(n.importance);
+            body.str(&n.activity);
+            body.bytes(&n.icon_png);
             event_type::NOTIFICATION_POSTED
         }
         EventKind::NotificationRemoved { package, id, tag } => {
@@ -189,14 +206,25 @@ pub(super) fn read_events(r: &mut Reader<'_>) -> Result<Vec<Event>, DecodeError>
         let len = r.u32()? as usize;
         let mut b = Reader(r.take(len)?);
         let kind = match ty {
-            event_type::NOTIFICATION_POSTED => EventKind::NotificationPosted(Notification {
-                package: b.str()?,
-                id: b.i32()?,
-                tag: b.str()?,
-                channel: b.str()?,
-                title: b.str()?,
-                text: b.str()?,
-            }),
+            event_type::NOTIFICATION_POSTED => {
+                let mut n = Notification {
+                    package: b.str()?,
+                    id: b.i32()?,
+                    tag: b.str()?,
+                    channel: b.str()?,
+                    title: b.str()?,
+                    text: b.str()?,
+                    importance: DEFAULT_IMPORTANCE,
+                    activity: String::new(),
+                    icon_png: Vec::new(),
+                };
+                if !b.0.is_empty() {
+                    n.importance = b.u8()?;
+                    n.activity = b.str()?;
+                    n.icon_png = b.bytes()?;
+                }
+                EventKind::NotificationPosted(n)
+            }
             event_type::NOTIFICATION_REMOVED => EventKind::NotificationRemoved {
                 package: b.str()?,
                 id: b.i32()?,
@@ -224,6 +252,33 @@ mod tests {
     use super::super::{Request, Response};
     use super::*;
 
+    /// A NotificationPosted body of an encoder from before the importance,
+    /// activity and icon fields still decodes, with their defaults.
+    #[test]
+    fn notification_without_the_later_fields() {
+        let mut body = Writer(Vec::new());
+        body.str("com.example.chat");
+        body.i32(3);
+        body.str("");
+        body.str("messages");
+        body.str("title");
+        body.str("text");
+        let mut w = Writer(Vec::new());
+        w.u32(1);
+        w.u64(9);
+        w.u64(10);
+        w.u16(event_type::NOTIFICATION_POSTED);
+        w.u32(body.0.len() as u32);
+        w.0.extend_from_slice(&body.0);
+        let events = read_events(&mut Reader(&w.0)).unwrap();
+        let EventKind::NotificationPosted(n) = &events[0].kind else {
+            panic!("{events:?}");
+        };
+        assert_eq!(n.importance, DEFAULT_IMPORTANCE);
+        assert!(n.activity.is_empty() && n.icon_png.is_empty());
+        assert_eq!(n.title, "title");
+    }
+
     fn sample_events() -> Vec<Event> {
         vec![
             Event {
@@ -236,6 +291,9 @@ mod tests {
                     channel: "messages".into(),
                     title: "\u{5e9}\u{5dc}\u{5d5}\u{5dd}".into(),
                     text: "hi".into(),
+                    importance: 4,
+                    activity: "com.example.chat.MainActivity".into(),
+                    icon_png: vec![0x89, b'P', b'N', b'G'],
                 }),
             },
             Event {

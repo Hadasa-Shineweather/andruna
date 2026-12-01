@@ -57,6 +57,7 @@ INTERFACES = [
     "android.net.IConnectivityManager",
     "android.content.IClipboard",
     "android.app.IUriGrantsManager",
+    "android.app.INotificationManager",
 ]
 # The phase 1 outputs (d8 and the boot jars); ANDRUNA_S1_OUT points to
 # another checkout's out/s1.
@@ -120,7 +121,10 @@ def sourcepath_from(javac_args):
 
 HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/BrokerCodec.java"],
                ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-broker.txt"),
-              ("org.andruna.server.ObserverMatchTest", ["org/andruna/server/ObserverMatch.java"], "")]
+              ("org.andruna.server.ObserverMatchTest", ["org/andruna/server/ObserverMatch.java"], ""),
+              ("org.andruna.server.NotificationCodecTest",
+               ["org/andruna/server/NotificationCodec.java"],
+               ROOT / "crates" / "andruna-sysd" / "tests" / "golden" / "v1-notify.txt")]
 
 
 def host_tests(out):

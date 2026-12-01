@@ -101,7 +101,12 @@ fn open(_flags: u32) -> SysResult<Box<dyn FileOps>> {
 /// One lane of this process (one per guest thread).
 struct Lane {
     view: *mut u8,
-    hot: Hot,
+    /// Waits of calls that write commands (a transaction waits for its
+    /// reply, a reply for its BR_TRANSACTION_COMPLETE) and of plain reads
+    /// (a looper waiting for work): their lengths differ, so each kind has
+    /// its own history (ADR 0102).
+    hot_write: SpinHistory,
+    hot_read: SpinHistory,
     _section: OwnedHandle,
     req: OwnedHandle,
     resp: OwnedHandle,
@@ -181,7 +186,8 @@ impl Conn {
         let view = sys::map_view(&section, LANE_SIZE).map_err(|_| Errno::ENOMEM)?;
         let l = Arc::new(Lane {
             view,
-            hot: Hot::default(),
+            hot_write: SpinHistory::default(),
+            hot_read: SpinHistory::default(),
             _section: section,
             req,
             resp,
@@ -260,10 +266,14 @@ impl Conn {
             });
         }
         let alive = || self.broker_alive();
-        if !reqw.post_then_wait(&respw, seen, spin_budget(&lane.hot), 2000, &alive) {
+        let hot = if packed.bytes.is_empty() {
+            &lane.hot_read
+        } else {
+            &lane.hot_write
+        };
+        if !hot.wait(|spin| reqw.post_then_wait(&respw, seen, spin, 2000, &alive)) {
             return Err(Errno::EIO);
         }
-        lane.hot.mark();
         // SAFETY: the broker thread wrote the reply and is waiting again.
         let h = unsafe { base.cast::<LaneHeader>().read_volatile() };
         bwr.write_consumed += packed.original_consumed(h.write_consumed as usize) as u64;
