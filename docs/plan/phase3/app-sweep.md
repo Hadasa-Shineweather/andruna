@@ -31,7 +31,7 @@ harness downloads them.
 | Diary | `org.billthefarmer.diary` | 1.105 | GPL-3.0-only | 21/28 | dialogs (date picker), text input, WebView, settings |
 | FOSDEM Companion | `be.digitalia.fosdem` | 2.3.0 | Apache-2.0 | 23/36 | networking, lists, tabs, search |
 | Currency | `org.billthefarmer.currency` | 1.58 | GPL-3.0-only | 21/35 | networking, lists, numeric input, dialogs |
-| Stopwatch | `com.github.muellerma.stopwatch` | 1.7 | Apache-2.0 | 24/33 | timer, frame pacing, notifications |
+| Giant Stopwatch | `omegacentauri.mobi.simplestopwatch` | 1.31 | MIT | 4/29 | timer, frame pacing, settings |
 | Teyin | `com.rama.teyin` | 2026.8 | GPL-3.0-or-later | 21/37 | file manager, lists, all-files access |
 
 Notes: Currency carries F-Droid's NonFreeNet anti-feature (the rates come
