@@ -54,6 +54,7 @@ public final class SystemServer {
         s.put(ActivityManagerService.NAME, am);
         s.put(NotificationManagerService.NAME,
                 new NotificationManagerService(control, packages, am.intentSenders()));
+        s.put(AlarmManagerService.NAME, new AlarmManagerService(control, packages));
         return s;
     }
 

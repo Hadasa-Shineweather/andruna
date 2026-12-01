@@ -7,7 +7,9 @@ import android.app.IActivityManager;
 import android.app.IApplicationThread;
 import android.content.ComponentName;
 import android.content.IIntentSender;
+import android.content.IIntentReceiver;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.FeatureInfo;
@@ -46,8 +48,11 @@ import java.util.Map;
  * as for an authority nothing provides), refContentProvider,
  * removeContentProvider, checkPermission, handleApplicationCrash (logged; the
  * app's handler then ends its process), handleApplicationWtf (not fatal),
- * getCurrentUserId, setRenderThread. Other methods: Android's unsupported
- * path.
+ * getCurrentUserId, setRenderThread; broadcasts (registerReceiver,
+ * unregisterReceiver, broadcastIntent, finishReceiver: {@link Broadcasts})
+ * and pending intents (getIntentSender, cancelIntentSender,
+ * sendIntentSender: {@link IntentSenders}), ADR 0104. Other methods:
+ * Android's unsupported path.
  */
 public final class ActivityManagerService extends UnsupportedIActivityManager {
     public static final String NAME = "activity";
@@ -61,6 +66,14 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     private final Coverage mCoverage;
     private final FileDescriptor mSharedMemoryFd;
     private final IntentSenders mIntentSenders = new IntentSenders();
+    /** The attached app processes, by package (one process per package). */
+    private final Map<String, Broadcasts.Proc> mProcs = new HashMap<>();
+    private final Broadcasts mBroadcasts;
+    /**
+     * Activity intents of pending intents waiting for their package's
+     * process, which sysd starts (ADR 0104), by package.
+     */
+    private final Map<String, Intent> mPendingStarts = new HashMap<>();
 
     public ActivityManagerService(Control control, Packages packages,
             ActivityTaskManagerService atm, SettingsProvider settings) {
@@ -69,6 +82,35 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         mPackages = packages;
         mAtm = atm;
         mSettings = settings;
+        mBroadcasts = new Broadcasts(packages, new Broadcasts.Processes() {
+            @Override
+            public Broadcasts.Proc running(String packageName) {
+                synchronized (mProcs) {
+                    return mProcs.get(packageName);
+                }
+            }
+
+            @Override
+            public java.util.List<Broadcasts.Proc> all() {
+                synchronized (mProcs) {
+                    return new java.util.ArrayList<>(mProcs.values());
+                }
+            }
+        });
+        mIntentSenders.setTargets(new IntentSenders.Targets() {
+            @Override
+            public int broadcast(IntentSenders.Sender s, Intent intent, String resolvedType,
+                    IIntentReceiver resultTo, String requiredPermission) {
+                return mBroadcasts.send(intent, resolvedType, resultTo, 0, null, null,
+                        requiredPermission != null ? new String[] {requiredPermission} : null,
+                        false, s.uid, s.packageName);
+            }
+
+            @Override
+            public int startActivity(IntentSenders.Sender s, Intent intent) {
+                return startPendingActivity(s.packageName, intent);
+            }
+        });
         mCoverage = new Coverage(NAME, getClass(), IActivityManager.Stub.class);
         // The shared memory every app maps read-only in bindApplication: the
         // system features cache (no features are declared yet) and the
@@ -142,6 +184,148 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     }
 
     @Override
+    public int sendIntentSender(IApplicationThread caller, IIntentSender target,
+            IBinder allowlistToken, int code, Intent intent, String resolvedType,
+            IIntentReceiver finishedReceiver, String requiredPermission, Bundle options) {
+        IntentSenders.Sender s = IntentSenders.of(target);
+        if (s == null) {
+            // Another process's token: not one of ours (none exist).
+            return ActivityManager.START_CANCELED;
+        }
+        long ident = Binder.clearCallingIdentity();
+        try {
+            return s.dispatch(code, intent, resolvedType, finishedReceiver, requiredPermission);
+        } finally {
+            Binder.restoreCallingIdentity(ident);
+        }
+    }
+
+    /**
+     * Starts the activity of a pending intent: in its package's running
+     * process, or through sysd's start path, which starts the process; the
+     * activity then gets this intent when the process attaches (ADR 0104).
+     */
+    int startPendingActivity(String creator, Intent intent) {
+        String pkg = intent.getComponent() != null ? intent.getComponent().getPackageName()
+                : intent.getPackage() != null ? intent.getPackage() : creator;
+        ComponentName cn = mPackages.resolveIntent(pkg, intent, null);
+        ActivityInfo info = cn != null ? mPackages.activityInfo(cn, 0) : null;
+        if (info == null) {
+            Slog.w(TAG, "pending intent " + intent + " of " + creator + ": no activity");
+            return ActivityManager.START_INTENT_NOT_RESOLVED;
+        }
+        Broadcasts.Proc p;
+        synchronized (mProcs) {
+            p = mProcs.get(pkg);
+        }
+        if (p != null) {
+            try {
+                mAtm.launch(p.app, info, p.pid, p.uid, intent);
+                return ActivityManager.START_SUCCESS;
+            } catch (RemoteException e) {
+                Slog.w(TAG, "process of " + pkg + " is gone");
+            }
+        }
+        synchronized (mPendingStarts) {
+            mPendingStarts.put(pkg, new Intent(intent).setComponent(cn));
+        }
+        Control.reply("start " + pkg + " " + cn.getClassName());
+        return ActivityManager.START_SUCCESS;
+    }
+
+    // --- broadcasts (ADR 0104) --------------------------------------------------
+
+    private Broadcasts.Proc procOf(IApplicationThread caller, String callerPackage, int uid) {
+        synchronized (mProcs) {
+            for (Broadcasts.Proc p : mProcs.values()) {
+                if (caller != null && p.app.asBinder() == caller.asBinder()) {
+                    return p;
+                }
+            }
+        }
+        throw new SecurityException("uid " + uid + " (" + callerPackage
+                + ") is not an attached app process");
+    }
+
+    @Override
+    public Intent registerReceiverWithFeature(IApplicationThread caller, String callerPackage,
+            String callingFeatureId, String receiverId, IIntentReceiver receiver,
+            IntentFilter filter, String requiredPermission, int userId, int flags) {
+        int uid = Binder.getCallingUid();
+        Callers.checkPackage(mControl, uid, callerPackage);
+        return mBroadcasts.register(procOf(caller, callerPackage, uid), receiver, filter,
+                requiredPermission, flags);
+    }
+
+    @Override
+    public Intent registerReceiver(IApplicationThread caller, String callerPackage,
+            IIntentReceiver receiver, IntentFilter filter, String requiredPermission, int userId,
+            int flags) {
+        return registerReceiverWithFeature(caller, callerPackage, null, null, receiver, filter,
+                requiredPermission, userId, flags);
+    }
+
+    @Override
+    public void unregisterReceiver(IIntentReceiver receiver) {
+        mBroadcasts.unregister(receiver);
+    }
+
+    @Override
+    public int broadcastIntentWithFeature(IApplicationThread caller, String callingFeatureId,
+            Intent intent, String resolvedType, IIntentReceiver resultTo, int resultCode,
+            String resultData, Bundle map, String[] requiredPermissions,
+            String[] excludedPermissions, String[] excludedPackages, int appOp, Bundle options,
+            boolean serialized, boolean sticky, int userId) {
+        int uid = Binder.getCallingUid();
+        if (sticky) {
+            // Sticky broadcasts need BROADCAST_STICKY and are not kept here.
+            Missing.count(uid, NAME + ".broadcastIntent.sticky");
+        }
+        String sender = senderPackage(caller, uid);
+        long ident = Binder.clearCallingIdentity();
+        try {
+            return mBroadcasts.send(intent, resolvedType, resultTo, resultCode, resultData, map,
+                    requiredPermissions, serialized, uid, sender);
+        } finally {
+            Binder.restoreCallingIdentity(ident);
+        }
+    }
+
+    @Override
+    public int broadcastIntent(IApplicationThread caller, Intent intent, String resolvedType,
+            IIntentReceiver resultTo, int resultCode, String resultData, Bundle map,
+            String[] requiredPermissions, int appOp, Bundle options, boolean serialized,
+            boolean sticky, int userId) {
+        return broadcastIntentWithFeature(caller, null, intent, resolvedType, resultTo,
+                resultCode, resultData, map, requiredPermissions, null, null, appOp, options,
+                serialized, sticky, userId);
+    }
+
+    @Override
+    public void finishReceiver(IBinder who, int resultCode, String resultData, Bundle map,
+            boolean abortBroadcast, int flags) {
+        mBroadcasts.finish(who, resultCode, resultData, map, abortBroadcast);
+    }
+
+    private String senderPackage(IApplicationThread caller, int uid) {
+        if (caller != null) {
+            synchronized (mProcs) {
+                for (Broadcasts.Proc p : mProcs.values()) {
+                    if (p.app.asBinder() == caller.asBinder()) {
+                        return p.packageName;
+                    }
+                }
+            }
+        }
+        return uid < android.os.Process.FIRST_APPLICATION_UID ? Packages.FRAMEWORK : null;
+    }
+
+    /** The broadcasts, for the alarm service and tests. */
+    public Broadcasts broadcasts() {
+        return mBroadcasts;
+    }
+
+    @Override
     public boolean onTransact(int code, Parcel data, Parcel reply, int flags)
             throws RemoteException {
         if (mCoverage.unsupported(code)) {
@@ -177,6 +361,18 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 return;
             }
             Control.reply("attached " + l.packageName + " " + pid + " " + startSeq);
+            Broadcasts.Proc proc = new Broadcasts.Proc(l.packageName, app, pid, uid);
+            synchronized (mProcs) {
+                mProcs.put(l.packageName, proc);
+            }
+            app.asBinder().linkToDeath(() -> processDied(proc), 0);
+            Intent started;
+            synchronized (mPendingStarts) {
+                started = mPendingStarts.remove(l.packageName);
+            }
+            if (started != null && !started.getComponent().equals(cn)) {
+                started = null;
+            }
             app.bindApplication(ai.processName, ai,
                     null /* sdkSandboxClientAppVolumeUuid */, null /* sdkSandboxClientAppPackage */,
                     false /* isSdkInSandbox */,
@@ -196,9 +392,23 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             // Launched right after the bind, as with
             // expediteActivityLaunchOnColdStart: both are one-way calls to
             // the same thread, delivered in order.
-            mAtm.launch(app, target, pid, uid);
+            mAtm.launch(app, target, pid, uid, started);
         } finally {
             Binder.restoreCallingIdentity(ident);
+        }
+    }
+
+    private void processDied(Broadcasts.Proc proc) {
+        synchronized (mProcs) {
+            mProcs.remove(proc.packageName, proc);
+        }
+        mBroadcasts.processDied(proc);
+    }
+
+    /** The attached process of {@code packageName}, or null. */
+    public Broadcasts.Proc process(String packageName) {
+        synchronized (mProcs) {
+            return mProcs.get(packageName);
         }
     }
 

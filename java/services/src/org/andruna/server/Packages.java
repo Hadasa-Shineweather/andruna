@@ -170,6 +170,30 @@ public final class Packages {
     }
 
     /**
+     * The activity of {@code pkg} an intent starts: its component, or the
+     * first activity whose filter matches; null when none does.
+     */
+    public ComponentName resolveIntent(String pkg, Intent intent, String resolvedType) {
+        ComponentName cn = intent.getComponent();
+        if (cn != null) {
+            return cn.getPackageName().equals(pkg) && activityInfo(cn, 0) != null ? cn : null;
+        }
+        PackageParser.Package p = get(pkg);
+        if (p == null) {
+            return null;
+        }
+        for (PackageParser.Activity a : p.activities) {
+            for (PackageParser.ActivityIntentInfo f : a.intents) {
+                if (f.match(intent.getAction(), resolvedType, intent.getScheme(),
+                        intent.getData(), intent.getCategories(), "AndrunaPackages") >= 0) {
+                    return new ComponentName(pkg, a.info.name);
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
      * The activity {@code name} names in {@code pkg} ({@code .Main},
      * {@code Main} or a full class name), or its launcher activity
      * (MAIN/LAUNCHER) when {@code name} is null.

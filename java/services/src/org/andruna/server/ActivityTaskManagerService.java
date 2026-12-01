@@ -225,6 +225,16 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      */
     public void launch(IApplicationThread app, ActivityInfo info, int pid, int uid)
             throws RemoteException {
+        launch(app, info, pid, uid, null);
+    }
+
+    /**
+     * {@link #launch(IApplicationThread, ActivityInfo, int, int)} with the
+     * intent the activity gets ({@code getIntent()}): a pending intent's
+     * (ADR 0104); null for the launcher intent.
+     */
+    public void launch(IApplicationThread app, ActivityInfo info, int pid, int uid,
+            Intent started) throws RemoteException {
         ComponentName cn = new ComponentName(info.packageName, info.name);
         ActivityRecord r = new ActivityRecord(cn, info, pid, uid, app);
         // The window takes the activity's attributes first, so the activity
@@ -241,10 +251,12 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             mActivities.put(r.token, r);
             mProcessConfig.put(app.asBinder(), global);
         }
-        Intent intent = new Intent(Intent.ACTION_MAIN)
-                .addCategory(Intent.CATEGORY_LAUNCHER)
-                .setComponent(cn)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Intent intent = started != null
+                ? new Intent(started).setComponent(cn).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                : new Intent(Intent.ACTION_MAIN)
+                        .addCategory(Intent.CATEGORY_LAUNCHER)
+                        .setComponent(cn)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         LaunchActivityItem launch = new LaunchActivityItem(r.token, intent,
                 System.identityHashCode(r), info, global, override,
                 0 /* deviceId */, null /* referrer */, null /* voiceInteractor */,

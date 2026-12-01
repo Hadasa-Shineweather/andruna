@@ -418,6 +418,27 @@ impl Supervisor {
                     .show_toast(package, text, Duration::from_millis(ms as u64));
             }
         }));
+        // Pending intents that start an activity of a package whose
+        // process is not running (ADR 0104) take the user's start path. It
+        // runs on its own thread: a start waits for the system server,
+        // whose output thread this is.
+        let me = Arc::downgrade(self);
+        server.set_start_handler(Box::new(move |package, activity| {
+            let (me, package, activity) = (me.clone(), package.to_string(), activity.to_string());
+            let _ = std::thread::Builder::new()
+                .name("pending-start".into())
+                .spawn(move || {
+                    if let Some(sup) = me.upgrade()
+                        && let Err(e) = sup.start_activity(&package, &activity)
+                    {
+                        warn!(
+                            "pending_intent_start_failed",
+                            package = package,
+                            error = e.message
+                        );
+                    }
+                });
+        }));
         let lines = server.clone();
         let t = Instant::now();
         let fs = FrameworkStart {

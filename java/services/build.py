@@ -55,6 +55,7 @@ INTERFACES = [
     "android.content.IClipboard",
     "android.app.IUriGrantsManager",
     "android.app.INotificationManager",
+    "android.app.IAlarmManager",
 ]
 # The phase 1 outputs (d8 and the boot jars); ANDRUNA_S1_OUT points to
 # another checkout's out/s1.
@@ -120,7 +121,10 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-broker.txt"),
               ("org.andruna.server.NotificationCodecTest",
                ["org/andruna/server/NotificationCodec.java"],
-               ROOT / "crates" / "andruna-sysd" / "tests" / "golden" / "v1-notify.txt")]
+               ROOT / "crates" / "andruna-sysd" / "tests" / "golden" / "v1-notify.txt"),
+              ("org.andruna.server.AlarmQueueTest",
+               ["org/andruna/server/AlarmQueue.java", "org/andruna/server/ExactAlarms.java"],
+               None)]
 
 
 def host_tests(out):
@@ -132,7 +136,7 @@ def host_tests(out):
         test = HERE / "test" / (cls.replace(".", "/") + ".java")
         run(["javac", "-encoding", "UTF-8", "--release", "21", "-d", out, test,
              *[HERE / "src" / s for s in srcs]])
-        run(["java", "-cp", out, cls, arg])
+        run(["java", "-cp", out, cls, *([arg] if arg else [])])
 
 
 def main():
