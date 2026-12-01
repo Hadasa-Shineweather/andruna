@@ -275,7 +275,7 @@ jobs:
           cargo test -p andruna-sysd --release --test window_activity -- --nocapture *>&1 |
             ForEach-Object { "$_" } | Tee-Object out/window-activity/test.txt
           $code = $LASTEXITCODE
-          Get-ChildItem target/release/tmp -Recurse -Include sysd.log, window.png -ErrorAction SilentlyContinue |
+          Get-ChildItem target/tmp -Recurse -Include sysd.log, window.png -ErrorAction SilentlyContinue |
             Copy-Item -Destination out/window-activity
           "``````text" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
           Get-Content out/window-activity/test.txt | Select-String '^test |test result|window activity:|reference|panicked' |
