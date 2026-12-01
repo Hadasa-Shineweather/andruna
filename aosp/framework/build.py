@@ -505,6 +505,157 @@ def gen_systemfeatures(gen, java_files):
     return out
 
 
+CACHED_DEFAULTS = re.compile(r"@CachedPropertyDefaults\s*(\(([^)]*)\))?\s*"
+                             r"(?:@[\w.]+(?:\([^)]*\))?\s*)*"
+                             r"(?:public\s+|final\s+|abstract\s+)*class\s+(\w+)")
+CACHED_METHOD = re.compile(r"@CachedProperty\s*(\(([^)]*)\))?\s*"
+                           r"((?:@[\w.]+(?:\([^)]*\))?\s*|public\s+|private\s+|protected\s+|"
+                           r"static\s+|final\s+|synchronized\s+)*)"
+                           r"([\w.<>\[\], ?]+?)\s+(\w+)\s*\(([^)]*)\)")
+
+
+def annotation_args(text):
+    """{name: raw value} of an annotation's arguments (no nested parentheses)."""
+    args = {}
+    for m in re.finditer(r"(\w+)\s*=\s*(\"[^\"]*\"|\{[^}]*\}|[^,]+)", text or ""):
+        args[m.group(1)] = m.group(2).strip()
+    return args
+
+
+def strip_type_annotations(t):
+    return re.sub(r"@[\w.]+(?:\([^)]*\))?\s*", "", t).strip()
+
+
+def gen_cachedproperty(gen, java_files):
+    """CachedPropertyProcessor's output (an annotation processor of the
+    framework build, tools/processors/property_cache): for each class
+    annotated @CachedPropertyDefaults, <Class>Cache with one IpcDataCache
+    per @CachedProperty method, its getters and its invalidation. Without it
+    the repair step leaves UserManager without its constructor."""
+    out = gen / "cachedproperty"
+    if out.is_dir():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    prim = {"int": "Integer", "boolean": "Boolean", "long": "Long", "float": "Float",
+            "double": "Double", "byte": "Byte", "short": "Short", "char": "Character"}
+    made = []
+    for f in java_files:
+        text = Path(f).read_text(encoding="utf-8", errors="replace")
+        if "@CachedPropertyDefaults" not in text:
+            continue
+        cm = CACHED_DEFAULTS.search(text)
+        if not cm:
+            continue
+        pkg = package_of(Path(f))
+        cls = cm.group(3)
+        defaults = annotation_args(cm.group(2))
+        class_module = defaults.get("module", '"system_server"').strip('"')
+        class_max = int(defaults.get("max", "32"))
+        gen_name = defaults.get("name", '""').strip('"') or cls + "Cache"
+        imports = {m.group(1).rsplit(".", 1)[1]: m.group(1)
+                   for m in re.finditer(r"^\s*import\s+([\w.]+)\s*;", text, re.M)}
+        nested = set(re.findall(r"\b(?:class|interface|record|enum)\s+(\w+)", text)) - {cls}
+
+        def qualify(t):
+            def one(m):
+                n = m.group(0)
+                if n in nested:
+                    return f"{pkg}.{cls}.{n}"
+                return imports.get(n, n)
+            return re.sub(r"(?<![\w.])[A-Z]\w*", one, t)
+
+        def boxed(t):
+            return "java.lang." + prim[t] if t in prim else qualify(t)
+
+        body, inits = [], []
+        for m in CACHED_METHOD.finditer(text):
+            a = annotation_args(m.group(2))
+            mods = a.get("mods", "{CacheModifier.STATIC}")
+            static = "STATIC" in mods
+            st = "static " if static else ""
+            ret = boxed(strip_type_annotations(m.group(4)))
+            name = m.group(5)
+            params = [p for p in re.split(r",(?![^<]*>)", m.group(6)) if p.strip()]
+            if name.startswith("get"):
+                prop = name[3:]
+            elif name.startswith("is"):
+                prop = name[2:]
+            else:
+                prop = name[0].upper() + name[1:]
+            api = a.get("api", '""').strip('"') or re.sub(
+                r"(?<!^)(?=[A-Z])", "_", cls + prop).lower()
+            module = a.get("module", '""').strip('"') or class_module
+            size = int(a.get("max", "-1"))
+            size = class_max if size == -1 else size
+            nulls = a.get("cacheNulls", "false")
+            var = ("s" if static else "m") + prop
+            lock = var + "Lock"
+            if params:
+                ptype = strip_type_annotations(params[0])
+                ptype = ptype.rsplit(None, 1)[0]
+                inp = boxed(ptype.removeprefix("final ").strip())
+            else:
+                inp = "java.lang.Void"
+            cache = f"IpcDataCache<{inp}, {ret}>"
+            body += [
+                f"    private {st}final Object {lock} = new Object();",
+                f"    private {st}{cache} {var};",
+            ]
+            variants = [True, False] if params else [False]
+            for bypass in variants:
+                sig = [f"IpcDataCache.RemoteCall<{inp}, {ret}> binderCall"]
+                if bypass:
+                    sig.append(f"IpcDataCache.BypassCall<{inp}> bypassPredicate")
+                if params:
+                    sig.append(f"{inp} query")
+                q = "query(query)" if params else "query(null)"
+                body += [
+                    f"    public {st}{ret} {name}({', '.join(sig)}) {{",
+                    f"        if ({var} != null) {{",
+                    f"            return {var}.{q};",
+                    "        }",
+                    f"        synchronized ({lock}) {{",
+                    f"            if ({var} == null) {{",
+                    f"                IpcDataCache.Config config = new IpcDataCache.Config({size}, "
+                    f"\"{module}\", \"{api}\", \"{prop}\");",
+                    f"                config = config.cacheNulls({nulls});",
+                    f"                {var} = new IpcDataCache(config, binderCall"
+                    + (", bypassPredicate" if bypass else "") + ");",
+                    "            }",
+                    "        }",
+                    f"        return {var}.{q};",
+                    "    }",
+                ]
+            body += [
+                f"    public static final void invalidate{prop}() {{",
+                f"        IpcDataCache.invalidateCache(\"{module}\", \"{api}\");",
+                "    }",
+            ]
+            inits.append(f"        {gen_name}.invalidate{prop}();")
+        if not inits:
+            continue
+        lines = [
+            "// Generated by aosp/framework/build.py (gen_cachedproperty); do not edit.",
+            f"package {pkg};",
+            "",
+            "import android.os.IpcDataCache;",
+            "",
+            "/** @hide */",
+            f"public class {gen_name} {{",
+        ] + body + [
+            "    public static void initCache() {",
+        ] + inits + [
+            "    }",
+            "}",
+        ]
+        d = out / pkg.replace(".", "/")
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"{gen_name}.java").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        made.append(f"{pkg}.{gen_name} ({len(inits)})")
+    log(f"cached properties: {', '.join(made) or 'none'}")
+    return out
+
+
 def rel(p):
     try:
         return Path(p).relative_to(AOSP).as_posix()
@@ -1101,7 +1252,7 @@ def main():
     gen_dirs = [gen_messagequeue(gen), aidl_out, gen_aconfig(gen), gen_logtags(gen), r_java,
                 gen_javastream(gen, tree, report), gen_statslog(gen, tree, generated, report),
                 gen_sysprop(gen, sources), gen_nano(gen, sources), gen_xsd(gen, sources),
-                gen_systemfeatures(gen, java)]
+                gen_systemfeatures(gen, java), gen_cachedproperty(gen, java)]
     gen_java = [f for d in gen_dirs if d.name != "aconfig" for f in d.rglob("*.java")]
 
     # Java of other projects.
