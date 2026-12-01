@@ -435,6 +435,39 @@ impl WindowManager {
         self.compositor()?.create_input_channel(window)
     }
 
+    /// An InputChannel for another window of the task window's app (ADR
+    /// 0108): its id and the app's end.
+    pub fn child_input(
+        self: &Arc<Self>,
+        window: WindowId,
+    ) -> io::Result<(u64, andruna_seqpacket::SeqPacket)> {
+        if !self.state().tasks.contains_key(&window) {
+            return Err(io::Error::other("no such task window"));
+        }
+        self.compositor()?.create_child_input(window)
+    }
+
+    /// Places a channel from [`WindowManager::child_input`]: its window's
+    /// frame relative to the task window, the surface it draws into (a
+    /// child surface of the window, or none) and its flags.
+    pub fn bind_child_input(
+        self: &Arc<Self>,
+        window: WindowId,
+        id: u64,
+        surface: SurfaceId,
+        rect: andruna_compositor::geom::Rect,
+        flags: andruna_compositor::child_input::ChildFlags,
+    ) -> io::Result<()> {
+        let surface = self.is_child(window, surface).then_some(surface);
+        self.compositor()?
+            .bind_child_input(window, id, surface, rect, flags)
+    }
+
+    /// Removes a channel from [`WindowManager::child_input`].
+    pub fn remove_child_input(self: &Arc<Self>, window: WindowId, id: u64) -> io::Result<()> {
+        self.compositor()?.remove_child_input(window, id)
+    }
+
     /// Adds a surface for another window of the task window's app (a
     /// dialog, a popup; ADR 0108) at z order `z` (above the main surface's
     /// 0) and `rect` relative to the task window's frame, and hands it to

@@ -88,6 +88,11 @@ public final class WindowSession extends UnsupportedIWindowSession
         /** That surface's frame relative to the task window. */
         Rect childFrame;
         int z;
+        /** Its own InputChannel's id (ADR 0108), or -1. */
+        long input = -1;
+        /** The frame and flags its channel was placed with. */
+        Rect inputFrame;
+        int inputFlags;
 
         State(String packageName) {
             this.packageName = packageName;
@@ -186,7 +191,7 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
         TaskWindows.Window w = taskWindow(s);
         if (outInputChannel != null) {
-            inputChannel(s, w, outInputChannel);
+            inputChannel(s, w, attrs, outInputChannel);
         }
         fill(result, w);
         Slog.i(TAG, "window added: " + s.title + " (" + s.packageName + ", "
@@ -201,14 +206,32 @@ public final class WindowSession extends UnsupportedIWindowSession
     }
 
     /**
-     * The window's input channel: the task window's InputChannel from
-     * sysd's compositor (ADR 0086). Without a task window, or when sysd
-     * cannot give one, a channel pair whose other end stays here (no input
-     * arrives), as before.
+     * The window's input channel: for the activity's window the task
+     * window's InputChannel from sysd's compositor (ADR 0086), for another
+     * window (a dialog, a popup) one of its own that the compositor routes
+     * that window's input to (ADR 0108). Without a task window, or when
+     * sysd cannot give one, a channel pair whose other end stays here (no
+     * input arrives), as before.
      */
-    private void inputChannel(State s, TaskWindows.Window w, InputChannel out) {
+    private void inputChannel(State s, TaskWindows.Window w, WindowManager.LayoutParams attrs,
+            InputChannel out) {
         String name = s.title != null ? String.valueOf(s.title) : "window";
-        if (w != null) {
+        boolean main = attrs == null
+                || attrs.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
+        if (w != null && !main) {
+            long[] channel = mWindows.requestChildInput(w.packageName, INPUT_CHANNEL_WAIT_MS);
+            if (channel != null) {
+                try {
+                    InputChannel ch = InputChannels.fromHandle(name, channel[1], null);
+                    ch.copyTo(out);
+                    s.input = channel[0];
+                    return;
+                } catch (Throwable e) {
+                    Slog.w(TAG, "cannot make an InputChannel of sysd's pipe", e);
+                    mWindows.removeChildInput(w.packageName, channel[0]);
+                }
+            }
+        } else if (w != null) {
             long handle = mWindows.requestInputChannel(w.packageName, INPUT_CHANNEL_WAIT_MS);
             if (handle > 0) {
                 try {
@@ -239,6 +262,9 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
         if (s != null && s.child >= 0) {
             mWindows.removeSurface(s.packageName, s.child);
+        }
+        if (s != null && s.input >= 0) {
+            mWindows.removeChildInput(s.packageName, s.input);
         }
         mWindows.releaseSurface(clientToken);
     }
@@ -376,6 +402,26 @@ public final class WindowSession extends UnsupportedIWindowSession
                 .build();
         outSurface.copyFrom(sc, "AndrunaWindowSession.relayoutChild");
         sc.release();
+        if (s.input >= 0) {
+            // Its input: the window's frame (without the surface insets).
+            Rect inputFrame = new Rect(frame);
+            inputFrame.offset(-w.left, -w.top);
+            int flags = 0;
+            if ((attrs.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL) == 0) {
+                flags |= TaskWindows.CHILD_TOUCH_MODAL;
+            }
+            if ((attrs.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0) {
+                flags |= TaskWindows.CHILD_FOCUSABLE;
+            }
+            if ((attrs.flags & WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH) != 0) {
+                flags |= TaskWindows.CHILD_WATCH_OUTSIDE;
+            }
+            if (!inputFrame.equals(s.inputFrame) || flags != s.inputFlags) {
+                mWindows.bindChildInput(s.packageName, s.input, s.child, inputFrame, flags);
+                s.inputFrame = inputFrame;
+                s.inputFlags = flags;
+            }
+        }
         if (s.surface != s.child) {
             res |= WindowManagerGlobal.RELAYOUT_RES_SURFACE_CHANGED;
             if (s.surface < 0) {

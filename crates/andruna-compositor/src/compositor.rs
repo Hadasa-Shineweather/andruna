@@ -177,6 +177,18 @@ enum Cmd {
         reply: Sender<io::Result<()>>,
     },
     CreateInputChannel(WindowId, Sender<io::Result<andruna_seqpacket::SeqPacket>>),
+    CreateChildInput(
+        WindowId,
+        Sender<io::Result<(u64, andruna_seqpacket::SeqPacket)>>,
+    ),
+    BindChildInput {
+        window: WindowId,
+        id: u64,
+        surface: Option<SurfaceId>,
+        frame: Rect,
+        flags: crate::child_input::ChildFlags,
+    },
+    RemoveChildInput(WindowId, u64),
     SetClientSize(WindowId, Size),
     Maximize(WindowId, bool),
     Close(WindowId),
@@ -413,6 +425,41 @@ impl Compositor {
         self.call(|reply| Cmd::CreateInputChannel(window, reply))?
     }
 
+    /// An `InputChannel` for a further window of the task window (a dialog,
+    /// a popup; ADR 0108), and its id; it gets input once bound
+    /// ([`Compositor::bind_child_input`]).
+    pub fn create_child_input(
+        &self,
+        window: WindowId,
+    ) -> io::Result<(u64, andruna_seqpacket::SeqPacket)> {
+        self.call(|reply| Cmd::CreateChildInput(window, reply))?
+    }
+
+    /// Places a further window's channel: its frame in the task window's
+    /// pixels, the surface it draws into (its z order) and its flags
+    /// (`crate::child_input`).
+    pub fn bind_child_input(
+        &self,
+        window: WindowId,
+        id: u64,
+        surface: Option<SurfaceId>,
+        frame: Rect,
+        flags: crate::child_input::ChildFlags,
+    ) -> io::Result<()> {
+        self.send(Cmd::BindChildInput {
+            window,
+            id,
+            surface,
+            frame,
+            flags,
+        })
+    }
+
+    /// Removes a further window's channel.
+    pub fn remove_child_input(&self, window: WindowId, id: u64) -> io::Result<()> {
+        self.send(Cmd::RemoveChildInput(window, id))
+    }
+
     /// Delivers the window's input through a channel instead of
     /// [`Event::Input`]. The channel also carries the window's
     /// configuration and the surface handshake ([`crate::producer`]): the
@@ -498,6 +545,15 @@ struct Win {
     input_channel: Option<Box<crate::input_channel::InputChannelPublisher>>,
     /// Wakes the compositor thread when the app sends on the channel.
     watch: Option<EventWatch>,
+    /// The InputChannels of the task's further windows (ADR 0108).
+    children: Vec<ChildChannel>,
+    next_child: u64,
+    /// Where the current pointer gesture goes.
+    gesture: crate::child_input::Target,
+    /// Whether the Windows window has the keyboard focus, and which of
+    /// the task's windows gets it.
+    has_focus: bool,
+    focus: crate::child_input::Target,
     /// Surfaces whose producer presented at least once.
     presented: Vec<SurfaceId>,
     /// The app process (a handle with `PROCESS_DUP_HANDLE` that sysd
@@ -857,6 +913,35 @@ fn command(c: Cmd) {
         Cmd::CreateInputChannel(window, reply) => {
             let _ = reply.send(new_input_channel(window));
         }
+        Cmd::CreateChildInput(window, reply) => {
+            let _ = reply.send(new_child_input(window));
+        }
+        Cmd::BindChildInput {
+            window,
+            id,
+            surface,
+            frame,
+            flags,
+        } => {
+            with_window(window, |s, w| {
+                let z = surface
+                    .and_then(|sid| w.surfaces.iter().find(|v| v.0 == sid).map(|v| v.1))
+                    .unwrap_or(1);
+                if let Some(c) = w.children.iter_mut().find(|c| c.id == id) {
+                    c.placement = Some(crate::child_input::Placement { frame, z, flags });
+                }
+                refocus(s, w);
+            });
+        }
+        Cmd::RemoveChildInput(window, id) => {
+            with_window(window, |s, w| {
+                w.children.retain(|c| c.id != id);
+                if w.gesture == crate::child_input::Target::Child(id) {
+                    w.gesture = crate::child_input::Target::Main;
+                }
+                refocus(s, w);
+            });
+        }
         Cmd::SetClientSize(w, size) => {
             if let Some(h) = with_window(w, |_, win| win.hwnd) {
                 win::set_client_size(h, size);
@@ -1046,6 +1131,11 @@ fn create_window(spec: WindowSpec) -> io::Result<WindowId> {
                 publisher: None,
                 input_channel: None,
                 watch: None,
+                children: Vec::new(),
+                next_child: 1,
+                gesture: crate::child_input::Target::Main,
+                has_focus: false,
+                focus: crate::child_input::Target::Main,
                 presented: Vec::new(),
                 app_process: None,
                 display_events: Vec::new(),
@@ -1308,6 +1398,17 @@ fn drain_channel(s: &State, w: &mut Win) {
             );
         }
     }
+    for c in w.children.iter_mut() {
+        for reply in c.publisher.take_replies() {
+            emit(
+                s,
+                Event::InputReply {
+                    window: w.id,
+                    reply,
+                },
+            );
+        }
+    }
     let Some(p) = w.publisher.as_mut() else {
         return;
     };
@@ -1442,8 +1543,127 @@ fn new_input_channel(window: WindowId) -> io::Result<andruna_seqpacket::SeqPacke
     Ok(app)
 }
 
-/// Delivers an input event to the window's app.
+/// A further window's channel (ADR 0108).
+struct ChildChannel {
+    id: u64,
+    publisher: Box<crate::input_channel::InputChannelPublisher>,
+    /// Unplaced channels get no input.
+    placement: Option<crate::child_input::Placement>,
+}
+
+/// A new `InputChannel` for a further window of the task window.
+fn new_child_input(window: WindowId) -> io::Result<(u64, andruna_seqpacket::SeqPacket)> {
+    let (disp, app) = andruna_seqpacket::SeqPacket::pair()?;
+    let thread = win::current_thread_id();
+    let waker: Box<dyn Fn() + Send + Sync> = Box::new(move || {
+        win::post_thread(thread, WM_APP_CHANNEL);
+    });
+    let p = crate::input_channel::InputChannelPublisher::new(disp, Some(waker))?;
+    let id = with_window(window, |_, w| {
+        let id = w.next_child;
+        w.next_child += 1;
+        w.children.push(ChildChannel {
+            id,
+            publisher: Box::new(p),
+            placement: None,
+        });
+        id
+    })
+    .ok_or_else(|| io::Error::other("no such window"))?;
+    Ok((id, app))
+}
+
+fn placements(w: &Win) -> Vec<(u64, crate::child_input::Placement)> {
+    w.children
+        .iter()
+        .filter_map(|c| c.placement.map(|p| (c.id, p)))
+        .collect()
+}
+
+/// Publishes to a further window's channel; a full or closed channel
+/// drops the event, as for the main channel.
+fn publish_child(w: &mut Win, id: u64, event: &InputEvent) {
+    if let Some(c) = w.children.iter_mut().find(|c| c.id == id) {
+        let _ = c.publisher.publish(event, clock::uptime_ns());
+    }
+}
+
+/// Moves the focus to the topmost focusable window when it changed (a
+/// dialog shown or gone), telling the old and the new one.
+fn refocus(s: &State, w: &mut Win) {
+    use crate::child_input::Target;
+    let target = crate::child_input::key_target(&placements(w));
+    if target == w.focus {
+        return;
+    }
+    let old = std::mem::replace(&mut w.focus, target);
+    if !w.has_focus {
+        return;
+    }
+    for (t, has_focus) in [(old, false), (target, true)] {
+        match t {
+            Target::Main => deliver_main(s, w, InputEvent::Focus { has_focus }),
+            Target::Child(id) => publish_child(w, id, &InputEvent::Focus { has_focus }),
+        }
+    }
+}
+
+/// Delivers an input event to the task's window it is for (ADR 0108):
+/// pointer gestures to the window under the pointer, keys and focus to
+/// the focused one; the main window's events go on as before.
 fn deliver(s: &State, w: &mut Win, event: InputEvent) {
+    use crate::child_input::{self as ci, Target};
+    match &event {
+        InputEvent::Motion(m) if !w.children.is_empty() => {
+            if ci::starts_gesture(m) {
+                let placed = placements(w);
+                if let Some((x, y)) = ci::position(m) {
+                    let (target, outside) = ci::pick(&placed, x, y);
+                    for id in outside {
+                        if let Some((_, p)) = placed.iter().find(|(i, _)| *i == id) {
+                            let o = ci::outside(m, p.frame.left as f32, p.frame.top as f32);
+                            publish_child(w, id, &InputEvent::Motion(o));
+                        }
+                    }
+                    w.gesture = target;
+                }
+            }
+            let target = w.gesture;
+            if ci::ends_gesture(m) {
+                w.gesture = Target::Main;
+            }
+            if let Target::Child(id) = target {
+                let frame = placements(w)
+                    .into_iter()
+                    .find(|(i, _)| *i == id)
+                    .map(|(_, p)| p.frame);
+                if let Some(f) = frame {
+                    let t = ci::translated(m, f.left as f32, f.top as f32);
+                    publish_child(w, id, &InputEvent::Motion(t));
+                }
+                return;
+            }
+        }
+        InputEvent::Key(_) => {
+            if let Target::Child(id) = w.focus {
+                publish_child(w, id, &event);
+                return;
+            }
+        }
+        InputEvent::Focus { has_focus } => {
+            w.has_focus = *has_focus;
+            if let Target::Child(id) = w.focus {
+                publish_child(w, id, &event);
+                return;
+            }
+        }
+        _ => {}
+    }
+    deliver_main(s, w, event);
+}
+
+/// Delivers an input event to the window's app (its main window).
+fn deliver_main(s: &State, w: &mut Win, event: InputEvent) {
     let now = clock::uptime_ns();
     if let Some(c) = w.input_channel.as_mut() {
         if matches!(event, InputEvent::Ime(_)) {

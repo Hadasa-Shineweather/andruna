@@ -20,6 +20,7 @@
 //! window-closed <package> <pid>                       the task window is gone
 //! input-channel <token> <handle|->                    the answer to an input-channel request
 //! surface <token> <surface|->                         the answer to a surface request (ADR 0108)
+//! child-input <token> <id> <handle> | <token> -       the answer to a child-input request (ADR 0108)
 //! task-display <package> <width> <height> <dpi> <Hz>  the monitor of the package's task window
 //! task-config <package> <changes> <configuration...>  its window's configuration (ADR 0088)
 //! ```
@@ -65,6 +66,10 @@
 //! @andruna surface-layout <package> <surface> <left> <top> <width> <height>
 //!                                                     that window's new frame
 //! @andruna surface-remove <package> <surface>         that window is gone or hidden
+//! @andruna child-input <token> <package>              an InputChannel for another window of the package
+//! @andruna child-input-bind <package> <id> <surface> <left> <top> <width> <height> <flags hex>
+//!                                                     that window's frame, surface and input flags
+//! @andruna child-input-remove <package> <id>          that window is gone
 //! @andruna start <package> <activity>                 a pending intent starts an activity of a
 //!                                                     package whose process is not running (ADR 0104)
 //! ```
@@ -75,6 +80,13 @@
 //! main surface (0), its frame relative to the task window's frame in
 //! pixels. sysd hands it to the app's process on the window channel, as
 //! the main surface, and answers its id (`surface <token> <id>`, or `-`).
+//!
+//! `child-input` (ADR 0108): such a window gets an InputChannel of its own
+//! from the compositor, which sends it the gestures that start in its frame
+//! (all of them for a touch-modal window), `ACTION_OUTSIDE` when it watches
+//! outside touches, and keys and focus when it is the topmost focusable
+//! window. The flags are `1` touch-modal, `2` focusable, `4` watches
+//! outside touches; the frame is relative to the task window's frame.
 //!
 //! `input-channel` (ADR 0086): sysd creates the task window's
 //! `InputChannel` (`WindowManager::input_channel`), duplicates the app's
@@ -266,6 +278,20 @@ pub enum Request {
     },
     /// Removes such a surface.
     SurfaceRemove { package: String, surface: u64 },
+    /// An InputChannel for another window of `package` (ADR 0108),
+    /// answered with [`SystemServer::child_input_reply`].
+    ChildInput { token: u64, package: String },
+    /// Places such a channel: the window's frame relative to the task
+    /// window, its surface and its flags.
+    ChildInputBind {
+        package: String,
+        id: u64,
+        surface: u64,
+        rect: andruna_compositor::geom::Rect,
+        flags: andruna_compositor::child_input::ChildFlags,
+    },
+    /// Removes such a channel.
+    ChildInputRemove { package: String, id: u64 },
 }
 
 /// Handles [`Request`]s; called on the system server's output thread, so
@@ -411,6 +437,32 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             package: w.next()?.to_string(),
             surface: w.next()?.parse().ok()?,
         }),
+        "child-input" => Reply::Window(Request::ChildInput {
+            token: w.next()?.parse().ok()?,
+            package: w.next()?.to_string(),
+        }),
+        "child-input-bind" => {
+            let package = w.next()?.to_string();
+            let id = w.next()?.parse().ok()?;
+            let surface = w.next()?.parse().ok()?;
+            let rect = parse_frame(&mut w)?;
+            let bits = u32::from_str_radix(w.next()?, 16).ok()?;
+            Reply::Window(Request::ChildInputBind {
+                package,
+                id,
+                surface,
+                rect,
+                flags: andruna_compositor::child_input::ChildFlags {
+                    touch_modal: bits & 1 != 0,
+                    focusable: bits & 2 != 0,
+                    watch_outside: bits & 4 != 0,
+                },
+            })
+        }
+        "child-input-remove" => Reply::Window(Request::ChildInputRemove {
+            package: w.next()?.to_string(),
+            id: w.next()?.parse().ok()?,
+        }),
         "input-channel" => Reply::InputChannel {
             token: w.next()?.parse().ok()?,
             package: w.next()?.to_string(),
@@ -549,6 +601,15 @@ fn parse_frame<'a>(
         left.checked_add(width)?,
         top.checked_add(height)?,
     ))
+}
+
+/// The answer to a child-input request: the channel's id and the handle
+/// value of its app end in the system server, or `-`.
+pub fn child_input_line(token: u64, channel: Option<(u64, u64)>) -> String {
+    match channel {
+        Some((id, h)) => format!("child-input {token} {id} {h}\n"),
+        None => format!("child-input {token} -\n"),
+    }
 }
 
 /// The answer to a surface request: the surface's id, or `-`.
@@ -735,6 +796,9 @@ impl SystemServer {
                 (Some(h), req) => h(req),
                 (None, Request::Surface { token, .. }) => {
                     let _ = self.surface_reply(token, None);
+                }
+                (None, Request::ChildInput { token, .. }) => {
+                    let _ = self.child_input_reply(token, None);
                 }
                 (None, _) => {}
             }
@@ -1037,6 +1101,11 @@ impl SystemServer {
         self.send(&window_closed_line(package, pid))
     }
 
+    /// Answers a child-input request (ADR 0108).
+    pub fn child_input_reply(&self, token: u64, channel: Option<(u64, u64)>) -> io::Result<()> {
+        self.send(&child_input_line(token, channel))
+    }
+
     /// Answers a surface request (ADR 0108).
     pub fn surface_reply(&self, token: u64, surface: Option<u64>) -> io::Result<()> {
         self.send(&surface_line(token, surface))
@@ -1172,6 +1241,36 @@ mod tests {
         ] {
             assert_eq!(parse_reply(bad), None, "{bad}");
         }
+        assert_eq!(
+            parse_reply("@andruna child-input 5 com.example.app"),
+            Some(Reply::Window(Request::ChildInput {
+                token: 5,
+                package: "com.example.app".into(),
+            }))
+        );
+        assert_eq!(
+            parse_reply("@andruna child-input-bind com.example.app 2 7 10 20 300 200 3"),
+            Some(Reply::Window(Request::ChildInputBind {
+                package: "com.example.app".into(),
+                id: 2,
+                surface: 7,
+                rect: Rect::new(10, 20, 310, 220),
+                flags: andruna_compositor::child_input::ChildFlags {
+                    touch_modal: true,
+                    focusable: true,
+                    watch_outside: false,
+                },
+            }))
+        );
+        assert_eq!(
+            parse_reply("@andruna child-input-remove com.example.app 2"),
+            Some(Reply::Window(Request::ChildInputRemove {
+                package: "com.example.app".into(),
+                id: 2,
+            }))
+        );
+        assert_eq!(child_input_line(5, Some((2, 44))), "child-input 5 2 44\n");
+        assert_eq!(child_input_line(5, None), "child-input 5 -\n");
         assert_eq!(surface_line(4, Some(9)), "surface 4 9\n");
         assert_eq!(surface_line(4, None), "surface 4 -\n");
     }

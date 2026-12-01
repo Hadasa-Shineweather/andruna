@@ -68,9 +68,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   between resize and present. (p3-window-features, ADR 0088)
 
 - **More windows per task** - dialogs and popups draw in surfaces of
-  their own (ADR 0108) but get no input of their own yet (taps go to the
-  activity's window), `FLAG_DIM_BEHIND` draws no dim layer, and a task
-  window resize does not re-lay out them. The window test's AlertDialog
+  their own and get input channels of their own (ADR 0108), but
+  `FLAG_DIM_BEHIND` draws no dim layer, a task window resize does not
+  re-lay out them, a hidden and shown again window keeps its channel's
+  old placement until its next relayout, and pointer capture and drag
+  between windows are not handled. The window test's AlertDialog
   shows its message clipped by its scroll view (the frame matches the
   size ViewRootImpl asked for; not investigated). Proper: per-window
   InputChannels with hit testing and focus in the compositor, a dim

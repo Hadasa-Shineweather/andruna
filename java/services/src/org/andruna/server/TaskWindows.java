@@ -15,6 +15,7 @@ import java.util.Map;
  * window-closed &lt;package&gt; &lt;pid&gt;
  * input-channel &lt;token&gt; &lt;fd|-&gt;
  * surface &lt;token&gt; &lt;id|-&gt;
+ * child-input &lt;token&gt; &lt;id&gt; &lt;fd&gt; | &lt;token&gt; -
  * </pre>
  *
  * A package without a window line has no task window: the window service
@@ -122,6 +123,28 @@ public final class TaskWindows {
                         return true;
                     }
                     mSurfaceReplies.put(token, id);
+                    notifyAll();
+                    return true;
+                }
+                case "child-input": {
+                    if (w.length != 3 && w.length != 4) {
+                        return false;
+                    }
+                    long token = Long.parseLong(w[1]);
+                    long[] channel = w.length == 4
+                            ? new long[] {Long.parseLong(w[2]), Long.parseLong(w[3])} : null;
+                    String pkg = mChildInputPackages.remove(token);
+                    if (mAbandonedChildInputs.remove(token)) {
+                        // The request timed out: nobody takes the channel.
+                        if (channel != null) {
+                            closeQuietly(channel[1]);
+                            if (pkg != null) {
+                                removeChildInput(pkg, channel[0]);
+                            }
+                        }
+                        return true;
+                    }
+                    mChildInputReplies.put(token, channel != null ? channel : new long[0]);
                     notifyAll();
                     return true;
                 }
@@ -242,6 +265,67 @@ public final class TaskWindows {
             handle = mInputReplies.remove(token);
         }
         return handle;
+    }
+
+    private final Map<Long, long[]> mChildInputReplies = new HashMap<>();
+    private final Map<Long, String> mChildInputPackages = new HashMap<>();
+    private final java.util.Set<Long> mAbandonedChildInputs = new java.util.HashSet<>();
+
+    /**
+     * Asks sysd for an InputChannel for another window of {@code
+     * packageName} (ADR 0108) and waits up to {@code timeoutMs}: the
+     * channel's id and the value of the pipe handle sysd duplicated into
+     * this process ({@link InputChannels#fromHandle}), or null.
+     */
+    public long[] requestChildInput(String packageName, long timeoutMs) {
+        long token;
+        synchronized (this) {
+            token = mNextToken++;
+            mChildInputPackages.put(token, packageName);
+        }
+        Control.reply("child-input " + token + " " + packageName);
+        long end = System.currentTimeMillis() + timeoutMs;
+        synchronized (this) {
+            while (!mChildInputReplies.containsKey(token)) {
+                long left = end - System.currentTimeMillis();
+                if (left <= 0) {
+                    Slog.w(TAG, "no child input channel for " + packageName + " in "
+                            + timeoutMs + " ms");
+                    mAbandonedChildInputs.add(token);
+                    return null;
+                }
+                try {
+                    wait(left);
+                } catch (InterruptedException e) {
+                    mAbandonedChildInputs.add(token);
+                    return null;
+                }
+            }
+            long[] r = mChildInputReplies.remove(token);
+            return r.length == 2 ? r : null;
+        }
+    }
+
+    /** Input flags of {@link #bindChildInput} (child_input.rs). */
+    public static final int CHILD_TOUCH_MODAL = 1;
+    public static final int CHILD_FOCUSABLE = 2;
+    public static final int CHILD_WATCH_OUTSIDE = 4;
+
+    /**
+     * Places a channel from {@link #requestChildInput}: its window's
+     * {@code frame} relative to the task window, the surface it draws into
+     * and its input flags.
+     */
+    public void bindChildInput(String packageName, long id, long surface,
+            android.graphics.Rect frame, int flags) {
+        Control.reply("child-input-bind " + packageName + " " + id + " " + surface + " "
+                + frame.left + " " + frame.top + " " + frame.width() + " " + frame.height()
+                + " " + Integer.toHexString(flags));
+    }
+
+    /** Removes a channel from {@link #requestChildInput}. */
+    public void removeChildInput(String packageName, long id) {
+        Control.reply("child-input-remove " + packageName + " " + id);
     }
 
     private final Map<Long, Long> mSurfaceReplies = new HashMap<>();

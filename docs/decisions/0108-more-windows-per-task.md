@@ -44,12 +44,23 @@ channel by id (ADR 0047, ADR 0055).
   removing the window removes it (`surface-remove`). sysd accepts these
   only for surfaces it added to that package's task window.
 
+- **Input of their own.** Only the activity's window
+  (`TYPE_BASE_APPLICATION`) gets the task window's main InputChannel. Any
+  other window asks sysd for a channel of its own at `addToDisplay`
+  (`@andruna child-input`) and places it at `relayout` with its frame and
+  flags (`child-input-bind`). The compositor (`child_input.rs`) sends a
+  pointer gesture to the topmost window whose frame contains it at
+  `DOWN`, or to a touch-modal window (no `FLAG_NOT_TOUCH_MODAL`, a dialog)
+  wherever it starts, keeps it there until `UP`, sends `ACTION_OUTSIDE` to
+  windows with `FLAG_WATCH_OUTSIDE_TOUCH` (popups), and sends keys and the
+  window focus to the topmost focusable window. Coordinates are in each
+  window's frame; raw coordinates stay the display's.
+
 ## Consequences
 - Dialogs, popups and menus are drawn over the activity, at their
-  frames, with their shadows and rounded corners.
-- Input still reaches only the task window's main InputChannel: a
-  further window gets its own channel and hit testing in a later step
-  (recorded in docs/plan/quality-debt.md until then).
+  frames, with their shadows and rounded corners, and take their input as
+  on Android: a dialog keeps the activity from getting touches and keys,
+  and a popup closes on a touch outside it.
 - `FLAG_DIM_BEHIND` draws no dim layer; window animations and
   `TYPE_APPLICATION_OVERLAY`/system windows are not composed.
 - The window channel's `Attach` message gains a field; both sides ship

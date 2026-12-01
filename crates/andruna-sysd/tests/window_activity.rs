@@ -569,6 +569,50 @@ fn an_activity_draws_into_its_task_window() {
         ms(t_dialog.elapsed())
     );
 
+    // The dialog's own InputChannel (ADR 0108): keys go to the topmost
+    // focusable window, the dialog. Escape falls back to BACK (Android's
+    // key character map), which cancels it; its window and surface go and
+    // the activity is seen again. The task window gets the keyboard focus
+    // as Windows tells a window that gains it (WM_SETFOCUS), without
+    // taking the foreground of a shared desktop.
+    use andruna_compositor::sys::{inject, win};
+    const WM_SETFOCUS: u32 = 0x0007;
+    const WM_KEYDOWN: u32 = 0x0100;
+    const WM_KEYUP: u32 = 0x0101;
+    const VK_ESCAPE: usize = 0x1B;
+    let hwnd = win::Hwnd(
+        supervisor
+            .windows()
+            .native_window(window_dialog)
+            .expect("the dialog app's window"),
+    );
+    inject::post(hwnd, WM_SETFOCUS, 0, 0).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let t_escape = Instant::now();
+    inject::post(hwnd, WM_KEYDOWN, VK_ESCAPE, inject::key_lparam(0x01, true)).unwrap();
+    inject::post(hwnd, WM_KEYUP, VK_ESCAPE, inject::key_lparam(0x01, false)).unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    let shot = loop {
+        let shot = supervisor
+            .windows()
+            .screenshot(window_dialog)
+            .expect("screenshot");
+        if !shows_dialog(&shot) && drawn_at_size(&shot, BACKGROUND) {
+            break shot;
+        }
+        if Instant::now() >= end {
+            let last = root.join("dialog_dismiss_failed.png");
+            write_png(&last, &shot);
+            panic!("the dialog stayed after Escape ({})", last.display());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    write_png(&root.join("dialog_dismissed.png"), &shot);
+    println!(
+        "window activity dialog: Escape to the dialog gone {:.1} ms",
+        ms(t_escape.elapsed())
+    );
+
     supervisor.shutdown();
     drop(_inputd);
     drop(sm);
