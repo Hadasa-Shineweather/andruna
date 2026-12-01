@@ -108,7 +108,7 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
     /**
      * The activity finishes: it is destroyed (the app's transaction executor
      * takes it through onPause and onStop first), as ActivityRecord.finishIfPossible
-     * does for an activity with no result to deliver.
+     * does; the activity it was started from gets its result and resumes.
      */
     @Override
     public boolean finishActivity(IBinder token, int resultCode, Intent resultData,
@@ -120,6 +120,7 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
         long ident = Binder.clearCallingIdentity();
         try {
             mAtm.destroy(r);
+            mAtm.finished(r, resultCode, resultData);
         } catch (RemoteException e) {
             Slog.w(TAG, "cannot finish " + r.component.flattenToShortString(), e);
             return false;

@@ -25,9 +25,10 @@ import java.util.Map;
  * display &lt;width&gt; &lt;height&gt; &lt;dpi&gt; &lt;refresh Hz&gt;
  * package &lt;name&gt; &lt;uid&gt; &lt;permission,...|-&gt;
  * launch &lt;seq&gt; &lt;package&gt; &lt;uid&gt; &lt;activity|-&gt;
+ * broker &lt;handle&gt;   the broker channel (ADR 0073, ADR 0089)
+ * window ... / window-closed ... / input-channel ...   ({@link TaskWindows})
  * task-display &lt;package&gt; &lt;width&gt; &lt;height&gt; &lt;dpi&gt; &lt;refresh Hz&gt;
  * task-config &lt;package&gt; &lt;changes&gt; &lt;configuration...&gt; | none
- * broker &lt;handle&gt;   the broker channel (ADR 0073, ADR 0089)
  * </pre>
  *
  * <p>{@code dpi} is a monitor's effective DPI (96 at 100%); the display's
@@ -40,6 +41,29 @@ public final class Control {
     public static final int VERSION = 1;
     public static final String REPLY_PREFIX = "@andruna ";
 
+    /** The PC's network, as Windows reports it to sysd. */
+    public static final class NetworkSpec {
+        /** {@code none}, {@code local} or {@code internet}. */
+        public final String level;
+        public final boolean metered;
+        public final boolean roaming;
+        /** {@code wifi}, {@code ethernet}, {@code other} or {@code -}. */
+        public final String transport;
+
+        NetworkSpec(String level, boolean metered, boolean roaming, String transport) {
+            this.level = level;
+            this.metered = metered;
+            this.roaming = roaming;
+            this.transport = transport;
+        }
+    }
+
+    private NetworkSpec mNetwork;
+
+    /** The network sysd reported, or null before its line. */
+    public synchronized NetworkSpec network() {
+        return mNetwork;
+    }
     /** A launch sysd announced before it started the app's process. */
     public static final class Launch {
         public final long seq;
@@ -217,7 +241,13 @@ public final class Control {
                             Integer.parseInt(w[3]), Float.parseFloat(w[4]));
                     notifyAll();
                     return true;
-                case "package": {
+                case "network":
+                    if (w.length != 5) {
+                        return false;
+                    }
+                    mNetwork = new NetworkSpec(w[1], w[2].equals("metered"),
+                            w[3].equals("roaming"), w[4]);
+                    return true;                case "package": {
                     if (w.length != 4) {
                         return false;
                     }
@@ -253,6 +283,11 @@ public final class Control {
                     }
                     return true;
                 }
+                case "window":
+                case "window-closed":
+                case "input-channel":
+                    // The task windows of the window service (ADR 0085).
+                    return TaskWindows.INSTANCE.apply(w);
                 default:
                     return false;
             }
@@ -272,6 +307,11 @@ public final class Control {
 
     public synchronized Pkg pkg(String name) {
         return mPackages.get(name);
+    }
+
+    /** The names of the packages sysd announced. */
+    public synchronized List<String> packageNames() {
+        return new ArrayList<>(mPackages.keySet());
     }
 
     /** The packages that run as {@code uid}. */

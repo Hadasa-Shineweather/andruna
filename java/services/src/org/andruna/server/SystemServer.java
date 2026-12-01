@@ -40,15 +40,23 @@ public final class SystemServer {
         s.put(PermissionManagerService.NAME, new PermissionManagerService(packages));
         s.put(AppOpsService.NAME, new AppOpsService(packages));
         s.put(UserManagerService.NAME, new UserManagerService());
+        s.put(ContentService.NAME, new ContentService());
+        s.put(StorageManagerService.NAME, new StorageManagerService(packages));
+        s.put(ConnectivityService.NAME, new ConnectivityService(control));
+        s.put(ShortcutService.NAME, new ShortcutService(packages));
         s.put(DisplayManagerService.NAME, new DisplayManagerService(control));
-        s.put(WindowManagerService.NAME, new WindowManagerService(display));
+        s.put(WindowManagerService.NAME, new WindowManagerService(display, control));
         s.put(InputMethodManagerService.NAME, new InputMethodManagerService());
         s.put(ClipboardService.NAME, new ClipboardService(control));
         s.put(UriGrantsManagerService.NAME, new UriGrantsManagerService(control));
         atm.setPickers(new Pickers(control, atm));
+        atm.setPackages(packages);
         s.put(ActivityTaskManagerService.NAME, atm);
         ActivityManagerService am =
                 new ActivityManagerService(control, packages, atm, new SettingsProvider());
+        AppServices appServices = new AppServices(packages);
+        am.setAppServices(appServices);
+        s.put(JobSchedulerService.NAME, new JobSchedulerService(control, packages, appServices));
         am.addProvider(new BrokerProvider(BrokerCodec.DOCUMENTS_AUTHORITY, control));
         am.addProvider(new BrokerProvider(BrokerCodec.CLIPBOARD_AUTHORITY, control));
         s.put(ActivityManagerService.NAME, am);

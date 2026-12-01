@@ -34,7 +34,9 @@ import java.util.List;
  *
  * <p>Implemented: getDisplayInfo, getDisplayIds, registerCallback,
  * registerCallbackWithEventMask, getPreferredWideGamutColorSpaceId (sRGB:
- * no wide color gamut is reported), getOverlaySupport (none). Other
+ * no wide color gamut is reported), getOverlaySupport (libgui's default
+ * properties: no hardware overlays, so HWUI composes every layer itself).
+ * Other
  * methods: Android's unsupported path.
  */
 public final class DisplayManagerService extends UnsupportedIDisplayManager
@@ -280,6 +282,7 @@ public final class DisplayManagerService extends UnsupportedIDisplayManager
 
     @Override
     public OverlayProperties getOverlaySupport() {
-        return null;
+        // HardwareRenderer's ProcessInitializer reads it unconditionally.
+        return OverlayProperties.getDefault();
     }
 }

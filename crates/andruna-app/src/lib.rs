@@ -758,6 +758,14 @@ pub fn connect_compositor(handles: &str) -> Result<(), String> {
             .ok_or("the compositor handed over no surface")?;
         Ok(s as std::sync::Arc<dyn andruna_gles::window::WindowTarget>)
     })));
+    // The window service's surfaces, by id (ADR 0085).
+    andruna_gles::harness::set_surface_provider(Some(Box::new(|id, wait| {
+        let c = COMPOSITOR.get().ok_or("no compositor connection")?;
+        let s = c
+            .surface(id, wait)
+            .ok_or_else(|| format!("the compositor attached no surface {id}"))?;
+        Ok(s as std::sync::Arc<dyn andruna_gles::window::WindowTarget>)
+    })));
     Ok(())
 }
 

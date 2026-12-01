@@ -652,8 +652,13 @@ pub enum FaultKind {
 /// What a fault at `addr` means, if lx owns `addr` (`None` also when the
 /// table is busy, as it can be when a fault happens while it is locked).
 pub fn fault_kind(addr: usize) -> Option<FaultKind> {
+    // Windows reports a general protection fault (a non-canonical address)
+    // at address usize::MAX; no mapping is there.
+    let Some(end) = addr.checked_add(1) else {
+        return Some(FaultKind::Unmapped);
+    };
     let s = try_space()?;
-    match s.pieces(addr, addr + 1).first()? {
+    match s.pieces(addr, end).first()? {
         Piece::Own {
             kind:
                 Kind::Mapped {
@@ -1526,6 +1531,12 @@ mod tests {
     fn state(addr: usize) -> (u32, u32) {
         let r = os::query(addr).unwrap();
         (r.state.0, r.protect.0)
+    }
+
+    #[test]
+    fn a_fault_at_the_last_address_is_unmapped() {
+        // Windows' address for a general protection fault.
+        assert_eq!(fault_kind(usize::MAX), Some(FaultKind::Unmapped));
     }
 
     #[test]

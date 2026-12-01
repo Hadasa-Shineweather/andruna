@@ -1,0 +1,108 @@
+libgui: display events from Andruna's compositor.
+
+Under ANDRUNA there is no SurfaceFlinger to create a display event
+connection, so DisplayEventReceiver waited for the SurfaceFlinger service
+forever: HWUI's render thread (AChoreographer in libnativedisplay) never
+got past it. The receiver now opens its connection with the host function
+__andruna_display_events_open, the same one the framework's
+android.view.DisplayEventReceiver natives use (docs/decisions/0087): the
+compositor writes this class's Event records on a sequenced-packet socket,
+read through the BitTube as before, and takes the next-vsync and vsync
+rate requests as 8-byte records. getLatestVsyncEventData has no source
+and answers NO_INIT, as without a connection.
+--- a/libs/gui/DisplayEventReceiver.cpp
++++ b/libs/gui/DisplayEventReceiver.cpp
+@@ -27,14 +27,71 @@
+ 
+ #include <private/gui/BitTube.h>
+ 
++#if defined(ANDRUNA)
++#include <errno.h>
++#include <sys/socket.h>
++
++// Andruna has no SurfaceFlinger: display events come from the compositor in
++// sysd (docs/decisions/0087). The host function asks the compositor for a
++// connection on the task window's channel and returns a sequenced-packet
++// socket on which the compositor writes this class's Event records and
++// reads 8-byte requests (type, count). Weak, so that libgui also loads in a
++// host without it (every receiver then fails to initialize).
++extern "C" int __andruna_display_events_open(uint32_t flags) __attribute__((weak));
++#endif
++
+ // ---------------------------------------------------------------------------
+ 
+ namespace android {
+ 
++#if defined(ANDRUNA)
++namespace {
++
++constexpr uint32_t andrunaFourcc(char a, char b, char c, char d) {
++    return static_cast<uint32_t>(a) << 24 | static_cast<uint32_t>(b) << 16 |
++            static_cast<uint32_t>(c) << 8 | static_cast<uint32_t>(d);
++}
++// andruna-compositor's display_event::Request.
++constexpr uint32_t kAndrunaRequestNext = andrunaFourcc('n', 'e', 'x', 't');
++constexpr uint32_t kAndrunaRequestRate = andrunaFourcc('r', 'a', 't', 'e');
++
++status_t andrunaRequest(const gui::BitTube* channel, uint32_t type, uint32_t count) {
++    if (channel == nullptr) {
++        return NO_INIT;
++    }
++    const uint32_t request[2] = {type, count};
++    ssize_t n;
++    do {
++        n = send(channel->getFd(), request, sizeof(request), MSG_NOSIGNAL);
++    } while (n < 0 && errno == EINTR);
++    if (n != static_cast<ssize_t>(sizeof(request))) {
++        return n < 0 ? -errno : -EIO;
++    }
++    return NO_ERROR;
++}
++
++} // namespace
++#endif
++
+ // ---------------------------------------------------------------------------
+ 
+ DisplayEventReceiver::DisplayEventReceiver(EventRegistrationFlags eventRegistration,
+                                            const sp<IBinder>& layerHandle) {
++#if defined(ANDRUNA)
++    (void)layerHandle;
++    mSurfaceflingerAlive = true;
++    int fd = __andruna_display_events_open != nullptr
++            ? __andruna_display_events_open(static_cast<uint32_t>(eventRegistration.get()))
++            : -ENOSYS;
++    if (fd < 0) {
++        ALOGE("DisplayEventConnection creation failed: %s", strerror(-fd));
++        mInitError = fd;
++        return;
++    }
++    mDataChannel = std::make_unique<gui::BitTube>();
++    mDataChannel->setReceiveFd(base::unique_fd(fd));
++    return;
++#endif
+     sp<gui::ISurfaceComposer> sf(ComposerServiceAIDL::getComposerService());
+     if (sf != nullptr) {
+         mEventConnection = nullptr;
+@@ -83,6 +140,10 @@
+     if (int32_t(count) < 0)
+         return BAD_VALUE;
+ 
++#if defined(ANDRUNA)
++    return mDataChannel != nullptr ? andrunaRequest(mDataChannel.get(), kAndrunaRequestRate, count)
++                                   : mInitError;
++#endif
+     if (mEventConnection != nullptr) {
+         mEventConnection->setVsyncRate(count);
+         return NO_ERROR;
+@@ -91,6 +152,10 @@
+ }
+ 
+ status_t DisplayEventReceiver::requestNextVsync() {
++#if defined(ANDRUNA)
++    return mDataChannel != nullptr ? andrunaRequest(mDataChannel.get(), kAndrunaRequestNext, 0)
++                                   : mInitError;
++#endif
+     if (mEventConnection != nullptr) {
+         mEventConnection->requestNextVsync();
+         return NO_ERROR;

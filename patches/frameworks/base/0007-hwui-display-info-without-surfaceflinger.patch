@@ -1,0 +1,25 @@
+HWUI: the wide color format without SurfaceFlinger.
+
+DeviceInfo::updateDisplayInfo asks ADisplay, and through it SurfaceFlinger,
+for the internal display's preferred wide color pixel format the first time
+a window draws with a wide color mode. Under ANDRUNA there is no
+SurfaceFlinger (docs/decisions/0085): the render thread got no displays and
+stopped. Andruna's displays compose in RGBA8888, so the wide color type is
+kN32 without asking; the wide color space still comes from DisplayManager.
+--- a/libs/hwui/DeviceInfo.cpp
++++ b/libs/hwui/DeviceInfo.cpp
+@@ -42,6 +42,14 @@
+     if (Properties::isolatedProcess) {
+         return;
+     }
++#if defined(ANDRUNA)
++    // Andruna has no SurfaceFlinger for ADisplay to ask (docs/decisions/0085).
++    // Its displays compose in RGBA8888 (the composition preference
++    // SurfaceFlinger would report for an sRGB display), which is what this
++    // asks for; the wide color space itself comes from DisplayManager.
++    mWideColorType = SkColorType::kN32_SkColorType;
++    return;
++#endif
+ 
+     ADisplay** displays;
+     int size = ADisplay_acquirePhysicalDisplays(&displays);

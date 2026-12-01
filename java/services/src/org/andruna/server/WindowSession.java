@@ -1,13 +1,21 @@
 package org.andruna.server;
 
+import android.content.res.Configuration;
+import android.graphics.Rect;
+import android.os.Binder;
 import android.os.IBinder;
 import android.os.Parcel;
+
 import android.os.RemoteException;
 import android.util.Slog;
 import android.view.IWindow;
 import android.view.IWindowSession;
 import android.view.InputChannel;
+import android.view.InsetsSource;
+import android.view.InsetsState;
 import android.view.SurfaceControl;
+import android.view.View;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.WindowManagerGlobal;
 import android.view.WindowRelayoutResult;
@@ -15,12 +23,22 @@ import android.window.OnBackInvokedCallbackInfo;
 
 import org.andruna.server.gen.UnsupportedIWindowSession;
 
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
 /**
- * One app process's window session. A window is added to the display and
- * gets an input channel (no input arrives on it yet); relayout gives it the
+ * One app process's window session (ADR 0085). A window of a package with a
+ * task window (sysd's {@code window} line, {@link TaskWindows}) gets that
+ * window's frame, its caption bar inset (ADR 0031) and, when visible, a
+ * SurfaceControl naming the compositor surface sysd handed to the app's
+ * process; the app's Andruna view natives make its Surface from that id, so
+ * HWUI draws into the task window. Its input channel is the task window's
+ * InputChannel from sysd's compositor (ADR 0086).
+ *
+ * <p>A package without a task window is headless: its windows get the
  * display's frame and no surface, which is what ViewRootImpl sees for a
- * window the system does not show: it lays out and does not draw. Surfaces
- * come with the compositor integration (ADR 0032).
+ * window the system does not show; it lays out and does not draw.
  *
  * <p>Implemented: addToDisplay, addToDisplayAsUser, relayout, finishDrawing,
  * remove, setOnBackInvokedCallbackInfo. Other methods: Android's
@@ -28,11 +46,42 @@ import org.andruna.server.gen.UnsupportedIWindowSession;
  */
 public final class WindowSession extends UnsupportedIWindowSession {
     private static final String TAG = "AndrunaWindowSession";
+
+    /**
+     * SurfaceControl metadata keys that carry the compositor surface id in
+     * Andruna's SurfaceControl natives (aosp/guest/view, ADR 0085): the low
+     * and high 32 bits. Outside Android's METADATA_* range.
+     */
+    public static final int METADATA_ANDRUNA_SURFACE_LOW = 0x414e0001;
+    public static final int METADATA_ANDRUNA_SURFACE_HIGH = 0x414e0002;
+
+    /** How long addToDisplay waits for sysd's InputChannel. */
+    private static final long INPUT_CHANNEL_WAIT_MS = 5000;
+
     private final Control.DisplaySpec mDisplay;
+    private final Control mControl;
+    private final TaskWindows mWindows;
     private final Coverage mCoverage;
 
-    WindowSession(Control.DisplaySpec display) {
+    /** What the session knows of each added window (by its IWindow). */
+    private static final class State {
+        final String packageName;
+        CharSequence title;
+        /** The surface id the window got last, or -1. */
+        long surface = -1;
+        boolean drawnReported;
+
+        State(String packageName) {
+            this.packageName = packageName;
+        }
+    }
+
+    private final Map<IBinder, State> mStates = new HashMap<>();
+
+    WindowSession(Control.DisplaySpec display, Control control, TaskWindows windows) {
         mDisplay = display;
+        mControl = control;
+        mWindows = windows;
         mCoverage = new Coverage("window.session", getClass(), IWindowSession.Stub.class);
     }
 
@@ -45,11 +94,58 @@ public final class WindowSession extends UnsupportedIWindowSession {
         return super.onTransact(code, data, reply, flags);
     }
 
-    private void frames(WindowRelayoutResult r) {
-        if (r != null && r.frames != null) {
-            r.frames.frame.set(0, 0, mDisplay.width, mDisplay.height);
-            r.frames.displayFrame.set(0, 0, mDisplay.width, mDisplay.height);
-            r.frames.parentFrame.set(0, 0, mDisplay.width, mDisplay.height);
+    /** The calling app's package (one package per uid here). */
+    private String callingPackage() {
+        List<Control.Pkg> pkgs = mControl.packagesForUid(Binder.getCallingUid());
+        return pkgs.isEmpty() ? null : pkgs.get(0).name;
+    }
+
+    private TaskWindows.Window taskWindow(State s) {
+        return s == null || s.packageName == null ? null : mWindows.get(s.packageName);
+    }
+
+    private Rect displayRect() {
+        return new Rect(0, 0, mDisplay.width, mDisplay.height);
+    }
+
+    /** Frames, insets and configuration of a window (headless: the display's). */
+    private void fill(WindowRelayoutResult r, TaskWindows.Window w) {
+        if (r == null) {
+            return;
+        }
+        Rect display = displayRect();
+        Rect frame = w == null ? display
+                : new Rect(w.left, w.top, w.left + w.width, w.top + w.height);
+        if (r.frames != null) {
+            r.frames.frame.set(frame);
+            r.frames.displayFrame.set(display);
+            r.frames.parentFrame.set(frame);
+            r.frames.compatScale = 1f;
+        }
+        if (r.insetsState != null) {
+            InsetsState state = r.insetsState;
+            state.set(new InsetsState(), true);
+            state.setDisplayFrame(display);
+            if (w != null && w.caption > 0) {
+                // The caption bar (ADR 0031): the window's title bar at its top.
+                InsetsSource caption = new InsetsSource(
+                        InsetsSource.createId(null, 0, WindowInsets.Type.captionBar()),
+                        WindowInsets.Type.captionBar());
+                caption.setFrame(frame.left, frame.top, frame.right,
+                        frame.top + Math.min(w.caption, frame.height()));
+                state.addSource(caption);
+            }
+        }
+        if (r.mergedConfiguration != null) {
+            // The configuration activities of the task window get (ADR
+            // 0088): the global configuration of its monitor and the task
+            // window's own as the override, as ActivityTaskManagerService
+            // launches them; headless: the display's.
+            String pkg = w != null ? w.packageName : null;
+            Control.DisplaySpec d = pkg != null ? mControl.displayFor(pkg) : mDisplay;
+            TaskConfig task = pkg != null ? mControl.taskConfig(pkg) : null;
+            r.mergedConfiguration.setConfiguration(DisplayManagerService.configuration(d),
+                    task != null ? task.overrideConfiguration() : new Configuration());
         }
     }
 
@@ -65,33 +161,133 @@ public final class WindowSession extends UnsupportedIWindowSession {
     public int addToDisplayAsUser(IWindow window, WindowManager.LayoutParams attrs,
             int viewVisibility, int layerStackId, int userId, int requestedVisibleTypes,
             InputChannel outInputChannel, WindowRelayoutResult result) {
-        if (outInputChannel != null) {
-            InputChannel[] pair = InputChannel.openInputChannelPair(
-                    attrs != null ? String.valueOf(attrs.getTitle()) : "window");
-            // The server end stays here; input is not delivered yet.
-            pair[1].copyTo(outInputChannel);
+        State s = new State(callingPackage());
+        s.title = attrs != null ? attrs.getTitle() : null;
+        synchronized (mStates) {
+            mStates.put(window.asBinder(), s);
         }
-        frames(result);
-        Slog.i(TAG, "window added: " + (attrs != null ? attrs.getTitle() : "?"));
-        return WindowManagerGlobal.ADD_OKAY;
+        TaskWindows.Window w = taskWindow(s);
+        if (outInputChannel != null) {
+            inputChannel(s, w, outInputChannel);
+        }
+        fill(result, w);
+        Slog.i(TAG, "window added: " + s.title + " (" + s.packageName + ", "
+                + (w != null ? "task window " + w : "headless") + ")");
+        // The app's activity is shown (its task window is open), as the
+        // window manager reports for a visible app token.
+        int res = WindowManagerGlobal.ADD_OKAY;
+        if (w != null) {
+            res |= WindowManagerGlobal.ADD_FLAG_APP_VISIBLE;
+        }
+        return res;
     }
+
+    /**
+     * The window's input channel: the task window's InputChannel from
+     * sysd's compositor (ADR 0086). Without a task window, or when sysd
+     * cannot give one, a channel pair whose other end stays here (no input
+     * arrives), as before.
+     */
+    private void inputChannel(State s, TaskWindows.Window w, InputChannel out) {
+        String name = s.title != null ? String.valueOf(s.title) : "window";
+        if (w != null) {
+            long handle = mWindows.requestInputChannel(w.packageName, INPUT_CHANNEL_WAIT_MS);
+            if (handle > 0) {
+                try {
+                    InputChannel ch = InputChannels.fromHandle(name, handle, null);
+                    ch.copyTo(out);
+                    return;
+                } catch (Throwable e) {
+                    // The InputChannel natives may not be built yet.
+                    Slog.w(TAG, "cannot make an InputChannel of sysd's pipe", e);
+                }
+            }
+        }
+        try {
+            InputChannel[] pair = InputChannel.openInputChannelPair(name);
+            // The server end stays here; input is not delivered on it.
+            pair[1].copyTo(out);
+        } catch (Throwable e) {
+            Slog.w(TAG, "no input channel for " + name, e);
+        }
+    }
+
 
     @Override
     public void remove(IBinder clientToken) {
+        synchronized (mStates) {
+            mStates.remove(clientToken);
+        }
+        mWindows.releaseSurface(clientToken);
     }
 
     @Override
     public int relayout(IWindow window, WindowManager.LayoutParams attrs, int requestedWidth,
             int requestedHeight, int viewVisibility, int flags, int seq, int lastSyncSeqId,
             WindowRelayoutResult outRelayoutResult, SurfaceControl outSurface) {
-        frames(outRelayoutResult);
-        // No surface: outSurface stays invalid.
-        return 0;
+        State s;
+        synchronized (mStates) {
+            s = mStates.get(window.asBinder());
+        }
+        if (s != null && attrs != null) {
+            s.title = attrs.getTitle();
+        }
+        TaskWindows.Window w = taskWindow(s);
+        fill(outRelayoutResult, w);
+        // One window per task window draws (the first one shown, the
+        // activity's): further windows (dialogs, popups) would need surfaces
+        // of their own and stay headless.
+        if (w != null && viewVisibility == View.VISIBLE
+                && !mWindows.claimSurface(w.packageName, window.asBinder())) {
+            Slog.w(TAG, "a second window of " + w.packageName + " has no surface: "
+                    + (s != null ? s.title : null));
+            w = null;
+        }
+        if (w == null || viewVisibility != View.VISIBLE || outSurface == null) {
+            // Headless, or not shown: outSurface stays invalid.
+            if (s != null) {
+                s.surface = -1;
+            }
+            return 0;
+        }
+        int res = 0;
+        int format = attrs != null ? attrs.format : android.graphics.PixelFormat.OPAQUE;
+        SurfaceControl sc = new SurfaceControl.Builder()
+                .setName(s.title != null ? String.valueOf(s.title) : s.packageName)
+                .setBufferSize(w.width, w.height)
+                .setFormat(format)
+                .setMetadata(METADATA_ANDRUNA_SURFACE_LOW, (int) w.surface)
+                .setMetadata(METADATA_ANDRUNA_SURFACE_HIGH, (int) (w.surface >>> 32))
+                .setCallsite("AndrunaWindowSession.relayout")
+                .build();
+        outSurface.copyFrom(sc, "AndrunaWindowSession.relayout");
+        sc.release();
+        if (s.surface != w.surface) {
+            res |= WindowManagerGlobal.RELAYOUT_RES_SURFACE_CHANGED;
+            if (s.surface < 0) {
+                res |= WindowManagerGlobal.RELAYOUT_RES_FIRST_TIME;
+            }
+            s.surface = w.surface;
+        }
+        return res;
     }
 
     @Override
     public void finishDrawing(IWindow window, SurfaceControl.Transaction postDrawTransaction,
             int seqId) {
+        State s;
+        synchronized (mStates) {
+            s = mStates.get(window.asBinder());
+        }
+        if (postDrawTransaction != null) {
+            // The compositor shows the surface's frames as they are
+            // presented; nothing in the transaction applies to it.
+            postDrawTransaction.close();
+        }
+        if (s != null && s.surface >= 0 && !s.drawnReported) {
+            s.drawnReported = true;
+            Control.reply("drawn " + s.packageName);
+        }
     }
 
     @Override

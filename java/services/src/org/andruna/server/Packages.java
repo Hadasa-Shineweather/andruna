@@ -6,14 +6,17 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageParser;
+import android.content.pm.ProviderInfo;
 import android.content.pm.pkg.FrameworkPackageUserState;
 import android.os.Build;
 import android.os.Process;
 import android.util.Slog;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -148,6 +151,50 @@ public final class Packages {
         return pi;
     }
 
+    /**
+     * The activity of {@code pkg} an intent starts: its explicit component
+     * when that is in {@code pkg}, else the first activity of {@code pkg}
+     * whose intent filters match (with CATEGORY_DEFAULT, as for every
+     * implicit startActivity), or null. An alias starts its target.
+     */
+    public ActivityInfo resolveActivity(String pkg, Intent intent) {
+        PackageParser.Package p = get(pkg);
+        if (p == null || intent == null) {
+            return null;
+        }
+        ComponentName cn = intent.getComponent();
+        if (cn != null) {
+            if (!pkg.equals(cn.getPackageName())) {
+                return null;
+            }
+            return target(activityInfo(cn, 0));
+        }
+        if (intent.getPackage() != null && !pkg.equals(intent.getPackage())) {
+            return null;
+        }
+        java.util.Set<String> categories = new java.util.HashSet<>();
+        if (intent.getCategories() != null) {
+            categories.addAll(intent.getCategories());
+        }
+        categories.add(Intent.CATEGORY_DEFAULT);
+        for (PackageParser.Activity a : p.activities) {
+            for (PackageParser.ActivityIntentInfo f : a.intents) {
+                if (f.match(intent.getAction(), intent.getType(), intent.getScheme(),
+                        intent.getData(), categories, TAG) >= 0) {
+                    return target(activityInfo(new ComponentName(pkg, a.info.name), 0));
+                }
+            }
+        }
+        return null;
+    }
+
+    /** The activity an alias names, or {@code info} itself. */
+    private ActivityInfo target(ActivityInfo info) {
+        if (info == null || info.targetActivity == null) {
+            return info;
+        }
+        return activityInfo(new ComponentName(info.packageName, info.targetActivity), 0);
+    }
     /** The activity of {@code component}, or null. */
     public ActivityInfo activityInfo(ComponentName component, int flags) {
         PackageParser.Package p = get(component.getPackageName());
@@ -164,30 +211,6 @@ public final class Packages {
                 ai = new ActivityInfo(ai);
                 ai.applicationInfo = applicationInfo(component.getPackageName(), flags);
                 return ai;
-            }
-        }
-        return null;
-    }
-
-    /**
-     * The activity of {@code pkg} an intent starts: its component, or the
-     * first activity whose filter matches; null when none does.
-     */
-    public ComponentName resolveIntent(String pkg, Intent intent, String resolvedType) {
-        ComponentName cn = intent.getComponent();
-        if (cn != null) {
-            return cn.getPackageName().equals(pkg) && activityInfo(cn, 0) != null ? cn : null;
-        }
-        PackageParser.Package p = get(pkg);
-        if (p == null) {
-            return null;
-        }
-        for (PackageParser.Activity a : p.activities) {
-            for (PackageParser.ActivityIntentInfo f : a.intents) {
-                if (f.match(intent.getAction(), resolvedType, intent.getScheme(),
-                        intent.getData(), intent.getCategories(), "AndrunaPackages") >= 0) {
-                    return new ComponentName(pkg, a.info.name);
-                }
             }
         }
         return null;
@@ -221,5 +244,104 @@ public final class Packages {
             }
         }
         return null;
+    }
+
+    /**
+     * The provider with {@code authority} among the packages sysd
+     * announced, or null (as PackageManager answers for an authority no
+     * installed package provides).
+     */
+    public ProviderInfo resolveProvider(String authority, int flags) {
+        if (authority == null) {
+            return null;
+        }
+        for (String name : mControl.packageNames()) {
+            PackageParser.Package p = get(name);
+            if (p == null) {
+                continue;
+            }
+            for (PackageParser.Provider pr : p.providers) {
+                if (pr.info.authority == null) {
+                    continue;
+                }
+                for (String a : pr.info.authority.split(";")) {
+                    if (a.equals(authority)) {
+                        return provider(pr, flags, applicationInfo(name, flags));
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /** The service of {@code component}, with Andruna's paths, or null. */
+    public android.content.pm.ServiceInfo serviceInfo(ComponentName component, int flags) {
+        PackageParser.Package p = get(component.getPackageName());
+        if (p == null) {
+            return null;
+        }
+        for (PackageParser.Service s : p.services) {
+            if (s.info.name.equals(component.getClassName())) {
+                android.content.pm.ServiceInfo si = PackageParser.generateServiceInfo(s, flags,
+                        FrameworkPackageUserState.DEFAULT, USER);
+                if (si == null) {
+                    return null;
+                }
+                si = new android.content.pm.ServiceInfo(si);
+                si.applicationInfo = applicationInfo(component.getPackageName(), flags);
+                return si;
+            }
+        }
+        return null;
+    }
+    /** The provider of {@code component}, or null. */
+    public ProviderInfo providerInfo(ComponentName component, int flags) {
+        PackageParser.Package p = get(component.getPackageName());
+        if (p == null) {
+            return null;
+        }
+        for (PackageParser.Provider pr : p.providers) {
+            if (pr.info.name.equals(component.getClassName())) {
+                return provider(pr, flags, applicationInfo(component.getPackageName(), flags));
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The providers of {@code ai}'s package that run in its process, which
+     * bindApplication installs before Application.onCreate (as
+     * ActivityManagerService's generateApplicationProvidersLocked).
+     */
+    public List<ProviderInfo> processProviders(ApplicationInfo ai, int flags) {
+        List<ProviderInfo> out = new ArrayList<>();
+        PackageParser.Package p = get(ai.packageName);
+        if (p == null) {
+            return out;
+        }
+        for (PackageParser.Provider pr : p.providers) {
+            String proc = pr.info.processName != null ? pr.info.processName : ai.processName;
+            if (proc.equals(ai.processName)) {
+                ProviderInfo pi = provider(pr, flags, ai);
+                if (pi != null) {
+                    out.add(pi);
+                }
+            }
+        }
+        return out;
+    }
+
+    private ProviderInfo provider(PackageParser.Provider pr, int flags, ApplicationInfo ai) {
+        ProviderInfo pi = PackageParser.generateProviderInfo(pr, flags,
+                FrameworkPackageUserState.DEFAULT, USER);
+        if (pi == null) {
+            return null;
+        }
+        pi = new ProviderInfo(pi);
+        pi.applicationInfo = ai;
+        if (pi.processName == null) {
+            pi.processName = ai.processName;
+        }
+        return pi;
     }
 }
