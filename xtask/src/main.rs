@@ -7,6 +7,7 @@ mod app_sweep;
 mod build_cmd;
 mod farm;
 mod farm_runs;
+mod guest_check;
 mod sign;
 mod symbols;
 mod toolchain;
@@ -73,6 +74,19 @@ Commands:
         aosp/tools/build_guest.py puts them, and verify them against their
         manifests. Default source: a farm run with the same input key as
         HEAD, else as the merge base with origin/main. Needs `gh`.
+  guest-check --stage <tests|art|binder|input|hwui|framework> [--arch x64|arm64]
+              [--files <file>[,<file>]...]... [--base <rev>] [--target <ninja target>]...
+              [--jobs <n>] [--max <n>] [--no-fetch] [--reset-patches]
+        Compile only the translation units a change touches in one guest
+        stage, configured as the farm configures it (build_guest.py,
+        configure-only) in out/guest/<arch>/check, against the farm's
+        outputs. Default files: those changed since the merge base with
+        origin/main (sources; headers: the sources that include them;
+        patches: the files they change; CMake files: the sources of the
+        targets they define or configure). Fetches missing farm outputs and
+        the stage's AOSP projects first. Fails on compile errors and when
+        the build reads a repository file the stage's farm key does not
+        list. Run it before triggering the farm.
   fetch [--project <path>]... [--lock <file>] [--aosp-dir <dir>]
         Shallow-clone the AOSP projects in aosp/aosp.lock at the pinned tag
         into third_party/aosp/<path>, and verify each commit. Projects that
@@ -287,7 +301,42 @@ fn run(args: &[String]) -> Result<()> {
             let s = farm::stage(&required(opts.value("--stage")?, "--stage")?)?;
             let arch = opts.value("--arch")?.unwrap_or_else(|| "x64".into());
             opts.finish()?;
-            farm::build(s, &arch)
+            farm::build(s, &arch)?;
+            farm::check_reads(s, &arch)
+        }
+        "guest-check" => {
+            let o = guest_check::Options {
+                stage: required(opts.value("--stage")?, "--stage")?,
+                arch: match opts.value("--arch")? {
+                    Some(a) => build_cmd::Arch::parse(&a)?.name().to_string(),
+                    None => build_cmd::Arch::host().name().to_string(),
+                },
+                files: opts
+                    .values("--files")?
+                    .iter()
+                    .flat_map(|v| v.split(','))
+                    .filter(|f| !f.is_empty())
+                    .map(String::from)
+                    .collect(),
+                base: opts.value("--base")?,
+                targets: opts.values("--target")?,
+                jobs: match opts.value("--jobs")? {
+                    Some(j) => j
+                        .parse()
+                        .map_err(|_| Error::msg(format!("--jobs `{j}` is not a number")))?,
+                    None => 4,
+                },
+                max: match opts.value("--max")? {
+                    Some(m) => m
+                        .parse()
+                        .map_err(|_| Error::msg(format!("--max `{m}` is not a number")))?,
+                    None => 200,
+                },
+                no_fetch: opts.flag("--no-fetch"),
+                reset_patches: opts.flag("--reset-patches"),
+            };
+            opts.finish()?;
+            guest_check::run(&o)
         }
         "farm-pack" => {
             let s = farm::stage(&required(opts.value("--stage")?, "--stage")?)?;

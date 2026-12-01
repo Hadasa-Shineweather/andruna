@@ -98,12 +98,14 @@ jobs:
           name: guest-sysroot-arm64
           path: .
 
-      # Same key as the S1 ART and libcore jobs, so the cache is shared.
-      - name: Cache AOSP sources (all projects)
-        uses: actions/cache@v4
+      # The guest farm's checkout set, saved on main only (guest-farm.yml);
+      # fetch adds what a branch's lock has and the set lacks.
+      - name: Restore AOSP sources (all projects)
+        uses: actions/cache/restore@v4
         with:
           path: third_party/aosp
           key: aosp-all-${{ hashFiles('aosp/aosp.lock') }}
+          restore-keys: aosp-all-
 
       - name: Fetch and patch AOSP
         run: |
