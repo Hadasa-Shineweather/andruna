@@ -1,16 +1,16 @@
 # Phase 2: a test APK's Activity reaches onResume headless
 
 **Status:** 2026-12-01, x64, on main's framework build (guest farm stages
-framework-java, framework and hwui built from this branch). The system
-server starts through sysd and reports `ready` in about 0.7 s; the app's
-host process runs `ActivityThread.main`, attaches (`attachApplication`
-matched, the APK parsed) and reaches `bindApplication`. **onResume is not
-reached yet.** The last fix that run needs (patch 0003: SurfaceControl's
-Transaction class optional while SurfaceControl's natives are not built)
-is committed but not built: GitHub Actions stopped starting jobs on
-2026-11-30 ("recent account payments have failed"), so the guest farm
-cannot rebuild libhwui.so, and AOSP is not built locally. See "Runs on
-main's framework build" and "Next" below. Decisions: [ADR
+framework-java, framework and hwui built from this branch, runs 46288244540
+and 46538335046). The system server starts through sysd and reports
+`ready` in about 0.7 s; the app's host process runs `ActivityThread.main`,
+attaches (`attachApplication` matched, the APK parsed), and
+`bindApplication` runs with the graphics natives registered. **onResume is
+not reached yet**: bindApplication now stops in
+`ResourcesManager.getDisplayMetrics`, where DisplayManagerGlobal reads
+`IDisplayManager.getOverlaySupport`'s reply and OverlayProperties' static
+initializer needs its natives (android_hardware_OverlayProperties.cpp,
+on libgui; see "Next"). Decisions: [ADR
 0051](../../decisions/0051-system-server-process.md) (the system server,
 its control channel, what headless means), [ADR
 0052](../../decisions/0052-framework-services-coverage.md) (what each
@@ -204,18 +204,15 @@ app process ends.
 
 ## Next
 
-1. When GitHub Actions runs again: `gh workflow run guest-farm.yml --ref
-   p2-headless-activity -f stages=hwui,framework -f arches=x64`, fetch the
-   stages and rerun the test. The run with the libhwui.so built before
-   patch 0003's last change ended every framework process at graphics
-   registration (`Unable to find method <init>` on
-   SurfaceControl$Transaction, whose static initializer needs
-   SurfaceControl's natives).
-2. What bindApplication meets after the graphics natives (from the sources,
-   not run yet): GraphicsEnvironment.setup (its natives and libgraphicsenv
-   are now built into libandroid_runtime), Typeface's system font map (the
-   fonts of ADR 0046 point 3 are mounted), then LoadedApk.makeApplication
-   and the activity's launch. Activity.performStart's getDlWarning and
+1. libandroid_runtime's natives that need libgui: OverlayProperties first
+   (the headless path), then Surface, SurfaceControl, DisplayEventReceiver
+   and HardwareBuffer (windows). They need the hwui stage's libgui and its
+   generated AIDL headers in the framework stage.
+2. What bindApplication meets after that (from the sources, not run yet):
+   GraphicsEnvironment.setup (its natives and libgraphicsenv are now built
+   into libandroid_runtime), Typeface's system font map (the fonts of ADR
+   0046 point 3 are mounted), then LoadedApk.makeApplication and the
+   activity's launch. Activity.performStart's getDlWarning and
    ActivityThread's malloc controls are registered.
 3. libandroid.so and the Surface, SurfaceControl and HardwareBuffer natives
    (libandroid_runtime with libgui), for windows (phase 3).
