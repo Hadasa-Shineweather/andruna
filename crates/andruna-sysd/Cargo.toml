@@ -29,6 +29,9 @@ andruna-keystore = { path = "../andruna-keystore" }
 andruna-seqpacket = { path = "../andruna-seqpacket" }
 
 [dev-dependencies]
+# tests/audio_appcontainer.rs: loopback capture of what a contained
+# process plays (ADR 0114).
+andruna-media = { path = "../andruna-media" }
 andruna-pkg = { path = "../andruna-pkg", features = ["testkit"] }
 # tests/input_services.rs: the compositor's devices, key character map
 # and IME messages, and the IME channel (ADR 0053, 0054).
