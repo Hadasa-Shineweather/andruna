@@ -431,6 +431,7 @@ pub const STAGES: &[Stage] = &[
             // TrafficStats' JNI sources for the framework stage.
             Out::Tree("out/framework/deps/packages/modules/Connectivity/framework-t/jni"),
             Out::File("out/framework-tests/frameworkbasics.dex"),
+            Out::File("out/framework-tests/frameworkinput.dex"),
             Out::File("out/framework-tests/choreographerframes.dex"),
             Out::File("out/framework-tests/configchangescheck.dex"),
         ],
@@ -489,6 +490,7 @@ pub const STAGES: &[Stage] = &[
             Out::File("out/guest/{arch}/art-root/lib64/libutils.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libcutils.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libbinder.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libinput.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libvndksupport.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libapexsupport.so"),
         ],
@@ -1235,12 +1237,13 @@ pub fn build(s: &Stage, arch: &str) -> Result<()> {
             run_py(&["aosp/framework/build.py"], &[])?;
             run_py(&["tests/framework/build.py"], &[])
         }
-        // The binder stage again for its generated headers, which its
-        // artifact does not carry, then the framework's natives.
+        // The input stage (stage binder and libinput) again for the
+        // generated headers, which its artifact does not carry, then the
+        // framework's natives with the input natives on libinput.
         "framework" => {
             let aidl = root.join("out/host/x64/bin/aidl.exe");
             run_py(
-                &[guest, "--arch", arch, "binder", "framework"],
+                &[guest, "--arch", arch, "input", "framework"],
                 &[("ANDRUNA_AIDL", aidl.display().to_string())],
             )
         }

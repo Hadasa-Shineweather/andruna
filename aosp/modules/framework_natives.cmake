@@ -122,6 +122,26 @@ set(ANDRUNA_FRAMEWORK_JNI
   "android_database_SQLiteRawStatement.cpp" register_android_database_SQLiteRawStatement
 )
 include("${CMAKE_CURRENT_LIST_DIR}/sqlite.cmake")
+# The input natives (InputChannel, InputEventReceiver and InputEventSender
+# on the app's Looper, KeyEvent, MotionEvent, KeyCharacterMap, InputDevice,
+# VelocityTracker) on stage input's libinput.so (ADR 0053), when the
+# system root has it (docs/plan/phase3/input-framework.md).
+set(ANDRUNA_INPUT_HEADERS "" CACHE PATH "Stage input's generated AIDL headers (out/guest/<arch>/input/gen/input/h)")
+set(_input_jni OFF)
+if(EXISTS "${ANDRUNA_SYSTEM_ROOT}/lib64/libinput.so" AND EXISTS "${ANDRUNA_INPUT_HEADERS}/android/os/InputChannelCore.h")
+  set(_input_jni ON)
+  list(APPEND ANDRUNA_FRAMEWORK_JNI
+    "android_view_InputChannel.cpp"       register_android_view_InputChannel
+    "android_view_InputEventReceiver.cpp" register_android_view_InputEventReceiver
+    "android_view_InputEventSender.cpp"   register_android_view_InputEventSender
+    "android_view_KeyEvent.cpp"           register_android_view_KeyEvent
+    "android_view_MotionEvent.cpp"        register_android_view_MotionEvent
+    "android_view_KeyCharacterMap.cpp"    register_android_view_KeyCharacterMap
+    "android_view_InputDevice.cpp"        register_android_view_InputDevice
+    "android_view_VelocityTracker.cpp"    register_android_view_VelocityTracker)
+else()
+  message(STATUS "input natives not built: no libinput.so in ${ANDRUNA_SYSTEM_ROOT}/lib64 or no ANDRUNA_INPUT_HEADERS (build stage input)")
+endif()
 set(_srcs)
 set(_inc "${CMAKE_CURRENT_BINARY_DIR}/gen/andruna_reg_jni")
 file(MAKE_DIRECTORY "${_inc}")
@@ -221,3 +241,36 @@ target_link_libraries(libandroid_runtime_jni PUBLIC aosp_android libnativehelper
 # Headers AOSP's older libc++ included transitively (as the binder stage).
 target_compile_options(libandroid_runtime_jni PRIVATE
   "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include andruna/libcxx_compat.h>")
+
+# --- the input natives' headers (see ANDRUNA_FRAMEWORK_JNI) --------------------
+if(_input_jni)
+  set(_fnat "${AOSP}/frameworks/native")
+  aconfig_cc_library(android_input_flags_lib "${_fnat}/libs/input/input_flags.aconfig")
+  aconfig_cc_library(android_libgui_flags_lib "${_fnat}/libs/gui/libgui_flags.aconfig")
+  target_link_libraries(libandroid_runtime_jni PUBLIC android_input_flags_lib
+    android_libgui_flags_lib)
+  # libinput's public headers as stage input builds it (aosp/guest/input/
+  # input.cmake): its own, libui-types', and the generated AIDL types
+  # (InputChannelCore, IInputConstants).
+  target_include_directories(libandroid_runtime_jni PRIVATE
+    "${ANDRUNA_INPUT_HEADERS}"
+    "${CMAKE_CURRENT_LIST_DIR}/../guest/input/include"
+    "${_fnat}/libs/ui/include" "${_fnat}/libs/ui/include_types"
+    "${_fnat}/libs/math/include" "${_fnat}/libs/arect/include"
+    "${_fnat}/libs/nativewindow/include" "${_fnat}/libs/nativebase/include"
+    "${_fnat}/libs/attestation/include")
+  # InputEventReceiver reads HWUI's frame metrics (FrameInfo.h,
+  # FrameMetricsObserver.h, header-only use) and libgui's trace helpers;
+  # searched after everything else, so their utils/ and gui/ directories
+  # shadow nothing.
+  set_source_files_properties("${_jni}/android_view_InputEventReceiver.cpp" PROPERTIES
+    COMPILE_OPTIONS "-idirafter;${_fw}/libs/hwui;-idirafter;${_fnat}/libs/gui/include")
+  # MotionEvent.transform reads an android.graphics.Matrix with
+  # AMatrix_getContents, which is libhwui's (ADR 0076): renamed to the
+  # loader's lazy copy (aosp/guest/graphics/input_jni_matrix.cpp), since
+  # libandroid_runtime does not link libhwui.
+  set_source_files_properties("${_jni}/android_view_MotionEvent.cpp" PROPERTIES
+    COMPILE_OPTIONS "-idirafter;${_fw}/libs/hwui/apex/include;-DAMatrix_getContents=andruna_AMatrix_getContents")
+  target_sources(libandroid_runtime_jni PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/../guest/graphics/input_jni_matrix.cpp")
+endif()

@@ -27,6 +27,7 @@ import java.util.Map;
  * launch &lt;seq&gt; &lt;package&gt; &lt;uid&gt; &lt;activity|-&gt;
  * task-display &lt;package&gt; &lt;width&gt; &lt;height&gt; &lt;dpi&gt; &lt;refresh Hz&gt;
  * task-config &lt;package&gt; &lt;changes&gt; &lt;configuration...&gt; | none
+ * broker &lt;handle&gt;   the broker channel (ADR 0073, ADR 0089)
  * </pre>
  *
  * <p>{@code dpi} is a monitor's effective DPI (96 at 100%); the display's
@@ -235,6 +236,20 @@ public final class Control {
                     mLaunches.put(seq, new Launch(seq, w[2], uid, activity));
                     if (!mPackages.containsKey(w[2])) {
                         mPackages.put(w[2], new Pkg(w[2], uid, new ArrayList<>()));
+                    }
+                    return true;
+                }
+                case "broker": {
+                    if (w.length != 2) {
+                        return false;
+                    }
+                    long handle = Long.parseLong(w[1]);
+                    try {
+                        Broker.connect(handle);
+                        reply("broker connected");
+                    } catch (java.io.IOException e) {
+                        Slog.w(TAG, "cannot open the broker channel", e);
+                        reply("broker failed " + e.getMessage());
                     }
                     return true;
                 }

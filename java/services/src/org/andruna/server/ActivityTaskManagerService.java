@@ -4,6 +4,7 @@ import android.app.ActivityManager;
 import android.app.IActivityClientController;
 import android.app.IActivityTaskManager;
 import android.app.IApplicationThread;
+import android.app.ProfilerInfo;
 import android.app.servertransaction.ActivityConfigurationChangeItem;
 import android.app.servertransaction.ActivityRelaunchItem;
 import android.app.servertransaction.ClientTransaction;
@@ -19,6 +20,7 @@ import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.os.Binder;
+import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteException;
@@ -51,10 +53,13 @@ import java.util.Map;
  * a new process configuration when the monitor changed, then
  * onConfigurationChanged or a relaunch per {@link ConfigChanges}.
  *
- * <p>Implemented: getActivityClientController. Starting activities by
- * Intent from apps (startActivity) is not yet implemented: Android's
- * unsupported path. The activity of an app sysd started is launched when
- * the process attaches ({@link ActivityManagerService}).
+ * <p>Implemented: getActivityClientController, startActivity for the
+ * Storage Access Framework's pickers ({@link Pickers}). Other intents of
+ * startActivity are not started yet: the caller gets
+ * {@code START_INTENT_NOT_RESOLVED} (ActivityNotFoundException) and the
+ * call is counted. The activity of an app sysd started is launched when
+ * the process attaches ({@link ActivityManagerService}). Other methods:
+ * Android's unsupported path.
  */
 public final class ActivityTaskManagerService extends UnsupportedIActivityTaskManager
         implements Control.TaskListener {
@@ -100,6 +105,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private final ActivityClientController mClient;
     private final Coverage mCoverage;
     private final Control mControl;
+    private Pickers mPickers;
 
     public ActivityTaskManagerService(Control control) {
         super(Permissions.Enforcer.INSTANCE);
@@ -124,6 +130,25 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             return false;
         }
         return super.onTransact(code, data, reply, flags);
+    }
+
+    /** Answers the pickers' intents with sysd's file dialog. */
+    void setPickers(Pickers pickers) {
+        mPickers = pickers;
+    }
+
+    @Override
+    public int startActivity(IApplicationThread caller, String callingPackage,
+            String callingFeatureId, Intent intent, String resolvedType, IBinder resultTo,
+            String resultWho, int requestCode, int flags, ProfilerInfo profilerInfo,
+            Bundle options) {
+        if (mPickers != null && Pickers.action(intent) != 0) {
+            return mPickers.start(callingPackage, intent, resolvedType, resultTo, resultWho,
+                    requestCode);
+        }
+        Missing.count(Binder.getCallingUid(), NAME + ".startActivity");
+        Slog.w(TAG, "startActivity " + intent + " from " + callingPackage + ": not started");
+        return ActivityManager.START_INTENT_NOT_RESOLVED;
     }
 
     @Override

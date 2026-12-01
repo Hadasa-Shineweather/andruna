@@ -9,6 +9,9 @@
 
 Usage:
   python java/services/build.py [--framework-out DIR] [--out DIR]
+  python java/services/build.py --test
+      host tests of the parts that need no framework (the broker codec
+      against crates/andruna-ipc/tests/golden/v1-broker.txt), with the host JDK
   python java/services/build.py --check-sources JAVAC_ARGS
       compile only, against the framework's sources as listed in the
       framework build's javac argument file (while framework classes are
@@ -49,6 +52,8 @@ INTERFACES = [
     "android.permission.IPermissionManager",
     "com.android.internal.app.IAppOpsService",
     "android.os.IUserManager",
+    "android.content.IClipboard",
+    "android.app.IUriGrantsManager",
 ]
 # The phase 1 outputs (d8 and the boot jars); ANDRUNA_S1_OUT points to
 # another checkout's out/s1.
@@ -110,6 +115,22 @@ def sourcepath_from(javac_args):
     return out
 
 
+HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/BrokerCodec.java"],
+               ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-broker.txt")]
+
+
+def host_tests(out):
+    """Compiles each host test with the sources it needs and runs it."""
+    if out.is_dir():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    for cls, srcs, arg in HOST_TESTS:
+        test = HERE / "test" / (cls.replace(".", "/") + ".java")
+        run(["javac", "-encoding", "UTF-8", "--release", "21", "-d", out, test,
+             *[HERE / "src" / s for s in srcs]])
+        run(["java", "-cp", out, cls, arg])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--framework-out", type=Path, default=ROOT / "out" / "framework")
@@ -117,7 +138,12 @@ def main():
     ap.add_argument("--check-sources", type=Path, metavar="JAVAC_ARGS")
     ap.add_argument("--stage", type=Path, metavar="ART_ROOT",
                     help="also copy the jar to ART_ROOT/framework (out/guest/<arch>/art-root)")
+    ap.add_argument("--test", action="store_true",
+                    help="run the host tests (test/) and exit")
     a = ap.parse_args()
+    if a.test:
+        host_tests(a.out / "host-test")
+        return
     fw = a.framework_out
     out = a.out
     gen = out / "gen"

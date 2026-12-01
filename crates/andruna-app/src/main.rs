@@ -38,6 +38,9 @@ fn start(args: &[String]) -> Result<(), String> {
     let p = plan(&opts, &layout)?;
     layout.install(&entries)?;
     andruna_linker::profile::mark("guest tree mounted");
+    if opts.adopt_handles {
+        andruna_lx::handles::enable();
+    }
     if let Some(h) = &opts.compositor {
         connect_compositor(h)?;
         andruna_linker::profile::mark("compositor connected");

@@ -364,6 +364,11 @@ pub fn openat(dirfd: i32, path: &[u8], flags: u32, mode: u32) -> SysResult<i32> 
         return Ok(fd);
     }
     if let Ok(linux) = linux_at(dirfd, path)
+        && let Some(r) = crate::handles::open(&linux, flags)
+    {
+        return r;
+    }
+    if let Ok(linux) = linux_at(dirfd, path)
         && let Some(open) = dev::registered(&linux)
     {
         let file = Arc::new(OpenFile::new(open(flags)?, flags));

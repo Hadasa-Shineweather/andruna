@@ -15,6 +15,7 @@
 //! launch <seq> <package> <uid> <activity|->           before the app's process starts
 //! task-display <package> <width> <height> <dpi> <Hz>  the monitor of the package's task window
 //! task-config <package> <changes> <configuration...>  its window's configuration (ADR 0088)
+//! broker <handle>                                     the broker channel's end (ADR 0073, ADR 0089)
 //! ```
 //!
 //! `dpi` is the monitor's effective DPI (96 at 100%); the system server
@@ -40,6 +41,7 @@
 //!                                                     the launched activity's window attributes
 //! @andruna configured <package> <component> <relaunch|configuration-changed> <changes hex>
 //!                                                     a window configuration reached an activity
+//! @andruna broker connected | failed <reason...>      the broker channel was opened (or not)
 //! ```
 //!
 //! sysd answers `activity` with the task window's `task-config` once the
@@ -100,6 +102,8 @@ pub enum Reply {
         relaunch: bool,
         changes: u32,
     },
+    /// The broker channel: opened, or the reason it was not.
+    Broker(Result<(), String>),
 }
 
 fn opt<T: std::str::FromStr>(w: &str) -> Option<Option<T>> {
@@ -159,6 +163,13 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             let package = w.next()?.to_string();
             let reason = w.collect::<Vec<_>>().join(" ");
             return Some(Reply::Failed { package, reason });
+        }
+        "broker" => {
+            return match w.next()? {
+                "connected" => w.next().is_none().then_some(Reply::Broker(Ok(()))),
+                "failed" => Some(Reply::Broker(Err(w.collect::<Vec<_>>().join(" ")))),
+                _ => None,
+            };
         }
         "missing" => Reply::Missing {
             package: w.next()?.to_string(),
@@ -255,6 +266,13 @@ pub fn task_config_line(package: &str, layout: &WindowLayout, changes: u32) -> S
 /// Applies an activity's window attributes; returns its window's
 /// configuration afterwards (`None`: the package has no task window).
 pub type ActivityHandler = Box<dyn Fn(&str, ActivitySpec) -> Option<WindowLayout> + Send + Sync>;
+
+/// The control line passing the broker channel: the value of the pipe end
+/// sysd duplicated into the system server, which opens it as
+/// `/dev/andruna-handle/<handle>` (ADR 0089).
+pub fn broker_line(handle: u64) -> String {
+    format!("broker {handle}\n")
+}
 
 /// A resumed activity, as the system server reported it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -353,6 +371,8 @@ impl SystemServer {
                 crate::warn!("launch_failed", package = package, reason = reason);
                 s.failed.insert(package, reason);
             }
+            Reply::Broker(Ok(())) => crate::info!("broker_connected"),
+            Reply::Broker(Err(reason)) => crate::warn!("broker_failed", reason = reason),
             Reply::Missing {
                 package,
                 name,
@@ -472,6 +492,11 @@ impl SystemServer {
         self.send(&package_line(package, uid, granted))
     }
 
+    /// Names the broker channel's end in the system server's process.
+    pub fn give_broker(&self, handle: u64) -> io::Result<()> {
+        self.send(&broker_line(handle))
+    }
+
     /// Announces a launch; the app's process starts after this.
     pub fn launch(
         &self,
@@ -555,6 +580,16 @@ mod tests {
 
     #[test]
     fn replies() {
+        assert_eq!(broker_line(420), "broker 420\n");
+        assert_eq!(
+            parse_reply("@andruna broker connected"),
+            Some(Reply::Broker(Ok(())))
+        );
+        assert_eq!(
+            parse_reply("@andruna broker failed no such handle"),
+            Some(Reply::Broker(Err("no such handle".into())))
+        );
+        assert_eq!(parse_reply("@andruna broker later"), None);
         assert_eq!(parse_reply("@andruna ready"), Some(Reply::Ready));
         assert_eq!(
             parse_reply("@andruna resumed com.example.app com.example.app/.Main 42"),

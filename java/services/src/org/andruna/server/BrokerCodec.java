@@ -1,0 +1,593 @@
+package org.andruna.server;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
+
+/**
+ * The broker channel's messages (crates/andruna-ipc/src/broker.rs, ADR
+ * 0073, ADR 0074), written and read as sysd does. Plain Java with no
+ * framework types, so the host tests check it against the Rust golden file
+ * (crates/andruna-ipc/tests/golden/v1-broker.txt).
+ *
+ * <p>A part (one pipe message): {@code u16 version, u16 kind, u32 seq,
+ * u8 more, body}. Integers are little-endian; strings are a {@code u32}
+ * byte length and UTF-8; lists a {@code u32} count and the items; options
+ * a {@code u8} flag and the value.
+ */
+public final class BrokerCodec {
+    public static final int VERSION = 1;
+    public static final int PART_HEADER = 9;
+    public static final int PART_BODY = 60 * 1024;
+    public static final int MAX_MESSAGE = 64 * 1024 * 1024;
+
+    public static final String DOCUMENTS_AUTHORITY = "org.andruna.documents";
+    public static final String CLIPBOARD_AUTHORITY = "org.andruna.clipboard";
+    public static final String MIME_DIR = "vnd.android.document/directory";
+
+    // Kinds.
+    public static final int CLIP_SET = 0x0301;
+    public static final int CLIP_GET = 0x0302;
+    public static final int CLIP_DESCRIPTION = 0x0303;
+    public static final int CLIP_HAS = 0x0304;
+    public static final int CLIP_CLEAR = 0x0305;
+    public static final int CLIP_WATCH = 0x0306;
+    public static final int CLIP_OPEN = 0x0307;
+    public static final int DOC_PICK = 0x0310;
+    public static final int DOC_OPEN = 0x0311;
+    public static final int DOC_QUERY = 0x0312;
+    public static final int DOC_CHILDREN = 0x0313;
+    public static final int DOC_CREATE = 0x0314;
+    public static final int DOC_DELETE = 0x0315;
+    public static final int DOC_PERSIST = 0x0316;
+    public static final int DOC_PERSISTED = 0x0317;
+    public static final int DONE = 0x0381;
+    public static final int CLIP = 0x0382;
+    public static final int HAS = 0x0384;
+    public static final int HANDLE = 0x0385;
+    public static final int DOCS = 0x0386;
+    public static final int GRANTS = 0x0387;
+    public static final int ERROR = 0x03FF;
+    public static final int CLIP_CHANGED = 0x03C0;
+
+    // Picker actions.
+    public static final int PICK_OPEN = 1;
+    public static final int PICK_CREATE = 2;
+    public static final int PICK_OPEN_TREE = 3;
+
+    // Error codes and the exception the services throw for each.
+    public static final int E_DENIED = 1;
+    public static final int E_NOT_FOUND = 2;
+    public static final int E_INVALID = 3;
+    public static final int E_NO_DIALOG_HOST = 4;
+    public static final int E_IO = 5;
+    public static final int E_UNSUPPORTED = 6;
+
+    private BrokerCodec() {}
+
+    /** A message that cannot be read. */
+    public static final class DecodeException extends Exception {
+        public DecodeException(String m) {
+            super(m);
+        }
+    }
+
+    /** The app a call is made for. */
+    public static final class Caller {
+        public final int uid;
+        public final String packageName;
+
+        public Caller(int uid, String packageName) {
+            this.uid = uid;
+            this.packageName = packageName;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Caller c && c.uid == uid && c.packageName.equals(packageName);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(uid, packageName);
+        }
+    }
+
+    /** An image in a clip the app sets. */
+    public static final class ClipImage {
+        public final String mimeType;
+        public final byte[] bytes;
+
+        public ClipImage(String mimeType, byte[] bytes) {
+            this.mimeType = mimeType;
+            this.bytes = bytes;
+        }
+    }
+
+    /** One {@code ClipData.Item}. */
+    public static final class ClipItem {
+        public String text;
+        public String html;
+        public String uri;
+        public ClipImage image;
+    }
+
+    /** A {@code ClipData} with its description. */
+    public static final class Clip {
+        public String label = "";
+        public List<String> mimeTypes = new ArrayList<>();
+        public boolean sensitive;
+        public long timestampMs;
+        public String source = "";
+        public List<ClipItem> items = new ArrayList<>();
+    }
+
+    /** A document as {@code DocumentsContract.Document} describes it. */
+    public static final class Doc {
+        public String uri;
+        public String documentId;
+        public String displayName;
+        public String mimeType;
+        public long size;
+        public long lastModifiedMs;
+        public int flags;
+    }
+
+    /** A persisted grant. */
+    public static final class Grant {
+        public String uri;
+        public boolean read;
+        public boolean write;
+        public long persistedMs;
+    }
+
+    /**
+     * A decoded message: {@link #kind} says which fields are set. Replies
+     * and notices are what the system server reads; calls are decoded too
+     * so the codec round-trips the golden file.
+     */
+    public static final class Message {
+        public int kind;
+        public long seq;
+        // Calls.
+        public Caller caller;
+        public Clip clip;
+        public boolean flag;
+        public String uri;
+        public int action;
+        public List<String> mimeTypes;
+        public String name;
+        public String mode;
+        public String mimeType;
+        // Replies.
+        public boolean hasClip;
+        public boolean hasText;
+        public long handle;
+        public long size;
+        public List<Doc> docs;
+        public List<Grant> grants;
+        public int errorCode;
+        public String errorMessage;
+        // Notices.
+        public List<Caller> callers;
+    }
+
+    // --- writing -------------------------------------------------------------
+
+    /** A body being written. */
+    public static final class Writer {
+        private final ByteArrayOutputStream mOut = new ByteArrayOutputStream();
+
+        public Writer u8(int v) {
+            mOut.write(v & 0xFF);
+            return this;
+        }
+
+        public Writer u16(int v) {
+            return u8(v).u8(v >> 8);
+        }
+
+        public Writer u32(long v) {
+            return u16((int) (v & 0xFFFF)).u16((int) ((v >> 16) & 0xFFFF));
+        }
+
+        public Writer u64(long v) {
+            return u32(v & 0xFFFFFFFFL).u32(v >>> 32);
+        }
+
+        public Writer bool(boolean v) {
+            return u8(v ? 1 : 0);
+        }
+
+        public Writer bytes(byte[] b) {
+            u32(b.length);
+            mOut.write(b, 0, b.length);
+            return this;
+        }
+
+        public Writer str(String s) {
+            return bytes(s.getBytes(StandardCharsets.UTF_8));
+        }
+
+        public Writer strs(List<String> v) {
+            u32(v.size());
+            for (String s : v) {
+                str(s);
+            }
+            return this;
+        }
+
+        public Writer optStr(String s) {
+            if (s == null) {
+                return u8(0);
+            }
+            return u8(1).str(s);
+        }
+
+        public Writer caller(Caller c) {
+            return u32(c.uid & 0xFFFFFFFFL).str(c.packageName);
+        }
+
+        public Writer clip(Clip c) {
+            str(c.label).strs(c.mimeTypes).bool(c.sensitive).u64(c.timestampMs).str(c.source);
+            u32(c.items.size());
+            for (ClipItem i : c.items) {
+                optStr(i.text).optStr(i.html).optStr(i.uri);
+                if (i.image == null) {
+                    u8(0);
+                } else {
+                    u8(1).str(i.image.mimeType).bytes(i.image.bytes);
+                }
+            }
+            return this;
+        }
+
+        public byte[] toByteArray() {
+            return mOut.toByteArray();
+        }
+    }
+
+    /** The parts of a message of {@code kind} with {@code body}. */
+    public static List<byte[]> parts(int kind, long seq, byte[] body) {
+        List<byte[]> out = new ArrayList<>();
+        int off = 0;
+        do {
+            int n = Math.min(PART_BODY, body.length - off);
+            boolean more = off + n < body.length;
+            byte[] p = new byte[PART_HEADER + n];
+            p[0] = (byte) VERSION;
+            p[1] = 0;
+            p[2] = (byte) kind;
+            p[3] = (byte) (kind >> 8);
+            for (int i = 0; i < 4; i++) {
+                p[4 + i] = (byte) (seq >> (8 * i));
+            }
+            p[8] = (byte) (more ? 1 : 0);
+            System.arraycopy(body, off, p, PART_HEADER, n);
+            out.add(p);
+            off += n;
+        } while (off < body.length);
+        return out;
+    }
+
+    /** The body of a message (the inverse of {@link Assembler}). */
+    public static byte[] body(Message m) {
+        Writer w = new Writer();
+        switch (m.kind) {
+            case CLIP_SET -> w.caller(m.caller).clip(m.clip);
+            case CLIP_GET, CLIP_DESCRIPTION, CLIP_HAS, CLIP_CLEAR, DOC_PERSISTED ->
+                    w.caller(m.caller);
+            case CLIP_WATCH -> w.caller(m.caller).bool(m.flag);
+            case CLIP_OPEN, DOC_QUERY, DOC_CHILDREN, DOC_DELETE -> w.caller(m.caller).str(m.uri);
+            case DOC_PICK -> w.caller(m.caller).u8(m.action).strs(m.mimeTypes).bool(m.flag)
+                    .str(m.name).str(m.uri);
+            case DOC_OPEN -> w.caller(m.caller).str(m.uri).str(m.mode);
+            case DOC_CREATE -> w.caller(m.caller).str(m.uri).str(m.mimeType).str(m.name);
+            case DOC_PERSIST -> w.caller(m.caller).str(m.uri).bool(m.flag);
+            case DONE -> { }
+            case CLIP -> {
+                if (m.clip == null) {
+                    w.u8(0);
+                } else {
+                    w.u8(1).clip(m.clip);
+                }
+            }
+            case HAS -> w.bool(m.hasClip).bool(m.hasText);
+            case HANDLE -> w.u64(m.handle).u64(m.size);
+            case DOCS -> {
+                w.u32(m.docs.size());
+                for (Doc d : m.docs) {
+                    w.str(d.uri).str(d.documentId).str(d.displayName).str(d.mimeType)
+                            .u64(d.size).u64(d.lastModifiedMs).u32(d.flags & 0xFFFFFFFFL);
+                }
+            }
+            case GRANTS -> {
+                w.u32(m.grants.size());
+                for (Grant g : m.grants) {
+                    w.str(g.uri).bool(g.read).bool(g.write).u64(g.persistedMs);
+                }
+            }
+            case ERROR -> w.u16(m.errorCode).str(m.errorMessage);
+            case CLIP_CHANGED -> {
+                w.u32(m.callers.size());
+                for (Caller c : m.callers) {
+                    w.caller(c);
+                }
+            }
+            default -> throw new IllegalArgumentException("unknown kind " + m.kind);
+        }
+        return w.toByteArray();
+    }
+
+    /** A call message for {@code caller}. */
+    public static Message call(int kind, Caller caller) {
+        Message m = new Message();
+        m.kind = kind;
+        m.caller = caller;
+        return m;
+    }
+
+    // --- reading -------------------------------------------------------------
+
+    private static final class Reader {
+        private final byte[] mB;
+        private int mPos;
+
+        Reader(byte[] b) {
+            mB = b;
+        }
+
+        private void need(long n) throws DecodeException {
+            if (n < 0 || mB.length - mPos < n) {
+                throw new DecodeException("truncated");
+            }
+        }
+
+        int u8() throws DecodeException {
+            need(1);
+            return mB[mPos++] & 0xFF;
+        }
+
+        int u16() throws DecodeException {
+            return u8() | (u8() << 8);
+        }
+
+        long u32() throws DecodeException {
+            return (u16() & 0xFFFFL) | ((u16() & 0xFFFFL) << 16);
+        }
+
+        long u64() throws DecodeException {
+            return u32() | (u32() << 32);
+        }
+
+        boolean bool() throws DecodeException {
+            return u8() != 0;
+        }
+
+        byte[] bytes() throws DecodeException {
+            long n = u32();
+            need(n);
+            byte[] out = Arrays.copyOfRange(mB, mPos, mPos + (int) n);
+            mPos += (int) n;
+            return out;
+        }
+
+        String str() throws DecodeException {
+            try {
+                return StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
+                        .decode(java.nio.ByteBuffer.wrap(bytes())).toString();
+            } catch (CharacterCodingException e) {
+                throw new DecodeException("invalid UTF-8");
+            }
+        }
+
+        int count(int min) throws DecodeException {
+            long n = u32();
+            if (n > (mB.length - mPos) / Math.max(min, 1)) {
+                throw new DecodeException("truncated");
+            }
+            return (int) n;
+        }
+
+        List<String> strs() throws DecodeException {
+            int n = count(4);
+            List<String> out = new ArrayList<>(n);
+            for (int i = 0; i < n; i++) {
+                out.add(str());
+            }
+            return out;
+        }
+
+        String optStr() throws DecodeException {
+            return bool() ? str() : null;
+        }
+
+        Caller caller() throws DecodeException {
+            int uid = (int) u32();
+            return new Caller(uid, str());
+        }
+
+        Clip clip() throws DecodeException {
+            Clip c = new Clip();
+            c.label = str();
+            c.mimeTypes = strs();
+            c.sensitive = bool();
+            c.timestampMs = u64();
+            c.source = str();
+            int n = count(4);
+            for (int i = 0; i < n; i++) {
+                ClipItem it = new ClipItem();
+                it.text = optStr();
+                it.html = optStr();
+                it.uri = optStr();
+                if (bool()) {
+                    String type = str();
+                    it.image = new ClipImage(type, bytes());
+                }
+                c.items.add(it);
+            }
+            return c;
+        }
+
+        void end() throws DecodeException {
+            if (mPos != mB.length) {
+                throw new DecodeException("trailing bytes");
+            }
+        }
+    }
+
+    /** Decodes the body of a message of {@code kind}. */
+    public static Message decode(int kind, long seq, byte[] body) throws DecodeException {
+        Reader r = new Reader(body);
+        Message m = new Message();
+        m.kind = kind;
+        m.seq = seq;
+        switch (kind) {
+            case CLIP_SET -> {
+                m.caller = r.caller();
+                m.clip = r.clip();
+            }
+            case CLIP_GET, CLIP_DESCRIPTION, CLIP_HAS, CLIP_CLEAR, DOC_PERSISTED ->
+                    m.caller = r.caller();
+            case CLIP_WATCH -> {
+                m.caller = r.caller();
+                m.flag = r.bool();
+            }
+            case CLIP_OPEN, DOC_QUERY, DOC_CHILDREN, DOC_DELETE -> {
+                m.caller = r.caller();
+                m.uri = r.str();
+            }
+            case DOC_PICK -> {
+                m.caller = r.caller();
+                m.action = r.u8();
+                if (m.action < PICK_OPEN || m.action > PICK_OPEN_TREE) {
+                    throw new DecodeException("unknown picker action " + m.action);
+                }
+                m.mimeTypes = r.strs();
+                m.flag = r.bool();
+                m.name = r.str();
+                m.uri = r.str();
+            }
+            case DOC_OPEN -> {
+                m.caller = r.caller();
+                m.uri = r.str();
+                m.mode = r.str();
+            }
+            case DOC_CREATE -> {
+                m.caller = r.caller();
+                m.uri = r.str();
+                m.mimeType = r.str();
+                m.name = r.str();
+            }
+            case DOC_PERSIST -> {
+                m.caller = r.caller();
+                m.uri = r.str();
+                m.flag = r.bool();
+            }
+            case DONE -> { }
+            case CLIP -> m.clip = r.bool() ? r.clip() : null;
+            case HAS -> {
+                m.hasClip = r.bool();
+                m.hasText = r.bool();
+            }
+            case HANDLE -> {
+                m.handle = r.u64();
+                m.size = r.u64();
+            }
+            case DOCS -> {
+                int n = r.count(4 * 4 + 20);
+                m.docs = new ArrayList<>(n);
+                for (int i = 0; i < n; i++) {
+                    Doc d = new Doc();
+                    d.uri = r.str();
+                    d.documentId = r.str();
+                    d.displayName = r.str();
+                    d.mimeType = r.str();
+                    d.size = r.u64();
+                    d.lastModifiedMs = r.u64();
+                    d.flags = (int) r.u32();
+                    m.docs.add(d);
+                }
+            }
+            case GRANTS -> {
+                int n = r.count(4 + 2 + 8);
+                m.grants = new ArrayList<>(n);
+                for (int i = 0; i < n; i++) {
+                    Grant g = new Grant();
+                    g.uri = r.str();
+                    g.read = r.bool();
+                    g.write = r.bool();
+                    g.persistedMs = r.u64();
+                    m.grants.add(g);
+                }
+            }
+            case ERROR -> {
+                m.errorCode = r.u16();
+                m.errorMessage = r.str();
+            }
+            case CLIP_CHANGED -> {
+                int n = r.count(8);
+                m.callers = new ArrayList<>(n);
+                for (int i = 0; i < n; i++) {
+                    m.callers.add(r.caller());
+                }
+            }
+            default -> throw new DecodeException("unknown kind 0x" + Integer.toHexString(kind));
+        }
+        r.end();
+        return m;
+    }
+
+    /** Joins parts into messages, for one direction of the channel. */
+    public static final class Assembler {
+        private int mKind = -1;
+        private long mSeq;
+        private ByteArrayOutputStream mBuf;
+
+        /** Takes one part; the message once its last part arrived, else null. */
+        public Message push(byte[] part, int length) throws DecodeException {
+            if (length < PART_HEADER) {
+                mBuf = null;
+                throw new DecodeException("truncated");
+            }
+            int version = (part[0] & 0xFF) | ((part[1] & 0xFF) << 8);
+            if (version != VERSION) {
+                mBuf = null;
+                throw new DecodeException("unsupported version " + version);
+            }
+            int kind = (part[2] & 0xFF) | ((part[3] & 0xFF) << 8);
+            long seq = 0;
+            for (int i = 0; i < 4; i++) {
+                seq |= (part[4 + i] & 0xFFL) << (8 * i);
+            }
+            boolean more = part[8] != 0;
+            if (mBuf != null && (mKind != kind || mSeq != seq)) {
+                mBuf = null;
+                throw new DecodeException("a part of another message arrived");
+            }
+            if (mBuf == null) {
+                mBuf = new ByteArrayOutputStream();
+                mKind = kind;
+                mSeq = seq;
+            }
+            if (mBuf.size() + length - PART_HEADER > MAX_MESSAGE) {
+                mBuf = null;
+                throw new DecodeException("message too large");
+            }
+            mBuf.write(part, PART_HEADER, length - PART_HEADER);
+            if (more) {
+                return null;
+            }
+            byte[] body = mBuf.toByteArray();
+            mBuf = null;
+            return decode(kind, seq, body);
+        }
+    }
+}

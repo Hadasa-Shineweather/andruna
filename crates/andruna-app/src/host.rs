@@ -195,6 +195,7 @@ pub fn options_for(a: &Attach) -> Result<Options, String> {
         art_options,
         compositor: a.window.clone(),
         framework: false,
+        adopt_handles: false,
         action,
     })
 }
@@ -315,6 +316,12 @@ fn start_framework(a: &Attach, from_sysd: File) -> Result<std::convert::Infallib
     layout.install_with(&[], &mounts)?;
     if let Some(h) = &a.window {
         connect_compositor(h)?;
+    }
+    if matches!(a.entry, Entry::System) {
+        // sysd passes the system server its broker channel and the files
+        // of document grants as handles duplicated into this process; the
+        // services open them as /dev/andruna-handle/<value> (ADR 0089).
+        andruna_lx::handles::enable();
     }
     if std::env::var_os("ANDRUNA_APP_TRACE").is_some() {
         eprintln!("andruna-app: {} {}", p.exe.display(), p.argv.join(" "));
