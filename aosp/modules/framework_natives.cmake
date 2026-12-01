@@ -17,6 +17,8 @@
 #                           (processgroup_unavailable.cpp)
 #   libandroid_runtime_jni  frameworks/base/core/jni: AndroidRuntime and the
 #                           JNI sources listed below
+#   libsqlite               external/sqlite (sqlite.cmake), for the
+#                           database natives
 #
 # Needs art_elf.cmake (libnativehelper_headers) and libartbase.cmake
 # (aconfig_cc_library).
@@ -24,20 +26,8 @@
 set(_fw "${AOSP}/frameworks/base")
 set(_cu "${AOSP}/system/core/libutils")
 
-# --- libutils, libcutils: headers --------------------------------------------
-# The libraries themselves are the binder stage's shared objects
-# (libutils.so, libcutils.so; aosp/guest/binder), which the framework's
-# natives link against.
-set(_cu "${AOSP}/system/core/libutils")
-add_library(libutils_framework INTERFACE)
-target_include_directories(libutils_framework INTERFACE
-  "${_cu}/include" "${_cu}/binder/include"
-  "${AOSP}/system/core/libsystem/include"
-  "${AOSP}/system/core/libcutils/include")
-target_link_libraries(libutils_framework INTERFACE aosp_android)
-target_include_directories(libutils_framework INTERFACE
-  $<TARGET_PROPERTY:libbase,INTERFACE_INCLUDE_DIRECTORIES>
-  $<TARGET_PROPERTY:liblog,INTERFACE_INCLUDE_DIRECTORIES>)
+# libutils_framework, libincfs_utils, framework_defaults and libandroidfw.
+include("${CMAKE_CURRENT_LIST_DIR}/libandroidfw.cmake")
 
 # --- server_configurable_flags ------------------------------------------------
 add_library(libserver_configurable_flags STATIC
@@ -45,21 +35,6 @@ add_library(libserver_configurable_flags STATIC
 target_include_directories(libserver_configurable_flags PUBLIC
   "${AOSP}/system/server_configurable_flags/libflags/include")
 target_link_libraries(libserver_configurable_flags PUBLIC aosp_android libutils_framework)
-
-# --- incfs utils -------------------------------------------------------------
-set(_incfs "${AOSP}/system/incremental_delivery/incfs")
-add_library(libincfs_utils STATIC "${_incfs}/util/map_ptr.cpp"
-  # Andruna: IncFs_IsIncFsFd and IncFs_IsFullyLoaded without libincfs (no
-  # incfs mounts exist).
-  "${CMAKE_CURRENT_LIST_DIR}/../guest/incfs_unavailable.cpp")
-target_include_directories(libincfs_utils PUBLIC "${_incfs}/util/include")
-target_include_directories(libincfs_utils PRIVATE "${_incfs}/include" "${_incfs}/kernel-headers")
-target_link_libraries(libincfs_utils PUBLIC aosp_android libutils_framework)
-# Soong compiles C++ without RTTI unless a module asks for it; libutils.so
-# has no typeinfo for its classes.
-add_library(framework_defaults INTERFACE)
-target_compile_options(framework_defaults INTERFACE $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
-target_link_libraries(libincfs_utils PRIVATE framework_defaults)
 target_link_libraries(libserver_configurable_flags PRIVATE framework_defaults)
 
 # --- libmeminfo, libprocessgroup (android.os.Process) --------------------------
@@ -88,34 +63,7 @@ target_compile_options(libmeminfo_framework PRIVATE
   "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include andruna/libcxx_compat.h>")
 
 # --- aconfig flag headers (all flags disabled, aosp/tools/aconfig_cc.py) ------
-aconfig_cc_library(android_content_res_flags_lib "${_fw}/core/java/android/content/res/flags.aconfig")
 aconfig_cc_library(android_os_flags_lib "${_fw}/core/java/android/os/flags.aconfig")
-
-# --- libandroidfw --------------------------------------------------------------
-set(_afw "${_fw}/libs/androidfw")
-add_library(libandroidfw STATIC)
-aosp_sources(libandroidfw "${_afw}"
-  ApkAssets.cpp ApkParsing.cpp Asset.cpp AssetDir.cpp AssetManager.cpp AssetManager2.cpp
-  AssetsProvider.cpp AttributeResolution.cpp BigBuffer.cpp BigBufferStream.cpp
-  ChunkIterator.cpp ConfigDescription.cpp FileStream.cpp Idmap.cpp
-  LoadedArsc.cpp Locale.cpp LocaleData.cpp LocaleDataLookup.cpp misc.cpp NinePatch.cpp
-  ObbFile.cpp PosixUtils.cpp ResourceTimer.cpp ResourceTypes.cpp ResourceUtils.cpp
-  StreamingZipInflater.cpp StringPool.cpp TypeWrappers.cpp Util.cpp ZipFileRO.cpp
-  ZipUtils.cpp
-  # libandroidfw_pathutils
-  PathUtils.cpp)
-target_include_directories(libandroidfw PUBLIC "${_afw}/include" "${_afw}/include_pathutils"
-  # NDK headers (android/configuration.h, android/asset_manager.h).
-  "${AOSP}/frameworks/native/include")
-# LocaleDataLookup.h declares constexpr functions clang rejects as never
-# constant; Soong's clang accepts them.
-target_compile_options(libandroidfw PRIVATE -Wno-invalid-constexpr)
-set_target_properties(libandroidfw PROPERTIES CXX_STANDARD 23)
-target_link_libraries(libandroidfw PRIVATE framework_defaults)
-target_link_libraries(libandroidfw PUBLIC aosp_android libutils_framework libincfs_utils
-  libziparchive libz android_content_res_flags_lib)
-# ResourceTypes.cpp prints with libbinder's TextOutput.
-target_include_directories(libandroidfw PRIVATE "${AOSP}/frameworks/native/libs/binder/include")
 
 # --- libandroid_runtime: the JNI sources built so far --------------------------
 set(_jni "${_fw}/core/jni")
@@ -147,13 +95,41 @@ set(ANDRUNA_FRAMEWORK_JNI
   # android.os.Process (setArgV0, thread priorities, uids, memory): cgroup
   # operations fail (no cgroups), memory from /proc when the guest has it.
   "android_util_Process.cpp"              register_android_os_Process
+  # android.os.GraphicsEnvironment (layers, ANGLE, the GPU stats sent to
+  # the gpu service when it runs), on libgraphicsenv below.
+  "android_os_GraphicsEnvironment.cpp"    register_android_os_GraphicsEnvironment
+  # Activity.getDlWarning (performStart), ActivityThread's malloc controls.
+  "android_app_Activity.cpp"              register_android_app_Activity
+  "android_app_ActivityThread.cpp"        register_android_app_ActivityThread
+  # The application's class loader (LoadedApk, ApplicationLoaders): no
+  # linker namespace (patch 0006 of frameworks/base).
+  "com_android_internal_os_ClassLoaderFactory.cpp" register_com_android_internal_os_ClassLoaderFactory
+  # android.os.SharedMemory and MemoryIntArray on ashmem (memfd), the jar
+  # verifier's StrictJarFile on libziparchive, property animation and
+  # VirtualRefBasePtr: the remaining JNI of the start path that needs
+  # nothing Andruna does not build.
+  "android_os_SharedMemory.cpp"           register_android_os_SharedMemory
+  "android_util_MemoryIntArray.cpp"       register_android_util_MemoryIntArray
+  "android_util_jar_StrictJarFile.cpp"    register_android_util_jar_StrictJarFile
+  "android_animation_PropertyValuesHolder.cpp" register_android_animation_PropertyValuesHolder
+  "com_android_internal_util_VirtualRefBasePtr.cpp" register_com_android_internal_util_VirtualRefBasePtr
+  # android.database: SQLite (aosp/modules/sqlite.cmake) and CursorWindow
+  # (androidfw's, on ashmem and libbinder's Parcel).
+  "android_database_CursorWindow.cpp"     register_android_database_CursorWindow
+  "android_database_SQLiteConnection.cpp" register_android_database_SQLiteConnection
+  "android_database_SQLiteGlobal.cpp"     register_android_database_SQLiteGlobal
+  "android_database_SQLiteDebug.cpp"      register_android_database_SQLiteDebug
+  "android_database_SQLiteRawStatement.cpp" register_android_database_SQLiteRawStatement
 )
+include("${CMAKE_CURRENT_LIST_DIR}/sqlite.cmake")
 set(_srcs)
 set(_inc "${CMAKE_CURRENT_BINARY_DIR}/gen/andruna_reg_jni")
 file(MAKE_DIRECTORY "${_inc}")
 set(_reg "// Generated by aosp/modules/framework_natives.cmake.\n")
 string(APPEND _reg "        REG_JNI(register_com_android_internal_os_RuntimeInit),\n")
 string(APPEND _reg "        REG_JNI(register_com_android_internal_os_ZygoteInit_nativeZygoteInit),\n")
+# android.graphics, from libhwui.so (aosp/guest/graphics/graphics_jni_loader.cpp).
+string(APPEND _reg "        REG_JNI(register_android_graphics_from_hwui),\n")
 list(LENGTH ANDRUNA_FRAMEWORK_JNI _n)
 math(EXPR _last "${_n} - 1")
 foreach(i RANGE 0 ${_last} 2)
@@ -161,6 +137,23 @@ foreach(i RANGE 0 ${_last} 2)
   list(GET ANDRUNA_FRAMEWORK_JNI ${i} _s)
   list(GET ANDRUNA_FRAMEWORK_JNI ${j} _r)
   list(APPEND _srcs "${_jni}/${_s}")
+  string(APPEND _reg "        REG_JNI(${_r}),\n")
+endforeach()
+# Natives whose AOSP sources need what Andruna does not build, answering as
+# a device without the feature (aosp/guest/jni/andruna_jni.h).
+set(_aj "${CMAKE_CURRENT_LIST_DIR}/../guest/jni")
+set(ANDRUNA_LOCAL_JNI
+  "perfetto_sdk_disabled.cpp"   register_andruna_perfetto_sdk
+  "debug_partial.cpp"           register_andruna_os_Debug
+  "features_unavailable.cpp"    register_andruna_features_unavailable
+)
+list(LENGTH ANDRUNA_LOCAL_JNI _n)
+math(EXPR _last "${_n} - 1")
+foreach(i RANGE 0 ${_last} 2)
+  math(EXPR j "${i} + 1")
+  list(GET ANDRUNA_LOCAL_JNI ${i} _s)
+  list(GET ANDRUNA_LOCAL_JNI ${j} _r)
+  list(APPEND _srcs "${_aj}/${_s}")
   string(APPEND _reg "        REG_JNI(${_r}),\n")
 endforeach()
 file(WRITE "${_inc}/andruna_reg_jni.inc.tmp" "${_reg}")
@@ -171,13 +164,29 @@ add_library(libandroid_runtime_jni STATIC
   # Andruna: tracing_perfetto's API on cutils' atrace (the perfetto SDK is
   # not built).
   "${CMAKE_CURRENT_LIST_DIR}/../guest/tracing_atrace.cpp"
+  # The database natives' helpers and androidfw's CursorWindow (left out of
+  # libandroidfw, which the hwui stage shares).
+  "${_jni}/android_database_SQLiteCommon.cpp"
+  "${_fw}/libs/androidfw/CursorWindow.cpp"
   # Andruna: the two hwbinder functions the Binder JNI reaches (no HIDL).
-  "${CMAKE_CURRENT_LIST_DIR}/../guest/hwbinder_minimal.cpp")
+  "${CMAKE_CURRENT_LIST_DIR}/../guest/hwbinder_minimal.cpp"
+  # Andruna: the android.graphics natives from libhwui.so (ADR 0076).
+  "${CMAKE_CURRENT_LIST_DIR}/../guest/graphics/graphics_jni_loader.cpp"
+  # libgraphicsenv (frameworks/native/libs/graphicsenv), which
+  # GraphicsEnvironment's natives call; Android links it as a shared library.
+  "${AOSP}/frameworks/native/libs/graphicsenv/FeatureOverrides.cpp"
+  "${AOSP}/frameworks/native/libs/graphicsenv/GpuStatsInfo.cpp"
+  "${AOSP}/frameworks/native/libs/graphicsenv/GraphicsEnv.cpp"
+  "${AOSP}/frameworks/native/libs/graphicsenv/IGpuService.cpp")
+set_source_files_properties("${_jni}/AndroidRuntime.cpp" PROPERTIES COMPILE_OPTIONS
+  "-include;${CMAKE_CURRENT_LIST_DIR}/../guest/graphics/graphics_jni_loader.h;-include;${_aj}/andruna_jni.h")
 aconfig_cc_library(android_core_jni_flags_lib "${_jni}/flags.aconfig")
 target_include_directories(libandroid_runtime_jni PUBLIC "${_jni}" "${_jni}/include")
 target_include_directories(libandroid_runtime_jni PRIVATE
-  "${_inc}"
+  "${_inc}" "${_aj}"
   "${AOSP}/frameworks/native/libs/tracing_perfetto/include"
+  "${AOSP}/frameworks/native/libs/graphicsenv/include"
+  "${AOSP}/art/libnativeloader/include"
   "${AOSP}/frameworks/native/include"
   "${AOSP}/bionic/libc/platform"
   "${AOSP}/libnativehelper/header_only_include"
@@ -201,7 +210,8 @@ set_target_properties(libandroid_runtime_jni PROPERTIES CXX_STANDARD 23)
 target_link_libraries(libandroid_runtime_jni PUBLIC aosp_android libnativehelper_headers
   libandroidfw libutils_framework libserver_configurable_flags
   libmeminfo_framework libprocessgroup_unavailable
-  android_os_flags_lib android_content_res_flags_lib android_core_jni_flags_lib)
+  android_os_flags_lib android_content_res_flags_lib android_core_jni_flags_lib
+  libsqlite)
 # Headers AOSP's older libc++ included transitively (as the binder stage).
 target_compile_options(libandroid_runtime_jni PRIVATE
   "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include andruna/libcxx_compat.h>")

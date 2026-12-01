@@ -1,0 +1,208 @@
+package org.andruna.server;
+
+import android.util.Slog;
+
+import java.io.BufferedReader;
+import java.io.FileDescriptor;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStreamReader;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * sysd's control channel: the system server's standard input, one command
+ * per line (ADR 0051, crates/andruna-sysd/src/framework.rs). Replies go to
+ * standard output through {@link #reply}.
+ *
+ * <pre>
+ * andruna-system 1
+ * display &lt;width&gt; &lt;height&gt; &lt;dpi&gt; &lt;refresh Hz&gt;
+ * package &lt;name&gt; &lt;uid&gt; &lt;permission,...|-&gt;
+ * launch &lt;seq&gt; &lt;package&gt; &lt;uid&gt; &lt;activity|-&gt;
+ * </pre>
+ */
+public final class Control {
+    private static final String TAG = "AndrunaControl";
+    public static final int VERSION = 1;
+    public static final String REPLY_PREFIX = "@andruna ";
+
+    /** A launch sysd announced before it started the app's process. */
+    public static final class Launch {
+        public final long seq;
+        public final String packageName;
+        public final int uid;
+        /** The activity, or null for the launcher activity. */
+        public final String activity;
+
+        Launch(long seq, String packageName, int uid, String activity) {
+            this.seq = seq;
+            this.packageName = packageName;
+            this.uid = uid;
+            this.activity = activity;
+        }
+    }
+
+    /** A package sysd announced, with the permissions it granted. */
+    public static final class Pkg {
+        public final String name;
+        public final int uid;
+        public final List<String> granted;
+
+        Pkg(String name, int uid, List<String> granted) {
+            this.name = name;
+            this.uid = uid;
+            this.granted = granted;
+        }
+    }
+
+    /** The PC's primary display, as sysd measured it. */
+    public static final class DisplaySpec {
+        public final int width;
+        public final int height;
+        public final int dpi;
+        public final float refreshRate;
+
+        DisplaySpec(int width, int height, int dpi, float refreshRate) {
+            this.width = width;
+            this.height = height;
+            this.dpi = dpi;
+            this.refreshRate = refreshRate;
+        }
+    }
+
+    private final Map<Long, Launch> mLaunches = new HashMap<>();
+    private final Map<String, Pkg> mPackages = new HashMap<>();
+    private DisplaySpec mDisplay;
+    private boolean mHello;
+
+    /**
+     * Standard output itself: RuntimeInit.main redirects System.out and
+     * System.err to the log for an application process, so replies are
+     * written to file descriptor 1 directly.
+     */
+    private static final PrintStream OUT = new PrintStream(
+            new FileOutputStream(FileDescriptor.out), true, StandardCharsets.UTF_8);
+
+    /** Writes a reply line for sysd. */
+    public static void reply(String line) {
+        synchronized (OUT) {
+            OUT.print(REPLY_PREFIX + line + '\n');
+            OUT.flush();
+        }
+    }
+
+    /** Applies one control line; false for a line it does not accept. */
+    public synchronized boolean apply(String line) {
+        String[] w = line.trim().split(" ");
+        try {
+            switch (w[0]) {
+                case "andruna-system":
+                    if (w.length != 2 || Integer.parseInt(w[1]) != VERSION) {
+                        return false;
+                    }
+                    mHello = true;
+                    return true;
+                case "display":
+                    if (w.length != 5) {
+                        return false;
+                    }
+                    mDisplay = new DisplaySpec(Integer.parseInt(w[1]), Integer.parseInt(w[2]),
+                            Integer.parseInt(w[3]), Float.parseFloat(w[4]));
+                    notifyAll();
+                    return true;
+                case "package": {
+                    if (w.length != 4) {
+                        return false;
+                    }
+                    List<String> granted = w[3].equals("-") ? new ArrayList<>()
+                            : Arrays.asList(w[3].split(","));
+                    mPackages.put(w[1], new Pkg(w[1], Integer.parseInt(w[2]), granted));
+                    return true;
+                }
+                case "launch": {
+                    if (w.length != 5) {
+                        return false;
+                    }
+                    long seq = Long.parseLong(w[1]);
+                    String activity = w[4].equals("-") ? null : w[4];
+                    int uid = Integer.parseInt(w[3]);
+                    mLaunches.put(seq, new Launch(seq, w[2], uid, activity));
+                    if (!mPackages.containsKey(w[2])) {
+                        mPackages.put(w[2], new Pkg(w[2], uid, new ArrayList<>()));
+                    }
+                    return true;
+                }
+                default:
+                    return false;
+            }
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    public synchronized boolean hello() {
+        return mHello;
+    }
+
+    /** Takes the launch of {@code seq} (each matches one attach). */
+    public synchronized Launch takeLaunch(long seq) {
+        return mLaunches.remove(seq);
+    }
+
+    public synchronized Pkg pkg(String name) {
+        return mPackages.get(name);
+    }
+
+    /** The packages that run as {@code uid}. */
+    public synchronized List<Pkg> packagesForUid(int uid) {
+        List<Pkg> out = new ArrayList<>();
+        for (Pkg p : mPackages.values()) {
+            if (p.uid == uid) {
+                out.add(p);
+            }
+        }
+        return out;
+    }
+
+    /** The display; waits for sysd's line (it comes first, after hello). */
+    public synchronized DisplaySpec display() {
+        long end = System.currentTimeMillis() + 10_000;
+        while (mDisplay == null && System.currentTimeMillis() < end) {
+            try {
+                wait(500);
+            } catch (InterruptedException e) {
+                break;
+            }
+        }
+        return mDisplay;
+    }
+
+    /** Reads standard input until it closes (sysd ended). */
+    public void startReader() {
+        Thread t = new Thread(() -> {
+            try (BufferedReader r = new BufferedReader(
+                    new InputStreamReader(new FileInputStream(FileDescriptor.in),
+                            StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    if (!line.isEmpty() && !apply(line)) {
+                        Slog.w(TAG, "control line not understood: " + line);
+                    }
+                }
+            } catch (Exception e) {
+                Slog.w(TAG, "control channel failed", e);
+            }
+            // sysd is gone: the job object ends this process; end it now.
+            Slog.i(TAG, "control channel closed");
+            System.exit(0);
+        }, "andruna-control");
+        t.setDaemon(true);
+        t.start();
+    }
+}

@@ -53,6 +53,9 @@ use crate::Layout;
 /// The capability that lets a container read Andruna's runtime files.
 pub const RUNTIME_CAPABILITY: &str = "andrunaRuntime";
 
+/// The capability of the system server's container (ADR 0051).
+pub const SYSTEM_CAPABILITY: &str = "andrunaSystem";
+
 /// `FILE_GENERIC_READ | FILE_GENERIC_EXECUTE`.
 const READ_EXECUTE: u32 = 0x0012_00A9;
 
@@ -141,8 +144,10 @@ fn hex(b: &[u8]) -> String {
 
 /// The AppContainer profile name of `package` with `salt`:
 /// `Andruna.` and the first 128 bits of SHA-256(package, NUL, salt) in hex.
+/// `android` (the system server's package, ADR 0051) has no dot and is
+/// accepted besides the names an APK can declare.
 pub fn profile_name(package: &str, salt: &Salt) -> Result<String, SandboxError> {
-    if !andruna_ipc::is_valid_package_name(package) {
+    if package != crate::framework::SYSTEM_PACKAGE && !andruna_ipc::is_valid_package_name(package) {
         return Err(SandboxError::InvalidPackage(package.to_string()));
     }
     let mut input = package.as_bytes().to_vec();
@@ -309,6 +314,17 @@ pub fn grant_runtime(dir: &Path) -> Result<(), SandboxError> {
     })
 }
 
+/// Lets the system server read and execute `dir` (a package's APK
+/// directory, as `/data/app/<package>` is readable by system_server on a
+/// device). Granting again is harmless.
+pub fn grant_system(dir: &Path) -> Result<(), SandboxError> {
+    let cap = Capability::System.sid()?;
+    win::add_ace(dir, &cap, READ_EXECUTE).map_err(|e| SandboxError::Access {
+        path: dir.to_path_buf(),
+        source: e,
+    })
+}
+
 /// A capability in the container's token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Capability {
@@ -318,6 +334,9 @@ pub enum Capability {
     InternetClient,
     /// Local network, both directions (Android local network access).
     PrivateNetworkClientServer,
+    /// The system server's: read the installed packages' code (ADR 0051).
+    /// Only the system server's token has it.
+    System,
 }
 
 impl Capability {
@@ -326,6 +345,7 @@ impl Capability {
             Self::Runtime => RUNTIME_CAPABILITY,
             Self::InternetClient => "internetClient",
             Self::PrivateNetworkClientServer => "privateNetworkClientServer",
+            Self::System => SYSTEM_CAPABILITY,
         }
     }
 
@@ -572,6 +592,13 @@ mod tests {
         assert_ne!(a, profile_name("com.example.app", &t).unwrap());
         assert!(matches!(
             profile_name("not valid", &s),
+            Err(SandboxError::InvalidPackage(_))
+        ));
+        // The system server's package has no dot; other one-word names
+        // stay invalid.
+        assert!(profile_name("android", &s).is_ok());
+        assert!(matches!(
+            profile_name("example", &s),
             Err(SandboxError::InvalidPackage(_))
         ));
     }

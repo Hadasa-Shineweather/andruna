@@ -155,3 +155,65 @@ target_link_libraries(libhwui_objects PUBLIC graphics_blobcache graphics_shaders
   # ICU's data comes from the file libandroidicuinit maps; the stub data
   # library defines the symbol the common library refers to.
   libicuuc_stubdata)
+
+# --- android.graphics JNI (android_graphics_jni, android_graphics_apex) ------
+# The natives of android.graphics and of HardwareRenderer, RenderNode and
+# DisplayListCanvas, which libhwui.so exports as
+# register_android_graphics_classes (libhwui.map.txt); libandroid_runtime
+# calls it from its registration table (aosp/guest/graphics_jni_loader.cpp).
+# Left out under ANDRUNA (patches/frameworks/base/0003): Movie and GIFMovie
+# (libgif), YuvImage (libultrahdr's JPEG encoder), the PDF classes (pdfium)
+# and the graphics stats service's natives (system server only, ADR 0071).
+include("${CMAKE_CURRENT_LIST_DIR}/libandroidfw.cmake")
+set(_hwui_jni
+  jni/android_graphics_animation_NativeInterpolatorFactory.cpp
+  jni/android_graphics_animation_RenderNodeAnimator.cpp
+  jni/android_graphics_Canvas.cpp jni/android_graphics_Color.cpp
+  jni/android_graphics_ColorSpace.cpp
+  jni/android_graphics_drawable_AnimatedVectorDrawable.cpp
+  jni/android_graphics_drawable_VectorDrawable.cpp
+  jni/android_graphics_HardwareRenderer.cpp jni/android_graphics_HardwareBufferRenderer.cpp
+  jni/android_graphics_HardwareRendererObserver.cpp jni/android_graphics_Matrix.cpp
+  jni/android_graphics_Picture.cpp jni/android_graphics_DisplayListCanvas.cpp
+  jni/android_graphics_Mesh.cpp jni/android_graphics_RenderNode.cpp
+  jni/android_nio_utils.cpp jni/android_util_PathParser.cpp
+  jni/AnimatedImageDrawable.cpp jni/Bitmap.cpp jni/BitmapRegionDecoder.cpp
+  jni/RuntimeXfermode.cpp jni/BufferUtils.cpp jni/HardwareBufferHelpers.cpp
+  jni/BitmapFactory.cpp jni/ByteBufferStreamAdaptor.cpp jni/Camera.cpp
+  jni/CanvasProperty.cpp jni/ColorFilter.cpp jni/CreateJavaOutputStreamAdaptor.cpp
+  jni/FontFamily.cpp jni/FontUtils.cpp jni/Gainmap.cpp jni/Graphics.cpp
+  jni/ImageDecoder.cpp jni/Interpolator.cpp jni/MeshSpecification.cpp
+  jni/MaskFilter.cpp jni/NinePatch.cpp jni/NinePatchPeeker.cpp jni/Paint.cpp
+  jni/PaintFilter.cpp jni/Path.cpp jni/PathEffect.cpp jni/PathIterator.cpp
+  jni/PathMeasure.cpp jni/Picture.cpp jni/Region.cpp jni/ScopedParcel.cpp
+  jni/Shader.cpp jni/RenderEffect.cpp jni/RuntimeEffectUtils.cpp jni/Typeface.cpp
+  jni/Utils.cpp jni/fonts/Font.cpp jni/fonts/FontFamily.cpp
+  jni/text/LineBreaker.cpp jni/text/MeasuredText.cpp jni/text/TextShaper.cpp
+  jni/text/GraphemeBreak.cpp
+  # The linux target's (Android included).
+  platform/linux/utils/SharedLib.cpp
+  # The android target's.
+  jni/android_graphics_TextureLayer.cpp
+  # android_graphics_apex.
+  apex/android_canvas.cpp apex/android_matrix.cpp apex/android_paint.cpp
+  apex/android_region.cpp apex/properties.cpp apex/android_bitmap.cpp
+  apex/jni_runtime.cpp)
+add_library(libhwui_jni_objects OBJECT)
+aosp_sources(libhwui_jni_objects "${_h}" ${_hwui_jni})
+hwui_target(libhwui_jni_objects)
+# android_graphics_jni's cflags.
+target_compile_definitions(libhwui_jni_objects PRIVATE U_USING_ICU_NAMESPACE=0)
+target_compile_options(libhwui_jni_objects PRIVATE -Wno-implicit-fallthrough
+  -Wno-unused-parameter -Wno-non-virtual-dtor -Wno-parentheses
+  "$<$<COMPILE_LANGUAGE:CXX>:-Wno-conversion-null>")
+target_include_directories(libhwui_jni_objects PRIVATE "${_h}/apex"
+  "${_sk}/src/codec" "${_sk}/include/private"
+  "${AOSP}/libnativehelper/include" "${AOSP}/libnativehelper/include_platform"
+  "${AOSP}/libnativehelper/include_platform_header_only"
+  "${AOSP}/frameworks/native/libs/binder/include")
+target_link_libraries(libhwui_jni_objects PUBLIC libandroidfw libziparchive libz
+  binder_ndk_so binder_so)
+# libnativehelper_lazy, as Android links it: libnativehelper's functions
+# looked up in libnativehelper.so (the ART root's, already in the process)
+# when first called.
+target_sources(libhwui_jni_objects PRIVATE "${AOSP}/libnativehelper/libnativehelper_lazy.c")

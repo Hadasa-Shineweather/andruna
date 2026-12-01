@@ -1,0 +1,85 @@
+package org.andruna.server;
+
+import android.os.Binder;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.Process;
+import android.os.ServiceManager;
+import android.os.SystemClock;
+import android.util.Slog;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * Andruna's system server: the framework's Java services an app process
+ * needs to launch an activity (ADR 0051, ADR 0052), registered with
+ * servicemanager under Android's names. sysd starts it
+ * ({@code andruna-app --host}, package {@code android}, uid 1000) through
+ * {@code andruna_app_process --application}, which has started the Binder
+ * thread pool; incoming calls run on its threads.
+ *
+ * <p>Started with sysd's control lines on standard input ({@link Control});
+ * prints {@code @andruna ready} once every service is registered.
+ */
+public final class SystemServer {
+    private static final String TAG = "AndrunaSystemServer";
+
+    private SystemServer() {}
+
+    /** The services, by servicemanager name, in registration order. */
+    static Map<String, Binder> createServices(Control control) {
+        Control.DisplaySpec display = control.display();
+        if (display == null) {
+            throw new IllegalStateException("sysd sent no display line");
+        }
+        Packages packages = new Packages(control);
+        ActivityTaskManagerService atm = new ActivityTaskManagerService(display);
+        Map<String, Binder> s = new LinkedHashMap<>();
+        s.put(PackageManagerService.NAME, new PackageManagerService(packages, control));
+        s.put(PermissionManagerService.NAME, new PermissionManagerService(packages));
+        s.put(AppOpsService.NAME, new AppOpsService(packages));
+        s.put(UserManagerService.NAME, new UserManagerService());
+        s.put(DisplayManagerService.NAME, new DisplayManagerService(display));
+        s.put(WindowManagerService.NAME, new WindowManagerService(display));
+        s.put(InputMethodManagerService.NAME, new InputMethodManagerService());
+        s.put(ActivityTaskManagerService.NAME, atm);
+        s.put(ActivityManagerService.NAME,
+                new ActivityManagerService(control, packages, atm, new SettingsProvider()));
+        return s;
+    }
+
+    public static void main(String[] args) {
+        // An uncaught exception ends the process, as Android's
+        // KillApplicationHandler does: the Binder threads would otherwise
+        // keep it alive with no services. sysd sees the exit.
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            Slog.e(TAG, "fatal exception in thread " + t.getName(), e);
+            System.exit(10);
+        });
+        long t0 = SystemClock.elapsedRealtime();
+        Looper.prepareMainLooper();
+        Control control = new Control();
+        control.startReader();
+        Missing.start(control);
+        Permissions.init(control);
+        Map<String, Binder> services = createServices(control);
+        int registered = 0;
+        for (Map.Entry<String, Binder> e : services.entrySet()) {
+            // input_method belongs to andruna_inputd when sysd runs it (ADR
+            // 0054); this one answers only on a system without it.
+            if (e.getKey().equals(InputMethodManagerService.NAME)
+                    && ServiceManager.checkService(e.getKey()) != null) {
+                Slog.i(TAG, e.getKey() + " is provided by andruna_inputd");
+                continue;
+            }
+            // allowIsolated false; the default dump priority.
+            ServiceManager.addService(e.getKey(), (IBinder) e.getValue());
+            registered++;
+        }
+        Slog.i(TAG, registered + " services registered in "
+                + (SystemClock.elapsedRealtime() - t0) + " ms (pid " + Process.myPid() + ")");
+        Control.reply("ready");
+        Looper.loop();
+    }
+}

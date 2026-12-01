@@ -269,6 +269,7 @@ fn start_without_an_app_host_fails_honestly() {
             launch: Launchable::Framework,
             mode: "jit".into(),
             permissions: vec![],
+            uid: None,
         },
     )
     .unwrap();

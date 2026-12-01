@@ -107,7 +107,7 @@ Binder, and Rust (`binder` crate) without a kernel driver.
 **Design.**
 - servicemanager from AOSP.
 - Services whose logic is the framework's own stay Java, running in a Java
-  runtime inside sysd, using framework code where possible
+  runtime in the system server process sysd starts (ADR 0051), using framework code where possible
   (`PackageParser2`, `ActivityTaskManager` logic where it fits). Hardware and
   Windows-facing services are Rust, implementing the AIDL interfaces through
   the Rust AIDL backend.

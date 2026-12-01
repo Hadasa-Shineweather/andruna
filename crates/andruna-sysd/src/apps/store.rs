@@ -55,6 +55,8 @@ pub enum Launchable {
     /// A native guest program (absolute path) and its arguments
     /// (development and tests).
     Exec { program: PathBuf, args: Vec<String> },
+    /// The system server (package `android`, ADR 0051).
+    System,
 }
 
 /// How a package appears on the desktop: its task window.
@@ -75,6 +77,9 @@ pub struct InstalledPackage {
     pub launch: Launchable,
     pub mode: String,
     pub permissions: Vec<String>,
+    /// The Android uid (from the package database); `None` for a
+    /// hand-installed main-class program, which gets no Binder.
+    pub uid: Option<u32>,
 }
 
 /// The installed packages, as the supervisor sees them.
@@ -288,6 +293,7 @@ pub fn parse_record(
         launch,
         mode,
         permissions: perms,
+        uid: None,
     })
 }
 
@@ -362,6 +368,7 @@ pub fn from_database(r: &andruna_pkg::db::PackageRecord) -> io::Result<Installed
         launch: Launchable::Framework,
         mode: "jit".into(),
         permissions: r.permissions.clone(),
+        uid: Some(r.uid),
     })
 }
 
@@ -513,6 +520,7 @@ mod tests {
             },
             mode: "jit".into(),
             permissions: vec![],
+            uid: None,
         };
         RecordStore::write(&layout, &p).unwrap();
         assert_eq!(store.get("com.example.y").unwrap(), Some(p));

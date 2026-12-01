@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::{Duration, Instant};
 
@@ -27,14 +27,17 @@ use andruna_ipc::{
 
 use crate::activity::Activity;
 use crate::apps::bootimage::BootImage;
-use crate::apps::store::{PackageStore, RecordStore};
-use crate::apps::{self, ExitReport, HostConfig, HostProcess, StartContext, StartError};
+use crate::apps::store::{InstalledPackage, Launchable, PackageStore, RecordStore};
+use crate::apps::{
+    self, ExitReport, FrameworkStart, HostConfig, HostProcess, StartContext, StartError,
+};
 use crate::broker::Broker;
 use crate::clipboard::Clipboard;
 use crate::dialogs::Dialogs;
 use crate::documents::Documents;
 
 use crate::events::Events;
+use crate::framework::{self, Resumed, SystemServer};
 use crate::sys::{self, Job};
 use crate::wm::{TaskSpec, WindowManager};
 use crate::{Layout, diagnostics, error, info, warn};
@@ -102,6 +105,38 @@ pub struct Supervisor {
     windows: Arc<WindowManager>,
     /// Whether the close handler of `windows` is set.
     close_wired: AtomicBool,
+    /// The framework, once enabled ([`Supervisor::enable_framework`]).
+    framework: Mutex<Option<Arc<FrameworkRuntime>>>,
+}
+
+/// What framework processes need (ADR 0051).
+pub struct FrameworkRuntime {
+    /// The broker every framework process gets a channel to.
+    pub binder: Arc<andruna_binder::host::Server>,
+    /// The system root whose `lib64` holds libbinder and its libraries
+    /// (searched before the ART root's); `None` when the ART root has them.
+    pub system_root: Option<PathBuf>,
+    /// Properties defined for every framework process.
+    pub properties: Vec<String>,
+    /// The running system server, if any.
+    server: Mutex<Option<Arc<SystemServer>>>,
+    next_seq: AtomicU64,
+}
+
+impl FrameworkRuntime {
+    pub fn new(
+        binder: Arc<andruna_binder::host::Server>,
+        system_root: Option<PathBuf>,
+        properties: Vec<String>,
+    ) -> Self {
+        Self {
+            binder,
+            system_root,
+            properties,
+            server: Mutex::new(None),
+            next_seq: AtomicU64::new(1),
+        }
+    }
 }
 
 impl Supervisor {
@@ -154,6 +189,144 @@ impl Supervisor {
             stopping: AtomicBool::new(false),
             windows: WindowManager::new(),
             close_wired: AtomicBool::new(false),
+            framework: Mutex::new(None),
+        })
+    }
+
+    /// Starts framework packages through the system server from now on
+    /// (ADR 0051). Without it, the host refuses the framework entry.
+    pub fn enable_framework(&self, rt: FrameworkRuntime) {
+        info!(
+            "framework_enabled",
+            system_root = rt
+                .system_root
+                .as_ref()
+                .map_or("-".to_string(), |p| p.display().to_string())
+        );
+        *self.framework.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(rt));
+    }
+
+    fn framework(&self) -> Option<Arc<FrameworkRuntime>> {
+        self.framework
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The running system server.
+    pub fn system_server(&self) -> Option<Arc<SystemServer>> {
+        let fw = self.framework()?;
+        let s = fw
+            .server
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()?;
+        self.host_pid(framework::SYSTEM_PACKAGE).map(|_| s)
+    }
+
+    /// Waits until an activity of `package` resumed after its last start.
+    pub fn wait_resumed(&self, package: &str, timeout: Duration) -> Result<Resumed, String> {
+        self.system_server()
+            .ok_or_else(|| "the system server is not running".to_string())?
+            .wait_resumed(package, timeout)
+    }
+
+    /// The system server's package: its AppContainer salt is made once and
+    /// kept in `system\android.salt`.
+    fn system_package(&self) -> Result<InstalledPackage, Failure> {
+        let fail = |m: String| Failure::new(ErrorCode::HostStartFailed, m);
+        let path = self.layout.root.join("system").join("android.salt");
+        let salt = match std::fs::read_to_string(&path) {
+            Ok(s) => crate::appcontainer::Salt::parse(s.trim()).map_err(|e| fail(e.to_string()))?,
+            Err(_) => {
+                let s = crate::appcontainer::Salt::generate().map_err(|e| fail(e.to_string()))?;
+                if let Some(d) = path.parent() {
+                    let _ = std::fs::create_dir_all(d);
+                }
+                std::fs::write(&path, s.as_str())
+                    .map_err(|e| fail(format!("{}: {e}", path.display())))?;
+                s
+            }
+        };
+        Ok(InstalledPackage {
+            name: framework::SYSTEM_PACKAGE.into(),
+            salt,
+            launch: Launchable::System,
+            mode: "jit".into(),
+            permissions: vec![],
+            uid: Some(framework::SYSTEM_UID),
+        })
+    }
+
+    /// The system server, started when it does not run. Called with
+    /// `starting` held.
+    fn ensure_system_server(
+        self: &Arc<Self>,
+        fw: &Arc<FrameworkRuntime>,
+    ) -> Result<Arc<SystemServer>, Failure> {
+        if let Some(s) = self.system_server() {
+            return Ok(s);
+        }
+        let pkg = self.system_package()?;
+        let (stdin_r, stdin_w) =
+            std::io::pipe().map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?;
+        let server = Arc::new(
+            SystemServer::new(
+                std::fs::File::from(std::os::windows::io::OwnedHandle::from(stdin_w)),
+                self.missing_sink(),
+            )
+            .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?,
+        );
+        let lines = server.clone();
+        let t = Instant::now();
+        let fs = FrameworkStart {
+            binder: &fw.binder,
+            uid: framework::SYSTEM_UID,
+            system_root: fw.system_root.as_deref(),
+            mounts: vec![andruna_ipc::host::Mount {
+                guest: "/data/app".into(),
+                host: self.layout.app_dir().display().to_string(),
+            }],
+            properties: fw.properties.clone(),
+            stdin: Some(std::os::windows::io::AsHandle::as_handle(&stdin_r)),
+            on_stdout: Some(Arc::new(move |l: &str| lines.on_line(l))),
+            start_seq: 0,
+        };
+        let closer = server.clone();
+        self.start_host_locked(
+            &pkg,
+            None,
+            Some(fs),
+            Some(Box::new(move || closer.closed())),
+        )?;
+        drop(stdin_r);
+        *fw.server.lock().unwrap_or_else(|e| e.into_inner()) = Some(server.clone());
+        if !server.wait_ready(framework::READY_TIMEOUT) {
+            if let Some(h) = self.host(framework::SYSTEM_PACKAGE) {
+                h.kill();
+            }
+            return Err(Failure::new(
+                ErrorCode::HostStartFailed,
+                "the system server did not register its services",
+            ));
+        }
+        info!("system_server_started", ready_ms = t.elapsed().as_millis());
+        Ok(server)
+    }
+
+    fn missing_sink(&self) -> apps::MissingSink {
+        let diag_dir = self.layout.diagnostics_dir();
+        Arc::new(move |package: &str, entries: &[(String, u64)]| {
+            let entries: Vec<MissingFunction> = entries
+                .iter()
+                .map(|(name, calls)| MissingFunction {
+                    name: name.clone(),
+                    calls: *calls,
+                })
+                .collect();
+            if let Err(e) = diagnostics::add(&diag_dir, package, &entries) {
+                warn!("missing_functions_failed", package = package, error = e);
+            }
         })
     }
 
@@ -329,6 +502,9 @@ impl Supervisor {
             return;
         }
         let mut dirs: Vec<PathBuf> = vec![self.config.art_root.clone()];
+        if let Some(r) = self.framework().and_then(|fw| fw.system_root.clone()) {
+            dirs.push(r);
+        }
         if let Some(d) = self.config.exe.parent()
             && !self.config.art_root.starts_with(d)
         {
@@ -389,9 +565,70 @@ impl Supervisor {
                 format!("{} is missing", self.config.exe.display()),
             ));
         }
+        match (&pkg.launch, self.framework()) {
+            (Launchable::Framework, Some(fw)) => self.start_framework_app(&fw, &pkg, activity),
+            _ => self.start_host_locked(&pkg, activity, None, None),
+        }
+    }
+
+    /// Starts an app with the framework entry: the system server first,
+    /// then the launch announcement, then the app's process (ADR 0051).
+    fn start_framework_app(
+        self: &Arc<Self>,
+        fw: &Arc<FrameworkRuntime>,
+        pkg: &InstalledPackage,
+        activity: Option<&str>,
+    ) -> Result<(u32, bool), Failure> {
+        let fail = |m: String| Failure::new(ErrorCode::HostStartFailed, m);
+        let uid = pkg
+            .uid
+            .ok_or_else(|| fail(format!("{} has no uid", pkg.name)))?;
+        let server = self.ensure_system_server(fw)?;
+        let code = self.layout.app_dir().join(&pkg.name);
+        if let Err(e) = crate::appcontainer::grant_system(&code) {
+            warn!("grant_system_failed", dir = code.display(), error = e);
+        }
+        let seq = fw.next_seq.fetch_add(1, Ordering::SeqCst);
+        server
+            .announce(&pkg.name, uid, &pkg.permissions)
+            .and_then(|_| server.launch(seq, &pkg.name, uid, activity))
+            .map_err(|e| fail(format!("cannot reach the system server: {e}")))?;
+        let fs = FrameworkStart {
+            binder: &fw.binder,
+            uid,
+            system_root: fw.system_root.as_deref(),
+            mounts: vec![andruna_ipc::host::Mount {
+                guest: format!("/data/app/{}", pkg.name),
+                host: code.display().to_string(),
+            }],
+            properties: fw.properties.clone(),
+            stdin: None,
+            on_stdout: None,
+            start_seq: seq,
+        };
+        self.start_host_locked(pkg, activity, Some(fs), None)
+    }
+
+    fn host(&self, package: &str) -> Option<Arc<HostProcess>> {
+        self.hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(package)
+            .cloned()
+    }
+
+    /// Starts one host process. Called with `starting` held.
+    fn start_host_locked(
+        self: &Arc<Self>,
+        pkg: &InstalledPackage,
+        activity: Option<&str>,
+        fw: Option<FrameworkStart<'_>>,
+        on_closed: Option<Box<dyn FnOnce() + Send>>,
+    ) -> Result<(u32, bool), Failure> {
+        let package = pkg.name.as_str();
         self.grant_runtime();
         let boot = self.boot_image();
-        let presentation = self.store.presentation(&pkg);
+        let presentation = self.store.presentation(pkg);
         let task = if presentation.window {
             self.wire_close();
             let spec = TaskSpec {
@@ -416,33 +653,26 @@ impl Supervisor {
             None
         };
         let layout = self.layout.clone();
-        let diag_dir = self.layout.diagnostics_dir();
-        let on_missing = Arc::new(move |package: &str, entries: &[(String, u64)]| {
-            let entries: Vec<MissingFunction> = entries
-                .iter()
-                .map(|(name, calls)| MissingFunction {
-                    name: name.clone(),
-                    calls: *calls,
-                })
-                .collect();
-            if let Err(e) = diagnostics::add(&diag_dir, package, &entries) {
-                warn!("missing_functions_failed", package = package, error = e);
-            }
-        });
         let ctx = StartContext {
             layout: &layout,
             config: &self.config,
             job: self.job.handle(),
             boot_image: boot.as_deref(),
-            on_missing,
+            on_missing: self.missing_sink(),
             window: task.as_ref(),
+            framework: fw,
         };
         // Counted before the process exists, so its exit (which may come
         // at any time) is never counted first.
         self.activity.host_started();
         let this = Arc::clone(self);
-        let on_exit = Box::new(move |h: &Arc<HostProcess>, r: ExitReport| this.ended(h, r));
-        let h = match apps::start_host(&ctx, &pkg, activity, on_exit) {
+        let on_exit = Box::new(move |h: &Arc<HostProcess>, r: ExitReport| {
+            if let Some(f) = on_closed {
+                f();
+            }
+            this.ended(h, r)
+        });
+        let h = match apps::start_host(&ctx, pkg, activity, on_exit) {
             Ok(h) => h,
             Err(e) => {
                 // A host that was created ends through `ended`, which
@@ -495,12 +725,15 @@ impl Supervisor {
 
     /// Called once per process when it has ended.
     fn ended(&self, h: &Arc<HostProcess>, r: ExitReport) {
-        {
+        // Whether a newer process of the package runs (started after this
+        // one was stopped).
+        let replaced = {
             let mut hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
             if hosts.get(&r.package).is_some_and(|x| Arc::ptr_eq(x, h)) {
                 hosts.remove(&r.package);
             }
-        }
+            hosts.contains_key(&r.package)
+        };
         let shutting_down = self.stopping.load(Ordering::SeqCst);
         // The app's window goes with it.
         self.windows.close_package(&r.package, Some(r.pid));
@@ -539,6 +772,17 @@ impl Supervisor {
                 }),
                 crate::dialogs::CRASH_TTL,
             );
+        }
+        if r.package != framework::SYSTEM_PACKAGE
+            && !replaced
+            && let Some(fw) = self.framework()
+            && let Some(server) = fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        {
+            let reason = r.crash.as_ref().map_or_else(
+                || format!("exit code {:?}", r.exit_code),
+                |c| c.summary.replace('\n', " | "),
+            );
+            server.app_ended(&r.package, &reason);
         }
         self.exits
             .lock()

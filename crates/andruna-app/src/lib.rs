@@ -28,6 +28,8 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod fonts;
+pub mod framework;
 pub mod host;
 pub mod layout;
 

@@ -225,6 +225,17 @@ impl Layout {
     /// Creates the directories and mounts the tree with andruna-lx, and
     /// gives the guest the standard streams.
     pub fn install(&self, classpath: &[PathBuf]) -> Result<(), String> {
+        self.install_with(classpath, &[])
+    }
+
+    /// [`Layout::install`] with more mounts (guest directory, Windows
+    /// directory), mounted after the layout's own: a package's code for a
+    /// framework process.
+    pub fn install_with(
+        &self,
+        classpath: &[PathBuf],
+        extra: &[(String, PathBuf)],
+    ) -> Result<(), String> {
         for d in DIRS {
             std::fs::create_dir_all(self.data.join(d))
                 .map_err(|e| format!("cannot create {}: {e}", self.data.join(d).display()))?;
@@ -251,7 +262,9 @@ impl Layout {
         // An ART root staged without time zone data still mounts (every
         // zone is then GMT).
         std::fs::create_dir_all(self.art.tzdata()).map_err(|e| e.to_string())?;
-        for (guest, host) in self.mounts(classpath)? {
+        let mut all = self.mounts(classpath)?;
+        all.extend(extra.iter().cloned());
+        for (guest, host) in all {
             let host = absolute(&host)?;
             andruna_lx::fs::mount::mount(&guest, &host)
                 .map_err(|e| format!("mount {guest}: errno {}", e.0))?;

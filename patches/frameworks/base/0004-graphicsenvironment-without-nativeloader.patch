@@ -1,0 +1,25 @@
+GraphicsEnvironment: layer paths without libnativeloader's namespaces.
+
+Under ANDRUNA, setLayerPaths passes no application namespace to
+GraphicsEnv: libnativeloader is linked into libart and does not export
+FindNativeLoaderNamespaceByClassLoader, and Andruna's GLES libraries load
+no GPU layers.
+--- a/core/jni/android_os_GraphicsEnvironment.cpp
++++ b/core/jni/android_os_GraphicsEnvironment.cpp
+@@ -78,8 +78,16 @@
+ }
+ 
+ void setLayerPaths_native(JNIEnv* env, jobject clazz, jobject classLoader, jstring layerPaths) {
++#if defined(ANDRUNA)
++    // Andruna: libnativeloader is linked into libart and does not export
++    // its namespaces, and Andruna's GLES libraries load no GPU layers, so
++    // the layer paths have no application namespace.
++    android::NativeLoaderNamespace* appNamespace = nullptr;
++    (void)classLoader;
++#else
+     android::NativeLoaderNamespace* appNamespace = android::FindNativeLoaderNamespaceByClassLoader(
+         env, classLoader);
++#endif
+     ScopedUtfChars layerPathsChars(env, layerPaths);
+     android::GraphicsEnv::getInstance().setLayerPaths(appNamespace, layerPathsChars.c_str());
+ }

@@ -270,6 +270,30 @@ pub struct StartContext<'a> {
     /// The app's task window ([`crate::wm`]), whose channel the host
     /// inherits.
     pub window: Option<&'a crate::wm::OpenedTask>,
+    /// Set for a framework process (an app with the framework entry, or
+    /// the system server; ADR 0051).
+    pub framework: Option<FrameworkStart<'a>>,
+}
+
+/// Called with each line a host writes to standard output (after it is
+/// logged).
+pub type LineSink = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// The framework part of a start: Binder, the system root, the mounts.
+pub struct FrameworkStart<'a> {
+    /// The broker; the process gets a private channel to it with `uid`.
+    pub binder: &'a Arc<andruna_binder::host::Server>,
+    pub uid: u32,
+    /// The system root (libbinder's `lib64`), if any.
+    pub system_root: Option<&'a Path>,
+    pub mounts: Vec<host::Mount>,
+    pub properties: Vec<String>,
+    /// The process's standard input (the system server's control pipe).
+    pub stdin: Option<BorrowedHandle<'a>>,
+    pub on_stdout: Option<LineSink>,
+    /// Pairs the app's `attachApplication` with the system server's
+    /// pending launch.
+    pub start_seq: u64,
 }
 
 /// The data directory's guest tree and temporary directory.
@@ -283,6 +307,7 @@ fn launch_error(e: SandboxError) -> StartError {
 }
 
 /// The assignment for `pkg`.
+#[allow(clippy::too_many_arguments)]
 fn attach_for(
     pkg: &InstalledPackage,
     layout: &Layout,
@@ -290,6 +315,8 @@ fn attach_for(
     boot: Option<&BootImage>,
     activity: Option<&str>,
     window: Option<String>,
+    fw: Option<&FrameworkStart<'_>>,
+    binder: Option<u64>,
 ) -> Attach {
     let entry = match &pkg.launch {
         Launchable::Main { code, class, args } => Entry::Main {
@@ -299,11 +326,13 @@ fn attach_for(
         },
         Launchable::Framework => Entry::Framework {
             activity: activity.map(str::to_string),
+            start_seq: fw.map_or(0, |f| f.start_seq),
         },
         Launchable::Exec { program, args } => Entry::Exec {
             program: program.display().to_string(),
             args: args.clone(),
         },
+        Launchable::System => Entry::System,
     };
     Attach {
         package: pkg.name.clone(),
@@ -314,6 +343,13 @@ fn attach_for(
         runtime_options: cfg.runtime_options.clone(),
         boot_image: boot.map(BootImage::describe),
         window,
+        binder,
+        uid: fw.map_or(pkg.uid.unwrap_or(0), |f| f.uid),
+        system_root: fw
+            .and_then(|f| f.system_root)
+            .map_or(String::new(), |p| p.display().to_string()),
+        mounts: fw.map_or(vec![], |f| f.mounts.clone()),
+        properties: fw.map_or(vec![], |f| f.properties.clone()),
     }
 }
 
@@ -348,16 +384,37 @@ pub fn start_host(
     let (out_r, out_w) = pipe()?;
     let (err_r, err_w) = pipe()?;
     let args = vec!["--host".to_string()];
+    let fw = ctx.framework.as_ref();
+    let mut caps = caps;
+    if matches!(pkg.launch, Launchable::System) {
+        caps.push(appcontainer::Capability::System);
+    }
+    // A framework process gets a private channel to the broker as its last
+    // inherited handle; `Attach::binder` names its value (ADR 0036).
+    let binder_channel =
+        match fw {
+            Some(_) => Some(andruna_binder::sys::create_channel().map_err(|e| {
+                StartError::Launch(format!("cannot create the binder channel: {e}"))
+            })?),
+            None => None,
+        };
     let mut inherit = vec![host_in_r.as_handle(), host_out_w.as_handle()];
     if let Some(w) = ctx.window {
         inherit.extend(w.app_channel().handles());
+    }
+    if let Some((_, client)) = &binder_channel {
+        inherit.push(client.as_handle());
     }
     let p = appcontainer::launch(&Launch {
         sandbox: &sandbox,
         capabilities: &caps,
         exe: &ctx.config.exe,
         args: &args,
-        stdio: [None, Some(out_w.as_handle()), Some(err_w.as_handle())],
+        stdio: [
+            fw.and_then(|f| f.stdin),
+            Some(out_w.as_handle()),
+            Some(err_w.as_handle()),
+        ],
         inherit: &inherit,
         job: Some(ctx.job),
         environment: Some(&env),
@@ -369,10 +426,24 @@ pub fn start_host(
     // Only the child holds these ends now, so reads see its end.
     drop(inherit);
     drop((host_in_r, host_out_w, out_w, err_w));
-    // The window channel's values in the child follow the two pipe ends.
+    // The window channel's values in the child follow the two pipe ends;
+    // the broker channel's is the last.
     let window = ctx
         .window
         .and_then(|w| w.child_arg(p.inherited().get(2..5)?));
+    let binder = binder_channel
+        .as_ref()
+        .and_then(|_| p.inherited().last().map(|v| *v as u64));
+    if let (Some(f), Some((server_end, client))) = (fw, binder_channel) {
+        drop(client);
+        // Known to the broker before it runs, with the uid sysd assigns.
+        if let Err(e) = f.binder.attach(server_end, p.pid, f.uid) {
+            p.kill();
+            return Err(StartError::Launch(format!(
+                "cannot attach the app process to binder: {e}"
+            )));
+        }
+    }
     let created = t0.elapsed();
     let mut mapped = Duration::ZERO;
     if let Some(b) = ctx.boot_image {
@@ -420,15 +491,25 @@ pub fn start_host(
         boot_image = ctx.boot_image.is_some()
     );
 
-    let attach = attach_for(pkg, layout, ctx.config, ctx.boot_image, activity, window);
+    let attach = attach_for(
+        pkg,
+        layout,
+        ctx.config,
+        ctx.boot_image,
+        activity,
+        window,
+        fw,
+        binder,
+    );
     let channel = spawn_channel(
         h.clone(),
         File::from(std::os::windows::io::OwnedHandle::from(host_out_r)),
         attach,
         ctx.on_missing.clone(),
     );
-    let out = spawn_output(h.clone(), "stdout", out_r, false);
-    let err = spawn_output(h.clone(), "stderr", err_r, true);
+    let on_stdout = fw.and_then(|f| f.on_stdout.clone());
+    let out = spawn_output(h.clone(), "stdout", out_r, false, on_stdout);
+    let err = spawn_output(h.clone(), "stderr", err_r, true, None);
     let waiter = h.clone();
     thread::Builder::new()
         .name(format!("host-wait-{}", h.pid))
@@ -588,6 +669,7 @@ fn spawn_output(
     stream: &'static str,
     r: io::PipeReader,
     keep_tail: bool,
+    on_line: Option<LineSink>,
 ) -> Option<thread::JoinHandle<()>> {
     thread::Builder::new()
         .name(format!("host-{stream}-{}", h.pid))
@@ -622,6 +704,9 @@ fn spawn_output(
                     );
                 } else {
                     dropped += 1;
+                }
+                if let Some(f) = &on_line {
+                    f(text);
                 }
             }
             if dropped > 0 {

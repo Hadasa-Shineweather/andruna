@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Builds the system server's code, andruna-services.jar (ADR 0051, 0052).
+
+1. The unsupported base of each implemented AIDL interface
+   (tools/gen_unsupported.py) from the framework's generated AIDL sources.
+2. javac of src/ and the bases against the boot class path and the
+   framework's classes (aosp/framework/build.py).
+3. d8 into a dex jar for /system/framework/andruna-services.jar.
+
+Usage:
+  python java/services/build.py [--framework-out DIR] [--out DIR]
+  python java/services/build.py --check-sources JAVAC_ARGS
+      compile only, against the framework's sources as listed in the
+      framework build's javac argument file (while framework classes are
+      not built yet); nothing is packaged
+
+Inputs (defaults): out/framework/framework-classes.jar (the interfaces'
+methods are read from its classes), out/framework/boot-module (with
+--check-sources, out/framework/gen/aidl), the boot jars and d8 of
+spikes/s1/java/build_boot.py (out/s1).
+Output: out/services/andruna-services.jar (and -classes.jar); with --stage, also
+<ART root>/framework/andruna-services.jar, next to framework.jar (ADR 0024).
+"""
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE / "tools"))
+sys.dont_write_bytecode = True
+import gen_unsupported  # noqa: E402
+
+INTERFACES = [
+    "android.app.IActivityManager",
+    "android.app.IActivityTaskManager",
+    "android.app.IActivityClientController",
+    "android.content.pm.IPackageManager",
+    "android.view.IWindowManager",
+    "android.view.IWindowSession",
+    "android.hardware.display.IDisplayManager",
+    "com.android.internal.view.IInputMethodManager",
+    "android.permission.IPermissionManager",
+    "com.android.internal.app.IAppOpsService",
+    "android.os.IUserManager",
+]
+# The phase 1 outputs (d8 and the boot jars); ANDRUNA_S1_OUT points to
+# another checkout's out/s1.
+S1 = Path(os.environ.get("ANDRUNA_S1_OUT", ROOT / "out" / "s1"))
+D8_JAR = S1 / "tools" / "build-tools-37" / "android-37.0" / "lib" / "d8.jar"
+BOOT_JARS = [S1 / "java" / f"{j}.jar" for j in ("core-oj", "core-libart", "core-icu4j")]
+
+
+def run(cmd, **kw):
+    cmd = [str(c) for c in cmd]
+    line = " ".join(cmd)
+    print("+ " + (line if len(line) < 400 else line[:400] + " ..."), flush=True)
+    subprocess.run(cmd, check=True, **kw)
+
+
+def javac_options(framework_out):
+    """The module options of the framework build (boot class path as the
+    java.base module, its exports)."""
+    args = framework_out / "javac.args"
+    opts = ["-encoding", "UTF-8", "-source", "21", "-target", "21", "--system=none",
+            "--module-path", framework_out / "boot-module", "--add-modules", "java.base"]
+    if args.is_file():
+        words = [w.strip().strip('"') for w in args.read_text(encoding="utf-8").split("\n")]
+        for i, w in enumerate(words):
+            if w == "--add-exports" and i + 1 < len(words):
+                opts += ["--add-exports", words[i + 1]]
+    return opts
+
+
+def sourcepath_from(javac_args):
+    """-sourcepath of a framework javac argument file, plus the roots of
+    the files it lists."""
+    words = [w.strip().strip('"') for w in Path(javac_args).read_text(encoding="utf-8").split("\n")]
+    roots = []
+    for i, w in enumerate(words):
+        if w == "-sourcepath" and i + 1 < len(words):
+            roots += words[i + 1].split(os.pathsep)
+    pkg_re = re.compile(r"^\s*package\s+([\w.]+)\s*;", re.M)
+    seen = set()
+    for w in words:
+        if not w.endswith(".java"):
+            continue
+        p = Path(w)
+        if p.parent in seen:
+            continue
+        seen.add(p.parent)
+        try:
+            m = pkg_re.search(p.read_text(encoding="utf-8", errors="replace")[:20000])
+        except OSError:
+            continue
+        if m:
+            depth = len(m.group(1).split("."))
+            if depth < len(p.parents):
+                roots.append(str(p.parents[depth]))
+    out = []
+    for r in roots:
+        if r and r not in out:
+            out.append(r)
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--framework-out", type=Path, default=ROOT / "out" / "framework")
+    ap.add_argument("--out", type=Path, default=ROOT / "out" / "services")
+    ap.add_argument("--check-sources", type=Path, metavar="JAVAC_ARGS")
+    ap.add_argument("--stage", type=Path, metavar="ART_ROOT",
+                    help="also copy the jar to ART_ROOT/framework (out/guest/<arch>/art-root)")
+    a = ap.parse_args()
+    fw = a.framework_out
+    out = a.out
+    gen = out / "gen"
+    if gen.is_dir():
+        shutil.rmtree(gen)
+    classes_jar = fw / "framework-classes.jar"
+    if a.check_sources:
+        # Against the framework's sources: the bases from its generated
+        # AIDL sources, or the framework build's repaired copy of an
+        # interface (methods whose types are not built yet removed).
+        gen_aidl = fw / "gen" / "aidl"
+        if not gen_aidl.is_dir():
+            sys.exit(f"missing {gen_aidl}; run aosp/framework/build.py")
+        repaired = fw / "repaired"
+        for i in INTERFACES:
+            rel = i.replace(".", "/") + ".java"
+            src = repaired if (repaired / rel).is_file() else gen_aidl
+            gen_unsupported.generate(src, gen, i)
+    else:
+        # From the compiled classes: what framework.jar holds, the
+        # framework build's repairs included (the framework-java farm stage
+        # has the classes, not the generated sources).
+        if not classes_jar.is_file():
+            sys.exit(f"missing {classes_jar}; run aosp/framework/build.py, "
+                     "cargo xtask fetch-guest --stage framework-java, or use --check-sources")
+        framework_classes = gen_unsupported.Classes([classes_jar])
+        for i in INTERFACES:
+            gen_unsupported.generate(framework_classes, gen, i)
+    sources = sorted((HERE / "src").rglob("*.java")) + sorted(gen.rglob("*.java"))
+    classes = out / "classes"
+    if classes.is_dir():
+        shutil.rmtree(classes)
+    classes.mkdir(parents=True)
+    opts = javac_options(fw)
+    if a.check_sources:
+        sp = sourcepath_from(a.check_sources)
+        listing = out / "sources.args"
+        listing.write_text("\n".join(f'"{s.as_posix()}"' for s in sources), encoding="utf-8")
+        run(["javac", *opts, "-proc:none", "-implicit:none", "-nowarn", "-Xmaxerrs", "1000",
+             "-sourcepath", os.pathsep.join(sp), "-d", classes, f"@{listing}"])
+        print("compiled against the framework sources (not packaged)")
+        return
+    cp = [classes_jar] + sorted(fw.glob("framework-*-classes.jar"))
+    listing = out / "sources.args"
+    listing.write_text("\n".join(f'"{s.as_posix()}"' for s in sources), encoding="utf-8")
+    run(["javac", *opts, "-proc:none", "-nowarn", "-XDstringConcat=inline", "-classpath",
+         os.pathsep.join(str(c) for c in cp), "-d", classes, f"@{listing}"])
+    cj = out / "andruna-services-classes.jar"
+    with zipfile.ZipFile(cj, "w") as z:
+        for f in sorted(classes.rglob("*.class")):
+            z.write(f, f.relative_to(classes).as_posix())
+    tmp = out / "d8"
+    if tmp.is_dir():
+        shutil.rmtree(tmp)
+    tmp.mkdir()
+    if not D8_JAR.is_file() and "ANDRUNA_S1_OUT" not in os.environ:
+        # The pinned, checksummed build-tools download of build_boot.py (the
+        # guest farm's java stage comes without it), as the framework build.
+        sys.path.insert(0, str(ROOT / "spikes" / "s1" / "java"))
+        import build_boot  # noqa: E402
+        build_boot.ensure_build_tools()
+    cmd = ["java", "-cp", D8_JAR, "com.android.tools.r8.D8", "--release", "--min-api", "36",
+           "--output", tmp]
+    for j in BOOT_JARS:
+        cmd += ["--lib", j]
+    for c in cp:
+        cmd += ["--lib", c]
+    run(cmd + [cj])
+    jar = out / "andruna-services.jar"
+    with zipfile.ZipFile(jar, "w", zipfile.ZIP_STORED) as z:
+        for d in sorted(tmp.glob("classes*.dex")):
+            # Stored and 4-byte aligned (as zipalign does), so ART maps the
+            # dex files in place instead of extracting them.
+            info = zipfile.ZipInfo(d.name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_STORED
+            start = z.fp.tell() + 30 + len(info.filename.encode("utf-8"))
+            info.extra = bytes(1) * ((4 - start % 4) % 4)
+            z.writestr(info, d.read_bytes())
+    print(f"wrote {jar}")
+    if a.stage:
+        dest = a.stage / "framework" / jar.name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(jar, dest)
+        print(f"staged {dest}")
+
+
+if __name__ == "__main__":
+    main()

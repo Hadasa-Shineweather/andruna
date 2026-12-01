@@ -31,9 +31,10 @@
 [[source]]
 project = "packages/modules/ConfigInfrastructure"
 commit = "333bc8067efc529ef4d197fec2f4f2cae1ad2ece"
-purpose = "android.provider.DeviceConfig (framework-configinfrastructure)"
-jar = "stub"
-java = ["framework/java"]
+purpose = "android.provider.DeviceConfig (framework-configinfrastructure, its own jar on Android's boot class path): compiled into framework.jar when referenced, since the framework's classes call it on the app's start path (a reference to a class that is not on the boot class path ends the app with NoClassDefFoundError)"
+jar = "framework"
+implicit = ["framework/java"]
+aidl = ["framework/java"]
 aconfig = ["framework"]
 
 [[source]]
@@ -177,6 +178,13 @@ purpose = "android.security.* keystore service interfaces (apc, authorization, l
 jar = "framework"
 aidl = ["keystore2/aidl"]
 
+[[source]]
+project = "system/vold"
+commit = "6d20a0078c2bcaa2499dc5d032f337bfe1182d9e"
+purpose = "vold_aidl (android.os.IVold*), which IStorageManager imports: without it StorageManager's constructor is not built"
+jar = "framework"
+aidl = ["binder"]
+
 # --- Static libraries of framework-minus-apex -------------------------------------
 
 [[source]]
@@ -263,6 +271,20 @@ java = ["telecomm/framework/java"]
 aidl = ["telecomm/framework/java"]
 
 [[source]]
+project = "frameworks/libs/modules-utils"
+local = true
+purpose = "modules-utils' AIDL parcelables (ParceledListSlice), which telecom's ITelecomService and ITelecomLoader import"
+jar = "framework"
+aidl_include = ["java"]
+
+[[source]]
+project = "frameworks/base"
+local = true
+purpose = "framework-network-security-config (android.security.NetworkSecurityPolicy), its own jar on Android's boot class path; compiled into framework.jar when referenced (NetworkSecurityConfigProvider.install in bindApplication)"
+jar = "framework"
+implicit = ["packages/NetworkSecurityConfig/platform/src"]
+
+[[source]]
 project = "packages/modules/AppSearch"
 commit = "85ee215beafd0236559a12b8764d6f78421db215"
 purpose = "android.app.appsearch, the parts in framework/java/external (framework-appsearch)"
@@ -298,6 +320,7 @@ implicit = ["tools/aconfig/aconfig_storage_read_api/srcs", "tools/aconfig/aconfi
 [[source]]
 project = "system/apex"
 commit = "ce2bb9f710183c864040401d859874b5723e44d8"
-purpose = "apex-info-list (com.android.apex), part of framework-minus-apex's sources"
+purpose = "apex-info-list (com.android.apex), part of framework-minus-apex's sources; apex_aidl_interface-java (android.apex.ApexInfo, which PackageParser.generatePackageInfo takes), a static library of the framework"
 jar = "framework"
+aidl = ["apexd/aidl"]
 xsd = [{ dir = "apexd", file = "ApexInfoList.xsd", package = "com.android.apex" }]

@@ -20,7 +20,8 @@ if(NOT EXISTS "${ANDRUNA_ART_ROOT}/lib64/libnativehelper.so")
   message(FATAL_ERROR "ANDRUNA_ART_ROOT (${ANDRUNA_ART_ROOT}) has no lib64/libnativehelper.so; build the art stage first")
 endif()
 
-foreach(n log base nativehelper)
+# ICU (libicuuc, libicui18n) for libandroid_runtime's SQLite.
+foreach(n log base nativehelper icuuc icui18n)
   add_library(art_root_${n} SHARED IMPORTED)
   set_target_properties(art_root_${n} PROPERTIES IMPORTED_LOCATION "${ANDRUNA_ART_ROOT}/lib64/lib${n}.so")
 endforeach()
@@ -67,7 +68,10 @@ fw_so(androidfw_so libandroidfw.so system_root_binder WHOLE libandroidfw libincf
 target_link_libraries(androidfw_so PRIVATE libziparchive libz)
 
 fw_so(android_runtime_so libandroid_runtime.so androidfw_so system_root_binder "${SYSLIB}/libdl_android.so"
+  art_root_icuuc art_root_icui18n
   WHOLE libandroid_runtime_jni libserver_configurable_flags)
+# dlopen of libhwui.so (aosp/guest/graphics/graphics_jni_loader.cpp).
+target_link_libraries(android_runtime_so PRIVATE -ldl)
 
 # TrafficStats' natives, loaded by framework-connectivity-t.jar.
 set(ANDRUNA_FRAMEWORK_OUT "${ANDRUNA_ROOT}/out/framework" CACHE PATH "aosp/framework/build.py's output")

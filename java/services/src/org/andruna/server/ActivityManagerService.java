@@ -1,0 +1,207 @@
+package org.andruna.server;
+
+import android.app.ApplicationErrorReport;
+import android.app.ContentProviderHolder;
+import android.app.IActivityManager;
+import android.app.IApplicationThread;
+import android.content.ComponentName;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.FeatureInfo;
+import android.content.pm.ProviderInfoList;
+import android.content.pm.SystemFeaturesCache;
+import android.content.res.CompatibilityInfo;
+import android.os.Binder;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.RemoteException;
+import android.os.SystemClock;
+import android.util.ArrayMap;
+import android.util.Slog;
+
+import com.android.internal.os.ApplicationSharedMemory;
+
+import org.andruna.server.gen.UnsupportedIActivityManager;
+
+import java.io.FileDescriptor;
+import java.io.IOException;
+import java.util.Collections;
+
+/**
+ * {@code activity}: app processes attach here. On attachApplication the
+ * process is matched to the launch sysd announced (its start sequence
+ * number and uid), bound (bindApplication, as ActivityManagerService does)
+ * and given its activity ({@link ActivityTaskManagerService#launch}).
+ *
+ * <p>Implemented: attachApplication, finishAttachApplication,
+ * getContentProvider (the settings provider; other authorities have no
+ * provider: null, as for an authority nothing provides), refContentProvider,
+ * removeContentProvider, checkPermission, handleApplicationCrash (logged; the
+ * app's handler then ends its process), handleApplicationWtf (not fatal),
+ * getCurrentUserId, setRenderThread. Other methods: Android's unsupported
+ * path.
+ */
+public final class ActivityManagerService extends UnsupportedIActivityManager {
+    public static final String NAME = "activity";
+    private static final String TAG = "AndrunaActivityManager";
+
+    private final Control mControl;
+    private final Packages mPackages;
+    private final ActivityTaskManagerService mAtm;
+    private final SettingsProvider mSettings;
+    private final Coverage mCoverage;
+    private final FileDescriptor mSharedMemoryFd;
+
+    public ActivityManagerService(Control control, Packages packages,
+            ActivityTaskManagerService atm, SettingsProvider settings) {
+        super(Permissions.Enforcer.INSTANCE);
+        mControl = control;
+        mPackages = packages;
+        mAtm = atm;
+        mSettings = settings;
+        mCoverage = new Coverage(NAME, getClass(), IActivityManager.Stub.class);
+        // The shared memory every app maps read-only in bindApplication: the
+        // system features cache (no features are declared yet) and the
+        // nonces of the property caches, as ActivityManagerService sets up.
+        // The system server creates it once, as Android's SystemServer
+        // does before the services start.
+        ApplicationSharedMemory shm = ApplicationSharedMemory.create();
+        ApplicationSharedMemory.setInstance(shm);
+        // Every SDK feature unavailable (no features are declared yet, as
+        // PackageManagerService.hasSystemFeature answers).
+        shm.writeSystemFeaturesCache(
+                new SystemFeaturesCache(new ArrayMap<String, FeatureInfo>()).getSdkFeatureVersions());
+        try {
+            mSharedMemoryFd = shm.getReadOnlyFileDescriptor();
+        } catch (IOException e) {
+            throw new RuntimeException("cannot share the application shared memory", e);
+        }
+    }
+
+    public Coverage coverage() {
+        return mCoverage;
+    }
+
+    @Override
+    public boolean onTransact(int code, Parcel data, Parcel reply, int flags)
+            throws RemoteException {
+        if (mCoverage.unsupported(code)) {
+            return false;
+        }
+        return super.onTransact(code, data, reply, flags);
+    }
+
+    @Override
+    public void attachApplication(IApplicationThread app, long startSeq) throws RemoteException {
+        int uid = Binder.getCallingUid();
+        int pid = Binder.getCallingPid();
+        Control.Launch l = mControl.takeLaunch(startSeq);
+        if (l == null || l.uid != uid) {
+            // Not a process sysd started for a launch: Android kills such a
+            // process; here it is refused and sysd is told.
+            Slog.w(TAG, "attachApplication from pid " + pid + " uid " + uid
+                    + " with unknown start sequence " + startSeq);
+            Control.reply("failed " + (l != null ? l.packageName : "android")
+                    + " attach without a matching launch (seq " + startSeq + ")");
+            throw new SecurityException("unknown start sequence " + startSeq);
+        }
+        long ident = Binder.clearCallingIdentity();
+        try {
+            ApplicationInfo ai = mPackages.applicationInfo(l.packageName, 0);
+            ComponentName cn = mPackages.resolve(l.packageName, l.activity);
+            ActivityInfo target = cn != null ? mPackages.activityInfo(cn, 0) : null;
+            if (ai == null || target == null) {
+                String why = ai == null ? "the package cannot be read"
+                        : l.activity == null ? "it has no launcher activity"
+                        : "it has no activity " + l.activity;
+                Control.reply("failed " + l.packageName + " " + why);
+                return;
+            }
+            Control.reply("attached " + l.packageName + " " + pid + " " + startSeq);
+            app.bindApplication(ai.processName, ai,
+                    null /* sdkSandboxClientAppVolumeUuid */, null /* sdkSandboxClientAppPackage */,
+                    false /* isSdkInSandbox */,
+                    ProviderInfoList.fromList(Collections.emptyList()),
+                    null /* testName */, null /* profilerInfo */, null /* testArguments */,
+                    null /* testWatcher */, null /* uiAutomationConnection */,
+                    0 /* debugMode */, false /* enableBinderTracking */,
+                    false /* trackAllocation */, false /* restrictedBackupMode */,
+                    false /* persistent */,
+                    DisplayManagerService.configuration(mControl.display()),
+                    CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO, null /* services */,
+                    new Bundle() /* coreSettings */, Build.UNKNOWN /* buildSerial */,
+                    null /* autofillOptions */, null /* contentCaptureOptions */,
+                    new long[0], new long[0], new long[0], false /* logChangeChecksToStatsD */,
+                    null /* serializedSystemFontMap */, mSharedMemoryFd,
+                    SystemClock.elapsedRealtime(), SystemClock.uptimeMillis());
+            // Launched right after the bind, as with
+            // expediteActivityLaunchOnColdStart: both are one-way calls to
+            // the same thread, delivered in order.
+            mAtm.launch(app, target, pid, uid);
+        } finally {
+            Binder.restoreCallingIdentity(ident);
+        }
+    }
+
+    @Override
+    public void finishAttachApplication(long startSeq, long timestampApplicationOnCreateNs) {
+        Slog.i(TAG, "application of start sequence " + startSeq + " created");
+    }
+
+    @Override
+    public ContentProviderHolder getContentProvider(IApplicationThread caller,
+            String callingPackage, String name, int userId, boolean stable) {
+        if (SettingsProvider.AUTHORITY.equals(name)) {
+            return mSettings.holder();
+        }
+        return null;
+    }
+
+    @Override
+    public boolean refContentProvider(IBinder connection, int stableDelta, int unstableDelta) {
+        // Provider connections are not counted: the settings provider lives
+        // as long as the system server.
+        return true;
+    }
+
+    @Override
+    public void removeContentProvider(IBinder connection, boolean stable) {
+    }
+
+    @Override
+    public int checkPermission(String permission, int pid, int uid) {
+        return Permissions.check(permission, uid);
+    }
+
+    @Override
+    public void handleApplicationCrash(IBinder app,
+            ApplicationErrorReport.ParcelableCrashInfo crashInfo) {
+        // Android's system server shows the crash dialog and kills the
+        // process; the app's KillApplicationHandler ends it after this call
+        // returns, and sysd reports the exit.
+        Slog.e(TAG, "crash of pid " + Binder.getCallingPid() + ": "
+                + (crashInfo != null ? crashInfo.exceptionClassName + ": "
+                        + crashInfo.exceptionMessage : ""));
+    }
+
+    @Override
+    public boolean handleApplicationWtf(IBinder app, String tag, boolean system,
+            ApplicationErrorReport.ParcelableCrashInfo crashInfo, int immediateCallerPid) {
+        Slog.w(TAG, "wtf from pid " + Binder.getCallingPid() + " (" + tag + "): "
+                + (crashInfo != null ? crashInfo.exceptionMessage : ""));
+        // Not fatal (Android's default unless the debug setting says so).
+        return false;
+    }
+
+    @Override
+    public int getCurrentUserId() {
+        return Packages.USER;
+    }
+
+    @Override
+    public void setRenderThread(int tid) {
+        // Scheduling priority of the render thread: Windows schedules it.
+    }
+}

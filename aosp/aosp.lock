@@ -184,6 +184,12 @@ commit = "508606366e71a3daa933a4e08bc49b84e387ec18"
 purpose = "Skia 2D graphics library, linked into libhwui (BSD-3-Clause)"
 
 [[project]]
+name = "platform/external/sqlite"
+path = "external/sqlite"
+commit = "7961228217942c86f2b0bd2ae4115d00e157fc0b"
+purpose = "SQLite for the framework's android.database natives (public domain; android/ Apache-2.0, ADR 0093)"
+
+[[project]]
 name = "platform/external/tinyxml2"
 path = "external/tinyxml2"
 commit = "33ba115074c80a720826efffab1937d5b355c3b8"

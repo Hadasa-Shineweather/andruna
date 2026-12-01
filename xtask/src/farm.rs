@@ -383,6 +383,7 @@ pub const STAGES: &[Stage] = &[
             "external/fdlibm",
             "external/icu",
             "external/lzma",
+            "external/sqlite",
             "external/vixl",
             "external/xz-embedded",
             "frameworks/base",
@@ -947,7 +948,13 @@ pub fn build(s: &Stage, arch: &str) -> Result<()> {
             )?;
             let jobs = std::env::var("ANDRUNA_JOBS").unwrap_or_else(|_| "4".into());
             let aidl = root.join("out/host/x64/bin/aidl.exe").display().to_string();
-            let env = [("ANDRUNA_JOBS", jobs), ("ANDRUNA_AIDL", aidl)];
+            // KEEP_GOING: a failed build reports every source that fails,
+            // not the first one only.
+            let env = [
+                ("ANDRUNA_JOBS", jobs),
+                ("ANDRUNA_AIDL", aidl),
+                ("KEEP_GOING", "1".into()),
+            ];
             run_py(&[guest, "--arch", arch, "hwui"], &env)
         }
         "java" => run_py(&["spikes/s1/java/build_boot.py", "--skip-verify"], &[]),

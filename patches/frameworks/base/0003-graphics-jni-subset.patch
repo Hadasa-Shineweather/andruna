@@ -1,0 +1,296 @@
+Graphics JNI: the registered subset Andruna builds, without media, perfetto and Vulkan.
+
+Under ANDRUNA, libhwui's android.graphics natives leave out what needs
+libraries Andruna does not build: Movie (libgif), YuvImage (libultrahdr's
+JPEG encoder) and the PDF classes (pdfium) are not registered, so their
+native methods throw UnsatisfiedLinkError; zygote_preload_graphics does not
+preload a Vulkan driver (HWUI renders with SkiaGL only, patch 0002);
+HardwareRenderer.createHardwareBitmapFromRenderNode answers null (its
+ImageReader is libmediandk's), as it does off Android; Bitmap records no
+perfetto track events (the perfetto C SDK is not built, so no tracing
+session can enable the category); the EGL blob cache file is not set
+(Andruna's libEGL keeps no blob cache: ANGLE caches programs on the host);
+without libandroid.so (not built yet) Java HardwareBuffer objects cannot be
+wrapped or made: the helpers report it and answer null instead of aborting
+the process when the natives are registered, and a Java Surface has no
+native window (android.view.Surface's natives are not built either), and
+SurfaceControl.Transaction, whose class cannot be initialized without
+SurfaceControl's natives, is not looked up as a requirement.
+--- a/libs/hwui/apex/jni_runtime.cpp
++++ b/libs/hwui/apex/jni_runtime.cpp
+@@ -23,7 +23,9 @@
+ #include <android/log.h>
+ #include <nativehelper/JNIHelp.h>
+ #include <sys/cdefs.h>
++#if !defined(ANDRUNA)
+ #include <vulkan/vulkan.h>
++#endif
+ 
+ extern int register_android_graphics_Bitmap(JNIEnv*);
+ extern int register_android_graphics_BitmapFactory(JNIEnv*);
+@@ -37,13 +39,17 @@
+ extern int register_android_graphics_drawable_AnimatedImageDrawable(JNIEnv*);
+ extern int register_android_graphics_Interpolator(JNIEnv* env);
+ extern int register_android_graphics_MaskFilter(JNIEnv* env);
++#if !defined(ANDRUNA)
+ extern int register_android_graphics_Movie(JNIEnv* env);
++#endif
+ extern int register_android_graphics_NinePatch(JNIEnv*);
+ extern int register_android_graphics_PathEffect(JNIEnv* env);
+ extern int register_android_graphics_Shader(JNIEnv* env);
+ extern int register_android_graphics_RenderEffect(JNIEnv* env);
+ extern int register_android_graphics_Typeface(JNIEnv* env);
++#if !defined(ANDRUNA)
+ extern int register_android_graphics_YuvImage(JNIEnv* env);
++#endif
+ 
+ namespace android {
+ 
+@@ -70,8 +76,12 @@
+ extern int register_android_graphics_drawable_VectorDrawable(JNIEnv* env);
+ extern int register_android_graphics_fonts_Font(JNIEnv* env);
+ extern int register_android_graphics_fonts_FontFamily(JNIEnv* env);
++#if !defined(ANDRUNA)
+ extern int register_android_graphics_pdf_PdfDocument(JNIEnv* env);
++#endif
++#if !defined(ANDRUNA)
+ extern int register_android_graphics_pdf_PdfEditor(JNIEnv* env);
++#endif
+ extern int register_android_graphics_text_MeasuredText(JNIEnv* env);
+ extern int register_android_graphics_text_LineBreaker(JNIEnv *env);
+ extern int register_android_graphics_text_TextShaper(JNIEnv *env);
+@@ -123,7 +133,9 @@
+             REG_JNI(register_android_graphics_Interpolator),
+             REG_JNI(register_android_graphics_MaskFilter),
+             REG_JNI(register_android_graphics_Matrix),
++#if !defined(ANDRUNA)
+             REG_JNI(register_android_graphics_Movie),
++#endif
+             REG_JNI(register_android_graphics_NinePatch),
+             REG_JNI(register_android_graphics_Paint),
+             REG_JNI(register_android_graphics_Path),
+@@ -136,15 +148,21 @@
+             REG_JNI(register_android_graphics_RenderEffect),
+             REG_JNI(register_android_graphics_TextureLayer),
+             REG_JNI(register_android_graphics_Typeface),
++#if !defined(ANDRUNA)
+             REG_JNI(register_android_graphics_YuvImage),
++#endif
+             REG_JNI(register_android_graphics_animation_NativeInterpolatorFactory),
+             REG_JNI(register_android_graphics_animation_RenderNodeAnimator),
+             REG_JNI(register_android_graphics_drawable_AnimatedVectorDrawable),
+             REG_JNI(register_android_graphics_drawable_VectorDrawable),
+             REG_JNI(register_android_graphics_fonts_Font),
+             REG_JNI(register_android_graphics_fonts_FontFamily),
++#if !defined(ANDRUNA)
+             REG_JNI(register_android_graphics_pdf_PdfDocument),
++#endif
++#if !defined(ANDRUNA)
+             REG_JNI(register_android_graphics_pdf_PdfEditor),
++#endif
+             REG_JNI(register_android_graphics_text_MeasuredText),
+             REG_JNI(register_android_graphics_text_LineBreaker),
+             REG_JNI(register_android_graphics_text_TextShaper),
+@@ -191,9 +209,11 @@
+         // Preload GL driver if HWUI renders with GL backend.
+         eglGetDisplay(EGL_DEFAULT_DISPLAY);
+     } else {
++#if !defined(ANDRUNA)
+         // Preload Vulkan driver if HWUI renders with Vulkan backend.
+         uint32_t apiVersion;
+         vkEnumerateInstanceVersion(&apiVersion);
++#endif
+ 
+         if (Properties::initializeGlAlways()) {
+             // Even though HWUI is rendering with Vulkan, some apps still use
+--- a/libs/hwui/jni/android_graphics_HardwareRenderer.cpp
++++ b/libs/hwui/jni/android_graphics_HardwareRenderer.cpp
+@@ -35,14 +35,18 @@
+ #include <include/encode/SkPngEncoder.h>
+ #include <inttypes.h>
+ #include <log/log.h>
++#if !defined(ANDRUNA)
+ #include <media/NdkImage.h>
+ #include <media/NdkImageReader.h>
++#endif
+ #include <nativehelper/JNIPlatformHelp.h>
+ #ifdef __ANDROID__
+ #include <pipeline/skia/PersistentGraphicsCache.h>
+ #include <pipeline/skia/ShaderCache.h>
++#if !defined(ANDRUNA)
+ #include <private/EGL/cache.h>
+ #endif
++#endif
+ #include <renderthread/CanvasContext.h>
+ #include <renderthread/RenderProxy.h>
+ #include <renderthread/RenderTask.h>
+@@ -380,6 +384,11 @@
+ #ifdef __ANDROID__
+     RenderProxy* proxy = reinterpret_cast<RenderProxy*>(ptr);
+     SurfaceComposerClient::Transaction* transaction = proxy->gatherPendingTransactions(frameNum);
++#if defined(ANDRUNA)
++    if (gTransactionClassInfo.ctor == nullptr) {
++        return nullptr;
++    }
++#endif
+     return env->NewObject(gTransactionClassInfo.clazz, gTransactionClassInfo.ctor,
+                           reinterpret_cast<jlong>(transaction));
+ #else
+@@ -891,6 +900,12 @@
+             vm, env->NewGlobalRef(jCopyRequest),
+             ::android::uirenderer::Rect(left, top, right, bottom));
+     ANativeWindow* window = fromSurface(env, jsurface);
++#if defined(ANDRUNA)
++    if (window == nullptr) {
++        copyRequest->onCopyFinished(CopyResult::SourceInvalid);
++        return;
++    }
++#endif
+     RenderProxy::copySurfaceInto(window, std::move(copyRequest));
+     ANativeWindow_release(window);
+ }
+@@ -904,7 +919,7 @@
+ 
+ static jobject android_view_ThreadedRenderer_createHardwareBitmapFromRenderNode(JNIEnv* env,
+         jobject clazz, jlong renderNodePtr, jint jwidth, jint jheight) {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) && !defined(ANDRUNA)
+     RenderNode* renderNode = reinterpret_cast<RenderNode*>(renderNodePtr);
+     if (jwidth <= 0 || jheight <= 0) {
+         ALOGW("Invalid width %d or height %d", jwidth, jheight);
+@@ -1140,9 +1155,11 @@
+         JNIEnv* env, jobject clazz, jstring openglShaderCachePath, jstring skiaShaderCachePath,
+         jstring skiaPipelineCachePath) {
+ #ifdef __ANDROID__
++#if !defined(ANDRUNA)
+     const char* openglShaderCachePathArray = env->GetStringUTFChars(openglShaderCachePath, NULL);
+     android::egl_set_cache_filename(openglShaderCachePathArray);
+     env->ReleaseStringUTFChars(openglShaderCachePath, openglShaderCachePathArray);
++#endif
+ 
+     const char* skiaShaderCachePathArray = env->GetStringUTFChars(skiaShaderCachePath, NULL);
+     uirenderer::skiapipeline::ShaderCache::get().setFilename(skiaShaderCachePathArray);
+@@ -1364,14 +1381,33 @@
+     void* handle_ = SharedLib::openSharedLib("libandroid_runtime");
+ #endif
+     fromSurface = (ANW_fromSurface)SharedLib::getSymbol(handle_, "ANativeWindow_fromSurface");
++#if defined(ANDRUNA)
++    // Andruna: libandroid.so (and android.view.Surface's natives) are not
++    // built yet, so no Java Surface has a native window: renderers get none.
++    if (fromSurface == nullptr) {
++        ALOGW("libandroid.so is not available: Java Surface objects have no native window");
++        fromSurface = [](JNIEnv*, jobject) -> ANativeWindow* { return nullptr; };
++    }
++#endif
+     LOG_ALWAYS_FATAL_IF(fromSurface == nullptr,
+                         "Failed to find required symbol ANativeWindow_fromSurface!");
+ 
+ #ifdef __ANDROID__
+     jclass transactionClazz = FindClassOrDie(env, "android/view/SurfaceControl$Transaction");
+     gTransactionClassInfo.clazz = MakeGlobalRefOrDie(env, transactionClazz);
++#if defined(ANDRUNA)
++    // Andruna: SurfaceControl's natives are not built yet, so
++    // SurfaceControl.Transaction cannot be initialized; renderers have no
++    // surface (above), so no transaction is ever handed to Java.
++    gTransactionClassInfo.ctor = env->GetMethodID(gTransactionClassInfo.clazz, "<init>", "(J)V");
++    if (gTransactionClassInfo.ctor == nullptr) {
++        env->ExceptionClear();
++        ALOGW("SurfaceControl.Transaction is not available");
++    }
++#else
+     gTransactionClassInfo.ctor =
+             GetMethodIDOrDie(env, gTransactionClassInfo.clazz, "<init>", "(J)V");
++#endif
+ 
+     jclass consumer = FindClassOrDie(env, "java/util/function/Consumer");
+     gTransactionConsumer.accept =
+--- a/libs/hwui/jni/Bitmap.cpp
++++ b/libs/hwui/jni/Bitmap.cpp
+@@ -39,6 +39,7 @@
+ #include "android/binder_parcel.h"
+ #endif
+ #include "android_nio_utils.h"
++#if !defined(ANDRUNA)
+ #include "perfetto/public/abi/track_event_abi.h"
+ #include "perfetto/public/producer.h"
+ #include "perfetto/public/protos/trace/track_event/track_event.pzc.h"
+@@ -46,6 +47,7 @@
+ #include "perfetto/public/te_macros.h"
+ #include "perfetto/public/track_event.h"
+ #include "trace_categories.h"
++#endif
+ 
+ #define DEBUG_PARCEL 0
+ 
+@@ -182,6 +184,19 @@
+ 
+ namespace bitmap {
+ 
++#if defined(ANDRUNA)
++// Andruna: the perfetto C SDK is not built, so there is no tracing session
++// to send bitmap track events to; they are not recorded, as when no session
++// enables the category.
++static void traceSliceBeginWithGlobalFlow(const char*, uint64_t, int64_t, int32_t, int32_t,
++                                          int32_t, int32_t, bool, int32_t, uint64_t) {}
++static void traceSliceBeginWithGlobalTerminatingFlow(const char*, uint64_t, int64_t, int32_t,
++                                                     int32_t, int32_t, int32_t, bool, int32_t,
++                                                     uint64_t) {}
++static void traceSliceBegin(const char*, uint64_t, int64_t, int32_t, int32_t, int32_t, int32_t,
++                            bool, int32_t) {}
++static void traceSliceEnd(void) {}
++#else
+ #define PROTO_FIELDS(size, width, height, density, config, is_mutable, pixel_storage_type,         \
+                      bitmap_id)                                                                    \
+     PERFETTO_TE_PROTO_FIELDS(PERFETTO_TE_PROTO_FIELD_NESTED(                                       \
+@@ -225,6 +240,7 @@
+ static void traceSliceEnd(void) {
+     PERFETTO_TE(tracing_perfetto::track_event_categories::bitmap, PERFETTO_TE_SLICE_END());
+ }
++#endif
+ 
+ // Assert that bitmap's SkAlphaType is consistent with isPremultiplied.
+ static void assert_premultiplied(const SkImageInfo& info, bool isPremultiplied) {
+--- a/libs/hwui/jni/HardwareBufferHelpers.cpp
++++ b/libs/hwui/jni/HardwareBufferHelpers.cpp
+@@ -31,6 +31,15 @@
+ void android::uirenderer::HardwareBufferHelpers::init() {
+ #ifdef __ANDROID__  // Layoutlib does not support graphic buffer or parcel
+     void* handle_ = dlopen("libandroid.so", RTLD_NOW | RTLD_NODELETE);
++#if defined(ANDRUNA)
++    // Andruna: libandroid.so (and android.hardware.HardwareBuffer's natives)
++    // are not built yet; without them no Java HardwareBuffer can be wrapped
++    // or made, which the functions below report.
++    if (handle_ == nullptr) {
++        ALOGW("libandroid.so is not available: Java HardwareBuffer objects are not supported");
++        return;
++    }
++#endif
+     fromHardwareBuffer = (AHB_from_HB)dlsym(handle_, "AHardwareBuffer_fromHardwareBuffer");
+     LOG_ALWAYS_FATAL_IF(fromHardwareBuffer == nullptr,
+                         "Failed to find required symbol AHardwareBuffer_fromHardwareBuffer!");
+@@ -44,6 +53,12 @@
+ AHardwareBuffer* android::uirenderer::HardwareBufferHelpers::AHardwareBuffer_fromHardwareBuffer(
+         JNIEnv* env, jobject hardwarebuffer) {
+ #ifdef __ANDROID__
++#if defined(ANDRUNA)
++    if (fromHardwareBuffer == nullptr) {
++        ALOGE("AHardwareBuffer_fromHardwareBuffer: libandroid.so is not available");
++        return nullptr;
++    }
++#endif
+     LOG_ALWAYS_FATAL_IF(fromHardwareBuffer == nullptr,
+                         "Failed to find symbol AHardwareBuffer_fromHardwareBuffer, did you forget "
+                         "to call HardwareBufferHelpers::init?");
+@@ -58,6 +73,12 @@
+ jobject android::uirenderer::HardwareBufferHelpers::AHardwareBuffer_toHardwareBuffer(
+         JNIEnv* env, AHardwareBuffer* ahardwarebuffer) {
+ #ifdef __ANDROID__
++#if defined(ANDRUNA)
++    if (toHardwareBuffer == nullptr) {
++        ALOGE("AHardwareBuffer_toHardwareBuffer: libandroid.so is not available");
++        return nullptr;
++    }
++#endif
+     LOG_ALWAYS_FATAL_IF(toHardwareBuffer == nullptr,
+                         "Failed to find symbol AHardwareBuffer_toHardwareBuffer, did you forget to "
+                         "call HardwareBufferHelpers::init?");

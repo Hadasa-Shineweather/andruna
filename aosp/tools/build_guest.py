@@ -468,7 +468,8 @@ def hwui_args(arch):
 # with the binder stage's libraries they need.
 HWUI_PROGRAMS = ("skia_scene", "hwui_scene", "hwui_load")
 HWUI_LIBRARIES = ("libui.so", "libnativewindow.so", "libgui.so", "libnativedisplay.so",
-                  "libhwui.so", "liblog.so", "libbase.so", "libcutils.so", "libutils.so",
+                  "libhwui.so", "libandruna_overlay.so", "libandroidfw.so", "liblog.so",
+                  "libbase.so", "libcutils.so", "libutils.so",
                   "libvndksupport.so", "libapexsupport.so", "libbinder.so", "libbinder_ndk.so")
 
 

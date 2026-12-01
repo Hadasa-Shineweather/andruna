@@ -9,8 +9,10 @@
 #   libnativewindow.so  ANativeWindow_* and AHardwareBuffer_*
 #   libgui.so           libgui (Surface, BufferQueue, consumers)
 #   libnativedisplay.so AChoreographer, ASurfaceTexture
-#   libhwui.so          libhwui_defaults with Skia, as Android links it
-#                       (version script libhwui.map.txt, ADR 0072)
+#   libhwui.so          libhwui_defaults with Skia and the android.graphics
+#                       JNI, as Android links it (version script
+#                       libhwui.map.txt, ADR 0072, ADR 0076)
+#   libandroidfw.so     what the graphics JNI links (aosp/modules/libandroidfw.cmake)
 #   hwui_scene          tests/hwui/hwui_scene.cpp: a RenderNode display list
 #                       drawn by HWUI's render thread with SkiaOpenGLPipeline,
 #                       linked with HWUI's objects as HWUI's own benchmark
@@ -114,13 +116,28 @@ target_link_libraries(graphics_hwui_deps INTERFACE graphics_gui_so graphics_ui_s
   graphics_nativewindow_so graphics_nativedisplay_so graphics_gui_aidl
   graphics_common_ndk binder_ndk_so binder_so graphics_core "${_egl}" "${_gles2}")
 
+# --- libandroidfw.so ------------------------------------------------------------------
+# What the graphics JNI links for assets and nine-patch chunks: the same
+# library (aosp/modules/libandroidfw.cmake) as the framework stage's
+# libandroidfw.so, which app processes load.
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/androidfw_so.c" "")
+add_library(graphics_androidfw_so SHARED "${CMAKE_CURRENT_BINARY_DIR}/androidfw_so.c")
+target_link_libraries(graphics_androidfw_so PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,libandroidfw>"
+  libincfs_utils libziparchive libz binder_so graphics_core)
+graphics_shared(graphics_androidfw_so libandroidfw.so)
+
 # --- libhwui.so ----------------------------------------------------------------------
 # Skia is whole-archived, as Android's whole_static_libs: libhwui.so exports
-# Skia's codec API to its platform users (libhwui.map.txt).
+# Skia's codec API to its platform users (libhwui.map.txt), and the
+# android.graphics JNI (register_android_graphics_classes).
 add_library(hwui_so SHARED)
-target_link_libraries(hwui_so PRIVATE libhwui_objects "$<LINK_LIBRARY:WHOLE_ARCHIVE,libskia>"
-  graphics_hwui_deps)
+target_link_libraries(hwui_so PRIVATE libhwui_objects libhwui_jni_objects
+  "$<LINK_LIBRARY:WHOLE_ARCHIVE,libskia>" graphics_hwui_deps graphics_androidfw_so
+  binder_ndk_so)
 graphics_shared(hwui_so libhwui.so "${AOSP}/frameworks/base/libs/hwui/libhwui.map.txt")
+
+# --- libandruna_overlay.so ----------------------------------------------------------
+include("${CMAKE_CURRENT_LIST_DIR}/view/overlay.cmake")
 
 # --- tests -------------------------------------------------------------------------
 add_executable(hwui_scene "${ANDRUNA_ROOT}/tests/hwui/hwui_scene.cpp")
