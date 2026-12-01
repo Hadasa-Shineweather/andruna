@@ -111,6 +111,7 @@ impl Inner {
                 width,
                 height,
                 z,
+                translucent,
             }) => {
                 // SAFETY: the compositor duplicated this handle into this
                 // process for us; nothing else owns it.
@@ -119,6 +120,7 @@ impl Inner {
                     id: surface,
                     handle,
                     z,
+                    translucent,
                     size: Mutex::new((width.max(1), height.max(1))),
                     open: AtomicBool::new(true),
                     last: Mutex::new(None),
@@ -452,6 +454,7 @@ pub struct RemoteSurface {
     id: u64,
     handle: Handle,
     z: i32,
+    translucent: bool,
     size: Mutex<(u32, u32)>,
     open: AtomicBool,
     /// The last reported present (width, height, bottom-up).
@@ -478,6 +481,11 @@ impl RemoteSurface {
 
     pub fn z(&self) -> i32 {
         self.z
+    }
+
+    /// Whether the content's alpha shows what is below (premultiplied).
+    pub fn translucent(&self) -> bool {
+        self.translucent
     }
 
     /// The composition surface handle (owned by this object).
@@ -552,6 +560,10 @@ mod gles {
         fn is_open(&self) -> bool {
             RemoteSurface::is_open(self)
         }
+
+        fn translucent(&self) -> bool {
+            RemoteSurface::translucent(self)
+        }
     }
 }
 
@@ -571,6 +583,7 @@ mod tests {
             width: w,
             height: h,
             z: 0,
+            translucent: false,
         })
         .unwrap();
     }

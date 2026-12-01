@@ -5,9 +5,11 @@ key is not kept). The APK is committed so the window activity test
 (crates/andruna-sysd/tests/window_activity.rs) needs no SDK; rerun this script
 only to change the app.
 
-Two APKs from the same source: window.apk (org.andruna.window, relaunched
+Three APKs from the same source: window.apk (org.andruna.window, relaunched
 on a size change) and window_cc.apk (org.andruna.window.cc, whose manifest
-declares the size and layout configChanges: onConfigurationChanged).
+declares the size and layout configChanges: onConfigurationChanged), and
+window_dialog.apk (org.andruna.window.dialog, which shows an AlertDialog
+over the activity after its first draw).
 
 usage: python tests/window-activity/build.py
        (needs ANDROID_HOME or %LOCALAPPDATA%\\Android\\Sdk with build-tools
@@ -43,7 +45,8 @@ def run(*args):
 
 def main():
     for manifest, apk in (("AndroidManifest.xml", "window.apk"),
-                          ("AndroidManifest-configchanges.xml", "window_cc.apk")):
+                          ("AndroidManifest-configchanges.xml", "window_cc.apk"),
+                          ("AndroidManifest-dialog.xml", "window_dialog.apk")):
         build(os.path.join(SRC, manifest), os.path.join(HERE, apk))
 
 

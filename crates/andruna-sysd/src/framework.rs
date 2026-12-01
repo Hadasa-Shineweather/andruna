@@ -18,6 +18,7 @@
 //!                                                     the app's task window: its surface and frame
 //! window-closed <package> <pid>                       the task window is gone
 //! input-channel <token> <handle|->                    the answer to an input-channel request
+//! surface <token> <surface|->                         the answer to a surface request (ADR 0104)
 //! task-display <package> <width> <height> <dpi> <Hz>  the monitor of the package's task window
 //! task-config <package> <changes> <configuration...>  its window's configuration (ADR 0088)
 //! ```
@@ -57,7 +58,19 @@
 //! @andruna configured <package> <component> <relaunch|configuration-changed> <changes hex>
 //!                                                     a window configuration reached an activity
 //! @andruna broker connected | failed <reason...>      the broker channel was opened (or not)
+//! @andruna surface <token> <package> <z> <opaque|translucent> <left> <top> <width> <height>
+//!                                                     a surface for another window of the package
+//! @andruna surface-layout <package> <surface> <left> <top> <width> <height>
+//!                                                     that window's new frame
+//! @andruna surface-remove <package> <surface>         that window is gone or hidden
 //! ```
+//!
+//! `surface` (ADR 0104): a dialog, popup or other window of a package
+//! beyond the one drawing into the task window's main surface gets a
+//! surface of its own in the same task window, at z order `z` above the
+//! main surface (0), its frame relative to the task window's frame in
+//! pixels. sysd hands it to the app's process on the window channel, as
+//! the main surface, and answers its id (`surface <token> <id>`, or `-`).
 //!
 //! `input-channel` (ADR 0086): sysd creates the task window's
 //! `InputChannel` (`WindowManager::input_channel`), duplicates the app's
@@ -117,6 +130,8 @@ pub enum Reply {
     Drawn {
         package: String,
     },
+    /// A request about another window's surface (ADR 0104).
+    Window(Request),
     InputChannel {
         token: u64,
         package: String,
@@ -215,6 +230,25 @@ pub enum Request {
     /// The task window's `InputChannel` for `package`, answered with
     /// [`SystemServer::input_channel_reply`].
     InputChannel { token: u64, package: String },
+    /// A surface for another window of `package` (ADR 0104), answered with
+    /// [`SystemServer::surface_reply`]: `z` above the main surface, `rect`
+    /// relative to the task window's frame.
+    Surface {
+        token: u64,
+        package: String,
+        z: i32,
+        /// The window's content has alpha to show (PixelFormat with alpha).
+        translucent: bool,
+        rect: andruna_compositor::geom::Rect,
+    },
+    /// Moves or resizes such a surface.
+    SurfaceLayout {
+        package: String,
+        surface: u64,
+        rect: andruna_compositor::geom::Rect,
+    },
+    /// Removes such a surface.
+    SurfaceRemove { package: String, surface: u64 },
 }
 
 /// Handles [`Request`]s; called on the system server's output thread, so
@@ -327,6 +361,34 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
         "drawn" => Reply::Drawn {
             package: w.next()?.to_string(),
         },
+        "surface" => {
+            let token = w.next()?.parse().ok()?;
+            let package = w.next()?.to_string();
+            let z: i32 = w.next()?.parse().ok()?;
+            let translucent = match w.next()? {
+                "opaque" => false,
+                "translucent" => true,
+                _ => return None,
+            };
+            let rect = parse_frame(&mut w)?;
+            (z > 0).then_some(())?;
+            Reply::Window(Request::Surface {
+                token,
+                package,
+                z,
+                translucent,
+                rect,
+            })
+        }
+        "surface-layout" => Reply::Window(Request::SurfaceLayout {
+            package: w.next()?.to_string(),
+            surface: w.next()?.parse().ok()?,
+            rect: parse_frame(&mut w)?,
+        }),
+        "surface-remove" => Reply::Window(Request::SurfaceRemove {
+            package: w.next()?.to_string(),
+            surface: w.next()?.parse().ok()?,
+        }),
         "input-channel" => Reply::InputChannel {
             token: w.next()?.parse().ok()?,
             package: w.next()?.to_string(),
@@ -421,6 +483,33 @@ pub fn window_line(package: &str, pid: u32, w: &WindowInfo) -> String {
 /// The control line saying a package's task window is gone.
 pub fn window_closed_line(package: &str, pid: u32) -> String {
     format!("window-closed {package} {pid}\n")
+}
+
+/// `left top width height`, a non-empty frame.
+fn parse_frame<'a>(
+    w: &mut impl Iterator<Item = &'a str>,
+) -> Option<andruna_compositor::geom::Rect> {
+    let left: i32 = w.next()?.parse().ok()?;
+    let top: i32 = w.next()?.parse().ok()?;
+    let width: i32 = w.next()?.parse().ok()?;
+    let height: i32 = w.next()?.parse().ok()?;
+    if width <= 0 || height <= 0 || width > 65536 || height > 65536 {
+        return None;
+    }
+    Some(andruna_compositor::geom::Rect::new(
+        left,
+        top,
+        left.checked_add(width)?,
+        top.checked_add(height)?,
+    ))
+}
+
+/// The answer to a surface request: the surface's id, or `-`.
+pub fn surface_line(token: u64, surface: Option<u64>) -> String {
+    match surface {
+        Some(id) => format!("surface {token} {id}\n"),
+        None => format!("surface {token} -\n"),
+    }
 }
 
 /// The answer to an input-channel request: the handle value in the system
@@ -562,6 +651,21 @@ impl SystemServer {
         let Some(r) = parse_reply(line) else {
             return;
         };
+        if let Reply::Window(req) = r {
+            let h = self
+                .requests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            match (h, req) {
+                (Some(h), req) => h(req),
+                (None, Request::Surface { token, .. }) => {
+                    let _ = self.surface_reply(token, None);
+                }
+                (None, _) => {}
+            }
+            return;
+        }
         if let Reply::InputChannel { token, package } = r {
             let h = self
                 .requests
@@ -578,7 +682,7 @@ impl SystemServer {
         }
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         match r {
-            Reply::InputChannel { .. } => unreachable!("handled above"),
+            Reply::InputChannel { .. } | Reply::Window(_) => unreachable!("handled above"),
             Reply::Drawn { package } => {
                 if let std::collections::hash_map::Entry::Vacant(e) = s.drawn.entry(package) {
                     crate::info!("window_drawn", package = e.key());
@@ -829,6 +933,11 @@ impl SystemServer {
         self.send(&window_closed_line(package, pid))
     }
 
+    /// Answers a surface request (ADR 0104).
+    pub fn surface_reply(&self, token: u64, surface: Option<u64>) -> io::Result<()> {
+        self.send(&surface_line(token, surface))
+    }
+
     /// Answers an input-channel request.
     pub fn input_channel_reply(&self, token: u64, handle: Option<u64>) -> io::Result<()> {
         self.send(&input_channel_line(token, handle))
@@ -919,6 +1028,49 @@ impl SystemServer {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn surface_requests() {
+        use andruna_compositor::geom::Rect;
+        assert_eq!(
+            parse_reply("@andruna surface 3 com.example.app 2 translucent 10 20 300 200"),
+            Some(Reply::Window(Request::Surface {
+                token: 3,
+                package: "com.example.app".into(),
+                z: 2,
+                translucent: true,
+                rect: Rect::new(10, 20, 310, 220),
+            }))
+        );
+        assert_eq!(
+            parse_reply("@andruna surface-layout com.example.app 7 -5 0 40 30"),
+            Some(Reply::Window(Request::SurfaceLayout {
+                package: "com.example.app".into(),
+                surface: 7,
+                rect: Rect::new(-5, 0, 35, 30),
+            }))
+        );
+        assert_eq!(
+            parse_reply("@andruna surface-remove com.example.app 7"),
+            Some(Reply::Window(Request::SurfaceRemove {
+                package: "com.example.app".into(),
+                surface: 7,
+            }))
+        );
+        for bad in [
+            // At or below the main surface.
+            "@andruna surface 3 com.example.app 0 opaque 0 0 10 10",
+            // No opacity.
+            "@andruna surface 3 com.example.app 1 0 0 10 10",
+            // An empty frame.
+            "@andruna surface 3 com.example.app 1 opaque 0 0 0 10",
+            "@andruna surface-layout com.example.app 7 0 0 10",
+        ] {
+            assert_eq!(parse_reply(bad), None, "{bad}");
+        }
+        assert_eq!(surface_line(4, Some(9)), "surface 4 9\n");
+        assert_eq!(surface_line(4, None), "surface 4 -\n");
+    }
 
     #[test]
     fn replies() {

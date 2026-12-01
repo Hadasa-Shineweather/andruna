@@ -257,7 +257,9 @@ public final class Control {
                 case "window":
                 case "window-closed":
                 case "input-channel":
-                    // The task windows of the window service (ADR 0085).
+                case "surface":
+                    // The task windows of the window service (ADR 0085,
+                    // ADR 0104).
                     return TaskWindows.INSTANCE.apply(w);
                 default:
                     return false;

@@ -40,6 +40,7 @@ mod common;
 
 const PACKAGE: &str = "org.andruna.window";
 const PACKAGE_CC: &str = "org.andruna.window.cc";
+const PACKAGE_DIALOG: &str = "org.andruna.window.dialog";
 /// MainActivity.BACKGROUND.
 const BACKGROUND: (u8, u8, u8) = (0x00, 0x89, 0x7B);
 /// MainActivity.BACKGROUND_CONFIGURED: set by onConfigurationChanged.
@@ -227,6 +228,28 @@ fn resize_and_check(
         ms(t_configured.duration_since(t_resize)),
         ms(t_resize.elapsed())
     );
+}
+
+/// A dialog over the activity: the dialog theme's light panel in the
+/// middle, the activity's background at the window's left and right
+/// edges (no dim layer: ADR 0104).
+fn shows_dialog(img: &Image) -> bool {
+    let (w, h) = (img.width, img.height);
+    let edges = [(w / 40, h / 2), (w - w / 40, h / 2)]
+        .into_iter()
+        .all(|(x, y)| near(rgb(img, x, y), BACKGROUND, 12));
+    let mut light = 0u32;
+    let mut total = 0u32;
+    for y in (h * 9 / 20)..(h * 11 / 20) {
+        for x in (w * 2 / 5)..(w * 3 / 5) {
+            total += 1;
+            let (r, g, b) = rgb(img, x, y);
+            if r > 200 && g > 200 && b > 200 {
+                light += 1;
+            }
+        }
+    }
+    edges && light * 2 > total
 }
 
 /// The picture at a size: the background at the edges below the caption
@@ -471,6 +494,51 @@ fn an_activity_draws_into_its_task_window() {
         .first_frame(window_cc, Duration::from_secs(60))
         .expect("window_cc's first frame");
     resize_and_check(&supervisor, window_cc, PACKAGE_CC, &root, false);
+
+    // A second window of a task (ADR 0104): the activity shows an
+    // AlertDialog after its first draw; the dialog gets a surface of its
+    // own in the same task window, above the activity's, at the frame the
+    // window service computed (centered, the dialog theme's width).
+    let apk = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(r"..\..\tests\window-activity\window_dialog.apk");
+    let report = store.install(&[apk]).expect("install window_dialog.apk");
+    assert_eq!(report.record.package, PACKAGE_DIALOG);
+    let t_dialog = Instant::now();
+    supervisor
+        .start(PACKAGE_DIALOG)
+        .expect("start window_dialog");
+    let window_dialog = supervisor
+        .windows()
+        .window_of(PACKAGE_DIALOG)
+        .expect("a task window for window_dialog");
+    supervisor
+        .wait_resumed(PACKAGE_DIALOG, Duration::from_secs(120))
+        .expect("window_dialog resumed");
+    supervisor
+        .windows()
+        .first_frame(window_dialog, Duration::from_secs(60))
+        .expect("window_dialog's first frame");
+    let end = Instant::now() + Duration::from_secs(60);
+    let shot = loop {
+        let shot = supervisor
+            .windows()
+            .screenshot(window_dialog)
+            .expect("screenshot");
+        if shows_dialog(&shot) {
+            break shot;
+        }
+        if Instant::now() >= end {
+            let last = root.join("dialog_failed.png");
+            write_png(&last, &shot);
+            panic!("no dialog over the activity ({})", last.display());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    write_png(&root.join("dialog.png"), &shot);
+    println!(
+        "window activity dialog: start to the dialog on screen {:.1} ms",
+        ms(t_dialog.elapsed())
+    );
 
     supervisor.shutdown();
     drop(_inputd);

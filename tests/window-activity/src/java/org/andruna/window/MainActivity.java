@@ -60,9 +60,34 @@ public class MainActivity extends Activity {
                 if (!mDrawn) {
                     mDrawn = true;
                     step("first draw " + root.getWidth() + "x" + root.getHeight());
+                    if (showsDialog()) {
+                        root.post(MainActivity.this::showDialog);
+                    }
                 }
             }
         });
+    }
+
+    /** window_dialog.apk's manifest asks for the dialog (meta-data). */
+    private boolean showsDialog() {
+        try {
+            android.os.Bundle meta = getPackageManager().getActivityInfo(getComponentName(),
+                    android.content.pm.PackageManager.GET_META_DATA).metaData;
+            return meta != null && meta.getBoolean("org.andruna.window.dialog");
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return false;
+        }
+    }
+
+    /** A second window of the task: an AlertDialog over the activity. */
+    private void showDialog() {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Andruna")
+                .setMessage("A dialog over the activity")
+                .setPositiveButton("OK", (d, which) -> step("dialog OK"))
+                .setOnDismissListener(d -> step("dialog dismissed"))
+                .show();
+        step("dialog shown");
     }
 
     @Override

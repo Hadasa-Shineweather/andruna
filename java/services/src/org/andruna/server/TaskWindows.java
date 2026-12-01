@@ -14,6 +14,7 @@ import java.util.Map;
  * window &lt;package&gt; &lt;pid&gt; &lt;surface&gt; &lt;left&gt; &lt;top&gt; &lt;width&gt; &lt;height&gt; &lt;density&gt; &lt;caption&gt;
  * window-closed &lt;package&gt; &lt;pid&gt;
  * input-channel &lt;token&gt; &lt;fd|-&gt;
+ * surface &lt;token&gt; &lt;id|-&gt;
  * </pre>
  *
  * A package without a window line has no task window: the window service
@@ -103,6 +104,24 @@ public final class TaskWindows {
                     if (old != null && old.pid == Integer.parseInt(w[2])) {
                         mWindows.remove(w[1]);
                     }
+                    notifyAll();
+                    return true;
+                }
+                case "surface": {
+                    if (w.length != 3) {
+                        return false;
+                    }
+                    long token = Long.parseLong(w[1]);
+                    long id = w[2].equals("-") ? -1 : Long.parseLong(w[2]);
+                    String pkg = mSurfacePackages.remove(token);
+                    if (mAbandonedSurfaces.remove(token)) {
+                        // The request timed out: nobody draws into it.
+                        if (id >= 0 && pkg != null) {
+                            removeSurface(pkg, id);
+                        }
+                        return true;
+                    }
+                    mSurfaceReplies.put(token, id);
                     notifyAll();
                     return true;
                 }
@@ -223,6 +242,70 @@ public final class TaskWindows {
             handle = mInputReplies.remove(token);
         }
         return handle;
+    }
+
+    private final Map<Long, Long> mSurfaceReplies = new HashMap<>();
+    private final Map<Long, String> mSurfacePackages = new HashMap<>();
+    private final java.util.Set<Long> mAbandonedSurfaces = new java.util.HashSet<>();
+    private final Map<String, Integer> mNextZ = new HashMap<>();
+
+    /**
+     * The z order of a new window of {@code packageName} above its others
+     * (ADR 0104): windows shown later are above, as Android stacks the
+     * dialogs and popups of a task by when they were added.
+     */
+    public synchronized int nextZ(String packageName) {
+        int z = mNextZ.getOrDefault(packageName, 1);
+        mNextZ.put(packageName, z + 1);
+        return z;
+    }
+
+    /**
+     * Asks sysd for a surface for another window of {@code packageName} in
+     * its task window (ADR 0104), at z order {@code z} and {@code frame}
+     * relative to the task window's frame; {@code translucent} when the
+     * window's pixel format has alpha (what is below shows through). Waits
+     * up to {@code timeoutMs}. The surface's id, or -1.
+     */
+    public long requestSurface(String packageName, int z, boolean translucent,
+            android.graphics.Rect frame, long timeoutMs) {
+        long token;
+        synchronized (this) {
+            token = mNextToken++;
+            mSurfacePackages.put(token, packageName);
+        }
+        Control.reply("surface " + token + " " + packageName + " " + z + " "
+                + (translucent ? "translucent" : "opaque") + " " + frame.left + " " + frame.top
+                + " " + frame.width() + " " + frame.height());
+        long end = System.currentTimeMillis() + timeoutMs;
+        synchronized (this) {
+            while (!mSurfaceReplies.containsKey(token)) {
+                long left = end - System.currentTimeMillis();
+                if (left <= 0) {
+                    Slog.w(TAG, "no surface for " + packageName + " in " + timeoutMs + " ms");
+                    mAbandonedSurfaces.add(token);
+                    return -1;
+                }
+                try {
+                    wait(left);
+                } catch (InterruptedException e) {
+                    mAbandonedSurfaces.add(token);
+                    return -1;
+                }
+            }
+            return mSurfaceReplies.remove(token);
+        }
+    }
+
+    /** Moves or resizes a surface from {@link #requestSurface}. */
+    public void layoutSurface(String packageName, long id, android.graphics.Rect frame) {
+        Control.reply("surface-layout " + packageName + " " + id + " " + frame.left + " "
+                + frame.top + " " + frame.width() + " " + frame.height());
+    }
+
+    /** Removes a surface from {@link #requestSurface}. */
+    public void removeSurface(String packageName, long id) {
+        Control.reply("surface-remove " + packageName + " " + id);
     }
 
     /** Closes a handle sysd passed that nobody takes (opened, then closed). */

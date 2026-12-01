@@ -150,6 +150,7 @@ enum Cmd {
         z: i32,
         rect: Rect,
         process: usize,
+        translucent: bool,
         reply: Sender<io::Result<SurfaceId>>,
     },
     MoveSurface(WindowId, SurfaceId, i32, i32),
@@ -269,19 +270,22 @@ impl Compositor {
     /// one step, for a producer in another process: the surface is added
     /// and handed to `process` (a process handle with
     /// `PROCESS_DUP_HANDLE`) on the window's channel; no copy of its
-    /// handle stays with the caller.
+    /// handle stays with the caller. A `translucent` surface's producer
+    /// presents premultiplied alpha; otherwise alpha is ignored.
     pub fn add_app_surface(
         &self,
         window: WindowId,
         z: i32,
         rect: Rect,
         process: usize,
+        translucent: bool,
     ) -> io::Result<SurfaceId> {
         self.call(|reply| Cmd::AddAppSurface {
             window,
             z,
             rect,
             process,
+            translucent,
             reply,
         })?
     }
@@ -473,6 +477,8 @@ struct Win {
     origin: (i32, i32),
     /// Id, z order, visual, and the buffer size the window wants.
     surfaces: Vec<(SurfaceId, i32, SurfaceVisual, (u32, u32))>,
+    /// The surfaces whose producers present premultiplied alpha.
+    translucent: std::collections::HashSet<SurfaceId>,
     mouse: PointerTracker,
     touch: PointerTracker,
     pen: PointerTracker,
@@ -628,13 +634,19 @@ fn command(c: Cmd) {
             z,
             rect,
             process,
+            translucent,
             reply,
         } => {
             let r = with_state(|s| add_surface(s, window, z, rect))
                 .unwrap_or_else(|| Err(io::Error::other("compositor busy")))
                 .and_then(|id| {
-                    let offered = with_window(window, |_, w| offer_surface(w, id, Some(process)))
-                        .unwrap_or_else(|| Err(io::Error::other("no such window")));
+                    let offered = with_window(window, |_, w| {
+                        if translucent {
+                            w.translucent.insert(id);
+                        }
+                        offer_surface(w, id, Some(process))
+                    })
+                    .unwrap_or_else(|| Err(io::Error::other("no such window")));
                     if offered.is_err() {
                         command(Cmd::RemoveSurface(window, id));
                     }
@@ -653,6 +665,7 @@ fn command(c: Cmd) {
         Cmd::RemoveSurface(w, sid) => {
             with_window(w, |s, win| {
                 win.surfaces.retain(|v| v.0 != sid);
+                win.translucent.remove(&sid);
                 win.presented.retain(|v| *v != sid);
                 let list: Vec<&SurfaceVisual> = win.surfaces.iter().map(|x| &x.2).collect();
                 let _ = win.tree.set_surfaces(&list);
@@ -1018,6 +1031,7 @@ fn create_window(spec: WindowSpec) -> io::Result<WindowId> {
                 monitor: 0,
                 origin: (0, 0),
                 surfaces: Vec::new(),
+                translucent: std::collections::HashSet::new(),
                 mouse: PointerTracker::new(PointerKind::Mouse),
                 touch: PointerTracker::new(PointerKind::Touch),
                 pen: PointerTracker::new(PointerKind::Pen),
@@ -1253,6 +1267,7 @@ fn offer_surface(win: &mut Win, sid: SurfaceId, process: Option<usize>) -> io::R
         width: v.3.0,
         height: v.3.1,
         z: v.1,
+        translucent: win.translucent.contains(&sid),
     };
     if let Err(e) = p.send_surface(msg) {
         // Not handed over: close the copy where it is.

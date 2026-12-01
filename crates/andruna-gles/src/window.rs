@@ -33,8 +33,8 @@ use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Multithread, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
-    DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+    DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM,
+    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
     DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
@@ -57,6 +57,13 @@ pub trait WindowTarget: Send + Sync {
     /// The composition surface handle the swap chain presents into. The
     /// target owns it and keeps it valid while it exists.
     fn surface_handle(&self) -> HANDLE;
+
+    /// The target shows what is below it where the content is not opaque:
+    /// the swap chain presents premultiplied alpha. Otherwise alpha is
+    /// ignored (an opaque window, whose alpha Android does not keep).
+    fn translucent(&self) -> bool {
+        false
+    }
 
     /// After each present, with the size of the presented buffer. The
     /// target shows the content flipped vertically ([`flip_transform`])
@@ -223,7 +230,11 @@ fn new_chain(
         BufferCount: 2,
         Scaling: DXGI_SCALING_STRETCH,
         SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-        AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+        AlphaMode: if target.translucent() {
+            DXGI_ALPHA_MODE_PREMULTIPLIED
+        } else {
+            DXGI_ALPHA_MODE_IGNORE
+        },
         Flags: SWAP_FLAGS.0 as u32,
     };
     let f = factory(device).map_err(|_| EglError::BadAlloc)?;
