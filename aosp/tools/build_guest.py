@@ -317,7 +317,7 @@ def step_input(arch, out):
 
 # The order of andruna-app's boot class path (crates/andruna-app BOOT_JARS).
 BOOT_JARS = ("core-oj.jar", "core-libart.jar", "core-icu4j.jar", "bouncycastle.jar",
-             "conscrypt.jar")
+             "conscrypt.jar", "okhttp.jar")
 
 
 def stage_tzdata(root):

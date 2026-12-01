@@ -184,7 +184,7 @@ def main():
     module = a.boot_module
     if not module.is_dir():
         sys.exit(f"java-dev: {module} is missing (farm stage framework-java)")
-    provider = [a.s1 / "java" / "classes" / f"{j}-classes.jar" for j in ("bouncycastle", "conscrypt")]
+    provider = [a.s1 / "java" / "classes" / f"{j}-classes.jar" for j in ("bouncycastle", "conscrypt", "okhttp")]
     base_cp = [farm / f"{j}-classes.jar" for j in JARS if (farm / f"{j}-classes.jar").is_file()]
     common = [
         "-encoding", "UTF-8", "-source", "21", "-target", "21", "--system=none",
@@ -289,7 +289,7 @@ def main():
         import build_boot
         build_boot.ensure_build_tools()
     libs = [s1 / "java" / f"{j}.jar" for j in ("core-oj", "core-libart", "core-icu4j",
-                                                 "bouncycastle", "conscrypt")]
+                                                 "bouncycastle", "conscrypt", "okhttp")]
 
     def d8(inputs, output, classpath=(), intermediate=False):
         cmd = ["java", "-Xmx2g", "-cp", d8_jar, "com.android.tools.r8.D8", "--release",

@@ -186,7 +186,7 @@ pub const STAGES: &[Stage] = &[
     },
     Stage {
         name: "java",
-        about: "boot class path jars (core-oj, core-libart, core-icu4j, bouncycastle, conscrypt), their classes and the S1 test dex files",
+        about: "boot class path jars (core-oj, core-libart, core-icu4j, bouncycastle, conscrypt, okhttp), their classes and the S1 test dex files",
         arch_independent: true,
         wave: 1,
         deps: &[],
@@ -197,6 +197,7 @@ pub const STAGES: &[Stage] = &[
             "external/conscrypt",
             "external/flatbuffers",
             "external/icu",
+            "external/okhttp",
             "libcore",
         ],
         glue: &[],
