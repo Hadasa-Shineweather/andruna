@@ -151,6 +151,109 @@ installed, compiled, process started; onCreate not reached for the same
 refusal), about 2.5 s per app including the install; the job took
 6 min 53 s with the farm stages reused.
 
+## Headless run through the framework (2026-12-01, branch `p3-app-sweep-headless`)
+
+Decision: [ADR 0094](../../decisions/0094-app-sweep-lifecycle-evidence.md)
+(proposed). The harness now stages the whole runtime an install has: the
+ART root with the framework and `andruna-services.jar`, `andruna-elf.exe`,
+the system root (servicemanager, libbinder, andruna_inputd) in `system`,
+the hwui stage's graphics libraries in its `lib64`, the guest GLES
+libraries in `gles`, and the framework's boot image extension
+(`andruna-app --framework --compile-boot`) when it is missing. Its sysd
+starts servicemanager, andruna_inputd and the system server, and every
+app goes through `InstallPackage` and `StartPackage` as on a user's PC.
+
+What the harness records, and from where (ADR 0094):
+
+| Step | Seen as |
+| --- | --- |
+| onCreate (Application) | `application_created`: the system server's `@andruna created`, sent from `finishAttachApplication`, which ActivityThread calls after `Application.onCreate` returned |
+| onResume | `activity_resumed` from the system server, or `wm_on_resume_called` (30022) in the app's event log, written by Activity.performResume after onResume returned; the detail says which |
+| first failure | the app's uncaught exception report (`E/AndroidRuntime: FATAL EXCEPTION`): the exception, its causes and their top 8 frames, and a cause key (`native <method>`, `not built: <method>`, `class <name>`, `service <name>`, else `<exception> at <frame>`); the report groups apps by key |
+
+The event log reaches sysd's log through andruna-linker's logd stand-in
+when `ANDRUNA_LOG_EVENTS=1`; sysd passes `ANDRUNA_APP_ENV` entries to the
+apps of a `--root` (test) instance only, and the harness sets it (more
+entries, such as `RUST_BACKTRACE=1` or `ANDRUNA_LOG_PRIORITY=I`, from the
+harness's own `ANDRUNA_APP_ENV`). Times are measured from the harness's
+`StartPackage` request. The system server's lines during each start are
+written to `<out>/logs/<package>.system-server.log`.
+
+The harness waits for sysd's `ready` event before its first request:
+sysd answers on its pipe before Binder, servicemanager and the framework
+are set up, and a start in that window runs without the framework (the
+first run hit it: the app aborted on a missing `/dev/binder`). That is a
+startup race in sysd itself, left to its owner.
+
+### Runs
+
+All on this PC (Core Ultra 7 258V, Windows 11 26300, other agents
+building), x64, `--stage resume --survive 5 --timeout 90`, the guest
+farm's outputs of main at f43d40d (run 46649483065: framework-java,
+framework, hwui, input, gles, boot-image), sysd, andruna-app and
+`andruna-services.jar` built from this branch.
+
+| App | Run 1 (main's services) | Run 3 (this branch's services) | Start to onResume (run 3) |
+| --- | --- | --- | ---: |
+| Editor | onCreate; activity onCreate: NPE in `Environment.getExternalDirs` (no `mount` service) | **onResume**; then SurfaceControl natives (window) | 6804 ms (first app: includes the system server's cold start; process at 4122 ms) |
+| Notally | Application.onCreate: WorkManager not initialized (the app's providers were not installed) | Application.onCreate (androidx.startup): `getSystemService("connectivity")` is null (ConnectivityManager not built) | - |
+| ArityCalc | onCreate; `KeyEvent.nativeNextId` | the same | - |
+| Flowit | onCreate; `SurfaceControl.nativeGetNativeSurfaceControlFinalizer` | the same | - |
+| 2048 | onCreate; Rust panic in lx (`fault_kind` at address usize::MAX) | onCreate; SIGSEGV right after `getDefaultSharedPreferences` (no native frames: libunwindstack is not built) | - |
+| AnDraw | **onResume**; then SurfaceControl natives | **onResume**; the same | 1328 ms (983 and 822 ms in runs 1 and 2) |
+| Pocket Paint | onCreate; SurfaceControl natives | onCreate; the same | - |
+| Activity Launcher | onCreate; the same lx panic as 2048 | provider init: `DisplayEventReceiver.nativeGetDisplayEventReceiverFinalizer` (androidx profileinstaller's Choreographer) | - |
+| Coffee | onCreate; `android.os.ext.SdkExtensions` not on the boot class path | provider init: DisplayEventReceiver | - |
+| Diary | onCreate; WebView not available | onCreate; `WebViewFactory.getProvider`: no WebView (honest; later phase) | - |
+| FOSDEM Companion | Application.onCreate: ProcessLifecycleOwner not initialized (providers) | provider init: DisplayEventReceiver | - |
+| Currency | onCreate; NPE in `registerContentObserver` (no `content` service) | onCreate; `android.net.ConnectivityManager` not on the boot class path | - |
+| Stopwatch | "it has no launcher activity" | the same: the APK has no activity at all (a Quick Settings tile and a service); apps.toml's description is wrong | - |
+| Teyin | onCreate; NPE in `registerContentObserver` | provider init: DisplayEventReceiver | - |
+
+Run 3: 14 of 14 installed, compiled and started; Application.onCreate in 8;
+onResume in 2 (Editor, AnDraw). Process start (host hello) 177
+to 605 ms after StartPackage with the system server running.
+
+### Fixed on this branch
+
+- **System server services** (java/services): `content` (content
+  observers with ContentService's matching rules: Currency, Teyin),
+  `mount` (Android's own answer when no primary storage is defined: one
+  emulated primary volume, state `removed`, since apps have no shared
+  storage yet: Editor, Diary), the app's own content providers installed
+  in `bindApplication` and published (`publishContentProviders`,
+  `getContentProvider` for published authorities: androidx.startup,
+  FileProvider, WorkManager), `getProviderInfo`,
+  `resolveContentProvider`, `checkPermissionForDevice`.
+- **lx:** a fault Windows reports at address usize::MAX (a general
+  protection fault, non-canonical address) panicked in `fault_kind`
+  (`addr + 1` overflowed); it is SEGV_MAPERR now (2048, Activity
+  Launcher).
+
+### Blockers left, by apps blocked (run 3), and who has them
+
+| Blocker | Apps | Owner |
+| --- | --- | --- |
+| DisplayEventReceiver natives (Choreographer in androidx profileinstaller's initializer) | Activity Launcher, Coffee, FOSDEM, Teyin | display track, `p3-display-config` (ADR 0087) |
+| SurfaceControl natives (after onResume, or in the activity's onCreate) | Editor, AnDraw (after onResume), Flowit, Pocket Paint | window surfaces, `p3-window-surfaces` (ADR 0085) |
+| `android.net.ConnectivityManager` not on the boot class path, no `connectivity` service | Currency, Notally | framework build, missing classes (`p2-startup-audit`); then a `connectivity` service |
+| KeyEvent natives | ArityCalc | input track, `p3-input-java` |
+| SIGSEGV after `getSharedPreferences` without frames | 2048 | runtime (lx / ART); needs libunwindstack or a fault report from lx |
+| WebView | Diary | later phase (WebView2) |
+| `android.os.ext.SdkExtensions` (run 1) | Coffee | framework build (`p2-startup-audit`) |
+| No launcher activity | Stopwatch | the list: replace the entry |
+
+Also seen in every app, not fatal so far: `chmod` of a directory the app
+just created under `/data/user/0/<package>` fails with EACCES (lx opens
+it with FILE_WRITE_EA, which the AppContainer's data directory refuses;
+ContextImpl logs it and goes on), and `ConnectivityService is null in
+handleBindApplication`.
+
+Not run: the merge of `p2-startup-audit` (c901e32, the startup path's
+not-built methods) is on this branch and its farm run (46665477879)
+succeeded, but fetching its outputs was stopped by the machine's memory
+pressure before any stage was installed, so the sweep has not been run on
+it. arm64 was not run.
 ## Not done / next
 
 - arm64: the harness takes `--arch arm64` and the list has no native code,

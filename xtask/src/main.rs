@@ -45,6 +45,10 @@ Commands:
         out/guest/<arch>/art-root) unless --runtime names an install folder.
         Writes <out>/results.json and results.md (default out/app-sweep).
         --require fails the command when an app misses a step of that stage.
+        With the framework in the ART root, the system root, the hwui and gles
+        outputs are staged too and apps start through the system server;
+        onCreate and onResume are read from the app's event log (ADR 0094),
+        the first failure from its uncaught exception report.
   aosp-build [--arch x64|arm64] [--runtime] [--keep-going] [--target <name>]...
         Configure and build the AOSP modules in aosp/ with CMake and Ninja
         (llvm-mingw) into out/aosp/<arch>, after applying patches/ to the

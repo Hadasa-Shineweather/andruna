@@ -20,7 +20,8 @@ import java.util.List;
  * by the framework's parser ({@link Packages}).
  *
  * <p>Implemented: getPackageInfo, getApplicationInfo, getActivityInfo,
- * getPackagesForUid, getNameForUid, resolveIntent (explicit components and
+ * getProviderInfo, resolveContentProvider (the providers of announced
+ * packages), getPackagesForUid, getNameForUid, resolveIntent (explicit components and
  * a package's launcher activity), hasSystemFeature (no features are
  * declared yet, so false, as for a device that has none of them). Every
  * other method is Android's unsupported path ({@link Coverage}).
