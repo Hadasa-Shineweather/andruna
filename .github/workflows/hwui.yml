@@ -91,6 +91,7 @@ jobs:
         with:
           path: third_party/aosp
           key: aosp-all-${{ hashFiles('aosp/aosp.lock') }}
+          restore-keys: aosp-all-
 
       - name: Fetch ANGLE and ICU
         run: |

@@ -186,7 +186,7 @@ fn git() -> Command {
 }
 
 /// The commit checked out in `dir`, or `None` when it is not a git checkout.
-fn head_commit(dir: &Path) -> Result<Option<String>> {
+pub(crate) fn head_commit(dir: &Path) -> Result<Option<String>> {
     if !dir.join(".git").exists() {
         return Ok(None);
     }

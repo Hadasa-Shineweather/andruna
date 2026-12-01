@@ -174,8 +174,10 @@ jobs:
           --project system/core --project system/libbase
           --project system/libziparchive --project system/logging
 
+      # Saved from main only: a branch's entry is visible to that branch
+      # alone and pushes main's entries out of the 10 GB cache.
       - name: Save AOSP sources
-        if: steps.aosp-cache.outputs.cache-hit != 'true'
+        if: steps.aosp-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
         with:
           path: third_party/aosp

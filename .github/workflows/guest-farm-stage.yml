@@ -140,13 +140,16 @@ jobs:
           distribution: temurin
           java-version: '25'
 
-      # Pristine checkouts of every project, saved by the farm's sources job.
+      # Pristine checkouts of every project, saved by the farm's sources job
+      # on main; on a branch whose lock differs, main's newest set
+      # (farm-prepare fetches what the stage needs and the set lacks).
       - name: Restore AOSP sources
         if: inputs.reuse == '' && inputs.stage != 'boot-image'
         uses: actions/cache/restore@v4
         with:
           path: third_party/aosp
           key: aosp-all-${{ hashFiles('aosp/aosp.lock') }}
+          restore-keys: aosp-all-
 
       - name: Stage sources
         if: inputs.reuse == '' && inputs.stage != 'boot-image'
