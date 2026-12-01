@@ -183,10 +183,27 @@ fn compile_db(dir: &Path) -> Result<Vec<Unit>> {
         units.push(Unit {
             file: norm(file),
             source: file.to_string(),
-            output: output.to_string(),
+            output: ninja_output(e["directory"].as_str().unwrap_or(""), output),
         });
     }
     Ok(units)
+}
+
+/// The object as Ninja names it: relative to the build directory. Newer
+/// CMake writes `output` as an absolute path, which Ninja does not know as
+/// a target.
+fn ninja_output(directory: &str, output: &str) -> String {
+    let dir = directory.replace('\\', "/");
+    let out = output.replace('\\', "/");
+    let prefix = format!("{}/", dir.trim_end_matches('/'));
+    if !dir.is_empty()
+        && out.len() > prefix.len()
+        && out[..prefix.len()].eq_ignore_ascii_case(&prefix)
+    {
+        out[prefix.len()..].to_string()
+    } else {
+        output.to_string()
+    }
 }
 
 /// Per target of a configured build directory (CMake file API, codemodel
@@ -636,5 +653,24 @@ mod tests {
             assert!(steps(farm::stage(n).unwrap()).is_ok());
         }
         assert!(steps(farm::stage("java").unwrap()).is_err());
+    }
+
+    #[test]
+    fn ninja_output_is_relative_to_the_build_directory() {
+        assert_eq!(
+            ninja_output(
+                "C:/w/out/check/fw",
+                "C:/w/out/check/fw/aosp/CMakeFiles/x.dir/a.cpp.o"
+            ),
+            "aosp/CMakeFiles/x.dir/a.cpp.o"
+        );
+        assert_eq!(
+            ninja_output("C:/w/out/check/fw", "aosp/CMakeFiles/x.dir/a.cpp.o"),
+            "aosp/CMakeFiles/x.dir/a.cpp.o"
+        );
+        assert_eq!(
+            ninja_output(r"C:\w\fw", "c:/w/fw/CMakeFiles/y.dir/b.c.o"),
+            "CMakeFiles/y.dir/b.c.o"
+        );
     }
 }
