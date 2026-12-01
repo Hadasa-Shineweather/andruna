@@ -169,6 +169,7 @@ set(ANDRUNA_LOCAL_JNI
   "perfetto_sdk_disabled.cpp"   register_andruna_perfetto_sdk
   "debug_partial.cpp"           register_andruna_os_Debug
   "features_unavailable.cpp"    register_andruna_features_unavailable
+  "audio_none.cpp"              register_andruna_audio_none
 )
 list(LENGTH ANDRUNA_LOCAL_JNI _n)
 math(EXPR _last "${_n} - 1")
