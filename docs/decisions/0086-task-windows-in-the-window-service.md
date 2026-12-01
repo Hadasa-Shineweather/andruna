@@ -1,0 +1,53 @@
+# 0086 - Task windows in the window service: frames, insets and the InputChannel
+
+**Status:** proposed, 2026-11-29
+
+## Context
+The system server's window service (`IWindowSession`) answered every window
+as headless: the display's frame, no surface, an input channel pair it kept
+itself. ADR 0031 decides what an app's window is on Windows (the client
+area of its task window, the caption as a `captionBar` inset, density from
+the monitor DPI); sysd's compositor computes it (`config::compute`) and
+creates each window's `InputChannel` (`WindowManager::input_channel`,
+ADR 0053). The system server is a guest process that only talks to sysd
+over its control channel (ADR 0051) and receives handles as
+`/dev/andruna-handle/<value>` (ADR 0089).
+
+## Decision
+- **sysd announces task windows** of framework apps on the control
+  channel: `window <package> <pid> <surface> <left> <top> <width> <height>
+  <density> <caption>` after the app's process got its main surface, and
+  again after every configuration change of the window;
+  `window-closed <package> <pid>` when it is gone. The frame is the
+  window's bounds in display pixels, `density` the configuration's
+  `densityDpi`, `caption` the caption bar's height in pixels.
+- **The window service** (`WindowSession`) finds the caller's package by
+  its Binder uid. For a package with a task window:
+  - `addToDisplay` returns `ADD_OKAY | ADD_FLAG_APP_VISIBLE` (the task
+    window is shown), the frames, and the window's InputChannel: it asks
+    sysd (`@andruna input-channel <token> <package>`), sysd duplicates the
+    app's end of the window's pipe into the system server and answers
+    `input-channel <token> <handle>`, and the service wraps it
+    (`InputChannels.fromHandle`); if that fails, the old local pair;
+  - `relayout` returns the frame (frame and parent frame = the bounds,
+    display frame = the display), an `InsetsState` with the caption bar
+    source over the top `caption` pixels, the configuration the activity
+    was launched with, and, when visible, the surface (ADR 0085), with
+    `RELAYOUT_RES_FIRST_TIME | RELAYOUT_RES_SURFACE_CHANGED` the first time
+    and `RELAYOUT_RES_SURFACE_CHANGED` when the surface id changed;
+  - `finishDrawing` reports `@andruna drawn <package>` once per window,
+    which sysd logs (`window_drawn`) and tests wait for.
+  Without a task window everything stays as before (headless).
+- The merged configuration is the activity's launch configuration (the
+  display's) until the activity configuration follows the task window
+  (the display track); window frames already follow it.
+
+## Consequences
+- An activity lays out to its task window's size, its content below the
+  caption unless it draws edge to edge (ADR 0031), and receives input on
+  the compositor's channel.
+- Resizes reach the window service as new `window` lines; reporting them to
+  the app (`IWindow.resized`) and the configuration change are open.
+- The control channel gains a request and answer pair; a request without
+  sysd's answer within 5 s falls back to the local pair and the late
+  handle is closed.
