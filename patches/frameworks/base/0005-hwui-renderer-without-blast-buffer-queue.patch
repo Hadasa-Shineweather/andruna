@@ -1,0 +1,26 @@
+HWUI: the renderer gets no BLASTBufferQueue.
+
+Under ANDRUNA, android.graphics.BLASTBufferQueue's natives are Andruna's
+(aosp/guest/view, docs/decisions/0085): a window's Surface renders into the
+compositor's surface directly and the native object is not a libgui
+BLASTBufferQueue. HardwareRenderer.nSetBLASTBufferQueue therefore gives the
+render proxy none, and the renderer runs as without one (frame syncs are
+not taken, transactions are applied).
+--- a/libs/hwui/jni/android_graphics_HardwareRenderer.cpp
++++ b/libs/hwui/jni/android_graphics_HardwareRenderer.cpp
+@@ -251,7 +251,14 @@ static void android_view_ThreadedRenderer_setSurfaceControl(JNIEnv* env, jobject
+ 
+ static void android_view_ThreadedRenderer_setBLASTBufferQueue(JNIEnv* env, jobject clazz,
+                                                               jlong proxyPtr, jlong bbqPtr) {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) && defined(ANDRUNA)
++    // Andruna: android.graphics.BLASTBufferQueue's natives are Andruna's
++    // (aosp/guest/view): the window's Surface renders into the compositor's
++    // surface directly, so there is no libgui BLASTBufferQueue for the
++    // renderer to sync frames with. It runs as without one.
++    (void)bbqPtr;
++    reinterpret_cast<RenderProxy*>(proxyPtr)->setBLASTBufferQueue(nullptr);
++#elif defined(__ANDROID__)
+     RenderProxy* proxy = reinterpret_cast<RenderProxy*>(proxyPtr);
+     BLASTBufferQueue* bbq = reinterpret_cast<BLASTBufferQueue*>(bbqPtr);
+     proxy->setBLASTBufferQueue(sp<BLASTBufferQueue>::fromExisting(bbq));

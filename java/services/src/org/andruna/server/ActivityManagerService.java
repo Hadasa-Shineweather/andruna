@@ -11,6 +11,7 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.FeatureInfo;
+import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfoList;
 import android.content.pm.SystemFeaturesCache;
 import android.content.res.CompatibilityInfo;
@@ -32,6 +33,7 @@ import java.io.FileDescriptor;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -41,10 +43,11 @@ import java.util.Map;
  * and given its activity ({@link ActivityTaskManagerService#launch}).
  *
  * <p>Implemented: attachApplication, finishAttachApplication,
- * getContentProvider (the settings provider and the providers of sysd's
- * data, {@link BrokerProvider}; other authorities have no provider: null,
- * as for an authority nothing provides), refContentProvider,
- * removeContentProvider, checkPermission, handleApplicationCrash (logged; the
+ * getContentProvider (the settings provider, the providers of sysd's data,
+ * {@link BrokerProvider}, and providers app processes published; other
+ * authorities have no provider: null, as for an authority nothing provides),
+ * publishContentProviders, refContentProvider,
+ * removeContentProvider, checkPermission, checkPermissionForDevice, handleApplicationCrash (logged; the
  * app's handler then ends its process), handleApplicationWtf (not fatal),
  * getCurrentUserId, setRenderThread. Other methods: Android's unsupported
  * path.
@@ -60,7 +63,12 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     private final Map<String, BrokerProvider> mBrokerProviders = new HashMap<>();
     private final Coverage mCoverage;
     private final FileDescriptor mSharedMemoryFd;
+    /** Bound applications by start sequence, until finishAttachApplication. */
+    private final ArrayMap<Long, String> mBinding = new ArrayMap<>();
+    /** Providers app processes published, by authority. */
+    private final ArrayMap<String, ContentProviderHolder> mPublished = new ArrayMap<>();
     private final IntentSenders mIntentSenders = new IntentSenders();
+    private AppServices mAppServices;
 
     public ActivityManagerService(Control control, Packages packages,
             ActivityTaskManagerService atm, SettingsProvider settings) {
@@ -177,10 +185,14 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 return;
             }
             Control.reply("attached " + l.packageName + " " + pid + " " + startSeq);
+            synchronized (mBinding) {
+                mBinding.put(startSeq, l.packageName);
+            }
             app.bindApplication(ai.processName, ai,
                     null /* sdkSandboxClientAppVolumeUuid */, null /* sdkSandboxClientAppPackage */,
                     false /* isSdkInSandbox */,
-                    ProviderInfoList.fromList(Collections.emptyList()),
+                    ProviderInfoList.fromList(mPackages.processProviders(ai,
+                            PackageManager.GET_URI_PERMISSION_PATTERNS)),
                     null /* testName */, null /* profilerInfo */, null /* testArguments */,
                     null /* testWatcher */, null /* uiAutomationConnection */,
                     0 /* debugMode */, false /* enableBinderTracking */,
@@ -197,14 +209,46 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             // expediteActivityLaunchOnColdStart: both are one-way calls to
             // the same thread, delivered in order.
             mAtm.launch(app, target, pid, uid);
+            if (mAppServices != null) {
+                mAppServices.attached(l.packageName, uid, pid, app);
+            }
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
     }
 
+    /** The attached processes and the services bound in them. */
+    public void setAppServices(AppServices services) {
+        mAppServices = services;
+    }
+
+    @Override
+    public void publishService(IBinder token, IBinder bindToken, IBinder service) {
+        if (mAppServices != null) {
+            mAppServices.published(token, bindToken, service);
+        }
+    }
+
+    @Override
+    public void serviceDoneExecuting(IBinder token, int type, int startId, int res) {
+        // The app finished a service callback; there is no ANR timer to stop.
+    }
+
+    @Override
+    public void unbindFinished(IBinder token, IBinder bindToken) {
+    }
     @Override
     public void finishAttachApplication(long startSeq, long timestampApplicationOnCreateNs) {
+        // ActivityThread calls this after Application.onCreate returned
+        // (handleBindApplication); sysd logs it as application_created.
+        String pkg;
+        synchronized (mBinding) {
+            pkg = mBinding.remove(startSeq);
+        }
         Slog.i(TAG, "application of start sequence " + startSeq + " created");
+        if (pkg != null) {
+            Control.reply("created " + pkg + " " + Binder.getCallingPid() + " " + startSeq);
+        }
     }
 
     @Override
@@ -217,7 +261,29 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         if (p != null) {
             return p.holder();
         }
-        return null;
+        // A provider an app process published (its own process asks its
+        // local copy first; another package gets the published binder).
+        synchronized (mPublished) {
+            return mPublished.get(name);
+        }
+    }
+
+    @Override
+    public void publishContentProviders(IApplicationThread caller,
+            List<ContentProviderHolder> providers) {
+        if (providers == null) {
+            return;
+        }
+        synchronized (mPublished) {
+            for (ContentProviderHolder h : providers) {
+                if (h == null || h.info == null || h.info.authority == null) {
+                    continue;
+                }
+                for (String a : h.info.authority.split(";")) {
+                    mPublished.put(a, h);
+                }
+            }
+        }
     }
 
     @Override
@@ -233,6 +299,11 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
 
     @Override
     public int checkPermission(String permission, int pid, int uid) {
+        return Permissions.check(permission, uid);
+    }
+    @Override
+    public int checkPermissionForDevice(String permission, int pid, int uid, int deviceId) {
+        // One device (the default device): the same answer.
         return Permissions.check(permission, uid);
     }
 

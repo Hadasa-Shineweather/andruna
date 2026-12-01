@@ -193,6 +193,7 @@ impl InputServices {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = cmd.spawn()?;
+        binder.contain(&mut child)?;
         binder.allow(child.id(), AID_SYSTEM);
         drop(inherit);
 

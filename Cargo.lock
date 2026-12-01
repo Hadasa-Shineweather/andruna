@@ -138,6 +138,7 @@ dependencies = [
  "andruna-lx",
  "andruna-pkg",
  "andruna-seqpacket",
+ "png",
  "windows",
 ]
 
@@ -1066,6 +1067,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "toml",
+ "windows",
 ]
 
 [[package]]

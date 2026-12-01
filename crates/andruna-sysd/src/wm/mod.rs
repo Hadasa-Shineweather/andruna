@@ -26,9 +26,10 @@
 //!    which deliver them to the focused editor and the apps' input device
 //!    listeners.
 //!
-//! The window service (activity manager) builds on the same calls: open a
-//! task window for a package and activity, attach surfaces to the process
-//! that draws them, focus, close.
+//! The window service (the system server's `window`, ADR 0085) builds on
+//! the same calls: the supervisor tells it each task window's main surface
+//! and frame ([`WindowNotice`], from [`WindowManager::set_listener`]), and
+//! the window's `InputChannel` comes from [`WindowManager::input_channel`].
 
 use std::collections::HashMap;
 use std::io;
@@ -104,6 +105,24 @@ impl OpenedTask {
 /// Called when the user closes a task window: (package, app process id).
 pub type CloseHandler = Box<dyn Fn(&str, Option<u32>) + Send + Sync>;
 
+/// What happened to a task window whose app process has its surface.
+#[derive(Clone, Debug)]
+pub enum WindowNotice {
+    /// The window's layout changed (configuration, size); the main
+    /// surface was resized to it.
+    Layout {
+        package: String,
+        pid: u32,
+        surface: SurfaceId,
+        layout: WindowLayout,
+    },
+    /// The window is gone.
+    Closed { package: String, pid: u32 },
+}
+
+/// Receives [`WindowNotice`]s, on the compositor's event thread.
+pub type WindowListener = Box<dyn Fn(WindowNotice) + Send + Sync>;
+
 /// What changed about a package's task window, for the framework's
 /// services (ADR 0088).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -156,6 +175,7 @@ pub struct WindowManager {
     on_close: Mutex<Option<Arc<CloseHandler>>>,
     on_task: Mutex<Option<Arc<TaskHandler>>>,
     input: Mutex<Option<Arc<crate::input::InputServices>>>,
+    listener: Mutex<Option<Arc<WindowListener>>>,
     /// The toast bubble's thread, started with the first toast.
     toasts: Mutex<Option<ToastPresenter>>,
     /// The monitor each package's window was last on (toasts of an app
@@ -178,9 +198,35 @@ impl WindowManager {
             on_close: Mutex::new(None),
             on_task: Mutex::new(None),
             input: Mutex::new(None),
+            listener: Mutex::new(None),
             toasts: Mutex::new(None),
             toast_monitors: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Who hears about layout changes and closed windows of tasks whose
+    /// app has its surface (`None`: nobody).
+    pub fn set_listener(&self, l: Option<WindowListener>) {
+        *self.listener.lock().unwrap_or_else(|e| e.into_inner()) = l.map(Arc::new);
+    }
+
+    fn notify(&self, n: WindowNotice) {
+        let l = self
+            .listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(l) = l {
+            l(n);
+        }
+    }
+
+    /// The main surface handed to the task's app and the window's current
+    /// layout; `None` until [`WindowManager::attach_app`] succeeded.
+    pub fn surface_of(&self, window: WindowId) -> Option<(SurfaceId, WindowLayout)> {
+        let g = self.state();
+        let t = g.tasks.get(&window)?;
+        Some((t.surface?, t.layout?))
     }
 
     /// Where IME text and keyboard layout changes go (`None`: nowhere).
@@ -365,6 +411,7 @@ impl WindowManager {
         if let Some(t) = self.state().tasks.get_mut(&window) {
             t.pid = Some(pid);
             t.surface = Some(sid);
+            t.layout = Some(layout);
         }
         Ok(sid)
     }
@@ -555,17 +602,25 @@ impl WindowManager {
                 layout,
                 changes,
             } => {
-                let (surface, package) = {
+                let (surface, package, owner) = {
                     let mut g = self.state();
                     let Some(t) = g.tasks.get_mut(&window) else {
                         return;
                     };
                     t.layout = Some(layout);
-                    (t.surface, t.package.clone())
+                    (t.surface, t.package.clone(), t.pid)
                 };
                 if let (Some(sid), true, Some(c)) = (surface, changes != 0, self.running()) {
                     let r = content_rect(&layout);
                     let _ = c.resize_surface(window, sid, r.width() as u32, r.height() as u32);
+                }
+                if let (Some(sid), Some(pid)) = (surface, owner) {
+                    self.notify(WindowNotice::Layout {
+                        package: package.clone(),
+                        pid,
+                        surface: sid,
+                        layout,
+                    });
                 }
                 self.task_changed(&package, TaskChange::Configuration { layout, changes });
             }
@@ -682,8 +737,15 @@ impl WindowManager {
                 }
             }
             Event::Destroyed { window } => {
-                if let Some(t) = self.state().tasks.remove(&window) {
+                let gone = self.state().tasks.remove(&window);
+                if let Some(t) = gone {
                     info!("task_window_closed", package = t.package, window = window.0);
+                    if let (Some(pid), Some(_)) = (t.pid, t.surface) {
+                        self.notify(WindowNotice::Closed {
+                            package: t.package,
+                            pid,
+                        });
+                    }
                 }
                 self.changed.notify_all();
             }

@@ -182,7 +182,28 @@ fn content_size(l: &WindowLayout) -> (u32, u32) {
 
 /// One app process session: window, app, surface, checks, resize, close.
 /// `app_args` select the program (after `--data` and `--compositor`).
+/// How the app takes its surface.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Take {
+    /// The next surface offered (`andruna_window_create`).
+    Next,
+    /// The surface named by its id on the command line
+    /// (`andruna_window_surface`, what the framework's Surface natives do,
+    /// ADR 0085); the program gets `--surface <id>` after `app_args`.
+    ById,
+}
+
 fn session(name: &str, angle: &Path, guest: &Path, app_args: &[std::ffi::OsString]) {
+    session_taking(name, angle, guest, app_args, Take::Next);
+}
+
+fn session_taking(
+    name: &str,
+    angle: &Path,
+    guest: &Path,
+    app_args: &[std::ffi::OsString],
+    take: Take,
+) {
     let _g = DESKTOP.lock().unwrap_or_else(|e| e.into_inner());
     win::init_thread();
     let (c, rx) = Compositor::start().expect("compositor");
@@ -195,6 +216,19 @@ fn session(name: &str, angle: &Path, guest: &Path, app_args: &[std::ffi::OsStrin
         .expect("window");
     let (first, _) = configuration(&rx, w).expect("first configuration");
 
+    // A surface over the content, handed to the app process below.
+    let (cw, ch) = content_size(&first);
+    let (sid, handle): (SurfaceId, _) = c
+        .create_surface(w, 0, Rect::new(0, 0, cw as i32, ch as i32))
+        .expect("surface");
+    // SAFETY: the handle value is this process's copy, owned by the test.
+    drop(unsafe { andruna_compositor::sys::shm::Handle::from_raw(handle.handle) });
+    let mut app_args = app_args.to_vec();
+    if take == Take::ById {
+        app_args.push("--surface".into());
+        app_args.push(sid.0.to_string().into());
+    }
+
     // The window channel; the app gets its end as inherited handles.
     let (comp_end, app_end) = InputChannel::pair(DEFAULT_CAPACITY).expect("channel");
     let inherited = app_end.export_inheritable().expect("inheritable handles");
@@ -205,7 +239,7 @@ fn session(name: &str, angle: &Path, guest: &Path, app_args: &[std::ffi::OsStrin
         .arg(&data)
         .arg("--compositor")
         .arg(inherited.values.to_arg())
-        .args(app_args)
+        .args(&app_args)
         .env("ANDRUNA_ANGLE_DIR", angle)
         .env("ANDRUNA_GLES_GUEST", guest)
         .env("ANDRUNA_GLES_STATS", "1")
@@ -229,23 +263,17 @@ fn session(name: &str, angle: &Path, guest: &Path, app_args: &[std::ffi::OsStrin
     drop(app_end);
     c.attach_input(w, InputPublisher::new(comp_end)).unwrap();
 
-    // A surface over the content, handed to the app process.
-    let (cw, ch) = content_size(&first);
-    let (sid, handle): (SurfaceId, _) = c
-        .create_surface(w, 0, Rect::new(0, 0, cw as i32, ch as i32))
-        .expect("surface");
-    // SAFETY: the handle value is this process's copy, owned by the test.
-    drop(unsafe { andruna_compositor::sys::shm::Handle::from_raw(handle.handle) });
     c.offer_surface(w, sid, Some(child.as_raw_handle() as usize))
         .expect("offer the surface");
 
     let first_frame = presented(&rx, w, Duration::from_secs(60));
     let first_ms = t_spawn.elapsed().as_secs_f64() * 1000.0;
     let Some((fw, fh, bottom_up)) = first_frame else {
+        let ended = child.try_wait().ok().flatten();
         let _ = child.kill();
         let _ = child.wait();
         panic!(
-            "no frame from the app process; stdout:\n{}\nstderr:\n{}",
+            "no frame from the app process (exit {ended:?}); stdout:\n{}\nstderr:\n{}",
             out_t.join().unwrap(),
             err_t.join().unwrap()
         );
@@ -339,6 +367,17 @@ fn native_gl_program_in_an_app_process_is_presented_by_the_compositor() {
     };
     let args = ["--exec".into(), guest.join("gles_window").into_os_string()];
     session("native", &angle, &guest, &args);
+}
+
+/// The window service's path (ADR 0085): the program takes the surface by
+/// the id the host gave it, not the next one offered.
+#[test]
+fn a_surface_named_by_its_id_is_presented_by_the_compositor() {
+    let Some((angle, guest)) = inputs() else {
+        return;
+    };
+    let args = ["--exec".into(), guest.join("gles_window").into_os_string()];
+    session_taking("by-id", &angle, &guest, &args, Take::ById);
 }
 
 /// The Java program (`GlMain` and its JNI library, from

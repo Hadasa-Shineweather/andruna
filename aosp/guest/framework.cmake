@@ -10,6 +10,8 @@
 #                           aosp/modules/framework_natives.cmake, with
 #                           libcutils and server_configurable_flags folded in
 #   andruna_app_process     AndroidRuntime::start() for one main class
+#   libframework-connectivity-jni.so
+#                           NetworkUtils' natives without netd
 #   libstats_jni.so         StatsLog.writeImpl (framework-statsd): no
 #                           statsd, atoms are dropped
 #   libframework-connectivity-tiramisu-jni.so
@@ -104,6 +106,18 @@ set_target_properties(connectivity_t_jni PROPERTIES OUTPUT_NAME "libframework-co
 guest_shared(connectivity_t_jni libframework-connectivity-tiramisu-jni.so)
 target_link_options(connectivity_t_jni PRIVATE -Wl,--no-undefined)
 
+# NetworkUtils' natives (libframework-connectivity-jni.so, loaded by
+# framework-connectivity's android.net.NetworkUtils): no netd; one network,
+# Windows' default (ADR 0095).
+add_library(connectivity_jni SHARED "${CMAKE_CURRENT_SOURCE_DIR}/connectivity_jni_no_netd.cpp")
+target_link_libraries(connectivity_jni PRIVATE aosp_android art_root_log art_root_nativehelper)
+target_include_directories(connectivity_jni PRIVATE
+  "${AOSP}/libnativehelper/include" "${AOSP}/libnativehelper/include_jni"
+  $<TARGET_PROPERTY:liblog,INTERFACE_INCLUDE_DIRECTORIES>)
+set_target_properties(connectivity_jni PROPERTIES OUTPUT_NAME "libframework-connectivity-jni.so")
+guest_shared(connectivity_jni libframework-connectivity-jni.so)
+target_link_options(connectivity_jni PRIVATE -Wl,--no-undefined)
+
 # StatsLog's natives (libstats_jni.so, loaded by framework-statsd's
 # android.util.StatsLog): no statsd, atoms are dropped.
 add_library(stats_jni SHARED "${CMAKE_CURRENT_SOURCE_DIR}/stats_jni_dropped.cpp")
@@ -159,8 +173,8 @@ add_custom_target(framework_install ALL
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different
     $<TARGET_FILE:androidfw_so> $<TARGET_FILE:android_runtime_so>
     $<TARGET_FILE:andruna_app_process> $<TARGET_FILE:connectivity_t_jni>
-    $<TARGET_FILE:stats_jni> $<TARGET_FILE:soundpool_none> $<TARGET_FILE:media_jni_none>
-    "${FW_OUT}"
+    $<TARGET_FILE:stats_jni> $<TARGET_FILE:connectivity_jni> $<TARGET_FILE:soundpool_none>
+    $<TARGET_FILE:media_jni_none> "${FW_OUT}"
   DEPENDS androidfw_so android_runtime_so andruna_app_process connectivity_t_jni stats_jni
-    soundpool_none media_jni_none
+    connectivity_jni soundpool_none media_jni_none
   VERBATIM)

@@ -199,6 +199,7 @@ mod tests {
         }
         // Host functions resolve without ANGLE; unknown names do not.
         assert!(resolve("andruna_window_create").is_some());
+        assert!(resolve("andruna_window_surface").is_some());
         assert!(resolve("glNoSuchFunctionANDRUNA").is_none());
         let n = std::ffi::CString::new("glNoSuchFunctionANDRUNA").unwrap();
         // SAFETY: the binding function with a NUL-terminated name.

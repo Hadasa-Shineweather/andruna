@@ -3,7 +3,9 @@
 // `andruna-app --compositor <handles> --exec gles_window`.
 //
 // It takes the window the compositor hands to the process
-// (andruna_window_create returns the compositor's surface there), renders
+// (andruna_window_create returns the compositor's surface there; with
+// `--surface <id>`, andruna_window_surface takes the surface with that id,
+// as the framework's Surface natives do, ADR 0085), renders
 // with OpenGL ES 3 through ANGLE at swap interval 1 until the compositor
 // closes the window, and follows resizes: the top half of every frame is
 // red before the first resize and green after it, the bottom half blue with
@@ -20,6 +22,7 @@
 
 typedef struct ANativeWindow ANativeWindow;
 ANativeWindow *andruna_window_create(int width, int height, const char *title);
+ANativeWindow *andruna_window_surface(unsigned long surface, int timeout_ms);
 void andruna_window_destroy(ANativeWindow *w);
 int andruna_window_is_open(ANativeWindow *w);
 
@@ -60,10 +63,33 @@ static const float kQuad[] = {
     0.5f,  -0.9f, 1.0f, 1.0f, 0.0f, 0.5f, -0.3f, 1.0f, 1.0f, 0.0f, -0.5f, -0.3f, 1.0f, 1.0f, 0.0f,
 };
 
+// A decimal number, or -1.
+static long number(const char *s) {
+  long v = 0;
+  if (!s || !*s) return -1;
+  for (; *s; s++) {
+    if (*s < '0' || *s > '9') return -1;
+    v = v * 10 + (*s - '0');
+  }
+  return v;
+}
+
+static int same(const char *a, const char *b) {
+  while (*a && *a == *b) {
+    a++;
+    b++;
+  }
+  return *a == *b;
+}
+
 int main(int argc, char **argv) {
-  (void)argc;
-  (void)argv;
-  ANativeWindow *win = andruna_window_create(1, 1, "andruna");
+  long surface = -1;
+  if (argc >= 3 && same(argv[1], "--surface")) {
+    surface = number(argv[2]);
+    CHECK(30, surface > 0);
+  }
+  ANativeWindow *win = surface > 0 ? andruna_window_surface((unsigned long)surface, 10000)
+                                   : andruna_window_create(1, 1, "andruna");
   CHECK(1, win != 0);
   EGLDisplay dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
   CHECK(2, dpy != EGL_NO_DISPLAY);
