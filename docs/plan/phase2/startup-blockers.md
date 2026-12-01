@@ -60,12 +60,18 @@ classes, 33 not built, 11 classes, 44 services.
     (handleBindApplication asks it for the default proxy when it is
     registered), Network.openConnection (libcore.net.http's
     HttpURLConnectionFactory is not on the compile class path).
-  - framework-statsd: StatsEvent, StatsLog (FrameworkStatsLog.write, on
-    APK signature verification metrics and expresslog's counters).
-    Compiling them in does not help alone: StatsLog's static initializer
-    loads libstats_jni, which is not built, so this needs a decision on
-    the native side (a library that drops the atoms, as there is no
-    statsd).
+  - framework-statsd: compiled into framework.jar when referenced
+    (StatsEvent, StatsLog; ViewRootImpl's first traversal logs its color
+    mode through HwuiStatsLog). libstats_jni.so (framework stage,
+    aosp/guest/stats_jni_dropped.cpp) registers StatsLog.writeImpl, which
+    drops the atom: no statsd, metrics are not collected. stats_manager is
+    not registered. FrameworkConnectivityStatsLog is generated
+    (sources.toml `statslog`). Not built: StatsLog.logStart/logStop/
+    logEvent (StatsdStatsLog, IStatsd) and StatsManager's service calls.
+    The audit after this (the draw phase seeded with reportDrawFinished
+    and ThreadedRenderer/HardwareRenderer too) lists no class missing on
+    the draw path; the classes left are BluetoothDevice and MediaStore
+    below.
   - framework-media: compiled into framework.jar when referenced
     (MediaCommunicationManager, which MediaSessionManager's constructor
     asks for); media_communication and media_transcoding are not
