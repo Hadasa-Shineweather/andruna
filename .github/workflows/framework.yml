@@ -12,6 +12,9 @@
 #   windows-11-arm (arm64); then Choreographer frames on the compositor's
 #   display events (docs/plan/phase3/display-config.md), skipped where the
 #   runner's compositor clock does not tick.
+# window: x64 on WARP: the window test APK installed and started through
+#   sysd draws its Activity into its task window; the screenshot is checked
+#   against tests/window-activity/reference (docs/plan/phase3/window-surfaces.md).
 
 name: framework
 
@@ -43,7 +46,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/guest-farm.yml
     with:
-      stages: framework,boot-image
+      stages: framework,boot-image,input,hwui,gles,angle
       arches: x64,arm64
 
   test:
@@ -189,3 +192,99 @@ jobs:
             out/framework/report.json
             out/framework/tests-${{ matrix.arch }}.txt
             out/framework/choreographer-${{ matrix.arch }}.txt
+
+  window:
+    name: window activity (x64, WARP)
+    needs: farm
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      ANDRUNA_GLES_DEVICE: warp
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: window-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: window-cargo-
+
+      - name: Cache llvm-mingw
+        uses: actions/cache@v4
+        with:
+          path: C:\tools\llvm-mingw
+          key: llvm-mingw-${{ runner.arch }}-${{ hashFiles('xtask/src/toolchain.rs') }}
+
+      - name: llvm-mingw
+        run: |
+          cargo xtask toolchain
+          if ($LASTEXITCODE -ne 0) { throw "toolchain failed" }
+          "$env:ANDRUNA_LLVM_MINGW\x86_64-w64-mingw32\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # In dependency order (the framework stage adds files to the ART root,
+      # the boot image its javalib/x86_64).
+      - uses: actions/download-artifact@v4
+        with: { name: guest-java-any, path: . }
+      - uses: actions/download-artifact@v4
+        with: { name: guest-art-x64, path: . }
+      - uses: actions/download-artifact@v4
+        with: { name: guest-boot-image-x64, path: . }
+      - uses: actions/download-artifact@v4
+        with: { name: guest-framework-java-any, path: . }
+      - uses: actions/download-artifact@v4
+        with: { name: guest-framework-x64, path: . }
+      - uses: actions/download-artifact@v4
+        with: { name: guest-input-x64, path: . }
+      - uses: actions/download-artifact@v4
+        with: { name: guest-hwui-x64, path: . }
+      - uses: actions/download-artifact@v4
+        with: { name: guest-gles-x64, path: . }
+      - uses: actions/download-artifact@v4
+        with: { name: guest-angle-x64, path: . }
+
+      - name: Runtime, boot images, services
+        run: |
+          cargo build -p andruna-app -p andruna-linker --release
+          if ($LASTEXITCODE -ne 0) { throw "andruna-app build failed" }
+          $root = "out/guest/x64/art-root"
+          target/release/andruna-app.exe --art-root $root --compile-boot | Out-Host
+          target/release/andruna-app.exe --art-root $root --framework --compile-boot | Out-Host
+          python java/services/build.py --stage $root
+          if ($LASTEXITCODE -ne 0) { throw "andruna-services.jar failed" }
+
+      - name: Window activity
+        timeout-minutes: 30
+        run: |
+          New-Item -ItemType Directory -Force out/window-activity | Out-Null
+          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
+          $env:ANDRUNA_REQUIRE_GUEST = "1"
+          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
+          cargo test -p andruna-sysd --release --test window_activity -- --nocapture *>&1 |
+            ForEach-Object { "$_" } | Tee-Object out/window-activity/test.txt
+          $code = $LASTEXITCODE
+          Get-ChildItem target/release/tmp -Recurse -Include sysd.log, window.png -ErrorAction SilentlyContinue |
+            Copy-Item -Destination out/window-activity
+          "``````text" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          Get-Content out/window-activity/test.txt | Select-String '^test |test result|window activity:|reference|panicked' |
+            ForEach-Object Line | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          "``````" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          if ($code -ne 0) { throw "window activity test failed" }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-activity-x64
+          path: out/window-activity
