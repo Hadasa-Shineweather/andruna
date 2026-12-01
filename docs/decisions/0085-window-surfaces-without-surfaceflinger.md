@@ -76,6 +76,22 @@ libandroid's `ANativeWindow_fromSurface`, which it requires at registration
   `IllegalArgumentException`, as on Android when no buffer can be
   dequeued; `lockHardwareCanvas` works.
 - A `Surface` written into a parcel carries no window to another process.
+- Every libgui path that would wait for the SurfaceFlinger service now
+  answers at once under `ANDRUNA` (`patches/frameworks/native/0005`):
+  `ComposerService` and `ComposerServiceAIDL` return null and log each
+  caller once with its symbol and thread. A path that still needs
+  SurfaceFlinger names itself in the log instead of hanging a thread; the
+  callers on an activity's way to its first frame were found this way and
+  answered without SurfaceFlinger: HWUI's render thread takes its vsync
+  from the compositor through libgui's `DisplayEventReceiver`
+  (`patches/frameworks/native/0004`, ADR 0087's host function and
+  records) and its wide color format is RGBA8888
+  (`patches/frameworks/base/0007`); the display service reports libgui's
+  default overlay properties (no hardware overlays).
+- With these, the window test's activity is presented in its task window
+  about 3 s after StartPackage on a cold start (2.8 s of it to onResume),
+  the same moment the window service hears it was drawn
+  (docs/plan/phase3/window-surfaces.md).
 - When cross-process buffers exist (ADR 0072), a SurfaceFlinger-like
   service and libgui's own `BLASTBufferQueue` can replace these natives
   class by class; the window service keeps naming surfaces by id.

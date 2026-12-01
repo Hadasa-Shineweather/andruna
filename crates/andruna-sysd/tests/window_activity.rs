@@ -193,16 +193,24 @@ fn check_picture(img: &Image, root: &Path) {
             reference.display(),
             candidate.display()
         ),
-        Some((rw, rh, data)) => {
-            assert_eq!((rw, rh), (w, h), "reference size");
+        // The window's size follows the monitor and its scale: another
+        // size is not compared (the checks above still ran).
+        Some((rw, rh, _)) if (rw, rh) != (w, h) => eprintln!(
+            "reference {} is {rw}x{rh}, the screenshot {w}x{h}: not compared",
+            reference.display()
+        ),
+        Some((_, _, data)) => {
+            // Below the caption bar (its colors follow the Windows theme),
+            // which takes less than the top tenth of the window.
+            let top = (h / 10) as usize;
             let mut differ = 0usize;
-            for (i, p) in img.bgra.chunks_exact(4).enumerate() {
+            for (i, p) in img.bgra.chunks_exact(4).enumerate().skip(top * w as usize) {
                 let r = &data[i * 3..i * 3 + 3];
                 if !near((p[2], p[1], p[0]), (r[0], r[1], r[2]), 16) {
                     differ += 1;
                 }
             }
-            let share = differ as f64 / (w * h) as f64;
+            let share = differ as f64 / ((h as usize - top) * w as usize) as f64;
             eprintln!("reference: {differ} pixels ({:.2}%) differ", share * 100.0);
             assert!(
                 share <= 0.02,

@@ -16,9 +16,12 @@ both proposed. Builds on [compositor-in-sysd.md](compositor-in-sysd.md),
 [display-config.md](display-config.md) and
 [headless-activity.md](../phase2/headless-activity.md).
 
-**An Activity does not draw into its window yet**: the end-to-end test
-(`crates/andruna-sysd/tests/window_activity.rs`) runs on the farm's outputs
-of this branch; its results are under "Runs" below.
+**An Activity draws into its task window**: the end-to-end test
+(`crates/andruna-sysd/tests/window_activity.rs`) installs the test APK,
+starts it through sysd and checks the compositor's screenshot of the task
+window against `tests/window-activity/reference/window_gpu.png` (first
+passing run, 2026-12-01, on main's framework with the window branch
+merged). What each run needed is under "Runs" below.
 
 ## Where the libgui-based natives live
 
@@ -74,6 +77,10 @@ initializes the class.
 | Window service: frames, caption inset, SurfaceControl with the surface id, InputChannel, drawn | `java/services/.../WindowSession.java`, `TaskWindows.java`, `Control.java` | compiles against the framework classes (`java/services/build.py`) |
 | Andruna's view natives, libandroid | `aosp/guest/view`, hwui stage | compiled and linked (`-z defs`) locally against a hwui stage build of this tag; the farm's hwui stage builds them (run below) |
 | libgui `Transaction::apply` without SurfaceFlinger, HWUI without a BLASTBufferQueue | `patches/frameworks/native/0003`, `patches/frameworks/base/0005` | apply on the patched tree (`git apply --check`) |
+| libgui's `DisplayEventReceiver` on the compositor's display events (HWUI's render thread, AChoreographer) | `patches/frameworks/native/0004` | built by the farm; the window test's render thread gets its vsync |
+| No SurfaceFlinger service lookups: `ComposerService` and `ComposerServiceAIDL` answer null at once and log each caller once (symbol and thread) | `patches/frameworks/native/0005` | built by the farm; named the render thread's `ADisplay_acquirePhysicalDisplays` |
+| HWUI's wide color format without ADisplay (RGBA8888) | `patches/frameworks/base/0007` | built by the farm; the window test draws |
+| Display service `getOverlaySupport`: libgui's default overlay properties (no hardware overlays) | `java/services/.../DisplayManagerService.java` | the window test passes `HardwareRenderer`'s process initializer |
 | Test APK | `tests/window-activity` (teal background, TextView "שלום מאנדרונה" / "Hello from Andruna", 40 dp, white) | `crates/andruna-sysd/tests/window_activity.rs`: install, StartPackage, onResume, drawn, first frame, screenshot checks (background at the edges, white text in the middle, the reference when present); skips without the framework |
 
 ## Runs
@@ -91,6 +98,13 @@ what stopped it, in order:
 | 89db90b to af5b170 | `SystemServiceRegistry`'s static initializer, repaired into a "not built" exception (WifiNl80211Manager, ISoundTriggerService, a module initializer's IMDns, SdkLevel without `ChecksSdkIntAtLeast`) | registrations of classes that are not built left out (ADR 0075), compile-only annotation stubs (the headless track made the same fixes; this branch now takes theirs) |
 | c23f5b2 | `bindApplication` reached the system context and the application's class loader: `ClassLoaderFactory.createClassloaderNamespace` had no native | patch 0006 of frameworks/base (headless track) |
 
+| 3125ab9 (rebuilt on main) | `ViewRootImpl.setView`: `HardwareRenderer`'s process initializer dereferenced `getOverlaySupport()`, which the display service answered null | the default overlay properties |
+| 4fa1e5a | no resume: HWUI's render thread waited forever for SurfaceFlinger (libgui's `DisplayEventReceiver` under AChoreographer) | `patches/frameworks/native/0004` |
+| 17def42 | resumed; the first traversal: `ViewRootImpl.logColorMode` reached `HwuiStatsLog`, whose `StatsEvent` and `StatsLog` were not built (ART's preallocated `NoClassDefFoundError`, no class name; found with the startup audit seeded with the draw phase only) | framework-statsd compiled into framework.jar, atoms dropped (startup-audit track) |
+| b479134 | framework.jar refused by dex2oat: the dependency fetch stamp `.commit` added twice by libphonenumber's resource patterns | the stamp left out of resource patterns (also on main) |
+| 26346f4 | drawn reported, no first frame: the render thread asked for SurfaceFlinger again; `patches/frameworks/native/0005` named the caller, `ADisplay_acquirePhysicalDisplays` (HWUI `DeviceInfo::updateDisplayInfo`, the wide color format) | `patches/frameworks/base/0007` |
+| 3c1a85c | **passes**: the activity's first frame is presented in its task window | |
+
 The task window opens, gets its main surface and is announced to the
 window service in every run (`window_announced ... surface=2 width=2160
 height=1296 density=240` at 250 % scaling).
@@ -104,16 +118,17 @@ builds, loaded by other agents' builds.
 | --- | --- |
 | Guest GL program taking its surface by id, spawn to first frame | 268 ms (one run; the existing next-surface path: 106 to 410 ms in the same session) |
 | Task window, main surface, layout notice after a resize (`window_service.rs`) | whole test 0.21 to 0.24 s |
-| StartPackage to first frame of an activity | not measured: onResume is not reached |
+| StartPackage to onResume of the window test's activity | 2800 ms (one run, cold: the system server starts in the same test) |
+| StartPackage to the window service's drawn report | 3000 ms |
+| StartPackage to the compositor's first frame of the activity | 2999 ms (the first frame is presented before the drawn report reaches sysd) |
 
 ## Not done
 
-- **End to end**: needs onResume (framework track), the Choreographer's
-  display events (display track, `p3-display-config`) and the input
-  natives in app processes (input track, `p3-input-java`, now in the
-  framework stage). The screenshot reference
-  (`tests/window-activity/reference/window_warp.png`) is made from the
-  first passing run.
+- **The WARP reference** (`tests/window-activity/reference/window_warp.png`)
+  for the CI runner: made from the framework workflow's first passing
+  window job. The comparison skips a reference of another size (the
+  window follows the monitor) and the caption bar (its colors follow the
+  Windows theme).
 - `IWindow.resized` and the configuration change when the task window is
   resized; the activity's configuration from the task window (display
   track). Until then the merged configuration is the launch one.
