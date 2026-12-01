@@ -1059,6 +1059,21 @@ pub fn reads_of(build_dir: &Path, deps: bool) -> Result<std::collections::BTreeS
     Ok(repo_paths_in(&text, &util::repo_root()))
 }
 
+/// `a/b/../c/./d` as `a/c/d` (CMake writes `aosp/modules/../tools/x.py`).
+fn lexical(p: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for c in p.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            c => parts.push(c),
+        }
+    }
+    parts.join("/")
+}
+
 /// The repository paths named in `text` (absolute paths below `root`, as
 /// CMake and Ninja write them on Windows: `$:` escapes, either slash).
 fn repo_paths_in(text: &str, root: &Path) -> std::collections::BTreeSet<String> {
@@ -1077,7 +1092,8 @@ fn repo_paths_in(text: &str, root: &Path) -> std::collections::BTreeSet<String> 
         let end = text[start..]
             .find(|c: char| c.is_whitespace() || "\"';$,()|<>=".contains(c))
             .map_or(text.len(), |n| start + n);
-        let rel = text[start..end].trim_end_matches(['/', '.', ':']);
+        let rel = lexical(text[start..end].trim_end_matches(['/', ':']));
+        let rel = rel.as_str();
         let skip = rel.is_empty()
             || ["out", "third_party", "target", ".git"]
                 .iter()
@@ -1356,17 +1372,21 @@ mod tests {
             FLAGS = -isystem D:/a/andruna/andruna/aosp/overlay/include \"-ID:/a/andruna/andruna/aosp/guest/graphics\"\n\
             -include;D:/A/andruna/andruna/aosp/guest/jni/andruna_jni.h\n\
             command = cmake -SD:/a/andruna/andruna/aosp/guest -BD:/a/andruna/andruna/out/guest/x64/art\n\
+            COMMAND python D:/a/andruna/andruna/aosp/modules/../tools/gen_android_ids.py\n\
+            D:/a/andruna/andruna/out/guest/../../aosp/cmake/./android.cmake\n\
             D:\\a\\andruna\\andruna\\third_party\\aosp\\art\\x.h\n    D:\\a\\andruna\\andruna\\aosp\\overlay\\include\\andruna\\data_model.h\n";
         let found: Vec<String> = repo_paths_in(text, root).into_iter().collect();
         assert_eq!(
             found,
             [
+                "aosp/cmake/android.cmake",
                 "aosp/guest",
                 "aosp/guest/graphics",
                 "aosp/guest/jni/a.cpp",
                 "aosp/guest/jni/andruna_jni.h",
                 "aosp/overlay/include",
                 "aosp/overlay/include/andruna/data_model.h",
+                "aosp/tools/gen_android_ids.py",
             ]
         );
     }
