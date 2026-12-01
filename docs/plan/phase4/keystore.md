@@ -1,9 +1,9 @@
 # Phase 4: Android Keystore and app data at rest
 
 Decisions: [ADR 0091](../../decisions/0091-android-keystore-backed-by-the-tpm.md)
-(keystore), [ADR 0092](../../decisions/0092-app-data-encrypted-at-rest.md)
+(keystore), [ADR 0092](../../decisions/0092-app-data-at-rest-no-directory-encryption.md)
 (app data). This track implements the Windows side, sysd's service, the
-protocol the system server uses, Diagnostics, and EFS on app data. The
+protocol the system server uses and Diagnostics; app files are not encrypted (ADR 0092). The
 Java keystore service waits for the system server (ADR 0051, branch
 `p2-headless-activity`, not on main).
 
@@ -27,9 +27,9 @@ AndroidKeyStore provider --Binder--> keystore service     --broker--> andruna-ke
 | Request encoding | `andruna-keystore::wire` | round-trip tests |
 | Broker call `Keystore` (0x0320) and reply (0x0388) | `andruna-ipc::broker` | `round_trips` |
 | sysd service: opened at start, unreadable keystores moved aside, keys removed at uninstall (kept with kept data), lock check for `UNLOCKED_DEVICE_REQUIRED` | `andruna-sysd::keystore`, `pkg.rs` | `crates/andruna-sysd/tests/keystore.rs` (through a real broker pipe) |
-| EFS on `data\` and `data\<package>`; migration at start | `andruna-sysd::appcontainer` | `tests/appcontainer.rs` `data_at_rest_and_what_the_user_can_still_read` |
+| App data stays unencrypted; what the user's processes can read; the ACL cannot exclude the user | `andruna-sysd::appcontainer` (unchanged) | `tests/appcontainer.rs` `data_at_rest_and_what_the_user_can_still_read` |
 | Diagnostics: keystore backend, app data encryption | `andruna-sysd::protection`, manager Diagnostics page | `protection` unit test, `DiagnosticsViewModelTests.ShowsWhatProtectsAppKeysAndData` |
-| I/O cost of the options | `bench/data-at-rest` | numbers in ADR 0092 |
+| I/O cost of the encryption options that were not adopted | `bench/data-at-rest` | numbers in ADR 0092 |
 
 ## What the Java service needs (not on main yet)
 
@@ -82,5 +82,3 @@ in sysd (`pkg::uninstall` clears the namespace).
 - ECDH (`AGREE_KEY`), wrapped-key import, grants, 3DES, P-224 and
   Curve25519.
 - User authentication bound keys (Windows Hello, phase 6).
-- App data encryption on Windows Home (ADR 0092: an lx file layer is the
-  option to revisit).

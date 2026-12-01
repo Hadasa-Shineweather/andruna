@@ -527,13 +527,3 @@ pub fn session_locked() -> bool {
         locked
     }
 }
-
-/// Marks `path` encrypted with NTFS EFS: a file is encrypted in place, a
-/// directory makes the files created in it encrypted.
-pub fn efs_encrypt(path: &std::path::Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Storage::FileSystem::EncryptFileW;
-    let w: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    // SAFETY: `w` is a NUL-terminated UTF-16 path that outlives the call.
-    unsafe { EncryptFileW(PCWSTR(w.as_ptr())) }.map_err(to_io)
-}

@@ -475,7 +475,7 @@
     <value>שירות Andruna</value>
   </data>
   <data name="DiagProtectionHeader" xml:space="preserve">
-    <value>מפתחות ונתונים של אפליקציות</value>
+    <value>מפתחות של אפליקציות</value>
   </data>
   <data name="DiagKeystoreTpm" xml:space="preserve">
     <value>מפתחות האפליקציות שמורים בשבב האבטחה של המחשב (TPM).</value>
@@ -488,15 +488,6 @@
   </data>
   <data name="DiagKeystoreUnknown" xml:space="preserve">
     <value>מפתחות האפליקציות: אף אפליקציה עוד לא השתמשה בהם.</value>
-  </data>
-  <data name="DiagDataEncrypted" xml:space="preserve">
-    <value>נתוני האפליקציות מוצפנים בדיסק.</value>
-  </data>
-  <data name="DiagDataNotEncrypted" xml:space="preserve">
-    <value>נתוני האפליקציות אינם מוצפנים בדיסק.</value>
-  </data>
-  <data name="DiagDataUnknown" xml:space="preserve">
-    <value>הצפנת נתוני האפליקציות עוד לא נבדקה.</value>
   </data>
   <data name="DiagCrashesHeader" xml:space="preserve">
     <value>קריסות אחרונות של אפליקציות</value>

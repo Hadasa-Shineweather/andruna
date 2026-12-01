@@ -1,14 +1,14 @@
 namespace Andruna.Manager.Core.Platform;
 
 /// <summary>
-/// What protects app secrets and app data at rest, as sysd records it in
-/// <c>diagnostics\data-protection.txt</c> (ADR 0091, ADR 0092): one
-/// <c>key=value</c> per line. <see cref="Keystore"/> is <c>tpm</c>,
-/// <c>software</c>, <c>unavailable</c> or empty (not opened yet);
-/// <see cref="AppData"/> is <c>encrypted</c>, <c>not_encrypted</c> or empty.
-/// The details are sysd's own words (the TPM's description, or why not).
+/// What protects the apps' keys, as sysd records it in
+/// <c>diagnostics\data-protection.txt</c> (ADR 0091): one <c>key=value</c>
+/// per line. <see cref="Keystore"/> is <c>tpm</c>, <c>software</c>,
+/// <c>unavailable</c> or empty (not opened yet). The detail is sysd's own
+/// words (the TPM's description, or why not). App data is never encrypted
+/// (ADR 0092), so nothing is recorded for it.
 /// </summary>
-public sealed record DataProtectionStatus(string Keystore, string KeystoreDetail, string AppData, string AppDataDetail)
+public sealed record DataProtectionStatus(string Keystore, string KeystoreDetail)
 {
     public const string FileName = "data-protection.txt";
 
@@ -25,7 +25,7 @@ public sealed record DataProtectionStatus(string Keystore, string KeystoreDetail
         }
 
         string ValueOf(string key) => values.TryGetValue(key, out var v) ? v : string.Empty;
-        return new DataProtectionStatus(ValueOf("keystore"), ValueOf("keystore_detail"), ValueOf("app_data"), ValueOf("app_data_detail"));
+        return new DataProtectionStatus(ValueOf("keystore"), ValueOf("keystore_detail"));
     }
 
     /// <summary>The recorded status; empty values when sysd has not written it.</summary>

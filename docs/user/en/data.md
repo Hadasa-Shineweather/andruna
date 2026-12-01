@@ -9,7 +9,7 @@ for other users of the PC.
 | --- | --- |
 | `%LOCALAPPDATA%\Programs\Andruna` | The Andruna program and Android's runtime. Removed when you uninstall Andruna. |
 | `%LOCALAPPDATA%\Andruna\app\<package>` | Each app's installed package files and its compiled code. |
-| `%LOCALAPPDATA%\Andruna\data\<package>` | Each app's private data: its settings, sign-ins and files. Only that app (and you) can open it. Encrypted on disk where Windows offers it ([Privacy](privacy.md#app-keys-and-app-data-on-your-disk)). |
+| `%LOCALAPPDATA%\Andruna\data\<package>` | Each app's private data: its settings, sign-ins and files. Other apps cannot open it; you and programs running under your Windows account can. It is not encrypted ([Privacy](privacy.md#app-keys-and-app-data-on-your-disk)). |
 | `%LOCALAPPDATA%\Andruna\system` | The list of installed apps (`packages.json`), the Andruna app's settings (`manager.json`) and the apps' keys (`keystore`, encrypted). |
 | `%LOCALAPPDATA%\Andruna\logs` | Logs of the service (`sysd.log`) and of the apps (`host.log`). Each file is rotated at 1 MB; four old files are kept. |
 | `%LOCALAPPDATA%\Andruna\diagnostics` | Counts of missing functions per app (see Diagnostics). |

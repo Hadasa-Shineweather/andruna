@@ -548,35 +548,29 @@ public sealed class DiagnosticsViewModelTests : IDisposable
     }
 
     [Fact]
-    public async Task ShowsWhatProtectsAppKeysAndData()
+    public async Task ShowsWhatProtectsAppKeys()
     {
         var paths = new AndrunaPaths(_dir);
         await using var sysd = FakeSysd.Running("com.example.app");
         var vm = new DiagnosticsViewModel(new ServiceConnection(sysd.Client(), new FakeHost(true)), sysd.Client, paths, Strings, "en-US", "0.1.0");
 
         await vm.LoadAsync();
-        Assert.Equal(("DiagKeystoreUnknown", "DiagDataUnknown"), (vm.KeystoreText, vm.AppDataText));
+        Assert.Equal(("DiagKeystoreUnknown", string.Empty), (vm.KeystoreText, vm.KeystoreDetail));
 
         Directory.CreateDirectory(paths.Diagnostics);
         File.WriteAllLines(Path.Combine(paths.Diagnostics, DataProtectionStatus.FileName), [
-            "app_data=not_encrypted",
-            "app_data_detail=Windows on this PC does not offer EFS file encryption",
             "keystore=tpm",
             "keystore_detail=TPM-Version:2.0 -Level:0",
         ]);
         await vm.LoadAsync();
         Assert.Equal(("DiagKeystoreTpm", "TPM-Version:2.0 -Level:0"), (vm.KeystoreText, vm.KeystoreDetail));
-        Assert.Equal("DiagDataNotEncrypted", vm.AppDataText);
-        Assert.Contains("EFS", vm.AppDataDetail, StringComparison.Ordinal);
 
         File.WriteAllLines(Path.Combine(paths.Diagnostics, DataProtectionStatus.FileName), [
-            "app_data=encrypted",
-            "app_data_detail=EFS",
             "keystore=software",
             "keystore_detail=no TPM",
         ]);
         await vm.LoadAsync();
-        Assert.Equal(("DiagKeystoreSoftware", "DiagDataEncrypted", string.Empty), (vm.KeystoreText, vm.AppDataText, vm.AppDataDetail));
+        Assert.Equal(("DiagKeystoreSoftware", "no TPM"), (vm.KeystoreText, vm.KeystoreDetail));
 
         var zip = Path.Combine(_dir, "report.zip");
         await vm.SaveReportAsync(zip);

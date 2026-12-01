@@ -325,11 +325,10 @@ fn hello_world_runs_in_the_container_and_cannot_read_outside() {
     assert!(o.stderr.contains("hello.dex"), "the error names the file");
 }
 
-/// ADR 0092: a package's data is encrypted with EFS where Windows offers
-/// it, also what the container writes; an ordinary process of the same
-/// user still reads it (EFS and the ACL are bound to the user); and the
-/// ACL cannot leave the user out, because an AppContainer process gets
-/// access only when both the user and the package are granted.
+/// ADR 0092: a package's data is not encrypted (Andruna never encrypts
+/// app files); an ordinary process of the same user reads it; and the ACL
+/// cannot leave the user out, because an AppContainer process gets access
+/// only when both the user and the package are granted.
 #[test]
 fn data_at_rest_and_what_the_user_can_still_read() {
     let pkg = Pkg::install("atrest");
@@ -343,10 +342,10 @@ fn data_at_rest_and_what_the_user_can_still_read() {
         ]
     };
     assert_eq!(run(&pkg, &cmd_exe(), &w(&file), &caps).code, Some(0));
-    if appcontainer::is_encrypted(&pkg.data()) {
-        assert!(appcontainer::is_encrypted(&file));
-    } else {
-        eprintln!("EFS is not available here: the data directory is not encrypted");
+    // FILE_ATTRIBUTE_ENCRYPTED is set on neither the directory nor the file.
+    use std::os::windows::fs::MetadataExt;
+    for p in [pkg.data(), file.clone()] {
+        assert_eq!(std::fs::metadata(&p).unwrap().file_attributes() & 0x4000, 0);
     }
     // The same user's ordinary processes read it.
     assert!(std::fs::read_to_string(&file).unwrap().contains("app data"));

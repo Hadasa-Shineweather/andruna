@@ -457,16 +457,12 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         activity.clone(),
     )?);
     runtime::prepare_in_background(&layout);
-    // App secrets and app data at rest (ADR 0091, ADR 0092). A development
-    // or test root opens its keystore at the first keystore call, so that
-    // runs without one make no wrapping key.
+    // App secrets (ADR 0091). A development or test root opens its keystore
+    // at the first keystore call, so that runs without one make no wrapping
+    // key. App data is never encrypted (ADR 0092).
     if cfg.root.is_none() {
         supervisor.keystore().start();
     }
-    appcontainer::protect_installed_in_background(
-        &layout,
-        store.list().into_iter().map(|r| r.package).collect(),
-    );
     let ctx = Arc::new(Context {
         layout,
         activity: activity.clone(),

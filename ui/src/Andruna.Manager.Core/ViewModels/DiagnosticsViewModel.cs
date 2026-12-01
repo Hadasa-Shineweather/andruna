@@ -51,8 +51,6 @@ public sealed class DiagnosticsViewModel : ObservableObject
     private bool _isLoading;
     private string _keystoreText = string.Empty;
     private string _keystoreDetail = string.Empty;
-    private string _appDataText = string.Empty;
-    private string _appDataDetail = string.Empty;
 
     public DiagnosticsViewModel(ServiceConnection service, Func<ISysdClient> eventsClient, AndrunaPaths paths, IStrings strings, string locale, string appVersion)
     {
@@ -102,19 +100,6 @@ public sealed class DiagnosticsViewModel : ObservableObject
         private set => SetProperty(ref _keystoreDetail, value);
     }
 
-    /// <summary>Whether the apps' data is encrypted on disk.</summary>
-    public string AppDataText
-    {
-        get => _appDataText;
-        private set => SetProperty(ref _appDataText, value);
-    }
-
-    public string AppDataDetail
-    {
-        get => _appDataDetail;
-        private set => SetProperty(ref _appDataDetail, value);
-    }
-
     private void LoadProtection()
     {
         var p = DataProtectionStatus.Read(_paths);
@@ -126,13 +111,6 @@ public sealed class DiagnosticsViewModel : ObservableObject
             _ => "DiagKeystoreUnknown",
         });
         KeystoreDetail = p.KeystoreDetail;
-        AppDataText = _strings.Get(p.AppData switch
-        {
-            "encrypted" => "DiagDataEncrypted",
-            "not_encrypted" => "DiagDataNotEncrypted",
-            _ => "DiagDataUnknown",
-        });
-        AppDataDetail = p.AppData == "encrypted" ? string.Empty : p.AppDataDetail;
     }
 
     public ObservableCollection<DiagnosticsApp> Apps { get; } = [];
@@ -248,7 +226,6 @@ public sealed class DiagnosticsViewModel : ObservableObject
         summary.AppendLine(CultureInfo.InvariantCulture, $"Service: {ServiceText}. {ServiceDetail}");
         var protection = DataProtectionStatus.Read(_paths);
         summary.AppendLine(CultureInfo.InvariantCulture, $"Keystore: {protection.Keystore} ({protection.KeystoreDetail})");
-        summary.AppendLine(CultureInfo.InvariantCulture, $"App data at rest: {protection.AppData} ({protection.AppDataDetail})");
         summary.AppendLine();
         summary.AppendLine("Crashes:");
         foreach (var c in Crashes)

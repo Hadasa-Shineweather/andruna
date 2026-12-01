@@ -15,21 +15,24 @@ Not in scope: a malicious user, kernel exploits, side channels.
 
 ### At rest
 
-Andruna also protects app secrets and app data on disk, so that a copied
-disk or profile, or another ordinary program of the same user, cannot
-read them easily:
+- **App secrets.** Keys apps keep in the Android Keystore are in the TPM,
+  or encrypted with DPAPI where there is none
+  ([ADR 0091](../decisions/0091-android-keystore-backed-by-the-tpm.md)).
+  A copy of the disk or profile does not give them away.
+- **App files are not encrypted**
+  ([ADR 0092](../decisions/0092-app-data-at-rest-no-directory-encryption.md)):
+  users must never lose their data, and directory encryption can make it
+  unreadable after a password or TPM reset. Andruna never encrypts
+  existing user data. App files are readable by programs running as the
+  same Windows user and by administrators, and a copy of the disk or
+  profile contains them.
 
-- App keys (the Android Keystore) are in the TPM, or encrypted with DPAPI
-  where there is none ([ADR 0091](../decisions/0091-android-keystore-backed-by-the-tpm.md)).
-- App data directories are encrypted with NTFS EFS where Windows offers
-  it ([ADR 0092](../decisions/0092-app-data-encrypted-at-rest.md)).
-
-Honest limits: Windows binds DPAPI, EFS, the TPM provider and file ACLs
-to the user, not to a program. A program running as the same user can
-read app data as the user can, and can ask Windows to use the user's
-keys; a program running as administrator can do anything. These layers
-stop theft of a copy and casual reading; they do not stop malware that
-runs as the user or as administrator.
+Honest limits: Windows binds DPAPI, the TPM provider and file ACLs to
+the user, not to a program. A program running as the same user can read
+app files as the user can and can ask Windows to use the user's keys; a
+program running as administrator can do anything. The keystore stops
+theft of keys from a copy; it does not stop malware that runs as the
+user or as administrator.
 
 ## Isolation: one AppContainer per package
 
@@ -97,10 +100,9 @@ access and the channel to sysd in
   the caller's identity. There is no key attestation: requests for it
   fail with `ATTESTATION_KEYS_NOT_PROVISIONED`, and no Google-rooted chain
   is produced. Diagnostics shows which protection is in use.
-- **App data at rest** ([ADR 0092](../decisions/0092-app-data-encrypted-at-rest.md)):
-  `data\` and every `data\<package>` are encrypted with NTFS EFS where
-  Windows offers it (not on Windows Home or where a policy turns it off;
-  Diagnostics says so). EFS keys are the user's.
+- **App data at rest** ([ADR 0092](../decisions/0092-app-data-at-rest-no-directory-encryption.md)):
+  app files are not encrypted, and Andruna never encrypts existing user
+  data. The keystore is the protection for secrets.
 
 ## Package trust
 

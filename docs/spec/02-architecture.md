@@ -101,7 +101,7 @@ platform register and NDK code does not use it. This must be verified in
 | --- | --- |
 | `%LOCALAPPDATA%\Programs\Andruna\` | Binaries, AOSP runtime files, boot image (per-user install) |
 | `%LOCALAPPDATA%\Andruna\system\` | Package database, settings, accounts (DPAPI-protected secrets), the Android Keystore (`keystore\`, encrypted, ADR 0091) |
-| `%LOCALAPPDATA%\Andruna\data\<package>\` | App private data (Android `/data/data/<package>`), case-sensitive directories, encrypted with EFS where Windows offers it (ADR 0092) |
+| `%LOCALAPPDATA%\Andruna\data\<package>\` | App private data (Android `/data/data/<package>`), case-sensitive directories, not encrypted (ADR 0092) |
 | `%LOCALAPPDATA%\Andruna\app\<package>\` | Installed APKs, extracted native libraries, OAT/VDEX/ART files |
 | `%LOCALAPPDATA%\Andruna\cache\` | Translation cache (arm64 on x64), shader cache |
 | `%LOCALAPPDATA%\Andruna\logs\` | Logs, rotated |

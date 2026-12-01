@@ -1,12 +1,12 @@
-//! What protects app secrets and app data at rest (ADR 0091, ADR 0092),
-//! written for the manager's Diagnostics page to
-//! `diagnostics\data-protection.txt`, one `key=value` per line:
+//! What protects app secrets (ADR 0091), written for the manager's
+//! Diagnostics page to `diagnostics\data-protection.txt`, one `key=value`
+//! per line:
 //!
 //! - `keystore`: `tpm`, `software` or `unavailable`; `keystore_detail`:
 //!   the TPM's description, or why the software provider is used, or why
 //!   the keystore could not be opened.
-//! - `app_data`: `encrypted` or `not_encrypted`; `app_data_detail`: why
-//!   not, when not.
+//!
+//! App data is never encrypted (ADR 0092), so nothing is recorded for it.
 //!
 //! Values are single lines. The file holds no secret.
 
@@ -67,13 +67,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let layout = Layout::new(root.clone());
         record(&layout, "keystore", "tpm", "TPM-Version:2.0\nx");
-        record(&layout, "app_data", "encrypted", "");
+        assert_eq!(read(&layout)["keystore_detail"], "TPM-Version:2.0 x");
         record(&layout, "keystore", "software", "no TPM");
         let r = read(&layout);
         assert_eq!(r["keystore"], "software");
         assert_eq!(r["keystore_detail"], "no TPM");
-        assert_eq!(r["app_data"], "encrypted");
-        assert_eq!(r["app_data_detail"], "");
+        assert_eq!(r.len(), 2);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

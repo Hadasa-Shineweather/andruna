@@ -61,19 +61,6 @@
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                         </StackPanel>
                     </Grid>
-                    <Grid ColumnSpacing="16">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <FontIcon Glyph="&#xE8B7;" FontSize="20" VerticalAlignment="Center" />
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                            <TextBlock Text="{x:Bind Vm.AppDataText, Mode=OneWay}" TextWrapping="Wrap" />
-                            <TextBlock Text="{x:Bind Vm.AppDataDetail, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
-                                       Visibility="{x:Bind local:Ui.NotEmpty(Vm.AppDataDetail), Mode=OneWay}"
-                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
-                        </StackPanel>
-                    </Grid>
                 </StackPanel>
             </Border>
 
