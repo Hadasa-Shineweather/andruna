@@ -258,6 +258,18 @@ it: whether Editor and AnDraw still reach onResume with it is not known.
 The local `out/guest` now mixes those two stages of run 46665477879 with
 main's run 46649483065. arm64 was not run.
 
+### Round 4 (in progress)
+
+On the merged base (main with the display and input tracks, the startup
+audit's batches 1 and 2, framework-media, framework-connectivity,
+SdkExtensions and framework-statsd) with this branch's `connectivity`
+service (ADR 0095). Farm run 46692178838's framework.jar held the entry
+`.commit` twice (the deps' download stamp, taken as a Java resource of
+libphonenumber's two resource directories); ART refused the jar and the
+system server aborted before registering its services, so every app
+stopped at process start. Fixed in the framework build (`.commit` is not a
+resource); the table follows from the next farm run's outputs.
+
 ### Processes
 
 servicemanager and andruna_inputd (andruna-elf processes) were plain
