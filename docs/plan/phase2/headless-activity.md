@@ -1,16 +1,14 @@
 # Phase 2: a test APK's Activity reaches onResume headless
 
-**Status:** 2026-12-01, x64, on main's framework build (guest farm stages
-framework-java, framework and hwui built from this branch, runs 46288244540
-and 46538335046). The system server starts through sysd and reports
-`ready` in about 0.7 s; the app's host process runs `ActivityThread.main`,
-attaches (`attachApplication` matched, the APK parsed), and
-`bindApplication` runs with the graphics natives registered. **onResume is
-not reached yet**: bindApplication now stops in
-`ResourcesManager.getDisplayMetrics`, where DisplayManagerGlobal reads
-`IDisplayManager.getOverlaySupport`'s reply and OverlayProperties' static
-initializer needs its natives (android_hardware_OverlayProperties.cpp,
-on libgui; see "Next"). Decisions: [ADR
+**Status:** 2026-12-01, x64: **the test APK's activity reaches onResume**
+(`test_apk_activity_reaches_on_resume` passes; numbers below). The system
+server starts through sysd and reports `ready` in about 1 s; the app's
+host process runs `ActivityThread.main`, attaches, `bindApplication`
+creates the Application, and the activity goes through onCreate, onStart
+and onResume; sysd logs `activity_resumed`. Framework natives from the
+guest farm (framework stage, run 46624409555, and the hwui stage),
+framework-java built locally from this branch (the same build the farm's
+framework-java stage runs). Decisions: [ADR
 0051](../../decisions/0051-system-server-process.md) (the system server,
 its control channel, what headless means), [ADR
 0052](../../decisions/0052-framework-services-coverage.md) (what each
@@ -114,11 +112,20 @@ building). Debug test build, release andruna-app.
 | System server: AppContainer launch to `ready` (ART with the framework and its boot image extension, 8 services registered, input_method from andruna_inputd) | 675 ms (2026-11-29) |
 | App host process created to `attached` (ActivityThread.main, attachApplication, the APK parsed by the system server) | 624 ms (2026-11-29) |
 | andruna_inputd start | 176 ms |
-| Start to onResume | not reached yet (above) |
+| System server: launch to `ready` (2026-12-01, with DeviceConfig, the apex AIDL and the uid) | 1568 / 1079 / 1161 ms (3 runs) |
+| `StartPackage` to `activity_resumed`, the system server started by the same call (cold) | 2534 / 2923 / 1801 / 1852 ms (4 runs, 2026-12-01) |
+| `StartPackage` to `activity_resumed` with the system server running (second start, a new app process) | 1081 / 588 / 636 / 583 ms |
+| App host process `running` (AppContainer launch to the guest running) | 88 / 79 / 83 ms |
+
+The app's odex is not used yet (the test machine's run had no debug
+andruna-app for dex2oat, and the odex is compiled against the ART jars
+only, see "Not done"), so the APK's code runs in the interpreter and JIT.
 
 ## Running the end-to-end test
 
 ```
+cargo xtask fetch                    # the AOSP projects of aosp.lock (for a local framework-java)
+python aosp/framework/build.py --skip-res   # framework-java locally (about 10 min; the farm's stage runs the same)
 cargo xtask fetch-guest --stage framework --stage input --stage hwui --stage gles --arch x64
         # ART root with the framework (framework-java, framework stages),
         # system root with libbinder, servicemanager and andruna_inputd,
@@ -194,6 +201,35 @@ stages of main. Fixed by the runs, in the order they were met:
    framework processes get `/system/fonts` and a generated fonts.xml
    (ADR 0046, point 3).
 
+2026-12-01, framework-java built locally from this branch, the framework
+stage from the farm (run 46624409555):
+
+6. **SystemServiceRegistry, again.** modules-utils' `SdkLevel` had lost
+   every method (androidx `ChecksSdkIntAtLeast` was not on the compile
+   path), so the connectivity module's registrations threw: a compile-only
+   stub.
+7. **The application's class loader.** `ClassLoaderFactory` had no
+   natives: registered, with no linker namespace (patch 0006 of
+   frameworks/base, as libnativeloader's variant without namespaces).
+8. **makeApplication.** The system server's `getPackageInfo` used
+   `PackageParser.generatePackageInfo`, not built without
+   `android.apex.ApexInfo`: apex_aidl_interface is compiled in.
+9. **The settings provider refused the activity's window.**
+   `Settings.Global.getInt` in PhoneWindow's constructor sent the app's
+   AttributionSource with uid 0: the host process now sets lx's ids to the
+   package's uid, so `getuid()` matches the Binder calling uid.
+10. **The APK as writable code.** With the app's uid, ART refused
+    `/data/app/<package>/base.apk` as a writable dex file: lx gives an app
+    process the other permission bits under `/data/app` and `/system`,
+    which the system owns on Android.
+11. **A class not on the boot class path.** After onPostCreate the app
+    ended with the boot class loader's NoClassDefFoundError: DeviceConfig
+    (framework-configinfrastructure) is compiled into framework.jar when
+    referenced, as are android.security.NetworkSecurityPolicy
+    (framework-network-security-config) and the generated UserManagerCache
+    (the framework's CachedPropertyProcessor). With them onResume is
+    reached.
+
 Earlier, on the `p2-framework` outputs: the system server's AppContainer
 profile name (`android` has no dot), the services' bases following the
 framework's repaired interfaces (now read from the compiled classes),
@@ -204,18 +240,16 @@ app process ends.
 
 ## Next
 
-1. libandroid_runtime's natives that need libgui: OverlayProperties first
-   (the headless path), then Surface, SurfaceControl, DisplayEventReceiver
-   and HardwareBuffer (windows). They need the hwui stage's libgui and its
-   generated AIDL headers in the framework stage.
-2. What bindApplication meets after that (from the sources, not run yet):
-   GraphicsEnvironment.setup (its natives and libgraphicsenv are now built
-   into libandroid_runtime), Typeface's system font map (the fonts of ADR
-   0046 point 3 are mounted), then LoadedApk.makeApplication and the
-   activity's launch. Activity.performStart's getDlWarning and
-   ActivityThread's malloc controls are registered.
-3. libandroid.so and the Surface, SurfaceControl and HardwareBuffer natives
-   (libandroid_runtime with libgui), for windows (phase 3).
+1. The startup audit (`aosp/tools/framework_audit.py`,
+   [startup-blockers.md](startup-blockers.md)) lists what the path can
+   still meet; the natives merged from it (Perfetto disabled, Debug,
+   SQLite, unavailable features) and the five JNI files of this branch
+   (SharedMemory, MemoryIntArray, StrictJarFile, PropertyValuesHolder,
+   VirtualRefBasePtr) are in the farm run after run 46624409555.
+2. The decor view after onResume and the window natives (Surface,
+   SurfaceControl, DisplayEventReceiver, InputChannel): phase 3 (window
+   surfaces, input).
+3. The app's odex against the framework's boot class path.
 
 ## Not done
 

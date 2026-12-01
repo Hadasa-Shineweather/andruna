@@ -58,6 +58,16 @@ launch when it attaches, and sysd is where StartPackage arrives.
   `Theme.NoDisplay`: no window is added when it resumes, and, as Android
   requires, it finishes before onResume completes. An activity with a
   window needs the compositor's surface and display events (phase 3).
+- **Process identity.** Every framework process reports its Android uid
+  to its own code: the host process sets lx's ids to the uid of its
+  assignment (the package's uid; 1000 for the system server), so
+  `getuid()` and `Process.myUid()` equal the Binder calling uid that sysd
+  registered for the process. The AttributionSource an app sends (checked
+  by content providers) is then correct. Files keep belonging to the
+  process's ids, except that an app process (uid 10000 and above) is
+  given the other permission bits under `/data/app` and `/system`, which
+  the system owns on Android: an app can read its APK but not write it,
+  and ART loads the APK as read-only code.
 - Hardware and Windows-facing services stay in Rust in sysd (not part of
   this decision); the spec's "inside sysd" now reads "in the system server
   process sysd starts".

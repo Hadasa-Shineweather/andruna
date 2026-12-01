@@ -62,6 +62,24 @@ ended there.
   `com.android.internal.pm.RoSystemFeatures` is generated as
   SystemFeaturesGenerator writes it for a product that declares no
   build-time features (every query goes to the package manager).
+- Two jars that Android keeps beside framework.jar on the boot class path
+  and whose classes the framework itself calls on an app's start path,
+  framework-configinfrastructure (DeviceConfig) and
+  framework-network-security-config (NetworkSecurityPolicy), are compiled
+  into framework.jar when referenced (the build's implicit sources): a
+  class that is not on the boot class path ends the app with
+  NoClassDefFoundError, which no honest answer can replace. The classes
+  and their behavior are AOSP's; only the jar they ship in differs.
+- The framework build's annotation processors whose output the path
+  needs are reproduced by the build script with the processors' output
+  format: SystemFeaturesMetadata (SystemFeaturesMetadataProcessor) and
+  `<Class>Cache` for classes annotated `@CachedPropertyDefaults`
+  (CachedPropertyProcessor; UserManagerCache, without which UserManager
+  has no constructor). Static libraries the framework links whose AIDL
+  was not fetched are compiled in: apex_aidl_interface (ApexInfo,
+  PackageParser.generatePackageInfo), vold's AIDL (IStorageManager), and
+  modules-utils' parcelables as an AIDL import root (telecom's
+  ITelecomService).
 
 ## Consequences
 - Apps start without the modules: their managers are null, which apps
