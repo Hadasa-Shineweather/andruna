@@ -53,6 +53,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     private final SettingsProvider mSettings;
     private final Coverage mCoverage;
     private final FileDescriptor mSharedMemoryFd;
+    /** Bound applications by start sequence, until finishAttachApplication. */
+    private final ArrayMap<Long, String> mBinding = new ArrayMap<>();
 
     public ActivityManagerService(Control control, Packages packages,
             ActivityTaskManagerService atm, SettingsProvider settings) {
@@ -120,6 +122,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 return;
             }
             Control.reply("attached " + l.packageName + " " + pid + " " + startSeq);
+            synchronized (mBinding) {
+                mBinding.put(startSeq, l.packageName);
+            }
             app.bindApplication(ai.processName, ai,
                     null /* sdkSandboxClientAppVolumeUuid */, null /* sdkSandboxClientAppPackage */,
                     false /* isSdkInSandbox */,
@@ -147,7 +152,16 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
 
     @Override
     public void finishAttachApplication(long startSeq, long timestampApplicationOnCreateNs) {
+        // ActivityThread calls this after Application.onCreate returned
+        // (handleBindApplication); sysd logs it as application_created.
+        String pkg;
+        synchronized (mBinding) {
+            pkg = mBinding.remove(startSeq);
+        }
         Slog.i(TAG, "application of start sequence " + startSeq + " created");
+        if (pkg != null) {
+            Control.reply("created " + pkg + " " + Binder.getCallingPid() + " " + startSeq);
+        }
     }
 
     @Override

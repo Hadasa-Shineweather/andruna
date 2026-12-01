@@ -354,6 +354,15 @@ fn run_server(cfg: ServerConfig) -> i32 {
 /// Checks that the ART root `system` holds the framework and the system
 /// server's code (see `andruna_app::framework`); the error names what is
 /// missing.
+/// The `NAME=value` entries of `ANDRUNA_APP_ENV` (`;`-separated); entries
+/// without a name or `=` are left out.
+pub fn app_env_entries(v: &str) -> Vec<&str> {
+    v.split(';')
+        .map(str::trim)
+        .filter(|e| e.find('=').is_some_and(|i| i > 0))
+        .collect()
+}
+
 pub fn framework_files(system: &std::path::Path) -> Result<(), String> {
     let need = [
         r"bin\andruna_app_process",
@@ -514,6 +523,16 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
     {
         host.art_root = std::path::absolute(a)?;
     }
+    // Diagnostics for every app of a development or test root (`--root`):
+    // `NAME=value` entries, `;`-separated, added to the apps' environment
+    // (for example `ANDRUNA_LOG_EVENTS=1`, read by the app sweep). The
+    // product's apps never get sysd's environment.
+    if cfg.root.is_some()
+        && let Ok(v) = std::env::var("ANDRUNA_APP_ENV")
+    {
+        host.environment
+            .extend(app_env_entries(&v).into_iter().map(String::from));
+    }
     info!(
         "app_host",
         exe = host.exe.display(),
@@ -632,6 +651,14 @@ mod tests {
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn app_env_entries_need_a_name() {
+        assert_eq!(
+            app_env_entries("ANDRUNA_LOG_EVENTS=1; =x;novalue;A=b=c;"),
+            ["ANDRUNA_LOG_EVENTS=1", "A=b=c"]
+        );
     }
 
     #[test]

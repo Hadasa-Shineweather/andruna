@@ -21,6 +21,7 @@
 //! ```text
 //! @andruna ready                                      services registered
 //! @andruna attached <package> <pid> <seq>             attachApplication matched a launch
+//! @andruna created <package> <pid> <seq>              Application.onCreate returned (finishAttachApplication)
 //! @andruna resumed <package> <component> <pid>        the activity reported it resumed
 //! @andruna failed <package> <reason...>               a launch could not be done
 //! @andruna missing <package> <name> <calls>           unimplemented service methods called
@@ -52,6 +53,13 @@ pub enum Reply {
         pid: u32,
         seq: u64,
     },
+    /// The app's `finishAttachApplication`, which ActivityThread calls
+    /// after `Application.onCreate` returned.
+    Created {
+        package: String,
+        pid: u32,
+        seq: u64,
+    },
     Resumed {
         package: String,
         component: String,
@@ -76,6 +84,11 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
     let r = match kind {
         "ready" => Reply::Ready,
         "attached" => Reply::Attached {
+            package: w.next()?.to_string(),
+            pid: w.next()?.parse().ok()?,
+            seq: w.next()?.parse().ok()?,
+        },
+        "created" => Reply::Created {
             package: w.next()?.to_string(),
             pid: w.next()?.parse().ok()?,
             seq: w.next()?.parse().ok()?,
@@ -196,6 +209,14 @@ impl SystemServer {
             }
             Reply::Attached { package, pid, seq } => {
                 crate::info!("app_attached", package = package, pid = pid, seq = seq);
+            }
+            Reply::Created { package, pid, seq } => {
+                crate::info!(
+                    "application_created",
+                    package = package,
+                    pid = pid,
+                    seq = seq
+                );
             }
             Reply::Resumed {
                 package,
@@ -347,6 +368,14 @@ mod tests {
         assert_eq!(
             parse_reply("@andruna attached com.example.app 42 7"),
             Some(Reply::Attached {
+                package: "com.example.app".into(),
+                pid: 42,
+                seq: 7
+            })
+        );
+        assert_eq!(
+            parse_reply("@andruna created com.example.app 42 7"),
+            Some(Reply::Created {
                 package: "com.example.app".into(),
                 pid: 42,
                 seq: 7

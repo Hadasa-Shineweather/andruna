@@ -5,8 +5,12 @@
 //! in the process ([`install`]), and every one is written to
 //! the guest's standard error (descriptor 2) as `P/tag(tid): message`, for records of the main, system
 //! and crash buffers at or above `ANDRUNA_LOG_PRIORITY` (a letter of
-//! `VDIWEF` or a number; default `W`). Binary buffers (events, stats,
-//! security) are dropped. sysd's log service replaces this in phase 2.
+//! `VDIWEF` or a number; default `W`). Records of the events buffer are
+//! written as `I/event(tid): <tag> [<values>]` when `ANDRUNA_LOG_EVENTS=1`
+//! (Android's lifecycle records, such as `wm_on_resume_called`, 30022,
+//! which Activity.performResume writes after onResume returned); the other
+//! binary buffers (stats, security) are dropped. sysd's log service
+//! replaces this in phase 2.
 
 use std::io::Write as _;
 
@@ -58,27 +62,103 @@ pub fn parse(b: &[u8]) -> Option<(u8, u16, &[u8], &[u8])> {
     Some((prio, tid, tag, &msg[..m_end]))
 }
 
+fn events_enabled() -> bool {
+    static E: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *E.get_or_init(|| std::env::var("ANDRUNA_LOG_EVENTS").is_ok_and(|v| v == "1"))
+}
+
+const LOG_ID_EVENTS: u8 = 2;
+
+/// Parsed events record: (tid, tag number, payload as text). The payload
+/// is liblog's binary encoding (log/log_event_list.h): a type byte, then an
+/// int32 (0), int64 (1), length-prefixed string (2), list (3: a count byte
+/// and the items) or float (4), little-endian.
+pub fn parse_event(b: &[u8]) -> Option<(u16, u32, String)> {
+    if b.len() < 15 || b[0] != LOG_ID_EVENTS {
+        return None;
+    }
+    let tid = u16::from_le_bytes([b[1], b[2]]);
+    let tag = u32::from_le_bytes(b[11..15].try_into().ok()?);
+    let mut pos = 15;
+    let mut text = String::new();
+    if pos < b.len() {
+        event_value(b, &mut pos, &mut text, 0)?;
+    }
+    Some((tid, tag, text))
+}
+
+fn event_value(b: &[u8], pos: &mut usize, out: &mut String, depth: u32) -> Option<()> {
+    use std::fmt::Write as _;
+    let take = |pos: &mut usize, n: usize| -> Option<&[u8]> {
+        let s = b.get(*pos..*pos + n)?;
+        *pos += n;
+        Some(s)
+    };
+    let ty = *take(pos, 1)?.first()?;
+    match ty {
+        0 => {
+            let v = i32::from_le_bytes(take(pos, 4)?.try_into().ok()?);
+            let _ = write!(out, "{v}");
+        }
+        1 => {
+            let v = i64::from_le_bytes(take(pos, 8)?.try_into().ok()?);
+            let _ = write!(out, "{v}");
+        }
+        2 => {
+            let n = u32::from_le_bytes(take(pos, 4)?.try_into().ok()?) as usize;
+            out.push_str(&String::from_utf8_lossy(take(pos, n)?));
+        }
+        3 if depth < 8 => {
+            let n = *take(pos, 1)?.first()?;
+            out.push('[');
+            for i in 0..n {
+                if i > 0 {
+                    out.push(',');
+                }
+                event_value(b, pos, out, depth + 1)?;
+            }
+            out.push(']');
+        }
+        4 => {
+            let v = f32::from_le_bytes(take(pos, 4)?.try_into().ok()?);
+            let _ = write!(out, "{v}");
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
 /// Prints one record.
 pub fn record(b: &[u8]) {
-    let Some((prio, tid, tag, msg)) = parse(b) else {
-        return;
-    };
-    if prio < min_priority() {
-        return;
-    }
-    let letter = match prio {
-        2 => 'V',
-        3 => 'D',
-        4 => 'I',
-        5 => 'W',
-        6 => 'E',
-        7 => 'F',
-        _ => '?',
-    };
-    let tag = String::from_utf8_lossy(tag);
     let mut out = Vec::new();
-    for line in String::from_utf8_lossy(msg).lines() {
-        let _ = writeln!(out, "{letter}/{tag}({tid}): {line}");
+    if b.first() == Some(&LOG_ID_EVENTS) {
+        if !events_enabled() {
+            return;
+        }
+        let Some((tid, tag, text)) = parse_event(b) else {
+            return;
+        };
+        let _ = writeln!(out, "I/event({tid}): {tag} {text}");
+    } else {
+        let Some((prio, tid, tag, msg)) = parse(b) else {
+            return;
+        };
+        if prio < min_priority() {
+            return;
+        }
+        let letter = match prio {
+            2 => 'V',
+            3 => 'D',
+            4 => 'I',
+            5 => 'W',
+            6 => 'E',
+            7 => 'F',
+            _ => '?',
+        };
+        let tag = String::from_utf8_lossy(tag);
+        for line in String::from_utf8_lossy(msg).lines() {
+            let _ = writeln!(out, "{letter}/{tag}({tid}): {line}");
+        }
     }
     // The guest's descriptor 2, so a redirected stderr gets the records.
     let mut done = 0usize;
@@ -122,6 +202,32 @@ mod tests {
         let (p, tid, tag, msg) = parse(&b).unwrap();
         assert_eq!((p, tid, tag, msg), (6, 0x1234, &b"art"[..], &b"boom"[..]));
         b[0] = 2; // events: binary
+        assert!(parse(&b).is_none());
+    }
+
+    #[test]
+    fn parses_an_event_record() {
+        // wm_on_resume_called: [token, component, reason, time].
+        let mut b = vec![2u8, 0x10, 0x00];
+        b.extend_from_slice(&[0; 8]);
+        b.extend_from_slice(&30022u32.to_le_bytes());
+        b.extend_from_slice(&[3, 4]);
+        b.push(0);
+        b.extend_from_slice(&77i32.to_le_bytes());
+        let s = b"a.b.Main";
+        b.push(2);
+        b.extend_from_slice(&(s.len() as u32).to_le_bytes());
+        b.extend_from_slice(s);
+        b.push(2);
+        b.extend_from_slice(&6u32.to_le_bytes());
+        b.extend_from_slice(b"RESUME");
+        b.push(1);
+        b.extend_from_slice(&5i64.to_le_bytes());
+        let (tid, tag, text) = parse_event(&b).unwrap();
+        assert_eq!((tid, tag), (0x10, 30022));
+        assert_eq!(text, "[77,a.b.Main,RESUME,5]");
+        // Truncated payloads are not printed.
+        assert!(parse_event(&b[..b.len() - 3]).is_none());
         assert!(parse(&b).is_none());
     }
 }
