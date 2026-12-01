@@ -363,13 +363,14 @@ pub const STAGES: &[Stage] = &[
             "system/libhwbinder",
         ],
         // hwui.cmake, the binder build it runs first, graphics/ (gralloc,
-        // statsd, the JNI loader) and view/ (included by hwui.cmake); not
-        // the framework's natives, so a framework-only change does not
-        // rebuild this stage.
+        // statsd, the JNI loader), view/ (included by hwui.cmake) and the
+        // incfs stub of libandroidfw.cmake; not the framework's natives, so
+        // a framework-only change does not rebuild this stage.
         glue: layers_glue![
             "aosp/guest/binder",
             "aosp/guest/graphics",
             "aosp/guest/hwui.cmake",
+            "aosp/guest/incfs_unavailable.cpp",
             "aosp/guest/view",
             "aosp/modules/boringssl.cmake",
             "aosp/modules/hwui.cmake",
