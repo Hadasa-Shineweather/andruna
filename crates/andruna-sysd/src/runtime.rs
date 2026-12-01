@@ -170,15 +170,45 @@ impl Runtime {
             return Ok(took);
         }
         let _ = std::fs::remove_dir_all(&dir);
-        let tail = std::fs::read_to_string(&err_log).unwrap_or_default();
-        let tail: Vec<&str> = tail.lines().rev().take(5).collect();
+        let log = std::fs::read_to_string(&err_log).unwrap_or_default();
         Err(format!(
             "andruna-app {}--compile-boot exited with {status}: {}",
             if framework { "--framework " } else { "" },
-            tail.into_iter().rev().collect::<Vec<_>>().join(" | ")
+            failure_lines(&log).join(" | ")
         ))
     }
 }
+
+/// The lines of a failed compilation's error output worth reporting: the
+/// crash report from its first line (`guest fault` or `host fault`, which
+/// name where the fault happened; a frame walk alone does not), at most
+/// [`CRASH_LINES`] of it, then the last five lines.
+fn failure_lines(log: &str) -> Vec<&str> {
+    let lines: Vec<&str> = log.lines().collect();
+    let tail_from = lines.len().saturating_sub(5);
+    let mut out: Vec<&str> = Vec::new();
+    if let Some(start) = lines
+        .iter()
+        .position(|l| {
+            l.contains("[andruna-linker] guest fault") || l.contains("[andruna-linker] host fault")
+        })
+        .filter(|&s| s < tail_from)
+    {
+        out.extend(
+            lines[start..tail_from.min(start + CRASH_LINES)]
+                .iter()
+                .copied(),
+        );
+        if start + CRASH_LINES < tail_from {
+            out.push("...");
+        }
+    }
+    out.extend(lines[tail_from..].iter().copied());
+    out
+}
+
+/// Most lines of a crash report kept by [`failure_lines`].
+const CRASH_LINES: usize = 24;
 
 /// Scratch guest root for the boot image compilation.
 fn scratch(layout: &Layout) -> PathBuf {
@@ -258,6 +288,24 @@ pub fn prepare_in_background(layout: &Layout) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failure_lines_keep_the_crash_report_head() {
+        let mut log = vec!["dex2oat: starting".to_string()];
+        log.push("[andruna-linker] guest fault 0xc0000005 at 0x10 libart.so+0x10".into());
+        log.push("[andruna-linker]   read from address 0x0".into());
+        for i in 0..40 {
+            log.push(format!("[andruna-linker]   #{i} frame"));
+        }
+        log.push("[andruna-lx] process terminated by signal 11".into());
+        let l = failure_lines(&log.join("\n")).join("\n");
+        assert!(l.starts_with("[andruna-linker] guest fault"), "{l}");
+        assert!(l.contains("read from address 0x0"));
+        assert!(l.contains("\n...\n"));
+        assert!(l.ends_with("process terminated by signal 11"));
+        // Without a crash report: the last five lines.
+        assert_eq!(failure_lines("a\nb\nc\nd\ne\nf"), ["b", "c", "d", "e", "f"]);
+    }
 
     #[test]
     fn runtime_needs_app_and_art_root() {

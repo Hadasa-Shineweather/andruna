@@ -161,6 +161,19 @@ mod tests {
         openat(AT_FDCWD, d.as_bytes(), O_RDONLY | O_DIRECTORY, 0).unwrap()
     }
 
+    /// Descriptors of a file that was unlinked while open still work for
+    /// calls that open a second handle (futimens, fchmod, executable
+    /// mappings): Linux keeps the file until the last descriptor closes.
+    #[test]
+    fn descriptor_of_an_unlinked_file_reopens() {
+        let dfd = tmp_root();
+        let f = openat(dfd, b"gone", O_CREAT | O_RDONLY, 0o644).unwrap();
+        super::super::unlinkat(dfd, b"gone", 0).unwrap();
+        utimensat(f, None, None, 0).unwrap();
+        crate::fs::fchmod(f, 0o600).unwrap();
+        assert_eq!(fstat(f).unwrap().mode & 0o777, 0o600);
+    }
+
     #[test]
     fn set_omit_now_and_precision() {
         let dfd = tmp_root();
