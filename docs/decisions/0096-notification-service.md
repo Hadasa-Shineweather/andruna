@@ -95,4 +95,10 @@ rounded bubble with the text, never in the Windows notification center.
   events golden, which the Rust and C# codecs both check. The toast
   queue's timing and placement are unit tests; the bubble window is shown,
   checked (position, click-through, no activation) and hidden in a
-  compositor test on the real desktop.
+  compositor test on the real desktop. End to end,
+  crates/andruna-sysd/tests/notification.rs installs and starts
+  tests/notification-app in the guest (the headless test's setup). The app
+  creates a channel and posts a notification with a PNG icon and a content
+  intent, and the test checks every field of the NotificationPosted that
+  sysd publishes. It passed locally on 2026-12-01 with the farm's
+  framework of run 46700613128, 1.4 s from start to the event.
