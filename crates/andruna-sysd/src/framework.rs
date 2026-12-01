@@ -11,6 +11,7 @@
 //! ```text
 //! andruna-system 1                                    first line, protocol version
 //! display <width> <height> <dpi> <refresh Hz>         the PC's primary monitor
+//! network <none|local|internet> <metered|unmetered> <roaming|home> <wifi|ethernet|other|->
 //! package <name> <uid> <permission,...|->             a package and its granted permissions
 //! launch <seq> <package> <uid> <activity|->           before the app's process starts
 //! task-display <package> <width> <height> <dpi> <Hz>  the monitor of the package's task window
@@ -218,6 +219,17 @@ pub fn display_line(width: u32, height: u32, dpi: u32, hz: u32) -> String {
     format!("display {width} {height} {dpi} {hz}\n")
 }
 
+/// The control line describing the PC's network (ADR 0095).
+pub fn network_line(n: &crate::sys::NetworkState) -> String {
+    format!(
+        "network {} {} {} {}\n",
+        n.level,
+        if n.metered { "metered" } else { "unmetered" },
+        if n.roaming { "roaming" } else { "home" },
+        n.transport
+    )
+}
+
 /// The control line describing a package.
 pub fn package_line(package: &str, uid: u32, granted: &[String]) -> String {
     let perms: Vec<&str> = granted
@@ -330,6 +342,15 @@ impl SystemServer {
         let (w, h, dpi, hz) = crate::sys::primary_display().unwrap_or((1920, 1080, 96, 60));
         crate::info!("display", width = w, height = h, dpi = dpi, hz = hz);
         s.send(&display_line(w, h, dpi, hz))?;
+        let n = crate::sys::network_state();
+        crate::info!(
+            "network",
+            level = n.level,
+            metered = n.metered,
+            roaming = n.roaming,
+            transport = n.transport
+        );
+        s.send(&network_line(&n))?;
         Ok(s)
     }
 
@@ -600,6 +621,24 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn network_lines() {
+        let n = crate::sys::NetworkState {
+            level: "internet",
+            metered: false,
+            roaming: false,
+            transport: "wifi",
+        };
+        assert_eq!(network_line(&n), "network internet unmetered home wifi\n");
+        // What Windows reports on this machine, in the line's vocabulary.
+        let n = crate::sys::network_state();
+        assert!(["none", "local", "internet"].contains(&n.level), "{n:?}");
+        assert!(
+            ["wifi", "ethernet", "other", "-"].contains(&n.transport),
+            "{n:?}"
+        );
+        assert!(n.level == "none" || n.transport != "-", "{n:?}");
+    }
+    #[test]
     fn replies() {
         assert_eq!(broker_line(420), "broker 420\n");
         assert_eq!(
@@ -768,7 +807,8 @@ mod tests {
         .unwrap();
         let mut reader = io::BufReader::new(r);
         let mut line = String::new();
-        for _ in 0..2 {
+        // andruna-system, display, network.
+        for _ in 0..3 {
             line.clear();
             io::BufRead::read_line(&mut reader, &mut line).unwrap();
         }
@@ -811,10 +851,11 @@ mod tests {
             .unwrap();
         let mut text = String::new();
         let mut reader = io::BufReader::new(r);
-        for _ in 0..3 {
+        for _ in 0..4 {
             io::BufRead::read_line(&mut reader, &mut text).unwrap();
         }
         assert!(text.starts_with("andruna-system 1\ndisplay "), "{text}");
+        assert!(text.contains("\nnetwork "), "{text}");
         assert!(
             text.ends_with("\nlaunch 1 com.example.app 10001 .Main\n"),
             "{text}"

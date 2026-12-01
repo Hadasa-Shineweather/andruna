@@ -54,6 +54,7 @@ INTERFACES = [
     "android.os.IUserManager",
     "android.content.IContentService",
     "android.os.storage.IStorageManager",
+    "android.net.IConnectivityManager",
     "android.content.IClipboard",
     "android.app.IUriGrantsManager",
 ]
