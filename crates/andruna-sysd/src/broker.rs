@@ -1,6 +1,7 @@
 //! sysd's end of the broker channel (`andruna_ipc::broker`, ADR 0073,
-//! ADR 0074): the calls the system server's `clipboard` service and
-//! Andruna's documents provider forward for apps.
+//! ADR 0074, ADR 0091): the calls the system server's `clipboard`
+//! service, Andruna's documents provider and the keystore service forward
+//! for apps.
 //!
 //! [`Broker::serve`] runs one channel: each call is answered on a thread
 //! of its own (a file picker waits for the user while clipboard calls go
@@ -26,6 +27,7 @@ use andruna_seqpacket::{Error as PacketError, Send as How, SeqPacket};
 
 use crate::clipboard::{ClipError, Clipboard};
 use crate::documents::{self, DocError, Documents};
+use crate::keystore::KeystoreService;
 use crate::{info, warn};
 
 /// The process handles are duplicated into: the system server.
@@ -57,6 +59,7 @@ impl Peer {
 pub struct Broker {
     clipboard: Arc<Clipboard>,
     documents: Arc<Documents>,
+    keystore: Option<Arc<KeystoreService>>,
 }
 
 fn doc_error(e: DocError) -> Reply {
@@ -96,7 +99,14 @@ impl Broker {
         Self {
             clipboard,
             documents,
+            keystore: None,
         }
+    }
+
+    /// Serves the keystore calls too (ADR 0091).
+    pub fn with_keystore(mut self, keystore: Arc<KeystoreService>) -> Self {
+        self.keystore = Some(keystore);
+        self
     }
 
     fn caller(call: &Call) -> &Caller {
@@ -115,7 +125,8 @@ impl Broker {
             | Call::DocCreate { caller, .. }
             | Call::DocDelete { caller, .. }
             | Call::DocPersist { caller, .. }
-            | Call::DocPersisted { caller } => caller,
+            | Call::DocPersisted { caller }
+            | Call::Keystore { caller, .. } => caller,
         }
     }
 
@@ -220,6 +231,13 @@ impl Broker {
             Call::DocPersisted { caller } => {
                 Reply::Grants(self.documents.persisted(&caller.package))
             }
+            // The namespace is the caller's package, which the system server
+            // took from the Binder caller (its uid, which sysd assigned from
+            // the process's AppContainer SID).
+            Call::Keystore { caller, request } => match &self.keystore {
+                Some(k) => Reply::Keystore(k.handle(&caller.package, &request)),
+                None => Reply::error(ErrorCode::Unsupported, "no keystore in this sysd"),
+            },
         }
     }
 

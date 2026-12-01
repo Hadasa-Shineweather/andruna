@@ -23,6 +23,8 @@ andruna-lx = { path = "../andruna-lx" }
 # Task windows: sysd's compositor thread (ADR 0055).
 andruna-compositor = { path = "../andruna-compositor" }
 andruna-pkg = { path = "../andruna-pkg" }
+# The keystore service (ADR 0091).
+andruna-keystore = { path = "../andruna-keystore" }
 # The IME channel to andruna_inputd (ADR 0053, 0054).
 andruna-seqpacket = { path = "../andruna-seqpacket" }
 
@@ -52,6 +54,7 @@ features = [
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_ProcessStatus",
+    "Win32_System_RemoteDesktop",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_Shell",

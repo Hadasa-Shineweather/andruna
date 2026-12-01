@@ -63,7 +63,16 @@ What exists now:
   queue, grants by random token in `content://org.andruna.documents/`
   URIs, files opened by sysd and passed as handles, persisted grants.
 - **Broker channel** (`broker.rs`): the system server's calls for the
-  clipboard and documents. See [clipboard and file pickers](../../docs/plan/phase4/clipboard-and-files.md).
+  clipboard, documents and the keystore. See [clipboard and file pickers](../../docs/plan/phase4/clipboard-and-files.md).
+- **Keystore** (`keystore.rs`, ADR 0091): the Android Keystore of
+  [andruna-keystore](../andruna-keystore/README.md) in `system\keystore\`,
+  keys in the TPM where possible; opened at start (product instance) or
+  at the first call; a package's keys go at uninstall unless its data is
+  kept. See [keystore](../../docs/plan/phase4/keystore.md).
+- **App data at rest** (`appcontainer`, ADR 0092): `data\` and every
+  `data\<package>` are encrypted with EFS where Windows offers it.
+  `diagnostics\data-protection.txt` (`protection.rs`) tells the manager
+  what protects keys and data.
 
 **Runtime** (`src/runtime.rs`, [ADR 0043](../../docs/decisions/0043-runtime-in-the-installer-and-boot-image-at-install.md)):
 `andruna-sysd --prepare-runtime` (run by the installer) grants the

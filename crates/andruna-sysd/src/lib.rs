@@ -35,10 +35,12 @@ pub mod documents;
 pub mod events;
 pub mod host;
 pub mod input;
+pub mod keystore;
 pub mod l10n;
 pub mod log;
 pub mod packages;
 pub mod pkg;
+pub mod protection;
 pub mod runtime;
 pub mod server;
 pub mod supervisor;
@@ -455,6 +457,16 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         activity.clone(),
     )?);
     runtime::prepare_in_background(&layout);
+    // App secrets and app data at rest (ADR 0091, ADR 0092). A development
+    // or test root opens its keystore at the first keystore call, so that
+    // runs without one make no wrapping key.
+    if cfg.root.is_none() {
+        supervisor.keystore().start();
+    }
+    appcontainer::protect_installed_in_background(
+        &layout,
+        store.list().into_iter().map(|r| r.package).collect(),
+    );
     let ctx = Arc::new(Context {
         layout,
         activity: activity.clone(),

@@ -219,6 +219,15 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
             );
             // Android revokes an uninstalled app's URI grants.
             ctx.supervisor.documents().forget_package(package);
+            // Its keystore keys go with its data (kept with the data, so
+            // a reinstall can still decrypt what the app encrypted).
+            if !keep_data {
+                let ks = ctx.supervisor.keystore().clone();
+                let p = package.to_string();
+                let _ = std::thread::Builder::new()
+                    .name("keystore-forget".into())
+                    .spawn(move || ks.forget_package(&p));
+            }
             Response::Uninstalled
         }
         Err(e) => {

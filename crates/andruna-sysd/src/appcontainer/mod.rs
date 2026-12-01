@@ -275,14 +275,37 @@ pub fn app_dir_sddl(user: &Sid, package: &Sid) -> String {
     )
 }
 
+/// The SID of the user sysd runs as.
+pub fn current_user_sid() -> Result<Sid, SandboxError> {
+    win::current_user_sid().map_err(SandboxError::Identity)
+}
+
+/// Replaces the DACL (and, when `sddl` has one, the label) of directory
+/// `path`.
+pub fn set_descriptor(path: &Path, sddl: &str) -> Result<(), SandboxError> {
+    win::set_descriptor(path, sddl).map_err(|e| SandboxError::Access {
+        path: path.to_path_buf(),
+        source: e,
+    })
+}
+
 /// Creates (or re-secures) the package's data and APK directories. Applied
 /// to existing directories, the new entries propagate to their contents.
 pub fn prepare_dirs(layout: &Layout, sb: &Sandbox) -> Result<(), SandboxError> {
     let user = win::current_user_sid().map_err(SandboxError::Identity)?;
-    ensure_dir(
-        &data_dir(layout, &sb.package),
-        &data_dir_sddl(&user, &sb.sid),
-    )?;
+    let data = data_dir(layout, &sb.package);
+    ensure_dir(&data, &data_dir_sddl(&user, &sb.sid))?;
+    // Encrypted at rest where Windows offers EFS (ADR 0092); without it the
+    // package still installs, and Diagnostics says why.
+    let encryption = encrypt_data_dir(&data);
+    if encryption != DataEncryption::Encrypted {
+        crate::info!(
+            "data_encryption",
+            package = sb.package,
+            result = format!("{encryption:?}")
+        );
+    }
+    record_encryption(layout, &encryption);
     ensure_dir(&app_dir(layout, &sb.package), &app_dir_sddl(&user, &sb.sid))
 }
 
@@ -540,6 +563,166 @@ pub fn process_sid(process: BorrowedHandle<'_>) -> Result<Option<Sid>, SandboxEr
 pub fn pid_sid(pid: u32) -> Result<Option<Sid>, SandboxError> {
     let h = win::open_process_for_query(pid).map_err(SandboxError::Identity)?;
     process_sid(h.as_handle())
+}
+
+/// Whether app data is encrypted at rest ([ADR 0092](../../../docs/decisions/0092-app-data-encrypted-at-rest.md)).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DataEncryption {
+    /// The directory and everything in it are encrypted with EFS.
+    Encrypted,
+    /// EFS works, but `failed` files could not be encrypted now (in use);
+    /// the directory is tried again at the next start.
+    Partial { failed: usize },
+    /// EFS cannot be used here: why.
+    Unavailable(String),
+}
+
+/// `FILE_ATTRIBUTE_ENCRYPTED`.
+const FILE_ATTRIBUTE_ENCRYPTED: u32 = 0x4000;
+/// `FILE_ATTRIBUTE_REPARSE_POINT`.
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+fn attributes(p: &Path) -> Option<u32> {
+    use std::os::windows::fs::MetadataExt;
+    std::fs::symlink_metadata(p)
+        .ok()
+        .map(|m| m.file_attributes())
+}
+
+/// Whether `p` is encrypted with EFS.
+pub fn is_encrypted(p: &Path) -> bool {
+    attributes(p).is_some_and(|a| a & FILE_ATTRIBUTE_ENCRYPTED != 0)
+}
+
+/// Why EFS refused, in words for Diagnostics.
+fn explain_efs(e: &io::Error) -> String {
+    match e.raw_os_error() {
+        Some(1 | 50) => "Windows on this PC does not offer EFS file encryption".into(),
+        Some(6014) => "the drive's file system does not support EFS".into(),
+        Some(6010 | 6015 | 6022) => {
+            "EFS file encryption is turned off by a policy on this PC".into()
+        }
+        _ => format!("EFS failed: {e}"),
+    }
+}
+
+/// Encrypts what is in `dir` (not `dir` itself); returns the files that
+/// could not be encrypted. Reparse points are not followed.
+fn encrypt_tree(dir: &Path) -> io::Result<usize> {
+    let mut failed = 0;
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let Some(a) = attributes(&path) else {
+            continue;
+        };
+        if a & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            continue;
+        }
+        let is_dir = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
+        if is_dir {
+            failed += encrypt_tree(&path)?;
+        }
+        if a & FILE_ATTRIBUTE_ENCRYPTED == 0
+            && let Err(e) = crate::sys::efs_encrypt(&path)
+        {
+            // A file in use (sharing violation) is retried at the next
+            // start without a warning.
+            if is_dir || e.raw_os_error() != Some(32) {
+                crate::warn!("efs_file_failed", path = path.display(), error = e);
+            }
+            failed += 1;
+        }
+    }
+    Ok(failed)
+}
+
+/// Encrypts a package's data directory with EFS (ADR 0092): first what is
+/// already in it, then the directory itself, so that files created later
+/// are encrypted by NTFS as they are written. A directory already marked
+/// is left as it is. The app must not be running.
+pub fn encrypt_data_dir(dir: &Path) -> DataEncryption {
+    if is_encrypted(dir) {
+        return DataEncryption::Encrypted;
+    }
+    let failed = match encrypt_tree(dir) {
+        Ok(n) => n,
+        Err(e) => return DataEncryption::Unavailable(explain_efs(&e)),
+    };
+    if failed > 0 {
+        // Unmarked, so the next start tries again.
+        return DataEncryption::Partial { failed };
+    }
+    match crate::sys::efs_encrypt(dir) {
+        Ok(()) => DataEncryption::Encrypted,
+        Err(e) => DataEncryption::Unavailable(explain_efs(&e)),
+    }
+}
+
+/// Records the state of app data encryption for Diagnostics.
+fn record_encryption(layout: &Layout, e: &DataEncryption) {
+    match e {
+        DataEncryption::Encrypted => {
+            crate::protection::record(layout, "app_data", "encrypted", "EFS")
+        }
+        DataEncryption::Partial { failed } => crate::protection::record(
+            layout,
+            "app_data",
+            "encrypted",
+            &format!("EFS; {failed} files in use are encrypted at the next start"),
+        ),
+        DataEncryption::Unavailable(why) => {
+            crate::protection::record(layout, "app_data", "not_encrypted", why)
+        }
+    }
+}
+
+/// At sysd start: marks `data\` encrypted (new package directories inherit
+/// it), then encrypts the data directories of installed packages that are
+/// not yet (made before ADR 0092, or interrupted), in a background thread.
+pub fn protect_installed_in_background(layout: &Layout, packages: Vec<String>) {
+    let layout = layout.clone();
+    let spawned = std::thread::Builder::new()
+        .name("data-encryption".into())
+        .spawn(move || {
+            let root = layout.root.join("data");
+            if let Err(e) = std::fs::create_dir_all(&root) {
+                crate::warn!("data_root_failed", error = e);
+                return;
+            }
+            let root_state = if is_encrypted(&root) {
+                DataEncryption::Encrypted
+            } else {
+                match crate::sys::efs_encrypt(&root) {
+                    Ok(()) => DataEncryption::Encrypted,
+                    Err(e) => DataEncryption::Unavailable(explain_efs(&e)),
+                }
+            };
+            record_encryption(&layout, &root_state);
+            if root_state != DataEncryption::Encrypted {
+                crate::info!(
+                    "data_encryption_unavailable",
+                    reason = format!("{root_state:?}")
+                );
+                return;
+            }
+            for p in packages {
+                let dir = data_dir(&layout, &p);
+                if !dir.is_dir() || is_encrypted(&dir) {
+                    continue;
+                }
+                let started = std::time::Instant::now();
+                let r = encrypt_data_dir(&dir);
+                crate::info!(
+                    "data_encrypted",
+                    package = p,
+                    result = format!("{r:?}"),
+                    ms = started.elapsed().as_millis()
+                );
+            }
+        });
+    if let Err(e) = spawned {
+        crate::warn!("data_encryption_not_started", error = e);
+    }
 }
 
 #[cfg(test)]
