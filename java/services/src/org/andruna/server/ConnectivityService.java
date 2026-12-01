@@ -38,7 +38,6 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
     private final Coverage mCoverage;
 
     public ConnectivityService(Control control) {
-        super(Permissions.Enforcer.INSTANCE);
         mControl = control;
         mCoverage = new Coverage(NAME, getClass(), IConnectivityManager.Stub.class);
     }

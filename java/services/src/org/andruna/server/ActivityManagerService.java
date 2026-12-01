@@ -28,11 +28,10 @@ import org.andruna.server.gen.UnsupportedIActivityManager;
 
 import java.io.FileDescriptor;
 import java.io.IOException;
-        BrokerProvider p = mBrokerProviders.get(name);
-        if (p != null) {
-            return p.holder();
-        }
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * {@code activity}: app processes attach here. On attachApplication the
@@ -41,13 +40,10 @@ import java.util.List;
  * and given its activity ({@link ActivityTaskManagerService#launch}).
  *
  * <p>Implemented: attachApplication, finishAttachApplication,
-        BrokerProvider p = mBrokerProviders.get(name);
-        if (p != null) {
-            return p.holder();
-        }
- * getContentProvider (the settings provider and providers app processes
- * published; other authorities have no provider: null, as for an authority
- * nothing provides), publishContentProviders, refContentProvider,
+ * getContentProvider (the settings provider, the providers of sysd's data,
+ * {@link BrokerProvider}, and providers app processes published; other
+ * authorities have no provider: null, as for an authority nothing provides),
+ * publishContentProviders, refContentProvider,
  * removeContentProvider, checkPermission, checkPermissionForDevice, handleApplicationCrash (logged; the
  * app's handler then ends its process), handleApplicationWtf (not fatal),
  * getCurrentUserId, setRenderThread. Other methods: Android's unsupported
