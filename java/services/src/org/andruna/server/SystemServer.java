@@ -43,12 +43,14 @@ public final class SystemServer {
         s.put(ContentService.NAME, new ContentService());
         s.put(StorageManagerService.NAME, new StorageManagerService(packages));
         s.put(ConnectivityService.NAME, new ConnectivityService(control));
+        s.put(ShortcutService.NAME, new ShortcutService(packages));
         s.put(DisplayManagerService.NAME, new DisplayManagerService(control));
         s.put(WindowManagerService.NAME, new WindowManagerService(display, control));
         s.put(InputMethodManagerService.NAME, new InputMethodManagerService());
         s.put(ClipboardService.NAME, new ClipboardService(control));
         s.put(UriGrantsManagerService.NAME, new UriGrantsManagerService(control));
         atm.setPickers(new Pickers(control, atm));
+        atm.setPackages(packages);
         s.put(ActivityTaskManagerService.NAME, atm);
         ActivityManagerService am =
                 new ActivityManagerService(control, packages, atm, new SettingsProvider());

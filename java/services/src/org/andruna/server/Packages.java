@@ -151,6 +151,50 @@ public final class Packages {
         return pi;
     }
 
+    /**
+     * The activity of {@code pkg} an intent starts: its explicit component
+     * when that is in {@code pkg}, else the first activity of {@code pkg}
+     * whose intent filters match (with CATEGORY_DEFAULT, as for every
+     * implicit startActivity), or null. An alias starts its target.
+     */
+    public ActivityInfo resolveActivity(String pkg, Intent intent) {
+        PackageParser.Package p = get(pkg);
+        if (p == null || intent == null) {
+            return null;
+        }
+        ComponentName cn = intent.getComponent();
+        if (cn != null) {
+            if (!pkg.equals(cn.getPackageName())) {
+                return null;
+            }
+            return target(activityInfo(cn, 0));
+        }
+        if (intent.getPackage() != null && !pkg.equals(intent.getPackage())) {
+            return null;
+        }
+        java.util.Set<String> categories = new java.util.HashSet<>();
+        if (intent.getCategories() != null) {
+            categories.addAll(intent.getCategories());
+        }
+        categories.add(Intent.CATEGORY_DEFAULT);
+        for (PackageParser.Activity a : p.activities) {
+            for (PackageParser.ActivityIntentInfo f : a.intents) {
+                if (f.match(intent.getAction(), intent.getType(), intent.getScheme(),
+                        intent.getData(), categories, TAG) >= 0) {
+                    return target(activityInfo(new ComponentName(pkg, a.info.name), 0));
+                }
+            }
+        }
+        return null;
+    }
+
+    /** The activity an alias names, or {@code info} itself. */
+    private ActivityInfo target(ActivityInfo info) {
+        if (info == null || info.targetActivity == null) {
+            return info;
+        }
+        return activityInfo(new ComponentName(info.packageName, info.targetActivity), 0);
+    }
     /** The activity of {@code component}, or null. */
     public ActivityInfo activityInfo(ComponentName component, int flags) {
         PackageParser.Package p = get(component.getPackageName());
