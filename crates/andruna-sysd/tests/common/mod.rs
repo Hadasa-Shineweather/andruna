@@ -182,4 +182,18 @@ pub fn stage_graphics(system: &Path, app_exe: &Path) {
             }
         }
     }
+    // ANGLE in `angle` beside andruna-app, as installed (ADR 0076): with
+    // the guest GLES libraries staged, HWUI needs an EGL display.
+    let angle = std::env::var_os("ANDRUNA_ANGLE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo().join(r"out\angle\x64\bin"));
+    if angle.join("libGLESv2.dll").is_file() {
+        let dst = app_exe.with_file_name("angle");
+        std::fs::create_dir_all(&dst).unwrap();
+        for e in std::fs::read_dir(&angle).unwrap().flatten() {
+            if e.path().extension().is_some_and(|x| x == "dll") {
+                std::fs::copy(e.path(), dst.join(e.file_name())).unwrap();
+            }
+        }
+    }
 }
