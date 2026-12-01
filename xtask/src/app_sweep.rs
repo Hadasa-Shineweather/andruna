@@ -2075,9 +2075,28 @@ mod imp {
                 root.join("logs").join("sysd.log").display()
             )));
         }
+        let art = runtime.join("art");
+        // The ART root's own boot image (`javalib/<isa>/boot.art`) when it
+        // is missing: the framework's extension is compiled against it.
+        let has_boot = std::fs::read_dir(art.join("javalib"))
+            .map(|d| d.flatten().any(|e| e.path().join("boot.art").is_file()))
+            .unwrap_or(false);
+        if !has_boot {
+            let t = Instant::now();
+            let status = Command::new(runtime.join("andruna-app.exe"))
+                .arg("--art-root")
+                .arg(&art)
+                .arg("--compile-boot")
+                .stdout(Stdio::null())
+                .status()
+                .context(|| "cannot run andruna-app --compile-boot".to_string())?;
+            println!(
+                "app-sweep: boot image: {status} in {:.1} s",
+                t.elapsed().as_secs_f64()
+            );
+        }
         // The framework: its boot image extension when it is missing
         // (without it the framework's jars run without compiled code).
-        let art = runtime.join("art");
         match framework_in(&art) {
             Ok(()) => {
                 // `framework/<isa>/boot-framework.art`.
