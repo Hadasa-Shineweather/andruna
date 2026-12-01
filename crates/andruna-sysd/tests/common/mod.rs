@@ -162,6 +162,13 @@ pub fn stage_graphics(system: &Path, app_exe: &Path) {
         ] {
             std::fs::copy(hwui.join(f), lib.join(f)).unwrap();
         }
+        // Andruna's view natives and libandroid (ADR 0085), in hwui
+        // outputs that have them.
+        for f in ["libandruna_view.so", "libandroid.so"] {
+            if hwui.join(f).is_file() {
+                std::fs::copy(hwui.join(f), lib.join(f)).unwrap();
+            }
+        }
     }
     let gles = std::env::var_os("ANDRUNA_GLES_GUEST")
         .map(PathBuf::from)

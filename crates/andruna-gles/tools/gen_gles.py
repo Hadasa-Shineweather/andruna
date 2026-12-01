@@ -140,6 +140,7 @@ WINDOW = [
     ("andruna_window_is_open", ("usize",), "i32"),
     ("andruna_window_frame_stats", ("usize", "usize"), "i32"),
     ("andruna_window_resize", ("usize", "i32", "i32"), "i32"),
+    ("andruna_window_surface", ("usize", "i32"), "usize"),
 ]
 
 # Platform-only libEGL functions with no ANGLE counterpart (host functions).

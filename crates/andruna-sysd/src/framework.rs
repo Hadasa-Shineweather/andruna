@@ -13,10 +13,23 @@
 //! display <width> <height> <dpi> <refresh Hz>         the PC's primary monitor
 //! package <name> <uid> <permission,...|->             a package and its granted permissions
 //! launch <seq> <package> <uid> <activity|->           before the app's process starts
+//! broker <handle>                                     the broker channel's end (ADR 0073, ADR 0089)
+//! window <package> <pid> <surface> <left> <top> <width> <height> <density> <caption>
+//!                                                     the app's task window: its surface and frame
+//! window-closed <package> <pid>                       the task window is gone
+//! input-channel <token> <handle|->                    the answer to an input-channel request
 //! task-display <package> <width> <height> <dpi> <Hz>  the monitor of the package's task window
 //! task-config <package> <changes> <configuration...>  its window's configuration (ADR 0088)
-//! broker <handle>                                     the broker channel's end (ADR 0073, ADR 0089)
 //! ```
+//!
+//! The `window` lines (ADR 0085) are sent when the app's process got its
+//! task window's main surface and again after each configuration change of
+//! the window: `surface` is the compositor's surface id (the window service
+//! puts it in the app's `SurfaceControl`), the frame is the window's
+//! bounds in display pixels, `density` the configuration's `densityDpi`
+//! and `caption` the height of the caption bar inset in pixels (ADR 0031).
+//! A package without a `window` line has no task window: its windows stay
+//! headless.
 //!
 //! `dpi` is the monitor's effective DPI (96 at 100%); the system server
 //! derives `densityDpi` from it (ADR 0031). `task-config` carries, after
@@ -37,12 +50,21 @@
 //! @andruna resumed <package> <component> <pid>        the activity reported it resumed
 //! @andruna failed <package> <reason...>               a launch could not be done
 //! @andruna missing <package> <name> <calls>           unimplemented service methods called
+//! @andruna drawn <package>                            a window of the package finished drawing
+//! @andruna input-channel <token> <package>            the package's window wants its InputChannel
 //! @andruna activity <package> <resizeable> <minW|-> <minH|-> <orientation> <sdk> <minAspect|-> <maxAspect|->
 //!                                                     the launched activity's window attributes
 //! @andruna configured <package> <component> <relaunch|configuration-changed> <changes hex>
 //!                                                     a window configuration reached an activity
 //! @andruna broker connected | failed <reason...>      the broker channel was opened (or not)
 //! ```
+//!
+//! `input-channel` (ADR 0086): sysd creates the task window's
+//! `InputChannel` (`WindowManager::input_channel`), duplicates the app's
+//! end of the pipe into the system server and answers
+//! `input-channel <token> <handle>` (or `-` when it cannot); the system
+//! server opens it as `/dev/andruna-handle/<handle>` (ADR 0089) and returns
+//! it from `addToDisplay` through Binder.
 //!
 //! sysd answers `activity` with the task window's `task-config` once the
 //! compositor applied the attributes (a non-resizable activity's fixed
@@ -91,6 +113,13 @@ pub enum Reply {
         package: String,
         name: String,
         calls: u64,
+    },
+    Drawn {
+        package: String,
+    },
+    InputChannel {
+        token: u64,
+        package: String,
     },
     Activity {
         package: String,
@@ -180,6 +209,51 @@ fn parse_notify<'a>(w: &mut impl Iterator<Item = &'a str>) -> Option<andruna_ipc
     })
 }
 
+/// What the system server asks sysd for (handled outside its reader).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// The task window's `InputChannel` for `package`, answered with
+    /// [`SystemServer::input_channel_reply`].
+    InputChannel { token: u64, package: String },
+}
+
+/// Handles [`Request`]s; called on the system server's output thread, so
+/// it must not wait for the system server.
+pub type RequestHandler = std::sync::Arc<dyn Fn(Request) + Send + Sync>;
+
+/// A task window as the window service sees it (ADR 0085).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowInfo {
+    /// The compositor's id of the main surface handed to the app.
+    pub surface: u64,
+    /// The window's bounds in display pixels (left, top, width, height).
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+    /// `Configuration.densityDpi`.
+    pub density: u32,
+    /// The caption bar inset at the top, in pixels.
+    pub caption: i32,
+}
+
+impl WindowInfo {
+    /// The window of a compositor layout (ADR 0031): Android's window is
+    /// the window's bounds; the caption is an inset at its top.
+    pub fn from_layout(surface: u64, l: &andruna_compositor::config::WindowLayout) -> Self {
+        let b = l.config.window.bounds;
+        Self {
+            surface,
+            left: b.left,
+            top: b.top,
+            width: b.width().max(1),
+            height: b.height().max(1),
+            density: l.config.density_dpi,
+            caption: l.caption_insets.top.max(0),
+        }
+    }
+}
+
 fn opt<T: std::str::FromStr>(w: &str) -> Option<Option<T>> {
     if w == "-" {
         Some(None)
@@ -249,6 +323,13 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             package: w.next()?.to_string(),
             name: w.next()?.to_string(),
             calls: w.next()?.parse().ok()?,
+        },
+        "drawn" => Reply::Drawn {
+            package: w.next()?.to_string(),
+        },
+        "input-channel" => Reply::InputChannel {
+            token: w.next()?.parse().ok()?,
+            package: w.next()?.to_string(),
         },
         "activity" => Reply::Activity {
             package: w.next()?.to_string(),
@@ -322,6 +403,35 @@ pub fn launch_line(seq: u64, package: &str, uid: u32, activity: Option<&str>) ->
     format!("launch {seq} {package} {uid} {}\n", activity.unwrap_or("-"))
 }
 
+/// The control line passing the broker channel: the value of the pipe end
+/// sysd duplicated into the system server, which opens it as
+/// `/dev/andruna-handle/<handle>` (ADR 0089).
+pub fn broker_line(handle: u64) -> String {
+    format!("broker {handle}\n")
+}
+
+/// The control line describing a package's task window.
+pub fn window_line(package: &str, pid: u32, w: &WindowInfo) -> String {
+    format!(
+        "window {package} {pid} {} {} {} {} {} {} {}\n",
+        w.surface, w.left, w.top, w.width, w.height, w.density, w.caption
+    )
+}
+
+/// The control line saying a package's task window is gone.
+pub fn window_closed_line(package: &str, pid: u32) -> String {
+    format!("window-closed {package} {pid}\n")
+}
+
+/// The answer to an input-channel request: the handle value in the system
+/// server.
+pub fn input_channel_line(token: u64, handle: Option<u64>) -> String {
+    match handle {
+        Some(h) => format!("input-channel {token} {h}\n"),
+        None => format!("input-channel {token} -\n"),
+    }
+}
+
 /// The control line describing the monitor a package's task window is on.
 pub fn task_display_line(package: &str, d: &TaskDisplay) -> String {
     format!(
@@ -372,13 +482,6 @@ pub type NotificationHandler = Box<dyn Fn(andruna_ipc::EventKind) + Send + Sync>
 /// ms): shown as Android's toast bubble over the app's window (ADR 0096).
 pub type ToastHandler = Box<dyn Fn(&str, String, u32) + Send + Sync>;
 
-/// The control line passing the broker channel: the value of the pipe end
-/// sysd duplicated into the system server, which opens it as
-/// `/dev/andruna-handle/<handle>` (ADR 0089).
-pub fn broker_line(handle: u64) -> String {
-    format!("broker {handle}\n")
-}
-
 /// A resumed activity, as the system server reported it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resumed {
@@ -394,6 +497,9 @@ struct State {
     closed: bool,
     resumed: HashMap<String, Resumed>,
     failed: HashMap<String, String>,
+    /// When a window of each package first finished drawing (since its
+    /// last launch).
+    drawn: HashMap<String, Instant>,
     /// Configuration deliveries per package: (relaunch, changes).
     configured: HashMap<String, Vec<(bool, u32)>>,
 }
@@ -405,6 +511,7 @@ pub struct SystemServer {
     changed: Condvar,
     /// Missing-function reports go here (package, entries).
     on_missing: crate::apps::MissingSink,
+    requests: Mutex<Option<RequestHandler>>,
     /// Activity window attributes go here (the task windows).
     on_activity: Mutex<Option<ActivityHandler>>,
     /// Notifications go here (the event stream).
@@ -420,6 +527,7 @@ impl SystemServer {
             state: Mutex::default(),
             changed: Condvar::new(),
             on_missing,
+            requests: Mutex::new(None),
             on_activity: Mutex::new(None),
             on_notification: Mutex::new(None),
             on_toast: Mutex::new(None),
@@ -443,13 +551,40 @@ impl SystemServer {
         r
     }
 
+    /// Who handles the system server's requests (without one, they are
+    /// answered as failed).
+    pub fn set_request_handler(&self, h: Option<RequestHandler>) {
+        *self.requests.lock().unwrap_or_else(|e| e.into_inner()) = h;
+    }
+
     /// Handles one line of the system server's standard output.
     pub fn on_line(&self, line: &str) {
         let Some(r) = parse_reply(line) else {
             return;
         };
+        if let Reply::InputChannel { token, package } = r {
+            let h = self
+                .requests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            match h {
+                Some(h) => h(Request::InputChannel { token, package }),
+                None => {
+                    let _ = self.input_channel_reply(token, None);
+                }
+            }
+            return;
+        }
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         match r {
+            Reply::InputChannel { .. } => unreachable!("handled above"),
+            Reply::Drawn { package } => {
+                if let std::collections::hash_map::Entry::Vacant(e) = s.drawn.entry(package) {
+                    crate::info!("window_drawn", package = e.key());
+                    e.insert(Instant::now());
+                }
+            }
             Reply::Ready => {
                 crate::info!("system_server_ready");
                 s.ready = true;
@@ -678,8 +813,46 @@ impl SystemServer {
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             s.resumed.remove(package);
             s.failed.remove(package);
+            s.drawn.remove(package);
         }
         self.send(&launch_line(seq, package, uid, activity))
+    }
+
+    /// Tells the window service about the package's task window (after
+    /// its surface was handed to the app, and after each change).
+    pub fn window(&self, package: &str, pid: u32, w: &WindowInfo) -> io::Result<()> {
+        self.send(&window_line(package, pid, w))
+    }
+
+    /// Tells the window service that the package's task window is gone.
+    pub fn window_closed(&self, package: &str, pid: u32) -> io::Result<()> {
+        self.send(&window_closed_line(package, pid))
+    }
+
+    /// Answers an input-channel request.
+    pub fn input_channel_reply(&self, token: u64, handle: Option<u64>) -> io::Result<()> {
+        self.send(&input_channel_line(token, handle))
+    }
+
+    /// Waits until a window of `package` finished drawing since its last
+    /// launch; `None` on timeout or when the system server ended.
+    pub fn wait_drawn(&self, package: &str, timeout: Duration) -> Option<Instant> {
+        let end = Instant::now() + timeout;
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(t) = s.drawn.get(package) {
+                return Some(*t);
+            }
+            if s.closed {
+                return None;
+            }
+            let left = end.checked_duration_since(Instant::now())?;
+            s = self
+                .changed
+                .wait_timeout(s, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
     }
 
     /// Waits until the system server delivered more than `seen` window
@@ -791,7 +964,24 @@ mod tests {
                 calls: 3
             })
         );
+        assert_eq!(
+            parse_reply("@andruna drawn com.example.app"),
+            Some(Reply::Drawn {
+                package: "com.example.app".into()
+            })
+        );
+        assert_eq!(
+            parse_reply("@andruna input-channel 7 com.example.app"),
+            Some(Reply::InputChannel {
+                token: 7,
+                package: "com.example.app".into()
+            })
+        );
         for bad in [
+            "@andruna drawn",
+            "@andruna drawn a b",
+            "@andruna input-channel x com.example.app",
+            "@andruna input-channel 7",
             "ready",
             "@andruna",
             "@andruna bogus",
@@ -819,6 +1009,122 @@ mod tests {
             "package com.example.app 10001 android.permission.INTERNET\n"
         );
         assert_eq!(package_line("a.b", 1, &[]), "package a.b 1 -\n");
+        let w = WindowInfo {
+            surface: 5,
+            left: 0,
+            top: 0,
+            width: 1600,
+            height: 1000,
+            density: 240,
+            caption: 48,
+        };
+        assert_eq!(
+            window_line("com.example.app", 42, &w),
+            "window com.example.app 42 5 0 0 1600 1000 240 48\n"
+        );
+        assert_eq!(
+            window_closed_line("com.example.app", 42),
+            "window-closed com.example.app 42\n"
+        );
+        assert_eq!(input_channel_line(3, Some(41)), "input-channel 3 41\n");
+        assert_eq!(input_channel_line(3, None), "input-channel 3 -\n");
+    }
+
+    #[test]
+    fn window_info_from_a_layout() {
+        use andruna_compositor::config::{ActivitySpec, DeviceTraits, WindowMetrics, compute};
+        use andruna_compositor::geom::Rect;
+        let m = WindowMetrics {
+            client: Rect::new(100, 50, 1700, 1050),
+            display: Rect::new(0, 0, 2880, 1800),
+            dpi: 144,
+            caption_px: 48,
+        };
+        let l = compute(&m, &ActivitySpec::default(), None, &DeviceTraits::default());
+        let w = WindowInfo::from_layout(9, &l);
+        assert_eq!(
+            w,
+            WindowInfo {
+                surface: 9,
+                left: 100,
+                top: 50,
+                width: 1600,
+                height: 1000,
+                density: 240,
+                caption: 48,
+            }
+        );
+    }
+
+    #[test]
+    fn requests_and_drawn() {
+        let (r, w) = io::pipe().unwrap();
+        let s = Arc::new(
+            SystemServer::new(
+                File::from(std::os::windows::io::OwnedHandle::from(w)),
+                Arc::new(|_: &str, _: &[(String, u64)]| {}),
+            )
+            .unwrap(),
+        );
+        let mut reader = io::BufReader::new(r);
+        let next = |reader: &mut io::BufReader<io::PipeReader>| {
+            let mut line = String::new();
+            io::BufRead::read_line(reader, &mut line).unwrap();
+            line
+        };
+        next(&mut reader);
+        next(&mut reader);
+        // Without a handler a request is answered as failed.
+        s.on_line("@andruna input-channel 4 com.example.app");
+        assert_eq!(next(&mut reader), "input-channel 4 -\n");
+        let seen: Arc<Mutex<Vec<Request>>> = Arc::default();
+        let v = seen.clone();
+        s.set_request_handler(Some(Arc::new(move |r| v.lock().unwrap().push(r))));
+        s.on_line("@andruna input-channel 5 com.example.app");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![Request::InputChannel {
+                token: 5,
+                package: "com.example.app".into()
+            }]
+        );
+        s.input_channel_reply(5, Some(33)).unwrap();
+        assert_eq!(next(&mut reader), "input-channel 5 33\n");
+        let w = WindowInfo {
+            surface: 2,
+            left: 1,
+            top: 2,
+            width: 3,
+            height: 4,
+            density: 160,
+            caption: 32,
+        };
+        s.window("com.example.app", 8, &w).unwrap();
+        assert_eq!(
+            next(&mut reader),
+            "window com.example.app 8 2 1 2 3 4 160 32\n"
+        );
+        s.window_closed("com.example.app", 8).unwrap();
+        assert_eq!(next(&mut reader), "window-closed com.example.app 8\n");
+        assert!(
+            s.wait_drawn("com.example.app", Duration::from_millis(10))
+                .is_none()
+        );
+        s.on_line("@andruna drawn com.example.app");
+        let first = s
+            .wait_drawn("com.example.app", Duration::from_secs(1))
+            .unwrap();
+        s.on_line("@andruna drawn com.example.app");
+        assert_eq!(
+            s.wait_drawn("com.example.app", Duration::from_secs(1)),
+            Some(first)
+        );
+        // A new launch waits for a new first draw.
+        s.launch(1, "com.example.app", 10_001, None).unwrap();
+        assert!(
+            s.wait_drawn("com.example.app", Duration::from_millis(10))
+                .is_none()
+        );
     }
 
     #[test]
