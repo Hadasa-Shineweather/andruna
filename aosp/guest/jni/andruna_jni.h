@@ -1,0 +1,39 @@
+// Andruna: registrations of framework natives whose AOSP JNI sources need
+// libraries Andruna does not build (aosp/guest/jni). Force-included into
+// AndroidRuntime.cpp, whose registration table (andruna_reg_jni.inc) names
+// them. Each answers as the device without the feature does: tracing
+// disabled, no sensors, no performance hints, no fs-verity, no incremental
+// file system. Natives of these classes that are not listed stay
+// unregistered and throw UnsatisfiedLinkError.
+
+#pragma once
+
+#include <android/log.h>
+#include <jni.h>
+
+// Registers `methods` on `cls`. A class or method the framework jar does
+// not have (it changed under the table) is logged and left out instead of
+// ending the process: these classes are optional features.
+inline int andrunaRegisterNatives(JNIEnv* env, const char* cls, const JNINativeMethod* methods,
+                                  int count) {
+    jclass c = env->FindClass(cls);
+    if (c == nullptr) {
+        env->ExceptionClear();
+        __android_log_print(ANDROID_LOG_WARN, "AndrunaJni", "%s not found; natives not registered",
+                            cls);
+        return 0;
+    }
+    if (env->RegisterNatives(c, methods, count) < 0) {
+        env->ExceptionClear();
+        __android_log_print(ANDROID_LOG_WARN, "AndrunaJni", "%s: RegisterNatives failed", cls);
+    }
+    env->DeleteLocalRef(c);
+    return 0;
+}
+
+// perfetto_sdk_disabled.cpp
+int register_andruna_perfetto_sdk(JNIEnv* env);
+// debug_partial.cpp
+int register_andruna_os_Debug(JNIEnv* env);
+// features_unavailable.cpp
+int register_andruna_features_unavailable(JNIEnv* env);

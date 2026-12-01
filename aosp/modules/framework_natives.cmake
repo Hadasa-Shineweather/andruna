@@ -129,6 +129,23 @@ foreach(i RANGE 0 ${_last} 2)
   list(APPEND _srcs "${_jni}/${_s}")
   string(APPEND _reg "        REG_JNI(${_r}),\n")
 endforeach()
+# Natives whose AOSP sources need what Andruna does not build, answering as
+# a device without the feature (aosp/guest/jni/andruna_jni.h).
+set(_aj "${CMAKE_CURRENT_LIST_DIR}/../guest/jni")
+set(ANDRUNA_LOCAL_JNI
+  "perfetto_sdk_disabled.cpp"   register_andruna_perfetto_sdk
+  "debug_partial.cpp"           register_andruna_os_Debug
+  "features_unavailable.cpp"    register_andruna_features_unavailable
+)
+list(LENGTH ANDRUNA_LOCAL_JNI _n)
+math(EXPR _last "${_n} - 1")
+foreach(i RANGE 0 ${_last} 2)
+  math(EXPR j "${i} + 1")
+  list(GET ANDRUNA_LOCAL_JNI ${i} _s)
+  list(GET ANDRUNA_LOCAL_JNI ${j} _r)
+  list(APPEND _srcs "${_aj}/${_s}")
+  string(APPEND _reg "        REG_JNI(${_r}),\n")
+endforeach()
 file(WRITE "${_inc}/andruna_reg_jni.inc.tmp" "${_reg}")
 configure_file("${_inc}/andruna_reg_jni.inc.tmp" "${_inc}/andruna_reg_jni.inc" COPYONLY)
 
@@ -148,11 +165,11 @@ add_library(libandroid_runtime_jni STATIC
   "${AOSP}/frameworks/native/libs/graphicsenv/GraphicsEnv.cpp"
   "${AOSP}/frameworks/native/libs/graphicsenv/IGpuService.cpp")
 set_source_files_properties("${_jni}/AndroidRuntime.cpp" PROPERTIES COMPILE_OPTIONS
-  "-include;${CMAKE_CURRENT_LIST_DIR}/../guest/graphics/graphics_jni_loader.h")
+  "-include;${CMAKE_CURRENT_LIST_DIR}/../guest/graphics/graphics_jni_loader.h;-include;${_aj}/andruna_jni.h")
 aconfig_cc_library(android_core_jni_flags_lib "${_jni}/flags.aconfig")
 target_include_directories(libandroid_runtime_jni PUBLIC "${_jni}" "${_jni}/include")
 target_include_directories(libandroid_runtime_jni PRIVATE
-  "${_inc}"
+  "${_inc}" "${_aj}"
   "${AOSP}/frameworks/native/libs/tracing_perfetto/include"
   "${AOSP}/frameworks/native/libs/graphicsenv/include"
   "${AOSP}/art/libnativeloader/include"
