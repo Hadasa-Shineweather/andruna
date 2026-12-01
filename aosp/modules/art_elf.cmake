@@ -169,10 +169,11 @@ target_link_libraries(libnativebridge PUBLIC aosp_android libbase liblog
 target_link_libraries(libnativebridge PRIVATE art_defaults)
 target_include_directories(libnativebridge PRIVATE "${AOSP}/bionic/libc/platform" "${AOSP}/bionic/libdl/include_private")
 
-# The host variant of libnativeloader (plain dlopen of the library path, no
-# linker namespaces): Andruna's linker has no namespaces yet.
+# The host variant of libnativeloader (no linker configuration, APEX or
+# partition lists), with Andruna's class loader namespaces on its linker
+# (nativeloader_andruna.cpp, patches/art/0006, ADR 0112).
 add_library(libnativeloader STATIC "${_art}/libnativeloader/native_loader.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/overlay/art-gen/src/nativeloader_no_namespaces.cpp")
+  "${CMAKE_CURRENT_SOURCE_DIR}/overlay/art-gen/src/nativeloader_andruna.cpp")
 target_include_directories(libnativeloader PUBLIC "${_art}/libnativeloader/include")
 target_link_libraries(libnativeloader PUBLIC aosp_android libbase liblog
   libnativebridge libnativehelper_headers libmodules_utils_build)

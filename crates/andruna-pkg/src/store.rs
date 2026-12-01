@@ -495,7 +495,7 @@ impl Store {
         if let Some(abi) = &set.abi
             && set.base.manifest.extract_native_libs
         {
-            let dir = staging.join("lib").join(abi);
+            let dir = staging.join("lib").join(apk::instruction_set(abi));
             for a in set.all() {
                 extract_libs(&a.path, abi, &dir)?;
             }
