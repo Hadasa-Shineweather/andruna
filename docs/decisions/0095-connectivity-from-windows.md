@@ -36,6 +36,12 @@ separate Android network stack (sockets go through Windows, ADR 0065).
   - There is no proxy: `getProxyForNetwork` returns null.
   - Without a network, `getActiveNetwork` and `getActiveNetworkInfo`
     return null, as on Android.
+- `libframework-connectivity-jni.so` (NetworkUtils' natives, Andruna's own,
+  no netd) knows the same single network: binding the process, its DNS or
+  a socket to it or to none succeeds and changes nothing, since every
+  socket uses Windows' default route; binding to another network fails
+  with ENONET. Per-network DNS queries, eBPF socket filters, TCP repair
+  windows and socket cookies fail as unsupported.
 - The state is the one at the system server's start. Network callbacks
   (`requestNetwork`, `listenForNetwork`) and changes while apps run are
   Android's unsupported path for now.
