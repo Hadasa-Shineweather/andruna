@@ -68,6 +68,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     /** Providers app processes published, by authority. */
     private final ArrayMap<String, ContentProviderHolder> mPublished = new ArrayMap<>();
     private final IntentSenders mIntentSenders = new IntentSenders();
+    private AppServices mAppServices;
 
     public ActivityManagerService(Control control, Packages packages,
             ActivityTaskManagerService atm, SettingsProvider settings) {
@@ -208,11 +209,34 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             // expediteActivityLaunchOnColdStart: both are one-way calls to
             // the same thread, delivered in order.
             mAtm.launch(app, target, pid, uid);
+            if (mAppServices != null) {
+                mAppServices.attached(l.packageName, uid, pid, app);
+            }
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
     }
 
+    /** The attached processes and the services bound in them. */
+    public void setAppServices(AppServices services) {
+        mAppServices = services;
+    }
+
+    @Override
+    public void publishService(IBinder token, IBinder bindToken, IBinder service) {
+        if (mAppServices != null) {
+            mAppServices.published(token, bindToken, service);
+        }
+    }
+
+    @Override
+    public void serviceDoneExecuting(IBinder token, int type, int startId, int res) {
+        // The app finished a service callback; there is no ANR timer to stop.
+    }
+
+    @Override
+    public void unbindFinished(IBinder token, IBinder bindToken) {
+    }
     @Override
     public void finishAttachApplication(long startSeq, long timestampApplicationOnCreateNs) {
         // ActivityThread calls this after Application.onCreate returned

@@ -54,6 +54,9 @@ public final class SystemServer {
         s.put(ActivityTaskManagerService.NAME, atm);
         ActivityManagerService am =
                 new ActivityManagerService(control, packages, atm, new SettingsProvider());
+        AppServices appServices = new AppServices(packages);
+        am.setAppServices(appServices);
+        s.put(JobSchedulerService.NAME, new JobSchedulerService(control, packages, appServices));
         am.addProvider(new BrokerProvider(BrokerCodec.DOCUMENTS_AUTHORITY, control));
         am.addProvider(new BrokerProvider(BrokerCodec.CLIPBOARD_AUTHORITY, control));
         s.put(ActivityManagerService.NAME, am);

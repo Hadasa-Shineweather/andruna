@@ -274,6 +274,26 @@ public final class Packages {
         return null;
     }
 
+    /** The service of {@code component}, with Andruna's paths, or null. */
+    public android.content.pm.ServiceInfo serviceInfo(ComponentName component, int flags) {
+        PackageParser.Package p = get(component.getPackageName());
+        if (p == null) {
+            return null;
+        }
+        for (PackageParser.Service s : p.services) {
+            if (s.info.name.equals(component.getClassName())) {
+                android.content.pm.ServiceInfo si = PackageParser.generateServiceInfo(s, flags,
+                        FrameworkPackageUserState.DEFAULT, USER);
+                if (si == null) {
+                    return null;
+                }
+                si = new android.content.pm.ServiceInfo(si);
+                si.applicationInfo = applicationInfo(component.getPackageName(), flags);
+                return si;
+            }
+        }
+        return null;
+    }
     /** The provider of {@code component}, or null. */
     public ProviderInfo providerInfo(ComponentName component, int flags) {
         PackageParser.Package p = get(component.getPackageName());
