@@ -26,13 +26,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   storage state), so jobs with those constraints wait for their deadline.
   Content-trigger jobs and user-initiated jobs are not supported. Proper:
   sysd reports power and storage state; jobs persisted; processes started
-  for jobs. (p3-app-sweep-headless)- **Starting activities** - `startActivity` starts activities of the
+  for jobs. (p3-app-sweep-headless)
+- **Starting activities** - `startActivity` starts activities of the
   caller's own package only (component or intent filter, first match),
   in the same task window; the source activity is paused but not stopped
   and resumes when the new one finishes. Activities of other packages,
   choosers, launch modes, task flags and the back stack are not
   implemented. Proper: a task and back stack model with launch modes and
-  cross-package starts through sysd. (p3-app-sweep-headless)- **Statsd** - `libstats_jni` drops every atom. Proper: decide whether
+  cross-package starts through sysd. (p3-app-sweep-headless)
+- **Statsd** - `libstats_jni` drops every atom. Proper: decide whether
   metrics are ever collected locally (privacy review first). (startup audit)
 - **android.os.Debug** - `dumpNativeHeap`, `dumpNativeMallocInfo`,
   `getUnreachableMemory` unregistered; dmabuf, GPU and Binder transaction
