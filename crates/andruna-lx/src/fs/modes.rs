@@ -48,16 +48,15 @@ pub(crate) fn set_created(h: &OwnedHandle, mode: u32) {
     let _ = ea::write_mode(h.raw(), mode);
 }
 
-/// Stores `perm` on the open file `h`, keeping the stored file type of a
-/// special file.
-fn store(h: windows::Win32::Foundation::HANDLE, perm: u32, info: &os::Info) -> SysResult<()> {
+/// The mode to store for `perm` on a file described by `info`, keeping
+/// the stored file type of a special file.
+fn stored_mode(perm: u32, info: &os::Info) -> u32 {
     let kind = match info.mode {
         Some(m) if m & S_IFMT == S_IFSOCK => S_IFSOCK,
         _ if info.directory => crate::linux::stat::S_IFDIR,
         _ => S_IFREG,
     };
-    let w = ea::reopen_for_ea(h)?;
-    ea::write_mode(w.raw(), kind | (perm & 0o7777))
+    kind | (perm & 0o7777)
 }
 
 /// `fchmod`.
@@ -75,7 +74,8 @@ pub fn fchmod(fd: i32, mode: u32) -> SysResult<()> {
         return Err(Errno::EPERM);
     };
     let info = os::info(h)?;
-    store(h, mode, &info)
+    let w = ea::reopen_for_ea(h)?;
+    ea::write_mode(w.raw(), stored_mode(mode, &info))
 }
 
 /// `fchmodat` / `fchmodat2`.
@@ -106,7 +106,8 @@ pub fn fchmodat(dirfd: i32, path: &[u8], mode: u32, flags: u32) -> SysResult<()>
         mode: ea::read_mode(h.raw()).or(info.mode),
         ..info
     };
-    store(h.raw(), mode, &info)
+    // `h` already has FILE_WRITE_EA.
+    ea::write_mode(h.raw(), stored_mode(mode, &info))
 }
 
 fn check_owner(uid: u32, gid: u32) -> SysResult<()> {
