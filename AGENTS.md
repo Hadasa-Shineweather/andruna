@@ -62,6 +62,20 @@ work in parallel without breaking each other or the product.
   minutes; a farm run takes 45 minutes or more to report the same compile
   error. It also fails when the stage reads a repository file its farm key
   does not list (see [aosp/README.md](aosp/README.md#checking-a-change-before-the-farm)).
+- **Iterate locally with `cargo xtask guest-dev`, merge through the farm.**
+  For a change to a guest stage's natives (`guest-dev framework`,
+  `guest-dev hwui`, also binder, input, art, tests), to framework.jar's
+  Java sources (`guest-dev framework-java`) or to the system server
+  (`guest-dev services`), rebuild only what changed in the shared
+  development tree and install it into your `out/`; then
+  `cargo xtask stage-dev` puts the rest of `out/` in order for the
+  headless, window and app-sweep tests and says which parts are local.
+  The first `guest-dev` of a stage on the machine builds it once (shared
+  by all worktrees); after that a one-file change takes a minute or two.
+  Local builds are for iteration only: before merging, run the farm on
+  your branch and test with its outputs
+  ([ADR 0103](docs/decisions/0103-local-inner-loop.md),
+  [aosp/README.md](aosp/README.md#the-local-inner-loop)).
 - **Record shortcuts.** Until the first preview ships, speed may win over
   the better design. Every such shortcut gets an entry in
   [docs/plan/quality-debt.md](docs/plan/quality-debt.md) (what was

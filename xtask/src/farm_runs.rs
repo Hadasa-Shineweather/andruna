@@ -501,7 +501,7 @@ fn short(sha: &str) -> &str {
     &sha[..12.min(sha.len())]
 }
 
-fn read_manifest(path: &Path) -> Result<Manifest> {
+pub(crate) fn read_manifest(path: &Path) -> Result<Manifest> {
     let text = fs::read_to_string(path).context(|| format!("cannot read {}", path.display()))?;
     serde_json::from_str(&text).map_err(|e| Error::msg(format!("{}: {e}", path.display())))
 }
@@ -601,12 +601,39 @@ fn install(p: &Pick, head_key: &str) -> Result<()> {
     util::remove_dir_all_if_exists(&dl)?;
     fs::create_dir_all(&dl)?;
     let started = std::time::Instant::now();
-    util::run(
-        gh().args(["run", "download", &p.run.to_string(), "-n"])
-            .arg(farm::artifact_name(stage, arch))
-            .arg("-D")
-            .arg(&dl),
-    )?;
+    // Artifacts are shared by every worktree on this machine: one download
+    // per key (ADR 0103).
+    let cached = p
+        .expected
+        .as_deref()
+        .and_then(|k| cache_dir(stage, arch, k));
+    let from_cache = match &cached {
+        Some(c) if c.join(farm::manifest_path(stage, arch)).is_file() => match copy_tree(c, &dl) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!(
+                    "warning: the download cache {} is unusable: {e}",
+                    c.display()
+                );
+                util::remove_dir_all_if_exists(&dl)?;
+                fs::create_dir_all(&dl)?;
+                false
+            }
+        },
+        _ => false,
+    };
+    let from_cache = from_cache
+        || p.expected
+            .as_deref()
+            .is_some_and(|k| from_other_checkout(stage, arch, k, &dl));
+    if !from_cache {
+        util::run(
+            gh().args(["run", "download", &p.run.to_string(), "-n"])
+                .arg(farm::artifact_name(stage, arch))
+                .arg("-D")
+                .arg(&dl),
+        )?;
+    }
     let m = read_manifest(&dl.join(farm::manifest_path(stage, arch)))?;
     if m.format != farm::FORMAT || m.stage != stage || m.arch != arch {
         return Err(Error::msg(format!(
@@ -635,6 +662,20 @@ fn install(p: &Pick, head_key: &str) -> Result<()> {
         );
     }
     verify(&dl, &m)?;
+    if !from_cache && let Some(c) = cache_dir(stage, arch, &m.key) {
+        // Filled under a temporary name, so a cache entry is complete.
+        let tmp = c.with_extension("partial");
+        let filled = util::remove_dir_all_if_exists(&tmp)
+            .and_then(|()| copy_tree(&dl, &tmp))
+            .and_then(|()| util::remove_dir_all_if_exists(&c))
+            .and_then(|()| util::rename_with_retry(&tmp, &c).map_err(Error::from));
+        if let Err(e) = filled {
+            eprintln!("warning: not cached in {}: {e}", c.display());
+            let _ = util::remove_dir_all_if_exists(&tmp);
+        } else {
+            prune_cache(stage, arch, &c);
+        }
+    }
     for r in &m.roots {
         util::remove_dir_all_if_exists(&root.join(r))?;
     }
@@ -652,13 +693,126 @@ fn install(p: &Pick, head_key: &str) -> Result<()> {
     }
     util::remove_dir_all_if_exists(&dl)?;
     println!(
-        "  {} files, {:.1} MB, built at {} (run {}), installed in {:.0} s",
+        "  {} files, {:.1} MB, built at {} (run {}), installed{} in {:.0} s",
         m.files.len(),
         m.total_size as f64 / 1e6,
         short(&m.commit),
         m.run_id,
+        if from_cache {
+            " from this machine, no download,"
+        } else {
+            ""
+        },
         started.elapsed().as_secs_f64()
     );
+    Ok(())
+}
+
+/// The machine-wide copy of a stage's artifact for one key
+/// (`out/guest-dev/farm-cache` of the main checkout), unless
+/// `ANDRUNA_FARM_CACHE=0`.
+fn cache_dir(stage: &str, arch: &str, key: &str) -> Option<PathBuf> {
+    if std::env::var("ANDRUNA_FARM_CACHE").is_ok_and(|v| v == "0") {
+        return None;
+    }
+    let home = crate::guest_dev::home().ok()?;
+    Some(
+        home.join("farm-cache")
+            .join(format!("{stage}-{arch}-{}", &key[..16.min(key.len())])),
+    )
+}
+
+/// Fills `dl` with the stage's files from another worktree (or the main
+/// checkout) of this repository that installed the same key and still has
+/// every file as its manifest lists it (size and SHA-256). True on success;
+/// `dl` is left empty otherwise.
+fn from_other_checkout(stage: &str, arch: &str, key: &str, dl: &Path) -> bool {
+    if std::env::var("ANDRUNA_FARM_CACHE").is_ok_and(|v| v == "0") {
+        return false;
+    }
+    let me = util::repo_root();
+    let Ok(list) = util::output(Command::new("git").arg("-C").arg(&me).args([
+        "worktree",
+        "list",
+        "--porcelain",
+    ])) else {
+        return false;
+    };
+    let mp = farm::manifest_path(stage, arch);
+    for wt in list.lines().filter_map(|l| l.strip_prefix("worktree ")) {
+        let wt = PathBuf::from(wt);
+        if std::path::absolute(&wt).ok() == std::path::absolute(&me).ok() {
+            continue;
+        }
+        let Ok(m) = read_manifest(&wt.join(&mp)) else {
+            continue;
+        };
+        if m.key != key {
+            continue;
+        }
+        let copied = m.files.iter().try_for_each(|f| -> Result<()> {
+            if !safe_rel(&f.path) {
+                return Err(Error::msg("unsafe path"));
+            }
+            let src = wt.join(&f.path);
+            if fs::metadata(&src)?.len() != f.size {
+                return Err(Error::msg("size differs"));
+            }
+            let dst = dl.join(&f.path);
+            fs::create_dir_all(dst.parent().expect("below out/"))?;
+            fs::copy(&src, &dst)?;
+            Ok(())
+        });
+        let ok = copied.is_ok()
+            && fs::create_dir_all(dl.join(&mp).parent().expect("manifest dir")).is_ok()
+            && fs::copy(wt.join(&mp), dl.join(&mp)).is_ok()
+            && verify(dl, &m).is_ok();
+        if ok {
+            println!(
+                "  same key installed in {}; copied and verified",
+                wt.display()
+            );
+            return true;
+        }
+        let _ = util::remove_dir_all_if_exists(dl);
+        let _ = fs::create_dir_all(dl);
+    }
+    false
+}
+
+/// Keeps the two newest cache entries of a stage and arch.
+fn prune_cache(stage: &str, arch: &str, keep: &Path) {
+    let Some(dir) = keep.parent() else {
+        return;
+    };
+    let prefix = format!("{stage}-{arch}-");
+    let mut entries: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            n.starts_with(&prefix) && n.len() == prefix.len() + 16
+        })
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    entries.sort();
+    entries.reverse();
+    for (_, p) in entries.into_iter().skip(2) {
+        if p != keep {
+            let _ = util::remove_dir_all_if_exists(&p);
+        }
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    let mut files = Vec::new();
+    walk_rel(from, from, &mut files)?;
+    for rel in files {
+        let dst = to.join(&rel);
+        fs::create_dir_all(dst.parent().expect("below the tree"))?;
+        fs::copy(from.join(&rel), &dst).context(|| format!("copying {rel}"))?;
+    }
     Ok(())
 }
 
