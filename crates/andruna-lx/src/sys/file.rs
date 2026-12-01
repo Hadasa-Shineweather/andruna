@@ -163,6 +163,7 @@ pub fn reopen_with(
         ExtendedFileIdType, FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0, OpenFileById, ReOpenFile,
     };
     let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    let mut by_id = None;
     if let Ok(id) = query::<FILE_ID_INFO>(h, FileIdInfo) {
         let desc = FILE_ID_DESCRIPTOR {
             dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32,
@@ -176,16 +177,19 @@ pub fn reopen_with(
         // by the result.
         match unsafe { OpenFileById(h, &desc, access, share, None, flags) } {
             Ok(n) => return Ok(OwnedHandle::from_raw(n)),
-            // An access the file's ACL refuses: the answer either way.
-            Err(e) if e.code() == wf::E_ACCESSDENIED => return Err(Errno::from(e)),
-            // A volume without (extended) file ids: try ReOpenFile.
-            Err(_) => {}
+            Err(e) => by_id = Some(Errno::from(e)),
         }
     }
+    // ReOpenFile succeeds wherever it did before files were reopened by
+    // id (outside an AppContainer, or a volume without file ids); when
+    // both fail, the error of the open by id is the one that applies
+    // inside a container.
     // SAFETY: `h` is a live file handle; the new handle is owned by the
     // result.
-    let n = unsafe { ReOpenFile(h, access, share, flags) }.map_err(Errno::from)?;
-    Ok(OwnedHandle::from_raw(n))
+    match unsafe { ReOpenFile(h, access, share, flags) } {
+        Ok(n) => Ok(OwnedHandle::from_raw(n)),
+        Err(e) => Err(by_id.unwrap_or_else(|| Errno::from(e))),
+    }
 }
 
 /// Metadata of an open file.
