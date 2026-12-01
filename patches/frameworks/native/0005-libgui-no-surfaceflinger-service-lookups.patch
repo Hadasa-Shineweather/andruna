@@ -1,0 +1,94 @@
+libgui: no SurfaceFlinger service lookups.
+
+Under ANDRUNA there is no SurfaceFlinger (docs/decisions/0085), so
+ComposerService and ComposerServiceAIDL waited for its service forever
+and blocked any thread that asked: after an app's first frame one still
+did. Both now answer null at once, as for a service that cannot be
+reached, and log the first lookup from each caller with the caller's
+symbol and the thread's name, so a path that still asks for
+SurfaceFlinger names itself instead of hanging.
+--- a/libs/gui/SurfaceComposerClient.cpp
++++ b/libs/gui/SurfaceComposerClient.cpp
+@@ -17,6 +17,12 @@
+ #define LOG_TAG "SurfaceComposerClient"
+ 
+ #include <semaphore.h>
++#if defined(ANDRUNA)
++#include <dlfcn.h>
++#include <sys/prctl.h>
++#include <mutex>
++#include <set>
++#endif
+ #include <stdint.h>
+ #include <sys/types.h>
+ #include <algorithm>
+@@ -103,12 +109,37 @@
+ 
+ const std::string SurfaceComposerClient::kEmpty{};
+ 
++#if defined(ANDRUNA)
++// Andruna has no SurfaceFlinger (docs/decisions/0085): looking its service
++// up would wait for it forever. Both composer services answer null at once,
++// as for a service that cannot be reached; the first lookup from each caller
++// is logged with the caller and the thread, so a path that still asks for
++// SurfaceFlinger names itself.
++static void andrunaNoSurfaceFlinger(const char* service, void* caller) {
++    static std::mutex lock;
++    static std::set<void*> seen;
++    {
++        std::lock_guard<std::mutex> l(lock);
++        if (!seen.insert(caller).second) return;
++    }
++    Dl_info info{};
++    const char* symbol = dladdr(caller, &info) && info.dli_sname ? info.dli_sname : "?";
++    char thread[17] = {};
++    prctl(PR_GET_NAME, thread, 0, 0, 0);
++    ALOGW("%s asked for by %s (thread %s): Andruna has no SurfaceFlinger", service, symbol,
++          thread);
++}
++#endif
++
+ ComposerService::ComposerService() : Singleton<ComposerService>() {
+     Mutex::Autolock _l(mLock);
+     connectLocked();
+ }
+ 
+ bool ComposerService::connectLocked() {
++#if defined(ANDRUNA)
++    return false;
++#endif
+     const String16 name("SurfaceFlinger");
+     mComposerService = waitForService<ISurfaceComposer>(name);
+     if (mComposerService == nullptr) {
+@@ -133,6 +164,10 @@
+ }
+ 
+ /*static*/ sp<ISurfaceComposer> ComposerService::getComposerService() {
++#if defined(ANDRUNA)
++    andrunaNoSurfaceFlinger("SurfaceFlinger", __builtin_return_address(0));
++    return nullptr;
++#endif
+     ComposerService& instance = ComposerService::getInstance();
+     Mutex::Autolock _l(instance.mLock);
+     if (instance.mComposerService == nullptr) {
+@@ -155,6 +190,9 @@
+ }
+ 
+ bool ComposerServiceAIDL::connectLocked() {
++#if defined(ANDRUNA)
++    return false;
++#endif
+     const String16 name("SurfaceFlingerAIDL");
+     mComposerService = waitForService<gui::ISurfaceComposer>(name);
+     if (mComposerService == nullptr) {
+@@ -179,6 +217,10 @@
+ }
+ 
+ /*static*/ sp<gui::ISurfaceComposer> ComposerServiceAIDL::getComposerService() {
++#if defined(ANDRUNA)
++    andrunaNoSurfaceFlinger("SurfaceFlingerAIDL", __builtin_return_address(0));
++    return nullptr;
++#endif
+     ComposerServiceAIDL& instance = ComposerServiceAIDL::getInstance();
+     std::scoped_lock lock(instance.mMutex);
+     if (instance.mComposerService == nullptr) {
