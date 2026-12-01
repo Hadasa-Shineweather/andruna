@@ -65,6 +65,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "andruna-keystore"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "andruna-launch"
 version = "0.1.0"
 dependencies = [
@@ -126,6 +133,7 @@ dependencies = [
  "andruna-binder",
  "andruna-compositor",
  "andruna-ipc",
+ "andruna-keystore",
  "andruna-lx",
  "andruna-pkg",
  "andruna-seqpacket",
