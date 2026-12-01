@@ -5,7 +5,9 @@ import android.app.IActivityClientController;
 import android.app.IActivityTaskManager;
 import android.app.IApplicationThread;
 import android.app.ProfilerInfo;
+import android.app.ResultInfo;
 import android.app.servertransaction.ActivityConfigurationChangeItem;
+import android.app.servertransaction.ActivityResultItem;
 import android.app.servertransaction.ActivityRelaunchItem;
 import android.app.servertransaction.ClientTransaction;
 import android.app.servertransaction.ConfigurationChangeItem;
@@ -54,8 +56,11 @@ import java.util.Map;
  * onConfigurationChanged or a relaunch per {@link ConfigChanges}.
  *
  * <p>Implemented: getActivityClientController, startActivity for the
- * Storage Access Framework's pickers ({@link Pickers}). Other intents of
- * startActivity are not started yet: the caller gets
+ * Storage Access Framework's pickers ({@link Pickers}) and for activities of
+ * the caller's own package (resolved by component or intent filter; the
+ * caller's activity pauses and is resumed, with the result, when the new
+ * one finishes). Other intents of startActivity are not started yet: the
+ * caller gets
  * {@code START_INTENT_NOT_RESOLVED} (ActivityNotFoundException) and the
  * call is counted. The activity of an app sysd started is launched when
  * the process attaches ({@link ActivityManagerService}). Other methods:
@@ -82,6 +87,12 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         Configuration override;
         /** The size buckets the app reported (reportSizeConfigurations). */
         SizeConfigurationBuckets buckets;
+        /** The activity that started this one and was paused for it. */
+        ActivityRecord source;
+        /** Where a result goes (startActivityForResult), or null. */
+        ActivityRecord resultTo;
+        String resultWho;
+        int requestCode = -1;
 
         ActivityRecord(ComponentName component, ActivityInfo info, int pid, int uid,
                 IApplicationThread app) {
@@ -106,6 +117,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private final Coverage mCoverage;
     private final Control mControl;
     private Pickers mPickers;
+    private Packages mPackages;
 
     public ActivityTaskManagerService(Control control) {
         super(Permissions.Enforcer.INSTANCE);
@@ -132,6 +144,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         return super.onTransact(code, data, reply, flags);
     }
 
+    /** Where startActivity resolves activities. */
+    void setPackages(Packages packages) {
+        mPackages = packages;
+    }
+
     /** Answers the pickers' intents with sysd's file dialog. */
     void setPickers(Pickers pickers) {
         mPickers = pickers;
@@ -146,9 +163,81 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             return mPickers.start(callingPackage, intent, resolvedType, resultTo, resultWho,
                     requestCode);
         }
-        Missing.count(Binder.getCallingUid(), NAME + ".startActivity");
-        Slog.w(TAG, "startActivity " + intent + " from " + callingPackage + ": not started");
-        return ActivityManager.START_INTENT_NOT_RESOLVED;
+        int uid = Binder.getCallingUid();
+        ActivityRecord source = caller != null ? sourceOf(caller, resultTo, uid) : null;
+        ActivityInfo target = source != null && mPackages != null
+                ? mPackages.resolveActivity(source.component.getPackageName(), intent) : null;
+        if (target == null) {
+            // Activities of other packages (another app's process, a chooser)
+            // are not started yet.
+            Missing.count(uid, NAME + ".startActivity");
+            Slog.w(TAG, "startActivity " + intent + " from " + callingPackage + ": not started");
+            return ActivityManager.START_INTENT_NOT_RESOLVED;
+        }
+        ActivityRecord result = resultTo != null && requestCode >= 0 ? record(resultTo) : null;
+        long ident = Binder.clearCallingIdentity();
+        try {
+            // As ActivityTaskSupervisor does within one task: the current
+            // activity pauses, then the new one is launched and resumed.
+            ClientTransaction pause = new ClientTransaction(source.app);
+            pause.addTransactionItem(new PauseActivityItem(source.token, false /* finished */,
+                    true /* userLeaving */, false /* dontReport */, false /* autoEnteringPip */));
+            source.app.scheduleTransaction(pause);
+            Intent launched = new Intent(intent);
+            launched.setComponent(new ComponentName(target.packageName, target.name));
+            launch(source.app, target, source.pid, source.uid, launched, source,
+                    result, resultWho, requestCode);
+        } catch (RemoteException e) {
+            Slog.w(TAG, "cannot start " + intent, e);
+            return ActivityManager.START_CANCELED;
+        } finally {
+            Binder.restoreCallingIdentity(ident);
+        }
+        return ActivityManager.START_SUCCESS;
+    }
+
+    /**
+     * The calling app's activity a start comes from: {@code resultTo} when
+     * it is one of the caller's, else the caller's resumed activity.
+     */
+    private synchronized ActivityRecord sourceOf(IApplicationThread caller, IBinder resultTo,
+            int uid) {
+        ActivityRecord r = resultTo != null ? mActivities.get(resultTo) : null;
+        if (r != null && r.uid == uid) {
+            return r;
+        }
+        ActivityRecord any = null;
+        for (ActivityRecord a : mActivities.values()) {
+            if (a.uid == uid && a.app.asBinder() == caller.asBinder()) {
+                if ("resumed".equals(a.state)) {
+                    return a;
+                }
+                if (!"finishing".equals(a.state) && !"destroyed".equals(a.state)) {
+                    any = a;
+                }
+            }
+        }
+        return any;
+    }
+
+    /**
+     * {@code r} finished: its result goes to the activity it belongs to
+     * (startActivityForResult), and the activity it was started from is
+     * resumed again.
+     */
+    void finished(ActivityRecord r, int resultCode, Intent resultData) throws RemoteException {
+        ActivityRecord back = r.source;
+        if (back == null || "finishing".equals(back.state) || "destroyed".equals(back.state)) {
+            return;
+        }
+        ClientTransaction t = new ClientTransaction(back.app);
+        if (r.resultTo == back) {
+            t.addTransactionItem(new ActivityResultItem(back.token, java.util.List.of(
+                    new ResultInfo(r.resultWho, r.requestCode, resultCode, resultData))));
+        }
+        t.addTransactionItem(new ResumeActivityItem(back.token, false /* isForward */,
+                false /* shouldSendCompatFakeFocus */));
+        back.app.scheduleTransaction(t);
     }
 
     @Override
@@ -225,8 +314,57 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      */
     public void launch(IApplicationThread app, ActivityInfo info, int pid, int uid)
             throws RemoteException {
+        Intent intent = new Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setComponent(new ComponentName(info.packageName, info.name))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        launch(app, info, pid, uid, intent, null, null, null, -1);
+    }
+
+    /**
+     * Starts {@code info} with a pending intent's {@code intent} (ADR 0104)
+     * in its package's attached process, as the own-package startActivity
+     * does: the process's resumed activity, if any, pauses and is the new
+     * activity's source (resumed again when it finishes).
+     */
+    public void startPending(IApplicationThread app, ActivityInfo info, int pid, int uid,
+            Intent intent) throws RemoteException {
+        ActivityRecord source = null;
+        synchronized (this) {
+            for (ActivityRecord a : mActivities.values()) {
+                if (a.app.asBinder() == app.asBinder() && "resumed".equals(a.state)) {
+                    source = a;
+                    break;
+                }
+            }
+        }
+        if (source != null) {
+            ClientTransaction pause = new ClientTransaction(source.app);
+            pause.addTransactionItem(new PauseActivityItem(source.token, false /* finished */,
+                    true /* userLeaving */, false /* dontReport */, false /* autoEnteringPip */));
+            source.app.scheduleTransaction(pause);
+        }
+        Intent launched = new Intent(intent)
+                .setComponent(new ComponentName(info.packageName, info.name))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        launch(app, info, pid, uid, launched, source, null, null, -1);
+    }
+
+    /**
+     * Launches {@code info} with {@code intent}; {@code source} is the
+     * activity it was started from (paused for it), {@code resultTo} the
+     * one its result goes to. A process attaching for a pending intent's
+     * activity (ADR 0104) gets that intent through {@code intent}.
+     */
+    void launch(IApplicationThread app, ActivityInfo info, int pid, int uid, Intent intent,
+            ActivityRecord source, ActivityRecord resultTo, String resultWho, int requestCode)
+            throws RemoteException {
         ComponentName cn = new ComponentName(info.packageName, info.name);
         ActivityRecord r = new ActivityRecord(cn, info, pid, uid, app);
+        r.source = source;
+        r.resultTo = resultTo;
+        r.resultWho = resultWho;
+        r.requestCode = requestCode;
         // The window takes the activity's attributes first, so the activity
         // starts with its window's configuration.
         int seen = mControl.taskConfigCount(info.packageName);
@@ -241,10 +379,6 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             mActivities.put(r.token, r);
             mProcessConfig.put(app.asBinder(), global);
         }
-        Intent intent = new Intent(Intent.ACTION_MAIN)
-                .addCategory(Intent.CATEGORY_LAUNCHER)
-                .setComponent(cn)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         LaunchActivityItem launch = new LaunchActivityItem(r.token, intent,
                 System.identityHashCode(r), info, global, override,
                 0 /* deviceId */, null /* referrer */, null /* voiceInteractor */,

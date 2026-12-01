@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.os.RemoteException;
 import android.util.Slog;
 
 import java.util.ArrayList;
@@ -24,17 +25,35 @@ import java.util.Objects;
  * FLAG_CANCEL_CURRENT}, {@code FLAG_UPDATE_CURRENT} and {@code
  * FLAG_ONE_SHOT} rules.
  *
- * <p>Sending one does what Andruna's activity manager can do: nothing yet
- * for activities, broadcasts and services (counted as missing functions);
- * the notification click opens the activity through sysd instead.
+ * <p>Sending one (PendingIntent.send, sendIntentSender, the alarm
+ * service) fills the sent intent into the stored one as Android's
+ * PendingIntentRecord does (not into an immutable one), cancels a one-shot
+ * one and hands it to the {@link Targets}: a broadcast is sent as its
+ * creator, an activity started (ADR 0104). Services are not started
+ * (counted as a missing function).
  */
 public final class IntentSenders {
     private static final String TAG = "AndrunaIntentSenders";
 
     private final List<Sender> mSenders = new ArrayList<>();
+    private volatile Targets mTargets;
+
+    /** Where sent pending intents go (the activity manager). */
+    public interface Targets {
+        /** Sends {@code intent} as a broadcast of the pending intent's creator. */
+        int broadcast(Sender s, Intent intent, String resolvedType, IIntentReceiver resultTo,
+                String requiredPermission);
+
+        /** Starts the activity {@code intent} names, in the creator's package. */
+        int startActivity(Sender s, Intent intent);
+    }
+
+    public void setTargets(Targets t) {
+        mTargets = t;
+    }
 
     /** One pending intent. */
-    public static final class Sender extends IIntentSender.Stub {
+    public final class Sender extends IIntentSender.Stub {
         public final int type;
         public final String packageName;
         public final int uid;
@@ -81,12 +100,72 @@ public final class IntentSenders {
         @Override
         public void send(int code, Intent intent, String resolvedType, IBinder whitelistToken,
                 IIntentReceiver finishedReceiver, String requiredPermission, Bundle options) {
-            // Nothing in Andruna's activity manager starts another app's
-            // activity, delivers a broadcast or starts a service yet.
-            Missing.count(Binder.getCallingUid(), "activity.IIntentSender.send");
-            Slog.w(TAG, "pending intent of " + packageName + " (type " + type + ") sent: "
-                    + "not delivered");
+            dispatch(code, intent, resolvedType, finishedReceiver, requiredPermission);
         }
+
+        /**
+         * Sends this pending intent with the fill-in {@code fillIn}; returns
+         * what PendingIntent.send turns into its exception
+         * ({@link ActivityManager#START_CANCELED} for a cancelled one).
+         */
+        public int dispatch(int code, Intent fillIn, String resolvedType,
+                IIntentReceiver finishedReceiver, String requiredPermission) {
+            Intent finalIntent;
+            synchronized (this) {
+                if (mCanceled) {
+                    return ActivityManager.START_CANCELED;
+                }
+                finalIntent = intent();
+                if (finalIntent == null) {
+                    return ActivityManager.START_CANCELED;
+                }
+                if (fillIn != null && (flags & PendingIntent.FLAG_IMMUTABLE) == 0) {
+                    finalIntent.fillIn(fillIn, flags);
+                } else {
+                    // Android uses the sender's resolved type only with its fill-in.
+                    resolvedType = null;
+                }
+                if ((flags & PendingIntent.FLAG_ONE_SHOT) != 0) {
+                    mCanceled = true;
+                }
+            }
+            if ((flags & PendingIntent.FLAG_ONE_SHOT) != 0) {
+                remove(this);
+            }
+            Targets t = mTargets;
+            if (t == null) {
+                return ActivityManager.START_CANCELED;
+            }
+            int r;
+            switch (type) {
+                case ActivityManager.INTENT_SENDER_BROADCAST:
+                    // The result receiver gets the broadcast's final result.
+                    return t.broadcast(this, finalIntent, resolvedType, finishedReceiver,
+                            requiredPermission);
+                case ActivityManager.INTENT_SENDER_ACTIVITY:
+                    r = t.startActivity(this, finalIntent);
+                    break;
+                default:
+                    Missing.count(Binder.getCallingUid(), "activity.IIntentSender.send");
+                    Slog.w(TAG, "pending intent of " + packageName + " (type " + type
+                            + ") sent: services are not started");
+                    r = ActivityManager.START_CANCELED;
+                    break;
+            }
+            if (finishedReceiver != null) {
+                try {
+                    finishedReceiver.performReceive(finalIntent, 0, null, null, false, false,
+                            Packages.USER);
+                } catch (RemoteException e) {
+                    Slog.w(TAG, "the finished receiver of a pending intent is gone");
+                }
+            }
+            return r;
+        }
+    }
+
+    private synchronized void remove(Sender s) {
+        mSenders.remove(s);
     }
 
     /**

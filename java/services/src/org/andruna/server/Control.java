@@ -41,6 +41,29 @@ public final class Control {
     public static final int VERSION = 1;
     public static final String REPLY_PREFIX = "@andruna ";
 
+    /** The PC's network, as Windows reports it to sysd. */
+    public static final class NetworkSpec {
+        /** {@code none}, {@code local} or {@code internet}. */
+        public final String level;
+        public final boolean metered;
+        public final boolean roaming;
+        /** {@code wifi}, {@code ethernet}, {@code other} or {@code -}. */
+        public final String transport;
+
+        NetworkSpec(String level, boolean metered, boolean roaming, String transport) {
+            this.level = level;
+            this.metered = metered;
+            this.roaming = roaming;
+            this.transport = transport;
+        }
+    }
+
+    private NetworkSpec mNetwork;
+
+    /** The network sysd reported, or null before its line. */
+    public synchronized NetworkSpec network() {
+        return mNetwork;
+    }
     /** A launch sysd announced before it started the app's process. */
     public static final class Launch {
         public final long seq;
@@ -218,7 +241,13 @@ public final class Control {
                             Integer.parseInt(w[3]), Float.parseFloat(w[4]));
                     notifyAll();
                     return true;
-                case "package": {
+                case "network":
+                    if (w.length != 5) {
+                        return false;
+                    }
+                    mNetwork = new NetworkSpec(w[1], w[2].equals("metered"),
+                            w[3].equals("roaming"), w[4]);
+                    return true;                case "package": {
                     if (w.length != 4) {
                         return false;
                     }
@@ -280,6 +309,11 @@ public final class Control {
 
     public synchronized Pkg pkg(String name) {
         return mPackages.get(name);
+    }
+
+    /** The names of the packages sysd announced. */
+    public synchronized List<String> packageNames() {
+        return new ArrayList<>(mPackages.keySet());
     }
 
     /** The packages that run as {@code uid}. */

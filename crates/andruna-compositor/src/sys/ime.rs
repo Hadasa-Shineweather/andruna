@@ -163,6 +163,18 @@ pub fn load_layout(klid: &str) -> Option<isize> {
     Some(hkl.0 as isize)
 }
 
+/// Makes `hkl` the active layout of every thread of this process, as a
+/// user's layout switch does for the foreground one (tests; a window that
+/// is not in the foreground ignores `WM_INPUTLANGCHANGEREQUEST`). The
+/// windows learn it from `WM_INPUTLANGCHANGE`.
+pub fn activate_for_process(hkl: isize) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        ActivateKeyboardLayout, HKL, KLF_SETFORPROCESS,
+    };
+    // SAFETY: no pointers; `hkl` names a loaded layout or the call fails.
+    unsafe { ActivateKeyboardLayout(HKL(hkl as *mut _), KLF_SETFORPROCESS) }.is_ok()
+}
+
 /// The active keyboard layout of this thread.
 pub fn current_layout() -> isize {
     // SAFETY: no pointers.

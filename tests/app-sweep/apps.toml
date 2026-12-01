@@ -295,28 +295,24 @@ patterns = ["networking", "lists", "text-input", "dialogs"]
 why = "A small plain-Java networking app: fetches exchange rates over HTTPS (HttpURLConnection, XML parsing), checks connectivity, shows a list with numeric input and a chooser dialog."
 
 [[app]]
-package = "com.github.muellerma.stopwatch"
-name = "Stopwatch"
-version_name = "1.7"
-version_code = 8
-license = "Apache-2.0"
-source = "https://github.com/mueller-ma/Stopwatch"
-file = "com.github.muellerma.stopwatch_8.apk"
-size = 775236
-sha256 = "f7a62d1a72457b647f4e260ea87670a64a92007e1462055826c5feb412b96b13"
-min_sdk = 24
-target_sdk = 33
+package = "omegacentauri.mobi.simplestopwatch"
+name = "Giant Stopwatch"
+version_name = "1.31"
+version_code = 31
+license = "MIT"
+source = "https://github.com/arpruss/simplestopwatch"
+file = "omegacentauri.mobi.simplestopwatch_31.apk"
+size = 172399
+sha256 = "a3634375d4455dc6dbb8f5347970f7e0362d52bc3da1a92d4f4ecf7f13a18e1f"
+min_sdk = 4
+target_sdk = 29
 abis = []
 permissions = [
-    "android.permission.FOREGROUND_SERVICE",
-    "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
-    "android.permission.WAKE_LOCK",
     "android.permission.RECEIVE_BOOT_COMPLETED",
-    "com.github.muellerma.stopwatch.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+    "android.permission.VIBRATE",
 ]
-patterns = ["timer", "notifications", "services"]
-why = "A screen that redraws every few milliseconds while a foreground service keeps time: frame pacing, Choreographer and a live notification."
-
+patterns = ["timer", "frame-pacing", "settings"]
+why = "A plain-Java stopwatch and clock whose large digits are redrawn many times a second (frame pacing, Choreographer), with an options screen. It replaces an app that had no launcher activity (a Quick Settings tile and a service only)."
 [[app]]
 package = "com.rama.teyin"
 name = "Teyin"

@@ -6,6 +6,7 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.IPackageManager;
 import android.content.pm.PackageInfo;
+import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.os.Parcel;
 import android.os.RemoteException;
@@ -19,7 +20,8 @@ import java.util.List;
  * by the framework's parser ({@link Packages}).
  *
  * <p>Implemented: getPackageInfo, getApplicationInfo, getActivityInfo,
- * getPackagesForUid, getNameForUid, resolveIntent (explicit components and
+ * getProviderInfo, resolveContentProvider (the providers of announced
+ * packages), getPackagesForUid, getNameForUid, resolveIntent (explicit components and
  * a package's launcher activity), hasSystemFeature (no features are
  * declared yet, so false, as for a device that has none of them). Every
  * other method is Android's unsupported path ({@link Coverage}).
@@ -63,6 +65,16 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     @Override
     public ActivityInfo getActivityInfo(ComponentName className, long flags, int userId) {
         return mPackages.activityInfo(className, (int) flags);
+    }
+
+    @Override
+    public ProviderInfo getProviderInfo(ComponentName className, long flags, int userId) {
+        return mPackages.providerInfo(className, (int) flags);
+    }
+
+    @Override
+    public ProviderInfo resolveContentProvider(String name, long flags, int userId) {
+        return mPackages.resolveProvider(name, (int) flags);
     }
 
     @Override

@@ -60,7 +60,7 @@ fn contains(r: &Rect, x: f32, y: f32) -> bool {
 }
 
 /// Topmost first.
-fn by_z<'a>(placed: &'a [(u64, Placement)]) -> Vec<&'a (u64, Placement)> {
+fn by_z(placed: &[(u64, Placement)]) -> Vec<&(u64, Placement)> {
     let mut v: Vec<&(u64, Placement)> = placed.iter().collect();
     v.sort_by(|a, b| b.1.z.cmp(&a.1.z).then(b.0.cmp(&a.0)));
     v

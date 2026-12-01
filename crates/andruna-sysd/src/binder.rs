@@ -39,6 +39,9 @@ pub struct Binder {
     server: Arc<Server>,
     uids: Arc<Mutex<HashMap<u32, u32>>>,
     servicemanager_ready: AtomicBool,
+    /// The native processes started for this broker (servicemanager,
+    /// andruna_inputd): a kill-on-close job, so none outlives sysd.
+    children: crate::sys::Job,
 }
 
 /// Where servicemanager and its libraries are.
@@ -132,6 +135,7 @@ impl Binder {
             server,
             uids,
             servicemanager_ready: AtomicBool::new(false),
+            children: crate::sys::Job::new()?,
         })
     }
 
@@ -147,6 +151,17 @@ impl Binder {
 
     pub fn server(&self) -> &Arc<Server> {
         &self.server
+    }
+
+    /// Puts `child` (a native process started for this broker) into the
+    /// broker's kill-on-close job; on failure the child is ended.
+    pub fn contain(&self, child: &mut Child) -> io::Result<()> {
+        if let Err(e) = self.children.assign(child) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
+        }
+        Ok(())
     }
 
     /// Allows process `pid` to use binder as `uid`.
@@ -169,9 +184,10 @@ impl Binder {
         root: &Path,
         uid: u32,
     ) -> io::Result<Child> {
-        let child = self
+        let mut child = self
             .native_command(elf_runner, exe, args, lib_dirs, root)
             .spawn()?;
+        self.contain(&mut child)?;
         self.allow(child.id(), uid);
         Ok(child)
     }
@@ -255,6 +271,36 @@ impl Binder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A process started for the broker ends with it (sysd's exit closes
+    /// the job), so servicemanager and andruna_inputd never outlive sysd.
+    #[test]
+    fn contained_children_end_with_the_broker() {
+        let b = Binder::start(&format!(
+            r"\\.\pipe\Andruna.binder.test-job.{}",
+            std::process::id()
+        ))
+        .unwrap();
+        // A long-running Windows program stands in for andruna-elf.
+        let mut child = Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        b.contain(&mut child).unwrap();
+        assert!(child.try_wait().unwrap().is_none());
+        drop(b);
+        let start = Instant::now();
+        loop {
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "the child outlived the broker"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
     use andruna_binder::transport::{Msg, VERSION, op};
 
     /// A process sysd did not start is refused; one it allowed is

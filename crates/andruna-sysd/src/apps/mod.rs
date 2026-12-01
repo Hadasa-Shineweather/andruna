@@ -124,6 +124,10 @@ pub struct ExitReport {
     pub crash: Option<Crash>,
     /// sysd stopped or killed it.
     pub stopped: bool,
+    /// Something outside sysd ended it (`TerminateProcess`, the Task
+    /// Manager): no exit status, no fatal report (`crash::Ending::Killed`).
+    /// Not a crash.
+    pub killed: bool,
     /// From start to end.
     pub run_time: Duration,
     pub times: StartTimes,
@@ -546,13 +550,14 @@ pub fn start_host(
 }
 
 fn exit_report(h: &HostProcess, code: u32) -> ExitReport {
-    let (status, host_crash) = h
-        .progress
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .exit_status
-        .clone()
-        .map_or((None, None), |(s, c)| (Some(s), c));
+    let (status, host_crash, refused) = {
+        let p = h.progress.lock().unwrap_or_else(|e| e.into_inner());
+        let (s, c) = p
+            .exit_status
+            .clone()
+            .map_or((None, None), |(s, c)| (Some(s), c));
+        (s, c, p.refused.is_some())
+    };
     let stopped = h.was_stopped();
     let tail = h
         .stderr_tail
@@ -561,14 +566,18 @@ fn exit_report(h: &HostProcess, code: u32) -> ExitReport {
         .lines();
     // The status the app chose wins over the process code (they agree
     // unless something ended the host after the app).
-    let effective = status.map_or(i64::from(code), i64::from);
-    let crash = if stopped {
-        None
+    let (crash, killed) = if stopped {
+        (None, false)
+    } else if refused {
+        // The host refused its assignment and exited with its own code.
+        let effective = status.map_or(i64::from(code), i64::from);
+        (crash::from_output(effective, &tail), false)
     } else {
-        crash::from_output(effective, &tail).map(|from_output| match host_crash {
-            Some(c) if from_output.kind == andruna_ipc::host::CrashKind::Other => c,
-            _ => from_output,
-        })
+        match crash::classify(code, status, host_crash, &tail) {
+            crash::Ending::Clean => (None, false),
+            crash::Ending::Killed => (None, true),
+            crash::Ending::Crashed(c) => (Some(c), false),
+        }
     };
     ExitReport {
         package: h.package.clone(),
@@ -577,6 +586,7 @@ fn exit_report(h: &HostProcess, code: u32) -> ExitReport {
         status,
         crash,
         stopped,
+        killed,
         run_time: h.start.elapsed(),
         times: h.times(),
     }

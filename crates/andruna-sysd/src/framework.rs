@@ -11,6 +11,7 @@
 //! ```text
 //! andruna-system 1                                    first line, protocol version
 //! display <width> <height> <dpi> <refresh Hz>         the PC's primary monitor
+//! network <none|local|internet> <metered|unmetered> <roaming|home> <wifi|ethernet|other|->
 //! package <name> <uid> <permission,...|->             a package and its granted permissions
 //! launch <seq> <package> <uid> <activity|->           before the app's process starts
 //! broker <handle>                                     the broker channel's end (ADR 0073, ADR 0089)
@@ -48,6 +49,7 @@
 //! ```text
 //! @andruna ready                                      services registered
 //! @andruna attached <package> <pid> <seq>             attachApplication matched a launch
+//! @andruna created <package> <pid> <seq>              Application.onCreate returned (finishAttachApplication)
 //! @andruna resumed <package> <component> <pid>        the activity reported it resumed
 //! @andruna failed <package> <reason...>               a launch could not be done
 //! @andruna missing <package> <name> <calls>           unimplemented service methods called
@@ -63,6 +65,8 @@
 //! @andruna surface-layout <package> <surface> <left> <top> <width> <height>
 //!                                                     that window's new frame
 //! @andruna surface-remove <package> <surface>         that window is gone or hidden
+//! @andruna start <package> <activity>                 a pending intent starts an activity of a
+//!                                                     package whose process is not running (ADR 0104)
 //! ```
 //!
 //! `surface` (ADR 0108): a dialog, popup or other window of a package
@@ -109,6 +113,13 @@ pub const READY_TIMEOUT: Duration = Duration::from_secs(120);
 pub enum Reply {
     Ready,
     Attached {
+        package: String,
+        pid: u32,
+        seq: u64,
+    },
+    /// The app's `finishAttachApplication`, which ActivityThread calls
+    /// after `Application.onCreate` returned.
+    Created {
         package: String,
         pid: u32,
         seq: u64,
@@ -161,6 +172,12 @@ pub enum Reply {
         package: String,
         text: String,
         duration_ms: u32,
+    },
+    /// A pending intent starts `activity` (a full class name) of `package`,
+    /// whose process is not running (ADR 0104).
+    Start {
+        package: String,
+        activity: String,
     },
 }
 
@@ -336,6 +353,11 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             pid: w.next()?.parse().ok()?,
             seq: w.next()?.parse().ok()?,
         },
+        "created" => Reply::Created {
+            package: w.next()?.to_string(),
+            pid: w.next()?.parse().ok()?,
+            seq: w.next()?.parse().ok()?,
+        },
         "resumed" => Reply::Resumed {
             package: w.next()?.to_string(),
             component: w.next()?.to_string(),
@@ -420,6 +442,20 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
                 duration_ms: w.next()?.parse().ok()?,
             }
         }
+        "start" => {
+            let package = w.next()?;
+            let activity = w.next()?;
+            if !andruna_ipc::is_valid_package_name(package)
+                || !andruna_ipc::is_valid_activity_name(activity)
+                || w.next().is_some()
+            {
+                return None;
+            }
+            Reply::Start {
+                package: package.to_string(),
+                activity: activity.to_string(),
+            }
+        }
         "configured" => Reply::Configured {
             package: w.next()?.to_string(),
             component: w.next()?.to_string(),
@@ -443,6 +479,17 @@ pub fn hello_line() -> String {
 /// The control line describing the display.
 pub fn display_line(width: u32, height: u32, dpi: u32, hz: u32) -> String {
     format!("display {width} {height} {dpi} {hz}\n")
+}
+
+/// The control line describing the PC's network (ADR 0095).
+pub fn network_line(n: &crate::sys::NetworkState) -> String {
+    format!(
+        "network {} {} {} {}\n",
+        n.level,
+        if n.metered { "metered" } else { "unmetered" },
+        if n.roaming { "roaming" } else { "home" },
+        n.transport
+    )
 }
 
 /// The control line describing a package.
@@ -571,6 +618,10 @@ pub type NotificationHandler = Box<dyn Fn(andruna_ipc::EventKind) + Send + Sync>
 /// ms): shown as Android's toast bubble over the app's window (ADR 0096).
 pub type ToastHandler = Box<dyn Fn(&str, String, u32) + Send + Sync>;
 
+/// Starts an activity (package, full class name) for the system server: a
+/// pending intent of a package whose process is not running (ADR 0104).
+pub type StartHandler = Box<dyn Fn(&str, &str) + Send + Sync>;
+
 /// A resumed activity, as the system server reported it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resumed {
@@ -607,6 +658,8 @@ pub struct SystemServer {
     on_notification: Mutex<Option<NotificationHandler>>,
     /// Text toasts go here (the window manager's toast bubble).
     on_toast: Mutex<Option<ToastHandler>>,
+    /// Activity starts go here (the supervisor).
+    on_start: Mutex<Option<StartHandler>>,
 }
 
 impl SystemServer {
@@ -620,11 +673,21 @@ impl SystemServer {
             on_activity: Mutex::new(None),
             on_notification: Mutex::new(None),
             on_toast: Mutex::new(None),
+            on_start: Mutex::new(None),
         };
         s.send(&hello_line())?;
         let (w, h, dpi, hz) = crate::sys::primary_display().unwrap_or((1920, 1080, 96, 60));
         crate::info!("display", width = w, height = h, dpi = dpi, hz = hz);
         s.send(&display_line(w, h, dpi, hz))?;
+        let n = crate::sys::network_state();
+        crate::info!(
+            "network",
+            level = n.level,
+            metered = n.metered,
+            roaming = n.roaming,
+            transport = n.transport
+        );
+        s.send(&network_line(&n))?;
         Ok(s)
     }
 
@@ -633,7 +696,18 @@ impl SystemServer {
         let w = g
             .as_mut()
             .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "the system server ended"))?;
+        let kind = line.split(' ').next().unwrap_or("").trim_end();
+        let t = Instant::now();
         let r = w.write_all(line.as_bytes()).and_then(|_| w.flush());
+        if t.elapsed() > Duration::from_millis(100) {
+            // The system server reads its control channel slowly: its reader
+            // is blocked, and a full pipe blocks sysd's thread here.
+            crate::warn!(
+                "control_write_slow",
+                kind = kind,
+                ms = t.elapsed().as_millis() as u64
+            );
+        }
         if r.is_err() {
             *g = None;
         }
@@ -696,6 +770,14 @@ impl SystemServer {
             Reply::Attached { package, pid, seq } => {
                 crate::info!("app_attached", package = package, pid = pid, seq = seq);
             }
+            Reply::Created { package, pid, seq } => {
+                crate::info!(
+                    "application_created",
+                    package = package,
+                    pid = pid,
+                    seq = seq
+                );
+            }
             Reply::Resumed {
                 package,
                 component,
@@ -752,6 +834,23 @@ impl SystemServer {
                     .as_ref()
                 {
                     h(&package, text, duration_ms);
+                }
+                return;
+            }
+            Reply::Start { package, activity } => {
+                drop(s);
+                crate::info!(
+                    "pending_intent_start",
+                    package = package,
+                    activity = activity
+                );
+                if let Some(h) = self
+                    .on_start
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                {
+                    h(&package, &activity);
                 }
                 return;
             }
@@ -859,6 +958,11 @@ impl SystemServer {
     /// Where activity window attributes go (the task windows).
     pub fn set_activity_handler(&self, h: ActivityHandler) {
         *self.on_activity.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
+    }
+
+    /// Where the system server's activity starts go.
+    pub fn set_start_handler(&self, h: StartHandler) {
+        *self.on_start.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
     }
 
     /// Where the system server's text toasts go.
@@ -1073,6 +1177,38 @@ mod tests {
     }
 
     #[test]
+    fn start_replies() {
+        assert_eq!(
+            parse_reply("@andruna start org.example.app org.example.app.Main"),
+            Some(Reply::Start {
+                package: "org.example.app".into(),
+                activity: "org.example.app.Main".into(),
+            })
+        );
+        assert_eq!(parse_reply("@andruna start org.example.app"), None);
+        assert_eq!(parse_reply("@andruna start ..\\x org.example.Main"), None);
+        assert_eq!(parse_reply("@andruna start a.b a.b.Main extra"), None);
+    }
+
+    #[test]
+    fn network_lines() {
+        let n = crate::sys::NetworkState {
+            level: "internet",
+            metered: false,
+            roaming: false,
+            transport: "wifi",
+        };
+        assert_eq!(network_line(&n), "network internet unmetered home wifi\n");
+        // What Windows reports on this machine, in the line's vocabulary.
+        let n = crate::sys::network_state();
+        assert!(["none", "local", "internet"].contains(&n.level), "{n:?}");
+        assert!(
+            ["wifi", "ethernet", "other", "-"].contains(&n.transport),
+            "{n:?}"
+        );
+        assert!(n.level == "none" || n.transport != "-", "{n:?}");
+    }
+    #[test]
     fn replies() {
         assert_eq!(broker_line(420), "broker 420\n");
         assert_eq!(
@@ -1096,6 +1232,14 @@ mod tests {
         assert_eq!(
             parse_reply("@andruna attached com.example.app 42 7"),
             Some(Reply::Attached {
+                package: "com.example.app".into(),
+                pid: 42,
+                seq: 7
+            })
+        );
+        assert_eq!(
+            parse_reply("@andruna created com.example.app 42 7"),
+            Some(Reply::Created {
                 package: "com.example.app".into(),
                 pid: 42,
                 seq: 7
@@ -1224,6 +1368,8 @@ mod tests {
             io::BufRead::read_line(reader, &mut line).unwrap();
             line
         };
+        // andruna-system, display, network.
+        next(&mut reader);
         next(&mut reader);
         next(&mut reader);
         // Without a handler a request is answered as failed.
@@ -1366,7 +1512,8 @@ mod tests {
         .unwrap();
         let mut reader = io::BufReader::new(r);
         let mut line = String::new();
-        for _ in 0..2 {
+        // andruna-system, display, network.
+        for _ in 0..3 {
             line.clear();
             io::BufRead::read_line(&mut reader, &mut line).unwrap();
         }
@@ -1409,10 +1556,11 @@ mod tests {
             .unwrap();
         let mut text = String::new();
         let mut reader = io::BufReader::new(r);
-        for _ in 0..3 {
+        for _ in 0..4 {
             io::BufRead::read_line(&mut reader, &mut text).unwrap();
         }
         assert!(text.starts_with("andruna-system 1\ndisplay "), "{text}");
+        assert!(text.contains("\nnetwork "), "{text}");
         assert!(
             text.ends_with("\nlaunch 1 com.example.app 10001 .Main\n"),
             "{text}"

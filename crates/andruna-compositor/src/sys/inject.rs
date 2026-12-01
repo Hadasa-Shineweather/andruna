@@ -49,6 +49,57 @@ pub fn key(scan: u16, down: bool) -> io::Result<()> {
     }
 }
 
+/// A left click of the mouse at screen position `(x, y)` (physical pixels
+/// of the virtual desktop): the cursor moves there, then the button goes
+/// down and up. Goes to the window under the cursor.
+pub fn mouse_click(x: i32, y: i32) -> io::Result<()> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
+        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    };
+    // SAFETY: no pointers.
+    let (vx, vy, vw, vh) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN).max(2),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2),
+        )
+    };
+    // Absolute coordinates are 0..=65535 over the virtual desktop.
+    let nx = ((x - vx) as i64 * 65535 / (vw - 1) as i64) as i32;
+    let ny = ((y - vy) as i64 * 65535 / (vh - 1) as i64) as i32;
+    let m = |flags: MOUSE_EVENT_FLAGS| INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: nx,
+                dy: ny,
+                mouseData: 0,
+                dwFlags: flags | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let inputs = [
+        m(MOUSEEVENTF_MOVE),
+        m(MOUSEEVENTF_LEFTDOWN),
+        m(MOUSEEVENTF_LEFTUP),
+    ];
+    // SAFETY: initialized INPUTs of the size passed.
+    let n = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    if n as usize == inputs.len() {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// Posts a message to a window, as the keyboard input stack would after
 /// translation (tests that cannot take the foreground).
 pub fn post(h: super::win::Hwnd, msg: u32, wparam: usize, lparam: isize) -> io::Result<()> {
