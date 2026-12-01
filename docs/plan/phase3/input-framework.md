@@ -217,6 +217,54 @@ Release build, 190 key events one at a time after warm-up:
   needs activities with a window: onResume on the framework build
   (docs/plan/phase2/headless-activity.md) and the window session's
   surface and channel (phase 3).
+## Input in a real window (branch p3-window-interaction)
+
+`crates/andruna-sysd/tests/window_interaction.rs` starts
+`tests/window-interaction/interact.apk` through sysd's supervisor. The app
+has an EditText and a touch target, and reports what it receives in its
+log. The test checks that input goes through the whole production path:
+the compositor, the task window's InputChannel (handed over by the system
+server's window session), ViewRootImpl, and the views.
+
+Two input-path bugs were found:
+
+- **The system server took the app's input events.** It opened the
+  channel's pipe as `/dev/andruna-handle/<value>` to wrap it in an
+  InputChannel. That made the pipe a bridged socket, whose reader thread
+  consumed the messages meant for the app (two readers of one pipe).
+  The handle is now opened `O_PATH`: lx holds it without a reader
+  (`handles::HeldHandle`), and Binder passes it on as the pipe.
+- **No `content` service.** An EditText's first key (TextKeyListener's
+  settings observer) threw inside the input dispatch. The app sweep's
+  `ContentService` (content observers) answers it.
+
+Verified locally, 2026-12-02, x64, with the guest from the farm run of
+p3-window-surfaces-rebuilt:
+
+- The window gets the focus and the activity's `onWindowFocusChanged`.
+- On the US layout, H and I type "hi".
+- After a layout switch to Hebrew, the same keys type "שלום": the
+  compositor gives andruna_inputd the layout's key character map
+  (`keyboard_layout` events), and the EditText uses it.
+- A committed character (`WM_CHAR`) arrives as text.
+
+What needs an interactive desktop:
+
+- Without the foreground, the test posts `WM_SETFOCUS` (the message
+  Windows sends a window that gains focus), which touches no other window.
+- Real mouse and touch input (`SendInput`, a synthetic touch screen) run
+  when the task window is in the foreground, or with
+  `ANDRUNA_TEST_DESKTOP_INPUT=1`, which makes the window top-most first.
+  The touch must reach the target at its view coordinates, with the right
+  tool type, and cause `onClick`.
+- Paste runs when the window is in the foreground: sysd gives the
+  clipboard to the foreground app only.
+
+These parts were not run here: the desktop was shared and its foreground
+belonged to the user. IME composition needs an IME (Japanese, for example)
+installed. Resizing is p3-window-features': the test for it is written and
+marked ignored.
+
 ## Not done in this round
 
 - **`EditorInfo`** is skipped (the connection is found from the end of
