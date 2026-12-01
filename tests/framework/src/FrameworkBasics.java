@@ -153,8 +153,9 @@ public class FrameworkBasics {
         }
 
         // Audio on a device without audio output (ADR 0106): AOSP's stream
-        // to usage table, tracks that stay uninitialized, a failing tone
-        // generator; no exception reaches the app on these paths.
+        // to usage table, no buffer size, a failing tone generator. (An
+        // AudioTrack needs the app's AttributionSource, which this process
+        // without an application does not have: the app sweep covers it.)
         try {
             android.media.AudioAttributes alarm = new android.media.AudioAttributes.Builder()
                     .setLegacyStreamType(android.media.AudioManager.STREAM_ALARM).build();
@@ -167,24 +168,8 @@ public class FrameworkBasics {
                     android.media.AudioFormat.CHANNEL_OUT_MONO,
                     android.media.AudioFormat.ENCODING_PCM_16BIT);
             check("AudioTrack.getMinBufferSize", min == android.media.AudioTrack.ERROR, min);
-            android.media.AudioTrack track = new android.media.AudioTrack(
-                    android.media.AudioManager.STREAM_ALARM, 22050,
-                    android.media.AudioFormat.CHANNEL_OUT_MONO,
-                    android.media.AudioFormat.ENCODING_PCM_16BIT, 4096,
-                    android.media.AudioTrack.MODE_STATIC);
-            int state = track.getState();
-            boolean playThrows = false;
-            try {
-                track.play();
-            } catch (IllegalStateException e) {
-                playThrows = true;
-            }
-            track.release();
-            check("AudioTrack without audio output",
-                    state == android.media.AudioTrack.STATE_UNINITIALIZED && playThrows,
-                    "state " + state + ", play throws " + playThrows);
         } catch (Throwable e) {
-            check("AudioTrack without audio output", false, e);
+            check("AudioTrack.getMinBufferSize", false, e);
         }
         try {
             new android.media.ToneGenerator(android.media.AudioManager.STREAM_SYSTEM, 50);

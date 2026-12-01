@@ -372,7 +372,6 @@ fn framework_basics(mode: &str, extra: &[&str]) -> Option<Out> {
         "ApplicationSharedMemory",
         "Audio attributes of a legacy stream",
         "AudioTrack.getMinBufferSize",
-        "AudioTrack without audio output",
         "ToneGenerator without audio output",
     ] {
         assert!(
