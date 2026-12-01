@@ -860,6 +860,7 @@ def fetch_sources(entries):
                 + e.get("nano", []) + [x["dir"] for x in e.get("xsd", [])]
                 + [v["dir"] for v in e.get("aidl_versioned", [])]
                 + [x["dir"] for x in e.get("aidl_files", [])]
+                + [x["dir"] for x in e.get("java_files", [])]
                 + ([e["device_protos"]["dir"]] if e.get("device_protos") else []))
         for d in sorted(set(dirs)):
             dest = DEPS / e["project"] / d
@@ -1140,6 +1141,38 @@ def absent_modules(explicit, origin, report):
     return out
 
 
+MODULE_SERVICES = OUT / "module-services"
+
+
+def module_services(sources, report):
+    """A source root, first on the source path, with copies of the
+    initializers (`*Initializer*.java`) of the modules compiled into
+    framework.jar when referenced (`implicit`) that list the services
+    Andruna runs (`services`): their registrations of other services are
+    left out (absent.keep_registrations, ADR 0075)."""
+    import absent
+    if MODULE_SERVICES.is_dir():
+        shutil.rmtree(MODULE_SERVICES)
+    MODULE_SERVICES.mkdir(parents=True)
+    for e in sources:
+        if "services" not in e:
+            continue
+        allowed = set(e["services"])
+        for d in e.get("implicit", []):
+            for f in sorted(dep_dir(e, d).rglob("*Initializer*.java")):
+                new, done = absent.keep_registrations(f.read_text(encoding="utf-8"), allowed)
+                if new is None:
+                    continue
+                key = source_key(f)
+                dest = MODULE_SERVICES / key
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(new, encoding="utf-8", newline="\n")
+                for desc, why in done:
+                    report["absent_modules"].append({"class": key[:-5].replace("/", "."),
+                                                     "call": desc, "reason": why})
+    return MODULE_SERVICES
+
+
 REPAIRED = OUT / "repaired"
 REPAIRED_SP = OUT / "repaired-sourcepath"
 
@@ -1347,6 +1380,12 @@ def main():
             else:
                 for f in sorted(root.rglob("*.java")):
                     dep_java[f] = e["jar"]
+        # Some files of a package root (a Soong filegroup), always compiled.
+        for x in e.get("java_files", []):
+            root = dep_dir(e, x["dir"])
+            for pattern in x["files"]:
+                for f in sorted(root.glob(pattern)):
+                    dep_java[f] = e["jar"]
     stub_java = [f for r in stub_roots for f in r.rglob('*.java')]
     gen_dirs.append(gen_aconfig_from_uses(gen, java + gen_java + list(dep_java) + stub_java, report))
 
@@ -1383,7 +1422,8 @@ def main():
     explicit = absent_modules(explicit, origin, report)
     # The framework's own static libraries (modules-utils) and the
     # compile-only stubs come in through the source path when referenced.
-    sourcepath = [MODULES_UTILS / "java", aidl_out] + [r for r, _ in implicit_roots] + stub_roots
+    sourcepath = ([module_services(sources, report), MODULES_UTILS / "java", aidl_out]
+                  + [r for r, _ in implicit_roots] + stub_roots)
     (OUT / "origin.json").write_text(json.dumps(origin, indent=0, sort_keys=True), encoding="utf-8")
 
     classes = OUT / "all-classes.jar"
