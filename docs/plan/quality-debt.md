@@ -9,6 +9,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
+- **Keystore operations of a dead app** - the system server's keystore
+  service aborts an app's unfinished operation when its operation object
+  is garbage collected (after the app's process dies and Binder drops the
+  reference), so sysd's slots (32 per package) can stay taken until the
+  system server collects. Proper: the service watches each app's death
+  (linkToDeath on the caller, or sysd's process exit event) and aborts
+  that package's operations at once. (p4-keystore-java, ADR 0091)
+
 - **Connectivity** - the system server's `connectivity` service and
   `andruna.net.default` are snapshots taken when the framework starts;
   network changes while apps run are not delivered, and network callbacks
