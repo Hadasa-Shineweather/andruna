@@ -23,6 +23,27 @@ If a later version adds anything that sends data (for example update
 checks or optional crash reports), it will be off until you turn it on,
 and this page will say exactly what is sent.
 
+## What network access apps get
+
+Andruna gives each app the network access its Android permissions give
+on a phone, and Windows enforces it:
+
+- **Apps with Android's Internet permission** can reach the internet and
+  devices on your local network (a printer, a TV, a home server), as on a
+  phone. What counts as your local network is up to Windows: on a network
+  you marked as **Private** in Windows, the devices on it are your local
+  network; on a **Public** network (a café, an airport) apps can still
+  connect out, but other devices there cannot connect to an app.
+- **Apps without the Internet permission** have no network at all: they
+  cannot connect anywhere or look up any address, exactly as on a phone.
+- **Apps cannot reach programs on your PC through the network**, such as
+  a local web server or another program's local interface, and those
+  programs cannot reach the apps. Apps cannot reach each other this way
+  either; an app's own parts can talk to each other.
+- **No firewall pop-ups.** An app that runs a small server of its own
+  does not make Windows Defender Firewall ask you anything; Windows
+  decides from the app's permissions.
+
 ## App keys and app data on your disk
 
 Andruna protects the keys apps keep on your PC by itself; there is
@@ -58,4 +79,9 @@ TPM or the software key storage provider), ADR 0092 (no directory
 encryption; what the user's own processes can read:
 crates/andruna-sysd/tests/appcontainer.rs
 data_at_rest_and_what_the_user_can_still_read); Diagnostics:
-crates/andruna-sysd/src/protection.rs. -->
+crates/andruna-sysd/src/protection.rs.
+Network access: docs/spec/04-security.md "Network access", ADR 0100
+(INTERNET gives internetClient and privateNetworkClientServer; without it
+EACCES / UnknownHostException), ADR 0101 (loopback within the package, no
+exemption, no firewall prompt); verified by
+crates/andruna-sysd/tests/appcontainer_network.rs. -->

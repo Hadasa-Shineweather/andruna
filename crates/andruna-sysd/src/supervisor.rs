@@ -253,7 +253,9 @@ impl Supervisor {
             salt,
             launch: Launchable::System,
             mode: "jit".into(),
-            permissions: vec![],
+            // system_server is in the `inet` group on a device; its
+            // container gets the network capabilities (ADR 0100).
+            permissions: vec!["android.permission.INTERNET".into()],
             uid: Some(framework::SYSTEM_UID),
         })
     }

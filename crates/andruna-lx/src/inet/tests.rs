@@ -757,3 +757,32 @@ fn resolver_over_the_proxy_socket() {
     assert_eq!(r[0].2, "127.0.0.1:443".parse::<SocketAddr>().unwrap());
     close(fd);
 }
+
+#[test]
+fn network_access_outside_a_container() {
+    // The test process runs outside any AppContainer: network access as
+    // an app with INTERNET. Inside a container without internetClient
+    // the same calls give EACCES (tests/appcontainer_network.rs of
+    // andruna-sysd runs them there).
+    assert!(network_allowed());
+    assert_eq!(check_access(), Ok(()));
+    assert_eq!(crate::sys::net::app_container_internet(), None);
+}
+
+#[test]
+fn a_restricted_service_refuses_with_its_error() {
+    fn never(_: crate::socket::Socket) {
+        unreachable!("the service must not run");
+    }
+    fn deny() -> SysResult<()> {
+        Err(Errno::EACCES)
+    }
+    let path = "/dev/socket/lx-test-restricted";
+    crate::socket::register_restricted_service(path, never, deny).unwrap();
+    let fd = socket(crate::socket::AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC);
+    let mut a = (crate::socket::AF_UNIX as u16).to_ne_bytes().to_vec();
+    a.extend_from_slice(path.as_bytes());
+    a.push(0);
+    assert_eq!(connect(fd, &a), Err(EACCES));
+    close(fd);
+}

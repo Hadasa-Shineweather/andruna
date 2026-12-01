@@ -23,10 +23,14 @@
 //! `h_errno`) value; bionic reports `EAI_NODATA` / `HOST_NOT_FOUND`
 //! whatever the value.
 //!
-//! Inside the AppContainer, Windows' resolver needs network access: a
-//! package without the `internetClient` capability gets failures for
-//! names outside the local machine, which the guest sees as
-//! `EAI_NODATA`.
+//! A process without network access (an app without `INTERNET`, whose
+//! AppContainer has no `internetClient` capability) cannot connect to the
+//! proxy: the connection fails with `EACCES`, as netd's socket refuses an
+//! app outside the `inet` group. bionic then falls back to its own
+//! resolver, which finds names in `/system/etc/hosts` (`localhost`) and
+//! fails for the rest (no name server is configured, and it could not
+//! open an internet socket anyway): the app sees `EAI_NODATA` (Java's `UnknownHostException`), as on Android
+//! (ADR 0100).
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -41,9 +45,11 @@ use crate::sys::net as os;
 pub const PROXY_PATH: &str = "/dev/socket/dnsproxyd";
 
 /// Serves the proxy at [`PROXY_PATH`] in this process. The host calls it
-/// once at start-up.
+/// once at start-up. As netd's socket (owned by the `inet` group), it
+/// refuses a process without network access with `EACCES`
+/// ([`super::check_access`], ADR 0100).
 pub fn register() -> SysResult<()> {
-    crate::socket::register_service(PROXY_PATH, serve)
+    crate::socket::register_restricted_service(PROXY_PATH, serve, super::check_access)
 }
 
 const QUERY_RESULT: &[u8; 4] = b"222\0";
