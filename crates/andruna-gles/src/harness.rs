@@ -12,6 +12,8 @@
 //! int andruna_window_is_open(ANativeWindow *w);     // 0 once closed by the user
 //! int andruna_window_resize(ANativeWindow *w, int width, int height);
 //! int andruna_window_frame_stats(ANativeWindow *w, struct andruna_frame_stats *out);
+//! ANativeWindow *andruna_window_surface(uint64_t surface, int timeout_ms);
+//!     // the compositor surface with that id (ADR 0085), or NULL
 //! ```
 //!
 //! In an app process a compositor provides the windows instead
@@ -345,6 +347,48 @@ pub fn set_window_provider(p: Option<Box<WindowProvider>>) {
     *PROVIDER.lock().unwrap_or_else(|e| e.into_inner()) = p.map(Arc::from);
 }
 
+/// Where the compositor surface with a given id comes from in a process
+/// with a compositor (the window service names surfaces by id, ADR 0085):
+/// called with the id and how long to wait for its `attach`.
+pub type SurfaceProvider =
+    dyn Fn(u64, std::time::Duration) -> Result<Arc<dyn WindowTarget>, String> + Send + Sync;
+
+static SURFACES: Mutex<Option<Arc<SurfaceProvider>>> = Mutex::new(None);
+
+/// Makes `andruna_window_surface` return the compositor's surfaces from
+/// `p`; `None`: it returns NULL (no compositor in this process).
+pub fn set_surface_provider(p: Option<Box<SurfaceProvider>>) {
+    *SURFACES.lock().unwrap_or_else(|e| e.into_inner()) = p.map(Arc::from);
+}
+
+/// The `ANativeWindow` of the compositor surface `id` (one reference,
+/// owned by the caller, released with `ANativeWindow_release`). Every call
+/// makes a new window object on the same target.
+pub fn surface_window(id: u64, timeout: std::time::Duration) -> Result<usize, String> {
+    let provider = SURFACES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .ok_or("no compositor in this process")?;
+    let t = provider(id, timeout)?;
+    Ok(native_window::create(t) as usize)
+}
+
+gfn! {
+    unsafe fn window_surface(id: usize, timeout_ms: i32) -> usize {
+        crate::guard(0, || {
+            let wait = std::time::Duration::from_millis(timeout_ms.max(0) as u64);
+            match surface_window(id as u64, wait) {
+                Ok(p) => p,
+                Err(e) => {
+                    crate::log(format_args!("andruna_window_surface({id}): {e}"));
+                    0
+                }
+            }
+        })
+    }
+}
+
 /// A guest window: a harness window, or a target from the provider.
 #[derive(Clone)]
 enum GuestWindow {
@@ -447,6 +491,9 @@ gfn! {
                     h.close();
                 }
                 native_window::release(win);
+            } else if native_window::lookup(win).is_some() {
+                // A compositor surface taken by id (andruna_window_surface).
+                native_window::release(win);
             }
         })
     }
@@ -455,12 +502,12 @@ gfn! {
 gfn! {
     unsafe fn window_is_open(win: usize) -> i32 {
         crate::guard(0, || {
-            window_of(win).map_or(0, |w| {
-                i32::from(match w {
-                    GuestWindow::Harness(h) => h.is_open(),
-                    GuestWindow::Provided(t) => t.is_open(),
-                })
-            })
+            match window_of(win) {
+                Some(GuestWindow::Harness(h)) => i32::from(h.is_open()),
+                Some(GuestWindow::Provided(t)) => i32::from(t.is_open()),
+                // A compositor surface taken by id (andruna_window_surface).
+                None => native_window::lookup(win).map_or(0, |w| i32::from(w.target.is_open())),
+            }
         })
     }
 }
@@ -516,5 +563,6 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
         ("andruna_window_is_open", window_is_open as usize),
         ("andruna_window_resize", window_resize as usize),
         ("andruna_window_frame_stats", window_frame_stats as usize),
+        ("andruna_window_surface", window_surface as usize),
     ]
 }

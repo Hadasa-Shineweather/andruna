@@ -25,9 +25,10 @@ import java.util.Map;
  * display &lt;width&gt; &lt;height&gt; &lt;dpi&gt; &lt;refresh Hz&gt;
  * package &lt;name&gt; &lt;uid&gt; &lt;permission,...|-&gt;
  * launch &lt;seq&gt; &lt;package&gt; &lt;uid&gt; &lt;activity|-&gt;
+ * broker &lt;handle&gt;   the broker channel (ADR 0073, ADR 0089)
+ * window ... / window-closed ... / input-channel ...   ({@link TaskWindows})
  * task-display &lt;package&gt; &lt;width&gt; &lt;height&gt; &lt;dpi&gt; &lt;refresh Hz&gt;
  * task-config &lt;package&gt; &lt;changes&gt; &lt;configuration...&gt; | none
- * broker &lt;handle&gt;   the broker channel (ADR 0073, ADR 0089)
  * </pre>
  *
  * <p>{@code dpi} is a monitor's effective DPI (96 at 100%); the display's
@@ -282,6 +283,11 @@ public final class Control {
                     }
                     return true;
                 }
+                case "window":
+                case "window-closed":
+                case "input-channel":
+                    // The task windows of the window service (ADR 0085).
+                    return TaskWindows.INSTANCE.apply(w);
                 default:
                     return false;
             }

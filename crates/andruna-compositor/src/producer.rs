@@ -267,6 +267,35 @@ impl Connection {
         }
     }
 
+    /// The surface the compositor attached with id `surface`, waiting up
+    /// to `timeout` for its `attach`. The window service names surfaces by
+    /// id (ADR 0085): an app's `SurfaceControl` carries the id, and its
+    /// `Surface` is this surface. The surface is no longer offered to
+    /// [`Connection::next_surface`]; asking again for the same id returns
+    /// the same surface while it is attached.
+    pub fn surface(&self, surface: u64, timeout: Duration) -> Option<Arc<RemoteSurface>> {
+        let end = Instant::now() + timeout;
+        let mut st = self.inner.lock();
+        loop {
+            if let Some(s) = st.surfaces.get(&surface).cloned() {
+                st.offered.retain(|o| o.id != surface);
+                drop(st);
+                *s.conn.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.inner.clone());
+                return Some(s);
+            }
+            if st.broken {
+                return None;
+            }
+            let left = end.checked_duration_since(Instant::now())?;
+            st = self
+                .inner
+                .changed
+                .wait_timeout(st, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
     /// The window's latest configuration.
     pub fn configuration(&self) -> Option<WireConfiguration> {
         self.inner.lock().config
@@ -627,5 +656,50 @@ mod tests {
         drop(conn);
         // The surface outlives its connection.
         assert_eq!(s.size(), (400, 600));
+    }
+
+    #[test]
+    fn surfaces_by_id() {
+        let (c, a) = InputChannel::pair(4096).unwrap();
+        let p = InputPublisher::new(c);
+        let conn = Connection::from_channel(a).unwrap();
+        assert!(conn.surface(3, Duration::from_millis(10)).is_none());
+        attach(&p, 3, 320, 200);
+        attach(&p, 4, 100, 100);
+        // Waits for the attach; the same id gives the same surface.
+        let s = conn.surface(3, Duration::from_secs(5)).expect("surface 3");
+        assert_eq!((s.id(), s.size()), (3, (320, 200)));
+        let again = conn.surface(3, Duration::from_millis(10)).unwrap();
+        assert!(Arc::ptr_eq(&s, &again));
+        // Taken by id: not offered again in order.
+        let next = conn.next_surface(Duration::from_secs(5)).unwrap();
+        assert_eq!(next.id(), 4);
+        assert!(conn.next_surface(Duration::from_millis(10)).is_none());
+        // Presents of a surface taken by id reach the compositor.
+        s.presented(320, 200, true);
+        let mut p = p;
+        let mut got = vec![];
+        let end = Instant::now() + Duration::from_secs(5);
+        while got.is_empty() && Instant::now() < end {
+            got.extend(p.poll(0).unwrap().1);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(
+            got,
+            vec![SurfaceMessage::Presented {
+                surface: 3,
+                width: 320,
+                height: 200,
+                bottom_up: true
+            }]
+        );
+        // A detached id is gone.
+        p.send_surface(SurfaceMessage::Detach { surface: 3 })
+            .unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        while s.is_open() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(conn.surface(3, Duration::from_millis(10)).is_none());
     }
 }

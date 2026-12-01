@@ -10,7 +10,9 @@ import org.andruna.server.gen.UnsupportedIWindowManager;
 
 /**
  * {@code window}: window sessions for app processes ({@link WindowSession}).
- * Windows are headless until the compositor gives them surfaces.
+ * A window of a package with a task window draws into the compositor
+ * surface sysd handed to its process (ADR 0085); other windows are
+ * headless.
  *
  * <p>Implemented: openSession, getCurrentAnimatorScale (1, the default of
  * the animator duration scale setting), hasNavigationBar (false: a PC has
@@ -19,11 +21,13 @@ import org.andruna.server.gen.UnsupportedIWindowManager;
 public final class WindowManagerService extends UnsupportedIWindowManager {
     public static final String NAME = "window";
     private final Control.DisplaySpec mDisplay;
+    private final Control mControl;
     private final Coverage mCoverage;
 
-    public WindowManagerService(Control.DisplaySpec display) {
+    public WindowManagerService(Control.DisplaySpec display, Control control) {
         super(Permissions.Enforcer.INSTANCE);
         mDisplay = display;
+        mControl = control;
         mCoverage = new Coverage(NAME, getClass(), IWindowManager.Stub.class);
     }
 
@@ -42,7 +46,7 @@ public final class WindowManagerService extends UnsupportedIWindowManager {
 
     @Override
     public IWindowSession openSession(IWindowSessionCallback callback) {
-        return new WindowSession(mDisplay);
+        return new WindowSession(mDisplay, mControl, TaskWindows.INSTANCE);
     }
 
     @Override

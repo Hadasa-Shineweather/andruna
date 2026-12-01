@@ -30,6 +30,25 @@ int register_android_graphics_from_hwui(JNIEnv* env) {
         return -1;
     }
     init();
+    // Andruna's view natives first: Surface, SurfaceControl and
+    // BLASTBufferQueue over sysd's compositor surfaces (docs/decisions/0085),
+    // in libandruna_view.so beside libhwui.so. HardwareRenderer's
+    // registration initializes SurfaceControl.Transaction, whose static
+    // initializer calls one of them. Without the library windows stay
+    // headless: those classes' natives throw UnsatisfiedLinkError.
+    void* view = dlopen("libandruna_view.so", RTLD_NOW);
+    if (view == nullptr) {
+        ALOGW("android.view surface natives not registered: %s", dlerror());
+    } else {
+        auto view_reg = reinterpret_cast<int (*)(JNIEnv*)>(dlsym(view, "andruna_view_register"));
+        if (view_reg == nullptr) {
+            ALOGE("libandruna_view.so has no andruna_view_register");
+            return -1;
+        }
+        if (int r = view_reg(env); r < 0) {
+            return r;
+        }
+    }
     // OverlayProperties' natives (aosp/guest/view/overlay.cmake), on libgui
     // like libhwui; DisplayManagerGlobal uses the class in every app.
     void* overlay = dlopen("libandruna_overlay.so", RTLD_NOW);
