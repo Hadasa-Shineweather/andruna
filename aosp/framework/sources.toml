@@ -177,6 +177,13 @@ purpose = "android.security.* keystore service interfaces (apc, authorization, l
 jar = "framework"
 aidl = ["keystore2/aidl"]
 
+[[source]]
+project = "system/vold"
+commit = "6d20a0078c2bcaa2499dc5d032f337bfe1182d9e"
+purpose = "vold_aidl (android.os.IVold*), which IStorageManager imports: without it StorageManager's constructor is not built"
+jar = "framework"
+aidl = ["binder"]
+
 # --- Static libraries of framework-minus-apex -------------------------------------
 
 [[source]]

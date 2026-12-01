@@ -102,6 +102,15 @@ set(ANDRUNA_FRAMEWORK_JNI
   # The application's class loader (LoadedApk, ApplicationLoaders): no
   # linker namespace (patch 0006 of frameworks/base).
   "com_android_internal_os_ClassLoaderFactory.cpp" register_com_android_internal_os_ClassLoaderFactory
+  # android.os.SharedMemory and MemoryIntArray on ashmem (memfd), the jar
+  # verifier's StrictJarFile on libziparchive, property animation and
+  # VirtualRefBasePtr: the remaining JNI of the start path that needs
+  # nothing Andruna does not build.
+  "android_os_SharedMemory.cpp"           register_android_os_SharedMemory
+  "android_util_MemoryIntArray.cpp"       register_android_util_MemoryIntArray
+  "android_util_jar_StrictJarFile.cpp"    register_android_util_jar_StrictJarFile
+  "android_animation_PropertyValuesHolder.cpp" register_android_animation_PropertyValuesHolder
+  "com_android_internal_util_VirtualRefBasePtr.cpp" register_com_android_internal_util_VirtualRefBasePtr
 )
 set(_srcs)
 set(_inc "${CMAKE_CURRENT_BINARY_DIR}/gen/andruna_reg_jni")
