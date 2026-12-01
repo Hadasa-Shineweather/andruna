@@ -120,6 +120,41 @@ public class NotificationBridgeTests
     }
 
     [Fact]
+    public void Notification_OpensItsContentIntentsActivity_WithItsIcon()
+    {
+        var (bridge, toasts, _) = Create();
+        var icon = new PngImage([0x89, (byte)'P', (byte)'N', (byte)'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+
+        bridge.OnEvent(new SysdEvent.NotificationPosted(1, 0, "com.example.chat", 3, string.Empty, "messages", "Dana", "Hi", 4, "com.example.chat.ThreadActivity", icon));
+
+        var toast = Assert.Single(toasts.Shown);
+        Assert.Equal("action=open;package=com.example.chat;activity=com.example.chat.ThreadActivity", toast.Arguments);
+        Assert.Equal(("com.example.chat", "com.example.chat.ThreadActivity"), NotificationBridge.TargetToOpen(toast.Arguments));
+        Assert.Equal(icon, toast.Icon);
+        Assert.False(toast.Silent);
+    }
+
+    [Fact]
+    public void Importance_NoneIsNotShown_LowIsSilent()
+    {
+        var (bridge, toasts, _) = Create();
+
+        bridge.OnEvent(new SysdEvent.NotificationPosted(1, 0, "com.example.chat", 1, string.Empty, "c", "t", "x", Importance: 0));
+        bridge.OnEvent(new SysdEvent.NotificationPosted(2, 0, "com.example.chat", 2, string.Empty, "c", "t", "x", Importance: 2));
+
+        var toast = Assert.Single(toasts.Shown);
+        Assert.True(toast.Silent);
+        Assert.Equal(("com.example.chat", (string?)null), NotificationBridge.TargetToOpen(toast.Arguments));
+    }
+
+    [Theory]
+    [InlineData("action=open;package=com.example.a;activity=com.example.a.Main", "com.example.a.Main")]
+    [InlineData("action=open;package=com.example.a;activity=..\\evil", null)]
+    [InlineData("action=open;package=com.example.a;activity=a b", null)]
+    public void ClickActivity_IsValidated(string args, string? activity) =>
+        Assert.Equal(("com.example.a", activity), NotificationBridge.TargetToOpen(args));
+
+    [Fact]
     public void Removal_RemovesTheSameTagAndGroup_EmptyTitleUsesTheLabel()
     {
         var (bridge, toasts, _) = Create();

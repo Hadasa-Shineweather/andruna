@@ -27,6 +27,9 @@
 #   java_files      some Java files of a package root ({dir, files: glob
 #                   patterns}), as a Soong filegroup names them; always
 #                   compiled into the jar
+#   statslog        stats-log-api-gen outputs of the project's static
+#                   libraries ({module, package, class}), as their genrules
+#                   name them
 #   services        for a module compiled in when referenced (implicit):
 #                   the services (Context constant names) its initializers
 #                   register that Andruna runs; registrations of others are
@@ -68,6 +71,9 @@ jar = "framework"
 implicit = ["framework/src"]
 aidl = ["framework/src"]
 services = ["CONNECTIVITY_SERVICE"]
+# statslog-framework-connectivity-java-gen (staticlibs), which
+# NetworkCapabilities' redaction reports errors with.
+statslog = [{ module = "connectivity", package = "com.android.net.module.util", class = "FrameworkConnectivityStatsLog" }]
 
 [[source]]
 project = "packages/modules/Connectivity"

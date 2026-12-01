@@ -577,6 +577,12 @@ PHASES = [
         ("Landroid/view/ViewRootImpl;", "performTraversals", None),
         ("Landroid/view/Choreographer;", "doFrame", None),
         ("Landroid/view/Choreographer$FrameDisplayEventReceiver;", "onVsync", None),
+        # The first frame: the renderer and the draw's report.
+        ("Landroid/view/ViewRootImpl;", "reportDrawFinished", None),
+        ("Landroid/view/ThreadedRenderer;", "create", None),
+        ("Landroid/view/ThreadedRenderer;", "initializeIfNeeded", None),
+        ("Landroid/view/ThreadedRenderer;", "draw", None),
+        ("Landroid/graphics/HardwareRenderer;", "syncAndDrawFrame", None),
     ]),
 ]
 

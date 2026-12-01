@@ -1,10 +1,13 @@
 package org.andruna.server;
 
+import android.app.ActivityManager;
 import android.app.ApplicationErrorReport;
 import android.app.ContentProviderHolder;
 import android.app.IActivityManager;
 import android.app.IApplicationThread;
 import android.content.ComponentName;
+import android.content.IIntentSender;
+import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.FeatureInfo;
@@ -57,6 +60,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     private final Map<String, BrokerProvider> mBrokerProviders = new HashMap<>();
     private final Coverage mCoverage;
     private final FileDescriptor mSharedMemoryFd;
+    private final IntentSenders mIntentSenders = new IntentSenders();
 
     public ActivityManagerService(Control control, Packages packages,
             ActivityTaskManagerService atm, SettingsProvider settings) {
@@ -91,6 +95,50 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     /** Serves {@code p} for its authority. */
     public void addProvider(BrokerProvider p) {
         mBrokerProviders.put(p.authority(), p);
+    }
+
+    /** The pending intents (ADR 0097). */
+    public IntentSenders intentSenders() {
+        return mIntentSenders;
+    }
+
+    // --- pending intents (ADR 0097) ---------------------------------------------
+
+    @Override
+    public IIntentSender getIntentSenderWithFeature(int type, String packageName,
+            String featureId, IBinder token, String resultWho, int requestCode, Intent[] intents,
+            String[] resolvedTypes, int flags, Bundle options, int userId) {
+        int uid = Binder.getCallingUid();
+        Callers.checkPackage(mControl, uid, packageName);
+        return mIntentSenders.get(type, packageName, uid, requestCode, intents, flags);
+    }
+
+    @Override
+    public IIntentSender getIntentSender(int type, String packageName, IBinder token,
+            String resultWho, int requestCode, Intent[] intents, String[] resolvedTypes,
+            int flags, Bundle options, int userId) {
+        return getIntentSenderWithFeature(type, packageName, null, token, resultWho,
+                requestCode, intents, resolvedTypes, flags, options, userId);
+    }
+
+    @Override
+    public void cancelIntentSender(IIntentSender sender) {
+        mIntentSenders.cancel(sender, Binder.getCallingUid());
+    }
+
+    @Override
+    public ActivityManager.PendingIntentInfo getInfoForIntentSender(IIntentSender sender) {
+        return IntentSenders.info(sender);
+    }
+
+    @Override
+    public Intent getIntentForIntentSender(IIntentSender sender) {
+        // Android allows this to the system only (GET_INTENT_SENDER_INTENT).
+        if (Binder.getCallingUid() >= android.os.Process.FIRST_APPLICATION_UID) {
+            throw new SecurityException("getIntentForIntentSender needs GET_INTENT_SENDER_INTENT");
+        }
+        IntentSenders.Sender s = IntentSenders.of(sender);
+        return s != null ? s.intent() : null;
     }
 
     @Override
