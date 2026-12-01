@@ -269,6 +269,9 @@ pub struct AppResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host_pid: Option<u32>,
     pub missing_functions: Vec<Missing>,
+    /// Every distinct problem in the app's output ([`issues`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_failure: Option<Failure>,
     /// The app's lines of sysd's log, relative to the output directory.
@@ -289,6 +292,7 @@ impl AppResult {
             inspected: None,
             host_pid: None,
             missing_functions: vec![],
+            issues: vec![],
             first_failure: None,
             log: None,
         }
@@ -448,6 +452,29 @@ impl Report {
             match blockers.iter_mut().find(|b| b.0 == key) {
                 Some(b) => b.1.push(&a.name),
                 None => blockers.push((key, vec![&a.name])),
+            }
+        }
+        // Every problem seen, by how many apps it touches.
+        let mut all: Vec<(String, Vec<&str>)> = vec![];
+        for a in &self.apps {
+            for i in &a.issues {
+                match all.iter_mut().find(|b| &b.0 == i) {
+                    Some(b) => b.1.push(&a.name),
+                    None => all.push((i.clone(), vec![&a.name])),
+                }
+            }
+        }
+        if !all.is_empty() {
+            all.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(&b.0)));
+            s.push_str("\n## Every problem seen, fatal or not\n\n| Apps | Problem | Which |\n|---|---|---|\n");
+            for (k, apps) in &all {
+                let _ = writeln!(
+                    s,
+                    "| {} | {} | {} |",
+                    apps.len(),
+                    md(k),
+                    md(&apps.join(", "))
+                );
             }
         }
         if !blockers.is_empty() {
@@ -848,6 +875,61 @@ pub fn parse_java_crash(lines: &[&str]) -> Option<JavaCrash> {
     (!c.throwables.is_empty()).then_some(c)
 }
 
+/// Every distinct problem an app's output names, fatal or not, as keys that
+/// are the same across apps: `native <method>`, `library <name>`,
+/// `not built: <method>`, `class <name>`, `service <name>`. A run can then
+/// fix all of them at once instead of one first failure per app.
+pub fn issues(lines: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut add = |k: String| {
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    };
+    for l in lines {
+        if let Some(i) = l.find("No implementation found for ") {
+            let m = &l[i + "No implementation found for ".len()..];
+            add(format!(
+                "native {}",
+                m.split(" (tried").next().unwrap_or(m).trim()
+            ));
+        }
+        if let Some(i) = l.find("dlopen failed: library \"") {
+            let m = &l[i + "dlopen failed: library \"".len()..];
+            add(format!("library {}", m.split('"').next().unwrap_or(m)));
+        }
+        if let Some(i) = l.find("Andruna: not built: ") {
+            add(format!(
+                "not built: {}",
+                l[i + "Andruna: not built: ".len()..].trim()
+            ));
+        }
+        if let Some(i) = l.find("No service published for: ") {
+            let m = l[i + "No service published for: ".len()..].trim();
+            add(format!(
+                "service {}",
+                m.split_whitespace().next().unwrap_or(m)
+            ));
+        }
+        for e in [
+            "java.lang.ClassNotFoundException: ",
+            "java.lang.NoClassDefFoundError: ",
+        ] {
+            if let Some(i) = l.find(e) {
+                let m = l[i + e.len()..].trim();
+                let name = m.split_whitespace().next().unwrap_or(m);
+                add(format!(
+                    "class {}",
+                    name.trim_start_matches('L')
+                        .trim_end_matches(';')
+                        .replace('/', ".")
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// What sysd's log says about one start of a package.
 #[derive(Debug, Default)]
 pub struct Observation {
@@ -870,6 +952,8 @@ pub struct Observation {
     pub resumed_event: Option<(LogLine, String)>,
     /// The uncaught exception report of the app's output.
     pub java_crash: Option<JavaCrash>,
+    /// Every distinct problem in the app's output.
+    pub issues: Vec<String>,
     /// When the harness sent StartPackage (ms since the Unix epoch); step
     /// times are measured from it, else from `host_created`.
     pub t0_ms: Option<i64>,
@@ -963,6 +1047,7 @@ impl Observation {
             .filter_map(|l| l.get("line"))
             .collect();
         o.java_crash = parse_java_crash(&out);
+        o.issues = issues(&out);
         o
     }
 
@@ -1035,6 +1120,7 @@ pub fn record_start(
 ) {
     let ms = |l: &Option<LogLine>| l.as_ref().and_then(|l| o.since_created(l));
     r.host_pid = o.pid;
+    r.issues = o.issues.clone();
     let refusal = o
         .refused
         .clone()
@@ -2354,6 +2440,28 @@ mod tests {
             ))
         );
         assert_eq!(parse_event_line("W/x(1): y"), None);
+    }
+
+    #[test]
+    fn every_issue_is_listed_once() {
+        let lines = [
+            "W/x(1): Landroid/view/SurfaceControl; failed initialization: java.lang.UnsatisfiedLinkError: No implementation found for long android.view.SurfaceControl.nativeGetNativeSurfaceControlFinalizer() (tried Java_a)",
+            "E/y(1): java.lang.UnsatisfiedLinkError: No implementation found for long android.view.SurfaceControl.nativeGetNativeSurfaceControlFinalizer() (tried Java_a)",
+            "E/y(1): java.lang.UnsatisfiedLinkError: dlopen failed: library \"libframework-connectivity-jni.so\" not found",
+            "W/SystemServiceRegistry(1): No service published for: netstats",
+            "E/y(1): Caused by: java.lang.ClassNotFoundException: android.os.ext.SdkExtensions",
+            "E/y(1): java.lang.UnsupportedOperationException: Andruna: not built: android.media.AudioManager.<init>",
+        ];
+        assert_eq!(
+            issues(&lines),
+            [
+                "native long android.view.SurfaceControl.nativeGetNativeSurfaceControlFinalizer()",
+                "library libframework-connectivity-jni.so",
+                "service netstats",
+                "class android.os.ext.SdkExtensions",
+                "not built: android.media.AudioManager.<init>",
+            ]
+        );
     }
 
     #[test]
