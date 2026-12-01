@@ -578,7 +578,18 @@ impl SystemServer {
         let w = g
             .as_mut()
             .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "the system server ended"))?;
+        let kind = line.split(' ').next().unwrap_or("").trim_end();
+        let t = Instant::now();
         let r = w.write_all(line.as_bytes()).and_then(|_| w.flush());
+        if t.elapsed() > Duration::from_millis(100) {
+            // The system server reads its control channel slowly: its reader
+            // is blocked, and a full pipe blocks sysd's thread here.
+            crate::warn!(
+                "control_write_slow",
+                kind = kind,
+                ms = t.elapsed().as_millis() as u64
+            );
+        }
         if r.is_err() {
             *g = None;
         }

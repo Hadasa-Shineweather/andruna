@@ -529,10 +529,27 @@ impl Supervisor {
         self.windows
             .set_task_handler(Box::new(move |package: &str, change| {
                 let Some(sup) = me.upgrade() else { return };
-                if let Some(s) = sup.system_server()
-                    && let Err(e) = s.task_changed(package, &change)
-                {
-                    warn!("task_change_lost", package = package, error = e);
+                let Some(s) = sup.system_server() else {
+                    warn!(
+                        "task_change_lost",
+                        package = package,
+                        error = "no system server"
+                    );
+                    return;
+                };
+                match s.task_changed(package, &change) {
+                    Ok(()) => {
+                        if let crate::wm::TaskChange::Configuration { layout, changes } = &change {
+                            info!(
+                                "task_config_sent",
+                                package = package,
+                                changes = format!("{changes:#x}"),
+                                width_dp = layout.config.screen_width_dp,
+                                height_dp = layout.config.screen_height_dp
+                            );
+                        }
+                    }
+                    Err(e) => warn!("task_change_lost", package = package, error = e),
                 }
             }));
         let me = Arc::downgrade(self);
