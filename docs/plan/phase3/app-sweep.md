@@ -428,6 +428,39 @@ Result:
 A click with sound effects enabled ends ArityCalc and Pocket Paint: there
 is no `audio` service. This is the next common blocker; it belongs to the
 audio agent.
+### Interaction smoke run 2: with the audio and IME branch (2026-12-02)
+
+This run adds `p3-audio-none-imetracker` (2d0675b), merged into this
+branch: an `audio` service with no output (ADR 0106), the media natives,
+and `getImeTrackerService` answered. Its framework natives and
+andruna_inputd were built locally with `guest-dev framework` and
+`guest-dev input`. Same settings as run 1.
+
+| App | First frame | After the input | Window changed |
+| --- | --- | --- | --- |
+| Editor | yes | alive | no |
+| Notally | **yes** (new) | alive | yes (2896 px) |
+| ArityCalc | yes | alive (no longer crashes on the click sound) | no |
+| Flowit | yes | alive | no |
+| 2048 | yes | alive | yes (whole board) |
+| AnDraw | yes | alive | yes (the stroke) |
+| Pocket Paint | yes | alive (no longer crashes) | no |
+| Activity Launcher | yes | alive | no |
+| Coffee | yes | alive | yes |
+| Diary | no | - | - (no WebView) |
+| FOSDEM Companion | yes | alive | yes |
+| Currency | yes | alive | yes |
+| Giant Stopwatch | **yes** (new) | alive | no |
+| Teyin | **yes** (new) | alive | no |
+
+Result:
+- 13 of 14 apps reach onResume, draw their window, run for 8 s and survive
+  a tap, a stroke and typing. 6 of them visibly respond to the input.
+- Diary is the only app that does not start: it needs a WebView.
+- "Window changed: no" means the generic gesture hit nothing that reacts.
+  It is not a failure: Editor's text has no focus, Flowit and Activity
+  Launcher show lists, and Giant Stopwatch's tap area is elsewhere.
+  App-specific input scripts would tell these apart.
 ### Processes
 
 servicemanager and andruna_inputd (andruna-elf processes) were plain
