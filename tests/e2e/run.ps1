@@ -184,6 +184,26 @@ function Get-ShortcutInfo([string] $Path) {
     [pscustomobject]@{ Target = $s.TargetPath; Arguments = $s.Arguments; Icon = $s.IconLocation }
 }
 
+# Top-level windows of a process (sysd's task windows) and WM_CLOSE.
+Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices;
+namespace AndrunaE2E {
+  public static class TopWindows {
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+    public static IntPtr[] Of(uint pid) {
+      var r = new List<IntPtr>();
+      EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) r.Add(h); return true; }, IntPtr.Zero);
+      return r.ToArray();
+    }
+    public static bool Close(IntPtr h) { return PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); }
+  }
+}
+'@
+
 Add-Type -Namespace AndrunaE2E -Name UserEnv -MemberDefinition @'
 [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
 public static extern int DeleteAppContainerProfile(string name);
@@ -647,15 +667,23 @@ try {
             throw "no activity_resumed within 180 s; sysd log: $tail"
         }
         $server = if (@(Get-Content $log | Select-Object -Skip $before) -match 'event=system_server_ready') { 'system server started by the call' } else { 'system server already running' }
-        # The activity finished in onResume (it has no window); its process
-        # stays, as on Android. It is ended here so the package can be
-        # uninstalled below.
-        Stop-Process -Id $r.HostPid -Force -ErrorAction SilentlyContinue
+        # The activity finished in onResume (it draws nothing); its process
+        # stays, as on Android. It is stopped through sysd, as a user
+        # closing the app's window does (WM_CLOSE to sysd's task window), so
+        # sysd records the exit as stopped. Never TerminateProcess: sysd
+        # would see an app it did not end.
+        $before2 = @(Get-Content $log).Count
+        $wins = [AndrunaE2E.TopWindows]::Of([uint32]$script:sysdProc.Id)
+        foreach ($w in $wins) { [void][AndrunaE2E.TopWindows]::Close($w) }
         $deadline = (Get-Date).AddSeconds(30)
-        while ((Get-Date) -lt $deadline -and -not (@(Get-Content $log | Select-Object -Skip $before) -match "event=host_exited.*pid=$($r.HostPid)\b")) {
+        $exit = $null
+        while ((Get-Date) -lt $deadline -and -not $exit) {
             Start-Sleep -Milliseconds 200
+            $exit = @(Get-Content $log | Select-Object -Skip $before2) | Where-Object { $_ -match "event=host_exited.*pid=$($r.HostPid)\b" } | Select-Object -First 1
         }
-        "host pid $($r.HostPid), StartPackage to activity_resumed $ms ms ($server)"
+        if (-not $exit) { throw "the app did not stop after its window was closed ($($wins.Count) task window(s) of sysd)" }
+        if ($exit -notmatch 'stopped=true' -or $exit -match 'crashed=true') { throw "not recorded as stopped: $exit" }
+        "host pid $($r.HostPid), StartPackage to activity_resumed $ms ms ($server); stopped by closing its task window"
     }
 
     # A main-class program (sysd's record store, apps/store.rs) runs in
