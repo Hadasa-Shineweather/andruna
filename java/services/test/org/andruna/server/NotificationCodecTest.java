@@ -44,6 +44,7 @@ public final class NotificationCodecTest {
                 "y", null)));
         m.put("unnotify.plain", NotificationCodec.unnotifyLine("com.example.chat", 7, ""));
         m.put("unnotify.tag", NotificationCodec.unnotifyLine("org.example.app", -5, "t 1"));
+        m.put("toast.text", NotificationCodec.toastLine("com.example.chat", "Saved \u2713", 2000));
         return m;
     }
 

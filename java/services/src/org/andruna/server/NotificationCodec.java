@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
  * <pre>
  * notify &lt;package&gt; &lt;id&gt; &lt;tag&gt; &lt;channel&gt; &lt;importance&gt; &lt;activity&gt; &lt;title&gt; &lt;text&gt; &lt;icon&gt;
  * unnotify &lt;package&gt; &lt;id&gt; &lt;tag&gt;
+ * toast &lt;package&gt; &lt;text&gt; &lt;duration ms&gt;
  * </pre>
  *
  * <p>Words are separated by one space. {@code package} is a package name,
@@ -80,6 +81,11 @@ public final class NotificationCodec {
     /** The {@code unnotify} line. */
     public static String unnotifyLine(String pkg, int id, String tag) {
         return "unnotify " + pkg + " " + id + " " + word(tag, MAX_ID);
+    }
+
+    /** The {@code toast} line of a text toast shown for {@code durationMs}. */
+    public static String toastLine(String pkg, String text, int durationMs) {
+        return "toast " + pkg + " " + word(text, MAX_TEXT) + " " + Math.max(0, durationMs);
     }
 
     /** Whether a package name can be written as one word. */

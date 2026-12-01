@@ -10,5 +10,6 @@ pub mod shell;
 pub mod shm;
 pub mod swapchain;
 pub mod time;
+pub mod toast;
 pub mod vsync;
 pub mod win;

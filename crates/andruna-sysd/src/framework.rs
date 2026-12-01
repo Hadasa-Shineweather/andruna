@@ -112,6 +112,12 @@ pub enum Reply {
         id: i32,
         tag: String,
     },
+    /// An app showed a text toast.
+    Toast {
+        package: String,
+        text: String,
+        duration_ms: u32,
+    },
 }
 
 /// Bytes of a hex word (lower or upper case); `-` is empty.
@@ -260,6 +266,17 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
                 tag: unhex_str(w.next()?)?,
             }
         }
+        "toast" => {
+            let package = w.next()?;
+            if !andruna_ipc::is_valid_package_name(package) {
+                return None;
+            }
+            Reply::Toast {
+                package: package.to_string(),
+                text: unhex_str(w.next()?)?,
+                duration_ms: w.next()?.parse().ok()?,
+            }
+        }
         "configured" => Reply::Configured {
             package: w.next()?.to_string(),
             component: w.next()?.to_string(),
@@ -351,6 +368,10 @@ pub type ActivityHandler = Box<dyn Fn(&str, ActivitySpec) -> Option<WindowLayout
 /// publishes them to its event stream, which the manager shows.
 pub type NotificationHandler = Box<dyn Fn(andruna_ipc::EventKind) + Send + Sync>;
 
+/// Receives the system server's text toasts (package, text, duration in
+/// ms): shown as Android's toast bubble over the app's window (ADR 0096).
+pub type ToastHandler = Box<dyn Fn(&str, String, u32) + Send + Sync>;
+
 /// The control line passing the broker channel: the value of the pipe end
 /// sysd duplicated into the system server, which opens it as
 /// `/dev/andruna-handle/<handle>` (ADR 0089).
@@ -388,6 +409,8 @@ pub struct SystemServer {
     on_activity: Mutex<Option<ActivityHandler>>,
     /// Notifications go here (the event stream).
     on_notification: Mutex<Option<NotificationHandler>>,
+    /// Text toasts go here (the window manager's toast bubble).
+    on_toast: Mutex<Option<ToastHandler>>,
 }
 
 impl SystemServer {
@@ -399,6 +422,7 @@ impl SystemServer {
             on_missing,
             on_activity: Mutex::new(None),
             on_notification: Mutex::new(None),
+            on_toast: Mutex::new(None),
         };
         s.send(&hello_line())?;
         let (w, h, dpi, hz) = crate::sys::primary_display().unwrap_or((1920, 1080, 96, 60));
@@ -473,6 +497,23 @@ impl SystemServer {
                 drop(s);
                 crate::info!("notification_removed", package = package, id = id);
                 self.notification(andruna_ipc::EventKind::NotificationRemoved { package, id, tag });
+                return;
+            }
+            Reply::Toast {
+                package,
+                text,
+                duration_ms,
+            } => {
+                drop(s);
+                crate::info!("toast", package = package, duration_ms = duration_ms);
+                if let Some(h) = self
+                    .on_toast
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                {
+                    h(&package, text, duration_ms);
+                }
                 return;
             }
             Reply::Broker(Ok(())) => crate::info!("broker_connected"),
@@ -579,6 +620,11 @@ impl SystemServer {
     /// Where activity window attributes go (the task windows).
     pub fn set_activity_handler(&self, h: ActivityHandler) {
         *self.on_activity.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
+    }
+
+    /// Where the system server's text toasts go.
+    pub fn set_toast_handler(&self, h: ToastHandler) {
+        *self.on_toast.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
     }
 
     /// Where the system server's notifications go.

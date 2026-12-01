@@ -37,7 +37,8 @@ fn golden_lines() {
             "notify.bare",
             "notify.cut",
             "unnotify.plain",
-            "unnotify.tag"
+            "unnotify.tag",
+            "toast.text"
         ]
     );
     for (name, line) in &cases {
@@ -92,6 +93,14 @@ fn golden_lines() {
                     package: "org.example.app".into(),
                     id: -5,
                     tag: "t 1".into()
+                }
+            ),
+            "toast.text" => assert_eq!(
+                r,
+                Reply::Toast {
+                    package: "com.example.chat".into(),
+                    text: "Saved \u{2713}".into(),
+                    duration_ms: 2000
                 }
             ),
             other => panic!("unknown case {other}"),

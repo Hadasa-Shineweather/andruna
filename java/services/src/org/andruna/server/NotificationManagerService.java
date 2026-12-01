@@ -2,6 +2,8 @@ package org.andruna.server;
 
 import android.Manifest;
 import android.app.INotificationManager;
+import android.app.ITransientNotification;
+import android.app.ITransientNotificationCallback;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationChannelGroup;
@@ -17,6 +19,7 @@ import android.graphics.drawable.Icon;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteException;
 import android.os.UserHandle;
@@ -33,6 +36,8 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Timer;
+import java.util.TimerTask;
 
 /**
  * {@code notification}: an app's notifications become Windows
@@ -49,8 +54,11 @@ import java.util.Map;
  * switch is that permission), getZenMode (off: Andruna has no do-not-disturb
  * of its own), areBubblesAllowed and getBubblePreferenceForPackage (no
  * bubbles), isNotificationPolicyAccessGranted (no), getNotificationDelegate
- * (none), canNotifyAsPackage (no). Other methods: Android's unsupported
- * path.
+ * (none), canNotifyAsPackage (no), enqueueTextToast (sysd shows Android's
+ * toast bubble over the app's window, ADR 0096), enqueueToast (false: a
+ * custom-view toast is a window the app adds, which is not mapped yet),
+ * cancelToast (the toast goes after its duration). Other methods: Android's
+ * unsupported path.
  *
  * <p>Channels and active notifications live while the system server runs;
  * they are not persisted yet, so an app creates its channels again on its
@@ -74,6 +82,12 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
     }
 
     private final Map<String, AppState> mApps = new HashMap<>();
+    /** Tells apps when their text toasts are hidden. */
+    private final Timer mToastTimer = new Timer("AndrunaToasts", true);
+
+    /** Toast.LENGTH_SHORT and LENGTH_LONG, as NotificationManagerService shows them. */
+    static final int SHORT_DELAY_MS = 2000;
+    static final int LONG_DELAY_MS = 3500;
 
     public NotificationManagerService(Control control, Packages packages,
             IntentSenders intentSenders) {
@@ -303,6 +317,53 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
             }
         }
         return all.toArray(new StatusBarNotification[0]);
+    }
+
+    // --- toasts -----------------------------------------------------------------------
+
+    @Override
+    public boolean enqueueTextToast(String pkg, IBinder token, CharSequence text, int duration,
+            boolean isUiContext, int displayId, ITransientNotificationCallback callback) {
+        Callers.checkPackage(mControl, Binder.getCallingUid(), pkg);
+        if (text == null || text.length() == 0) {
+            return false;
+        }
+        int ms = duration == 1 /* Toast.LENGTH_LONG */ ? LONG_DELAY_MS : SHORT_DELAY_MS;
+        Control.reply(NotificationCodec.toastLine(pkg, text.toString(), ms));
+        if (callback != null) {
+            try {
+                callback.onToastShown();
+            } catch (RemoteException e) {
+                return true;
+            }
+            mToastTimer.schedule(new TimerTask() {
+                @Override
+                public void run() {
+                    try {
+                        callback.onToastHidden();
+                    } catch (RemoteException e) {
+                        // The app is gone.
+                    }
+                }
+            }, ms);
+        }
+        return true;
+    }
+
+    @Override
+    public boolean enqueueToast(String pkg, IBinder token, ITransientNotification callback,
+            int duration, boolean isUiContext, int displayId) {
+        // A custom-view toast is a window the app adds when asked to show
+        // it; app windows of toasts are not mapped yet. Not shown.
+        Missing.count(Binder.getCallingUid(), NAME + ".enqueueToast");
+        Slog.w(TAG, pkg + ": custom-view toast not shown");
+        return false;
+    }
+
+    @Override
+    public void cancelToast(String pkg, IBinder token) {
+        // A text toast goes after its duration; cancelling one early is not
+        // passed to sysd yet.
     }
 
     // --- whether an app may post ---------------------------------------------------
