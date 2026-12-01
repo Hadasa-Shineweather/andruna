@@ -43,6 +43,9 @@ const PACKAGE_CC: &str = "org.andruna.window.cc";
 const PACKAGE_DIALOG: &str = "org.andruna.window.dialog";
 /// MainActivity.BACKGROUND.
 const BACKGROUND: (u8, u8, u8) = (0x00, 0x89, 0x7B);
+/// MainActivity.INSET_STRIP: the top of the content, padded by the
+/// system bars' insets (the caption bar).
+const INSET_STRIP: (u8, u8, u8) = (0xFF, 0xC1, 0x07);
 /// MainActivity.BACKGROUND_CONFIGURED: set by onConfigurationChanged.
 const BACKGROUND_CONFIGURED: (u8, u8, u8) = (0x00, 0x69, 0x5C);
 
@@ -457,6 +460,9 @@ fn an_activity_draws_into_its_task_window() {
         ms(first.duration_since(t_start))
     );
 
+    // The app repaints a small view one frame after its first draw (a
+    // partial redraw); the reference comparison shows the rest kept.
+    std::thread::sleep(Duration::from_millis(500));
     // The picture settles after the first frame (the splash fades).
     let end = Instant::now() + Duration::from_secs(10);
     let img = loop {
@@ -468,6 +474,29 @@ fn an_activity_draws_into_its_task_window() {
         std::thread::sleep(Duration::from_millis(50));
     };
     check_picture(&img, &root);
+
+    // The caption bar inset reaches the app (ADR 0031): content padded by
+    // the system bars' insets starts right below the caption, not under it.
+    let caption = supervisor
+        .windows()
+        .compositor()
+        .expect("compositor")
+        .layout(window)
+        .expect("layout")
+        .expect("the window has a layout")
+        .caption_insets
+        .top as u32;
+    assert!(caption > 0, "the window has a caption bar inset");
+    let x = img.width / 2;
+    assert!(
+        near(rgb(&img, x, caption + 2), INSET_STRIP, 12),
+        "below the caption ({caption} px): {:?}, want the inset strip",
+        rgb(&img, x, caption + 2)
+    );
+    assert!(
+        !near(rgb(&img, x, caption - 2), INSET_STRIP, 40),
+        "the inset strip reaches under the caption"
+    );
 
     // A resize (ADR 0085, 0088): the test app declares no configChanges,
     // so its activity is relaunched and draws again at the new size.

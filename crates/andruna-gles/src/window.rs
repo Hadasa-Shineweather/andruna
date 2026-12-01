@@ -193,6 +193,9 @@ pub struct WindowSurface {
     pub interval: u32,
     /// Extra pbuffer attributes from the guest (`EGL_GL_COLORSPACE`).
     attribs: Vec<i32>,
+    /// Presents since the buffers were made or resized (their contents
+    /// are undefined then), for the buffer age.
+    presents: u32,
 }
 
 // SAFETY: the COM objects are used under the surface's mutex; ANGLE's
@@ -307,6 +310,7 @@ impl WindowSurface {
                     .load(std::sync::atomic::Ordering::Relaxed)
                     .clamp(0, 4) as u32,
                 attribs: attribs.clone(),
+                presents: 0,
             };
             match s.make_pbuffer() {
                 Ok(p) => {
@@ -349,6 +353,15 @@ impl WindowSurface {
         }
     }
 
+    /// `EGL_BUFFER_AGE_EXT` of the current back buffer: the swap chain is
+    /// flip-sequential with two buffers, which keep their contents, so from
+    /// the second present on the back buffer holds the frame presented two
+    /// swaps ago (age 2); before that, and after a resize, its content is
+    /// undefined (age 0).
+    pub fn buffer_age(&self) -> i32 {
+        if self.presents >= 2 { 2 } else { 0 }
+    }
+
     /// `eglSwapBuffers`: presents, follows the target's size and waits for
     /// a free buffer.
     pub fn swap(&mut self) -> Result<(), EglError> {
@@ -362,6 +375,7 @@ impl WindowSurface {
             crate::log(format_args!("Present: {hr:?}"));
             return Err(EglError::BadSurface);
         }
+        self.presents = self.presents.saturating_add(1);
         self.rebind_after_present();
         self.target.presented(self.width, self.height);
         let tp = qpc();
@@ -417,6 +431,7 @@ impl WindowSurface {
         egl::destroy_surface_raw(self.dpy, self.pbuffer);
         self.set_pbuffer(0);
         egl::flush();
+        self.presents = 0;
         self.width = w;
         self.height = h;
         // SAFETY: COM call; the only reference to the buffers was the
