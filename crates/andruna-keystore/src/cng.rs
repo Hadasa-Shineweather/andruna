@@ -12,7 +12,7 @@
 
 use std::ffi::c_void;
 
-use windows::Win32::Foundation::{NTE_BAD_KEYSET, NTSTATUS};
+use windows::Win32::Foundation::{NTE_BAD_KEYSET, NTE_NO_MORE_ITEMS, NTSTATUS};
 use windows::Win32::Security::Cryptography::{
     BCRYPT_AES_CBC_ALG_HANDLE, BCRYPT_AES_ECB_ALG_HANDLE, BCRYPT_AES_GCM_ALG_HANDLE,
     BCRYPT_ALG_HANDLE, BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO,
@@ -31,9 +31,10 @@ use windows::Win32::Security::Cryptography::{
     NCRYPT_EXPORT_POLICY_PROPERTY, NCRYPT_FLAGS, NCRYPT_HANDLE, NCRYPT_KEY_HANDLE,
     NCRYPT_KEY_USAGE_PROPERTY, NCRYPT_LENGTH_PROPERTY, NCRYPT_NO_PADDING_FLAG,
     NCRYPT_PCP_PLATFORM_TYPE_PROPERTY, NCRYPT_PROV_HANDLE, NCRYPT_RSA_ALGORITHM,
-    NCRYPT_SILENT_FLAG, NCryptCreatePersistedKey, NCryptDecrypt, NCryptDeleteKey, NCryptExportKey,
-    NCryptFinalizeKey, NCryptFreeObject, NCryptGetProperty, NCryptImportKey, NCryptOpenKey,
-    NCryptOpenStorageProvider, NCryptSetProperty, NCryptSignHash,
+    NCRYPT_SILENT_FLAG, NCryptCreatePersistedKey, NCryptDecrypt, NCryptDeleteKey, NCryptEnumKeys,
+    NCryptExportKey, NCryptFinalizeKey, NCryptFreeBuffer, NCryptFreeObject, NCryptGetProperty,
+    NCryptImportKey, NCryptKeyName, NCryptOpenKey, NCryptOpenStorageProvider, NCryptSetProperty,
+    NCryptSignHash,
 };
 use windows::Win32::Security::Cryptography::{
     BCRYPT_MD5_ALGORITHM, BCRYPT_OAEP_PADDING_INFO, BCRYPT_PKCS1_PADDING_INFO,
@@ -681,6 +682,42 @@ impl Provider {
         unsafe { NCryptOpenKey(self.h, &mut h, &n, CERT_KEY_SPEC(0), NCRYPT_SILENT_FLAG) }
             .map_err(hr("NCryptOpenKey"))?;
         Ok(NKey { h })
+    }
+
+    /// The names of the current user's persisted keys in this provider.
+    pub fn key_names(&self) -> Result<Vec<String>> {
+        let mut names = Vec::new();
+        let mut state: *mut c_void = std::ptr::null_mut();
+        let r = loop {
+            let mut item: *mut NCryptKeyName = std::ptr::null_mut();
+            // SAFETY: out-pointers to live locals; `state` is null on the
+            // first call and afterwards what the previous call returned.
+            let r =
+                unsafe { NCryptEnumKeys(self.h, None, &mut item, &mut state, NCRYPT_SILENT_FLAG) };
+            match r {
+                Ok(()) => {
+                    // SAFETY: on success `item` points to a key name
+                    // structure the provider allocated, whose `pszName` is
+                    // a NUL-terminated string; it is freed once, here.
+                    unsafe {
+                        if let Ok(n) = (*item).pszName.to_string() {
+                            names.push(n);
+                        }
+                        let _ = NCryptFreeBuffer(item.cast());
+                    }
+                }
+                Err(e) if e.code() == NTE_NO_MORE_ITEMS => break Ok(names),
+                Err(e) => break Err(hr("NCryptEnumKeys")(e)),
+            }
+        };
+        if !state.is_null() {
+            // SAFETY: the enumeration state came from NCryptEnumKeys and
+            // is not used after this.
+            unsafe {
+                let _ = NCryptFreeBuffer(state);
+            }
+        }
+        r
     }
 
     /// Deletes the persisted key `name`; a missing key is not an error.

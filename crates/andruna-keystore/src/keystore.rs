@@ -471,7 +471,11 @@ impl Keystore {
     }
 
     fn new_key_name() -> KsResult<String> {
-        Ok(format!("Andruna.ks.{}", hex(&cng::random(16)?)))
+        Ok(format!(
+            "{}{}",
+            crate::backend::APP_KEY_PREFIX,
+            hex(&cng::random(16)?)
+        ))
     }
 
     fn new_id(entries: &[Entry]) -> KsResult<i64> {

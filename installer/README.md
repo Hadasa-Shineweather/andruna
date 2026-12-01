@@ -42,15 +42,19 @@ SHA-256, or taken from `ANDRUNA_NSIS` (a folder with `makensis.exe`).
   `.apks`, `.xapk` and `.apkm`; it becomes the default only for an
   extension that has no default in `HKCU\Software\Classes`.
 - Registers the uninstaller in Windows "Installed apps" (HKCU).
-- The uninstaller ends Andruna's processes, removes the manager's
+- The uninstaller ends Andruna's processes, asks whether to remove
+  installed Android apps and their data in `%LOCALAPPDATA%\Andruna`
+  (default: keep; `/S` keeps them), then removes the manager's
   notification registration (`Andruna.Manager.exe --unregister`, and the
   `AppUserModelId\<manager path>` key Windows keeps after it), the Start
   menu shortcuts and "Installed apps" entries of Android apps that start
   this folder's `andruna-launch.exe` (ADR 0027), the program folder, the
   shortcut, the file types (only values it added) and the uninstall
-  registration, then asks whether to remove installed Android
-  apps and their data in `%LOCALAPPDATA%\Andruna` (default: keep; `/S`
-  keeps them).
+  registration. When the user chose to remove the data, it first runs
+  `andruna-sysd.exe --remove-keystore-keys` (hidden, before the program
+  folder goes), which deletes the user's keystore keys from the TPM and
+  software key storage providers (ADR 0091), and removes
+  `%LOCALAPPDATA%\Andruna` at the end. Kept data keeps the keys.
 - `/S` installs or uninstalls silently.
 
 ## The runtime

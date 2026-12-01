@@ -27,6 +27,7 @@ AndroidKeyStore provider --Binder--> keystore service     --broker--> andruna-ke
 | Request encoding | `andruna-keystore::wire` | round-trip tests |
 | Broker call `Keystore` (0x0320) and reply (0x0388) | `andruna-ipc::broker` | `round_trips` |
 | sysd service: opened at start, unreadable keystores moved aside, keys removed at uninstall (kept with kept data), lock check for `UNLOCKED_DEVICE_REQUIRED` | `andruna-sysd::keystore`, `pkg.rs` | `crates/andruna-sysd/tests/keystore.rs` (through a real broker pipe) |
+| Uninstalling Andruna with "remove data": every key of the user named `Andruna.ks.*` (app keys) or `Andruna Keystore *` (wrapping keys) deleted from the TPM provider (skipped when absent) and the software provider, by `andruna-sysd --remove-keystore-keys` after sysd is stopped and before the install folder goes; kept data keeps the keys | `backend::remove_all_keys`, `cng::Provider::key_names`, `installer/andruna.nsi` | `tests/remove.rs` (real software provider and TPM, narrowed to the test's own keys, unrelated keys stay) |
 | App data stays unencrypted; what the user's processes can read; the ACL cannot exclude the user | `andruna-sysd::appcontainer` (unchanged) | `tests/appcontainer.rs` `data_at_rest_and_what_the_user_can_still_read` |
 | Diagnostics: keystore backend, app data encryption | `andruna-sysd::protection`, manager Diagnostics page | `protection` unit test, `DiagnosticsViewModelTests.ShowsWhatProtectsAppKeysAndData` |
 | I/O cost of the encryption options that were not adopted | `bench/data-at-rest` | numbers in ADR 0092 |
