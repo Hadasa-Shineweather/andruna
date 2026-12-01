@@ -18,6 +18,13 @@
 //! Anything else (a process, a thread, an event, an invalid value) fails
 //! with `ENXIO` and the handle is left as it was.
 //!
+//! With `O_PATH` ("only to pass on", as on Linux) any handle becomes a
+//! [`HeldHandle`]: a descriptor that only holds it, with no reader or
+//! writer, for passing it on through Binder. The system server opens the
+//! task window's `InputChannel` pipe this way: a socket bridge there would
+//! read the pipe too, and take the app's input events (two readers of one
+//! pipe).
+//!
 //! The path exists only in a process whose host called [`enable`] (the
 //! system server); elsewhere it is an ordinary missing file. Adopting gives
 //! no access the process does not already hold: the handle is in its own
@@ -36,7 +43,7 @@ use crate::errno::{Errno, SysResult};
 use crate::fd::{FDS, FileOps, OpenFile};
 use crate::fs::file::RegularFile;
 use crate::fs::path::LinuxPath;
-use crate::linux::fcntl::O_CLOEXEC;
+use crate::linux::fcntl::{O_CLOEXEC, O_PATH};
 use crate::shm::Shm;
 
 /// The directory below `/dev`.
@@ -80,10 +87,62 @@ pub(crate) fn open(p: &LinuxPath, flags: u32) -> Option<SysResult<i32>> {
     Some(adopt(v, flags))
 }
 
+/// A handle held only to be passed on (`O_PATH`): reading and writing fail
+/// with `EBADF`, as for a Linux `O_PATH` descriptor; Binder passes the
+/// handle itself. Unlike Linux's, its status flags can be set (`fcntl`).
+#[derive(Debug)]
+pub struct HeldHandle(std::os::windows::io::OwnedHandle);
+
+impl HeldHandle {
+    /// The handle, for passing it to another process.
+    pub fn raw_handle(&self) -> std::os::windows::io::RawHandle {
+        std::os::windows::io::AsRawHandle::as_raw_handle(&self.0)
+    }
+}
+
+impl FileOps for HeldHandle {
+    fn read(&self, _file: &OpenFile, _buf: crate::util::UserBuf) -> SysResult<usize> {
+        Err(Errno::EBADF)
+    }
+
+    fn write(&self, _file: &OpenFile, _buf: crate::util::UserBuf) -> SysResult<usize> {
+        Err(Errno::EBADF)
+    }
+
+    fn stat(&self) -> SysResult<crate::linux::stat::StatData> {
+        Ok(crate::linux::stat::StatData {
+            dev: 5,
+            mode: crate::linux::stat::S_IFSOCK | 0o600,
+            nlink: 1,
+            blksize: 4096,
+            ..Default::default()
+        })
+    }
+}
+
 /// Takes ownership of handle value `v` and installs a descriptor for it.
 fn adopt(v: usize, flags: u32) -> SysResult<i32> {
     let cloexec = flags & O_CLOEXEC != 0;
     let h = HANDLE(v as *mut _);
+    if flags & O_PATH != 0 {
+        // SAFETY: GetHandleInformation only reads the handle table entry;
+        // a value that names no handle is refused before it is owned.
+        if unsafe { windows::Win32::Foundation::GetHandleInformation(h, &mut 0u32) }.is_err() {
+            return Err(Errno::ENXIO);
+        }
+        // SAFETY: a handle in this process's table that the caller hands
+        // over by opening its path; owned by the descriptor from here.
+        let owned = unsafe { std::os::windows::io::FromRawHandle::from_raw_handle(h.0) };
+        // Status flags of a read-write descriptor, so `fcntl(F_SETFL)` works:
+        // libinput's InputChannel sets O_NONBLOCK on the descriptor it wraps
+        // (Linux refuses that on an O_PATH descriptor; reading and writing
+        // still fail here).
+        let file = Arc::new(OpenFile::new(
+            Box::new(HeldHandle(owned)),
+            crate::linux::fcntl::O_RDWR,
+        ));
+        return FDS.insert(file, cloexec, 0);
+    }
     if crate::hostsock::is_host_socket_handle(h.0) {
         // SAFETY: a pipe end in this process's handle table that the caller
         // hands over by opening its path; owned by the descriptor from here.
@@ -195,5 +254,50 @@ mod tests {
         );
         drop(ev);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// O_PATH holds a pipe end without reading it: what the other end sends
+    /// stays in the pipe for the process the handle is passed to.
+    #[test]
+    fn o_path_holds_a_pipe_without_reading_it() {
+        use std::os::windows::io::FromRawHandle;
+        enable();
+        let (mine, theirs) = andruna_seqpacket::SeqPacket::pair().unwrap();
+        let v = theirs.into_handle().into_raw_handle() as usize;
+        let fd = fs::openat(AT_FDCWD, &path(v), O_PATH | O_CLOEXEC, 0).unwrap();
+        let f = FDS.get(fd).unwrap();
+        let held = f.downcast::<HeldHandle>().expect("a held handle");
+        let mut buf = [0u8; 8];
+        // SAFETY: `buf` outlives the call.
+        let ub = unsafe { UserBuf::new(buf.as_mut_ptr(), buf.len()) };
+        assert_eq!(f.ops().read(&f, ub), Err(Errno::EBADF));
+        mine.send(b"key", andruna_seqpacket::Send::Block).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        // The receiving process's end: a duplicate of the held handle.
+        let mut dup = HANDLE::default();
+        // SAFETY: duplicates a handle of this process into this process.
+        unsafe {
+            windows::Win32::Foundation::DuplicateHandle(
+                windows::Win32::System::Threading::GetCurrentProcess(),
+                HANDLE(held.raw_handle()),
+                windows::Win32::System::Threading::GetCurrentProcess(),
+                &mut dup,
+                0,
+                false,
+                windows::Win32::Foundation::DUPLICATE_SAME_ACCESS,
+            )
+            .unwrap();
+        }
+        // SAFETY: the duplicate is owned from here.
+        let other = andruna_seqpacket::SeqPacket::from_handle(unsafe {
+            std::os::windows::io::OwnedHandle::from_raw_handle(dup.0)
+        })
+        .unwrap();
+        assert_eq!(
+            other.recv(Some(std::time::Duration::from_secs(2))).unwrap(),
+            b"key",
+            "the message was left for the receiver"
+        );
+        FDS.close(fd).unwrap();
     }
 }

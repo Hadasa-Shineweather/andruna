@@ -50,6 +50,7 @@ as an ADR and listed here.
 | Kernel identity (`Linux 6.19.0-andruna`, node `localhost`), estimated load average, Android's `RLIMIT_NICE` | Accepted ([ADR 0039](../decisions/0039-lx-kernel-identity.md)) |
 | `INTERNET` includes the local network (Android's local network permission flag is disabled); an app without `INTERNET` gets `EACCES` and `UnknownHostException` | Accepted ([ADR 0100](../decisions/0100-network-access-follows-the-internet-permission.md)) |
 | Loopback reaches only the app's own package; other apps and Windows programs are not reachable on `127.0.0.1` (Windows AppContainer isolation, no exemption) | Accepted ([ADR 0101](../decisions/0101-loopback-stays-within-the-package.md)) |
+| No audio output or input until phase 6: the device behaves as one without an audio HAL (tracks uninitialized, loads and data sources fail, focus not granted) | Proposed ([ADR 0106](../decisions/0106-no-audio-output-until-phase-6.md)) |
 | Keystore keys in the TPM report `TRUSTED_ENVIRONMENT`, all others `SOFTWARE`; no StrongBox; key attestation unavailable (`ATTESTATION_KEYS_NOT_PROVISIONED`) | Accepted ([ADR 0091](../decisions/0091-android-keystore-backed-by-the-tpm.md)) |
 
 ## Review

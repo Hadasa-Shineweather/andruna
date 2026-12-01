@@ -1274,8 +1274,17 @@ pub fn stage_dev(o: &StageOptions) -> Result<()> {
     }
     // The framework-java jars into the ART root (the framework stage
     // stages the farm's).
+    // When the framework stage itself is local, it was not fetched, and a
+    // fetched art stage may have replaced the ART root without its
+    // `framework` directory: the framework-java jars go back too.
     let root = art_root(&wt, arch);
-    if local.iter().any(|l| l == "framework-java") && root.join("framework").is_dir() {
+    let framework_local = local.iter().any(|l| l == "framework");
+    if framework_local {
+        fs::create_dir_all(root.join("framework"))?;
+    }
+    if (local.iter().any(|l| l == "framework-java") || framework_local)
+        && root.join("framework").is_dir()
+    {
         for e in fs::read_dir(wt.join("out/framework"))?.flatten() {
             let n = e.file_name().to_string_lossy().to_string();
             let staged = [
@@ -1283,6 +1292,7 @@ pub fn stage_dev(o: &StageOptions) -> Result<()> {
                 "framework-location.jar",
                 "framework-telecom.jar",
                 "framework-connectivity-t.jar",
+                "framework-res.apk",
             ];
             if staged.contains(&n.as_str()) {
                 sync_file(&e.path(), &root.join("framework").join(&n))?;
@@ -1318,7 +1328,7 @@ pub fn stage_dev(o: &StageOptions) -> Result<()> {
     if o.boot_ext && !ext.is_file() {
         let app = app_exe(&wt).ok_or_else(|| {
             Error::msg(
-                "--boot-ext needs andruna-app.exe (ANDRUNA_APP_EXE, or cargo build --release \
+                "--boot-ext needs andruna-app.exe (ANDRUNA_APP_EXE, or cargo build --release --target <arch>-pc-windows-gnullvm \
                  -p andruna-app)",
             )
         })?;
@@ -1390,10 +1400,18 @@ fn app_exe(wt: &Path) -> Option<PathBuf> {
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| wt.join("target"));
-    ["release", "debug"]
-        .iter()
-        .map(|p| target.join(p).join("andruna-app.exe"))
-        .find(|p| p.is_file())
+    // The gnullvm build first (the product's toolchain), then the host
+    // default target.
+    let gnullvm = target.join(crate::build_cmd::Arch::host().rust_target());
+    [
+        gnullvm.join("release"),
+        target.join("release"),
+        gnullvm.join("debug"),
+        target.join("debug"),
+    ]
+    .iter()
+    .map(|p| p.join("andruna-app.exe"))
+    .find(|p| p.is_file())
 }
 
 #[cfg(test)]
