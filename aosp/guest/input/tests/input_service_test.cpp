@@ -369,8 +369,7 @@ int main(int argc, char** argv) {
         if (!call(imm, input_method_manager::TRANSACTION_getImeTrackerService, d, &r)) return 1;
         sp<IBinder> tracker;
         r.readNullableStrongBinder(&tracker);
-        printf("IME_TRACKER %s
-", tracker == nullptr ? "null" : "set");
+        printf("IME_TRACKER %s\n", tracker == nullptr ? "null" : "set");
     }
     // The client's one-way calls (setActive, onStartInputResult).
     for (int i = 0; i < 500 && gClientCalls.load() < 2; i++) usleep(10000);

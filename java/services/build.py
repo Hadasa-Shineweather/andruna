@@ -57,6 +57,13 @@ INTERFACES = [
     "android.app.INotificationManager",
     "android.media.IAudioService",
 ]
+# Classes the framework's interfaces name in method signatures but which
+# framework.jar does not have (docs/plan/quality-debt.md, "Missing
+# classes"): IAudioService's Bluetooth methods take a BluetoothDevice. The
+# generated bases override those methods, so javac needs the names; an empty
+# class of each is compiled on the class path only and never packaged (the
+# services never call those methods: Android's unsupported path answers).
+COMPILE_ONLY_CLASSES = ["android.bluetooth.BluetoothDevice"]
 # The phase 1 outputs (d8 and the boot jars); ANDRUNA_S1_OUT points to
 # another checkout's out/s1.
 S1 = Path(os.environ.get("ANDRUNA_S1_OUT", ROOT / "out" / "s1"))
@@ -136,6 +143,27 @@ def host_tests(out):
         run(["java", "-cp", out, cls, arg])
 
 
+def compile_only_classes(out, opts, cp):
+    """Compiles COMPILE_ONLY_CLASSES as empty classes into a directory for
+    javac's class path (not for the jar)."""
+    src = out / "compile-only-src"
+    dst = out / "compile-only"
+    for d in (src, dst):
+        if d.is_dir():
+            shutil.rmtree(d)
+        d.mkdir(parents=True)
+    files = []
+    for name in COMPILE_ONLY_CLASSES:
+        pkg, simple = name.rsplit(".", 1)
+        f = src / (name.replace(".", "/") + ".java")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(f"package {pkg};\npublic class {simple} {{}}\n", encoding="utf-8")
+        files.append(f)
+    run(["javac", *opts, "-proc:none", "-nowarn", "-classpath",
+         os.pathsep.join(str(c) for c in cp), "-d", dst, *files])
+    return dst
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--framework-out", type=Path, default=ROOT / "out" / "framework")
@@ -192,10 +220,11 @@ def main():
         print("compiled against the framework sources (not packaged)")
         return
     cp = [classes_jar] + sorted(fw.glob("framework-*-classes.jar"))
+    compile_only = compile_only_classes(out, opts, cp)
     listing = out / "sources.args"
     listing.write_text("\n".join(f'"{s.as_posix()}"' for s in sources), encoding="utf-8")
     run(["javac", *opts, "-proc:none", "-nowarn", "-XDstringConcat=inline", "-classpath",
-         os.pathsep.join(str(c) for c in cp), "-d", classes, f"@{listing}"])
+         os.pathsep.join(str(c) for c in cp + [compile_only]), "-d", classes, f"@{listing}"])
     cj = out / "andruna-services-classes.jar"
     with zipfile.ZipFile(cj, "w") as z:
         for f in sorted(classes.rglob("*.class")):
