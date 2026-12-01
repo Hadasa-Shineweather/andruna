@@ -116,6 +116,7 @@ building). Debug test build, release andruna-app.
 | `StartPackage` to `activity_resumed`, the system server started by the same call (cold) | 2534 / 2923 / 1801 / 1852 ms (4 runs, 2026-12-01) |
 | `StartPackage` to `activity_resumed` with the system server running (second start, a new app process) | 1081 / 588 / 636 / 583 ms |
 | App host process `running` (AppContainer launch to the guest running) | 88 / 79 / 83 ms |
+| The same test with the startup audit's natives (framework stage of run 46640044570: Perfetto disabled, Debug, SQLite, unavailable features): cold / second start to `activity_resumed` | 1399 / 516 ms |
 
 The app's odex is not used yet (the test machine's run had no debug
 andruna-app for dex2oat, and the odex is compiled against the ART jars
