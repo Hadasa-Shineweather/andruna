@@ -30,5 +30,21 @@ int register_android_graphics_from_hwui(JNIEnv* env) {
         return -1;
     }
     init();
+    // OverlayProperties' natives (aosp/guest/view/overlay.cmake), on libgui
+    // like libhwui; DisplayManagerGlobal uses the class in every app.
+    void* overlay = dlopen("libandruna_overlay.so", RTLD_NOW);
+    if (overlay == nullptr) {
+        ALOGW("android.hardware.OverlayProperties natives not registered: %s", dlerror());
+    } else {
+        auto overlay_reg =
+                reinterpret_cast<int (*)(JNIEnv*)>(dlsym(overlay, "andruna_overlay_register"));
+        if (overlay_reg == nullptr) {
+            ALOGE("libandruna_overlay.so has no andruna_overlay_register");
+            return -1;
+        }
+        if (int r = overlay_reg(env); r < 0) {
+            return r;
+        }
+    }
     return reg(env);
 }

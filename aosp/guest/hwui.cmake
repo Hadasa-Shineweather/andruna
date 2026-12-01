@@ -136,6 +136,9 @@ target_link_libraries(hwui_so PRIVATE libhwui_objects libhwui_jni_objects
   binder_ndk_so)
 graphics_shared(hwui_so libhwui.so "${AOSP}/frameworks/base/libs/hwui/libhwui.map.txt")
 
+# --- libandruna_overlay.so ----------------------------------------------------------
+include("${CMAKE_CURRENT_LIST_DIR}/view/overlay.cmake")
+
 # --- tests -------------------------------------------------------------------------
 add_executable(hwui_scene "${ANDRUNA_ROOT}/tests/hwui/hwui_scene.cpp")
 hwui_target(hwui_scene)

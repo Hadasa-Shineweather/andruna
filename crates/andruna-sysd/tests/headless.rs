@@ -71,6 +71,7 @@ fn stage_graphics(system: &Path, app_exe: &Path) {
     if hwui.join("libhwui.so").is_file() && lib.is_dir() {
         for f in [
             "libhwui.so",
+            "libandruna_overlay.so",
             "libgui.so",
             "libui.so",
             "libnativewindow.so",
