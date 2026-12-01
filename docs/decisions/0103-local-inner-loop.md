@@ -66,8 +66,8 @@ Ninja -j2).
 | framework natives, nothing changed | - | 3.2 s |
 | framework natives, one `.cpp` changed, edit to installed | farm stage 187 s of build in a farm run (plus queueing, fetch and staging) | 4.5 s (compile, relink libandroid_runtime.so and andruna_app_process), peak 0.1 GB |
 | framework natives, a frameworks/base patch reapplied (as after switching worktrees) | - | 11 s; 16 of 17 patched files keep their time stamp |
-| hwui, first `guest-dev` on the machine | - | HWUI_FIRST |
-| hwui, one `.cpp` changed | farm stage 1326 s of build | HWUI_ONE |
+| hwui, first `guest-dev` on the machine | - | 1407 s, -j2 (2714 build steps; sources and farm outputs already in place), peak 1.2 GB |
+| hwui, one `.cpp` changed | farm stage 1326 s of build | 53 to 70 s for a HWUI source (compile, relink and strip libhwui.so and hwui_scene), peak 0.8 GB |
 | framework.jar, one source changed | `aosp/framework/build.py`: 688 s (javac 343 s), farm stage 716 s | 20 s (javac 1.3 s, dex 15 s); the first run 79 s (per-class dex cache) |
 | andruna-services.jar | 17 s every time | 17 s when an input changed, 0.1 s otherwise |
 | Framework boot image extension after a jar change | compiled again (`--framework --compile-boot`) | not compiled: 0 s; on request 5 to 6 s |
