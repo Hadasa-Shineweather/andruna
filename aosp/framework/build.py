@@ -290,7 +290,7 @@ def gen_javastream(gen, tree, report):
     return out
 
 
-def gen_statslog(gen, tree, generated, report):
+def gen_statslog(gen, tree, generated, report, sources=()):
     """The statslog-*-java-gen genrules of the source universe
     (FrameworkStatsLog, TelephonyStatsLog, ...): stats-log-api-gen's Java
     output, from gen_statslog.py with the genrule's arguments."""
@@ -299,7 +299,11 @@ def gen_statslog(gen, tree, generated, report):
         shutil.rmtree(out)
     out.mkdir(parents=True)
     done = []
-    for g in generated:
+    # modules-utils-expresslog, a static library of the framework (its
+    # sources come in through the source path), logs with StatsExpressLog.
+    extra = [s for s in tree.module("modules-utils-expresslog").get("srcs", [])
+             if s.startswith(":")]
+    for g in list(generated) + [x for x in extra if x not in generated]:
         name = g[1:]
         if not name.startswith("statslog-"):
             continue
@@ -317,6 +321,14 @@ def gen_statslog(gen, tree, generated, report):
         run([sys.executable, "-I", HERE / "gen_statslog.py", dest, AOSP, "--module", module,
              "--javaPackage", pkg, "--javaClass", cls] + extra)
         done.append(cls)
+    # Statslog genrules of other projects' static libraries, named in
+    # sources.toml (`statslog`: {module, package, class}).
+    for e in sources:
+        for x in e.get("statslog", []):
+            dest = out / Path(*x["package"].split(".")) / f"{x['class']}.java"
+            run([sys.executable, "-I", HERE / "gen_statslog.py", dest, AOSP, "--module",
+                 x["module"], "--javaPackage", x["package"], "--javaClass", x["class"]])
+            done.append(x["class"])
     report["statslog"] = done
     return out
 
@@ -412,6 +424,18 @@ def gen_logtags(gen):
         shutil.rmtree(out)
     tags = sorted((FW / "core" / "java").rglob("*.logtags"))
     run([sys.executable, "-I", HERE / "gen_logtags.py", out] + tags)
+    return out
+
+
+def gen_expresslog(gen):
+    """expresslog-catalog-gen (a static library of the framework through
+    modules-utils-expresslog): com.android.modules.expresslog.MetricIds from
+    the express metric catalog."""
+    out = gen / "expresslog"
+    if out.is_dir():
+        shutil.rmtree(out)
+    catalog = AOSP / "frameworks" / "proto_logging" / "stats" / "express" / "catalog"
+    run([sys.executable, "-I", HERE / "gen_expresslog.py", out, catalog])
     return out
 
 
@@ -842,7 +866,10 @@ def fetch_sources(entries):
                 + e.get("native", [])
                 + e.get("aconfig", []) + e.get("implicit", []) + e.get("sysprop", [])
                 + e.get("nano", []) + [x["dir"] for x in e.get("xsd", [])]
-                + [v["dir"] for v in e.get("aidl_versioned", [])])
+                + [v["dir"] for v in e.get("aidl_versioned", [])]
+                + [x["dir"] for x in e.get("aidl_files", [])]
+                + [x["dir"] for x in e.get("java_files", [])]
+                + ([e["device_protos"]["dir"]] if e.get("device_protos") else []))
         for d in sorted(set(dirs)):
             dest = DEPS / e["project"] / d
             stamp = dest / ".commit"
@@ -916,6 +943,32 @@ def gen_nano(gen, sources):
     return out
 
 
+def gen_device_protos(gen, sources):
+    """aconfig_device_paths_java (a static library of the framework):
+    DeviceProtos.java from its template, the line naming TEMPLATE replaced
+    by the partition paths file, as the genrule's sed does."""
+    out = gen / "device_protos"
+    if out.is_dir():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    for e in sources:
+        x = e.get("device_protos")
+        if not x:
+            continue
+        root = dep_dir(e, x["dir"])
+        paths = (root / x["paths"]).read_text(encoding="utf-8")
+        lines = []
+        for line in (root / x["template"]).read_text(encoding="utf-8").splitlines(keepends=True):
+            if "TEMPLATE" in line:
+                lines.append(paths if paths.endswith("\n") else paths + "\n")
+            else:
+                lines.append(line)
+        dest = out / "android" / "aconfig" / "DeviceProtos.java"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text("".join(lines), encoding="utf-8", newline="\n")
+    return out
+
+
 def gen_xsd(gen, sources):
     """xsd_config modules of the source universe (apex-info-list):
     gen_xsd.py."""
@@ -964,6 +1017,15 @@ def java_resources(sources):
         for r in e.get("resources", []):
             root = dep_dir(e, r["dir"])
             for name in r["files"]:
+                if any(c in name for c in "*?["):
+                    # A pattern (Soong's java_resource_dirs): every file it
+                    # matches but Java sources, at its path below the root.
+                    for p in sorted(root.glob(name)):
+                        if p.is_file() and p.suffix != ".java":
+                            res.setdefault(e["jar"], []).append(
+                                (r.get("prefix", "") + p.relative_to(root).as_posix(),
+                                 p.read_bytes()))
+                    continue
                 data = (root / name).read_bytes()
                 fmt = r.get("format")
                 if fmt in ("mime.types", "vendor.mime.types"):
@@ -1020,7 +1082,10 @@ def javac(explicit, sourcepath, classes_jar):
     ] + explicit
     write_argfile(OUT / "javac.args", args)
     t = time.time()
-    r = subprocess.run(["java", "-Xmx4g", HERE / "JarJavac.java", classes_jar, f"@{OUT / 'javac.args'}"],
+    # ANDRUNA_JAVAC_HEAP caps javac's heap on a machine short of memory.
+    heap = os.environ.get("ANDRUNA_JAVAC_HEAP", "4g")
+    r = subprocess.run(["java", f"-Xmx{heap}", HERE / "JarJavac.java", classes_jar,
+                        f"@{OUT / 'javac.args'}"],
                        capture_output=True, text=True)
     (OUT / "javac.log").write_text(r.stdout + r.stderr, encoding="utf-8")
     errors = [ln for ln in (r.stdout + r.stderr).splitlines() if ": error: " in ln]
@@ -1082,6 +1147,38 @@ def absent_modules(explicit, origin, report):
                                              "call": desc, "reason": why})
     log(f"absent modules: {len(report['absent_modules'])} calls changed")
     return out
+
+
+MODULE_SERVICES = OUT / "module-services"
+
+
+def module_services(sources, report):
+    """A source root, first on the source path, with copies of the
+    initializers (`*Initializer*.java`) of the modules compiled into
+    framework.jar when referenced (`implicit`) that list the services
+    Andruna runs (`services`): their registrations of other services are
+    left out (absent.keep_registrations, ADR 0075)."""
+    import absent
+    if MODULE_SERVICES.is_dir():
+        shutil.rmtree(MODULE_SERVICES)
+    MODULE_SERVICES.mkdir(parents=True)
+    for e in sources:
+        if "services" not in e:
+            continue
+        allowed = set(e["services"])
+        for d in e.get("implicit", []):
+            for f in sorted(dep_dir(e, d).rglob("*Initializer*.java")):
+                new, done = absent.keep_registrations(f.read_text(encoding="utf-8"), allowed)
+                if new is None:
+                    continue
+                key = source_key(f)
+                dest = MODULE_SERVICES / key
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(new, encoding="utf-8", newline="\n")
+                for desc, why in done:
+                    report["absent_modules"].append({"class": key[:-5].replace("/", "."),
+                                                     "call": desc, "reason": why})
+    return MODULE_SERVICES
 
 
 REPAIRED = OUT / "repaired"
@@ -1222,6 +1319,14 @@ def main():
             for f in sorted(dep_dir(e, d).rglob("*.aidl")):
                 extra_aidl.append(f)
                 aidl_jar[f] = e.get("jar", "stub")
+        # Some files of an AIDL root (a Soong filegroup or aidl_interface
+        # srcs); the root is an import root for the rest.
+        for x in e.get("aidl_files", []):
+            root = dep_dir(e, x["dir"])
+            for pattern in x["files"]:
+                for f in sorted(root.glob(pattern)):
+                    extra_aidl.append(f)
+                    aidl_jar[f] = e.get("jar", "stub")
         for v in e.get("aidl_versioned", []):
             root = dep_dir(e, v["dir"])
             h = root / ".hash"
@@ -1235,7 +1340,8 @@ def main():
                 extra_aidl.append(f)
                 aidl_jar[f] = e.get("jar", "stub")
                 aidl_args[f] = extra
-    include_roots = [dep_dir(e, d) for e in sources for d in e.get("aidl_include", [])]
+    include_roots = ([dep_dir(e, d) for e in sources for d in e.get("aidl_include", [])]
+                     + [dep_dir(e, x["dir"]) for e in sources for x in e.get("aidl_files", [])])
 
     if args.skip_aidl and (gen / "aidl").is_dir():
         aidl_out = gen / "aidl"
@@ -1250,8 +1356,9 @@ def main():
     else:
         r_java, apk = build_res(gen)
     gen_dirs = [gen_messagequeue(gen), aidl_out, gen_aconfig(gen), gen_logtags(gen), r_java,
-                gen_javastream(gen, tree, report), gen_statslog(gen, tree, generated, report),
+                gen_javastream(gen, tree, report), gen_statslog(gen, tree, generated, report, sources),
                 gen_sysprop(gen, sources), gen_nano(gen, sources), gen_xsd(gen, sources),
+                gen_device_protos(gen, sources), gen_expresslog(gen),
                 gen_systemfeatures(gen, java), gen_cachedproperty(gen, java)]
     gen_java = [f for d in gen_dirs if d.name != "aconfig" for f in d.rglob("*.java")]
 
@@ -1280,6 +1387,12 @@ def main():
                 stub_roots.append(out)
             else:
                 for f in sorted(root.rglob("*.java")):
+                    dep_java[f] = e["jar"]
+        # Some files of a package root (a Soong filegroup), always compiled.
+        for x in e.get("java_files", []):
+            root = dep_dir(e, x["dir"])
+            for pattern in x["files"]:
+                for f in sorted(root.glob(pattern)):
                     dep_java[f] = e["jar"]
     stub_java = [f for r in stub_roots for f in r.rglob('*.java')]
     gen_dirs.append(gen_aconfig_from_uses(gen, java + gen_java + list(dep_java) + stub_java, report))
@@ -1317,7 +1430,8 @@ def main():
     explicit = absent_modules(explicit, origin, report)
     # The framework's own static libraries (modules-utils) and the
     # compile-only stubs come in through the source path when referenced.
-    sourcepath = [MODULES_UTILS / "java", aidl_out] + [r for r, _ in implicit_roots] + stub_roots
+    sourcepath = ([module_services(sources, report), MODULES_UTILS / "java", aidl_out]
+                  + [r for r, _ in implicit_roots] + stub_roots)
     (OUT / "origin.json").write_text(json.dumps(origin, indent=0, sort_keys=True), encoding="utf-8")
 
     classes = OUT / "all-classes.jar"
