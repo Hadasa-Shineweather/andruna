@@ -224,6 +224,48 @@ fn one_process_per_package_and_stop_is_not_a_crash() {
     assert_eq!(env.activity.counts(), (0, 0));
 }
 
+/// A host process ended from outside sysd (`TerminateProcess` with exit
+/// code -1, as the Task Manager or `Stop-Process` do) is `killed`: not a
+/// crash, no `AppCrashed` event and no crash dialog.
+#[test]
+fn a_process_ended_from_outside_is_killed_not_a_crash() {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+    let Some((art, dex)) = guest() else { return };
+    let Some(mut env) = Env::new("killed", &art, true) else {
+        return;
+    };
+    init_log(&env);
+    let name = pkg("killed");
+    env.install(&name, Some(&dex.join("faults.dex")), "Faults", &["wait"]);
+    let (pid, _) = env.sup.start(&name).unwrap();
+    // SAFETY: the handle is opened, used once and closed here.
+    unsafe {
+        let h = OpenProcess(PROCESS_TERMINATE, false, pid).expect("open the host process");
+        TerminateProcess(h, u32::MAX).expect("terminate");
+        let _ = CloseHandle(h);
+    }
+    let r = env
+        .sup
+        .wait_exit(&name, pid, Duration::from_secs(30))
+        .expect("ended");
+    assert!(r.killed && !r.stopped && r.crash.is_none(), "{r:?}");
+    assert_eq!(r.exit_code, u32::MAX);
+    match env.sup.events().wait(0, 0, Duration::from_millis(10)) {
+        Response::Events { events, .. } => assert!(events.is_empty(), "{events:?}"),
+        r => panic!("{r:?}"),
+    }
+    let log = env.log();
+    assert!(
+        log.lines()
+            .any(|l| l.contains("event=host_exited") && l.contains("killed=true")),
+        "{log}"
+    );
+    assert!(!log.contains("event=app_crashed"), "{log}");
+    // No crash dialog waits for the manager.
+    assert!(env.sup.dialogs().is_empty());
+}
+
 /// Needs andruna-app but not ART: the framework entry is refused with an
 /// honest error, and the refusal is not a crash.
 #[test]

@@ -59,6 +59,8 @@
 //! @andruna configured <package> <component> <relaunch|configuration-changed> <changes hex>
 //!                                                     a window configuration reached an activity
 //! @andruna broker connected | failed <reason...>      the broker channel was opened (or not)
+//! @andruna start <package> <activity>                 a pending intent starts an activity of a
+//!                                                     package whose process is not running (ADR 0104)
 //! ```
 //!
 //! `input-channel` (ADR 0086): sysd creates the task window's
@@ -155,6 +157,12 @@ pub enum Reply {
         package: String,
         text: String,
         duration_ms: u32,
+    },
+    /// A pending intent starts `activity` (a full class name) of `package`,
+    /// whose process is not running (ADR 0104).
+    Start {
+        package: String,
+        activity: String,
     },
 }
 
@@ -372,6 +380,20 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
                 duration_ms: w.next()?.parse().ok()?,
             }
         }
+        "start" => {
+            let package = w.next()?;
+            let activity = w.next()?;
+            if !andruna_ipc::is_valid_package_name(package)
+                || !andruna_ipc::is_valid_activity_name(activity)
+                || w.next().is_some()
+            {
+                return None;
+            }
+            Reply::Start {
+                package: package.to_string(),
+                activity: activity.to_string(),
+            }
+        }
         "configured" => Reply::Configured {
             package: w.next()?.to_string(),
             component: w.next()?.to_string(),
@@ -507,6 +529,10 @@ pub type NotificationHandler = Box<dyn Fn(andruna_ipc::EventKind) + Send + Sync>
 /// ms): shown as Android's toast bubble over the app's window (ADR 0096).
 pub type ToastHandler = Box<dyn Fn(&str, String, u32) + Send + Sync>;
 
+/// Starts an activity (package, full class name) for the system server: a
+/// pending intent of a package whose process is not running (ADR 0104).
+pub type StartHandler = Box<dyn Fn(&str, &str) + Send + Sync>;
+
 /// A resumed activity, as the system server reported it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resumed {
@@ -543,6 +569,8 @@ pub struct SystemServer {
     on_notification: Mutex<Option<NotificationHandler>>,
     /// Text toasts go here (the window manager's toast bubble).
     on_toast: Mutex<Option<ToastHandler>>,
+    /// Activity starts go here (the supervisor).
+    on_start: Mutex<Option<StartHandler>>,
 }
 
 impl SystemServer {
@@ -556,6 +584,7 @@ impl SystemServer {
             on_activity: Mutex::new(None),
             on_notification: Mutex::new(None),
             on_toast: Mutex::new(None),
+            on_start: Mutex::new(None),
         };
         s.send(&hello_line())?;
         let (w, h, dpi, hz) = crate::sys::primary_display().unwrap_or((1920, 1080, 96, 60));
@@ -693,6 +722,23 @@ impl SystemServer {
                 }
                 return;
             }
+            Reply::Start { package, activity } => {
+                drop(s);
+                crate::info!(
+                    "pending_intent_start",
+                    package = package,
+                    activity = activity
+                );
+                if let Some(h) = self
+                    .on_start
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                {
+                    h(&package, &activity);
+                }
+                return;
+            }
             Reply::Broker(Ok(())) => crate::info!("broker_connected"),
             Reply::Broker(Err(reason)) => crate::warn!("broker_failed", reason = reason),
             Reply::Missing {
@@ -797,6 +843,11 @@ impl SystemServer {
     /// Where activity window attributes go (the task windows).
     pub fn set_activity_handler(&self, h: ActivityHandler) {
         *self.on_activity.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
+    }
+
+    /// Where the system server's activity starts go.
+    pub fn set_start_handler(&self, h: StartHandler) {
+        *self.on_start.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
     }
 
     /// Where the system server's text toasts go.
@@ -961,6 +1012,20 @@ impl SystemServer {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn start_replies() {
+        assert_eq!(
+            parse_reply("@andruna start org.example.app org.example.app.Main"),
+            Some(Reply::Start {
+                package: "org.example.app".into(),
+                activity: "org.example.app.Main".into(),
+            })
+        );
+        assert_eq!(parse_reply("@andruna start org.example.app"), None);
+        assert_eq!(parse_reply("@andruna start ..\\x org.example.Main"), None);
+        assert_eq!(parse_reply("@andruna start a.b a.b.Main extra"), None);
+    }
 
     #[test]
     fn network_lines() {

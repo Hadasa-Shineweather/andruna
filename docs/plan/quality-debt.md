@@ -56,6 +56,29 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   SurfaceFlinger features get nothing. Proper: route the needed calls to
   the compositor. (frameworks/native patch 0005)
 
+- **Broadcasts do not start processes** - a broadcast to a manifest
+  receiver of a package whose process is not running is dropped (logged,
+  counted as missing `activity.broadcast.startProcess`); implicit
+  broadcasts reach manifest receivers only when they name the package.
+  Proper: start the process through sysd (as pending intent activities
+  are) and keep Android's exempt list of implicit broadcasts. (ADR 0104)
+- **No sticky or protected broadcasts** - registerReceiver never returns a
+  sticky intent (ACTION_BATTERY_CHANGED and the like); apps may send
+  system actions. Proper: keep sticky intents the system sends and the
+  framework manifest's protected-broadcast list. (ADR 0104)
+- **Pending intents for services** - a PendingIntent for a service is not
+  started (no service lifecycle in the activity manager yet). Proper:
+  startService/bindService. (ADR 0104)
+- **Alarms only while the system server runs** - no wakeup of a sleeping
+  PC, no persistence across a sysd restart, no doze quotas; an alarm is
+  delivered at the start of its window. Proper: a Windows waitable timer
+  that wakes the PC for `_WAKEUP` alarms where the user allows it, and
+  alarms kept with the package database. (ADR 0105)
+- **Exact alarm permission without a setting** - SCHEDULE_EXACT_ALARM for
+  apps targeting API 34+ counts as granted when sysd granted it at
+  install; there is no "Alarms and reminders" switch. Proper: a per-app
+  switch in the manager. (ADR 0105)
+
 ## Performance
 
 - **Binder without spinning** - p50 about 21 us against the 20 us target;

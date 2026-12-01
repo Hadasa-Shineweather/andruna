@@ -322,9 +322,39 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     }
 
     /**
+     * Starts {@code info} with a pending intent's {@code intent} (ADR 0104)
+     * in its package's attached process, as the own-package startActivity
+     * does: the process's resumed activity, if any, pauses and is the new
+     * activity's source (resumed again when it finishes).
+     */
+    public void startPending(IApplicationThread app, ActivityInfo info, int pid, int uid,
+            Intent intent) throws RemoteException {
+        ActivityRecord source = null;
+        synchronized (this) {
+            for (ActivityRecord a : mActivities.values()) {
+                if (a.app.asBinder() == app.asBinder() && "resumed".equals(a.state)) {
+                    source = a;
+                    break;
+                }
+            }
+        }
+        if (source != null) {
+            ClientTransaction pause = new ClientTransaction(source.app);
+            pause.addTransactionItem(new PauseActivityItem(source.token, false /* finished */,
+                    true /* userLeaving */, false /* dontReport */, false /* autoEnteringPip */));
+            source.app.scheduleTransaction(pause);
+        }
+        Intent launched = new Intent(intent)
+                .setComponent(new ComponentName(info.packageName, info.name))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        launch(app, info, pid, uid, launched, source, null, null, -1);
+    }
+
+    /**
      * Launches {@code info} with {@code intent}; {@code source} is the
      * activity it was started from (paused for it), {@code resultTo} the
-     * one its result goes to.
+     * one its result goes to. A process attaching for a pending intent's
+     * activity (ADR 0104) gets that intent through {@code intent}.
      */
     void launch(IApplicationThread app, ActivityInfo info, int pid, int uid, Intent intent,
             ActivityRecord source, ActivityRecord resultTo, String resultWho, int requestCode)

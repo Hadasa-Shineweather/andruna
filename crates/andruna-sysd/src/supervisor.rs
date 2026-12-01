@@ -422,6 +422,27 @@ impl Supervisor {
                     .show_toast(package, text, Duration::from_millis(ms as u64));
             }
         }));
+        // Pending intents that start an activity of a package whose
+        // process is not running (ADR 0104) take the user's start path. It
+        // runs on its own thread: a start waits for the system server,
+        // whose output thread this is.
+        let me = Arc::downgrade(self);
+        server.set_start_handler(Box::new(move |package, activity| {
+            let (me, package, activity) = (me.clone(), package.to_string(), activity.to_string());
+            let _ = std::thread::Builder::new()
+                .name("pending-start".into())
+                .spawn(move || {
+                    if let Some(sup) = me.upgrade()
+                        && let Err(e) = sup.start_activity(&package, &activity)
+                    {
+                        warn!(
+                            "pending_intent_start_failed",
+                            package = package,
+                            error = e.message
+                        );
+                    }
+                });
+        }));
         let lines = server.clone();
         let t = Instant::now();
         let fs = FrameworkStart {
@@ -1066,9 +1087,20 @@ impl Supervisor {
             code = r.exit_code,
             status = r.status.map_or("-".to_string(), |s| s.to_string()),
             stopped = r.stopped || shutting_down,
+            killed = r.killed,
             crashed = r.crash.is_some(),
             run_ms = r.run_time.as_millis()
         );
+        if r.killed {
+            // Ended from outside sysd (TerminateProcess, the Task Manager):
+            // not a crash, so no event and no dialog.
+            info!(
+                "app_killed",
+                package = r.package,
+                pid = r.pid,
+                code = r.exit_code
+            );
+        }
         if let Some(c) = &r.crash
             && !shutting_down
         {
@@ -1100,10 +1132,11 @@ impl Supervisor {
             && let Some(fw) = self.framework()
             && let Some(server) = fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone()
         {
-            let reason = r.crash.as_ref().map_or_else(
-                || format!("exit code {:?}", r.exit_code),
-                |c| c.summary.replace('\n', " | "),
-            );
+            let reason = match &r.crash {
+                Some(c) => c.summary.replace('\n', " | "),
+                None if r.killed => "killed".to_string(),
+                None => format!("exit code {:?}", r.exit_code),
+            };
             server.app_ended(&r.package, &reason);
         }
         self.exits
