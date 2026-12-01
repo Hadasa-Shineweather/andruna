@@ -341,7 +341,7 @@ Settings: `--stage window --survive 5 --timeout 90`, on the same PC
 | App | onResume | First frame | Alive 5 s | StartPackage to onResume / first frame | First failure | Owner |
 | --- | --- | --- | --- | ---: | --- | --- |
 | Editor | yes | yes (2160x1296) | yes | 7059 / 7817 ms (first app, system server start included) | - | |
-| Notally | no | no | no | - | NPE in WorkManager (`jobscheduler` missing) | this branch, next |
+| Notally | no | no | no | - | NPE in WorkManager: `jobscheduler` missing | this branch (added after this run) |
 | ArityCalc | yes | yes | yes | 1479 / 1697 ms | - | |
 | Flowit | yes | yes (710x1260) | yes | 1182 / 1282 ms | - | |
 | 2048 | yes | yes | yes | 1332 / 1652 ms | - (its second activity starts now) | |
@@ -358,6 +358,27 @@ Settings: `--stage window --survive 5 --timeout 90`, on the same PC
 Result: 9 of 14 apps reach onResume, 8 draw a first frame and 7 run for
 5 s with their window open. Start to first frame is 1.2 to 2.3 s with the
 system server already running.
+
+### Windowed sweep 2: farm outputs only (2026-12-02)
+
+This run checks that the branch is ready to merge. Every guest stage
+comes from the farm; the framework stage is run 46750452148 on 9994d58,
+this branch with window surfaces merged, which includes
+`libframework-connectivity-jni.so`. Only andruna-services.jar is built
+locally, as always. Since the first windowed run it also has the
+`jobscheduler` service.
+
+The same apps get as far as in the first run:
+- First frame: Editor 7573 ms (first app), ArityCalc 2201, Flowit 2030,
+  2048 2069, AnDraw 1074, Pocket Paint 1233, Activity Launcher 1783,
+  Coffee 1549.
+- Alive after 5 s: the same apps except Activity Launcher (its SQLite I/O
+  error).
+- Currency reaches onResume (1206 ms), then hits the okhttp class.
+
+Notally now gets past `Application.onCreate` with the job scheduler. Its
+main activity's view model then fails on `getSystemService("alarm")`,
+which is null; `alarm` is the broadcasts and alarm agent's.
 ### Processes
 
 servicemanager and andruna_inputd (andruna-elf processes) were plain
