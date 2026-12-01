@@ -299,7 +299,11 @@ def gen_statslog(gen, tree, generated, report):
         shutil.rmtree(out)
     out.mkdir(parents=True)
     done = []
-    for g in generated:
+    # modules-utils-expresslog, a static library of the framework (its
+    # sources come in through the source path), logs with StatsExpressLog.
+    extra = [s for s in tree.module("modules-utils-expresslog").get("srcs", [])
+             if s.startswith(":")]
+    for g in list(generated) + [x for x in extra if x not in generated]:
         name = g[1:]
         if not name.startswith("statslog-"):
             continue
@@ -412,6 +416,18 @@ def gen_logtags(gen):
         shutil.rmtree(out)
     tags = sorted((FW / "core" / "java").rglob("*.logtags"))
     run([sys.executable, "-I", HERE / "gen_logtags.py", out] + tags)
+    return out
+
+
+def gen_expresslog(gen):
+    """expresslog-catalog-gen (a static library of the framework through
+    modules-utils-expresslog): com.android.modules.expresslog.MetricIds from
+    the express metric catalog."""
+    out = gen / "expresslog"
+    if out.is_dir():
+        shutil.rmtree(out)
+    catalog = AOSP / "frameworks" / "proto_logging" / "stats" / "express" / "catalog"
+    run([sys.executable, "-I", HERE / "gen_expresslog.py", out, catalog])
     return out
 
 
@@ -1057,7 +1073,10 @@ def javac(explicit, sourcepath, classes_jar):
     ] + explicit
     write_argfile(OUT / "javac.args", args)
     t = time.time()
-    r = subprocess.run(["java", "-Xmx4g", HERE / "JarJavac.java", classes_jar, f"@{OUT / 'javac.args'}"],
+    # ANDRUNA_JAVAC_HEAP caps javac's heap on a machine short of memory.
+    heap = os.environ.get("ANDRUNA_JAVAC_HEAP", "4g")
+    r = subprocess.run(["java", f"-Xmx{heap}", HERE / "JarJavac.java", classes_jar,
+                        f"@{OUT / 'javac.args'}"],
                        capture_output=True, text=True)
     (OUT / "javac.log").write_text(r.stdout + r.stderr, encoding="utf-8")
     errors = [ln for ln in (r.stdout + r.stderr).splitlines() if ": error: " in ln]
@@ -1298,7 +1317,7 @@ def main():
     gen_dirs = [gen_messagequeue(gen), aidl_out, gen_aconfig(gen), gen_logtags(gen), r_java,
                 gen_javastream(gen, tree, report), gen_statslog(gen, tree, generated, report),
                 gen_sysprop(gen, sources), gen_nano(gen, sources), gen_xsd(gen, sources),
-                gen_device_protos(gen, sources),
+                gen_device_protos(gen, sources), gen_expresslog(gen),
                 gen_systemfeatures(gen, java), gen_cachedproperty(gen, java)]
     gen_java = [f for d in gen_dirs if d.name != "aconfig" for f in d.rglob("*.java")]
 
