@@ -1011,9 +1011,10 @@ def java_resources(sources):
             for name in r["files"]:
                 if any(c in name for c in "*?["):
                     # A pattern (Soong's java_resource_dirs): every file it
-                    # matches but Java sources, at its path below the root.
+                    # matches but Java sources and the fetch stamp
+                    # (.commit, fetch_deps), at its path below the root.
                     for p in sorted(root.glob(name)):
-                        if p.is_file() and p.suffix != ".java":
+                        if p.is_file() and p.suffix != ".java" and p.name != ".commit":
                             res.setdefault(e["jar"], []).append(
                                 (r.get("prefix", "") + p.relative_to(root).as_posix(),
                                  p.read_bytes()))
