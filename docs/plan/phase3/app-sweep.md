@@ -320,6 +320,44 @@ not fatal).
 The window surfaces natives would take seven apps further: Editor, AnDraw
 and Currency past onResume, and ArityCalc, Flowit, Pocket Paint and
 Activity Launcher to it. The next step is the sweep with windows.
+### Windowed sweep 1 (2026-12-02)
+
+This run uses main 2b48840, which brings the window surfaces: Activities
+draw into real Windows windows through HWUI, ANGLE and the compositor
+(ADR 0085, ADR 0086). It was merged into this branch at e4738c2.
+
+New on this branch for the run:
+- the `shortcut` service: an app's dynamic shortcuts, no pinning;
+- `startActivity` for activities of the caller's own package: the source
+  activity pauses, the new one launches, and the source gets its result and
+  resumes when the new one finishes;
+- ANGLE staged beside andruna-app.
+
+Local build: framework natives built with `guest-dev framework`;
+services jar and framework boot image extension built locally.
+Settings: `--stage window --survive 5 --timeout 90`, on the same PC
+(hardware GPU, 250 % scaling).
+
+| App | onResume | First frame | Alive 5 s | StartPackage to onResume / first frame | First failure | Owner |
+| --- | --- | --- | --- | ---: | --- | --- |
+| Editor | yes | yes (2160x1296) | yes | 7059 / 7817 ms (first app, system server start included) | - | |
+| Notally | no | no | no | - | NPE in WorkManager (`jobscheduler` missing) | this branch, next |
+| ArityCalc | yes | yes | yes | 1479 / 1697 ms | - | |
+| Flowit | yes | yes (710x1260) | yes | 1182 / 1282 ms | - | |
+| 2048 | yes | yes | yes | 1332 / 1652 ms | - (its second activity starts now) | |
+| AnDraw | yes | yes | yes | 1138 / 1273 ms | - | |
+| Pocket Paint | yes | yes | yes | 1512 / 1752 ms | - | |
+| Activity Launcher | yes | yes | no | 2153 / 2311 ms | after the first frame: `SQLiteDiskIOException` in `nativePrepareStatement` | runtime (lx file I/O under SQLite) |
+| Coffee | yes | yes | yes | 1104 / 1239 ms | - (shortcut service) | |
+| Diary | no | no | no | - | no WebView | later phase |
+| FOSDEM Companion | no | no | no | - | `alarm` missing | broadcasts and alarm agent |
+| Currency | yes | no | no | 2263 ms / - | `ClassNotFoundException: com.android.okhttp.HttpsHandler` (its HTTPS fetch) | framework build (okhttp on the boot class path) |
+| Giant Stopwatch | no | no | no | - | audio policy natives | audio agent |
+| Teyin | no | no | no | - | `getImeTrackerService` in andruna_inputd | input agent |
+
+Result: 9 of 14 apps reach onResume, 8 draw a first frame and 7 run for
+5 s with their window open. Start to first frame is 1.2 to 2.3 s with the
+system server already running.
 ### Processes
 
 servicemanager and andruna_inputd (andruna-elf processes) were plain
