@@ -1,0 +1,28 @@
+libgui: transactions without SurfaceFlinger.
+
+Under ANDRUNA there is no SurfaceFlinger: Andruna's compositor places and
+shows an app's window surface (docs/decisions/0085), so
+SurfaceComposerClient::Transaction::apply has no receiver. It drops the
+transaction's state and returns NO_ERROR instead of waiting for the
+SurfaceFlinger service, which would block the caller (the render thread
+applies transactions it cannot merge into a frame) forever. Commit and
+completion callbacks are not called.
+--- a/libs/gui/SurfaceComposerClient.cpp
++++ b/libs/gui/SurfaceComposerClient.cpp
+@@ -1147,6 +1147,16 @@ status_t SurfaceComposerClient::Transaction::apply(bool synchronous, bool oneWay
+     if (mStatus != NO_ERROR) {
+         return mStatus;
+     }
++#if defined(ANDRUNA)
++    // Andruna has no SurfaceFlinger: the compositor places and shows an
++    // app's window surface itself (docs/decisions/0085). A transaction has
++    // no receiver, so applying it drops its state, and its commit and
++    // completion callbacks are not called.
++    (void)synchronous;
++    (void)oneWay;
++    clear();
++    return NO_ERROR;
++#endif
+ 
+     std::shared_ptr<SyncCallback> syncCallback = std::make_shared<SyncCallback>();
+     if (synchronous) {
