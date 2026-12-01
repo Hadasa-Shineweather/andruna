@@ -540,10 +540,11 @@ function Resolve-HwuiDir([string] $A) {
 # library of the hwui stage's output (libhwui.so, the libraries it links,
 # JNI libraries built with it) that the staged system or ART root does not
 # already have. The DT_NEEDED closure of the required ones must resolve in
-# system\lib64 or art\lib64. DWARF to the symbol directory, stripped.
+# system\lib64, art\lib64 or gles\. DWARF to the symbol directory, stripped.
 function Copy-Graphics([string] $Src, [string] $Stage, [string] $SymDir, [string] $LlvmMingw) {
     $lib = Join-Path $Stage 'system\lib64'
     $art = Join-Path $Stage 'art\lib64'
+    $gles = Join-Path $Stage 'gles'
     $added = @()
     foreach ($f in Get-ChildItem $Src -File -Filter '*.so') {
         if ((Test-Path (Join-Path $lib $f.Name)) -or (Test-Path (Join-Path $art $f.Name))) { continue }
@@ -564,7 +565,9 @@ function Copy-Graphics([string] $Src, [string] $Stage, [string] $SymDir, [string
             $p = Join-Path $lib $n
             if (Test-Path $p) { $queue.Enqueue($p); continue }
             if (Test-Path (Join-Path $art $n)) { continue }
-            throw "$f needs $n, which is in neither $lib nor $art"
+            # The GLES stubs app processes load from gles\ beside andruna-app.
+            if (Test-Path (Join-Path $gles $n)) { continue }
+            throw "$f needs $n, which is in none of $lib, $art and $gles"
         }
     }
     Add-Symbols $SymDir $Stage $added -Strip
