@@ -117,6 +117,51 @@
   <data name="AppSectionWindowDescription" xml:space="preserve">
     <value>גודל החלון כשהאפליקציה נפתחת</value>
   </data>
+  <data name="AppWindowSizeSaved" xml:space="preserve">
+    <value>נפתח בגודל ובמקום שבהם השארת אותו לאחרונה</value>
+  </data>
+  <data name="AppWindowSizeNotSaved" xml:space="preserve">
+    <value>אין גודל שמור: נפתח בגודל שנבחר כאן</value>
+  </data>
+  <data name="AppWindowSizeReset" xml:space="preserve">
+    <value>איפוס הגודל השמור</value>
+  </data>
+  <data name="AppWindowSizeFailedTitle" xml:space="preserve">
+    <value>לא ניתן לשמור את גודל החלון</value>
+  </data>
+  <data name="WindowSizeUseDefault" xml:space="preserve">
+    <value>ברירת המחדל</value>
+  </data>
+  <data name="WindowSizePhonePortrait" xml:space="preserve">
+    <value>טלפון, לאורך</value>
+  </data>
+  <data name="WindowSizePhoneLandscape" xml:space="preserve">
+    <value>טלפון, לרוחב</value>
+  </data>
+  <data name="WindowSizeTabletPortrait" xml:space="preserve">
+    <value>טאבלט, לאורך</value>
+  </data>
+  <data name="WindowSizeTabletLandscape" xml:space="preserve">
+    <value>טאבלט, לרוחב</value>
+  </data>
+  <data name="WindowSizeLarge" xml:space="preserve">
+    <value>גדול</value>
+  </data>
+  <data name="SettingsWindowHeader" xml:space="preserve">
+    <value>חלונות של אפליקציות</value>
+  </data>
+  <data name="SettingsWindowSizeTitle" xml:space="preserve">
+    <value>גודל חלון ברירת מחדל</value>
+  </data>
+  <data name="SettingsWindowSizeDescription" xml:space="preserve">
+    <value>הגודל שבו נפתח חלון של אפליקציה. אפליקציות שצריכות גודל או כיוון קבועים שומרות עליהם בתוך החלון.</value>
+  </data>
+  <data name="SettingsRememberWindowTitle" xml:space="preserve">
+    <value>לזכור את הגודל האחרון של כל אפליקציה</value>
+  </data>
+  <data name="SettingsRememberWindowDescription" xml:space="preserve">
+    <value>כל אפליקציה נפתחת בגודל ובמקום שבהם השארת את החלון שלה לאחרונה</value>
+  </data>
   <data name="AppSectionGpu" xml:space="preserve">
     <value>מעבד גרפי</value>
   </data>

@@ -217,7 +217,15 @@ impl Supervisor {
                 layout_root.clone(),
             )),
             stopping: AtomicBool::new(false),
-            windows: WindowManager::new(),
+            windows: {
+                // Window sizes: the manager's choices and the remembered
+                // placements in system\ (ADR 0109).
+                let w = WindowManager::new();
+                w.set_window_settings(Some(crate::wm::WindowSettings::new(
+                    layout_root.join("system"),
+                )));
+                w
+            },
             close_wired: AtomicBool::new(false),
             framework: Mutex::new(None),
             framework_apps: Mutex::new(std::collections::HashSet::new()),

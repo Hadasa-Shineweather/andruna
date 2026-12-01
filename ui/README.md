@@ -64,7 +64,10 @@ andruna-launch starts it with `--background` after it started an app.
   says how to pin it; Windows allows only the user to pin), permissions
   (InspectPackage on the installed APKs in `app\<package>\`), app size,
   data size (`data\<package>\` on disk), install date, Diagnostics, and
-  Uninstall with "keep the app's data". Clear data, window size and GPU
+  Uninstall with "keep the app's data", and the window size (ADR 0109):
+  "Use default" or a preset, and "Reset saved size", written to
+  `system\window-settings.txt` and `system\window-sizes\<package>.txt`,
+  which sysd reads when it opens the app's window. Clear data and GPU
   preference say "not available yet": sysd has no request for them.
 - **Diagnostics** (M-3): service state; the app crashes sysd remembers
   (explained in plain language); the missing functions each app called,
@@ -73,7 +76,8 @@ andruna-launch starts it with `--background` after it started an app.
   problem report", a .zip with a summary (versions, crashes, counters) and
   the logs, no app data.
 - **Settings** (M-5, M-6): language (Windows, Hebrew, English), theme
-  (Windows, light, dark), About with version, architecture, service state and
+  (Windows, light, dark), app windows (the default window size, phone
+  portrait unless changed, and "Remember last size per app", ADR 0109), About with version, architecture, service state and
   third-party notices. While the page is shown the service state is asked
   every second without starting sysd, so a stopped, restarted or failing
   sysd shows at once; the probing stops when the page is left. A language

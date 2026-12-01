@@ -83,7 +83,7 @@ Mica, Fluent icons), in Hebrew (RTL) and English.
 | M-2 | App page | Permissions, storage (clear cache, clear data), default window size, GPU preference, start with Windows, uninstall | M |
 | M-3 | Diagnostics | Why an app failed, in plain language; the list of missing functions the app called most; one-click problem report with logs | M |
 | M-4 | Google | Account sign-in, tier selection, the real-services setup wizard, device registration helper | S |
-| M-5 | Settings | Language, updates, background activity, storage location, telemetry (off by default) | M |
+| M-5 | Settings | Language, updates, background activity, storage location, default window size and remembered sizes (ADR 0109), telemetry (off by default) | M |
 | M-6 | About | Version, licenses, links | M |
 
 ## User-facing text
