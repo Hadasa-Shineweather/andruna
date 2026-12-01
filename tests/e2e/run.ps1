@@ -18,13 +18,14 @@ administrator rights). Steps, each timed and recorded:
  4. Starts the installed andruna-sysd and talks to it over its pipe
     (SysdPipe.psm1); checks that it started servicemanager and
     andruna_inputd from the installed system root; installs the test's own package (fixture\e2e.apk), the
-    package manager's real fixture APK and Binary Eye from F-Droid (pinned
-    SHA-256); checks Start menu shortcuts, "Installed apps" entries and the
+    package manager's real fixture APK, the headless test APK and Binary
+    Eye from F-Droid (pinned SHA-256); checks Start menu shortcuts, "Installed apps" entries and the
     dex2oat output.
  5. Runs org.andruna.e2e.Main from the installed package with the
     installed andruna-app (JIT and AOT); starts the APK through andruna-launch
     (refused with a reason until the framework is in the runtime); starts the
-    same Main as a main-class program that sysd runs as andruna-app in its
+    headless test APK, whose activity reaches onResume through the
+    installed framework; starts the same Main as a main-class program that sysd runs as andruna-app in its
     AppContainer.
  6. Screenshots of the manager (library and app page, English and Hebrew)
     into -ScreenshotDir. The installed manager's window is captured with
