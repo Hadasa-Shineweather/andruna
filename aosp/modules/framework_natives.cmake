@@ -99,6 +99,9 @@ set(ANDRUNA_FRAMEWORK_JNI
   # Activity.getDlWarning (performStart), ActivityThread's malloc controls.
   "android_app_Activity.cpp"              register_android_app_Activity
   "android_app_ActivityThread.cpp"        register_android_app_ActivityThread
+  # The application's class loader (LoadedApk, ApplicationLoaders): no
+  # linker namespace (patch 0006 of frameworks/base).
+  "com_android_internal_os_ClassLoaderFactory.cpp" register_com_android_internal_os_ClassLoaderFactory
 )
 set(_srcs)
 set(_inc "${CMAKE_CURRENT_BINARY_DIR}/gen/andruna_reg_jni")
