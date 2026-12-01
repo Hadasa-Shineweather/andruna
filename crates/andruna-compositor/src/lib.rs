@@ -23,6 +23,7 @@
 
 pub mod android;
 pub mod channel;
+pub mod child_input;
 pub mod clock;
 pub mod compositor;
 pub mod config;

@@ -157,6 +157,8 @@ struct Task {
     display: Option<TaskDisplay>,
     opened: Instant,
     first_frame: Option<Instant>,
+    /// Surfaces of the app's other windows (dialogs, popups; ADR 0108).
+    children: Vec<SurfaceId>,
 }
 
 #[derive(Default)]
@@ -370,6 +372,7 @@ impl WindowManager {
                 display: None,
                 opened: t,
                 first_frame: None,
+                children: Vec::new(),
             },
         );
         info!(
@@ -407,6 +410,7 @@ impl WindowManager {
             0,
             content_rect(&layout),
             process.as_raw_handle() as usize,
+            false,
         )?;
         if let Some(t) = self.state().tasks.get_mut(&window) {
             t.pid = Some(pid);
@@ -429,6 +433,125 @@ impl WindowManager {
             return Err(io::Error::other("no such task window"));
         }
         self.compositor()?.create_input_channel(window)
+    }
+
+    /// An InputChannel for another window of the task window's app (ADR
+    /// 0108): its id and the app's end.
+    pub fn child_input(
+        self: &Arc<Self>,
+        window: WindowId,
+    ) -> io::Result<(u64, andruna_seqpacket::SeqPacket)> {
+        if !self.state().tasks.contains_key(&window) {
+            return Err(io::Error::other("no such task window"));
+        }
+        self.compositor()?.create_child_input(window)
+    }
+
+    /// Places a channel from [`WindowManager::child_input`]: its window's
+    /// frame relative to the task window, the surface it draws into (a
+    /// child surface of the window, or none) and its flags.
+    pub fn bind_child_input(
+        self: &Arc<Self>,
+        window: WindowId,
+        id: u64,
+        surface: SurfaceId,
+        rect: andruna_compositor::geom::Rect,
+        flags: andruna_compositor::child_input::ChildFlags,
+    ) -> io::Result<()> {
+        let surface = self.is_child(window, surface).then_some(surface);
+        self.compositor()?
+            .bind_child_input(window, id, surface, rect, flags)
+    }
+
+    /// Removes a channel from [`WindowManager::child_input`].
+    pub fn remove_child_input(self: &Arc<Self>, window: WindowId, id: u64) -> io::Result<()> {
+        self.compositor()?.remove_child_input(window, id)
+    }
+
+    /// Adds a surface for another window of the task window's app (a
+    /// dialog, a popup; ADR 0108) at z order `z` (above the main surface's
+    /// 0) and `rect` relative to the task window's frame, and hands it to
+    /// the app's process on the window channel, as the main surface.
+    pub fn add_child_surface(
+        self: &Arc<Self>,
+        window: WindowId,
+        z: i32,
+        rect: andruna_compositor::geom::Rect,
+        translucent: bool,
+        process: BorrowedHandle<'_>,
+    ) -> io::Result<SurfaceId> {
+        if z <= 0 {
+            return Err(io::Error::other(
+                "a child surface is above the main surface",
+            ));
+        }
+        if !self.state().tasks.contains_key(&window) {
+            return Err(io::Error::other("no such task window"));
+        }
+        let c = self.compositor()?;
+        let sid = c.add_app_surface(
+            window,
+            z,
+            rect,
+            process.as_raw_handle() as usize,
+            translucent,
+        )?;
+        match self.state().tasks.get_mut(&window) {
+            Some(t) => t.children.push(sid),
+            None => {
+                let _ = c.remove_surface(window, sid);
+                return Err(io::Error::other("the task window closed"));
+            }
+        }
+        Ok(sid)
+    }
+
+    fn is_child(&self, window: WindowId, sid: SurfaceId) -> bool {
+        self.state()
+            .tasks
+            .get(&window)
+            .is_some_and(|t| t.children.contains(&sid))
+    }
+
+    /// Moves and resizes a surface added with
+    /// [`WindowManager::add_child_surface`].
+    pub fn layout_child_surface(
+        self: &Arc<Self>,
+        window: WindowId,
+        sid: SurfaceId,
+        rect: andruna_compositor::geom::Rect,
+    ) -> io::Result<()> {
+        if !self.is_child(window, sid) {
+            return Err(io::Error::other("not a child surface of the window"));
+        }
+        let c = self.compositor()?;
+        c.move_surface(window, sid, rect.left, rect.top)?;
+        c.resize_surface(
+            window,
+            sid,
+            rect.width().max(1) as u32,
+            rect.height().max(1) as u32,
+        )
+    }
+
+    /// Removes a surface added with [`WindowManager::add_child_surface`].
+    pub fn remove_child_surface(
+        self: &Arc<Self>,
+        window: WindowId,
+        sid: SurfaceId,
+    ) -> io::Result<()> {
+        let removed = match self.state().tasks.get_mut(&window) {
+            Some(t) => {
+                let before = t.children.len();
+                t.children.retain(|c| *c != sid);
+                t.children.len() != before
+            }
+            None => false,
+        };
+        if !removed {
+            return Err(io::Error::other("not a child surface of the window"));
+        }
+        self.compositor()?.remove_surface(window, sid)
     }
 
     /// The task window of `package`.
@@ -614,6 +737,9 @@ impl WindowManager {
                     let r = content_rect(&layout);
                     let _ = c.resize_surface(window, sid, r.width() as u32, r.height() as u32);
                 }
+                // The task's configuration first: the window service's
+                // IWindow.resized for the new frame carries it (ADR 0088).
+                self.task_changed(&package, TaskChange::Configuration { layout, changes });
                 if let (Some(sid), Some(pid)) = (surface, owner) {
                     self.notify(WindowNotice::Layout {
                         package: package.clone(),
@@ -622,7 +748,6 @@ impl WindowManager {
                         layout,
                     });
                 }
-                self.task_changed(&package, TaskChange::Configuration { layout, changes });
             }
             Event::Display {
                 window,

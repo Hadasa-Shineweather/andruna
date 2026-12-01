@@ -35,12 +35,25 @@ public final class TaskConfig {
     /** The monitor. */
     public final Rect maxBounds;
     public final int windowingMode;
+    /**
+     * The configuration's sequence number, increasing with each task
+     * configuration this process reads, as WindowManagerService numbers the
+     * configurations it sends: ActivityThread drops an activity
+     * configuration that is not newer than one it holds (a resize's
+     * IWindow.resized and its ActivityConfigurationChangeItem carry the same
+     * one).
+     */
+    public final int seq;
+
+    private static final java.util.concurrent.atomic.AtomicInteger sSeq =
+            new java.util.concurrent.atomic.AtomicInteger(1);
 
     TaskConfig(int changes, int densityDpi, int screenWidthDp, int screenHeightDp,
             int smallestScreenWidthDp, int orientation, int screenLayout, int uiMode,
             int touchscreen, int keyboard, int keyboardHidden, int hardKeyboardHidden,
             int navigation, int navigationHidden, float fontScale, Rect bounds, Rect appBounds,
             Rect maxBounds, int windowingMode) {
+        this.seq = sSeq.incrementAndGet();
         this.changes = changes;
         this.densityDpi = densityDpi;
         this.screenWidthDp = screenWidthDp;
@@ -117,6 +130,7 @@ public final class TaskConfig {
         wc.setMaxBounds(maxBounds);
         wc.setWindowingMode(windowingMode);
         wc.setDisplayRotation(Surface.ROTATION_0);
+        c.seq = seq;
         return c;
     }
 

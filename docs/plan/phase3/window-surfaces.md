@@ -129,9 +129,14 @@ builds, loaded by other agents' builds.
   window job. The comparison skips a reference of another size (the
   window follows the monitor) and the caption bar (its colors follow the
   Windows theme).
-- `IWindow.resized` and the configuration change when the task window is
-  resized; the activity's configuration from the task window (display
-  track). Until then the merged configuration is the launch one.
+- ~~`IWindow.resized` and the configuration change when the task window is
+  resized~~: done on `p3-window-features`. The window service reports a
+  new frame with `IWindow.resized` (carrying the task's new configuration:
+  sysd sends it before the frame), implements `relayoutAsync`, and task
+  configurations are numbered so ActivityThread applies them. The window
+  test resizes both a relaunching activity (`window.apk`) and one that
+  handles size changes (`window_cc.apk`, onConfigurationChanged changes
+  its background) and checks each picture at the new size.
 - Layer properties, transaction callbacks, child surfaces (`SurfaceView`)
   and CPU rendering into windows (ADR 0085).
 - More than one window per task (dialogs, popups): only the first window

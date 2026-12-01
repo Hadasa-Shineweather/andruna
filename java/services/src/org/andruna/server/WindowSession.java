@@ -40,11 +40,17 @@ import java.util.Map;
  * display's frame and no surface, which is what ViewRootImpl sees for a
  * window the system does not show; it lays out and does not draw.
  *
- * <p>Implemented: addToDisplay, addToDisplayAsUser, relayout, finishDrawing,
- * remove, setOnBackInvokedCallbackInfo. Other methods: Android's
+ * <p>When sysd reports a new frame for the task window (a resize, a move,
+ * another monitor), the window drawing into it gets {@code IWindow.resized}
+ * with the new frames, insets and configuration; ViewRootImpl relayouts
+ * and draws at the new size into the same compositor surface.
+ *
+ * <p>Implemented: addToDisplay, addToDisplayAsUser, relayout, relayoutAsync,
+ * finishDrawing, remove, setOnBackInvokedCallbackInfo. Other methods: Android's
  * unsupported path.
  */
-public final class WindowSession extends UnsupportedIWindowSession {
+public final class WindowSession extends UnsupportedIWindowSession
+        implements TaskWindows.Resizer {
     private static final String TAG = "AndrunaWindowSession";
 
     /**
@@ -54,6 +60,11 @@ public final class WindowSession extends UnsupportedIWindowSession {
      */
     public static final int METADATA_ANDRUNA_SURFACE_LOW = 0x414e0001;
     public static final int METADATA_ANDRUNA_SURFACE_HIGH = 0x414e0002;
+
+    /** How long relayout waits for sysd's surface of another window. */
+    private static final long SURFACE_WAIT_MS = 2000;
+
+    private final android.view.WindowLayout mLayout = new android.view.WindowLayout();
 
     /** How long addToDisplay waits for sysd's InputChannel. */
     private static final long INPUT_CHANNEL_WAIT_MS = 5000;
@@ -70,6 +81,18 @@ public final class WindowSession extends UnsupportedIWindowSession {
         /** The surface id the window got last, or -1. */
         long surface = -1;
         boolean drawnReported;
+        /** The window's frame in display pixels, once laid out. */
+        Rect frame;
+        /** A surface of its own (another window of the task, ADR 0108), or -1. */
+        long child = -1;
+        /** That surface's frame relative to the task window. */
+        Rect childFrame;
+        int z;
+        /** Its own InputChannel's id (ADR 0108), or -1. */
+        long input = -1;
+        /** The frame and flags its channel was placed with. */
+        Rect inputFrame;
+        int inputFlags;
 
         State(String packageName) {
             this.packageName = packageName;
@@ -168,7 +191,7 @@ public final class WindowSession extends UnsupportedIWindowSession {
         }
         TaskWindows.Window w = taskWindow(s);
         if (outInputChannel != null) {
-            inputChannel(s, w, outInputChannel);
+            inputChannel(s, w, attrs, outInputChannel);
         }
         fill(result, w);
         Slog.i(TAG, "window added: " + s.title + " (" + s.packageName + ", "
@@ -183,14 +206,32 @@ public final class WindowSession extends UnsupportedIWindowSession {
     }
 
     /**
-     * The window's input channel: the task window's InputChannel from
-     * sysd's compositor (ADR 0086). Without a task window, or when sysd
-     * cannot give one, a channel pair whose other end stays here (no input
-     * arrives), as before.
+     * The window's input channel: for the activity's window the task
+     * window's InputChannel from sysd's compositor (ADR 0086), for another
+     * window (a dialog, a popup) one of its own that the compositor routes
+     * that window's input to (ADR 0108). Without a task window, or when
+     * sysd cannot give one, a channel pair whose other end stays here (no
+     * input arrives), as before.
      */
-    private void inputChannel(State s, TaskWindows.Window w, InputChannel out) {
+    private void inputChannel(State s, TaskWindows.Window w, WindowManager.LayoutParams attrs,
+            InputChannel out) {
         String name = s.title != null ? String.valueOf(s.title) : "window";
-        if (w != null) {
+        boolean main = attrs == null
+                || attrs.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
+        if (w != null && !main) {
+            long[] channel = mWindows.requestChildInput(w.packageName, INPUT_CHANNEL_WAIT_MS);
+            if (channel != null) {
+                try {
+                    InputChannel ch = InputChannels.fromHandle(name, channel[1], null);
+                    ch.copyTo(out);
+                    s.input = channel[0];
+                    return;
+                } catch (Throwable e) {
+                    Slog.w(TAG, "cannot make an InputChannel of sysd's pipe", e);
+                    mWindows.removeChildInput(w.packageName, channel[0]);
+                }
+            }
+        } else if (w != null) {
             long handle = mWindows.requestInputChannel(w.packageName, INPUT_CHANNEL_WAIT_MS);
             if (handle > 0) {
                 try {
@@ -215,8 +256,15 @@ public final class WindowSession extends UnsupportedIWindowSession {
 
     @Override
     public void remove(IBinder clientToken) {
+        State s;
         synchronized (mStates) {
-            mStates.remove(clientToken);
+            s = mStates.remove(clientToken);
+        }
+        if (s != null && s.child >= 0) {
+            mWindows.removeSurface(s.packageName, s.child);
+        }
+        if (s != null && s.input >= 0) {
+            mWindows.removeChildInput(s.packageName, s.input);
         }
         mWindows.releaseSurface(clientToken);
     }
@@ -234,14 +282,16 @@ public final class WindowSession extends UnsupportedIWindowSession {
         }
         TaskWindows.Window w = taskWindow(s);
         fill(outRelayoutResult, w);
-        // One window per task window draws (the first one shown, the
-        // activity's): further windows (dialogs, popups) would need surfaces
-        // of their own and stay headless.
-        if (w != null && viewVisibility == View.VISIBLE
-                && !mWindows.claimSurface(w.packageName, window.asBinder())) {
-            Slog.w(TAG, "a second window of " + w.packageName + " has no surface: "
-                    + (s != null ? s.title : null));
-            w = null;
+        // The first window shown (the activity's) draws into the task
+        // window's main surface; the others (dialogs, popups) get surfaces
+        // of their own in the same task window (ADR 0108).
+        if (w != null && s != null && (s.child >= 0 || (viewVisibility == View.VISIBLE
+                && !mWindows.claimSurface(w.packageName, window.asBinder(), this)))) {
+            return relayoutChild(s, w, attrs, requestedWidth, requestedHeight, viewVisibility,
+                    outRelayoutResult, outSurface);
+        }
+        if (s != null && w != null) {
+            s.frame = new Rect(w.left, w.top, w.left + w.width, w.top + w.height);
         }
         if (w == null || viewVisibility != View.VISIBLE || outSurface == null) {
             // Headless, or not shown: outSurface stays invalid.
@@ -270,6 +320,152 @@ public final class WindowSession extends UnsupportedIWindowSession {
             s.surface = w.surface;
         }
         return res;
+    }
+
+    /**
+     * Relayout of a window that is not the task window's main one (a
+     * dialog, a popup): its frame as WindowManagerService computes it
+     * (WindowLayout, inside the task window, a sub-window against its
+     * parent's frame) and a surface of its own at that frame, above the
+     * task's earlier windows.
+     */
+    private int relayoutChild(State s, TaskWindows.Window w, WindowManager.LayoutParams attrs,
+            int requestedWidth, int requestedHeight, int viewVisibility,
+            WindowRelayoutResult out, SurfaceControl outSurface) {
+        if (viewVisibility != View.VISIBLE || outSurface == null || attrs == null) {
+            if (s.child >= 0) {
+                mWindows.removeSurface(s.packageName, s.child);
+                s.child = -1;
+                s.childFrame = null;
+            }
+            s.surface = -1;
+            return 0;
+        }
+        Rect task = new Rect(w.left, w.top, w.left + w.width, w.top + w.height);
+        android.window.ClientWindowFrames frames = out != null ? out.frames
+                : new android.window.ClientWindowFrames();
+        frames.attachedFrame = null;
+        if (attrs.type >= WindowManager.LayoutParams.FIRST_SUB_WINDOW
+                && attrs.type <= WindowManager.LayoutParams.LAST_SUB_WINDOW) {
+            State parent;
+            synchronized (mStates) {
+                parent = attrs.token != null ? mStates.get(attrs.token) : null;
+            }
+            frames.attachedFrame = parent != null && parent.frame != null
+                    ? new Rect(parent.frame) : new Rect(task);
+        }
+        InsetsState insets = out != null ? out.insetsState : new InsetsState();
+        mLayout.computeFrames(attrs, insets, displayRect(), task,
+                android.app.WindowConfiguration.WINDOWING_MODE_FREEFORM, requestedWidth,
+                requestedHeight, WindowInsets.Type.defaultVisible(), 1f, frames);
+        Rect frame = new Rect(frames.frame);
+        if (frame.isEmpty()) {
+            return 0;
+        }
+        s.frame = frame;
+        Slog.i(TAG, "child window " + s.title + " requested " + requestedWidth + "x"
+                + requestedHeight + " frame " + frame + " insets " + attrs.surfaceInsets);
+        // The surface holds the window's surface insets around its frame
+        // (a dialog's shadow): ViewRootImpl draws the content at their
+        // offset, as SurfaceFlinger positions such a surface.
+        Rect surface = new Rect(frame);
+        if (attrs.surfaceInsets != null) {
+            surface.left -= attrs.surfaceInsets.left;
+            surface.top -= attrs.surfaceInsets.top;
+            surface.right += attrs.surfaceInsets.right;
+            surface.bottom += attrs.surfaceInsets.bottom;
+        }
+        Rect rel = new Rect(surface);
+        rel.offset(-w.left, -w.top);
+        int res = 0;
+        if (s.child < 0) {
+            s.z = mWindows.nextZ(s.packageName);
+            s.child = mWindows.requestSurface(s.packageName, s.z,
+                    android.graphics.PixelFormat.formatHasAlpha(attrs.format), rel,
+                    SURFACE_WAIT_MS);
+            if (s.child < 0) {
+                s.surface = -1;
+                return 0;
+            }
+            s.childFrame = rel;
+        } else if (!rel.equals(s.childFrame)) {
+            mWindows.layoutSurface(s.packageName, s.child, rel);
+            s.childFrame = rel;
+        }
+        SurfaceControl sc = new SurfaceControl.Builder()
+                .setName(s.title != null ? String.valueOf(s.title) : s.packageName)
+                .setBufferSize(surface.width(), surface.height())
+                .setFormat(attrs.format)
+                .setMetadata(METADATA_ANDRUNA_SURFACE_LOW, (int) s.child)
+                .setMetadata(METADATA_ANDRUNA_SURFACE_HIGH, (int) (s.child >>> 32))
+                .setCallsite("AndrunaWindowSession.relayoutChild")
+                .build();
+        outSurface.copyFrom(sc, "AndrunaWindowSession.relayoutChild");
+        sc.release();
+        if (s.input >= 0) {
+            // Its input: the window's frame (without the surface insets).
+            Rect inputFrame = new Rect(frame);
+            inputFrame.offset(-w.left, -w.top);
+            int flags = 0;
+            if ((attrs.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL) == 0) {
+                flags |= TaskWindows.CHILD_TOUCH_MODAL;
+            }
+            if ((attrs.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0) {
+                flags |= TaskWindows.CHILD_FOCUSABLE;
+            }
+            if ((attrs.flags & WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH) != 0) {
+                flags |= TaskWindows.CHILD_WATCH_OUTSIDE;
+            }
+            if (!inputFrame.equals(s.inputFrame) || flags != s.inputFlags) {
+                mWindows.bindChildInput(s.packageName, s.input, s.child, inputFrame, flags);
+                s.inputFrame = inputFrame;
+                s.inputFlags = flags;
+            }
+        }
+        if (s.surface != s.child) {
+            res |= WindowManagerGlobal.RELAYOUT_RES_SURFACE_CHANGED;
+            if (s.surface < 0) {
+                res |= WindowManagerGlobal.RELAYOUT_RES_FIRST_TIME;
+            }
+            s.surface = s.child;
+        }
+        return res;
+    }
+
+    /**
+     * The client computed its frame itself from its configuration's bounds
+     * (ViewRootImpl's local layout, when the frame's position or size did
+     * not both change) and sends only its attributes: the frame is the
+     * task window's, and the surface does not change.
+     */
+    @Override
+    public void relayoutAsync(IWindow window, WindowManager.LayoutParams attrs,
+            int requestedWidth, int requestedHeight, int viewVisibility, int flags, int seq,
+            int lastSyncSeqId) {
+        State s;
+        synchronized (mStates) {
+            s = mStates.get(window.asBinder());
+        }
+        if (s != null && attrs != null) {
+            s.title = attrs.getTitle();
+        }
+    }
+
+    @Override
+    public void resized(IBinder window, TaskWindows.Window w) {
+        WindowRelayoutResult r = new WindowRelayoutResult(new android.window.ClientWindowFrames(),
+                new android.util.MergedConfiguration(), new InsetsState(), null);
+        fill(r, w);
+        try {
+            // Oneway: ViewRootImpl schedules a traversal, relayouts with the
+            // new frame and reports the drawn frame (reportDraw).
+            IWindow.Stub.asInterface(window).resized(r, true /* reportDraw */,
+                    false /* forceLayout */, android.view.Display.DEFAULT_DISPLAY,
+                    false /* syncWithBuffers */, false /* dragResizing */);
+            Slog.i(TAG, "resized " + w);
+        } catch (RemoteException e) {
+            Slog.w(TAG, "resize not delivered to " + w.packageName, e);
+        }
     }
 
     @Override

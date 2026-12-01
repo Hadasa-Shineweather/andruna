@@ -103,6 +103,14 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
         tp.setMargins(pad, pad, pad, pad);
         root.addView(target, tp);
+        // Edge to edge (target SDK 36): the content keeps clear of the
+        // system bars, the caption bar included (ADR 0031), as apps do.
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            android.graphics.Insets bars =
+                    insets.getInsets(android.view.WindowInsets.Type.systemBars());
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            return android.view.WindowInsets.CONSUMED;
+        });
         setContentView(root);
 
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
