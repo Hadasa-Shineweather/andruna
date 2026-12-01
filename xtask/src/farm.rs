@@ -582,7 +582,7 @@ pub fn deps_of(s: &Stage, arch: &str) -> Vec<(&'static Stage, &'static str)> {
         .collect()
 }
 
-fn isa(arch: &str) -> &'static str {
+pub fn isa(arch: &str) -> &'static str {
     if arch == "arm64" { "arm64" } else { "x86_64" }
 }
 
@@ -827,7 +827,16 @@ fn rel(root: &Path, p: &Path) -> String {
 /// The output files of a stage in the checkout, as repository-relative
 /// paths, and the directories it replaces as a whole.
 pub fn collect_outputs(s: &Stage, arch: &str) -> Result<(Vec<String>, Vec<String>)> {
-    let root = util::repo_root();
+    collect_outputs_in(&util::repo_root(), s, arch)
+}
+
+/// [`collect_outputs`] in another tree laid out like the repository (the
+/// development roots of `guest-dev`).
+pub fn collect_outputs_in(
+    root: &Path,
+    s: &Stage,
+    arch: &str,
+) -> Result<(Vec<String>, Vec<String>)> {
     let arch = stage_arch(s, arch);
     let (mut files, mut roots) = (Vec::new(), Vec::new());
     for o in s.outputs {
@@ -840,7 +849,7 @@ pub fn collect_outputs(s: &Stage, arch: &str) -> Result<(Vec<String>, Vec<String
                 }
                 let mut found = Vec::new();
                 walk(&dir, &mut found)?;
-                files.extend(found.iter().map(|f| rel(&root, f)));
+                files.extend(found.iter().map(|f| rel(root, f)));
                 roots.push(p);
             }
             Out::Elf(p) => {
@@ -849,7 +858,7 @@ pub fn collect_outputs(s: &Stage, arch: &str) -> Result<(Vec<String>, Vec<String
                 for e in fs::read_dir(&dir).context(|| format!("{p} was not built"))? {
                     let path = e?.path();
                     if path.is_file() && is_elf(&path) {
-                        files.push(rel(&root, &path));
+                        files.push(rel(root, &path));
                     }
                 }
             }

@@ -8,6 +8,7 @@ mod build_cmd;
 mod farm;
 mod farm_runs;
 mod guest_check;
+mod guest_dev;
 mod sign;
 mod symbols;
 mod toolchain;
@@ -91,6 +92,28 @@ Commands:
         the stage's AOSP projects first. Fails on compile errors and when
         the build reads a repository file the stage's farm key does not
         list. Run it before triggering the farm.
+  guest-dev <framework|hwui|binder|input|art|tests> [--arch x64|arm64] [--jobs <n>]
+            [--fetch] [--no-install]
+  guest-dev framework-java [--files <file>[,<file>]...] [--fetch]
+  guest-dev services
+        The local inner loop (ADR 0103). A CMake stage is built in a
+        persistent tree shared by all worktrees (out/guest-dev/<arch> of the
+        main checkout, or $ANDRUNA_GUEST_DEV_DIR), against the farm outputs
+        it is built from and one shared AOSP checkout patched with this
+        worktree's patches; only what changed is rebuilt (--jobs, default
+        2), and the outputs are installed into out/ as local overrides
+        (out/farm/local). framework-java compiles only the changed Java
+        sources (default: those the changed patches touch) against the
+        farm's classes and replaces their classes in the farm's jars.
+        services rebuilds andruna-services.jar when its inputs changed.
+        Run the farm before merging.
+  stage-dev [--arch x64|arm64] [--no-fetch] [--drop-local] [--no-services] [--boot-ext]
+        Bring out/ to a consistent state for the headless, window and
+        app-sweep tests: farm outputs (art, boot-image, input, framework,
+        hwui, gles), then the guest-dev local overrides on top, then
+        andruna-services.jar; a framework boot image extension older than
+        the jars is removed (--boot-ext compiles it with andruna-app).
+        Prints which parts are local.
   fetch [--project <path>]... [--lock <file>] [--aosp-dir <dir>]
         Shallow-clone the AOSP projects in aosp/aosp.lock at the pinned tag
         into third_party/aosp/<path>, and verify each commit. Projects that
@@ -176,6 +199,42 @@ fn run(args: &[String]) -> Result<()> {
             files.into_iter().map(PathBuf::from).collect()
         };
         return sign::sign(&files);
+    }
+    if command == "guest-dev" {
+        // `guest-dev <stage> [options]`.
+        let (stage, rest) = match rest.split_first() {
+            Some((s, r)) if !s.starts_with("--") => (s.clone(), r),
+            _ => {
+                return Err(Error::msg(
+                    "`guest-dev` needs a stage: framework, hwui, binder, input, art, tests,                      framework-java or services",
+                ));
+            }
+        };
+        let mut opts = Options::parse(rest)?;
+        let o = guest_dev::Options {
+            stage,
+            arch: match opts.value("--arch")? {
+                Some(a) => build_cmd::Arch::parse(&a)?.name().to_string(),
+                None => build_cmd::Arch::host().name().to_string(),
+            },
+            jobs: match opts.value("--jobs")? {
+                Some(j) => j
+                    .parse()
+                    .map_err(|_| Error::msg(format!("--jobs `{j}` is not a number")))?,
+                None => 2,
+            },
+            files: opts
+                .values("--files")?
+                .iter()
+                .flat_map(|v| v.split(','))
+                .filter(|f| !f.is_empty())
+                .map(String::from)
+                .collect(),
+            fetch: opts.flag("--fetch"),
+            no_install: opts.flag("--no-install"),
+        };
+        opts.finish()?;
+        return guest_dev::run(&o);
     }
     if command == "symbols" || command == "symbolize" {
         return symbols_command(command, rest);
@@ -341,6 +400,20 @@ fn run(args: &[String]) -> Result<()> {
             };
             opts.finish()?;
             guest_check::run(&o)
+        }
+        "stage-dev" => {
+            let o = guest_dev::StageOptions {
+                arch: match opts.value("--arch")? {
+                    Some(a) => build_cmd::Arch::parse(&a)?.name().to_string(),
+                    None => build_cmd::Arch::host().name().to_string(),
+                },
+                no_fetch: opts.flag("--no-fetch"),
+                drop_local: opts.flag("--drop-local"),
+                services: !opts.flag("--no-services"),
+                boot_ext: opts.flag("--boot-ext"),
+            };
+            opts.finish()?;
+            guest_dev::stage_dev(&o)
         }
         "farm-pack" => {
             let s = farm::stage(&required(opts.value("--stage")?, "--stage")?)?;
