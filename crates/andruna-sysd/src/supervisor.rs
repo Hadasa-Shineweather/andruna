@@ -45,6 +45,11 @@ use crate::{Layout, diagnostics, error, info, warn};
 /// Most host processes sysd runs at once.
 pub const MAX_HOSTS: usize = 32;
 
+/// How long a start waits for sysd's own startup before it is refused
+/// ([`Supervisor::begin_startup`]): servicemanager alone may take
+/// [`crate::binder::SERVICEMANAGER_WAIT`].
+pub const STARTUP_WAIT: Duration = Duration::from_secs(60);
+
 /// How long a stopped app may take to end before it is killed.
 pub const STOP_GRACE: Duration = Duration::from_secs(2);
 
@@ -110,6 +115,28 @@ pub struct Supervisor {
     /// Packages whose running process has the framework entry: their task
     /// windows are told to the window service (ADR 0085).
     framework_apps: Mutex<std::collections::HashSet<String>>,
+    /// sysd's own startup; starts wait for it
+    /// ([`Supervisor::begin_startup`]).
+    startup: Startup,
+}
+
+/// Where sysd's startup is ([`Supervisor::begin_startup`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum StartupState {
+    /// No startup to wait for (a supervisor made outside sysd's `serve`).
+    #[default]
+    Ready,
+    /// Binder, servicemanager and the framework are being set up; a start
+    /// waits at most `limit` from its request.
+    Starting { limit: Duration },
+    /// The startup failed; sysd is going down.
+    Failed,
+}
+
+#[derive(Default)]
+struct Startup {
+    state: Mutex<StartupState>,
+    changed: Condvar,
 }
 
 /// What framework processes need (ADR 0051).
@@ -194,7 +221,84 @@ impl Supervisor {
             close_wired: AtomicBool::new(false),
             framework: Mutex::new(None),
             framework_apps: Mutex::new(std::collections::HashSet::new()),
+            startup: Startup::default(),
         })
+    }
+
+    /// Marks sysd's own startup as in progress: from now until
+    /// [`Supervisor::finish_startup`], a start waits for it, at most
+    /// `limit`, and is then refused with [`ErrorCode::Busy`]. sysd answers
+    /// on its pipe before Binder, servicemanager and the framework are set
+    /// up; without the wait, a start in that window ran a framework app
+    /// without the framework (no `/dev/binder`). A supervisor that never
+    /// calls this (tests) starts at once.
+    pub fn begin_startup(&self, limit: Duration) {
+        let mut s = self.startup.state.lock().unwrap_or_else(|e| e.into_inner());
+        *s = StartupState::Starting { limit };
+    }
+
+    /// Ends the startup [`Supervisor::begin_startup`] began: waiting starts
+    /// go on. With `ok` false (the startup failed and sysd is going down)
+    /// they are refused instead.
+    pub fn finish_startup(&self, ok: bool) {
+        let mut s = self.startup.state.lock().unwrap_or_else(|e| e.into_inner());
+        *s = if ok {
+            StartupState::Ready
+        } else {
+            StartupState::Failed
+        };
+        self.startup.changed.notify_all();
+    }
+
+    /// Waits for sysd's startup before a start of `package`.
+    fn wait_startup(&self, package: &str) -> Result<(), Failure> {
+        let t = Instant::now();
+        let mut s = self.startup.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut waited = false;
+        loop {
+            match *s {
+                StartupState::Ready => break,
+                StartupState::Failed => {
+                    return Err(Failure::new(
+                        ErrorCode::Internal,
+                        "sysd's startup failed; it is shutting down",
+                    ));
+                }
+                StartupState::Starting { limit } => {
+                    let left = limit.saturating_sub(t.elapsed());
+                    if left.is_zero() {
+                        warn!(
+                            "start_refused_starting",
+                            package = package,
+                            waited_ms = t.elapsed().as_millis()
+                        );
+                        return Err(Failure::new(
+                            ErrorCode::Busy,
+                            format!(
+                                "sysd is still starting: Binder and the framework were not \
+                                 ready after {} ms",
+                                limit.as_millis()
+                            ),
+                        ));
+                    }
+                    waited = true;
+                    s = self
+                        .startup
+                        .changed
+                        .wait_timeout(s, left)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                }
+            }
+        }
+        if waited {
+            info!(
+                "start_waited_for_startup",
+                package = package,
+                ms = t.elapsed().as_millis()
+            );
+        }
+        Ok(())
     }
 
     /// Starts framework packages through the system server from now on
@@ -733,6 +837,7 @@ impl Supervisor {
                 format!("`{package}` is not a valid package name"),
             ));
         }
+        self.wait_startup(package)?;
         let _starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pid) = self.host_pid(package) {
             let focused = self.focus_window(package, pid);

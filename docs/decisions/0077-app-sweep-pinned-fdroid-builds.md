@@ -1,6 +1,6 @@
 # 0077 - The app sweep: pinned F-Droid builds, run through sysd
 
-**Status:** proposed, 2026-11-29
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-11-29)
 
 ## Context
 Phase 3 ends with "several pure-Java open-source apps usable end to end",

@@ -1,6 +1,6 @@
 # 0100 - Network access follows the INTERNET permission
 
-**Status:** proposed, 2026-12-01
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-12-01)
 
 ## Context
 Each package runs in its own AppContainer (ADR 0007, 0036), whose

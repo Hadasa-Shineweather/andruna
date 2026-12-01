@@ -6,6 +6,9 @@
 //!   andruna-lx's signal delivery, then a crash report for faults in guest
 //!   code (object, offset, nearest `.symtab` symbol, frame-pointer walk),
 //!   since Windows debuggers know nothing about ELF.
+//! - The last-chance filter: a fault no handler took (in practice a fault
+//!   in host code) is reported with its image and offset and ends the
+//!   process by the fault's signal, not by Windows Error Reporting.
 //! - Every frame of a crash report names its module's file, its build id
 //!   (the GNU build id of an ELF object, the CodeView id of a PE image) and
 //!   the offset in it, so the report can be resolved to functions, files
@@ -26,7 +29,9 @@ use std::io::Write as _;
 use std::path::Path;
 use std::sync::{Mutex, Once};
 
-use windows::Win32::System::Diagnostics::Debug::{AddVectoredExceptionHandler, EXCEPTION_POINTERS};
+use windows::Win32::System::Diagnostics::Debug::{
+    AddVectoredExceptionHandler, EXCEPTION_POINTERS, SetUnhandledExceptionFilter,
+};
 
 use crate::object::Object;
 
@@ -188,6 +193,8 @@ pub fn install_handler() {
         // SAFETY: a valid handler that is never removed.
         let h = unsafe { AddVectoredExceptionHandler(1, Some(handler)) };
         assert!(!h.is_null(), "AddVectoredExceptionHandler failed");
+        // SAFETY: a valid filter that stays for the life of the process.
+        unsafe { SetUnhandledExceptionFilter(Some(last_chance)) };
         andruna_lx::signal::set_fatal_hook(|_sig, info| {
             // SAFETY: lx passes null or the live records of the fault.
             unsafe { crash_report(info) }
@@ -273,16 +280,72 @@ unsafe fn crash_report(info: *mut EXCEPTION_POINTERS) {
     } else if fatal && tracing() {
         // A fault in host code (ANDRUNA_TRACE): the guest frames above it
         // are still worth seeing.
-        let mut e = std::io::stderr().lock();
-        let addr = rec.ExceptionInformation[1];
+        host_fault_report(rec, pc, fp);
+    }
+}
+
+/// The report of a fault in host code: where (image and offset), the
+/// address accessed, the thread, and the frames above it.
+fn host_fault_report(
+    rec: &windows::Win32::System::Diagnostics::Debug::EXCEPTION_RECORD,
+    pc: u64,
+    fp: u64,
+) {
+    let code = rec.ExceptionCode.0 as u32;
+    let mut e = std::io::stderr().lock();
+    let _ = writeln!(
+        e,
+        "[andruna-linker] host fault {code:#x} at {pc:#x} on thread {}",
+        andruna_lx::process::gettid()
+    );
+    if code == 0xC000_0005 && rec.NumberParameters >= 2 {
         let _ = writeln!(
             e,
-            "[andruna-linker] host fault {code:#x} at {pc:#x} (address {addr:#x}) on thread {}",
-            andruna_lx::process::gettid()
+            "[andruna-linker]   {} address {:#x}",
+            match rec.ExceptionInformation[0] {
+                1 => "write to",
+                8 => "execute at",
+                _ => "read from",
+            },
+            rec.ExceptionInformation[1]
         );
-        let _ = writeln!(e, "[andruna-linker]   #0 {pc:#x} {}", describe_frame(pc));
-        walk(&mut e, fp);
     }
+    let _ = writeln!(e, "[andruna-linker]   #0 {pc:#x} {}", describe_frame(pc));
+    walk(&mut e, fp);
+}
+
+/// The last-chance filter: a fault no handler took (neither a guest signal
+/// handler, which lx runs first, nor a structured exception handler of the
+/// host code). Without it Windows Error Reporting holds the process for
+/// seconds and it ends with the raw exception code, with nothing said about
+/// where. A guest fault whose signal has its default action never gets
+/// here (lx ends the process with the crash report first); what does is a
+/// fault in host code, such as lx reading a structure through a bad guest
+/// pointer. It is reported ([`host_fault_report`], also without
+/// `ANDRUNA_TRACE`) and the process ends as Linux would end it: by the
+/// signal of the fault.
+unsafe extern "system" fn last_chance(info: *const EXCEPTION_POINTERS) -> i32 {
+    use andruna_lx::linux::signal::{SIGFPE, SIGILL, SIGSEGV};
+    if info.is_null() {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    // SAFETY: the system passes valid records for the filter's duration.
+    let (rec, ctx) = unsafe { (&*(*info).ExceptionRecord, &*(*info).ContextRecord) };
+    let sig = match rec.ExceptionCode.0 as u32 {
+        0xC000_0005 | 0xC000_00FD => SIGSEGV,
+        0xC000_001D | 0xC000_0096 => SIGILL,
+        0xC000_0094 => SIGFPE,
+        _ => return EXCEPTION_CONTINUE_SEARCH,
+    };
+    #[cfg(target_arch = "x86_64")]
+    let (pc, fp) = (ctx.Rip, ctx.Rbp);
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: the ARM64 CONTEXT's named registers.
+    let (pc, fp) = (ctx.Pc, unsafe { ctx.Anonymous.Anonymous.Fp });
+    if std::env::var_os("ANDRUNA_NO_CRASH_REPORT").is_none() {
+        host_fault_report(rec, pc, fp);
+    }
+    andruna_lx::signal::terminate(sig)
 }
 
 /// Code built for Linux keeps the instruction cache coherent itself

@@ -1,6 +1,6 @@
 # 0102 - Binder: parked reads and adaptive spinning
 
-**Status:** proposed, 2026-12-01
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-12-01)
 
 ## Context
 A Binder round trip had six wake-ups:

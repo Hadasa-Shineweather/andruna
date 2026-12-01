@@ -378,3 +378,129 @@ fn data_at_rest_and_what_the_user_can_still_read() {
     .unwrap();
     assert!(std::fs::read_dir(&only_pkg).is_ok());
 }
+
+/// The environment variable that turns [`lx_modes_child`] on: the Windows
+/// directory it mounts as `/`.
+const LX_CHILD_ROOT: &str = "ANDRUNA_TEST_LX_ROOT";
+
+/// The child half of [`lx_modes_inside_the_container`]: does what
+/// Android's `ContextImpl.ensurePrivateDirExists` does for a new private
+/// directory (`mkdir`, then `chmod`) through andruna-lx, in a tree the
+/// container itself created, and prints each result. Does nothing when run
+/// as an ordinary test.
+#[test]
+fn lx_modes_child() {
+    let Some(root) = std::env::var_os(LX_CHILD_ROOT) else {
+        return;
+    };
+    use andruna_lx::linux::fcntl::AT_FDCWD;
+    let root = PathBuf::from(root);
+    // As andruna-app does: the tree is created by the container process.
+    std::fs::create_dir_all(root.join(r"data\user\0\pkg")).unwrap();
+    andruna_lx::fs::mount::mount("/", &root).unwrap();
+    let report = |what: &str, r: Result<(), andruna_lx::errno::Errno>| {
+        println!("lx-probe {what}: {r:?}");
+    };
+    let pkg = b"/data/user/0/pkg";
+    report(
+        "chmod pkg",
+        andruna_lx::fs::fchmodat(AT_FDCWD, pkg, 0o700, 0),
+    );
+    let prefs = b"/data/user/0/pkg/shared_prefs";
+    report(
+        "mkdir prefs",
+        andruna_lx::fs::mkdirat(AT_FDCWD, prefs, 0o771),
+    );
+    report(
+        "chmod prefs",
+        andruna_lx::fs::fchmodat(AT_FDCWD, prefs, 0o771, 0),
+    );
+    match andruna_lx::fs::fstatat(AT_FDCWD, prefs, 0) {
+        Ok(st) => println!("lx-probe mode prefs: {:o}", st.mode),
+        Err(e) => println!("lx-probe mode prefs: {e:?}"),
+    }
+    // Through descriptors (the handle is opened again with the rights the
+    // call needs): fchmod of a directory and of a file opened for reading,
+    // and futimens of that file.
+    use andruna_lx::linux::fcntl::{O_CREAT, O_DIRECTORY, O_RDONLY, O_WRONLY};
+    let dfd = andruna_lx::fs::openat(AT_FDCWD, prefs, O_RDONLY | O_DIRECTORY, 0).unwrap();
+    report("fchmod prefs", andruna_lx::fs::fchmod(dfd, 0o750));
+    let file = b"/data/user/0/pkg/shared_prefs/p.xml";
+    let w = andruna_lx::fs::openat(AT_FDCWD, file, O_CREAT | O_WRONLY, 0o600).unwrap();
+    andruna_lx::fs::close(w).unwrap();
+    let rfd = andruna_lx::fs::openat(AT_FDCWD, file, O_RDONLY, 0).unwrap();
+    report("fchmod file", andruna_lx::fs::fchmod(rfd, 0o660));
+    report(
+        "futimens file",
+        andruna_lx::fs::utimensat(rfd, None, None, 0),
+    );
+    for (what, p) in [("prefs", &prefs[..]), ("file", &file[..])] {
+        match andruna_lx::fs::fstatat(AT_FDCWD, p, 0) {
+            Ok(st) => println!("lx-probe mode after {what}: {:o}", st.mode),
+            Err(e) => println!("lx-probe mode after {what}: {e:?}"),
+        }
+    }
+}
+
+/// Found by the app sweep: `chmod` of a directory an app had just created
+/// under `/data/user/0/<package>` failed with EACCES in every app. The ACL
+/// was not the cause (the package has full access and `mkdir` stored the
+/// mode): lx opened a second handle with `ReOpenFile`, which an
+/// AppContainer process is refused for any access. Runs andruna-lx's
+/// `mkdir`, `chmod`, `fchmod` and `futimens` inside a real package
+/// container (this test binary, copied to a directory the runtime
+/// capability can read, as the installer grants the install directory).
+#[test]
+fn lx_modes_inside_the_container() {
+    let pkg = Pkg::install("lxmodes");
+    let install = pkg.root().join("install");
+    std::fs::create_dir_all(&install).unwrap();
+    let exe = install.join("probe.exe");
+    std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+    appcontainer::grant_runtime(&install).unwrap();
+    let root = pkg.data().join("root");
+    let temp = pkg.data().join("tmp");
+    std::fs::create_dir_all(&temp).unwrap();
+    let mut env = appcontainer::container_environment(&temp);
+    env.push(format!("{LX_CHILD_ROOT}={}", root.display()));
+    let (mut out_r, out_w) = std::io::pipe().unwrap();
+    let args: Vec<String> = vec![
+        "lx_modes_child".into(),
+        "--exact".into(),
+        "--nocapture".into(),
+        "--test-threads=1".into(),
+    ];
+    let p = appcontainer::launch(&Launch {
+        sandbox: &pkg.sb,
+        capabilities: &[Capability::Runtime],
+        exe: &exe,
+        args: &args,
+        stdio: [None, Some(out_w.as_handle()), Some(out_w.as_handle())],
+        inherit: &[],
+        job: None,
+        environment: Some(&env),
+        handle_env: None,
+        current_dir: Some(&pkg.data()),
+        suspended: false,
+    })
+    .unwrap();
+    drop(out_w);
+    let mut out = String::new();
+    let _ = out_r.read_to_string(&mut out);
+    let code = p.wait(Duration::from_secs(60)).unwrap();
+    eprintln!("exit {code:?}\n{out}");
+    assert_eq!(code, Some(0), "{out}");
+    for line in [
+        "lx-probe chmod pkg: Ok(())",
+        "lx-probe mkdir prefs: Ok(())",
+        "lx-probe chmod prefs: Ok(())",
+        "lx-probe mode prefs: 40771",
+        "lx-probe fchmod prefs: Ok(())",
+        "lx-probe fchmod file: Ok(())",
+        "lx-probe futimens file: Ok(())",
+        "lx-probe mode after prefs: 40750",
+        "lx-probe mode after file: 100660",
+    ] {
+        assert!(out.contains(line), "missing `{line}` in:\n{out}");
+    }
+}

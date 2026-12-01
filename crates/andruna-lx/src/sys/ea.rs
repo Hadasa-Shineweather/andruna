@@ -12,8 +12,7 @@ use windows::Wdk::Storage::FileSystem::{
 };
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_WRITE_EA, ReOpenFile,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_WRITE_EA,
 };
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
 
@@ -108,16 +107,9 @@ pub fn write_mode(h: HANDLE, mode: u32) -> SysResult<()> {
 
 /// A second handle to the same file with `FILE_WRITE_EA` access.
 pub fn reopen_for_ea(h: HANDLE) -> SysResult<OwnedHandle> {
-    // SAFETY: `h` is a live file handle; the new handle is owned by the
-    // result.
-    let n = unsafe {
-        ReOpenFile(
-            h,
-            FILE_WRITE_EA.0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-        )
-    }
-    .map_err(Errno::from)?;
-    Ok(OwnedHandle::from_raw(n))
+    super::file::reopen_with(
+        h,
+        FILE_WRITE_EA.0,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+    )
 }

@@ -1,6 +1,6 @@
 # 0088 - The display an app sees and configuration changes of its window
 
-**Status:** proposed, 2026-11-29
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-11-29)
 
 ## Context
 The system server's `display` service described the PC's primary monitor

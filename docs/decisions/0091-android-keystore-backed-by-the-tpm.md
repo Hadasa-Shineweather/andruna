@@ -1,6 +1,6 @@
 # 0091 - Android Keystore backed by the TPM
 
-**Status:** proposed, 2026-12-01
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-12-01)
 
 ## Context
 Apps keep their secrets with the Android Keystore: the framework's

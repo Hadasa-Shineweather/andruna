@@ -32,6 +32,15 @@ maintainer closes it.
   answered (docs/plan/spike-results/). ART AOT on ARM64 (blocked by a dex2oat
   oat size check) moves to phase 1, where it is already an exit criterion.
   Phase 1 is active.
+- Maintainer decision, 2026-12-01: phases 1 and 2 are closed. Phase 1
+  evidence: [phase1/README.md](phase1/README.md) on x64 and ARM64. Phase 2
+  evidence: a test APK installed through sysd reaches `onResume` headless
+  ([phase2/headless-activity.md](phase2/headless-activity.md)); the Binder
+  round trip meets its target with adaptive spinning, the default
+  ([ADR 0102](../decisions/0102-binder-parked-reads-and-adaptive-spinning.md)).
+  Phase 3 is active; the phase 4 product work continues in parallel. Every
+  ADR proposed up to 0102 is accepted. The preview installer ships the
+  framework.
 
 ## Working with agents
 

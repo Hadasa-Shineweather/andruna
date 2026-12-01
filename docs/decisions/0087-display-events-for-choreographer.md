@@ -1,6 +1,6 @@
 # 0087 - Display events for Choreographer from the compositor
 
-**Status:** proposed, 2026-11-29
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-11-29)
 
 ## Context
 Choreographer (and every `DisplayEventReceiver`) paces an app's frames to

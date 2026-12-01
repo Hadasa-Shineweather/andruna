@@ -1,6 +1,6 @@
 # 0096 - The notification service forwards notifications on sysd's control channel
 
-**Status:** proposed, 2026-12-01
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-12-01)
 
 ## Context
 ADR 0033 built the Windows side of notifications: sysd's event stream

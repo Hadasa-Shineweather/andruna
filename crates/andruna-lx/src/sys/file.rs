@@ -141,19 +141,55 @@ pub fn write_at(h: HANDLE, buf: UserBuf, at: WriteAt) -> SysResult<usize> {
 /// A new handle to the file `h` refers to, with `access` (Linux-like
 /// sharing, as [`create`]).
 pub fn reopen(h: HANDLE, access: u32) -> SysResult<OwnedHandle> {
-    use windows::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, ReOpenFile};
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    reopen_with(h, access, FILE_FLAG_BACKUP_SEMANTICS)
+}
+
+/// [`reopen`] with `flags` (`FILE_FLAG_*`).
+///
+/// The file is opened again by its id (`OpenFileById`, with `h` as the
+/// volume hint). `ReOpenFile` is the fallback only: inside an AppContainer
+/// it is refused with `ERROR_ACCESS_DENIED` for every access, even where
+/// the file's ACL grants it (seen in `andruna-sysd/tests/appcontainer.rs`),
+/// so it cannot be the way an app process reopens its own files. Opening
+/// by id checks the file's own ACL with the access asked for, as opening
+/// it by name does. `h` needs `FILE_READ_ATTRIBUTES` (for the id).
+pub fn reopen_with(
+    h: HANDLE,
+    access: u32,
+    flags: FILE_FLAGS_AND_ATTRIBUTES,
+) -> SysResult<OwnedHandle> {
+    use windows::Win32::Storage::FileSystem::{
+        ExtendedFileIdType, FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0, OpenFileById, ReOpenFile,
+    };
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    let mut by_id = None;
+    if let Ok(id) = query::<FILE_ID_INFO>(h, FileIdInfo) {
+        let desc = FILE_ID_DESCRIPTOR {
+            dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32,
+            Type: ExtendedFileIdType,
+            Anonymous: FILE_ID_DESCRIPTOR_0 {
+                ExtendedFileId: id.FileId,
+            },
+        };
+        // SAFETY: `h` is a live handle on the file's volume and `desc` a
+        // valid descriptor that outlives the call; the new handle is owned
+        // by the result.
+        match unsafe { OpenFileById(h, &desc, access, share, None, flags) } {
+            Ok(n) => return Ok(OwnedHandle::from_raw(n)),
+            Err(e) => by_id = Some(Errno::from(e)),
+        }
+    }
+    // ReOpenFile succeeds wherever it did before files were reopened by
+    // id (outside an AppContainer, or a volume without file ids); when
+    // both fail, the error of the open by id is the one that applies
+    // inside a container.
     // SAFETY: `h` is a live file handle; the new handle is owned by the
     // result.
-    let n = unsafe {
-        ReOpenFile(
-            h,
-            access,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            FILE_FLAG_BACKUP_SEMANTICS,
-        )
+    match unsafe { ReOpenFile(h, access, share, flags) } {
+        Ok(n) => Ok(OwnedHandle::from_raw(n)),
+        Err(e) => Err(by_id.unwrap_or_else(|| Errno::from(e))),
     }
-    .map_err(Errno::from)?;
-    Ok(OwnedHandle::from_raw(n))
 }
 
 /// Metadata of an open file.

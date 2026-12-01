@@ -18,13 +18,14 @@ administrator rights). Steps, each timed and recorded:
  4. Starts the installed andruna-sysd and talks to it over its pipe
     (SysdPipe.psm1); checks that it started servicemanager and
     andruna_inputd from the installed system root; installs the test's own package (fixture\e2e.apk), the
-    package manager's real fixture APK and Binary Eye from F-Droid (pinned
-    SHA-256); checks Start menu shortcuts, "Installed apps" entries and the
+    package manager's real fixture APK, the headless test APK and Binary
+    Eye from F-Droid (pinned SHA-256); checks Start menu shortcuts, "Installed apps" entries and the
     dex2oat output.
  5. Runs org.andruna.e2e.Main from the installed package with the
     installed andruna-app (JIT and AOT); starts the APK through andruna-launch
     (refused with a reason until the framework is in the runtime); starts the
-    same Main as a main-class program that sysd runs as andruna-app in its
+    headless test APK, whose activity reaches onResume through the
+    installed framework; starts the same Main as a main-class program that sysd runs as andruna-app in its
     AppContainer.
  6. Screenshots of the manager (library and app page, English and Hebrew)
     into -ScreenshotDir. The installed manager's window is captured with
@@ -442,6 +443,15 @@ try {
         $files = Get-ChildItem $dir -File
         "$($files.Count) files, $([math]::Round(($files | Measure-Object Length -Sum).Sum / 1MB, 1)) MiB, dex2oat $ms ms"
     }
+    Test-Step "framework's boot image extension written at install" {
+        $dir = Join-Path $InstallDir "art\framework\$Isa"
+        if (-not (Test-Path (Join-Path $dir 'boot-framework.art'))) { throw "no $dir\boot-framework.art" }
+        $m = Select-String -Path (Join-Path $DataRoot 'logs\sysd.log') -Pattern 'event=framework_boot_image_written ms=(\d+)' | Select-Object -Last 1
+        $ms = if ($m) { [int]$m.Matches[0].Groups[1].Value } else { -1 }
+        $results.framework_boot_image_ms = $ms
+        $files = Get-ChildItem $dir -File
+        "$($files.Count) files, $([math]::Round(($files | Measure-Object Length -Sum).Sum / 1MB, 1)) MiB, dex2oat $ms ms"
+    }
     Test-Step 'andrunaRuntime ACE' {
         $acl = & icacls.exe $InstallDir
         $ace = $acl | Where-Object { $_ -match 'S-1-15-3-1024-[\d-]+:\(OI\)\(CI\)\(RX\)' }
@@ -533,6 +543,9 @@ try {
     $apks = [ordered]@{}
     $apks['org.andruna.e2e'] = Join-Path $PSScriptRoot 'fixture\e2e.apk'
     $apks['org.andruna.fixture'] = Join-Path $Repo 'crates\andruna-pkg\tests\fixtures\real\fixture.apk'
+    # The headless activity (docs/plan/phase2/headless-activity.md): started
+    # through the installed framework below.
+    $apks['org.andruna.headless'] = Join-Path $Repo 'tests\headless-activity\headless.apk'
     if (-not $SkipNetwork) {
         Test-Step 'download Binary Eye (F-Droid, pinned SHA-256)' {
             $dst = Join-Path $Work $BinaryEye.File
@@ -608,6 +621,41 @@ try {
         $why = try { Invoke-SysdStartPackage $script:conn 'org.andruna.e2e' | Out-Null; 'started on retry' } catch { $_.Exception.Message }
         if ($why -notmatch '(?i)framework') { throw "refused for another reason: $why" }
         "refused, as expected while the framework is not in the runtime (andruna-launch exit 3): $why"
+    }
+
+    # The framework in the installed runtime (installer/README.md): the
+    # system server starts with the first framework package, and the test
+    # APK's activity reaches onResume (headless, no window).
+    Test-Step 'StartPackage of the headless test APK reaches onResume (installed framework)' {
+        $log = Join-Path $DataRoot 'logs\sysd.log'
+        $before = @(Get-Content $log).Count
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $r = Invoke-SysdStartPackage $script:conn 'org.andruna.headless'
+        $deadline = (Get-Date).AddSeconds(180)
+        $resumed = $null
+        $failed = $null
+        while ((Get-Date) -lt $deadline -and -not $resumed -and -not $failed) {
+            Start-Sleep -Milliseconds 200
+            $new = @(Get-Content $log | Select-Object -Skip $before)
+            $resumed = $new | Where-Object { $_ -match 'event=activity_resumed' -and $_ -match 'org\.andruna\.headless' } | Select-Object -First 1
+            $failed = $new | Where-Object { $_ -match 'event=(framework_unavailable|launch_failed|system_server_failed)' } | Select-Object -First 1
+        }
+        $ms = [math]::Round($sw.Elapsed.TotalMilliseconds)
+        if ($failed) { throw "framework start failed: $failed" }
+        if (-not $resumed) {
+            $tail = @(Get-Content $log | Select-Object -Skip $before | Select-Object -Last 8) -join ' | '
+            throw "no activity_resumed within 180 s; sysd log: $tail"
+        }
+        $server = if (@(Get-Content $log | Select-Object -Skip $before) -match 'event=system_server_ready') { 'system server started by the call' } else { 'system server already running' }
+        # The activity finished in onResume (it has no window); its process
+        # stays, as on Android. It is ended here so the package can be
+        # uninstalled below.
+        Stop-Process -Id $r.HostPid -Force -ErrorAction SilentlyContinue
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $deadline -and -not (@(Get-Content $log | Select-Object -Skip $before) -match "event=host_exited.*pid=$($r.HostPid)\b")) {
+            Start-Sleep -Milliseconds 200
+        }
+        "host pid $($r.HostPid), StartPackage to activity_resumed $ms ms ($server)"
     }
 
     # A main-class program (sysd's record store, apps/store.rs) runs in
