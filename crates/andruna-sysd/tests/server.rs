@@ -213,6 +213,81 @@ fn start_refusals() {
     assert_eq!(code(r), ErrorCode::NotRunning);
 }
 
+/// Sends `StartPackage` for `package` on its own connection; the answer
+/// comes through the returned channel.
+fn start_async(f: &Fixture, package: &str) -> std::sync::mpsc::Receiver<Response> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut c = f.client();
+    let package = package.to_string();
+    std::thread::spawn(move || {
+        let r = c.request(&Request::StartPackage { package }).unwrap();
+        let _ = tx.send(r);
+    });
+    rx
+}
+
+/// sysd answers on its pipe before Binder, servicemanager and the framework
+/// are set up (`serve`); a start in that window waits for the startup
+/// instead of running a framework app without the framework, while other
+/// requests are answered.
+#[test]
+fn start_waits_for_sysd_startup() {
+    let f = Fixture::new("startup-wait");
+    f.ctx.supervisor.begin_startup(Duration::from_secs(60));
+    let rx = start_async(&f, "com.example.missing");
+    assert!(matches!(
+        f.client().request(&Request::Ping).unwrap(),
+        Response::Pong { .. }
+    ));
+    assert!(
+        rx.recv_timeout(Duration::from_millis(500)).is_err(),
+        "the start was answered before the startup ended"
+    );
+    f.ctx.supervisor.finish_startup(true);
+    match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+        Response::Error { code, .. } => assert_eq!(code, ErrorCode::NotInstalled),
+        r => panic!("{r:?}"),
+    }
+}
+
+/// A startup that takes longer than the bound: the start is refused with
+/// Busy and a message saying why, not run without the framework.
+#[test]
+fn start_is_refused_when_sysd_startup_takes_too_long() {
+    let f = Fixture::new("startup-slow");
+    f.ctx.supervisor.begin_startup(Duration::from_millis(300));
+    let t = Instant::now();
+    match start_async(&f, "com.example.missing")
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap()
+    {
+        Response::Error { code, message } => {
+            assert_eq!(code, ErrorCode::Busy);
+            assert!(message.contains("still starting"), "{message}");
+        }
+        r => panic!("{r:?}"),
+    }
+    assert!(
+        t.elapsed() >= Duration::from_millis(250),
+        "{:?}",
+        t.elapsed()
+    );
+}
+
+/// A startup that failed (sysd is going down): waiting starts are refused.
+#[test]
+fn start_is_refused_when_sysd_startup_failed() {
+    let f = Fixture::new("startup-failed");
+    f.ctx.supervisor.begin_startup(Duration::from_secs(60));
+    let rx = start_async(&f, "com.example.missing");
+    std::thread::sleep(Duration::from_millis(100));
+    f.ctx.supervisor.finish_startup(false);
+    match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+        Response::Error { code, .. } => assert_eq!(code, ErrorCode::Internal),
+        r => panic!("{r:?}"),
+    }
+}
+
 #[test]
 fn start_focus_and_exit_of_a_host() {
     let Some(f) = Fixture::with_apps("host") else {

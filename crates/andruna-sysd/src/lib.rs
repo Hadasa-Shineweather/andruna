@@ -478,6 +478,23 @@ fn manager_starter(
     })
 }
 
+/// Ends sysd's startup ([`Supervisor::begin_startup`]): as done with
+/// [`StartupGuard::done`], as failed when `serve` returns early.
+struct StartupGuard<'a>(&'a Supervisor);
+
+impl StartupGuard<'_> {
+    fn done(self) {
+        self.0.finish_startup(true);
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for StartupGuard<'_> {
+    fn drop(&mut self) {
+        self.0.finish_startup(false);
+    }
+}
+
 fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
     let endpoint = Endpoint::for_current_user(&cfg.instance)?;
     let Some(instance_mutex) = sys::create_single_instance_mutex(&endpoint.mutex_name())? else {
@@ -549,6 +566,11 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
     supervisor
         .dialogs()
         .set_no_host_handler(manager_starter(cfg, &exe_dir));
+    // The pipe answers from here on, while Binder, servicemanager and the
+    // framework are still being set up below: starts wait for that (and
+    // are refused if it fails) instead of running an app without them.
+    supervisor.begin_startup(supervisor::STARTUP_WAIT);
+    let startup = StartupGuard(&supervisor);
     let server = Server::spawn(listener, ctx)?;
 
     // Binder: the broker, and servicemanager when configured.
@@ -598,6 +620,7 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         ),
         (_, Err(missing)) => info!("framework_unavailable", reason = missing),
     }
+    startup.done();
 
     let idle = activity.clone();
     std::thread::Builder::new()
