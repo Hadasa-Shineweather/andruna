@@ -37,21 +37,23 @@ def run(*args):
     subprocess.run([str(a) for a in args], check=True, shell=str(args[0]).endswith(".bat"))
 
 
-def main():
+def build(src, out, name):
+    """Builds `out` from `src` (AndroidManifest.xml, java/); also used by
+    tests/notification-app/build.py."""
     tools, android_jar = sdk()
     tool = lambda name: os.path.join(tools, name)
     # Inside the checkout's out directory, never outside the repository.
-    scratch = os.path.join(HERE, "..", "..", "out", "headless-activity")
+    scratch = os.path.join(HERE, "..", "..", "out", name)
     os.makedirs(scratch, exist_ok=True)
     work = tempfile.mkdtemp(prefix="build-", dir=scratch)
     try:
         linked = os.path.join(work, "linked.apk")
         run(tool("aapt2.exe"), "link", "-o", linked, "-I", android_jar,
-            "--manifest", os.path.join(SRC, "AndroidManifest.xml"),
+            "--manifest", os.path.join(src, "AndroidManifest.xml"),
             "--min-sdk-version", "26", "--target-sdk-version", "36",
             "--version-code", "1", "--version-name", "1.0")
         classes = os.path.join(work, "classes")
-        java = glob.glob(os.path.join(SRC, "java", "**", "*.java"), recursive=True)
+        java = glob.glob(os.path.join(src, "java", "**", "*.java"), recursive=True)
         run("javac", "--release", "11", "-classpath", android_jar, "-d", classes, *java)
         dex_out = os.path.join(work, "dex")
         os.makedirs(dex_out)
@@ -66,7 +68,6 @@ def main():
         run("keytool", "-genkeypair", "-keystore", ks, "-storetype", "PKCS12",
             "-storepass", "headless", "-alias", "headless", "-keyalg", "EC",
             "-groupname", "secp256r1", "-dname", "CN=Andruna headless test", "-validity", "36500")
-        out = os.path.join(HERE, "headless.apk")
         run(tool("apksigner.bat"), "sign", "--ks", ks, "--ks-pass", "pass:headless",
             "--v1-signing-enabled", "false", "--v2-signing-enabled", "true",
             "--v3-signing-enabled", "true", "--v4-signing-enabled", "false",
@@ -74,6 +75,10 @@ def main():
         print(f"wrote {out} ({os.path.getsize(out)} bytes)")
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def main():
+    build(SRC, os.path.join(HERE, "headless.apk"), "headless-activity")
 
 
 if __name__ == "__main__":
