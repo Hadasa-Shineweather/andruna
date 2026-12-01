@@ -585,18 +585,20 @@ PHASES = [
 STOP = {
     ("Landroid/os/Looper;", "loop"),
     ("Landroid/os/Looper;", "loopOnce"),
+    ("Landroid/os/Handler;", "dispatchMessage"),
 }
 
-# Classes an app process instantiates by reflection or from native code.
-INSTANTIATED = [
-    "Landroid/app/Activity;", "Landroid/app/Application;",
-    "Landroid/app/ActivityThread$ApplicationThread;", "Landroid/app/ActivityThread$H;",
-    "Landroid/app/AppComponentFactory;", "Landroid/app/Instrumentation;",
-    "Landroid/view/View;", "Landroid/widget/FrameLayout;", "Landroid/widget/LinearLayout;",
-    "Landroid/widget/TextView;",
-    # made by native code
-    "Ljava/lang/String;", "Landroid/os/BinderProxy;", "Ljava/lang/Thread;",
-]
+# Classes an app process instantiates by reflection or from native code, by
+# the phase that first does.
+INSTANTIATED = {
+    "main": ["Landroid/app/ActivityThread$ApplicationThread;",
+             "Ljava/lang/String;", "Landroid/os/BinderProxy;", "Ljava/lang/Thread;"],
+    "bind": ["Landroid/app/Application;", "Landroid/app/AppComponentFactory;",
+             "Landroid/app/Instrumentation;"],
+    "launch": ["Landroid/app/Activity;"],
+    "resume": ["Landroid/view/View;", "Landroid/widget/FrameLayout;",
+               "Landroid/widget/LinearLayout;", "Landroid/widget/TextView;"],
+}
 
 SERVICE_LOOKUPS = {
     ("Landroid/os/ServiceManager;", "getService"),
@@ -783,9 +785,8 @@ class Audit:
                             if t is not None and not t.acc & ACC_ABSTRACT:
                                 self.reach(t, self.vcall_site.get((recv, name, proto)),
                                            f"virtual dispatch to {x}")
-            if pname == "main":
-                for cls in INSTANTIATED:
-                    self.instantiate(cls, None)
+            for cls in INSTANTIATED.get(pname, ()):
+                self.instantiate(cls, None)
             if pname == "register":
                 self.dispatch = False
                 for cls, lib in self.natives.class_refs.items():
@@ -1014,7 +1015,9 @@ def main(argv=None) -> int:
             for s in looked:
                 if s not in have:
                     audit.add("service", s, key, f"getSystemService(\"{name}\") looks up \"{s}\"")
-        elif name not in have:
+        elif name not in have and not key[0].startswith("Landroid/app/SystemServiceRegistry$"):
+            # (a registry fetcher's lookup counts when getSystemService asks
+            # for its name, above)
             audit.add("service", name, key, how)
         audit.cur_phase = prev
 
@@ -1069,16 +1072,15 @@ def not_built_key(e):
 
 
 def render_md(fs, top) -> str:
-    """The findings as the generated part of docs/plan/phase2/startup-blockers.md."""
+    """The findings as the generated part of docs/plan/phase2/startup-blockers.md:
+    the first `top` in detail, then every native by class and the rest."""
     out = []
     phase_desc = {p[0]: p[1] for p in PHASES}
     cur = None
-    for i, f in enumerate(fs, 1):
+    for i, f in enumerate(fs[:top], 1):
         if f["phase"] != cur:
             cur = f["phase"]
-            out.append("")
-            out.append(f"### {cur}: {phase_desc.get(cur, '')}")
-            out.append("")
+            out += ["", f"### {cur}: {phase_desc.get(cur, '')}", ""]
         where = " (static initializer)" if f["clinit"] else ""
         out.append(f"{i}. **{f['kind']}** `{fmt_m(f['subject'])}`{where}: {f['why']}.")
         chain = f["chain"]
@@ -1087,6 +1089,31 @@ def render_md(fs, top) -> str:
         if chain:
             out.append("   Path: " + " > ".join(f"`{c}`" if c != "..." else c for c in chain))
         out.append(f"   Fix: {f['fix']}.")
+    by_cls: dict = {}
+    for i, f in enumerate(fs, 1):
+        if f["kind"] == "native":
+            cls = f["subject"][0]
+            e = by_cls.setdefault(cls, {"rank": i, "phase": f["phase"], "clinit": False,
+                                        "methods": []})
+            e["clinit"] |= f["clinit"]
+            e["methods"].append(f["subject"][1])
+    out += ["", "### Every unregistered native on the path, by class", "",
+            "| First rank | Phase | Class | Natives | Methods |", "| ---: | --- | --- | ---: | --- |"]
+    for cls, e in sorted(by_cls.items(), key=lambda x: x[1]["rank"]):
+        ms = sorted(set(e["methods"]))
+        shown = ", ".join(ms[:8]) + (f", ... ({len(ms) - 8} more)" if len(ms) > 8 else "")
+        ph = e["phase"] + (", clinit" if e["clinit"] else "")
+        out.append(f"| {e['rank']} | {ph} | `{java_name(cls)}` | {len(ms)} | {shown} |")
+    for kind, title in (("not_built", "Methods not built on the path"),
+                        ("class", "Classes and methods missing on the path"),
+                        ("service", "Services looked up that nothing registers")):
+        rows = [(i, f) for i, f in enumerate(fs, 1) if f["kind"] == kind]
+        if not rows:
+            continue
+        out += ["", f"### {title}", "", "| Rank | Phase | What | Why |", "| ---: | --- | --- | --- |"]
+        for i, f in rows:
+            why = f["why"].replace("|", "/")
+            out.append(f"| {i} | {f['phase']} | `{fmt_m(f['subject'])}` | {why} |")
     return "\n".join(out) + "\n"
 
 
