@@ -284,13 +284,19 @@ stale one, and `stage-dev --boot-ext` (or `andruna-app --art-root <root>
 each choice is measured in
 [ADR 0103](../docs/decisions/0103-local-inner-loop.md).
 
-### Farm downloads shared by the worktrees
+### Farm outputs and sources shared by the worktrees
 
-`fetch-guest` keeps each artifact it downloads by key in
-`out/guest-dev/farm-cache` of the main checkout (the two newest keys per
-stage and architecture) and installs from there when another worktree asks
-for the same key, instead of downloading it again.
-`ANDRUNA_FARM_CACHE=0` turns this off.
+Before downloading a stage whose key it knows, `fetch-guest` looks in the
+other worktrees of the repository (and the main checkout): when one has
+installed the same key and every file still matches the manifest (size
+and SHA-256), it copies those files instead. Next it looks in
+`out/guest-dev/farm-cache` of the main checkout, where it keeps each
+artifact it downloads (the two newest keys per stage and architecture).
+`ANDRUNA_FARM_CACHE=0` turns both off. guest-dev clones a project missing
+from the shared AOSP checkout from another worktree's checkout at the
+locked commit (a local clone shares the objects) and copies the SDK
+build-tools archive from another worktree (build_boot.py checks its
+SHA-256), before going to the network.
 
 ## How AOSP code is compiled
 

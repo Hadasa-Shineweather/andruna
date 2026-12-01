@@ -71,7 +71,10 @@ work in parallel without breaking each other or the product.
   `cargo xtask stage-dev` puts the rest of `out/` in order for the
   headless, window and app-sweep tests and says which parts are local.
   The first `guest-dev` of a stage on the machine builds it once (shared
-  by all worktrees); after that a one-file change takes a minute or two.
+  by all worktrees); after that a native one-file change takes seconds and
+  a framework.jar change about 20 seconds. `fetch-guest` copies a stage
+  another worktree already has (verified against its manifest) instead of
+  downloading it.
   Local builds are for iteration only: before merging, run the farm on
   your branch and test with its outputs
   ([ADR 0103](docs/decisions/0103-local-inner-loop.md),

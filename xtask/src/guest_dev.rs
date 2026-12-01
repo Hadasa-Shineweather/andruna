@@ -110,7 +110,8 @@ fn main_checkout() -> Result<PathBuf> {
         "--path-format=absolute",
         "--git-common-dir",
     ]))?;
-    let common = PathBuf::from(common.trim());
+    // git prints `/` separators; absolute() gives the platform's.
+    let common = std::path::absolute(common.trim())?;
     Ok(common
         .parent()
         .map(Path::to_path_buf)
@@ -559,13 +560,18 @@ fn manifest(root: &Path, stage: &str, arch: &str) -> Option<farm::Manifest> {
 }
 
 /// The stages a stage is built from (without itself).
+/// For hwui also the gles stage: the farm builds andruna-gles' guest
+/// libraries in the hwui job (crates/andruna-gles/tools/build_guest.py, an
+/// input of both stages); here they come from the gles stage's outputs.
 fn dep_legs(s: &Stage, arch: &str) -> Result<Vec<(&'static Stage, &'static str)>> {
-    Ok(
-        farm_runs::closure(&[s.name.to_string()], &[arch.to_string()])?
-            .into_iter()
-            .filter(|(d, _)| d.name != s.name)
-            .collect(),
-    )
+    let mut names = vec![s.name.to_string()];
+    if s.name == "hwui" {
+        names.push("gles".into());
+    }
+    Ok(farm_runs::closure(&names, &[arch.to_string()])?
+        .into_iter()
+        .filter(|(d, _)| d.name != s.name)
+        .collect())
 }
 
 fn fetch_stages(stages: &[&str], arch: &str) -> Result<()> {
@@ -679,19 +685,6 @@ pub fn run(o: &Options) -> Result<()> {
     // 5. Build, as the farm does.
     let t = Instant::now();
     let aidl = dev.join("out/host").join(host_arch()).join("bin/aidl.exe");
-    if s.name == "hwui"
-        && !dev
-            .join(format!("out/gles/{arch}/guest/libEGL.so"))
-            .is_file()
-    {
-        util::run(
-            python()
-                .arg(dev.join("crates/andruna-gles/tools/build_guest.py"))
-                .args(["--arch", arch])
-                .env("ANDRUNA_AOSP_DIR", &aosp_dir)
-                .current_dir(&dev),
-        )?;
-    }
     util::run(
         python()
             .arg(wt.join("aosp/tools/guest_dev.py"))
