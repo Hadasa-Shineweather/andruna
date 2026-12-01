@@ -21,10 +21,17 @@
 #   aconfig         directories whose .aconfig declarations become flag
 #                   classes (all flags disabled, like every other flag)
 #   native          directories only fetched, for the guest stage framework
+#   aidl_files      some AIDL files of a root ({dir, files: glob patterns}),
+#                   as a Soong filegroup or aidl_interface names them; the
+#                   root is an import root
+#   device_protos   aconfig_device_paths_java: DeviceProtos.java from its
+#                   template ({dir, template, paths})
 #   resources       Java resources put into the jar after d8 ({dir, files,
 #                   prefix, format}; "" is the project's root; format
 #                   "mime.types" or "vendor.mime.types" minimizes the file
-#                   as the mimemap genrules do)
+#                   as the mimemap genrules do); a file name with * is a
+#                   pattern: every non-Java file it matches, at its path
+#                   below dir
 
 # --- APIs of mainline modules (compile-only) ------------------------------------
 
@@ -118,9 +125,17 @@ java = ["apex/framework/java"]
 [[source]]
 project = "packages/modules/Media"
 commit = "efe6c6621fe6a6faee106a1230b010c32cb30c35"
-purpose = "android.media.MediaSession2, MediaCommunicationManager (framework-media)"
+purpose = "android.media.MediaSession2, MediaCommunicationManager (framework-media); its stable parcelable declarations (Session2Token, stable-media-aidl-srcs), which ISessionManager imports"
 jar = "stub"
 java = ["apex/framework/java"]
+aidl_include = ["apex/aidl/stable"]
+
+[[source]]
+project = "packages/modules/common"
+commit = "2c5d816b30e439bdfaf3a52a94e4ee8fbf6d739c"
+purpose = "modules-annotation-minsdk (com.android.modules.annotation.MinSdk), which framework-media's API (MediaCommunicationManager) is annotated with"
+jar = "stub"
+java = ["java"]
 
 [[source]]
 project = "packages/modules/StatsD"
@@ -310,10 +325,39 @@ nano = ["stats/message/devicepolicy/device_policy.proto", "stats/enums/stats/dev
 [[source]]
 project = "build"
 commit = "5ce6f787337d0223710bf7d4a16dbe6d2a35f777"
-purpose = "libaconfig_java_proto_nano and aconfig_storage_reader_java (android.os.flagging, android.aconfig.storage), static libraries of the framework"
+purpose = "libaconfig_java_proto_nano, aconfig_storage_reader_java (android.os.flagging, android.aconfig.storage) and aconfig_device_paths_java (android.aconfig.DeviceProtos, which the package parser's AconfigFlags reads), static libraries of the framework"
 jar = "framework"
 nano = ["tools/aconfig/aconfig_protos/protos"]
 implicit = ["tools/aconfig/aconfig_storage_read_api/srcs", "tools/aconfig/aconfig_storage_file/srcs"]
+device_protos = { dir = "tools/aconfig/aconfig_device_paths", template = "src/DeviceProtosTemplate.java", paths = "partition_aconfig_flags_paths.txt" }
+
+[[source]]
+project = "frameworks/av"
+commit = "475269ec44acec82792be6b01fb8e16357d4d2c8"
+purpose = "av-types-aidl-java (android.media.IAudioManagerNative, which IAudioService imports) and libaudioclient_aidl (IPlayer, AudioHalVersion, which AudioPlaybackConfiguration and AudioManager use): a static library and a source filegroup of the framework"
+jar = "framework"
+aidl_files = [
+  { dir = "media/aidl", files = ["android/media/*.aidl"] },
+  { dir = "media/libaudioclient/aidl", files = ["android/media/IPlayer.aidl", "android/media/AudioHalVersion.aidl"] },
+]
+
+[[source]]
+project = "external/tagsoup"
+commit = "2f796dab146419542a7d44da9035bb3853fd6361"
+purpose = "tagsoup (org.ccil.cowan.tagsoup), which Html.fromHtml parses with. On Android it is in ext.jar on the boot class path; here it is compiled into framework.jar"
+jar = "framework"
+java = ["src"]
+
+[[source]]
+project = "external/libphonenumber"
+commit = "0b437881ecebeace98400b7c5d4874f5bff68692"
+purpose = "libphonenumber-platform without the geocoder (com.android.i18n.phonenumbers), which Linkify and PhoneNumberUtils use, with its metadata resources. On Android it is in ext.jar on the boot class path; here it is compiled into framework.jar"
+jar = "framework"
+java = ["repackaged/libphonenumber/src", "repackaged/internal/prefixmapper/src"]
+resources = [
+  { dir = "repackaged/libphonenumber/src", files = ["**/*"] },
+  { dir = "repackaged/internal/prefixmapper/src", files = ["**/*"] },
+]
 
 # --- XML schemas (xsd_config) ---------------------------------------------------
 

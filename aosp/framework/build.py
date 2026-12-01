@@ -842,7 +842,9 @@ def fetch_sources(entries):
                 + e.get("native", [])
                 + e.get("aconfig", []) + e.get("implicit", []) + e.get("sysprop", [])
                 + e.get("nano", []) + [x["dir"] for x in e.get("xsd", [])]
-                + [v["dir"] for v in e.get("aidl_versioned", [])])
+                + [v["dir"] for v in e.get("aidl_versioned", [])]
+                + [x["dir"] for x in e.get("aidl_files", [])]
+                + ([e["device_protos"]["dir"]] if e.get("device_protos") else []))
         for d in sorted(set(dirs)):
             dest = DEPS / e["project"] / d
             stamp = dest / ".commit"
@@ -916,6 +918,32 @@ def gen_nano(gen, sources):
     return out
 
 
+def gen_device_protos(gen, sources):
+    """aconfig_device_paths_java (a static library of the framework):
+    DeviceProtos.java from its template, the line naming TEMPLATE replaced
+    by the partition paths file, as the genrule's sed does."""
+    out = gen / "device_protos"
+    if out.is_dir():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    for e in sources:
+        x = e.get("device_protos")
+        if not x:
+            continue
+        root = dep_dir(e, x["dir"])
+        paths = (root / x["paths"]).read_text(encoding="utf-8")
+        lines = []
+        for line in (root / x["template"]).read_text(encoding="utf-8").splitlines(keepends=True):
+            if "TEMPLATE" in line:
+                lines.append(paths if paths.endswith("\n") else paths + "\n")
+            else:
+                lines.append(line)
+        dest = out / "android" / "aconfig" / "DeviceProtos.java"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text("".join(lines), encoding="utf-8", newline="\n")
+    return out
+
+
 def gen_xsd(gen, sources):
     """xsd_config modules of the source universe (apex-info-list):
     gen_xsd.py."""
@@ -964,6 +992,15 @@ def java_resources(sources):
         for r in e.get("resources", []):
             root = dep_dir(e, r["dir"])
             for name in r["files"]:
+                if any(c in name for c in "*?["):
+                    # A pattern (Soong's java_resource_dirs): every file it
+                    # matches but Java sources, at its path below the root.
+                    for p in sorted(root.glob(name)):
+                        if p.is_file() and p.suffix != ".java":
+                            res.setdefault(e["jar"], []).append(
+                                (r.get("prefix", "") + p.relative_to(root).as_posix(),
+                                 p.read_bytes()))
+                    continue
                 data = (root / name).read_bytes()
                 fmt = r.get("format")
                 if fmt in ("mime.types", "vendor.mime.types"):
@@ -1222,6 +1259,14 @@ def main():
             for f in sorted(dep_dir(e, d).rglob("*.aidl")):
                 extra_aidl.append(f)
                 aidl_jar[f] = e.get("jar", "stub")
+        # Some files of an AIDL root (a Soong filegroup or aidl_interface
+        # srcs); the root is an import root for the rest.
+        for x in e.get("aidl_files", []):
+            root = dep_dir(e, x["dir"])
+            for pattern in x["files"]:
+                for f in sorted(root.glob(pattern)):
+                    extra_aidl.append(f)
+                    aidl_jar[f] = e.get("jar", "stub")
         for v in e.get("aidl_versioned", []):
             root = dep_dir(e, v["dir"])
             h = root / ".hash"
@@ -1235,7 +1280,8 @@ def main():
                 extra_aidl.append(f)
                 aidl_jar[f] = e.get("jar", "stub")
                 aidl_args[f] = extra
-    include_roots = [dep_dir(e, d) for e in sources for d in e.get("aidl_include", [])]
+    include_roots = ([dep_dir(e, d) for e in sources for d in e.get("aidl_include", [])]
+                     + [dep_dir(e, x["dir"]) for e in sources for x in e.get("aidl_files", [])])
 
     if args.skip_aidl and (gen / "aidl").is_dir():
         aidl_out = gen / "aidl"
@@ -1252,6 +1298,7 @@ def main():
     gen_dirs = [gen_messagequeue(gen), aidl_out, gen_aconfig(gen), gen_logtags(gen), r_java,
                 gen_javastream(gen, tree, report), gen_statslog(gen, tree, generated, report),
                 gen_sysprop(gen, sources), gen_nano(gen, sources), gen_xsd(gen, sources),
+                gen_device_protos(gen, sources),
                 gen_systemfeatures(gen, java), gen_cachedproperty(gen, java)]
     gen_java = [f for d in gen_dirs if d.name != "aconfig" for f in d.rglob("*.java")]
 
