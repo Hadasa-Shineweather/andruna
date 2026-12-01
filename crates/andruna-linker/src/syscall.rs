@@ -299,7 +299,11 @@ pub unsafe extern "sysv64" fn andruna_syscall() {
         "push rcx",
         "push r8",
         "push r9",
-        // 16-byte aligned here (entry 8 mod 16, eight pushes).
+        // Guest code may call with the stack at any alignment, as a kernel
+        // allows (bionic's x86_64 sigsetjmp calls sigprocmask with it 0
+        // mod 16): align it for the host code. Everything saved above is
+        // read through rbp.
+        "and rsp, -16",
         "call {enter}",
         "mov rbx, rax",
         "mov rdi, [rbp - 24]",
@@ -326,9 +330,10 @@ pub unsafe extern "sysv64" fn andruna_syscall() {
         "call {leave}",
         "mov rax, [rbp - 16]",
         "3:",
-        // Back on the guest stack (16-byte aligned at rbp - 64).
+        // Back on the guest stack, below the saved registers and aligned.
         "mov [rbp - 16], rax",
         "lea rsp, [rbp - 64]",
+        "and rsp, -16",
         "call {deliver}",
         "mov rax, [rbp - 16]",
         "lea rsp, [rbp - 8]",
@@ -448,6 +453,59 @@ pub(crate) mod tests {
         assert_eq!(call(100_000, [0; 6]), -i64::from(ENOSYS));
         // Raw clone is refused honestly.
         assert_eq!(call(nr::CLONE, [0; 6]), -i64::from(ENOSYS));
+    }
+
+    /// Guest code may make a system call with the stack at any alignment
+    /// (a kernel does not care): bionic's x86_64 `sigsetjmp` pushes twice
+    /// before it calls `sigprocmask`, so the stub enters with the stack 0
+    /// mod 16 instead of 8. The entry aligns the stack for the host code
+    /// itself; without that, host code using aligned SSE stores faulted
+    /// (a general protection fault, reported at address `usize::MAX`) on
+    /// threads whose calls stay on the guest stack, such as the main
+    /// thread (the 2048 app in the app sweep, through libpng's setjmp).
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn entry_from_a_misaligned_stack() {
+        let f = andruna_syscall as usize;
+        for (n, a) in [
+            (39, [0i64; 6]),
+            // rt_sigprocmask(how ignored, NULL, &old, 8), as sigsetjmp.
+            (14, [0, 0, 0, 8, 0, 0]),
+            (nr::GETUID, [0; 6]),
+        ] {
+            let mut old = 0u64;
+            let mut a = a;
+            if n == 14 {
+                a[2] = &mut old as *mut u64 as i64;
+            }
+            for misaligned in [false, true] {
+                let r: i64;
+                if misaligned {
+                    // SAFETY: the entry's convention with the stack moved
+                    // down by 8 bytes around the call (restored after); the
+                    // arguments are valid for `n`.
+                    unsafe {
+                        core::arch::asm!(
+                            "sub rsp, 8",
+                            "call {f}",
+                            "add rsp, 8",
+                            f = in(reg) f,
+                            inout("rax") n => r,
+                            in("rdi") a[0], in("rsi") a[1], in("rdx") a[2],
+                            in("rcx") a[3], in("r8") a[4], in("r9") a[5],
+                            clobber_abi("sysv64"),
+                        )
+                    };
+                } else {
+                    r = call(n, a);
+                }
+                match n {
+                    39 => assert_eq!(r, i64::from(std::process::id())),
+                    14 => assert_eq!(r, 0),
+                    _ => assert_eq!(r, i64::from(andruna_lx::process::uid())),
+                }
+            }
+        }
     }
 
     #[test]
