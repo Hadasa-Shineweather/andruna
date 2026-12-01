@@ -389,7 +389,8 @@ pub enum ErrorCode {
     NoWindow,
     /// The host process could not be started.
     HostStartFailed,
-    /// The server is at its connection or process limit.
+    /// The server is at its connection or process limit, or (for a start)
+    /// still starting after the time a start waits for it (ADR 0098).
     Busy,
     /// Any other failure inside sysd.
     Internal,
