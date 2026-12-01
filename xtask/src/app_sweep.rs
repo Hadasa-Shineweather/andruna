@@ -1997,6 +1997,26 @@ mod imp {
                 }
             }
         }
+        // ANGLE's DLLs in `angle` beside andruna-app (ADR 0048), for apps
+        // that draw into their windows (the angle stage's out/angle/<arch>/bin).
+        let angle = root
+            .join("out")
+            .join("angle")
+            .join(o.arch.name())
+            .join("bin");
+        if angle.join("libGLESv2.dll").is_file() {
+            std::fs::create_dir_all(dst.join("angle"))?;
+            for e in std::fs::read_dir(&angle)?.flatten() {
+                if e.path().extension().is_some_and(|x| x == "dll") {
+                    copy_if_changed(&e.path(), &dst.join("angle").join(e.file_name()))?;
+                }
+            }
+        } else {
+            println!(
+                "app-sweep: no ANGLE in {} (cargo xtask fetch-guest --stage angle): apps cannot draw",
+                angle.display()
+            );
+        }
         Ok(dst)
     }
 
