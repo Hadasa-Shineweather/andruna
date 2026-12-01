@@ -107,6 +107,9 @@ pub struct Supervisor {
     close_wired: AtomicBool,
     /// The framework, once enabled ([`Supervisor::enable_framework`]).
     framework: Mutex<Option<Arc<FrameworkRuntime>>>,
+    /// Packages whose running process has the framework entry: their task
+    /// windows are told to the window service (ADR 0085).
+    framework_apps: Mutex<std::collections::HashSet<String>>,
 }
 
 /// What framework processes need (ADR 0051).
@@ -190,6 +193,7 @@ impl Supervisor {
             windows: WindowManager::new(),
             close_wired: AtomicBool::new(false),
             framework: Mutex::new(None),
+            framework_apps: Mutex::new(std::collections::HashSet::new()),
         })
     }
 
@@ -324,6 +328,12 @@ impl Supervisor {
             // with an empty clipboard and no picker; the rest run.
             warn!("broker_channel_failed", error = e);
         }
+        let me = Arc::downgrade(self);
+        server.set_request_handler(Some(Arc::new(move |r| {
+            if let Some(sup) = me.upgrade() {
+                sup.server_request(r);
+            }
+        })));
         *fw.server.lock().unwrap_or_else(|e| e.into_inner()) = Some(server.clone());
         if !server.wait_ready(framework::READY_TIMEOUT) {
             if let Some(h) = self.host(framework::SYSTEM_PACKAGE) {
@@ -380,12 +390,19 @@ impl Supervisor {
         &self.windows
     }
 
-    /// Closing a task window stops its app; its configuration and display
-    /// changes go to the system server (ADR 0088).
+    /// Closing a task window stops its app; the window service hears
+    /// about task windows of framework apps, and their configuration and
+    /// display changes go to the system server (ADR 0088).
     fn wire_close(self: &Arc<Self>) {
         if self.close_wired.swap(true, Ordering::SeqCst) {
             return;
         }
+        let me = Arc::downgrade(self);
+        self.windows
+            .set_listener(Some(Box::new(move |n: crate::wm::WindowNotice| {
+                let Some(sup) = me.upgrade() else { return };
+                sup.window_notice(n);
+            })));
         let me = Arc::downgrade(self);
         self.windows
             .set_task_handler(Box::new(move |package: &str, change| {
@@ -405,6 +422,120 @@ impl Supervisor {
                 }
                 let _ = sup.stop(package);
             }));
+    }
+
+    fn is_framework_app(&self, package: &str) -> bool {
+        self.framework_apps
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(package)
+    }
+
+    /// Passes a task window's change to the window service (ADR 0085).
+    fn window_notice(&self, n: crate::wm::WindowNotice) {
+        use crate::wm::WindowNotice;
+        let package = match &n {
+            WindowNotice::Layout { package, .. } | WindowNotice::Closed { package, .. } => package,
+        };
+        if !self.is_framework_app(package) {
+            return;
+        }
+        let Some(server) = self.system_server() else {
+            return;
+        };
+        let r = match &n {
+            WindowNotice::Layout {
+                package,
+                pid,
+                surface,
+                layout,
+            } => server.window(
+                package,
+                *pid,
+                &framework::WindowInfo::from_layout(surface.0, layout),
+            ),
+            WindowNotice::Closed { package, pid } => server.window_closed(package, *pid),
+        };
+        if let Err(e) = r {
+            warn!("window_service_unreachable", package = package, error = e);
+        }
+    }
+
+    /// Tells the window service that `package`'s process `pid` has the
+    /// main surface of its task window.
+    fn window_attached(
+        &self,
+        package: &str,
+        pid: u32,
+        window: andruna_compositor::compositor::WindowId,
+    ) {
+        if !self.is_framework_app(package) {
+            return;
+        }
+        let (Some(server), Some((sid, layout))) =
+            (self.system_server(), self.windows.surface_of(window))
+        else {
+            return;
+        };
+        let w = framework::WindowInfo::from_layout(sid.0, &layout);
+        match server.window(package, pid, &w) {
+            Ok(()) => info!(
+                "window_announced",
+                package = package,
+                pid = pid,
+                surface = sid.0,
+                width = w.width,
+                height = w.height,
+                density = w.density
+            ),
+            Err(e) => warn!("window_service_unreachable", package = package, error = e),
+        }
+    }
+
+    /// Answers the window service's requests (ADR 0086), off the system
+    /// server's output thread.
+    fn server_request(self: &Arc<Self>, r: framework::Request) {
+        let me = Arc::downgrade(self);
+        let spawned = std::thread::Builder::new()
+            .name("window-service".into())
+            .spawn(move || {
+                let Some(sup) = me.upgrade() else { return };
+                match r {
+                    framework::Request::InputChannel { token, package } => {
+                        let handle = sup
+                            .input_channel_for(&package)
+                            .inspect_err(|e| {
+                                warn!("input_channel_failed", package = package, error = e)
+                            })
+                            .ok();
+                        if let Some(s) = sup.system_server() {
+                            let _ = s.input_channel_reply(token, handle);
+                        }
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            warn!("window_service_request_failed", error = e);
+        }
+    }
+
+    /// The task window's `InputChannel` of `package`: the app's end of the
+    /// pipe duplicated into the system server, which opens it as
+    /// `/dev/andruna-handle/<value>` (ADR 0089). The system server owns the
+    /// duplicate from the answer on.
+    fn input_channel_for(&self, package: &str) -> io::Result<u64> {
+        use std::os::windows::io::AsRawHandle;
+        let window = self
+            .windows
+            .window_of(package)
+            .ok_or_else(|| io::Error::other(format!("{package} has no task window")))?;
+        let pipe = self.windows.input_channel(window)?;
+        let server = self
+            .host(framework::SYSTEM_PACKAGE)
+            .ok_or_else(|| io::Error::other("the system server is not running"))?;
+        let value = pipe.duplicate_into(server.process().as_raw_handle(), false)?;
+        info!("input_channel_given", package = package, handle = value);
+        Ok(value as u64)
     }
 
     /// Brings the package's window forward: its task window, else a window
@@ -662,7 +793,18 @@ impl Supervisor {
             on_stdout: None,
             start_seq: seq,
         };
-        self.start_host_locked(pkg, activity, Some(fs), None)
+        self.framework_apps
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(pkg.name.clone());
+        let r = self.start_host_locked(pkg, activity, Some(fs), None);
+        if r.is_err() {
+            self.framework_apps
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&pkg.name);
+        }
+        r
     }
 
     fn host(&self, package: &str) -> Option<Arc<HostProcess>> {
@@ -745,8 +887,9 @@ impl Supervisor {
         };
         sys::allow_foreground(h.pid);
         if let Some(t) = task {
-            if let Err(e) = self.windows.attach_app(t.window, h.pid, h.process()) {
-                warn!("task_surface_failed", package = package, error = e);
+            match self.windows.attach_app(t.window, h.pid, h.process()) {
+                Ok(_) => self.window_attached(package, h.pid, t.window),
+                Err(e) => warn!("task_surface_failed", package = package, error = e),
             }
             // The process has its copies of the channel's handles.
             drop(t);

@@ -138,6 +138,7 @@ dependencies = [
  "andruna-lx",
  "andruna-pkg",
  "andruna-seqpacket",
+ "png",
  "windows",
 ]
 

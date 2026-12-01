@@ -7,18 +7,19 @@
 
 extern void *__andruna_gles_resolve(const char *name);
 
-static const char *const andruna_names[5] = {
+static const char *const andruna_names[6] = {
     "andruna_window_create",
     "andruna_window_destroy",
     "andruna_window_is_open",
     "andruna_window_frame_stats",
     "andruna_window_resize",
+    "andruna_window_surface",
 };
 
-__attribute__((visibility("hidden"))) void *andruna_slots[5];
+__attribute__((visibility("hidden"))) void *andruna_slots[6];
 
 __attribute__((constructor(101))) static void andruna_bind(void) {
-  for (unsigned i = 0; i < 5; i++) andruna_slots[i] = __andruna_gles_resolve(andruna_names[i]);
+  for (unsigned i = 0; i < 6; i++) andruna_slots[i] = __andruna_gles_resolve(andruna_names[i]);
 }
 
 #if defined(__x86_64__)
@@ -44,3 +45,4 @@ STUB(1, andruna_window_destroy)
 STUB(2, andruna_window_is_open)
 STUB(3, andruna_window_frame_stats)
 STUB(4, andruna_window_resize)
+STUB(5, andruna_window_surface)
