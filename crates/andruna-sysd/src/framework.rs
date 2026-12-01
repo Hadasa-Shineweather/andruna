@@ -1140,6 +1140,8 @@ mod tests {
             io::BufRead::read_line(reader, &mut line).unwrap();
             line
         };
+        // andruna-system, display, network.
+        next(&mut reader);
         next(&mut reader);
         next(&mut reader);
         // Without a handler a request is answered as failed.
