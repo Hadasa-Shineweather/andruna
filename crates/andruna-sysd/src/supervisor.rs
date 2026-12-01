@@ -93,6 +93,9 @@ pub struct Supervisor {
     /// on first use ([`Supervisor::clipboard`]).
     clipboard: Arc<Clipboard>,
     clipboard_wired: Once,
+    /// The Android Keystore (ADR 0091), opened by [`Supervisor::keystore`]'s
+    /// `start` at sysd start.
+    keystore: Arc<crate::keystore::KeystoreService>,
     /// Set by [`Supervisor::shutdown`]: hosts ending after it did not crash.
     stopping: AtomicBool,
     /// Task windows.
@@ -145,6 +148,9 @@ impl Supervisor {
                 layout_root.join("cache").join("clipboard"),
             )),
             clipboard_wired: Once::new(),
+            keystore: crate::keystore::KeystoreService::new(crate::Layout::new(
+                layout_root.clone(),
+            )),
             stopping: AtomicBool::new(false),
             windows: WindowManager::new(),
             close_wired: AtomicBool::new(false),
@@ -229,12 +235,17 @@ impl Supervisor {
         &self.clipboard
     }
 
+    /// The Android Keystore service (ADR 0091).
+    pub fn keystore(&self) -> &Arc<crate::keystore::KeystoreService> {
+        &self.keystore
+    }
+
     /// The services of the broker channel to the system server.
     pub fn broker(self: &Arc<Self>) -> Arc<Broker> {
-        Arc::new(Broker::new(
-            self.clipboard().clone(),
-            self.documents.clone(),
-        ))
+        Arc::new(
+            Broker::new(self.clipboard().clone(), self.documents.clone())
+                .with_keystore(self.keystore.clone()),
+        )
     }
 
     /// The package whose host process has this process id.

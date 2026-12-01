@@ -1,0 +1,18 @@
+[package]
+name = "andruna-keystore"
+description = "Android Keystore for Andruna: KeyMint semantics in sysd, private keys in the TPM through CNG (ADR 0091)."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+]
+
+[lints]
+workspace = true

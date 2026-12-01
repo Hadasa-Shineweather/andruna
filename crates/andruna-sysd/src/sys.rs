@@ -492,3 +492,38 @@ pub fn show_host_window(title: &str, text: &str, rtl: bool) -> io::Result<()> {
     }
     Ok(())
 }
+
+/// Whether this Windows session is locked (the lock screen is up). `false`
+/// when Windows does not say.
+pub fn session_locked() -> bool {
+    use windows::Win32::System::RemoteDesktop::{
+        WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTSFreeMemory, WTSINFOEXW,
+        WTSQuerySessionInformationW, WTSSessionInfoEx,
+    };
+    let mut buf = windows::core::PWSTR::null();
+    let mut len = 0u32;
+    // SAFETY: out-pointers to live locals; the buffer Windows allocates is
+    // read only when it is at least a WTSINFOEXW long and freed with
+    // WTSFreeMemory.
+    unsafe {
+        if WTSQuerySessionInformationW(
+            None,
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut buf,
+            &mut len,
+        )
+        .is_err()
+            || buf.is_null()
+        {
+            return false;
+        }
+        let locked = len as usize >= std::mem::size_of::<WTSINFOEXW>() && {
+            let info = &*(buf.0 as *const WTSINFOEXW);
+            info.Level == 1
+                && info.Data.WTSInfoExLevel1.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK
+        };
+        WTSFreeMemory(buf.0.cast());
+        locked
+    }
+}

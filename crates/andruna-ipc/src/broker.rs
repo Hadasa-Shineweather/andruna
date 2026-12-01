@@ -80,6 +80,7 @@ mod kind {
     pub const DOC_DELETE: u16 = 0x0315;
     pub const DOC_PERSIST: u16 = 0x0316;
     pub const DOC_PERSISTED: u16 = 0x0317;
+    pub const KEYSTORE: u16 = 0x0320;
 
     pub const DONE: u16 = 0x0381;
     pub const CLIP: u16 = 0x0382;
@@ -87,6 +88,7 @@ mod kind {
     pub const HANDLE: u16 = 0x0385;
     pub const DOCS: u16 = 0x0386;
     pub const GRANTS: u16 = 0x0387;
+    pub const KEYSTORE_REPLY: u16 = 0x0388;
     pub const ERROR: u16 = 0x03FF;
 
     pub const CLIP_CHANGED: u16 = 0x03C0;
@@ -258,6 +260,10 @@ pub enum Call {
     },
     /// `getPersistedUriPermissions`: [`Reply::Grants`].
     DocPersisted { caller: Caller },
+    /// A call of the system server's keystore service for the caller
+    /// (ADR 0091): `request` is an `andruna_keystore::wire::Request`;
+    /// answered with [`Reply::Keystore`].
+    Keystore { caller: Caller, request: Vec<u8> },
 }
 
 /// Error codes of [`Reply::Error`], with the exception the system server
@@ -322,6 +328,9 @@ pub enum Reply {
     },
     Docs(Vec<DocumentInfo>),
     Grants(Vec<Grant>),
+    /// An `andruna_keystore::wire::Response` (keystore errors travel in
+    /// it, with the codes keystore2 uses).
+    Keystore(Vec<u8>),
     Error {
         code: ErrorCode,
         message: String,
@@ -658,6 +667,11 @@ impl Message {
                     w.caller(caller);
                     kind::DOC_PERSISTED
                 }
+                Call::Keystore { caller, request } => {
+                    w.caller(caller);
+                    w.bytes(request);
+                    kind::KEYSTORE
+                }
             },
             Message::Reply(r) => match r {
                 Reply::Done => kind::DONE,
@@ -697,6 +711,10 @@ impl Message {
                         w.i64(g.persisted_ms);
                     }
                     kind::GRANTS
+                }
+                Reply::Keystore(b) => {
+                    w.bytes(b);
+                    kind::KEYSTORE_REPLY
                 }
                 Reply::Error { code, message } => {
                     w.u16(code.to_u16());
@@ -804,6 +822,11 @@ impl Message {
             kind::DOC_PERSISTED => Message::Call(Call::DocPersisted {
                 caller: r.caller()?,
             }),
+            kind::KEYSTORE => Message::Call(Call::Keystore {
+                caller: r.caller()?,
+                request: r.bytes()?,
+            }),
+            kind::KEYSTORE_REPLY => Message::Reply(Reply::Keystore(r.bytes()?)),
             kind::DONE => Message::Reply(Reply::Done),
             kind::CLIP => {
                 Message::Reply(Reply::Clip(if r.bool()? { Some(r.clip()?) } else { None }))
@@ -989,6 +1012,11 @@ mod tests {
                 take: true,
             }),
             Message::Call(Call::DocPersisted { caller: c.clone() }),
+            Message::Call(Call::Keystore {
+                caller: c.clone(),
+                request: vec![4],
+            }),
+            Message::Reply(Reply::Keystore(vec![0x83, 1, 0, 0, 0])),
             Message::Reply(Reply::Done),
             Message::Reply(Reply::Clip(Some(clip()))),
             Message::Reply(Reply::Clip(None)),

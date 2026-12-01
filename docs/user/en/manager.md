@@ -36,6 +36,8 @@ does not answer, the pages say so instead of showing an empty list.
 ## Diagnostics
 
 - Whether the Andruna service runs.
+- **App keys**: whether the apps' keys are kept in the PC's security
+  chip (TPM) or protected by Windows ([Privacy](privacy.md#app-keys-and-app-data-on-your-disk)).
 - **Recent app crashes**, explained in plain language.
 - **Missing functions**: parts of Android that Andruna does not provide yet
   and that an app called, most-called first. This helps us decide what to

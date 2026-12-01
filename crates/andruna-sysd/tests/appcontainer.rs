@@ -324,3 +324,57 @@ fn hello_world_runs_in_the_container_and_cannot_read_outside() {
     assert!(!o.stdout.contains("Hello, Andruna"));
     assert!(o.stderr.contains("hello.dex"), "the error names the file");
 }
+
+/// ADR 0092: a package's data is not encrypted (Andruna never encrypts
+/// app files); an ordinary process of the same user reads it; and the ACL
+/// cannot leave the user out, because an AppContainer process gets access
+/// only when both the user and the package are granted.
+#[test]
+fn data_at_rest_and_what_the_user_can_still_read() {
+    let pkg = Pkg::install("atrest");
+    let caps = appcontainer::capabilities_for::<&str>(&[]);
+    let file = pkg.data().join("written-by-app.txt");
+    let w = |p: &Path| {
+        vec![
+            "/d".into(),
+            "/c".into(),
+            format!("echo app data>{}", p.display()),
+        ]
+    };
+    assert_eq!(run(&pkg, &cmd_exe(), &w(&file), &caps).code, Some(0));
+    // FILE_ATTRIBUTE_ENCRYPTED is set on neither the directory nor the file.
+    use std::os::windows::fs::MetadataExt;
+    for p in [pkg.data(), file.clone()] {
+        assert_eq!(std::fs::metadata(&p).unwrap().file_attributes() & 0x4000, 0);
+    }
+    // The same user's ordinary processes read it.
+    assert!(std::fs::read_to_string(&file).unwrap().contains("app data"));
+
+    // A directory granted to the package and SYSTEM only: the container is
+    // denied as well as the user's processes.
+    let only_pkg = pkg.data().join("package-only");
+    std::fs::create_dir(&only_pkg).unwrap();
+    appcontainer::set_descriptor(
+        &only_pkg,
+        &format!(
+            "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{})",
+            pkg.sb.sid.to_string_sid()
+        ),
+    )
+    .unwrap();
+    let inside = only_pkg.join("x.txt");
+    assert_ne!(run(&pkg, &cmd_exe(), &w(&inside), &caps).code, Some(0));
+    assert!(std::fs::read_dir(&only_pkg).is_err());
+    // The owner can still restore access (and so remove the directory).
+    let user = appcontainer::current_user_sid().unwrap();
+    appcontainer::set_descriptor(
+        &only_pkg,
+        &format!(
+            "D:P(A;OICI;FA;;;{})(A;OICI;FA;;;SY)(A;OICI;FA;;;{})",
+            user.to_string_sid(),
+            pkg.sb.sid.to_string_sid()
+        ),
+    )
+    .unwrap();
+    assert!(std::fs::read_dir(&only_pkg).is_ok());
+}

@@ -275,14 +275,26 @@ pub fn app_dir_sddl(user: &Sid, package: &Sid) -> String {
     )
 }
 
+/// The SID of the user sysd runs as.
+pub fn current_user_sid() -> Result<Sid, SandboxError> {
+    win::current_user_sid().map_err(SandboxError::Identity)
+}
+
+/// Replaces the DACL (and, when `sddl` has one, the label) of directory
+/// `path`.
+pub fn set_descriptor(path: &Path, sddl: &str) -> Result<(), SandboxError> {
+    win::set_descriptor(path, sddl).map_err(|e| SandboxError::Access {
+        path: path.to_path_buf(),
+        source: e,
+    })
+}
+
 /// Creates (or re-secures) the package's data and APK directories. Applied
 /// to existing directories, the new entries propagate to their contents.
 pub fn prepare_dirs(layout: &Layout, sb: &Sandbox) -> Result<(), SandboxError> {
     let user = win::current_user_sid().map_err(SandboxError::Identity)?;
-    ensure_dir(
-        &data_dir(layout, &sb.package),
-        &data_dir_sddl(&user, &sb.sid),
-    )?;
+    let data = data_dir(layout, &sb.package);
+    ensure_dir(&data, &data_dir_sddl(&user, &sb.sid))?;
     ensure_dir(&app_dir(layout, &sb.package), &app_dir_sddl(&user, &sb.sid))
 }
 

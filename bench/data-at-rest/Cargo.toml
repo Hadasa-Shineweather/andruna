@@ -1,0 +1,21 @@
+[package]
+name = "andruna-bench-data-at-rest"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+description = "I/O cost of encrypting app data at rest: plain NTFS, EFS, and user-mode XTS-AES as a file layer in lx would do it (ADR 0092)"
+
+# Standalone project: not a member of the root workspace.
+[workspace]
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+]
+
+[profile.release]
+debug = "line-tables-only"

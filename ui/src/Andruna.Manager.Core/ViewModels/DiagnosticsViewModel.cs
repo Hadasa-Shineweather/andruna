@@ -49,6 +49,8 @@ public sealed class DiagnosticsViewModel : ObservableObject
     private int _selectedLog;
     private string _logText = string.Empty;
     private bool _isLoading;
+    private string _keystoreText = string.Empty;
+    private string _keystoreDetail = string.Empty;
 
     public DiagnosticsViewModel(ServiceConnection service, Func<ISysdClient> eventsClient, AndrunaPaths paths, IStrings strings, string locale, string appVersion)
     {
@@ -83,6 +85,32 @@ public sealed class DiagnosticsViewModel : ObservableObject
     {
         get => _isLoading;
         private set => SetProperty(ref _isLoading, value);
+    }
+
+    /// <summary>What protects the apps' keys: the TPM, Windows without a TPM, or not available.</summary>
+    public string KeystoreText
+    {
+        get => _keystoreText;
+        private set => SetProperty(ref _keystoreText, value);
+    }
+
+    public string KeystoreDetail
+    {
+        get => _keystoreDetail;
+        private set => SetProperty(ref _keystoreDetail, value);
+    }
+
+    private void LoadProtection()
+    {
+        var p = DataProtectionStatus.Read(_paths);
+        KeystoreText = _strings.Get(p.Keystore switch
+        {
+            "tpm" => "DiagKeystoreTpm",
+            "software" => "DiagKeystoreSoftware",
+            "unavailable" => "DiagKeystoreUnavailable",
+            _ => "DiagKeystoreUnknown",
+        });
+        KeystoreDetail = p.KeystoreDetail;
     }
 
     public ObservableCollection<DiagnosticsApp> Apps { get; } = [];
@@ -170,6 +198,7 @@ public sealed class DiagnosticsViewModel : ObservableObject
                 }
             }
 
+            LoadProtection();
             await LoadCrashesAsync();
             LoadLog();
             _selectedApp = Apps.FirstOrDefault(a => a.Package == package) ?? Apps.FirstOrDefault();
@@ -195,6 +224,8 @@ public sealed class DiagnosticsViewModel : ObservableObject
         summary.AppendLine(CultureInfo.InvariantCulture, $"Andruna problem report, {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}");
         summary.AppendLine(CultureInfo.InvariantCulture, $"Manager {_appVersion}, Windows {Environment.OSVersion.Version}, {System.Runtime.InteropServices.RuntimeInformation.OSArchitecture}");
         summary.AppendLine(CultureInfo.InvariantCulture, $"Service: {ServiceText}. {ServiceDetail}");
+        var protection = DataProtectionStatus.Read(_paths);
+        summary.AppendLine(CultureInfo.InvariantCulture, $"Keystore: {protection.Keystore} ({protection.KeystoreDetail})");
         summary.AppendLine();
         summary.AppendLine("Crashes:");
         foreach (var c in Crashes)

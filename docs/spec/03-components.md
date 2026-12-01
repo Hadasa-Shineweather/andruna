@@ -15,6 +15,7 @@ crates live in `crates/`, C# projects in `ui/`, AOSP build glue in `aosp/`.
 | `andruna-app` | Executable (app/host process) | Rust + AOSP | 1 |
 | `andruna-launch` | Executable (tiny) | Rust | 4 |
 | `andruna-pkg` | sysd module | Rust + framework parser | 2 |
+| `andruna-keystore` | sysd module (Android Keystore on the TPM, ADR 0091) | Rust | 4 |
 | `andruna-xlat` | Library + worker exe | Rust | 5 |
 | `andruna-media` | sysd module + app library | Rust | 6 |
 | `andruna-devices` | sysd module | Rust | 6 |

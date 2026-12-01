@@ -548,6 +548,38 @@ public sealed class DiagnosticsViewModelTests : IDisposable
     }
 
     [Fact]
+    public async Task ShowsWhatProtectsAppKeys()
+    {
+        var paths = new AndrunaPaths(_dir);
+        await using var sysd = FakeSysd.Running("com.example.app");
+        var vm = new DiagnosticsViewModel(new ServiceConnection(sysd.Client(), new FakeHost(true)), sysd.Client, paths, Strings, "en-US", "0.1.0");
+
+        await vm.LoadAsync();
+        Assert.Equal(("DiagKeystoreUnknown", string.Empty), (vm.KeystoreText, vm.KeystoreDetail));
+
+        Directory.CreateDirectory(paths.Diagnostics);
+        File.WriteAllLines(Path.Combine(paths.Diagnostics, DataProtectionStatus.FileName), [
+            "keystore=tpm",
+            "keystore_detail=TPM-Version:2.0 -Level:0",
+        ]);
+        await vm.LoadAsync();
+        Assert.Equal(("DiagKeystoreTpm", "TPM-Version:2.0 -Level:0"), (vm.KeystoreText, vm.KeystoreDetail));
+
+        File.WriteAllLines(Path.Combine(paths.Diagnostics, DataProtectionStatus.FileName), [
+            "keystore=software",
+            "keystore_detail=no TPM",
+        ]);
+        await vm.LoadAsync();
+        Assert.Equal(("DiagKeystoreSoftware", "no TPM"), (vm.KeystoreText, vm.KeystoreDetail));
+
+        var zip = Path.Combine(_dir, "report.zip");
+        await vm.SaveReportAsync(zip);
+        using var archive = ZipFile.OpenRead(zip);
+        using var summary = new StreamReader(archive.GetEntry("summary.txt")!.Open());
+        Assert.Contains("Keystore: software (no TPM)", summary.ReadToEnd(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task OlderService_SaysNotAvailable()
     {
         await using var sysd = FakeSysd.Running("com.example.app");
