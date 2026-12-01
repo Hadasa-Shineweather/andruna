@@ -1,6 +1,6 @@
 # 0052 - Framework services: implemented methods, the unsupported path, counters
 
-**Status:** proposed, 2026-11-28
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-11-28)
 
 ## Context
 The services an app reaches through servicemanager have large AIDL

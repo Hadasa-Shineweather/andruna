@@ -1,6 +1,6 @@
 # 0090 - The system server's brokered services and the picker without an activity
 
-**Status:** proposed, 2026-11-29
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-11-29)
 
 ## Context
 ADR 0073 and ADR 0074 put the clipboard and the user's files in sysd and

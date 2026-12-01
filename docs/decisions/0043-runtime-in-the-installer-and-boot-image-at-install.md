@@ -57,3 +57,19 @@ one cannot be written on the x64 build machine with today's
   line numbers from the start.
 - The installer and sysd share one implementation of the grant and the
   boot image step (`crates/andruna-sysd/src/runtime.rs`).
+
+## Amendment (2026-12-01): the framework in the installer
+- With the runtime, the installer also carries the Android framework
+  (ADR 0024, 0051): the framework stages' files in `art\` (the jars,
+  `framework-res.apk`, `andruna_app_process`, `libandroid_runtime.so` and
+  the libraries it links), the system server's `andruna-services.jar` in
+  `art\framework\`, and the graphics libraries (`libhwui.so` and what it
+  links, ADR 0076) in `system\lib64\`. sysd finds them as it does in
+  development (`framework_files`, the system root beside it) and starts
+  framework packages through the system server.
+- The framework's boot image extension (`art\framework\<isa>\`) is written
+  at install by the same step as the boot image (`andruna-app --framework
+  --compile-boot`), never shipped; a sysd that finds it missing writes it
+  in the background, as for the boot image.
+- `build.ps1 -NoFramework` builds the previous runtime, which refuses
+  framework apps with a reason.

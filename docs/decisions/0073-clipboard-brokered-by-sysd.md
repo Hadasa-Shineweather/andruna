@@ -1,6 +1,6 @@
 # 0073 - The clipboard is Windows', brokered by sysd
 
-**Status:** proposed, 2026-11-29
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-11-29)
 
 ## Context
 D-18 asks for text, rich text, images and URIs on the clipboard between

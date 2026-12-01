@@ -1,6 +1,6 @@
 # 0024 - Starting the framework in an app process before system_server
 
-**Status:** proposed, 2026-11-28
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-11-28)
 
 ## Context
 On Android an app process starts from zygote: app_process runs

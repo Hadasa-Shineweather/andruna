@@ -1,6 +1,6 @@
 # 0023 - Building framework.jar without Soong
 
-**Status:** proposed, 2026-11-28
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-11-28)
 
 ## Context
 framework.jar (Soong's `framework-minus-apex`) is compiled from

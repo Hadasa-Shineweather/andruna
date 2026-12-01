@@ -1,6 +1,6 @@
 # 0072 - The gralloc back end on andruna-gles, EGL on buffer queues, native buffer images
 
-**Status:** proposed, 2026-11-29
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-11-29)
 
 ## Context
 ADR 0062 decided that graphic buffers are Direct3D 11 textures on ANGLE's

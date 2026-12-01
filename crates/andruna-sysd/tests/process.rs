@@ -128,6 +128,166 @@ fn exits_when_idle() {
     ));
 }
 
+/// A kill-on-close job holding a sysd process and what it starts.
+struct KillOnClose(windows::Win32::Foundation::HANDLE);
+
+impl KillOnClose {
+    fn with(child: &Child) -> Self {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::JobObjects::*;
+        // SAFETY: an unnamed job whose handle this value owns; the info
+        // struct is fully initialized and of the size passed; `child` is a
+        // live process handle.
+        unsafe {
+            let job = CreateJobObjectW(None, windows::core::PCWSTR::null()).unwrap();
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                size_of_val(&info) as u32,
+            )
+            .unwrap();
+            AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())).unwrap();
+            Self(job)
+        }
+    }
+}
+
+impl Drop for KillOnClose {
+    fn drop(&mut self) {
+        // SAFETY: the job handle is owned by this value and closed once.
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
+/// Found by the app sweep: sysd answers on its pipe before Binder,
+/// servicemanager and the framework are set up, and a `StartPackage` in
+/// that window started a framework app without the framework (it aborted on
+/// a missing `/dev/binder`). Starts sysd and sends `StartPackage` as soon as
+/// the pipe answers.
+///
+/// Always: the answer comes only after the startup ended (its last step,
+/// `framework_enabled` or `framework_unavailable`, is in sysd's log). With
+/// the framework staged (ART root with the framework and
+/// `andruna-services.jar`, the system root with servicemanager, andruna-elf;
+/// otherwise this part is skipped unless `ANDRUNA_REQUIRE_FRAMEWORK=1`): the
+/// framework package's start takes the framework path, which refuses it for
+/// having no uid before any process is made; without the wait it went to
+/// the plain host start instead.
+#[test]
+fn start_right_after_launch_waits_for_the_framework() {
+    let inst = Instance::new("early-start");
+    let package = format!("org.andruna.test.early.p{}", std::process::id());
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let env_or = |v: &str, d: PathBuf| std::env::var_os(v).map(PathBuf::from).unwrap_or(d);
+    let art = env_or("ANDRUNA_ART_ROOT", repo.join(r"out\guest\x64\art-root"));
+    let system = env_or(
+        "ANDRUNA_SYSTEM_ROOT",
+        repo.join(r"out\guest\x64\system-root"),
+    );
+    let elf = env_or(
+        "ANDRUNA_ELF",
+        PathBuf::from(SYSD).with_file_name("andruna-elf.exe"),
+    );
+    let framework = match andruna_sysd::framework_files(&art) {
+        Ok(()) if system.join(r"bin\servicemanager").is_file() && elf.is_file() => true,
+        r => {
+            let why = format!(
+                "the framework part: {r:?}, servicemanager in {}, {}",
+                system.display(),
+                elf.display()
+            );
+            if std::env::var_os("ANDRUNA_REQUIRE_FRAMEWORK").is_some() {
+                panic!("{why}");
+            }
+            eprintln!("skipped: {why}");
+            false
+        }
+    };
+    // A framework package without a uid (an install record of the test
+    // kit); its profile is removed at the end.
+    let salt = framework.then(|| {
+        let salt = andruna_sysd::appcontainer::Salt::generate().unwrap();
+        let layout = andruna_sysd::Layout::new(inst.root.clone());
+        andruna_sysd::appcontainer::install(&layout, &package, &salt).unwrap();
+        andruna_sysd::apps::store::RecordStore::write(
+            &layout,
+            &andruna_sysd::apps::store::InstalledPackage {
+                name: package.clone(),
+                salt: salt.clone(),
+                launch: andruna_sysd::apps::store::Launchable::Framework,
+                mode: "jit".into(),
+                permissions: vec![],
+                uid: None,
+            },
+        )
+        .unwrap();
+        salt
+    });
+
+    let mut cmd = Command::new(SYSD);
+    cmd.args([
+        "--instance",
+        &inst.name,
+        "--idle-timeout-ms",
+        "60000",
+        "--root",
+    ])
+    .arg(&inst.root);
+    if framework {
+        // The app host must exist for a start to get past its checks; the
+        // start is refused before any process is made, so a placeholder
+        // file is enough.
+        let host = inst.root.join(r"install\andruna-app.exe");
+        fs::create_dir_all(host.parent().unwrap()).unwrap();
+        fs::write(&host, b"").unwrap();
+        cmd.env("ANDRUNA_APP_EXE", &host)
+            .env("ANDRUNA_ART_ROOT", &art)
+            .env("ANDRUNA_SYSTEM_ROOT", &system)
+            .env("ANDRUNA_ELF", &elf);
+    }
+    // servicemanager and andruna_inputd are plain children of sysd here:
+    // they end with this job, not with sysd.
+    cmd.stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut sysd = cmd.spawn().unwrap();
+    let _job = KillOnClose::with(&sysd);
+    let mut client = Client::connect(&inst.endpoint(), Duration::from_secs(10)).unwrap();
+    let t = Instant::now();
+    let r = client
+        .request(&Request::StartPackage {
+            package: package.clone(),
+        })
+        .unwrap();
+    let answered = t.elapsed();
+    let log = inst.log();
+    let _ = sysd.kill();
+    let _ = sysd.wait();
+    if let Some(salt) = &salt {
+        let _ = andruna_sysd::appcontainer::uninstall(&package, salt);
+    }
+    eprintln!("answered after {answered:?}: {r:?}");
+    assert!(
+        log.contains("event=framework_enabled") || log.contains("event=framework_unavailable"),
+        "answered before the startup ended:\n{log}"
+    );
+    match r {
+        Response::Error { code, message } if framework => {
+            assert!(log.contains("event=servicemanager_started"), "{log}");
+            assert!(log.contains("event=framework_enabled"), "{log}");
+            assert_eq!(code, andruna_ipc::ErrorCode::HostStartFailed, "{message}");
+            assert!(message.contains("has no uid"), "{message}");
+        }
+        Response::Error { code, .. } => {
+            assert_eq!(code, andruna_ipc::ErrorCode::NotInstalled);
+        }
+        r => panic!("{r:?}"),
+    }
+}
+
 #[test]
 fn rejects_bad_command_line() {
     let s = Command::new(SYSD).arg("--bogus").status().unwrap();
