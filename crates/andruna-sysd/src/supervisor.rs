@@ -1066,9 +1066,20 @@ impl Supervisor {
             code = r.exit_code,
             status = r.status.map_or("-".to_string(), |s| s.to_string()),
             stopped = r.stopped || shutting_down,
+            killed = r.killed,
             crashed = r.crash.is_some(),
             run_ms = r.run_time.as_millis()
         );
+        if r.killed {
+            // Ended from outside sysd (TerminateProcess, the Task Manager):
+            // not a crash, so no event and no dialog.
+            info!(
+                "app_killed",
+                package = r.package,
+                pid = r.pid,
+                code = r.exit_code
+            );
+        }
         if let Some(c) = &r.crash
             && !shutting_down
         {
@@ -1100,10 +1111,11 @@ impl Supervisor {
             && let Some(fw) = self.framework()
             && let Some(server) = fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone()
         {
-            let reason = r.crash.as_ref().map_or_else(
-                || format!("exit code {:?}", r.exit_code),
-                |c| c.summary.replace('\n', " | "),
-            );
+            let reason = match &r.crash {
+                Some(c) => c.summary.replace('\n', " | "),
+                None if r.killed => "killed".to_string(),
+                None => format!("exit code {:?}", r.exit_code),
+            };
             server.app_ended(&r.package, &reason);
         }
         self.exits
