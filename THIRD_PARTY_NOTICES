@@ -90,6 +90,10 @@ the runtime".
   only) - platform/external/vixl - BSD-3-Clause - LICENCE
 - LZMA SDK (liblzma in libart.so) - platform/external/lzma - public domain
   (explicit dedication) - NOTICE, file headers
+- SQLite (in libandroid_runtime.so) - platform/external/sqlite - dist/:
+  public domain (explicit dedication) - dist/NOTICE; android/ (the
+  LOCALIZED collation and phone number functions): Apache-2.0 -
+  android/NOTICE
 - BoringSSL (libcrypto, libssl; linked into Conscrypt's libjavacrypto and
   libcore's libjavacore and libopenjdk) - platform/external/boringssl -
   Apache-2.0 - src/LICENSE (Apache-2.0 text, upstream relicensed from the

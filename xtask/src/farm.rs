@@ -383,6 +383,7 @@ pub const STAGES: &[Stage] = &[
             "external/fdlibm",
             "external/icu",
             "external/lzma",
+            "external/sqlite",
             "external/vixl",
             "external/xz-embedded",
             "frameworks/base",

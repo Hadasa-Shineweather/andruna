@@ -17,6 +17,8 @@
 #                           (processgroup_unavailable.cpp)
 #   libandroid_runtime_jni  frameworks/base/core/jni: AndroidRuntime and the
 #                           JNI sources listed below
+#   libsqlite               external/sqlite (sqlite.cmake), for the
+#                           database natives
 #
 # Needs art_elf.cmake (libnativehelper_headers) and libartbase.cmake
 # (aconfig_cc_library).
@@ -111,7 +113,15 @@ set(ANDRUNA_FRAMEWORK_JNI
   "android_util_jar_StrictJarFile.cpp"    register_android_util_jar_StrictJarFile
   "android_animation_PropertyValuesHolder.cpp" register_android_animation_PropertyValuesHolder
   "com_android_internal_util_VirtualRefBasePtr.cpp" register_com_android_internal_util_VirtualRefBasePtr
+  # android.database: SQLite (aosp/modules/sqlite.cmake) and CursorWindow
+  # (androidfw's, on ashmem and libbinder's Parcel).
+  "android_database_CursorWindow.cpp"     register_android_database_CursorWindow
+  "android_database_SQLiteConnection.cpp" register_android_database_SQLiteConnection
+  "android_database_SQLiteGlobal.cpp"     register_android_database_SQLiteGlobal
+  "android_database_SQLiteDebug.cpp"      register_android_database_SQLiteDebug
+  "android_database_SQLiteRawStatement.cpp" register_android_database_SQLiteRawStatement
 )
+include("${CMAKE_CURRENT_LIST_DIR}/sqlite.cmake")
 set(_srcs)
 set(_inc "${CMAKE_CURRENT_BINARY_DIR}/gen/andruna_reg_jni")
 file(MAKE_DIRECTORY "${_inc}")
@@ -154,6 +164,10 @@ add_library(libandroid_runtime_jni STATIC
   # Andruna: tracing_perfetto's API on cutils' atrace (the perfetto SDK is
   # not built).
   "${CMAKE_CURRENT_LIST_DIR}/../guest/tracing_atrace.cpp"
+  # The database natives' helpers and androidfw's CursorWindow (left out of
+  # libandroidfw, which the hwui stage shares).
+  "${_jni}/android_database_SQLiteCommon.cpp"
+  "${_fw}/libs/androidfw/CursorWindow.cpp"
   # Andruna: the two hwbinder functions the Binder JNI reaches (no HIDL).
   "${CMAKE_CURRENT_LIST_DIR}/../guest/hwbinder_minimal.cpp"
   # Andruna: the android.graphics natives from libhwui.so (ADR 0076).
@@ -196,7 +210,8 @@ set_target_properties(libandroid_runtime_jni PROPERTIES CXX_STANDARD 23)
 target_link_libraries(libandroid_runtime_jni PUBLIC aosp_android libnativehelper_headers
   libandroidfw libutils_framework libserver_configurable_flags
   libmeminfo_framework libprocessgroup_unavailable
-  android_os_flags_lib android_content_res_flags_lib android_core_jni_flags_lib)
+  android_os_flags_lib android_content_res_flags_lib android_core_jni_flags_lib
+  libsqlite)
 # Headers AOSP's older libc++ included transitively (as the binder stage).
 target_compile_options(libandroid_runtime_jni PRIVATE
   "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include andruna/libcxx_compat.h>")
