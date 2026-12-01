@@ -385,7 +385,7 @@ This run uses main e749c17 (broadcasts and alarm, the false-crash fix),
 merged into the branch, plus three changes of this branch:
 - advisory record locks in lx, which fixed Activity Launcher's
   `SQLiteDiskIOException`;
-- `okhttp.jar` on the boot class path (ADR 0104), which fixed Currency's
+- `okhttp.jar` on the boot class path (ADR 0111), which fixed Currency's
   HTTPS fetch;
 - the interact stage of the harness.
 
