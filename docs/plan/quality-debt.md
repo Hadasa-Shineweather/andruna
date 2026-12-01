@@ -55,9 +55,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **No audio** - no audio output or input: the audio natives answer as a
   device without an audio HAL (AudioTrack and AudioRecord uninitialized,
   SoundPool loads fail, MediaPlayer.setDataSource fails, ToneGenerator
-  init fails), the `audio` service keeps volumes as settings and never
-  grants focus; AudioEffect and the other `media_jni` classes are
-  unregistered. Proper: WASAPI output and input, Media Foundation decoders,
+  init fails), the `audio` service (a hand-written Binder: IAudioService
+  names BluetoothDevice, missing from the boot class path) keeps volumes as
+  settings and never grants focus; AudioEffect and the other `media_jni`
+  classes are unregistered. Proper: WASAPI output and input, Media Foundation decoders,
   the real audio policy (phase 6). (ADR 0106)
 - **IME tracker** - `getImeTrackerService` answers null in
   `andruna_inputd` and the Java `input_method`, so ImeTracker events are

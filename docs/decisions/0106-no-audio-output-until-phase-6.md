@@ -39,6 +39,10 @@ Until phase 6 the device honestly has no audio output and no audio input.
   indexes (kept as settings, applied to nothing), ringer and audio mode
   normal, no devices or routes, nothing active, the audio server not
   running, audio focus never granted, sound effects not loaded.
+  It is a plain Binder that reads and writes IAudioService's parcels
+  itself: framework.jar's IAudioService names `BluetoothDevice`, which the
+  boot class path lacks, and ART does not link a class of another class
+  loader that implements such an interface.
 - No system feature for audio output is reported (PackageManager reports
   none yet).
 

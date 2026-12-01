@@ -1,29 +1,18 @@
 package org.andruna.server;
 
-import android.media.AudioAttributes;
-import android.media.AudioDeviceAttributes;
 import android.media.AudioManager;
-import android.media.AudioPlaybackConfiguration;
-import android.media.AudioRecordingConfiguration;
 import android.media.AudioRoutesInfo;
 import android.media.AudioSystem;
-import android.media.IAudioFocusDispatcher;
-import android.media.IAudioRoutesObserver;
-import android.media.IAudioServerStateDispatcher;
 import android.media.IAudioService;
-import android.media.IPlaybackConfigDispatcher;
-import android.media.IRecordingConfigDispatcher;
-import android.media.IRingtonePlayer;
-import android.media.PlayerBase;
-import android.media.audiopolicy.IAudioPolicyCallback;
-import android.os.IBinder;
+import android.os.Binder;
 import android.os.Parcel;
+import android.os.Parcelable;
 import android.os.RemoteException;
 
-import org.andruna.server.gen.UnsupportedIAudioService;
-
-import java.util.ArrayList;
-import java.util.List;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -41,8 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   <li>modes: ringer mode normal, audio mode normal, no speakerphone, SCO or
  *       A2DP, the microphone not muted, nothing active (music, playback or
  *       recording configurations), the audio server not running
- *   <li>devices: none (no device for any attributes, no communication device,
- *       no routes)
+ *   <li>devices: none (no communication device, no routes)
  *   <li>audio focus is never granted (AUDIOFOCUS_REQUEST_FAILED: there is
  *       no output to share); abandoning succeeds; no one holds focus
  *   <li>players and recorders (PlayerBase, AudioRecord) are given ids and
@@ -51,24 +39,46 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   <li>sound effects are not loaded; a request to play one is dropped
  * </ul>
  *
- * <p>Other methods: Android's unsupported path.
+ * <p>Other methods: Android's unsupported path ({@link Coverage}).
+ *
+ * <p>The service is a plain Binder that reads and writes the parcels of
+ * IAudioService's generated proxy itself, instead of extending
+ * {@code IAudioService.Stub}: framework.jar's IAudioService names
+ * {@code android.bluetooth.BluetoothDevice}, which the boot class path does
+ * not have, and ART refuses to link a class outside the boot class loader
+ * that implements an interface whose methods name a type it cannot resolve.
+ * Each public method below has the name of the transaction it answers.
  */
-public final class AudioService extends UnsupportedIAudioService {
+public final class AudioService extends Binder {
     public static final String NAME = "audio";
+    static final String DESCRIPTOR = "android.media.IAudioService";
 
     /** AudioService.MAX_STREAM_VOLUME of the pinned tag, by stream type. */
     static final int[] MAX_STREAM_VOLUME = {5, 7, 7, 15, 7, 7, 15, 7, 15, 15, 15, 15};
     /** AudioService.MIN_STREAM_VOLUME of the pinned tag, by stream type. */
     static final int[] MIN_STREAM_VOLUME = {1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0};
+    private static final int RETURN = Parcelable.PARCELABLE_WRITE_RETURN_VALUE;
 
     private final Coverage mCoverage;
+    private final Map<Integer, String> mNames = new HashMap<>();
     private final int[] mVolume = new int[MAX_STREAM_VOLUME.length];
     private final AtomicInteger mNextPiid = new AtomicInteger(1);
     private final AtomicInteger mNextRiid = new AtomicInteger(1);
 
     public AudioService() {
-        super(Permissions.Enforcer.INSTANCE);
+        attachInterface(null, DESCRIPTOR);
         mCoverage = new Coverage(NAME, getClass(), IAudioService.Stub.class);
+        for (Field f : IAudioService.Stub.class.getDeclaredFields()) {
+            if (f.getName().startsWith("TRANSACTION_") && f.getType() == int.class
+                    && Modifier.isStatic(f.getModifiers())) {
+                try {
+                    f.setAccessible(true);
+                    mNames.put(f.getInt(null), f.getName().substring("TRANSACTION_".length()));
+                } catch (IllegalAccessException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+        }
         for (int i = 0; i < mVolume.length; i++) {
             mVolume[i] = Math.max(MIN_STREAM_VOLUME[i],
                     Math.min(MAX_STREAM_VOLUME[i], AudioSystem.DEFAULT_STREAM_VOLUME[i]));
@@ -80,12 +90,108 @@ public final class AudioService extends UnsupportedIAudioService {
     }
 
     @Override
-    public boolean onTransact(int code, Parcel data, Parcel reply, int flags)
+    protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
             throws RemoteException {
+        if (code < FIRST_CALL_TRANSACTION || code > LAST_CALL_TRANSACTION) {
+            return super.onTransact(code, data, reply, flags);
+        }
         if (mCoverage.unsupported(code)) {
             return false;
         }
-        return super.onTransact(code, data, reply, flags);
+        data.enforceInterface(DESCRIPTOR);
+        String name = mNames.get(code);
+        switch (name) {
+            case "trackPlayer": trackPlayer(data, reply); break;
+            case "playerAttributes": playerAttributes(data, reply); break;
+            case "playerEvent": playerEvent(data, reply); break;
+            case "releasePlayer": releasePlayer(data, reply); break;
+            case "playerSessionId": playerSessionId(data, reply); break;
+            case "trackRecorder": trackRecorder(data, reply); break;
+            case "recorderEvent": recorderEvent(data, reply); break;
+            case "releaseRecorder": releaseRecorder(data, reply); break;
+            case "registerPlaybackCallback": registerPlaybackCallback(data, reply); break;
+            case "unregisterPlaybackCallback": unregisterPlaybackCallback(data, reply); break;
+            case "getActivePlaybackConfigurations":
+                getActivePlaybackConfigurations(data, reply);
+                break;
+            case "registerRecordingCallback": registerRecordingCallback(data, reply); break;
+            case "unregisterRecordingCallback": unregisterRecordingCallback(data, reply); break;
+            case "getActiveRecordingConfigurations":
+                getActiveRecordingConfigurations(data, reply);
+                break;
+            case "getStreamVolume": getStreamVolume(data, reply); break;
+            case "getStreamMinVolume": getStreamMinVolume(data, reply); break;
+            case "getStreamMaxVolume": getStreamMaxVolume(data, reply); break;
+            case "setStreamVolume": setStreamVolume(data, reply); break;
+            case "adjustStreamVolume": adjustStreamVolume(data, reply); break;
+            case "adjustVolume": adjustVolume(data, reply); break;
+            case "adjustSuggestedStreamVolume": adjustSuggestedStreamVolume(data, reply); break;
+            case "isStreamMute": isStreamMute(data, reply); break;
+            case "isMasterMute": isMasterMute(data, reply); break;
+            case "isStreamAffectedByRingerMode": isStreamAffectedByRingerMode(data, reply); break;
+            case "isStreamAffectedByMute": isStreamAffectedByMute(data, reply); break;
+            case "isStreamMutableByUi": isStreamMutableByUi(data, reply); break;
+            case "isVolumeFixed": isVolumeFixed(data, reply); break;
+            case "getUiSoundsStreamType": getUiSoundsStreamType(data, reply); break;
+            case "getRingerModeExternal": getRingerModeExternal(data, reply); break;
+            case "getRingerModeInternal": getRingerModeInternal(data, reply); break;
+            case "isValidRingerMode": isValidRingerMode(data, reply); break;
+            case "getMode": getMode(data, reply); break;
+            case "isSpeakerphoneOn": isSpeakerphoneOn(data, reply); break;
+            case "isBluetoothScoOn": isBluetoothScoOn(data, reply); break;
+            case "isBluetoothA2dpOn": isBluetoothA2dpOn(data, reply); break;
+            case "isMicrophoneMuted": isMicrophoneMuted(data, reply); break;
+            case "isMusicActive": isMusicActive(data, reply); break;
+            case "isCameraSoundForced": isCameraSoundForced(data, reply); break;
+            case "isAudioServerRunning": isAudioServerRunning(data, reply); break;
+            case "registerAudioServerStateDispatcher":
+                registerAudioServerStateDispatcher(data, reply);
+                break;
+            case "unregisterAudioServerStateDispatcher":
+                unregisterAudioServerStateDispatcher(data, reply);
+                break;
+            case "getCommunicationDevice": getCommunicationDevice(data, reply); break;
+            case "startWatchingRoutes": startWatchingRoutes(data, reply); break;
+            case "getRingtonePlayer": getRingtonePlayer(data, reply); break;
+            case "requestAudioFocus": requestAudioFocus(data, reply); break;
+            case "abandonAudioFocus": abandonAudioFocus(data, reply); break;
+            case "unregisterAudioFocusClient": unregisterAudioFocusClient(data, reply); break;
+            case "getCurrentAudioFocus": getCurrentAudioFocus(data, reply); break;
+            case "loadSoundEffects": loadSoundEffects(data, reply); break;
+            case "unloadSoundEffects": unloadSoundEffects(data, reply); break;
+            case "playSoundEffect": playSoundEffect(data, reply); break;
+            case "playSoundEffectVolume": playSoundEffectVolume(data, reply); break;
+            case "isHomeSoundEffectEnabled": isHomeSoundEffectEnabled(data, reply); break;
+            case "areNavigationRepeatSoundEffectsEnabled":
+                areNavigationRepeatSoundEffectsEnabled(data, reply);
+                break;
+            default:
+                // A public method without a case: a programming error here.
+                throw new IllegalStateException("audio: no handler for " + name);
+        }
+        return true;
+    }
+
+    private static void returnInt(Parcel reply, int v) {
+        reply.writeNoException();
+        reply.writeInt(v);
+    }
+
+    private static void returnBoolean(Parcel reply, boolean v) {
+        reply.writeNoException();
+        reply.writeBoolean(v);
+    }
+
+    private static void returnVoid(Parcel reply) {
+        if (reply != null) {
+            reply.writeNoException();
+        }
+    }
+
+    /** An empty List of parcelables, as writeTypedList writes it. */
+    private static void returnEmptyList(Parcel reply) {
+        reply.writeNoException();
+        reply.writeInt(0);
     }
 
     private static int stream(int streamType) {
@@ -95,103 +201,99 @@ public final class AudioService extends UnsupportedIAudioService {
         return streamType;
     }
 
+    private static boolean isStream(int streamType) {
+        return streamType >= 0 && streamType < MAX_STREAM_VOLUME.length;
+    }
+
     // ---- players and recorders
 
-    @Override
-    public int trackPlayer(PlayerBase.PlayerIdCard pic) {
-        return mNextPiid.getAndIncrement();
+    public void trackPlayer(Parcel data, Parcel reply) {
+        returnInt(reply, mNextPiid.getAndIncrement());
     }
 
-    @Override
-    public void playerAttributes(int piid, AudioAttributes attr) {}
+    public void playerAttributes(Parcel data, Parcel reply) {}  // one-way
 
-    @Override
-    public void playerEvent(int piid, int event, int[] eventId) {}
+    public void playerEvent(Parcel data, Parcel reply) {}  // one-way
 
-    @Override
-    public void releasePlayer(int piid) {}
+    public void releasePlayer(Parcel data, Parcel reply) {}  // one-way
 
-    @Override
-    public void playerSessionId(int piid, int sessionId) {}
+    public void playerSessionId(Parcel data, Parcel reply) {}  // one-way
 
-    @Override
-    public int trackRecorder(IBinder recorder) {
-        return mNextRiid.getAndIncrement();
+    public void trackRecorder(Parcel data, Parcel reply) {
+        returnInt(reply, mNextRiid.getAndIncrement());
     }
 
-    @Override
-    public void recorderEvent(int riid, int event) {}
+    public void recorderEvent(Parcel data, Parcel reply) {}  // one-way
 
-    @Override
-    public void releaseRecorder(int riid) {}
+    public void releaseRecorder(Parcel data, Parcel reply) {}  // one-way
 
-    @Override
-    public void registerPlaybackCallback(IPlaybackConfigDispatcher pcdb) {
-        // Nothing ever plays: no configuration change will be sent.
+    /** Nothing ever plays: no configuration change will be sent. */
+    public void registerPlaybackCallback(Parcel data, Parcel reply) {
+        returnVoid(reply);
     }
 
-    @Override
-    public void unregisterPlaybackCallback(IPlaybackConfigDispatcher pcdb) {}
+    public void unregisterPlaybackCallback(Parcel data, Parcel reply) {}  // one-way
 
-    @Override
-    public List<AudioPlaybackConfiguration> getActivePlaybackConfigurations() {
-        return new ArrayList<>();
+    public void getActivePlaybackConfigurations(Parcel data, Parcel reply) {
+        returnEmptyList(reply);
     }
 
-    @Override
-    public void registerRecordingCallback(IRecordingConfigDispatcher rcdb) {}
+    public void registerRecordingCallback(Parcel data, Parcel reply) {
+        returnVoid(reply);
+    }
 
-    @Override
-    public void unregisterRecordingCallback(IRecordingConfigDispatcher rcdb) {}
+    public void unregisterRecordingCallback(Parcel data, Parcel reply) {}  // one-way
 
-    @Override
-    public List<AudioRecordingConfiguration> getActiveRecordingConfigurations() {
-        return new ArrayList<>();
+    public void getActiveRecordingConfigurations(Parcel data, Parcel reply) {
+        returnEmptyList(reply);
     }
 
     // ---- volumes
 
-    @Override
-    public int getStreamVolume(int streamType) {
+    public void getStreamVolume(Parcel data, Parcel reply) {
+        int s = stream(data.readInt());
         synchronized (mVolume) {
-            return mVolume[stream(streamType)];
+            returnInt(reply, mVolume[s]);
         }
     }
 
-    @Override
-    public int getStreamMinVolume(int streamType) {
-        return MIN_STREAM_VOLUME[stream(streamType)];
+    public void getStreamMinVolume(Parcel data, Parcel reply) {
+        returnInt(reply, MIN_STREAM_VOLUME[stream(data.readInt())]);
     }
 
-    @Override
-    public int getStreamMaxVolume(int streamType) {
-        return MAX_STREAM_VOLUME[stream(streamType)];
+    public void getStreamMaxVolume(Parcel data, Parcel reply) {
+        returnInt(reply, MAX_STREAM_VOLUME[stream(data.readInt())]);
     }
 
-    @Override
-    public void setStreamVolume(int streamType, int index, int flags, String callingPackage) {
-        int s = stream(streamType);
+    /** setStreamVolume(streamType, index, flags, callingPackage). */
+    public void setStreamVolume(Parcel data, Parcel reply) {
+        int s = stream(data.readInt());
+        int index = data.readInt();
         synchronized (mVolume) {
             mVolume[s] = Math.max(MIN_STREAM_VOLUME[s], Math.min(MAX_STREAM_VOLUME[s], index));
         }
+        returnVoid(reply);
     }
 
-    @Override
-    public void adjustStreamVolume(int streamType, int direction, int flags,
-            String callingPackage) {
-        adjust(stream(streamType), direction);
+    /** adjustStreamVolume(streamType, direction, flags, callingPackage). */
+    public void adjustStreamVolume(Parcel data, Parcel reply) {
+        int s = stream(data.readInt());
+        adjust(s, data.readInt());
+        returnVoid(reply);
     }
 
-    @Override
-    public void adjustVolume(int direction, int flags) {
-        adjust(AudioSystem.STREAM_MUSIC, direction);
+    /** adjustVolume(direction, flags), one-way. */
+    public void adjustVolume(Parcel data, Parcel reply) {
+        adjust(AudioSystem.STREAM_MUSIC, data.readInt());
     }
 
-    @Override
-    public void adjustSuggestedStreamVolume(int direction, int suggestedStreamType, int flags) {
-        int s = suggestedStreamType == AudioManager.USE_DEFAULT_STREAM_TYPE
-                ? AudioSystem.STREAM_MUSIC : suggestedStreamType;
-        if (s >= 0 && s < MAX_STREAM_VOLUME.length) {
+    /** adjustSuggestedStreamVolume(direction, suggestedStreamType, flags), one-way. */
+    public void adjustSuggestedStreamVolume(Parcel data, Parcel reply) {
+        int direction = data.readInt();
+        int suggested = data.readInt();
+        int s = suggested == AudioManager.USE_DEFAULT_STREAM_TYPE
+                ? AudioSystem.STREAM_MUSIC : suggested;
+        if (isStream(s)) {
             adjust(s, direction);
         }
     }
@@ -214,179 +316,148 @@ public final class AudioService extends UnsupportedIAudioService {
         }
     }
 
-    @Override
-    public boolean isStreamMute(int streamType) {
-        return false;
+    public void isStreamMute(Parcel data, Parcel reply) {
+        returnBoolean(reply, false);
     }
 
-    @Override
-    public boolean isMasterMute() {
-        return false;
+    public void isMasterMute(Parcel data, Parcel reply) {
+        returnBoolean(reply, false);
     }
 
-    @Override
-    public boolean isStreamAffectedByRingerMode(int streamType) {
-        return streamType == AudioSystem.STREAM_RING
-                || streamType == AudioSystem.STREAM_NOTIFICATION
-                || streamType == AudioSystem.STREAM_SYSTEM;
+    public void isStreamAffectedByRingerMode(Parcel data, Parcel reply) {
+        int s = data.readInt();
+        returnBoolean(reply, s == AudioSystem.STREAM_RING
+                || s == AudioSystem.STREAM_NOTIFICATION || s == AudioSystem.STREAM_SYSTEM);
     }
 
-    @Override
-    public boolean isStreamAffectedByMute(int streamType) {
-        return streamType >= 0 && streamType < MAX_STREAM_VOLUME.length;
+    public void isStreamAffectedByMute(Parcel data, Parcel reply) {
+        returnBoolean(reply, isStream(data.readInt()));
     }
 
-    @Override
-    public boolean isStreamMutableByUi(int streamType) {
-        return streamType >= 0 && streamType < MAX_STREAM_VOLUME.length
-                && MIN_STREAM_VOLUME[streamType] == 0;
+    public void isStreamMutableByUi(Parcel data, Parcel reply) {
+        int s = data.readInt();
+        returnBoolean(reply, isStream(s) && MIN_STREAM_VOLUME[s] == 0);
     }
 
-    @Override
-    public boolean isVolumeFixed() {
-        return false;
+    public void isVolumeFixed(Parcel data, Parcel reply) {
+        returnBoolean(reply, false);
     }
 
-    @Override
-    public int getUiSoundsStreamType() {
-        return AudioSystem.STREAM_SYSTEM;
+    public void getUiSoundsStreamType(Parcel data, Parcel reply) {
+        returnInt(reply, AudioSystem.STREAM_SYSTEM);
     }
 
     // ---- modes
 
-    @Override
-    public int getRingerModeExternal() {
-        return AudioManager.RINGER_MODE_NORMAL;
+    public void getRingerModeExternal(Parcel data, Parcel reply) {
+        returnInt(reply, AudioManager.RINGER_MODE_NORMAL);
     }
 
-    @Override
-    public int getRingerModeInternal() {
-        return AudioManager.RINGER_MODE_NORMAL;
+    public void getRingerModeInternal(Parcel data, Parcel reply) {
+        returnInt(reply, AudioManager.RINGER_MODE_NORMAL);
     }
 
-    @Override
-    public boolean isValidRingerMode(int ringerMode) {
-        return ringerMode >= AudioManager.RINGER_MODE_SILENT
-                && ringerMode <= AudioManager.RINGER_MODE_NORMAL;
+    public void isValidRingerMode(Parcel data, Parcel reply) {
+        int m = data.readInt();
+        returnBoolean(reply,
+                m >= AudioManager.RINGER_MODE_SILENT && m <= AudioManager.RINGER_MODE_NORMAL);
     }
 
-    @Override
-    public int getMode() {
-        return AudioManager.MODE_NORMAL;
+    public void getMode(Parcel data, Parcel reply) {
+        returnInt(reply, AudioManager.MODE_NORMAL);
     }
 
-    @Override
-    public boolean isSpeakerphoneOn() {
-        return false;
+    public void isSpeakerphoneOn(Parcel data, Parcel reply) {
+        returnBoolean(reply, false);
     }
 
-    @Override
-    public boolean isBluetoothScoOn() {
-        return false;
+    public void isBluetoothScoOn(Parcel data, Parcel reply) {
+        returnBoolean(reply, false);
     }
 
-    @Override
-    public boolean isBluetoothA2dpOn() {
-        return false;
+    public void isBluetoothA2dpOn(Parcel data, Parcel reply) {
+        returnBoolean(reply, false);
     }
 
-    @Override
-    public boolean isMicrophoneMuted() {
-        return false;
+    public void isMicrophoneMuted(Parcel data, Parcel reply) {
+        returnBoolean(reply, false);
     }
 
-    @Override
-    public boolean isMusicActive(boolean remotely) {
-        return false;
+    public void isMusicActive(Parcel data, Parcel reply) {
+        returnBoolean(reply, false);
     }
 
-    @Override
-    public boolean isCameraSoundForced() {
-        return false;
+    public void isCameraSoundForced(Parcel data, Parcel reply) {
+        returnBoolean(reply, false);
     }
 
-    @Override
-    public boolean isAudioServerRunning() {
-        return false;
+    public void isAudioServerRunning(Parcel data, Parcel reply) {
+        returnBoolean(reply, false);
     }
 
-    @Override
-    public void registerAudioServerStateDispatcher(IAudioServerStateDispatcher asd) {
-        // The audio server never starts here: no state change will be sent.
+    /** The audio server never starts here: no state change will be sent. */
+    public void registerAudioServerStateDispatcher(Parcel data, Parcel reply) {
+        returnVoid(reply);
     }
 
-    @Override
-    public void unregisterAudioServerStateDispatcher(IAudioServerStateDispatcher asd) {}
+    public void unregisterAudioServerStateDispatcher(Parcel data, Parcel reply) {}  // one-way
 
     // ---- devices
 
-    @Override
-    public AudioDeviceAttributes getCommunicationDevice() {
-        return null;
+    public void getCommunicationDevice(Parcel data, Parcel reply) {
+        reply.writeNoException();
+        reply.writeTypedObject(null, RETURN);
     }
 
-    @Override
-    public AudioRoutesInfo startWatchingRoutes(IAudioRoutesObserver observer) {
-        // No route: no headphones, no dock, no HDMI, no Bluetooth.
-        return new AudioRoutesInfo();
+    /** No route: no headphones, no dock, no HDMI, no Bluetooth. */
+    public void startWatchingRoutes(Parcel data, Parcel reply) {
+        reply.writeNoException();
+        reply.writeTypedObject(new AudioRoutesInfo(), RETURN);
     }
 
-    @Override
-    public IRingtonePlayer getRingtonePlayer() {
-        return null;
+    public void getRingtonePlayer(Parcel data, Parcel reply) {
+        reply.writeNoException();
+        reply.writeStrongBinder(null);
     }
 
     // ---- focus
 
-    @Override
-    public int requestAudioFocus(AudioAttributes aa, int focusReqType, IBinder cb,
-            IAudioFocusDispatcher fd, String clientId, String callingPackageName,
-            String attributionTag, int flags, IAudioPolicyCallback pcb, int sdk,
-            IBinder focusEnvToken) {
-        // No audio output to share: focus is not granted.
-        return AudioManager.AUDIOFOCUS_REQUEST_FAILED;
+    /** No audio output to share: focus is not granted. */
+    public void requestAudioFocus(Parcel data, Parcel reply) {
+        returnInt(reply, AudioManager.AUDIOFOCUS_REQUEST_FAILED);
     }
 
-    @Override
-    public int abandonAudioFocus(IAudioFocusDispatcher fd, String clientId, AudioAttributes aa,
-            String callingPackageName, IBinder focusEnvToken) {
-        return AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+    public void abandonAudioFocus(Parcel data, Parcel reply) {
+        returnInt(reply, AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
     }
 
-    @Override
-    public void unregisterAudioFocusClient(String clientId) {}
+    public void unregisterAudioFocusClient(Parcel data, Parcel reply) {
+        returnVoid(reply);
+    }
 
-    @Override
-    public int getCurrentAudioFocus(IBinder focusEnvToken) {
-        return AudioManager.AUDIOFOCUS_NONE;
+    public void getCurrentAudioFocus(Parcel data, Parcel reply) {
+        returnInt(reply, AudioManager.AUDIOFOCUS_NONE);
     }
 
     // ---- sound effects
 
-    @Override
-    public boolean loadSoundEffects() {
-        return false;  // no output to play them on
+    /** No output to play them on. */
+    public void loadSoundEffects(Parcel data, Parcel reply) {
+        returnBoolean(reply, false);
     }
 
-    @Override
-    public void unloadSoundEffects() {}
+    public void unloadSoundEffects(Parcel data, Parcel reply) {}  // one-way
 
-    @Override
-    public void playSoundEffect(int effectType, int userId) {
-        // Not loaded: dropped, as AudioService drops an effect it could not
-        // load.
+    /** Not loaded: dropped, as AudioService drops an effect it could not load. */
+    public void playSoundEffect(Parcel data, Parcel reply) {}  // one-way
+
+    public void playSoundEffectVolume(Parcel data, Parcel reply) {}  // one-way
+
+    public void isHomeSoundEffectEnabled(Parcel data, Parcel reply) {
+        returnBoolean(reply, false);
     }
 
-    @Override
-    public void playSoundEffectVolume(int effectType, float volume) {}
-
-    @Override
-    public boolean isHomeSoundEffectEnabled() {
-        return false;
-    }
-
-    @Override
-    public boolean areNavigationRepeatSoundEffectsEnabled() {
-        return false;
+    public void areNavigationRepeatSoundEffectsEnabled(Parcel data, Parcel reply) {
+        returnBoolean(reply, false);
     }
 }
