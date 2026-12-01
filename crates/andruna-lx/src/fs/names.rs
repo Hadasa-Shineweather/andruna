@@ -249,6 +249,20 @@ pub fn truncate(path: &[u8], len: i64) -> SysResult<()> {
     os::set_len(h.raw(), len)
 }
 
+/// First uid of Android's application range (`Process.FIRST_APPLICATION_UID`).
+const FIRST_APPLICATION_UID: u32 = 10_000;
+
+/// Whether `path` (absolute) is in a tree that the system owns on Android
+/// (`/data/app`, `/system`) and the process is an app.
+fn system_owned_for_app(path: &[u8]) -> bool {
+    if crate::process::uid() < FIRST_APPLICATION_UID {
+        return false;
+    }
+    [&b"/data/app/"[..], &b"/system/"[..]]
+        .iter()
+        .any(|p| path.starts_with(p))
+}
+
 /// `faccessat` / `faccessat2`.
 pub fn faccessat(dirfd: i32, path: &[u8], mode: i32, flags: u32) -> SysResult<()> {
     if mode & !(R_OK | W_OK | X_OK) != 0
@@ -257,8 +271,16 @@ pub fn faccessat(dirfd: i32, path: &[u8], mode: i32, flags: u32) -> SysResult<()
         return Err(Errno::EINVAL);
     }
     let st = fstatat(dirfd, path, flags & (AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH))?;
-    // The owner's bits apply: lx's files belong to the process's ids.
-    let bits = (st.mode >> 6) & 7;
+    // The owner's bits apply: lx's files belong to the process's ids,
+    // except the installed packages and the system partition, which belong
+    // to the system on Android: an app process gets their other bits there
+    // (an APK is 0644 system:system, so an app may read it but not write
+    // it, which ART checks before it loads the app's code).
+    let bits = if system_owned_for_app(path) {
+        st.mode & 7
+    } else {
+        (st.mode >> 6) & 7
+    };
     let want = mode as u32;
     if want & bits != want {
         return Err(Errno::EACCES);

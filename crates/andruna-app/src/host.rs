@@ -263,6 +263,11 @@ pub fn run() -> i32 {
 }
 
 fn start(a: &Attach, from_sysd: File) -> Result<std::convert::Infallible, String> {
+    // The process's Android uid (and its group, as Android gives every app
+    // a group of its own): getuid() is what the framework puts in the
+    // process's AttributionSource, which providers check against the
+    // Binder calling uid that sysd registered.
+    andruna_lx::process::set_ids(a.uid, a.uid);
     andruna_lx::properties::define(&properties(&a.properties)?);
     if let Some(b) = a.binder {
         // SAFETY: the host has not started any thread yet (the channel
