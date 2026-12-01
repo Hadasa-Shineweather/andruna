@@ -482,14 +482,24 @@ fn mouse_touch_keyboard_and_paste_reach_the_activity() {
     let foreground = supervisor.windows().focus_package(PACKAGE) == Some(true);
     let desktop_input =
         foreground || std::env::var("ANDRUNA_TEST_DESKTOP_INPUT").as_deref() == Ok("1");
-    if !foreground {
-        inject::post(hwnd, WM_SETFOCUS, 0, 0).unwrap();
+    // Until the activity reports it: a focus message that arrives while the
+    // window is still being set up can be followed by its initial
+    // unfocused state, as a user's later click would not be.
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        if !foreground {
+            inject::post(hwnd, WM_SETFOCUS, 0, 0).unwrap();
+        }
+        if reports
+            .try_wait(Duration::from_secs(1), |l| {
+                (l == "window-focus 1").then_some(())
+            })
+            .is_some()
+        {
+            break;
+        }
+        assert!(Instant::now() < end, "the activity's window gets the focus");
     }
-    reports
-        .try_wait(Duration::from_secs(10), |l| {
-            (l == "window-focus 1").then_some(())
-        })
-        .expect("the activity's window gets the focus");
     eprintln!(
         "focus: {}",
         if foreground {
