@@ -24,6 +24,9 @@
 #   aidl_files      some AIDL files of a root ({dir, files: glob patterns}),
 #                   as a Soong filegroup or aidl_interface names them; the
 #                   root is an import root
+#   java_files      some Java files of a package root ({dir, files: glob
+#                   patterns}), as a Soong filegroup names them; always
+#                   compiled into the jar
 #   services        for a module compiled in when referenced (implicit):
 #                   the services (Context constant names) its initializers
 #                   register that Andruna runs; registrations of others are
@@ -148,6 +151,13 @@ aidl_files = [
 aconfig = ["flags"]
 # No media_communication or media_transcoding service runs.
 services = []
+
+[[source]]
+project = "packages/modules/SdkExtensions"
+commit = "3d78a2fea79f2a17831e6fad8c257deaeb8dee85"
+purpose = "framework-sdkextensions (android.os.ext.SdkExtensions), its own jar on Android's boot class path, which apps call to check API extension levels: compiled into framework.jar (framework-sdkextensions-sources). Its levels are the build.version.extensions.* properties, 0 when unset: no extension SDK beyond the platform's"
+jar = "framework"
+java_files = [{ dir = "java", files = ["android/os/ext/SdkExtensions.java"] }]
 
 [[source]]
 project = "packages/modules/common"
