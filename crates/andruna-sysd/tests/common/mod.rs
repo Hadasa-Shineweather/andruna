@@ -140,3 +140,46 @@ pub fn install(
     .unwrap();
     salt
 }
+
+/// The graphics libraries where the installed runtime has them (ADR 0076):
+/// libhwui.so and the libraries it links in the system root's `lib64`, from
+/// the hwui stage's output (`out/guest/x64/hwui/out`, `cargo xtask
+/// fetch-guest --stage hwui`) when the system root does not have them, and
+/// andruna-gles' guest libraries in `gles` beside andruna-app
+/// (`ANDRUNA_GLES_GUEST`, default `out/gles/x64/guest`). Without them the
+/// framework processes run without the android.graphics natives.
+pub fn stage_graphics(system: &Path, app_exe: &Path) {
+    let hwui = repo().join(r"out\guest\x64\hwui\out");
+    let lib = system.join("lib64");
+    if hwui.join("libhwui.so").is_file() && lib.is_dir() {
+        for f in [
+            "libhwui.so",
+            "libandruna_overlay.so",
+            "libgui.so",
+            "libui.so",
+            "libnativewindow.so",
+            "libnativedisplay.so",
+        ] {
+            std::fs::copy(hwui.join(f), lib.join(f)).unwrap();
+        }
+        // Andruna's view natives and libandroid (ADR 0085), in hwui
+        // outputs that have them.
+        for f in ["libandruna_view.so", "libandroid.so"] {
+            if hwui.join(f).is_file() {
+                std::fs::copy(hwui.join(f), lib.join(f)).unwrap();
+            }
+        }
+    }
+    let gles = std::env::var_os("ANDRUNA_GLES_GUEST")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo().join(r"out\gles\x64\guest"));
+    if gles.join("libEGL.so").is_file() {
+        let dst = app_exe.with_file_name("gles");
+        std::fs::create_dir_all(&dst).unwrap();
+        for e in std::fs::read_dir(&gles).unwrap().flatten() {
+            if e.path().extension().is_some_and(|x| x == "so") {
+                std::fs::copy(e.path(), dst.join(e.file_name())).unwrap();
+            }
+        }
+    }
+}

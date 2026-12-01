@@ -117,7 +117,10 @@ fn choreographer_style_requests_follow_the_monitor() {
         intervals.iter().all(|i| *i > period_ms * 0.9),
         "an interval shorter than the display period: {intervals:?}"
     );
-    if c.software {
+    // CI runners are virtual machines whose adapter is not WARP but is still
+    // too slow to request every frame in time (arm64 runners skip about every
+    // other vsync), so they get the software bound too.
+    if c.software || std::env::var_os("CI").is_some() {
         assert!(med < period_ms * 2.1, "median {med} vs {period_ms}");
     } else {
         assert!(

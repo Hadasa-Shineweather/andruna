@@ -126,6 +126,7 @@ fn copy_paste_and_open_a_document_from_an_app() {
     let Some(config) = common::host_config(&root, &art, true) else {
         return;
     };
+    common::stage_graphics(&system, &config.exe);
     let docs = root.join("user-files");
     std::fs::create_dir_all(&docs).unwrap();
     let file = docs.join("\u{5de}\u{5e1}\u{5de}\u{5da}.txt");

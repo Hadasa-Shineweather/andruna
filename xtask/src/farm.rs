@@ -362,11 +362,16 @@ pub const STAGES: &[Stage] = &[
             "system/incremental_delivery",
             "system/libhwbinder",
         ],
-        // aosp/guest as a whole: hwui.cmake, the binder build, graphics/
-        // and view/ (on branches) and the sources they share with the
-        // framework stage.
+        // hwui.cmake, the binder build it runs first, graphics/ (gralloc,
+        // statsd, the JNI loader), view/ (included by hwui.cmake) and the
+        // incfs stub of libandroidfw.cmake; not the framework's natives, so
+        // a framework-only change does not rebuild this stage.
         glue: layers_glue![
-            "aosp/guest",
+            "aosp/guest/binder",
+            "aosp/guest/graphics",
+            "aosp/guest/hwui.cmake",
+            "aosp/guest/incfs_unavailable.cpp",
+            "aosp/guest/view",
             "aosp/modules/boringssl.cmake",
             "aosp/modules/hwui.cmake",
             "aosp/modules/hwui_deps.cmake",
@@ -1431,7 +1436,15 @@ mod tests {
                 "crates/andruna-gles/guest/egl.c"
             ]
         );
-        assert!(uncovered(stage("hwui").unwrap(), &reads[..3]).is_empty());
+        assert!(uncovered(stage("framework").unwrap(), &reads[..3]).is_empty());
+        // hwui does not read the framework's natives.
+        assert_eq!(
+            uncovered(
+                stage("hwui").unwrap(),
+                &["aosp/guest/jni/andruna_jni.h".to_string()]
+            ),
+            ["aosp/guest/jni/andruna_jni.h"]
+        );
     }
 
     #[test]
