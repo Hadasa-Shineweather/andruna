@@ -893,7 +893,10 @@ fn concurrent(spin: Duration) {
 
 /// Where a parked read's results go in the tests.
 #[derive(Default)]
-struct Sink(Mutex<Vec<(usize, Result<Vec<u8>, i32>)>>);
+struct Sink(Mutex<Vec<Completion>>);
+
+/// Bytes of the write stream consumed, and the read or an errno.
+type Completion = (usize, Result<Vec<u8>, i32>);
 
 impl ReadSink for Sink {
     fn complete(&self, write_consumed: usize, read: Result<Vec<u8>, i32>) {
@@ -902,7 +905,7 @@ impl ReadSink for Sink {
 }
 
 impl Sink {
-    fn take(&self) -> Vec<(usize, Result<Vec<u8>, i32>)> {
+    fn take(&self) -> Vec<Completion> {
         std::mem::take(&mut *self.0.lock().unwrap())
     }
 }

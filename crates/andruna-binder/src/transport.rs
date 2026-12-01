@@ -12,6 +12,10 @@
 //!   write stream and the read stream, and two auto-reset events. The
 //!   guest writes the request, then wakes the broker thread and sleeps in
 //!   one `SignalObjectAndWait`; the broker thread answers the same way.
+//!   When the guest thread waits for work, its read is parked and the
+//!   thread that gives it work writes the answer into the lane and wakes
+//!   the guest (ADR 0102). Whether a wait spins first is [`SpinHistory`]'s
+//!   choice.
 
 use core::mem::size_of;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -255,20 +259,11 @@ impl Wake {
     }
 }
 
-/// How long a waiting side spins before it sleeps: bounded, only while the
-/// lane is busy (a message within the last 2 ms), and never on machines
-/// with fewer than four logical processors, where a spinning thread takes
-/// the processor the thread it waits for needs (S3, ARM64 runner).
-/// `ANDRUNA_BINDER_SPIN_US` overrides the budget (0 disables spinning).
-pub fn spin_budget(hot: &Hot) -> Duration {
-    if hot.recent() {
-        spin_budget_when_hot()
-    } else {
-        Duration::ZERO
-    }
-}
-
-/// The spin budget of a busy side (see [`spin_budget`]).
+/// The longest a waiting side spins before it sleeps ([`SPIN`]); zero on
+/// machines with fewer than four logical processors, where a spinning
+/// thread takes the processor the thread it waits for needs (S3, ARM64
+/// runner). `ANDRUNA_BINDER_SPIN_US` overrides it (0 disables spinning).
+/// Whether a side spins at all is [`SpinHistory`]'s choice.
 pub fn spin_budget_when_hot() -> Duration {
     static CFG: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
     *CFG.get_or_init(|| {
@@ -284,26 +279,69 @@ pub fn spin_budget_when_hot() -> Duration {
     })
 }
 
-/// When a side last got a message.
-#[derive(Debug, Default)]
-pub struct Hot(std::sync::atomic::AtomicU64);
+/// How long a waiting side's last wait took; decides whether its next wait
+/// spins (ADR 0102). A side spins, for at most [`spin_budget_when_hot`],
+/// only when its last wait ended within that budget: the peer answers
+/// quickly (calls back to back), so spinning saves the wake-up. A wait the
+/// peer answers later (sparse calls, a looper with nothing to do, a peer
+/// that is not running) makes the next one sleep at once, so spinning
+/// never costs more than one budget per change of pace. A sleeping wait
+/// counts with its wake-up, so a quick peer turns spinning back on after
+/// one call.
+#[derive(Debug)]
+pub struct SpinHistory(core::sync::atomic::AtomicU64);
 
-fn epoch() -> Instant {
-    static E: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    *E.get_or_init(Instant::now)
+impl Default for SpinHistory {
+    /// No wait yet: the first one sleeps.
+    fn default() -> Self {
+        Self(core::sync::atomic::AtomicU64::new(u64::MAX))
+    }
 }
 
-impl Hot {
-    pub fn mark(&self) {
-        let us = epoch().elapsed().as_micros() as u64 + 1;
-        self.0.store(us, Ordering::Relaxed);
+impl SpinHistory {
+    /// The spin budget of the next wait.
+    pub fn budget(&self) -> Duration {
+        let max = spin_budget_when_hot();
+        let limit = match adapt_factor() {
+            // Not adaptive: every wait spins (for measurements).
+            0 => u64::MAX,
+            f => max.as_micros() as u64 * f,
+        };
+        if !max.is_zero() && self.0.load(Ordering::Relaxed) <= limit {
+            max
+        } else {
+            Duration::ZERO
+        }
     }
 
-    /// A message within the last 2 ms.
-    pub fn recent(&self) -> bool {
-        let t = self.0.load(Ordering::Relaxed);
-        t != 0 && (epoch().elapsed().as_micros() as u64 + 1).saturating_sub(t) < 2000
+    /// Records how long a wait took (from its start to the message).
+    pub fn record(&self, waited: Duration) {
+        self.0.store(waited.as_micros() as u64, Ordering::Relaxed);
     }
+
+    /// A wait with this history: spins if it should, then sleeps; records
+    /// how long it took.
+    pub fn wait(&self, f: impl FnOnce(Duration) -> bool) -> bool {
+        let start = Instant::now();
+        let ok = f(self.budget());
+        if ok {
+            self.record(start.elapsed());
+        }
+        ok
+    }
+}
+
+/// A wait spins when the last one took at most this many spin budgets;
+/// `ANDRUNA_BINDER_SPIN_ADAPT` overrides it (0: always spin, as before ADR
+/// 0102; for measurements).
+fn adapt_factor() -> u64 {
+    static F: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *F.get_or_init(|| {
+        std::env::var("ANDRUNA_BINDER_SPIN_ADAPT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1)
+    })
 }
 
 /// The default spin budget per wait.

@@ -363,7 +363,6 @@ impl Client {
 struct LaneSink {
     base: *mut u8,
     resp: Wake,
-    hot: Arc<Hot>,
 }
 
 // SAFETY: the lane stays mapped and the event open until the lane's thread
@@ -393,7 +392,6 @@ impl LaneSink {
         }
         // SAFETY: the header at the start of the lane.
         unsafe { self.base.cast::<LaneHeader>().write_volatile(out) };
-        self.hot.mark();
     }
 }
 
@@ -423,13 +421,8 @@ fn lane_loop(
             Wake::new(base, false, sys::raw(resp)),
         )
     };
-    let hot = Arc::new(Hot::default());
-    let sink = Arc::new(LaneSink {
-        base,
-        resp: respw,
-        hot: hot.clone(),
-    });
-    serve_lane(b, id, tid, base, &reqw, &respw, &hot, &sink, quit);
+    let sink = Arc::new(LaneSink { base, resp: respw });
+    serve_lane(b, id, tid, base, &reqw, &respw, &sink, quit);
     // No parked read may complete into the lane once this thread is gone.
     b.unpark(id, tid);
 }
@@ -442,10 +435,13 @@ fn serve_lane(
     base: *mut u8,
     reqw: &Wake,
     respw: &Wake,
-    hot: &Hot,
     sink: &Arc<LaneSink>,
     quit: &AtomicBool,
 ) {
+    // The next request after an answered call comes as soon as the guest
+    // continues; after a parked read only once the guest got work. Each
+    // kind of wait has its own history (ADR 0102).
+    let (hot_done, hot_parked) = (SpinHistory::default(), SpinHistory::default());
     // A new lane starts at 0; the guest may already have posted.
     let mut seen = 0;
     let alive = || !quit.load(Ordering::SeqCst);
@@ -476,15 +472,15 @@ fn serve_lane(
         let waited = match r {
             Ok(Park::Done(r)) => {
                 sink.write(r.write_consumed, Ok(&r.read));
-                respw.post_then_wait(reqw, seen, spin_budget(hot), 1000, &alive)
+                hot_done.wait(|spin| respw.post_then_wait(reqw, seen, spin, 1000, &alive))
             }
             Err((e, consumed)) => {
                 sink.write(consumed, Err(e));
-                respw.post_then_wait(reqw, seen, spin_budget(hot), 1000, &alive)
+                hot_done.wait(|spin| respw.post_then_wait(reqw, seen, spin, 1000, &alive))
             }
             // The reply goes out when the thread gets work; the next
             // request comes after it.
-            Ok(Park::Parked { .. }) => reqw.wait(seen, spin_budget(hot), 1000, &alive),
+            Ok(Park::Parked { .. }) => hot_parked.wait(|spin| reqw.wait(seen, spin, 1000, &alive)),
         };
         if !waited {
             return;

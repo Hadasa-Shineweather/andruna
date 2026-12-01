@@ -314,6 +314,25 @@ fn run_client() {
         let p99 = percentile(&mut t, 0.99);
         println!("ROUNDTRIP bytes={size} iters={iters} p50_us={p50:.1} p99_us={p99:.1}");
     }
+    // Sparse calls, about 1 ms apart (an app calling now and then): what
+    // waiting costs when the peer is not about to answer.
+    {
+        let payload = vec![0x5au8; 100];
+        let n = 2000;
+        let mut t = Vec::with_capacity(n);
+        window("start sparse");
+        let wall = Instant::now();
+        for _ in 0..n {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            let s = Instant::now();
+            call(&d, 1, 0, &payload, &[]);
+            t.push(s.elapsed().as_secs_f64() * 1e6);
+        }
+        window(&format!("end sparse {n} {}", wall.elapsed().as_micros()));
+        let p50 = percentile(&mut t, 0.5);
+        let p99 = percentile(&mut t, 0.99);
+        println!("SPARSE bytes=100 iters={n} p50_us={p50:.1} p99_us={p99:.1}");
+    }
     // Idle: both sides wait in BINDER_WRITE_READ (the server's looper) or
     // not at all (the client); nothing may spin.
     window("start idle");
