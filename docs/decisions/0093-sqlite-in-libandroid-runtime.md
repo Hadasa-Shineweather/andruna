@@ -1,4 +1,4 @@
-# 0091 - SQLite and the database natives in libandroid_runtime
+# 0093 - SQLite and the database natives in libandroid_runtime
 
 **Status:** proposed, 2026-12-01
 

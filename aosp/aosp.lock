@@ -187,7 +187,7 @@ purpose = "Skia 2D graphics library, linked into libhwui (BSD-3-Clause)"
 name = "platform/external/sqlite"
 path = "external/sqlite"
 commit = "7961228217942c86f2b0bd2ae4115d00e157fc0b"
-purpose = "SQLite for the framework's android.database natives (public domain; android/ Apache-2.0, ADR 0091)"
+purpose = "SQLite for the framework's android.database natives (public domain; android/ Apache-2.0, ADR 0093)"
 
 [[project]]
 name = "platform/external/tinyxml2"
