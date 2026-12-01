@@ -217,24 +217,38 @@ fn sink_at(n: &Name) -> Option<Sink> {
 /// connection.
 pub type Service = fn(Socket);
 
-static SERVICES: Mutex<Vec<(Name, Service)>> = Mutex::new(Vec::new());
+/// Who may connect to a [`Service`]: the error a connection gets, as the
+/// permissions of a socket file would give it on Linux.
+pub type Access = fn() -> SysResult<()>;
+
+static SERVICES: Mutex<Vec<(Name, Service, Option<Access>)>> = Mutex::new(Vec::new());
 
 /// Makes stream connections to the absolute Linux path `path` go to
 /// `service` while no socket of this process is bound there.
 pub fn register_service(path: &str, service: Service) -> SysResult<()> {
+    register(path, service, None)
+}
+
+/// [`register_service`] for a service that not every process may reach:
+/// a connection first asks `access`, and fails with its error.
+pub fn register_restricted_service(path: &str, service: Service, access: Access) -> SysResult<()> {
+    register(path, service, Some(access))
+}
+
+fn register(path: &str, service: Service, access: Option<Access>) -> SysResult<()> {
     let p = crate::fs::path::normalize(b"/", path.as_bytes())?;
     let name = Name::Path(p.to_bytes());
     let mut g = lock(&SERVICES);
-    g.retain(|(n, _)| *n != name);
-    g.push((name, service));
+    g.retain(|(n, _, _)| *n != name);
+    g.push((name, service, access));
     Ok(())
 }
 
-fn service_at(n: &Name) -> Option<Service> {
+fn service_at(n: &Name) -> Option<(Service, Option<Access>)> {
     lock(&SERVICES)
         .iter()
-        .find(|(m, _)| m == n)
-        .map(|(_, s)| *s)
+        .find(|(m, _, _)| m == n)
+        .map(|(_, s, a)| (*s, *a))
 }
 
 #[derive(Debug, Default)]
@@ -472,7 +486,10 @@ impl Socket {
         let listener = match target {
             Some(l) => l,
             None => match service_at(&name) {
-                Some(svc) if self.inner.ty == SOCK_STREAM => {
+                Some((svc, access)) if self.inner.ty == SOCK_STREAM => {
+                    if let Some(check) = access {
+                        check()?;
+                    }
                     return self.connect_service(name, svc);
                 }
                 _ => return Err(missing(&name)),

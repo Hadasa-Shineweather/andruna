@@ -19,7 +19,8 @@
 //!   our own, `andrunaRuntime` ([`grant_runtime`]); every Andruna container
 //!   holds it, other AppContainers on the machine do not.
 //! - **Capabilities** follow granted Android permissions
-//!   ([`capabilities_for`]).
+//!   ([`capabilities_for`]); `INTERNET` gives the internet and the local
+//!   network (ADR 0100). Loopback stays within the package (ADR 0101).
 //! - **Launch.** [`launch`] starts a process in the container with
 //!   `STARTUPINFOEX`: `SECURITY_CAPABILITIES`, an explicit handle list (the
 //!   child inherits exactly the handles given), optionally a job it starts
@@ -332,7 +333,7 @@ pub enum Capability {
     Runtime,
     /// Outgoing internet connections (`INTERNET`).
     InternetClient,
-    /// Local network, both directions (Android local network access).
+    /// Local network, both directions (also `INTERNET`, ADR 0100).
     PrivateNetworkClientServer,
     /// The system server's: read the installed packages' code (ADR 0051).
     /// Only the system server's token has it.
@@ -355,20 +356,23 @@ impl Capability {
 }
 
 /// The capabilities for a package's granted Android permissions
-/// ([security](../../../docs/spec/04-security.md#isolation-one-appcontainer-per-package)).
+/// ([security](../../../docs/spec/04-security.md#network-access), ADR 0100).
 /// Camera, microphone, location and storage are brokered by sysd and add
 /// no capability.
+///
+/// `INTERNET` gives the internet and the local network: Android's
+/// separate local network permission (`ACCESS_LOCAL_NETWORK`) is behind
+/// an aconfig flag that is disabled in Andruna's build, so on Android
+/// `INTERNET` alone reaches the local network, and
+/// `ACCESS_LOCAL_NETWORK` alone gives no network access at all.
 pub fn capabilities_for<S: AsRef<str>>(granted: &[S]) -> Vec<Capability> {
     let mut caps = vec![Capability::Runtime];
-    for p in granted {
-        let c = match p.as_ref() {
-            "android.permission.INTERNET" => Capability::InternetClient,
-            "android.permission.ACCESS_LOCAL_NETWORK" => Capability::PrivateNetworkClientServer,
-            _ => continue,
-        };
-        if !caps.contains(&c) {
-            caps.push(c);
-        }
+    if granted
+        .iter()
+        .any(|p| p.as_ref() == "android.permission.INTERNET")
+    {
+        caps.push(Capability::InternetClient);
+        caps.push(Capability::PrivateNetworkClientServer);
     }
     caps
 }
@@ -630,6 +634,11 @@ mod tests {
     #[test]
     fn capabilities_follow_permissions() {
         assert_eq!(capabilities_for::<&str>(&[]), vec![Capability::Runtime]);
+        let net = vec![
+            Capability::Runtime,
+            Capability::InternetClient,
+            Capability::PrivateNetworkClientServer,
+        ];
         assert_eq!(
             capabilities_for(&[
                 "android.permission.INTERNET",
@@ -637,11 +646,17 @@ mod tests {
                 "android.permission.INTERNET",
                 "android.permission.ACCESS_LOCAL_NETWORK",
             ]),
-            vec![
-                Capability::Runtime,
-                Capability::InternetClient,
-                Capability::PrivateNetworkClientServer
-            ]
+            net
+        );
+        // INTERNET alone reaches the local network too (ADR 0100).
+        assert_eq!(capabilities_for(&["android.permission.INTERNET"]), net);
+        // The local network permission without INTERNET gives no network.
+        assert_eq!(
+            capabilities_for(&[
+                "android.permission.ACCESS_LOCAL_NETWORK",
+                "android.permission.ACCESS_NETWORK_STATE",
+            ]),
+            vec![Capability::Runtime]
         );
         assert_eq!(
             Capability::InternetClient.sid().unwrap().to_string_sid(),

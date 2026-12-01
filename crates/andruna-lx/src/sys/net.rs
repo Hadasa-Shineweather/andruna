@@ -364,6 +364,87 @@ pub fn wait(event: &OwnedHandle) {
     let _ = unsafe { WaitForSingleObject(HANDLE(event.raw().0), INFINITE) };
 }
 
+/// The `internetClient` capability SID, `S-1-15-3-1`, in its binary
+/// form: revision 1, two sub-authorities, authority 15 (app package
+/// authority), sub-authorities 3 (capability) and 1.
+const INTERNET_CLIENT_SID: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 15, 3, 0, 0, 0, 1, 0, 0, 0];
+
+/// What this process's token says about network access: `None` when the
+/// process does not run in an AppContainer, otherwise whether the token
+/// holds the `internetClient` capability. A failure to read the token
+/// counts as an AppContainer without it.
+pub fn app_container_internet() -> Option<bool> {
+    use windows::Win32::Security::{
+        EqualSid, GetTokenInformation, PSID, TOKEN_GROUPS, TOKEN_QUERY, TokenCapabilities,
+        TokenIsAppContainer,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut raw = HANDLE::default();
+    // SAFETY: the pseudo handle of this process and a valid out pointer;
+    // the token handle is owned by `token` from here on.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) }.is_err() {
+        return Some(false);
+    }
+    let token = OwnedHandle::from_raw(raw);
+    let mut is_ac = 0u32;
+    let mut len = 0u32;
+    // SAFETY: a live token handle and a 4-byte buffer for the 4-byte
+    // `TokenIsAppContainer` value.
+    let r = unsafe {
+        GetTokenInformation(
+            token.raw(),
+            TokenIsAppContainer,
+            Some(&mut is_ac as *mut u32 as *mut c_void),
+            4,
+            &mut len,
+        )
+    };
+    if r.is_err() {
+        return Some(false);
+    }
+    if is_ac == 0 {
+        return None;
+    }
+    // The capabilities: a TOKEN_GROUPS whose SIDs point into the same
+    // buffer. A u64 buffer keeps it aligned for the structure.
+    let mut need = 0u32;
+    // SAFETY: a size query (no buffer); it fails with
+    // ERROR_INSUFFICIENT_BUFFER and sets `need`.
+    let _ = unsafe { GetTokenInformation(token.raw(), TokenCapabilities, None, 0, &mut need) };
+    if (need as usize) < size_of::<TOKEN_GROUPS>() {
+        return Some(false);
+    }
+    let mut buf = vec![0u64; (need as usize).div_ceil(8)];
+    // SAFETY: `buf` has at least `need` writable bytes.
+    let r = unsafe {
+        GetTokenInformation(
+            token.raw(),
+            TokenCapabilities,
+            Some(buf.as_mut_ptr() as *mut c_void),
+            need,
+            &mut need,
+        )
+    };
+    if r.is_err() {
+        return Some(false);
+    }
+    // SAFETY: Windows wrote a TOKEN_GROUPS at the start of the aligned
+    // buffer, followed by `GroupCount` entries and the SIDs they point to,
+    // all inside `buf`, which outlives the slice.
+    let groups = unsafe {
+        let g = &*(buf.as_ptr() as *const TOKEN_GROUPS);
+        std::slice::from_raw_parts(g.Groups.as_ptr(), g.GroupCount as usize)
+    };
+    let want = INTERNET_CLIENT_SID;
+    let found = groups.iter().any(|g| {
+        // SAFETY: both are valid SIDs: one from the token, one constant
+        // that lives for the call; EqualSid only reads them.
+        unsafe { EqualSid(g.Sid, PSID(want.as_ptr() as *mut c_void)) }.is_ok()
+    });
+    Some(found)
+}
+
 /// One result of [`getaddrinfo`], with Windows numbers and address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AddrInfo {
