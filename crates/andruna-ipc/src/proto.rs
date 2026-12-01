@@ -581,6 +581,11 @@ impl Writer {
         self.u16(end as u16);
         self.0.extend_from_slice(&s.as_bytes()[..end]);
     }
+    /// Bytes: `u32` length, then the bytes.
+    fn bytes(&mut self, v: &[u8]) {
+        self.u32(v.len() as u32);
+        self.0.extend_from_slice(v);
+    }
     /// A list of strings: `u32` count, then each string.
     fn strs(&mut self, v: &[String]) {
         self.u32(v.len() as u32);
@@ -640,6 +645,10 @@ impl<'a> Reader<'a> {
             return Err(DecodeError::Truncated);
         }
         Ok(n)
+    }
+    fn bytes(&mut self) -> Result<Vec<u8>, DecodeError> {
+        let n = self.u32()? as usize;
+        Ok(self.take(n)?.to_vec())
     }
     fn strs(&mut self) -> Result<Vec<String>, DecodeError> {
         let n = self.count(2)?;

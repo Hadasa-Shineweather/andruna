@@ -52,6 +52,8 @@ public final class SystemServer {
         am.addProvider(new BrokerProvider(BrokerCodec.DOCUMENTS_AUTHORITY, control));
         am.addProvider(new BrokerProvider(BrokerCodec.CLIPBOARD_AUTHORITY, control));
         s.put(ActivityManagerService.NAME, am);
+        s.put(NotificationManagerService.NAME,
+                new NotificationManagerService(control, packages, am.intentSenders()));
         return s;
     }
 

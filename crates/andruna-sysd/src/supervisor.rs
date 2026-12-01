@@ -298,6 +298,22 @@ impl Supervisor {
             }
             Some(layout)
         }));
+        // The system server's notifications go to the event stream, which
+        // the manager shows as Windows notifications (ADR 0033, 0096).
+        let me = Arc::downgrade(self);
+        server.set_notification_handler(Box::new(move |kind| {
+            if let Some(sup) = me.upgrade() {
+                sup.events.publish(kind);
+            }
+        }));
+        // Text toasts: the bubble over the app's window (ADR 0096).
+        let me = Arc::downgrade(self);
+        server.set_toast_handler(Box::new(move |package, text, ms| {
+            if let Some(sup) = me.upgrade() {
+                sup.windows
+                    .show_toast(package, text, Duration::from_millis(ms as u64));
+            }
+        }));
         let lines = server.clone();
         let t = Instant::now();
         let fs = FrameworkStart {

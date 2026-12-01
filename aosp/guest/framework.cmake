@@ -10,6 +10,8 @@
 #                           aosp/modules/framework_natives.cmake, with
 #                           libcutils and server_configurable_flags folded in
 #   andruna_app_process     AndroidRuntime::start() for one main class
+#   libstats_jni.so         StatsLog.writeImpl (framework-statsd): no
+#                           statsd, atoms are dropped
 #   libframework-connectivity-tiramisu-jni.so
 #                           TrafficStats' natives (Connectivity framework-t/jni,
 #                           fetched by aosp/framework/build.py), socket
@@ -98,6 +100,17 @@ set_target_properties(connectivity_t_jni PROPERTIES OUTPUT_NAME "libframework-co
 guest_shared(connectivity_t_jni libframework-connectivity-tiramisu-jni.so)
 target_link_options(connectivity_t_jni PRIVATE -Wl,--no-undefined)
 
+# StatsLog's natives (libstats_jni.so, loaded by framework-statsd's
+# android.util.StatsLog): no statsd, atoms are dropped.
+add_library(stats_jni SHARED "${CMAKE_CURRENT_SOURCE_DIR}/stats_jni_dropped.cpp")
+target_link_libraries(stats_jni PRIVATE aosp_android art_root_log)
+target_include_directories(stats_jni PRIVATE
+  "${AOSP}/libnativehelper/include_jni"
+  $<TARGET_PROPERTY:liblog,INTERFACE_INCLUDE_DIRECTORIES>)
+set_target_properties(stats_jni PROPERTIES OUTPUT_NAME "libstats_jni.so")
+guest_shared(stats_jni libstats_jni.so)
+target_link_options(stats_jni PRIVATE -Wl,--no-undefined)
+
 add_executable(andruna_app_process "${CMAKE_CURRENT_SOURCE_DIR}/andruna_app_process.cpp")
 # Only the headers of the static libraries: their code is in the .so files.
 foreach(lib libandroid_runtime_jni libutils_framework)
@@ -121,6 +134,7 @@ add_custom_target(framework_install ALL
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${FW_OUT}"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different
     $<TARGET_FILE:androidfw_so> $<TARGET_FILE:android_runtime_so>
-    $<TARGET_FILE:andruna_app_process> $<TARGET_FILE:connectivity_t_jni> "${FW_OUT}"
-  DEPENDS androidfw_so android_runtime_so andruna_app_process connectivity_t_jni
+    $<TARGET_FILE:andruna_app_process> $<TARGET_FILE:connectivity_t_jni>
+    $<TARGET_FILE:stats_jni> "${FW_OUT}"
+  DEPENDS androidfw_so android_runtime_so andruna_app_process connectivity_t_jni stats_jni
   VERBATIM)

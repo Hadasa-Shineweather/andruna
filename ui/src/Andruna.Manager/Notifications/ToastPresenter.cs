@@ -1,4 +1,5 @@
 using Andruna.Manager.Core.Events;
+using Andruna.Manager.Core.Sysd;
 using Microsoft.Windows.AppNotifications;
 using Microsoft.Windows.AppNotifications.Builder;
 
@@ -26,7 +27,7 @@ internal sealed class ToastPresenter : IToastPresenter
         }
 
         var manager = AppNotificationManager.Default;
-        manager.NotificationInvoked += (_, args) => Invoked?.Invoke(this, NotificationBridge.PackageToOpen(args.Argument));
+        manager.NotificationInvoked += (_, args) => Invoked?.Invoke(this, args.Argument);
         try
         {
             manager.Register("Andruna", new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "Andruna.ico")));
@@ -37,8 +38,8 @@ internal sealed class ToastPresenter : IToastPresenter
         }
     }
 
-    /// <summary>A notification was clicked; the package to open, or null.</summary>
-    public event EventHandler<string?>? Invoked;
+    /// <summary>A notification was clicked; its arguments (<see cref="NotificationBridge.TargetToOpen"/>).</summary>
+    public event EventHandler<string>? Invoked;
 
     /// <summary>Removes the registration (the uninstaller runs <c>--unregister</c>).</summary>
     public static void Unregister()
@@ -77,7 +78,44 @@ internal sealed class ToastPresenter : IToastPresenter
             builder.AddArgument(part[0], part[1]);
         }
 
+        if (toast.Silent)
+        {
+            builder.MuteAudio();
+        }
+
+        if (toast.Icon is { } icon && IconFile(icon) is { } file)
+        {
+            builder.SetAppLogoOverride(new Uri(file), AppNotificationImageCrop.Default);
+        }
+
         AppNotificationManager.Default.Show(builder.BuildNotification());
+    }
+
+    /// <summary>
+    /// The icon as a file Windows can read (app notifications take images by
+    /// URI): %LOCALAPPDATA%\Andruna\notification-icons\&lt;SHA-256&gt;.png,
+    /// written once per distinct icon. Null when it cannot be written.
+    /// </summary>
+    private static string? IconFile(PngImage icon)
+    {
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Andruna", "notification-icons");
+            var path = Path.Combine(dir, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(icon.Bytes)) + ".png");
+            if (!File.Exists(path))
+            {
+                Directory.CreateDirectory(dir);
+                var tmp = path + ".tmp";
+                File.WriteAllBytes(tmp, icon.Bytes);
+                File.Move(tmp, path, overwrite: true);
+            }
+
+            return path;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     public void Remove(string tag, string group)

@@ -44,6 +44,10 @@ use andruna_compositor::config::WindowLayout;
 use andruna_compositor::geom::Rect;
 use andruna_compositor::sys::gfx::Image;
 use andruna_compositor::sys::shell;
+use andruna_compositor::sys::toast::{
+    ToastPresenter, monitor_anchor_of, primary_anchor, window_anchor,
+};
+use andruna_compositor::toast::{Anchor, Toast};
 
 use crate::{info, warn};
 
@@ -152,6 +156,11 @@ pub struct WindowManager {
     on_close: Mutex<Option<Arc<CloseHandler>>>,
     on_task: Mutex<Option<Arc<TaskHandler>>>,
     input: Mutex<Option<Arc<crate::input::InputServices>>>,
+    /// The toast bubble's thread, started with the first toast.
+    toasts: Mutex<Option<ToastPresenter>>,
+    /// The monitor each package's window was last on (toasts of an app
+    /// without a visible window go there).
+    toast_monitors: Mutex<HashMap<String, Anchor>>,
 }
 
 fn content_rect(l: &WindowLayout) -> Rect {
@@ -169,6 +178,8 @@ impl WindowManager {
             on_close: Mutex::new(None),
             on_task: Mutex::new(None),
             input: Mutex::new(None),
+            toasts: Mutex::new(None),
+            toast_monitors: Mutex::new(HashMap::new()),
         })
     }
 
@@ -412,6 +423,52 @@ impl WindowManager {
     }
 
     /// The Windows window handle of a task window.
+    /// Shows a text toast of `package` (ADR 0096): the bubble at the bottom
+    /// center of its window, or of the monitor it last used when it has no
+    /// visible window. One toast shows at a time; they queue.
+    pub fn show_toast(self: &Arc<Self>, package: &str, text: String, duration: Duration) {
+        let mut g = self.toasts.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_none() {
+            let me = Arc::downgrade(self);
+            let anchor = Box::new(move |package: &str| {
+                me.upgrade()
+                    .map(|wm| wm.toast_anchor(package))
+                    .unwrap_or_else(primary_anchor)
+            });
+            match ToastPresenter::start(anchor) {
+                Ok(p) => *g = Some(p),
+                Err(e) => {
+                    warn!("toast_failed", package = package, error = e);
+                    return;
+                }
+            }
+        }
+        if let Some(p) = g.as_ref() {
+            p.show(Toast {
+                package: package.to_string(),
+                text,
+                duration,
+            });
+        }
+    }
+
+    /// Where a toast of `package` goes now.
+    fn toast_anchor(&self, package: &str) -> Anchor {
+        let hwnd = self.window_of(package).and_then(|w| self.native_window(w));
+        let mut last = self
+            .toast_monitors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(h) = hwnd {
+            // Remembered for when the window is gone or minimized.
+            last.insert(package.to_string(), monitor_anchor_of(h));
+            if let Some(a) = window_anchor(h) {
+                return a;
+            }
+        }
+        last.get(package).copied().unwrap_or_else(primary_anchor)
+    }
+
     pub fn native_window(&self, window: WindowId) -> Option<isize> {
         self.running()?.native_window(window).ok().flatten()
     }

@@ -34,5 +34,6 @@ pub mod inputmsg;
 pub mod producer;
 pub mod surface;
 pub mod sys;
+pub mod toast;
 pub mod vsync;
 pub mod wire;

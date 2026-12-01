@@ -10,7 +10,11 @@ namespace Andruna.Manager.Core.Events;
 /// tag and group to 64 characters, so they are derived from the Android
 /// identity (package, id, tag) and hashed when longer.
 /// </summary>
-public sealed record ToastRequest(string Tag, string Group, string Title, string Text, string Attribution, string Arguments);
+/// <remarks><paramref name="Icon"/> is the app's small icon (shown as the
+/// logo), <paramref name="Silent"/> a notification of a low-importance
+/// channel (no sound, as Android plays none).</remarks>
+public sealed record ToastRequest(string Tag, string Group, string Title, string Text, string Attribution, string Arguments,
+    PngImage? Icon = null, bool Silent = false);
 
 /// <summary>Shows and removes Windows app notifications (the Windows App SDK in the app, a recorder in tests).</summary>
 public interface IToastPresenter
@@ -63,6 +67,12 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
                     return;
                 }
 
+                // IMPORTANCE_NONE: the channel is blocked; Android shows nothing.
+                if (n.Importance == 0)
+                {
+                    return;
+                }
+
                 var label = labelOf(n.Package) ?? n.Package;
                 toasts.Show(new ToastRequest(
                     TagFor(n.Id, n.Tag),
@@ -70,7 +80,9 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
                     string.IsNullOrWhiteSpace(n.Title) ? label : n.Title,
                     n.Text,
                     label,
-                    OpenArguments(n.Package)));
+                    OpenArguments(n.Package, n.Activity),
+                    n.Icon,
+                    Silent: n.Importance <= LowImportance));
                 break;
             case SysdEvent.NotificationRemoved r:
                 toasts.Remove(TagFor(r.Id, r.Tag), GroupFor(r.Package));
@@ -81,8 +93,37 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
         }
     }
 
+    /// <summary>IMPORTANCE_LOW: shown without sound.</summary>
+    public const byte LowImportance = 2;
+
     /// <summary>The arguments a notification click carries.</summary>
     public static string OpenArguments(string package) => $"action=open;package={package}";
+
+    /// <summary>The arguments a notification click carries, with the activity its content intent starts.</summary>
+    public static string OpenArguments(string package, string? activity) =>
+        string.IsNullOrEmpty(activity) || !ActivityNames.IsValid(activity)
+            ? OpenArguments(package)
+            : $"action=open;package={package};activity={activity}";
+
+    /// <summary>The package and activity (null: the launcher activity) a click asks to open, or null.</summary>
+    public static (string Package, string? Activity)? TargetToOpen(string arguments)
+    {
+        var package = PackageToOpen(arguments);
+        if (package is null)
+        {
+            return null;
+        }
+
+        var activity = Arguments(arguments).GetValueOrDefault("activity");
+        return (package, activity is not null && ActivityNames.IsValid(activity) ? activity : null);
+    }
+
+    private static Dictionary<string, string> Arguments(string arguments) =>
+        arguments.Split(';', StringSplitOptions.RemoveEmptyEntries)
+            .Select(p => p.Split('=', 2))
+            .Where(p => p.Length == 2)
+            .GroupBy(p => p[0], StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First()[1], StringComparer.Ordinal);
 
     /// <summary>The package a notification click asks to open, or null for other arguments.</summary>
     public static string? PackageToOpen(string arguments)
@@ -167,6 +208,14 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
 }
 
 /// <summary>Android package names (the rule of crates/andruna-ipc is_valid_package_name).</summary>
+/// <summary>A fully qualified activity class name, as the system server sends it.</summary>
+public static class ActivityNames
+{
+    public static bool IsValid(string name) =>
+        name.Length is > 0 and <= 255 && name.Split('.').All(s =>
+            s.Length > 0 && (char.IsAsciiLetter(s[0]) || s[0] is '_' or '$') && s.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '$'));
+}
+
 public static class PackageNames
 {
     public static bool IsValid(string name)
