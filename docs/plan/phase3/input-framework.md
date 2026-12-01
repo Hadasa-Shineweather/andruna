@@ -207,8 +207,12 @@ Release build, 190 key events one at a time after warm-up:
   servicemanager and no libhwui there), so CLICK and TEXT are not checked
   yet. `InputEventReceiver` takes the channel over: the program reads
   the channel's name before creating it.
-- **Not verified**: the CI farm build of this branch's later commits
-  (Actions is unavailable now), arm64.- **An Activity with a Button and an EditText through ViewRootImpl**
+- **Farm**: after the rebase onto main's headless activity (2026-12-01),
+  run 46650191265 built the input, hwui, gles, framework-java and
+  framework stages of this branch on x64; the framework input test, the
+  clipboard and files test and the headless activity pass with them.
+  **Not verified**: arm64.
+- **An Activity with a Button and an EditText through ViewRootImpl**
   (addToDisplay's channel, the IME path from andruna_inputd over Binder)
   needs activities with a window: onResume on the framework build
   (docs/plan/phase2/headless-activity.md) and the window session's
