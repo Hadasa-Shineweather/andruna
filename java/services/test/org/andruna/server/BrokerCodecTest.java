@@ -1,0 +1,109 @@
+package org.andruna.server;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HexFormat;
+import java.util.List;
+
+/**
+ * Host test of {@link BrokerCodec} against the Rust side's golden parts
+ * (crates/andruna-ipc/tests/golden/v1-broker.txt): each part is decoded
+ * and written again byte for byte. Run by {@code python
+ * java/services/build.py --test} with the host JDK; exits 1 on a failure.
+ */
+public final class BrokerCodecTest {
+    private static int sFailures;
+
+    private static void check(boolean ok, String what) {
+        if (!ok) {
+            sFailures++;
+            System.out.println("FAIL " + what);
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        Path golden = Path.of(args[0]);
+        HexFormat hex = HexFormat.of();
+        int n = 0;
+        for (String line : Files.readAllLines(golden, StandardCharsets.UTF_8)) {
+            if (line.isBlank() || line.startsWith("#")) {
+                continue;
+            }
+            String[] w = line.trim().split(" ");
+            String name = w[0];
+            long seq = Long.parseLong(w[1]);
+            byte[] part = hex.parseHex(w[2]);
+            BrokerCodec.Message m = new BrokerCodec.Assembler().push(part, part.length);
+            check(m != null && m.seq == seq, name + ": decoded with seq " + seq);
+            List<byte[]> again = BrokerCodec.parts(m.kind, seq, BrokerCodec.body(m));
+            check(again.size() == 1 && hex.formatHex(again.get(0)).equals(w[2]),
+                    name + ": written again as " + hex.formatHex(again.get(0)));
+            n++;
+            if (name.equals("reply.clip")) {
+                BrokerCodec.Clip c = m.clip;
+                check(c.label.equals("קישור") && c.sensitive
+                        && c.timestampMs == 1_795_000_000_000L
+                        && c.items.get(0).text.equals("שלום world")
+                        && c.items.get(1).image.bytes.length == 4, name + ": fields");
+            }
+            if (name.equals("reply.handle")) {
+                check(m.handle == 0x1A4 && m.size == 12, name + ": fields");
+            }
+            if (name.equals("reply.docs")) {
+                check(m.docs.size() == 2 && m.docs.get(1).lastModifiedMs == -1
+                        && m.docs.get(1).mimeType.equals(BrokerCodec.MIME_DIR), name + ": fields");
+            }
+            if (name.equals("notice.clip_changed")) {
+                check(m.callers.size() == 2 && m.callers.get(1).uid == 10_050, name + ": fields");
+            }
+            if (name.equals("reply.error")) {
+                check(m.errorCode == BrokerCodec.E_DENIED, name + ": fields");
+            }
+        }
+        check(n >= 25, "the golden file has every message (" + n + ")");
+
+        // A long clip is split into parts of at most PART_BODY bytes and
+        // joined again; a part of another message in between is refused.
+        BrokerCodec.Message big = new BrokerCodec.Message();
+        big.kind = BrokerCodec.CLIP;
+        big.clip = new BrokerCodec.Clip();
+        BrokerCodec.ClipItem it = new BrokerCodec.ClipItem();
+        it.text = "א".repeat(100_000);
+        big.clip.items.add(it);
+        List<byte[]> parts = BrokerCodec.parts(big.kind, 3, BrokerCodec.body(big));
+        check(parts.size() == 4, "100000 alefs in 4 parts (" + parts.size() + ")");
+        BrokerCodec.Assembler a = new BrokerCodec.Assembler();
+        BrokerCodec.Message got = null;
+        for (byte[] p : parts) {
+            check(p.length <= BrokerCodec.PART_HEADER + BrokerCodec.PART_BODY, "part size");
+            got = a.push(p, p.length);
+        }
+        check(got != null && got.clip.items.get(0).text.equals(it.text), "joined");
+        a = new BrokerCodec.Assembler();
+        a.push(parts.get(0), parts.get(0).length);
+        byte[] other = BrokerCodec.parts(BrokerCodec.DONE, 4, new byte[0]).get(0);
+        try {
+            a.push(other, other.length);
+            check(false, "interleaved parts refused");
+        } catch (BrokerCodec.DecodeException expected) {
+        }
+        // Truncated and trailing bytes.
+        byte[] trunc = hex.parseHex("0100860301000000000500");
+        try {
+            new BrokerCodec.Assembler().push(trunc, trunc.length);
+            check(false, "truncated docs refused");
+        } catch (BrokerCodec.DecodeException expected) {
+        }
+        byte[] trailing = hex.parseHex("01008103010000000000");
+        try {
+            new BrokerCodec.Assembler().push(trailing, trailing.length);
+            check(false, "trailing byte refused");
+        } catch (BrokerCodec.DecodeException expected) {
+        }
+
+        System.out.println(sFailures == 0 ? "broker codec: " + n + " golden parts, all passed"
+                : "broker codec: " + sFailures + " failures");
+        System.exit(sFailures == 0 ? 0 : 1);
+    }
+}

@@ -1,12 +1,15 @@
 # Phase 4: clipboard and file pickers
 
 Phase 4 asks for the clipboard (D-18) and file pickers (Storage Access
-Framework, brokered by sysd, 04-security.md). This track implements
-sysd's side, the manager's side and the protocol the system server
-will use; the Java services wait for the framework build (ADR 0051).
-Decisions: [ADR 0073](../../decisions/0073-clipboard-brokered-by-sysd.md)
+Framework, brokered by sysd, 04-security.md). sysd's side, the manager's side and the protocol came first (main);
+branch `p3-input-java` adds the system server's Java side. Decisions:
+[ADR 0073](../../decisions/0073-clipboard-brokered-by-sysd.md)
 (clipboard), [ADR 0074](../../decisions/0074-document-grants-by-handle.md)
-(document grants).
+(document grants), [ADR 0089](../../decisions/0089-handles-adopted-by-path.md)
+(handles in the system server, the broker channel at start),
+[ADR 0090](../../decisions/0090-java-brokered-services-and-pickers.md)
+(the Java services, the picker without an activity). 0089 and 0090 are
+proposed.
 
 ## What runs where
 
@@ -75,6 +78,22 @@ Errors map to exceptions: Denied to `SecurityException`, NotFound to
 `FileNotFoundException`, Invalid to `IllegalArgumentException`, Io to
 `IOException`, Unsupported to `UnsupportedOperationException`.
 
+## The Java side (java/services)
+
+| Class | What it does |
+| --- | --- |
+| `Broker` | The channel: opened from `broker <handle>` on the control channel (`/dev/andruna-handle/<handle>`, ADR 0089); calls by any Binder thread, one writer, replies matched by `seq` on a reader thread, notices to a listener; error replies become the exceptions of the table below; `adopt` opens a reply's handle with the access of the caller's mode as a `ParcelFileDescriptor`; `caller` checks the claimed package against the packages sysd announced for the Binder caller's uid |
+| `BrokerCodec` | The messages, written and read as `crates/andruna-ipc/src/broker.rs` does (plain Java) |
+| `ClipboardService` | `clipboard`: setPrimaryClip, setPrimaryClipAsPackage, clearPrimaryClip, getPrimaryClip, getPrimaryClipDescription, hasPrimaryClip, hasClipboardText, add/removePrimaryClipChangedListener, getPrimaryClipSource (null), areClipboardAccessNotificationsEnabledForUser (false); a refused or failed call is an empty clipboard |
+| `BrokerProvider` | `org.andruna.documents` and `org.andruna.clipboard` as `IContentProvider`s from the activity manager's `getContentProvider`: openFile, openAssetFile, openTypedAssetFile, getType (DocQuery), getTypeAsync, getStreamTypes, `call` createDocument and deleteDocument; `query` and the rest throw `UnsupportedOperationException` and are counted (no `CursorWindow` natives) |
+| `Pickers` | `startActivity` with ACTION_OPEN_DOCUMENT, ACTION_GET_CONTENT, ACTION_CREATE_DOCUMENT, ACTION_OPEN_DOCUMENT_TREE: DocPick on a thread, then an `ActivityResultItem` to the calling activity (onPause, onActivityResult, onResume) |
+| `UriGrantsManagerService` | `uri_grants`: takePersistableUriPermission and releasePersistableUriPermission (DocPersist, documents authority only; others `SecurityException` as Android answers without a grant), getUriPermissions (DocPersisted, for `getPersistedUriPermissions`) |
+| `ActivityTaskManagerService.startActivity` | the pickers; other intents `START_INTENT_NOT_RESOLVED` (ActivityNotFoundException), counted |
+
+sysd (`Supervisor::connect_broker`) makes the pipe pair when it starts
+the system server, serves its end with the system server's process as
+the peer handles are duplicated into, duplicates the other end into the
+process and sends `broker <value>` before waiting for `ready`.
 ## Verification
 
 | What | How | Result |
@@ -88,6 +107,11 @@ Errors map to exceptions: Denied to `SecurityException`, NotFound to
 | Manager codec | `ui/tests`: golden payloads (`v1-dialogs.txt`) both ways, the pump's picker path with FakeSysd | passes |
 | Windows file dialog | `ui/tests` `WindowsFileDialogTests`: open in Hebrew (title and button checked), a file typed and chosen; save with the default extension; cancellation | passes (needs an unlocked desktop) |
 | Whole path | `ui/tests` `RealSysdPickerTests`: the real `andruna-sysd.exe --test-dialogs`, a picker requested on the pipe, shown by the pump as the Windows file dialog, chosen, granted, content URI returned | passes |
+| Java codec | `python java/services/build.py --test` (host JDK; CI rust x64 job): the 25 golden parts of `crates/andruna-ipc/tests/golden/v1-broker.txt` (`cargo test -p andruna-ipc --test golden_broker` writes and checks them) decoded and written again byte for byte, a 100 000-letter Hebrew clip split into 4 parts and joined, interleaved parts, truncated and trailing bytes refused | passes |
+| Handles in the system server | `cargo test -p andruna-lx --lib handles`: a file handle opened as `/dev/andruna-handle/<v>` read (Hebrew) and written, closed with its descriptor; a read-only open refuses writes; a seqpacket pipe end becomes a socket (messages both ways); a process handle refused (ENXIO), a bad name ENOENT | passes |
+| The system server with sysd | `cargo test -p andruna-sysd --test clipboard_files` with the framework of farm run 46287055300 and andruna-services.jar staged (local, x64): the system server starts with `clipboard`, `uri_grants` and the providers registered (ready 583 / 669 ms), sysd's log shows `broker_channel` and the system server's `@andruna broker connected` (`broker_connected`) | passes; the app then ends in `bindApplication` (`Canvas.nSetCompatibilityVersion`: no graphics natives without the hwui stage, and with another branch's hwui stage HWUI's registration aborts), so the app-level steps are not reached |
+| Java services compile | `python java/services/build.py` against the farm's `framework-classes.jar` (javac, d8) | passes |
+| From an app | `cargo test -p andruna-sysd --test clipboard_files`: `clipfiles.apk` installs (`clipfiles_apk_installs`); the end-to-end test (copy and paste Hebrew through ClipboardManager, ACTION_OPEN_DOCUMENT answered through the dialog queue, the document read through the ContentResolver) needs the framework to reach onResume | install passes; end to end not run yet (skipped: the framework is not staged here, and activities do not reach onResume on the framework build yet, docs/plan/phase2/headless-activity.md) |
 | Screenshots | `ANDRUNA_SCREENSHOTS=<dir> dotnet test --filter WindowsFileDialogTests.Screenshots`: open, save and folder pickers in Hebrew and English | taken (`scratch/p4-clipboard-files/screenshots`, not committed) |
 
 The dialog's own controls follow the Windows display language; the
@@ -97,12 +121,13 @@ Windows itself.
 
 ## Not done
 
-- The Java services: `clipboard`, the documents provider, the picker
-  activity, and adopting a Windows handle as a descriptor in the system
-  server (framework build, after ADR 0051 lands).
-- Starting the broker channel with the system server (`Supervisor::broker`
-  and `Broker::serve` are ready; the system server's start-up is on the
-  framework branch).
+- The end-to-end run from an app (above): it waits for activities to
+  reach onResume on the framework build.
+- Images an app copies are sent as their URI; reading them as the app
+  (its `ContentResolver`) needs a context of the caller in the system
+  server.
+- Document queries (`query`, so `DocumentFile` names and sizes) need the
+  `CursorWindow` natives; `queryRoots` and `queryChildDocuments` with them.
 - "Pasted from" notice (Android 12), the IME exception to the focus
   rule, RTF, Explorer file lists on the clipboard.
 - MediaStore, `ACTION_GET_CONTENT` with read-only grants, rename and

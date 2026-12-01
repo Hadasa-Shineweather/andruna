@@ -430,3 +430,309 @@ fn framework_basics_ahead_of_time_with_the_framework_boot_image() {
         "Handler.dispatchMessage runs from {code}"
     );
 }
+
+/// The framework's input path in an app process (ADR 0053): the test is the
+/// input dispatcher (the compositor's `InputChannelPublisher` on one end of a
+/// sequenced-packet pipe), and `FrameworkInput` (tests/framework) wraps the
+/// other end, passed as a handle (`--adopt-handles`, ADR 0089), in an
+/// `InputChannel` and consumes it with the framework's `InputEventReceiver`
+/// (android_view_InputEventReceiver on libinput). Focus, keys, touch and
+/// mouse events arrive as KeyEvent and MotionEvent objects and every event
+/// is finished. With libhwui's natives the events also reach a Button
+/// (CLICK) and an EditText takes Hebrew text through its InputConnection
+/// (TEXT); `ANDRUNA_REQUIRE_VIEWS=1` makes their absence a failure.
+#[test]
+fn framework_input_events_reach_the_receiver() {
+    use andruna_compositor::android::{key, keycode, motion, source};
+    use andruna_compositor::clock;
+    use andruna_compositor::input::{
+        InputEvent, KeyEvent, MotionEvent, MotionSample, PointerCoords, PointerProperties, device,
+    };
+    use andruna_compositor::input_channel::{InputChannelPublisher, Reply};
+    use std::io::{BufRead, BufReader};
+    use std::os::windows::io::AsRawHandle;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let Some((root, basics)) = framework_inputs() else {
+        return;
+    };
+    let dex = basics.with_file_name("frameworkinput.dex");
+    if !dex.is_file() {
+        assert!(
+            std::env::var_os("ANDRUNA_REQUIRE_FRAMEWORK").is_none(),
+            "{} is missing; run tests/framework/build.py",
+            dex.display()
+        );
+        eprintln!("skipped: {} is not built", dex.display());
+        return;
+    }
+    let data = scratch("framework-input");
+    let pipe = format!(
+        r"\\.\pipe\andruna-app-framework-input-{}",
+        std::process::id()
+    );
+    let _broker = andruna_binder::host::Server::start(&pipe, Box::new(|_pid| Some(10_000)))
+        .expect("binder broker");
+    let (disp, app) = andruna_seqpacket::SeqPacket::pair().unwrap();
+    let inherit = app.inheritable_handle().unwrap();
+    drop(app);
+    let (wake_tx, wake_rx) = mpsc::channel::<()>();
+    let wake = Mutex::new(wake_tx);
+    let mut p = InputChannelPublisher::new(
+        disp,
+        Some(Box::new(move || {
+            let _ = wake.lock().unwrap().send(());
+        })),
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_andruna-app"))
+        .arg("--art-root")
+        .arg(&root)
+        .arg("--data")
+        .arg(&data)
+        .args(["--framework", "--adopt-handles", "--classpath"])
+        .arg(&dex)
+        .arg("FrameworkInput")
+        .arg((inherit.as_raw_handle() as usize).to_string())
+        .env("ANDRUNA_BINDER_PIPE", &pipe)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .spawn()
+        .expect("spawn andruna-app");
+    drop(inherit);
+    struct Kill(std::process::Child);
+    impl Drop for Kill {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+        }
+    }
+    let stdout = child.stdout.take().unwrap();
+    let mut child = Kill(child);
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for l in BufReader::new(stdout).lines().map_while(Result::ok) {
+            eprintln!("app: {l}");
+            if tx.send(l).is_err() {
+                break;
+            }
+        }
+    });
+    // The next line starting with `prefix`; other lines are skipped.
+    let expect = |prefix: &str| -> String {
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            let l = rx
+                .recv_timeout(left)
+                .unwrap_or_else(|_| panic!("no {prefix} line from FrameworkInput"));
+            if l.starts_with(prefix) {
+                return l;
+            }
+        }
+    };
+    let views = expect("VIEWS");
+    let have_views = !views.starts_with("VIEWS unavailable");
+    if !have_views {
+        assert!(
+            std::env::var_os("ANDRUNA_REQUIRE_VIEWS").is_none(),
+            "the widgets could not be made: {views}"
+        );
+    }
+    let ready = expect("READY");
+    assert_eq!(ready, "READY framework-input-test");
+    if have_views {
+        let text = expect("TEXT");
+        assert_eq!(
+            text, "TEXT \u{5e9}\u{5dc}\u{5d5}\u{5dd} inputType=0x1",
+            "Hebrew committed into the EditText"
+        );
+    }
+
+    let mut finished = 0usize;
+    let mut latencies: Vec<i64> = Vec::new();
+    let mut wait_finished = |p: &mut InputChannelPublisher, want: usize| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while finished < want {
+            let _ = wake_rx.recv_timeout(Duration::from_millis(50));
+            for r in p.take_replies() {
+                if let Reply::Finished { latency_ns, .. } = r {
+                    finished += 1;
+                    latencies.push(latency_ns);
+                }
+            }
+            assert!(Instant::now() < end, "{finished} of {want} events finished");
+        }
+    };
+    let now = clock::uptime_ns;
+    let k = |action: i32, code: i32, scan: i32, t: i64| {
+        InputEvent::Key(KeyEvent {
+            device_id: device::KEYBOARD,
+            source: source::KEYBOARD,
+            action,
+            flags: 0,
+            key_code: code,
+            scan_code: scan,
+            meta_state: 0,
+            repeat_count: 0,
+            down_time_ns: t,
+            event_time_ns: t,
+        })
+    };
+    let m = |dev: i32, src: u32, tool: i32, action: i32, t: i64, x: f32, y: f32| {
+        InputEvent::Motion(MotionEvent {
+            device_id: dev,
+            source: src,
+            action,
+            action_button: 0,
+            flags: 0,
+            meta_state: 0,
+            button_state: 0,
+            classification: 0,
+            down_time_ns: t,
+            raw_offset: (100.0, 50.0),
+            pointers: vec![PointerProperties {
+                id: 0,
+                tool_type: tool,
+            }],
+            samples: vec![MotionSample {
+                event_time_ns: t,
+                coords: vec![PointerCoords::xy(x, y).with(motion::AXIS_PRESSURE, 1.0)],
+            }],
+        })
+    };
+
+    p.publish(&InputEvent::Focus { has_focus: true }, now())
+        .unwrap();
+    assert_eq!(expect("FOCUS"), "FOCUS 1");
+    wait_finished(&mut p, 1);
+
+    let t = now();
+    p.publish(&k(key::ACTION_DOWN, keycode::A, 30, t), t)
+        .unwrap();
+    assert_eq!(expect("KEY"), "KEY 0 KEYCODE_A 30 0 0 1 0x101");
+    p.publish(&k(key::ACTION_UP, keycode::A, 30, t + 1_000_000), now())
+        .unwrap();
+    assert_eq!(expect("KEY"), "KEY 1 KEYCODE_A 30 0 0 1 0x101");
+    wait_finished(&mut p, 3);
+
+    // A tap in the middle of the button (the first 400x200 of the layout).
+    let t = now();
+    let tap = |a, t| {
+        m(
+            device::TOUCHSCREEN,
+            source::TOUCHSCREEN,
+            motion::TOOL_TYPE_FINGER,
+            a,
+            t,
+            200.0,
+            100.0,
+        )
+    };
+    p.publish(&tap(motion::ACTION_DOWN, t), t).unwrap();
+    assert_eq!(
+        expect("MOTION"),
+        "MOTION 0 1 200.0 100.0 300.0 150.0 0 0x1002 0 1"
+    );
+    p.publish(&tap(motion::ACTION_UP, t), now()).unwrap();
+    assert_eq!(
+        expect("MOTION"),
+        "MOTION 1 1 200.0 100.0 300.0 150.0 0 0x1002 0 1"
+    );
+    if have_views {
+        assert_eq!(expect("CLICK"), "CLICK button");
+    }
+    wait_finished(&mut p, 5);
+
+    // The mouse hovering over the text field.
+    let t = now();
+    p.publish(
+        &m(
+            device::MOUSE,
+            source::MOUSE,
+            motion::TOOL_TYPE_MOUSE,
+            motion::ACTION_HOVER_MOVE,
+            t,
+            150.0,
+            300.0,
+        ),
+        t,
+    )
+    .unwrap();
+    assert_eq!(
+        expect("MOTION"),
+        "MOTION 7 1 150.0 300.0 250.0 350.0 0 0x2002 0 3"
+    );
+    wait_finished(&mut p, 6);
+
+    // Escape ends the program.
+    let t = now();
+    p.publish(&k(key::ACTION_DOWN, keycode::ESCAPE, 1, t), t)
+        .unwrap();
+    p.publish(&k(key::ACTION_UP, keycode::ESCAPE, 1, t + 1_000_000), now())
+        .unwrap();
+    expect("DONE");
+    let status = child.0.wait().unwrap();
+    assert_eq!(status.code(), Some(0));
+    latencies.sort_unstable();
+    println!(
+        "framework input: {} events finished, publish to finished median {:.1} us, max {:.1} us",
+        latencies.len(),
+        latencies[latencies.len() / 2] as f64 / 1000.0,
+        latencies[latencies.len() - 1] as f64 / 1000.0
+    );
+}
+
+/// A framework test program of `tests/framework/build.py` (next to
+/// `frameworkbasics.dex`) and the ART root, or None (skipped).
+fn framework_program(dex: &str) -> Option<(PathBuf, PathBuf)> {
+    let (root, basics) = framework_inputs()?;
+    let d = basics.with_file_name(dex);
+    if d.is_file() {
+        return Some((root, d));
+    }
+    if std::env::var_os("ANDRUNA_REQUIRE_FRAMEWORK").is_some() {
+        panic!("{} is missing; run tests/framework/build.py", d.display());
+    }
+    eprintln!("skipped: {} is not built", d.display());
+    None
+}
+
+/// The system server's configuration change decisions (ADR 0088) on the
+/// framework's Configuration, ActivityInfo and SizeConfigurationBuckets.
+#[test]
+fn framework_configuration_changes_decide_relaunch_or_on_configuration_changed() {
+    let Some((root, dex)) = framework_program("configchangescheck.dex") else {
+        return;
+    };
+    let data = scratch("config-changes");
+    let d = dex.display().to_string();
+    let pipe = format!(
+        r"\\.\pipe\andruna-app-config-changes-test-{}",
+        std::process::id()
+    );
+    let _broker = andruna_binder::host::Server::start(&pipe, Box::new(|_pid| Some(10_000)))
+        .expect("binder broker");
+    let o = app_env(
+        &root,
+        &data,
+        &["--framework", "--classpath", &d, "ConfigChangesCheck"],
+        &[("ANDRUNA_BINDER_PIPE", &pipe)],
+    );
+    for check in [
+        "task configuration over the display's",
+        "same configuration: nothing",
+        "window moved: new configuration, no relaunch",
+        "resized to portrait without configChanges: relaunch",
+        "resized to portrait with configChanges: onConfigurationChanged",
+        "size change within the app's buckets: no relaunch",
+        "size change across the app's buckets: relaunch",
+        "monitor with another density: relaunch for density",
+        "monitor with another density, configChanges density: onConfigurationChanged",
+        "non-resizable activity in its fixed size: no relaunch",
+    ] {
+        assert!(o.stdout.contains(&format!("PASS {check}")), "{check}");
+    }
+    assert!(o.stdout.contains("ALL PASSED"));
+    assert_eq!(o.code, 0);
+}

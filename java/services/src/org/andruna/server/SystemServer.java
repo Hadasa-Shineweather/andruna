@@ -34,7 +34,7 @@ public final class SystemServer {
             throw new IllegalStateException("sysd sent no display line");
         }
         Packages packages = new Packages(control);
-        ActivityTaskManagerService atm = new ActivityTaskManagerService(display);
+        ActivityTaskManagerService atm = new ActivityTaskManagerService(control);
         Map<String, Binder> s = new LinkedHashMap<>();
         s.put(PackageManagerService.NAME, new PackageManagerService(packages, control));
         s.put(PermissionManagerService.NAME, new PermissionManagerService(packages));
@@ -42,12 +42,18 @@ public final class SystemServer {
         s.put(UserManagerService.NAME, new UserManagerService());
         s.put(ContentService.NAME, new ContentService());
         s.put(StorageManagerService.NAME, new StorageManagerService(packages));
-        s.put(DisplayManagerService.NAME, new DisplayManagerService(display));
+        s.put(DisplayManagerService.NAME, new DisplayManagerService(control));
         s.put(WindowManagerService.NAME, new WindowManagerService(display));
         s.put(InputMethodManagerService.NAME, new InputMethodManagerService());
+        s.put(ClipboardService.NAME, new ClipboardService(control));
+        s.put(UriGrantsManagerService.NAME, new UriGrantsManagerService(control));
+        atm.setPickers(new Pickers(control, atm));
         s.put(ActivityTaskManagerService.NAME, atm);
-        s.put(ActivityManagerService.NAME,
-                new ActivityManagerService(control, packages, atm, new SettingsProvider()));
+        ActivityManagerService am =
+                new ActivityManagerService(control, packages, atm, new SettingsProvider());
+        am.addProvider(new BrokerProvider(BrokerCodec.DOCUMENTS_AUTHORITY, control));
+        am.addProvider(new BrokerProvider(BrokerCodec.CLIPBOARD_AUTHORITY, control));
+        s.put(ActivityManagerService.NAME, am);
         return s;
     }
 

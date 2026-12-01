@@ -4,37 +4,82 @@ import android.app.WindowConfiguration;
 import android.content.res.Configuration;
 import android.graphics.Rect;
 import android.hardware.OverlayProperties;
+import android.hardware.display.DisplayManagerGlobal;
 import android.hardware.display.IDisplayManager;
 import android.hardware.display.IDisplayManagerCallback;
+import android.os.Binder;
+import android.os.IBinder;
 import android.os.LocaleList;
 import android.os.Parcel;
 import android.os.RemoteException;
+import android.util.Slog;
 import android.view.Display;
 import android.view.DisplayInfo;
 import android.view.Surface;
 
 import org.andruna.server.gen.UnsupportedIDisplayManager;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
- * {@code display}: one display, the PC's primary monitor as sysd measured it
- * (size in pixels, effective DPI, refresh rate). It is display 0, the
- * default display, always on.
+ * {@code display}: display 0, the default display, always on. For an app it
+ * is the monitor its task window is on (size in pixels, density from the
+ * effective DPI per ADR 0031, refresh rate; ADR 0088); for a process
+ * without a task window, the PC's primary monitor. No HDR and no wide
+ * color gamut are reported. When an app's task window moves to another
+ * monitor, its callbacks get {@code EVENT_DISPLAY_BASIC_CHANGED} (and
+ * {@code EVENT_DISPLAY_REFRESH_RATE_CHANGED} when the rate differs), as
+ * DisplayManagerService delivers them.
  *
  * <p>Implemented: getDisplayInfo, getDisplayIds, registerCallback,
- * registerCallbackWithEventMask (callbacks are kept; the display does not
- * change yet), getPreferredWideGamutColorSpaceId (sRGB: no wide color gamut
- * is reported), getOverlaySupport (none). Other methods: Android's
- * unsupported path.
+ * registerCallbackWithEventMask, getPreferredWideGamutColorSpaceId (sRGB:
+ * no wide color gamut is reported), getOverlaySupport (none). Other
+ * methods: Android's unsupported path.
  */
-public final class DisplayManagerService extends UnsupportedIDisplayManager {
+public final class DisplayManagerService extends UnsupportedIDisplayManager
+        implements Control.TaskListener {
     public static final String NAME = "display";
-    private final Control.DisplaySpec mSpec;
+    private static final String TAG = "AndrunaDisplay";
+    /** registerCallback's events (DisplayManagerService's default mask). */
+    private static final long DEFAULT_EVENTS = DisplayManagerGlobal.INTERNAL_EVENT_FLAG_DISPLAY_ADDED
+            | DisplayManagerGlobal.INTERNAL_EVENT_FLAG_DISPLAY_BASIC_CHANGED
+            | DisplayManagerGlobal.INTERNAL_EVENT_FLAG_DISPLAY_REMOVED;
+
+    private final Control mControl;
     private final Coverage mCoverage;
 
-    public DisplayManagerService(Control.DisplaySpec spec) {
+    /** A registered callback and whose it is. */
+    private static final class Callback implements IBinder.DeathRecipient {
+        final IDisplayManagerCallback callback;
+        final int uid;
+        final long events;
+        final List<Callback> owner;
+
+        Callback(IDisplayManagerCallback callback, int uid, long events, List<Callback> owner) {
+            this.callback = callback;
+            this.uid = uid;
+            this.events = events;
+            this.owner = owner;
+        }
+
+        @Override
+        public void binderDied() {
+            synchronized (owner) {
+                owner.remove(this);
+            }
+        }
+    }
+
+    private final List<Callback> mCallbacks = new ArrayList<>();
+    /** The display each app was last told about, by package. */
+    private final java.util.Map<String, Control.DisplaySpec> mLast = new java.util.HashMap<>();
+
+    public DisplayManagerService(Control control) {
         super(Permissions.Enforcer.INSTANCE);
-        mSpec = spec;
+        mControl = control;
         mCoverage = new Coverage(NAME, getClass(), IDisplayManager.Stub.class);
+        control.addTaskListener(this);
     }
 
     public Coverage coverage() {
@@ -48,6 +93,17 @@ public final class DisplayManagerService extends UnsupportedIDisplayManager {
             return false;
         }
         return super.onTransact(code, data, reply, flags);
+    }
+
+    /** The package of {@code uid}, or null (the system, unknown uids). */
+    private String packageOf(int uid) {
+        List<Control.Pkg> p = mControl.packagesForUid(uid);
+        return p.isEmpty() ? null : p.get(0).name;
+    }
+
+    /** The display {@code uid}'s windows are on. */
+    Control.DisplaySpec displayOf(int uid) {
+        return mControl.displayFor(packageOf(uid));
     }
 
     /** The display's DisplayInfo. */
@@ -71,18 +127,23 @@ public final class DisplayManagerService extends UnsupportedIDisplayManager {
         d.largestNominalAppWidth = large;
         d.largestNominalAppHeight = large;
         d.rotation = Surface.ROTATION_0;
+        // One mode, the monitor's current one; its id is the one the
+        // display event channel's mode changes carry (ADR 0087).
         Display.Mode mode = new Display.Mode(1, s.width, s.height, s.refreshRate);
         d.modeId = 1;
+        d.renderFrameRate = s.refreshRate;
         d.defaultModeId = 1;
         d.userPreferredModeId = 1;
         d.supportedModes = new Display.Mode[] {mode};
         d.supportedRefreshRates = new float[] {s.refreshRate};
-        d.renderFrameRate = s.refreshRate;
         d.colorMode = Display.COLOR_MODE_DEFAULT;
         d.supportedColorModes = new int[] {Display.COLOR_MODE_DEFAULT};
-        d.logicalDensityDpi = s.dpi;
-        d.physicalXDpi = s.dpi;
-        d.physicalYDpi = s.dpi;
+        // No HDR: Display.getHdrCapabilities reports none.
+        d.hdrCapabilities = null;
+        int density = s.densityDpi();
+        d.logicalDensityDpi = density;
+        d.physicalXDpi = density;
+        d.physicalYDpi = density;
         d.appVsyncOffsetNanos = 0;
         d.presentationDeadlineNanos = (long) (1_000_000_000L / Math.max(1f, s.refreshRate));
         d.state = Display.STATE_ON;
@@ -102,12 +163,12 @@ public final class DisplayManagerService extends UnsupportedIDisplayManager {
         Configuration c = new Configuration();
         c.setToDefaults();
         c.setLocales(LocaleList.getDefault());
-        c.densityDpi = s.dpi;
-        float scale = s.dpi / (float) android.util.DisplayMetrics.DENSITY_DEFAULT;
-        c.screenWidthDp = (int) (s.width / scale);
-        c.screenHeightDp = (int) (s.height / scale);
+        c.densityDpi = s.densityDpi();
+        float scale = c.densityDpi / (float) android.util.DisplayMetrics.DENSITY_DEFAULT;
+        c.screenWidthDp = (int) (s.width / scale + 0.5f);
+        c.screenHeightDp = (int) (s.height / scale + 0.5f);
         c.smallestScreenWidthDp = Math.min(c.screenWidthDp, c.screenHeightDp);
-        c.orientation = s.width >= s.height ? Configuration.ORIENTATION_LANDSCAPE
+        c.orientation = s.width > s.height ? Configuration.ORIENTATION_LANDSCAPE
                 : Configuration.ORIENTATION_PORTRAIT;
         int size = c.smallestScreenWidthDp >= 720 ? Configuration.SCREENLAYOUT_SIZE_XLARGE
                 : c.smallestScreenWidthDp >= 600 ? Configuration.SCREENLAYOUT_SIZE_LARGE
@@ -115,7 +176,8 @@ public final class DisplayManagerService extends UnsupportedIDisplayManager {
         c.screenLayout = size | Configuration.SCREENLAYOUT_LONG_NO
                 | Configuration.SCREENLAYOUT_LAYOUTDIR_LTR;
         c.uiMode = Configuration.UI_MODE_TYPE_NORMAL | Configuration.UI_MODE_NIGHT_NO;
-        // A PC has a keyboard; touch and navigation are not known here.
+        // A PC has a keyboard; touch and navigation come with the task
+        // window's configuration (ADR 0031).
         c.keyboard = Configuration.KEYBOARD_QWERTY;
         c.keyboardHidden = Configuration.KEYBOARDHIDDEN_NO;
         c.hardKeyboardHidden = Configuration.HARDKEYBOARDHIDDEN_NO;
@@ -131,7 +193,10 @@ public final class DisplayManagerService extends UnsupportedIDisplayManager {
 
     @Override
     public DisplayInfo getDisplayInfo(int displayId) {
-        return displayId == Display.DEFAULT_DISPLAY ? info(mSpec) : null;
+        if (displayId != Display.DEFAULT_DISPLAY) {
+            return null;
+        }
+        return info(displayOf(Binder.getCallingUid()));
     }
 
     @Override
@@ -141,12 +206,71 @@ public final class DisplayManagerService extends UnsupportedIDisplayManager {
 
     @Override
     public void registerCallback(IDisplayManagerCallback callback) {
-        // The display does not change yet; nothing to deliver.
+        registerCallbackWithEventMask(callback, DEFAULT_EVENTS);
     }
 
     @Override
     public void registerCallbackWithEventMask(IDisplayManagerCallback callback, long eventsMask) {
-        // As registerCallback.
+        if (callback == null) {
+            return;
+        }
+        Callback c = new Callback(callback, Binder.getCallingUid(), eventsMask, mCallbacks);
+        try {
+            callback.asBinder().linkToDeath(c, 0);
+        } catch (RemoteException e) {
+            return; // already dead
+        }
+        synchronized (mCallbacks) {
+            mCallbacks.add(c);
+        }
+    }
+
+    @Override
+    public void onTaskDisplay(String packageName, Control.DisplaySpec display) {
+        // The new monitor of one app's task window: only that app's
+        // callbacks hear about it (other apps' display 0 is unchanged).
+        int uid = -1;
+        Control.Pkg p = mControl.pkg(packageName);
+        if (p != null) {
+            uid = p.uid;
+        }
+        Control.DisplaySpec old;
+        synchronized (mLast) {
+            old = mLast.put(packageName, display);
+        }
+        if (display.sameAs(old)) {
+            return;
+        }
+        boolean rate = old == null || Float.compare(old.refreshRate, display.refreshRate) != 0;
+        List<Callback> targets = new ArrayList<>();
+        synchronized (mCallbacks) {
+            for (Callback c : mCallbacks) {
+                if (c.uid == uid) {
+                    targets.add(c);
+                }
+            }
+        }
+        for (Callback c : targets) {
+            try {
+                if ((c.events & DisplayManagerGlobal.INTERNAL_EVENT_FLAG_DISPLAY_BASIC_CHANGED) != 0) {
+                    c.callback.onDisplayEvent(Display.DEFAULT_DISPLAY,
+                            DisplayManagerGlobal.EVENT_DISPLAY_BASIC_CHANGED);
+                }
+                if (rate && (c.events
+                        & DisplayManagerGlobal.INTERNAL_EVENT_FLAG_DISPLAY_REFRESH_RATE) != 0) {
+                    c.callback.onDisplayEvent(Display.DEFAULT_DISPLAY,
+                            DisplayManagerGlobal.EVENT_DISPLAY_REFRESH_RATE_CHANGED);
+                }
+            } catch (RemoteException e) {
+                Slog.w(TAG, "display callback of uid " + c.uid + " failed", e);
+            }
+        }
+        Slog.i(TAG, packageName + " is on " + display + " (" + targets.size() + " callbacks)");
+    }
+
+    @Override
+    public void onTaskConfig(String packageName, TaskConfig config) {
+        // Configurations are the activity manager's.
     }
 
     @Override

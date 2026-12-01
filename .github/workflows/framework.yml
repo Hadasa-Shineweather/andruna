@@ -6,9 +6,12 @@
 #   framework (the natives staged into the ART root; arm64 is cross-built).
 # test: andruna-app, the boot image extension with the framework's jars,
 #   then the framework tests of andruna-app (Looper, Handler, SystemClock,
-#   Log, SystemProperties, Resources, AOT code from the extension) with
+#   Log, SystemProperties, Resources, AOT code from the extension, the
+#   system server's configuration change decisions) with
 #   ANDRUNA_REQUIRE_FRAMEWORK=1, on windows-latest (x64) and natively on
-#   windows-11-arm (arm64).
+#   windows-11-arm (arm64); then Choreographer frames on the compositor's
+#   display events (docs/plan/phase3/display-config.md), skipped where the
+#   runner's compositor clock does not tick.
 
 name: framework
 
@@ -165,6 +168,19 @@ jobs:
           "``````" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
           if ($code -ne 0) { throw "framework tests failed" }
 
+      - name: Choreographer on the compositor's display events
+        timeout-minutes: 15
+        run: |
+          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
+          cargo test -p andruna-app --release --target ${{ matrix.target }} --test choreographer -- --nocapture --test-threads 1 *>&1 |
+            ForEach-Object { "$_" } | Tee-Object out/framework/choreographer-${{ matrix.arch }}.txt
+          $code = $LASTEXITCODE
+          "``````text" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          Get-Content out/framework/choreographer-${{ matrix.arch }}.txt | Select-String '^test |test result|CHOREO|choreographer:|skipped' |
+            ForEach-Object Line | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          "``````" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          if ($code -ne 0) { throw "choreographer test failed" }
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -172,3 +188,4 @@ jobs:
           path: |
             out/framework/report.json
             out/framework/tests-${{ matrix.arch }}.txt
+            out/framework/choreographer-${{ matrix.arch }}.txt

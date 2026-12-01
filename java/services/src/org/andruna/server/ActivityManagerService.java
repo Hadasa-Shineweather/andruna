@@ -28,6 +28,10 @@ import org.andruna.server.gen.UnsupportedIActivityManager;
 
 import java.io.FileDescriptor;
 import java.io.IOException;
+        BrokerProvider p = mBrokerProviders.get(name);
+        if (p != null) {
+            return p.holder();
+        }
 import java.util.List;
 
 /**
@@ -37,6 +41,10 @@ import java.util.List;
  * and given its activity ({@link ActivityTaskManagerService#launch}).
  *
  * <p>Implemented: attachApplication, finishAttachApplication,
+        BrokerProvider p = mBrokerProviders.get(name);
+        if (p != null) {
+            return p.holder();
+        }
  * getContentProvider (the settings provider and providers app processes
  * published; other authorities have no provider: null, as for an authority
  * nothing provides), publishContentProviders, refContentProvider,
@@ -53,6 +61,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     private final Packages mPackages;
     private final ActivityTaskManagerService mAtm;
     private final SettingsProvider mSettings;
+    private final Map<String, BrokerProvider> mBrokerProviders = new HashMap<>();
     private final Coverage mCoverage;
     private final FileDescriptor mSharedMemoryFd;
     /** Bound applications by start sequence, until finishAttachApplication. */
@@ -88,6 +97,11 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
 
     public Coverage coverage() {
         return mCoverage;
+    }
+
+    /** Serves {@code p} for its authority. */
+    public void addProvider(BrokerProvider p) {
+        mBrokerProviders.put(p.authority(), p);
     }
 
     @Override
@@ -139,7 +153,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                     0 /* debugMode */, false /* enableBinderTracking */,
                     false /* trackAllocation */, false /* restrictedBackupMode */,
                     false /* persistent */,
-                    DisplayManagerService.configuration(mControl.display()),
+                    DisplayManagerService.configuration(mControl.displayFor(l.packageName)),
                     CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO, null /* services */,
                     new Bundle() /* coreSettings */, Build.UNKNOWN /* buildSerial */,
                     null /* autofillOptions */, null /* contentCaptureOptions */,
@@ -174,6 +188,10 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             String callingPackage, String name, int userId, boolean stable) {
         if (SettingsProvider.AUTHORITY.equals(name)) {
             return mSettings.holder();
+        }
+        BrokerProvider p = mBrokerProviders.get(name);
+        if (p != null) {
+            return p.holder();
         }
         // A provider an app process published (its own process asks its
         // local copy first; another package gets the published binder).

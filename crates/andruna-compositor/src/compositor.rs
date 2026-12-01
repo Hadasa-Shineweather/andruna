@@ -16,6 +16,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
@@ -25,6 +26,7 @@ use crate::clock;
 use crate::config::{
     self, ActivitySpec, CAPTION_HEIGHT_DIP, DeviceTraits, WindowLayout, WindowMetrics,
 };
+use crate::display_event::{Connection as DisplayEventConnection, DisplayEventServer};
 use crate::geom::{Rect, Size};
 use crate::input::kcm::{self, Mods};
 use crate::input::keys::{self, KeyTracker, SCAN_PAUSE, system_back};
@@ -85,11 +87,14 @@ pub enum Event {
         layout: WindowLayout,
         changes: u32,
     },
-    /// The window moved to another display.
+    /// The window moved to another display (also sent for its first
+    /// one): the monitor's size in pixels, its DPI and refresh period.
     Display {
         window: WindowId,
         target: Option<TargetId>,
         dpi: u32,
+        size: Size,
+        refresh_period_ns: Option<i64>,
     },
     /// Input for the window (when no input channel is attached).
     /// `delivered_ns` is when the compositor produced it, on the uptime
@@ -158,6 +163,8 @@ enum Cmd {
     ResizeSurface(WindowId, SurfaceId, u32, u32),
     SetSurfaceOrientation(WindowId, SurfaceId, Option<u32>),
     SetCaptionColor(WindowId, Option<u32>),
+    SetActivity(WindowId, ActivitySpec),
+    SetAppProcess(WindowId, usize),
     SetTitle(WindowId, String),
     FirstFrame(WindowId),
     SetImeCaret(WindowId, Rect),
@@ -334,6 +341,25 @@ impl Compositor {
     }
 
     /// The title bar color (the app's status bar color), or the backdrop.
+    /// The window's activity as its manifest declares it (resizability,
+    /// minimum size, orientation, aspect limits, target SDK; ADR 0031),
+    /// known once the framework parsed the package. A non-resizable
+    /// activity gets its fixed content size (size compatibility mode) and
+    /// a window without a resize border; the window is laid out again,
+    /// which reports a configuration change when one results.
+    pub fn set_activity(&self, w: WindowId, activity: ActivitySpec) -> io::Result<()> {
+        self.send(Cmd::SetActivity(w, activity))
+    }
+
+    /// The window's app process (a handle with `PROCESS_DUP_HANDLE` the
+    /// caller keeps open while the app runs): handles the app asks for on
+    /// the window channel (display event connections, ADR 0087) are
+    /// duplicated into it. Also taken from the first surface or input
+    /// channel offered with a process.
+    pub fn set_app_process(&self, w: WindowId, process: usize) -> io::Result<()> {
+        self.send(Cmd::SetAppProcess(w, process))
+    }
+
     pub fn set_caption_color(&self, w: WindowId, rgb: Option<u32>) -> io::Result<()> {
         self.send(Cmd::SetCaptionColor(w, rgb))
     }
@@ -468,6 +494,12 @@ struct Win {
     watch: Option<EventWatch>,
     /// Surfaces whose producer presented at least once.
     presented: Vec<SurfaceId>,
+    /// The app process (a handle with `PROCESS_DUP_HANDLE` that sysd
+    /// keeps open while the app runs), as given with its first surface or
+    /// input channel; `None`: this process (tests, in-process producers).
+    app_process: Option<usize>,
+    /// The window's display event connections (ADR 0087).
+    display_events: Vec<Arc<DisplayEventConnection>>,
     caption: Option<Caption>,
     /// Small and big icons from [`WindowSpec::icon`], alive as long as the
     /// window.
@@ -482,6 +514,8 @@ struct State {
     events: Sender<Event>,
     traits: DeviceTraits,
     layout_kcm: Option<isize>,
+    /// Display event connections of every window, started with the first.
+    display_events: std::cell::OnceCell<DisplayEventServer>,
 }
 
 thread_local! {
@@ -528,6 +562,7 @@ fn run(rx: Receiver<Cmd>, events: Sender<Event>, ready: Sender<io::Result<(u32, 
             events,
             traits: device_traits(),
             layout_kcm: None,
+            display_events: std::cell::OnceCell::new(),
         })
     });
     win::set_handler(handle_message);
@@ -660,6 +695,47 @@ fn command(c: Cmd) {
                 }
             });
         }
+        Cmd::SetAppProcess(w, process) => {
+            with_window(w, |_, win| win.app_process = Some(process));
+        }
+        Cmd::SetActivity(w, activity) => {
+            let changed = with_window(w, |_, win| {
+                if win.spec.activity == activity {
+                    return None;
+                }
+                let was_resizeable = win.spec.activity.resizeable;
+                let mon = win::monitor_of(win.hwnd);
+                win.fixed_dp = (!activity.resizeable)
+                    .then(|| config::fixed_content_dp(&activity, mon.work.size(), win.dpi));
+                win.spec.activity = activity;
+                Some((
+                    win.hwnd,
+                    was_resizeable,
+                    win.fixed_dp,
+                    win.dpi,
+                    mon.work.size(),
+                ))
+            })
+            .flatten();
+            if let Some((h, was_resizeable, fixed_dp, dpi, work)) = changed {
+                win::set_resizable(h, activity.resizeable);
+                let min = config::min_client_size(&activity, fixed_dp, dpi);
+                MIN_SIZE.with(|m| m.borrow_mut().insert(h.0, min));
+                if was_resizeable != activity.resizeable || !activity.resizeable {
+                    let size = config::initial_client_size(&activity, fixed_dp, work, dpi);
+                    win::set_client_size(h, size);
+                } else {
+                    let now = win::client_size(h);
+                    if now.width < min.width || now.height < min.height {
+                        win::set_client_size(
+                            h,
+                            Size::new(now.width.max(min.width), now.height.max(min.height)),
+                        );
+                    }
+                }
+                relayout(h);
+            }
+        }
         Cmd::SetCaptionColor(w, c) => {
             let h = with_window(w, |s, win| {
                 win.spec.caption_color = c;
@@ -740,13 +816,18 @@ fn command(c: Cmd) {
                     process.map_or_else(current_process, |p| p as *mut core::ffi::c_void),
                     false,
                 )?;
-                let sent = with_window(window, |_, win| match win.publisher.as_ref() {
-                    Some(p) => p
-                        .send_surface(SurfaceMessage::InputChannel {
-                            handle: value as u64,
-                        })
-                        .map_err(|e| io::Error::other(e.to_string())),
-                    None => Err(io::Error::other("the window has no app channel")),
+                let sent = with_window(window, |_, win| {
+                    if process.is_some() {
+                        win.app_process = process;
+                    }
+                    match win.publisher.as_ref() {
+                        Some(p) => p
+                            .send_surface(SurfaceMessage::InputChannel {
+                                handle: value as u64,
+                            })
+                            .map_err(|e| io::Error::other(e.to_string())),
+                        None => Err(io::Error::other("the window has no app channel")),
+                    }
                 })
                 .unwrap_or_else(|| Err(io::Error::other("no such window")));
                 if sent.is_err() && process.is_none() {
@@ -952,6 +1033,8 @@ fn create_window(spec: WindowSpec) -> io::Result<WindowId> {
                 input_channel: None,
                 watch: None,
                 presented: Vec::new(),
+                app_process: None,
+                display_events: Vec::new(),
                 caption: None,
                 _icons: icons,
             },
@@ -1046,6 +1129,10 @@ fn relayout(h: Hwnd) {
             w.dpi = dpi;
             w.monitor = mon.handle;
             let target = vsync::monitor_target(mon.handle);
+            let period = display_period(&s.gfx, target);
+            for c in &w.display_events {
+                c.set_display(target, period);
+            }
             MIN_SIZE.with(|ms| {
                 ms.borrow_mut().insert(
                     h.0,
@@ -1056,6 +1143,8 @@ fn relayout(h: Hwnd) {
                 window: w.id,
                 target,
                 dpi,
+                size: mon.rect.size(),
+                refresh_period_ns: period,
             });
         }
         let buttons_left = win::caption_button_bounds(h)
@@ -1145,6 +1234,9 @@ fn wire_configuration(gfx: &Gfx, l: &WindowLayout, changes: u32) -> WireConfigur
 
 /// Duplicates a surface's handle into the app and sends it.
 fn offer_surface(win: &mut Win, sid: SurfaceId, process: Option<usize>) -> io::Result<()> {
+    if process.is_some() {
+        win.app_process = process;
+    }
     let p = win
         .publisher
         .as_ref()
@@ -1211,16 +1303,71 @@ fn drain_channel(s: &State, w: &mut Win) {
         Err(_) => return,
     };
     for m in msgs {
-        if let SurfaceMessage::Presented {
-            surface,
-            width,
-            height,
-            bottom_up,
-        } = m
-        {
-            presented(s, w, SurfaceId(surface), width, height, bottom_up);
+        match m {
+            SurfaceMessage::Presented {
+                surface,
+                width,
+                height,
+                bottom_up,
+            } => presented(s, w, SurfaceId(surface), width, height, bottom_up),
+            SurfaceMessage::OpenDisplayEvents { request } => {
+                let handle = open_display_events(s, w).unwrap_or(0);
+                if let Some(p) = w.publisher.as_ref()
+                    && p.send_surface(SurfaceMessage::DisplayEvents { request, handle })
+                        .is_err()
+                    && handle != 0
+                {
+                    close_app_handle(w.app_process, handle as usize);
+                }
+            }
+            // Other surface messages go to the app, not from it.
+            _ => {}
         }
-        // Other surface messages go to the app, not from it.
+    }
+}
+
+/// The refresh period of display `target` from the compositor's latest
+/// frame, else the compositor clock's.
+fn display_period(gfx: &Gfx, target: Option<TargetId>) -> Option<i64> {
+    if let (Some(t), Some((_, targets))) = (target, vsync::latest_frame())
+        && let Some(tt) = targets.iter().find(|x| x.id == t && x.vblank > 0)
+    {
+        return Some(clock::qpc_duration_ns(tt.vblank));
+    }
+    gfx.frame_statistics()
+        .filter(|f| f.2 > 0)
+        .map(|f| clock::qpc_duration_ns(f.2))
+}
+
+/// A new display event connection for the window's app (ADR 0087): its
+/// end duplicated into the app process, or 0 on failure.
+fn open_display_events(s: &State, w: &mut Win) -> io::Result<u64> {
+    if s.display_events.get().is_none() {
+        let _ = s.display_events.set(DisplayEventServer::start()?);
+    }
+    let server = s
+        .display_events
+        .get()
+        .ok_or_else(|| io::Error::other("no display event server"))?;
+    let target = vsync::monitor_target(w.monitor);
+    let period = display_period(&s.gfx, target);
+    let (conn, app) = server.connect(target, period)?;
+    let value = app.duplicate_into(
+        w.app_process
+            .map_or_else(current_process, |p| p as *mut core::ffi::c_void),
+        false,
+    )?;
+    w.display_events.retain(|c| !c.is_closed());
+    w.display_events.push(conn);
+    Ok(value as u64)
+}
+
+/// Closes a handle duplicated into the app that could not be handed over.
+fn close_app_handle(process: Option<usize>, value: usize) {
+    match process {
+        Some(p) => crate::sys::shm::close_in(p, value),
+        // SAFETY: the value was just duplicated into this process.
+        None => drop(unsafe { crate::sys::shm::Handle::from_raw(value) }),
     }
 }
 
@@ -1413,6 +1560,9 @@ fn handle_message(m: Msg) -> Option<isize> {
             with_state(|s| {
                 if let Some(w) = s.wins.remove(&m.hwnd.0) {
                     s.ids.remove(&w.id);
+                    for c in &w.display_events {
+                        c.close();
+                    }
                     if let Some(p) = w.publisher.as_ref() {
                         for v in &w.surfaces {
                             let _ = p.send_surface(SurfaceMessage::Detach { surface: v.0.0 });

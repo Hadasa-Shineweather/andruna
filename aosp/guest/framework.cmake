@@ -72,6 +72,13 @@ fw_so(android_runtime_so libandroid_runtime.so androidfw_so system_root_binder "
   WHOLE libandroid_runtime_jni libserver_configurable_flags)
 # dlopen of libhwui.so (aosp/guest/graphics/graphics_jni_loader.cpp).
 target_link_libraries(android_runtime_so PRIVATE -ldl)
+# The input natives link stage input's libinput.so when the system root
+# has it (the same condition as in aosp/modules/framework_natives.cmake).
+if(EXISTS "${ANDRUNA_SYSTEM_ROOT}/lib64/libinput.so" AND EXISTS "${ANDRUNA_INPUT_HEADERS}/android/os/InputChannelCore.h")
+  add_library(system_root_input SHARED IMPORTED)
+  set_target_properties(system_root_input PROPERTIES IMPORTED_LOCATION "${ANDRUNA_SYSTEM_ROOT}/lib64/libinput.so")
+  target_link_libraries(android_runtime_so PRIVATE system_root_input)
+endif()
 
 # TrafficStats' natives, loaded by framework-connectivity-t.jar.
 set(ANDRUNA_FRAMEWORK_OUT "${ANDRUNA_ROOT}/out/framework" CACHE PATH "aosp/framework/build.py's output")

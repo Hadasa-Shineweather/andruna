@@ -4,25 +4,37 @@ import android.app.ActivityManager;
 import android.app.IActivityClientController;
 import android.app.IActivityTaskManager;
 import android.app.IApplicationThread;
+import android.app.ProfilerInfo;
+import android.app.servertransaction.ActivityConfigurationChangeItem;
+import android.app.servertransaction.ActivityRelaunchItem;
 import android.app.servertransaction.ClientTransaction;
+import android.app.servertransaction.ConfigurationChangeItem;
 import android.app.servertransaction.DestroyActivityItem;
 import android.app.servertransaction.LaunchActivityItem;
+import android.app.servertransaction.PauseActivityItem;
 import android.app.servertransaction.ResumeActivityItem;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
+import android.content.res.Resources;
 import android.os.Binder;
+import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteException;
+import android.util.MergedConfiguration;
 import android.util.Slog;
 import android.view.Display;
 import android.window.ActivityWindowInfo;
+import android.window.SizeConfigurationBuckets;
 
 import org.andruna.server.gen.UnsupportedIActivityTaskManager;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -31,42 +43,76 @@ import java.util.Map;
  * ClientTransaction holding a LaunchActivityItem and a ResumeActivityItem,
  * and keeps the activities' records for {@link ActivityClientController}.
  *
- * <p>Implemented: getActivityClientController. Starting activities by
- * Intent from apps (startActivity) is not yet implemented: Android's
- * unsupported path. The activity of an app sysd started is launched when
- * the process attaches ({@link ActivityManagerService}).
+ * <p>Each activity runs in its package's task window (ADR 0088): before
+ * the launch, its window attributes (resizeability, minimum size,
+ * orientation, aspect limits, target SDK) go to sysd, which applies them
+ * to the window and answers with the window's configuration; the activity
+ * is launched with that configuration as its override configuration on
+ * top of its monitor's global configuration. Later changes of the window
+ * (resizes, another monitor) reach the activity as Android delivers them:
+ * a new process configuration when the monitor changed, then
+ * onConfigurationChanged or a relaunch per {@link ConfigChanges}.
+ *
+ * <p>Implemented: getActivityClientController, startActivity for the
+ * Storage Access Framework's pickers ({@link Pickers}). Other intents of
+ * startActivity are not started yet: the caller gets
+ * {@code START_INTENT_NOT_RESOLVED} (ActivityNotFoundException) and the
+ * call is counted. The activity of an app sysd started is launched when
+ * the process attaches ({@link ActivityManagerService}). Other methods:
+ * Android's unsupported path.
  */
-public final class ActivityTaskManagerService extends UnsupportedIActivityTaskManager {
+public final class ActivityTaskManagerService extends UnsupportedIActivityTaskManager
+        implements Control.TaskListener {
     public static final String NAME = "activity_task";
     private static final String TAG = "AndrunaActivityTask";
+    /** How long a launch waits for sysd's answer with the window's configuration. */
+    private static final long TASK_CONFIG_WAIT_MS = 2000;
 
     /** One activity: its token is the Binder the app knows it by. */
     public static final class ActivityRecord {
         public final IBinder token = new Binder();
         public final ComponentName component;
+        public final ActivityInfo info;
         public final int pid;
         public final int uid;
         public final IApplicationThread app;
         public String state = "launching";
+        /** What the activity has: its process's global configuration and its override. */
+        Configuration global;
+        Configuration override;
+        /** The size buckets the app reported (reportSizeConfigurations). */
+        SizeConfigurationBuckets buckets;
 
-        ActivityRecord(ComponentName component, int pid, int uid, IApplicationThread app) {
+        ActivityRecord(ComponentName component, ActivityInfo info, int pid, int uid,
+                IApplicationThread app) {
             this.component = component;
+            this.info = info;
             this.pid = pid;
             this.uid = uid;
             this.app = app;
         }
+
+        Configuration merged() {
+            Configuration c = new Configuration(global);
+            c.updateFrom(override);
+            return c;
+        }
     }
 
     private final Map<IBinder, ActivityRecord> mActivities = new HashMap<>();
+    /** The global configuration each app process has, by its thread. */
+    private final Map<IBinder, Configuration> mProcessConfig = new HashMap<>();
     private final ActivityClientController mClient;
     private final Coverage mCoverage;
-    private final Control.DisplaySpec mDisplay;
+    private final Control mControl;
+    private Pickers mPickers;
 
-    public ActivityTaskManagerService(Control.DisplaySpec display) {
+    public ActivityTaskManagerService(Control control) {
         super(Permissions.Enforcer.INSTANCE);
-        mDisplay = display;
+        mControl = control;
         mClient = new ActivityClientController(this);
         mCoverage = new Coverage(NAME, getClass(), IActivityTaskManager.Stub.class);
+        control.addTaskListener(this);
     }
 
     public Coverage coverage() {
@@ -86,6 +132,25 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         return super.onTransact(code, data, reply, flags);
     }
 
+    /** Answers the pickers' intents with sysd's file dialog. */
+    void setPickers(Pickers pickers) {
+        mPickers = pickers;
+    }
+
+    @Override
+    public int startActivity(IApplicationThread caller, String callingPackage,
+            String callingFeatureId, Intent intent, String resolvedType, IBinder resultTo,
+            String resultWho, int requestCode, int flags, ProfilerInfo profilerInfo,
+            Bundle options) {
+        if (mPickers != null && Pickers.action(intent) != 0) {
+            return mPickers.start(callingPackage, intent, resolvedType, resultTo, resultWho,
+                    requestCode);
+        }
+        Missing.count(Binder.getCallingUid(), NAME + ".startActivity");
+        Slog.w(TAG, "startActivity " + intent + " from " + callingPackage + ": not started");
+        return ActivityManager.START_INTENT_NOT_RESOLVED;
+    }
+
     @Override
     public IActivityClientController getActivityClientController() {
         return mClient;
@@ -99,6 +164,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         mActivities.remove(token);
     }
 
+    synchronized void setSizeBuckets(ActivityRecord r, SizeConfigurationBuckets buckets) {
+        r.buckets = buckets;
+    }
+
     /** Asks the app to destroy {@code r} (finishing). */
     void destroy(ActivityRecord r) throws RemoteException {
         synchronized (this) {
@@ -110,6 +179,46 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         r.app.scheduleTransaction(t);
     }
 
+    private static String dp(int px) {
+        if (px < 0) {
+            return "-";
+        }
+        // The parser measured the manifest's dimensions at the system's
+        // density; the compositor wants dp.
+        float d = Resources.getSystem().getDisplayMetrics().density;
+        return Integer.toString((int) (px / (d > 0 ? d : 1f) + 0.5f));
+    }
+
+    private static String ratio(float r) {
+        return r > 0f ? Float.toString(r) : "-";
+    }
+
+    /**
+     * The window attributes of {@code info} for sysd's {@code activity}
+     * reply: resizeable, minimum width and height in dp, orientation,
+     * target SDK, minimum and maximum aspect ratio.
+     */
+    static String windowAttributes(ActivityInfo info) {
+        boolean resizeable = ActivityInfo.isResizeableMode(info.resizeMode);
+        ActivityInfo.WindowLayout l = info.windowLayout;
+        String orientation = ActivityInfo.isFixedOrientationPortrait(info.screenOrientation)
+                ? "portrait"
+                : ActivityInfo.isFixedOrientationLandscape(info.screenOrientation)
+                        ? "landscape" : "unspecified";
+        int sdk = info.applicationInfo != null ? info.applicationInfo.targetSdkVersion : 0;
+        return (resizeable ? "1" : "0") + " " + dp(l != null ? l.minWidth : -1) + " "
+                + dp(l != null ? l.minHeight : -1) + " " + orientation + " " + sdk + " "
+                + ratio(info.getMinAspectRatio()) + " " + ratio(info.getMaxAspectRatio());
+    }
+
+    private static ActivityWindowInfo windowInfo(TaskConfig task) {
+        ActivityWindowInfo w = new ActivityWindowInfo();
+        if (task != null) {
+            w.set(false /* isEmbedded */, task.bounds, task.bounds);
+        }
+        return w;
+    }
+
     /**
      * Launches {@code info} in the attached process {@code app} and asks
      * it to resume the activity.
@@ -117,32 +226,136 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     public void launch(IApplicationThread app, ActivityInfo info, int pid, int uid)
             throws RemoteException {
         ComponentName cn = new ComponentName(info.packageName, info.name);
-        ActivityRecord r = new ActivityRecord(cn, pid, uid, app);
+        ActivityRecord r = new ActivityRecord(cn, info, pid, uid, app);
+        // The window takes the activity's attributes first, so the activity
+        // starts with its window's configuration.
+        int seen = mControl.taskConfigCount(info.packageName);
+        Control.reply("activity " + info.packageName + " " + windowAttributes(info));
+        TaskConfig task = mControl.awaitTaskConfig(info.packageName, seen, TASK_CONFIG_WAIT_MS);
+        Configuration global = DisplayManagerService.configuration(
+                mControl.displayFor(info.packageName));
+        Configuration override = task != null ? task.overrideConfiguration() : new Configuration();
+        r.global = global;
+        r.override = override;
         synchronized (this) {
             mActivities.put(r.token, r);
+            mProcessConfig.put(app.asBinder(), global);
         }
         Intent intent = new Intent(Intent.ACTION_MAIN)
                 .addCategory(Intent.CATEGORY_LAUNCHER)
                 .setComponent(cn)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        Configuration global = DisplayManagerService.configuration(mDisplay);
-        ActivityWindowInfo windowInfo = new ActivityWindowInfo();
         LaunchActivityItem launch = new LaunchActivityItem(r.token, intent,
-                System.identityHashCode(r), info, global, new Configuration(),
+                System.identityHashCode(r), info, global, override,
                 0 /* deviceId */, null /* referrer */, null /* voiceInteractor */,
                 ActivityManager.PROCESS_STATE_TOP, null /* state */, null /* persistentState */,
                 null /* pendingResults */, null /* pendingNewIntents */,
                 null /* sceneTransitionInfo */, true /* isForward */, null /* profilerInfo */,
                 new Binder() /* assistToken */, mClient, new Binder() /* shareableActivityToken */,
                 false /* launchedFromBubble */, null /* taskFragmentToken */,
-                new Binder() /* initialCallerInfoAccessToken */, windowInfo,
+                new Binder() /* initialCallerInfoAccessToken */, windowInfo(task),
                 Display.DEFAULT_DISPLAY);
         ResumeActivityItem resume = new ResumeActivityItem(r.token, true /* isForward */,
                 false /* shouldSendCompatFakeFocus */);
         ClientTransaction t = new ClientTransaction(app);
         t.addTransactionItem(launch);
         t.addTransactionItem(resume);
-        Slog.i(TAG, "launching " + cn.flattenToShortString() + " in pid " + pid);
+        Slog.i(TAG, "launching " + cn.flattenToShortString() + " in pid " + pid
+                + (task != null ? " in a " + task.screenWidthDp + "x" + task.screenHeightDp
+                        + " dp window" : " without a task window"));
         app.scheduleTransaction(t);
+    }
+
+    @Override
+    public void onTaskDisplay(String packageName, Control.DisplaySpec display) {
+        // The process configuration follows with the window's
+        // configuration (sysd sends the display first).
+    }
+
+    @Override
+    public void onTaskConfig(String packageName, TaskConfig task) {
+        List<ActivityRecord> records = new ArrayList<>();
+        synchronized (this) {
+            for (ActivityRecord r : mActivities.values()) {
+                if (r.component.getPackageName().equals(packageName) && r.global != null
+                        && !"finishing".equals(r.state) && !"destroyed".equals(r.state)) {
+                    records.add(r);
+                }
+            }
+        }
+        if (records.isEmpty()) {
+            return;
+        }
+        Configuration global = DisplayManagerService.configuration(
+                mControl.displayFor(packageName));
+        Configuration override = task.overrideConfiguration();
+        long ident = Binder.clearCallingIdentity();
+        try {
+            for (ActivityRecord r : records) {
+                deliver(r, global, override, task);
+            }
+        } finally {
+            Binder.restoreCallingIdentity(ident);
+        }
+    }
+
+    /** Brings {@code r} to its window's new configuration. */
+    private void deliver(ActivityRecord r, Configuration global, Configuration override,
+            TaskConfig task) {
+        Configuration last;
+        Configuration processLast;
+        synchronized (this) {
+            last = r.merged();
+            processLast = mProcessConfig.get(r.app.asBinder());
+        }
+        Configuration now = new Configuration(global);
+        now.updateFrom(override);
+        int decision = ConfigChanges.decide(last, now, r.info, r.buckets);
+        int changes = ConfigChanges.changes(last, now, r.buckets);
+        try {
+            if (processLast == null || processLast.diff(global) != 0) {
+                // The monitor changed: the process gets its new global
+                // configuration first, as WindowProcessController does.
+                ClientTransaction pt = new ClientTransaction(r.app);
+                pt.addTransactionItem(new ConfigurationChangeItem(global,
+                        Context.DEVICE_ID_DEFAULT));
+                r.app.scheduleTransaction(pt);
+                synchronized (this) {
+                    mProcessConfig.put(r.app.asBinder(), global);
+                }
+            }
+            if (decision == ConfigChanges.NONE) {
+                return;
+            }
+            ClientTransaction t = new ClientTransaction(r.app);
+            if (decision == ConfigChanges.RELAUNCH) {
+                t.addTransactionItem(new ActivityRelaunchItem(r.token, null /* pendingResults */,
+                        null /* pendingNewIntents */, changes,
+                        new MergedConfiguration(global, override), true /* preserveWindow */,
+                        windowInfo(task), Display.DEFAULT_DISPLAY));
+                t.addTransactionItem("resumed".equals(r.state) || "idle".equals(r.state)
+                        ? new ResumeActivityItem(r.token, true /* isForward */,
+                                false /* shouldSendCompatFakeFocus */)
+                        : new PauseActivityItem(r.token));
+            } else {
+                t.addTransactionItem(new ActivityConfigurationChangeItem(r.token, override,
+                        windowInfo(task), Display.DEFAULT_DISPLAY));
+            }
+            r.app.scheduleTransaction(t);
+            synchronized (this) {
+                r.global = global;
+                r.override = override;
+            }
+            Slog.i(TAG, r.component.flattenToShortString() + ": "
+                    + ConfigChanges.name(decision) + " for "
+                    + Configuration.configurationDiffToString(changes) + " ("
+                    + task.screenWidthDp + "x" + task.screenHeightDp + " dp)");
+            Control.reply("configured " + r.component.getPackageName() + " "
+                    + r.component.flattenToShortString() + " " + ConfigChanges.name(decision)
+                    + " " + Integer.toHexString(changes));
+        } catch (RemoteException e) {
+            Slog.w(TAG, "cannot deliver a configuration to "
+                    + r.component.flattenToShortString(), e);
+        }
     }
 }

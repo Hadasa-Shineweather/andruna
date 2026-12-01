@@ -13,7 +13,20 @@
 //! display <width> <height> <dpi> <refresh Hz>         the PC's primary monitor
 //! package <name> <uid> <permission,...|->             a package and its granted permissions
 //! launch <seq> <package> <uid> <activity|->           before the app's process starts
+//! task-display <package> <width> <height> <dpi> <Hz>  the monitor of the package's task window
+//! task-config <package> <changes> <configuration...>  its window's configuration (ADR 0088)
+//! broker <handle>                                     the broker channel's end (ADR 0073, ADR 0089)
 //! ```
+//!
+//! `dpi` is the monitor's effective DPI (96 at 100%); the system server
+//! derives `densityDpi` from it (ADR 0031). `task-config` carries, after
+//! the `ActivityInfo.CONFIG_*` bits that changed (0 for the first one),
+//! the compositor's configuration: `densityDpi screenWidthDp
+//! screenHeightDp smallestScreenWidthDp orientation screenLayout uiMode
+//! touchscreen keyboard keyboardHidden hardKeyboardHidden navigation
+//! navigationHidden fontScale bounds appBounds maxBounds windowingMode`,
+//! rectangles as `left,top,right,bottom` in pixels; `task-config <package>
+//! none` when the package has no task window.
 //!
 //! The system server answers with lines on its standard output that start
 //! with `@andruna ` (everything else it writes is logged as usual):
@@ -25,13 +38,26 @@
 //! @andruna resumed <package> <component> <pid>        the activity reported it resumed
 //! @andruna failed <package> <reason...>               a launch could not be done
 //! @andruna missing <package> <name> <calls>           unimplemented service methods called
+//! @andruna activity <package> <resizeable> <minW|-> <minH|-> <orientation> <sdk> <minAspect|-> <maxAspect|->
+//!                                                     the launched activity's window attributes
+//! @andruna configured <package> <component> <relaunch|configuration-changed> <changes hex>
+//!                                                     a window configuration reached an activity
+//! @andruna broker connected | failed <reason...>      the broker channel was opened (or not)
 //! ```
+//!
+//! sysd answers `activity` with the task window's `task-config` once the
+//! compositor applied the attributes (a non-resizable activity's fixed
+//! size), so the activity is launched with its window's configuration.
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Write};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
+
+use andruna_compositor::config::{ActivitySpec, RequestedOrientation, WindowLayout};
+
+use crate::wm::{TaskChange, TaskDisplay};
 
 /// The system server's package name (the framework's own, as on Android).
 pub const SYSTEM_PACKAGE: &str = "android";
@@ -45,7 +71,7 @@ pub const REPLY_PREFIX: &str = "@andruna ";
 pub const READY_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// A reply line of the system server.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Reply {
     Ready,
     Attached {
@@ -74,6 +100,54 @@ pub enum Reply {
         name: String,
         calls: u64,
     },
+    Activity {
+        package: String,
+        spec: ActivitySpec,
+    },
+    Configured {
+        package: String,
+        component: String,
+        relaunch: bool,
+        changes: u32,
+    },
+    /// The broker channel: opened, or the reason it was not.
+    Broker(Result<(), String>),
+}
+
+fn opt<T: std::str::FromStr>(w: &str) -> Option<Option<T>> {
+    if w == "-" {
+        Some(None)
+    } else {
+        w.parse().ok().map(Some)
+    }
+}
+
+fn parse_activity<'a>(w: &mut impl Iterator<Item = &'a str>) -> Option<ActivitySpec> {
+    let resizeable = match w.next()? {
+        "1" => true,
+        "0" => false,
+        _ => return None,
+    };
+    let min_width_dp = opt(w.next()?)?;
+    let min_height_dp = opt(w.next()?)?;
+    let orientation = match w.next()? {
+        "unspecified" => RequestedOrientation::Unspecified,
+        "portrait" => RequestedOrientation::Portrait,
+        "landscape" => RequestedOrientation::Landscape,
+        _ => return None,
+    };
+    let target_sdk = w.next()?.parse().ok()?;
+    let min_aspect_ratio = opt(w.next()?)?;
+    let max_aspect_ratio = opt(w.next()?)?;
+    Some(ActivitySpec {
+        resizeable,
+        min_width_dp,
+        min_height_dp,
+        orientation,
+        min_aspect_ratio,
+        max_aspect_ratio,
+        target_sdk,
+    })
 }
 
 /// Parses one output line; `None` for ordinary output and malformed replies.
@@ -103,10 +177,31 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             let reason = w.collect::<Vec<_>>().join(" ");
             return Some(Reply::Failed { package, reason });
         }
+        "broker" => {
+            return match w.next()? {
+                "connected" => w.next().is_none().then_some(Reply::Broker(Ok(()))),
+                "failed" => Some(Reply::Broker(Err(w.collect::<Vec<_>>().join(" ")))),
+                _ => None,
+            };
+        }
         "missing" => Reply::Missing {
             package: w.next()?.to_string(),
             name: w.next()?.to_string(),
             calls: w.next()?.parse().ok()?,
+        },
+        "activity" => Reply::Activity {
+            package: w.next()?.to_string(),
+            spec: parse_activity(&mut w)?,
+        },
+        "configured" => Reply::Configured {
+            package: w.next()?.to_string(),
+            component: w.next()?.to_string(),
+            relaunch: match w.next()? {
+                "relaunch" => true,
+                "configuration-changed" => false,
+                _ => return None,
+            },
+            changes: u32::from_str_radix(w.next()?, 16).ok()?,
         },
         _ => return None,
     };
@@ -143,6 +238,55 @@ pub fn launch_line(seq: u64, package: &str, uid: u32, activity: Option<&str>) ->
     format!("launch {seq} {package} {uid} {}\n", activity.unwrap_or("-"))
 }
 
+/// The control line describing the monitor a package's task window is on.
+pub fn task_display_line(package: &str, d: &TaskDisplay) -> String {
+    format!(
+        "task-display {package} {} {} {} {:.2}\n",
+        d.width, d.height, d.dpi, d.refresh_hz
+    )
+}
+
+fn rect(r: &andruna_compositor::geom::Rect) -> String {
+    format!("{},{},{},{}", r.left, r.top, r.right, r.bottom)
+}
+
+/// The control line carrying a package's task window configuration.
+pub fn task_config_line(package: &str, layout: &WindowLayout, changes: u32) -> String {
+    let c = &layout.config;
+    format!(
+        "task-config {package} {changes} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+        c.density_dpi,
+        c.screen_width_dp,
+        c.screen_height_dp,
+        c.smallest_screen_width_dp,
+        c.orientation,
+        c.screen_layout,
+        c.ui_mode,
+        c.touchscreen,
+        c.keyboard,
+        c.keyboard_hidden,
+        c.hard_keyboard_hidden,
+        c.navigation,
+        c.navigation_hidden,
+        c.font_scale,
+        rect(&c.window.bounds),
+        rect(&c.window.app_bounds),
+        rect(&c.window.max_bounds),
+        c.window.windowing_mode,
+    )
+}
+
+/// Applies an activity's window attributes; returns its window's
+/// configuration afterwards (`None`: the package has no task window).
+pub type ActivityHandler = Box<dyn Fn(&str, ActivitySpec) -> Option<WindowLayout> + Send + Sync>;
+
+/// The control line passing the broker channel: the value of the pipe end
+/// sysd duplicated into the system server, which opens it as
+/// `/dev/andruna-handle/<handle>` (ADR 0089).
+pub fn broker_line(handle: u64) -> String {
+    format!("broker {handle}\n")
+}
+
 /// A resumed activity, as the system server reported it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resumed {
@@ -158,6 +302,8 @@ struct State {
     closed: bool,
     resumed: HashMap<String, Resumed>,
     failed: HashMap<String, String>,
+    /// Configuration deliveries per package: (relaunch, changes).
+    configured: HashMap<String, Vec<(bool, u32)>>,
 }
 
 /// sysd's end of one system server process.
@@ -167,6 +313,8 @@ pub struct SystemServer {
     changed: Condvar,
     /// Missing-function reports go here (package, entries).
     on_missing: crate::apps::MissingSink,
+    /// Activity window attributes go here (the task windows).
+    on_activity: Mutex<Option<ActivityHandler>>,
 }
 
 impl SystemServer {
@@ -176,6 +324,7 @@ impl SystemServer {
             state: Mutex::default(),
             changed: Condvar::new(),
             on_missing,
+            on_activity: Mutex::new(None),
         };
         s.send(&hello_line())?;
         let (w, h, dpi, hz) = crate::sys::primary_display().unwrap_or((1920, 1080, 96, 60));
@@ -243,6 +392,8 @@ impl SystemServer {
                 crate::warn!("launch_failed", package = package, reason = reason);
                 s.failed.insert(package, reason);
             }
+            Reply::Broker(Ok(())) => crate::info!("broker_connected"),
+            Reply::Broker(Err(reason)) => crate::warn!("broker_failed", reason = reason),
             Reply::Missing {
                 package,
                 name,
@@ -250,6 +401,48 @@ impl SystemServer {
             } => {
                 drop(s);
                 (self.on_missing)(&package, &[(name, calls)]);
+                return;
+            }
+            Reply::Configured {
+                package,
+                component,
+                relaunch,
+                changes,
+            } => {
+                crate::info!(
+                    "activity_configured",
+                    package = package,
+                    component = component,
+                    relaunch = relaunch,
+                    changes = format!("{changes:#x}")
+                );
+                s.configured
+                    .entry(package)
+                    .or_default()
+                    .push((relaunch, changes));
+            }
+            Reply::Activity { package, spec } => {
+                drop(s);
+                crate::info!(
+                    "activity_window",
+                    package = package,
+                    resizeable = spec.resizeable,
+                    target_sdk = spec.target_sdk
+                );
+                let layout = self
+                    .on_activity
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .and_then(|h| h(&package, spec));
+                // Always answered, so the system server does not wait for
+                // a configuration that will not come; without a task window
+                // it launches with the display's configuration.
+                let line = match layout {
+                    Some(l) => task_config_line(&package, &l, 0),
+                    None => format!("task-config {package} none\n"),
+                };
+                let _ = self.send(&line);
                 return;
             }
         }
@@ -300,9 +493,29 @@ impl SystemServer {
         s.ready
     }
 
+    /// Where activity window attributes go (the task windows).
+    pub fn set_activity_handler(&self, h: ActivityHandler) {
+        *self.on_activity.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
+    }
+
+    /// Tells the system server about a change of a package's task window.
+    pub fn task_changed(&self, package: &str, change: &TaskChange) -> io::Result<()> {
+        match change {
+            TaskChange::Configuration { layout, changes } => {
+                self.send(&task_config_line(package, layout, *changes))
+            }
+            TaskChange::Display(d) => self.send(&task_display_line(package, d)),
+        }
+    }
+
     /// Describes a package (its uid and granted permissions).
     pub fn announce(&self, package: &str, uid: u32, granted: &[String]) -> io::Result<()> {
         self.send(&package_line(package, uid, granted))
+    }
+
+    /// Names the broker channel's end in the system server's process.
+    pub fn give_broker(&self, handle: u64) -> io::Result<()> {
+        self.send(&broker_line(handle))
     }
 
     /// Announces a launch; the app's process starts after this.
@@ -319,6 +532,38 @@ impl SystemServer {
             s.failed.remove(package);
         }
         self.send(&launch_line(seq, package, uid, activity))
+    }
+
+    /// Waits until the system server delivered more than `seen` window
+    /// configurations to activities of `package`; returns them all
+    /// (relaunch, changes), oldest first.
+    pub fn wait_configured(
+        &self,
+        package: &str,
+        seen: usize,
+        timeout: Duration,
+    ) -> Result<Vec<(bool, u32)>, String> {
+        let end = Instant::now() + timeout;
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(v) = s.configured.get(package)
+                && v.len() > seen
+            {
+                return Ok(v.clone());
+            }
+            if s.closed {
+                return Err("the system server ended".into());
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(format!("no configuration reached {package} in {timeout:?}"));
+            }
+            s = self
+                .changed
+                .wait_timeout(s, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
     }
 
     /// Waits until an activity of `package` resumed (since its last
@@ -356,6 +601,16 @@ mod tests {
 
     #[test]
     fn replies() {
+        assert_eq!(broker_line(420), "broker 420\n");
+        assert_eq!(
+            parse_reply("@andruna broker connected"),
+            Some(Reply::Broker(Ok(())))
+        );
+        assert_eq!(
+            parse_reply("@andruna broker failed no such handle"),
+            Some(Reply::Broker(Err("no such handle".into())))
+        );
+        assert_eq!(parse_reply("@andruna broker later"), None);
         assert_eq!(parse_reply("@andruna ready"), Some(Reply::Ready));
         assert_eq!(
             parse_reply("@andruna resumed com.example.app com.example.app/.Main 42"),
@@ -424,6 +679,118 @@ mod tests {
             "package com.example.app 10001 android.permission.INTERNET\n"
         );
         assert_eq!(package_line("a.b", 1, &[]), "package a.b 1 -\n");
+    }
+
+    #[test]
+    fn activity_replies_and_task_lines() {
+        assert_eq!(
+            parse_reply("@andruna activity com.example.app 0 320 - portrait 34 - 2.5"),
+            Some(Reply::Activity {
+                package: "com.example.app".into(),
+                spec: ActivitySpec {
+                    resizeable: false,
+                    min_width_dp: Some(320),
+                    min_height_dp: None,
+                    orientation: RequestedOrientation::Portrait,
+                    min_aspect_ratio: None,
+                    max_aspect_ratio: Some(2.5),
+                    target_sdk: 34,
+                },
+            })
+        );
+        assert_eq!(
+            parse_reply("@andruna configured a.b a.b/.Main relaunch 480"),
+            Some(Reply::Configured {
+                package: "a.b".into(),
+                component: "a.b/.Main".into(),
+                relaunch: true,
+                changes: 0x480
+            })
+        );
+        assert_eq!(
+            parse_reply("@andruna configured a.b a.b/.Main maybe 480"),
+            None
+        );
+        for bad in [
+            "@andruna activity a 2 - - portrait 34 - -",
+            "@andruna activity a 1 - - sideways 34 - -",
+            "@andruna activity a 1 - - portrait x - -",
+            "@andruna activity a 1 - - portrait 34 -",
+            "@andruna activity a 1 - - portrait 34 - - extra",
+        ] {
+            assert_eq!(parse_reply(bad), None, "{bad}");
+        }
+        let d = TaskDisplay {
+            width: 2880,
+            height: 1800,
+            dpi: 144,
+            refresh_hz: 120.0,
+        };
+        assert_eq!(
+            task_display_line("com.example.app", &d),
+            "task-display com.example.app 2880 1800 144 120.00\n"
+        );
+        use andruna_compositor::config::{self, DeviceTraits, WindowMetrics};
+        use andruna_compositor::geom::{Rect, Size};
+        let m = WindowMetrics {
+            client: Rect::from_size(100, 100, Size::new(1200, 900)),
+            display: Rect::new(0, 0, 2880, 1800),
+            dpi: 144,
+            caption_px: 48,
+        };
+        let traits = DeviceTraits {
+            touchscreen: false,
+            keyboard: true,
+            night: false,
+            rtl: false,
+            font_scale: 1.0,
+        };
+        let l = config::compute(&m, &ActivitySpec::default(), None, &traits);
+        let line = task_config_line("com.example.app", &l, 0x480);
+        let w: Vec<&str> = line.trim_end().split(' ').collect();
+        assert_eq!(w.len(), 21, "{line}");
+        assert_eq!(&w[..4], ["task-config", "com.example.app", "1152", "240"]);
+        // 1200 x 900 px at 240 dpi: 800 x 600 dp, landscape.
+        assert_eq!(&w[4..8], ["800", "600", "600", "2"]);
+        assert_eq!(w[16], "1");
+        // Bounds are the window's place on its monitor, as in freeform.
+        assert_eq!(w[17], "100,100,1300,1000");
+        assert_eq!(w[20], "5");
+    }
+
+    #[test]
+    fn an_activity_reply_is_answered_with_the_task_configuration() {
+        let (r, w) = io::pipe().unwrap();
+        let s = SystemServer::new(
+            File::from(std::os::windows::io::OwnedHandle::from(w)),
+            Arc::new(|_: &str, _: &[(String, u64)]| {}),
+        )
+        .unwrap();
+        let mut reader = io::BufReader::new(r);
+        let mut line = String::new();
+        for _ in 0..2 {
+            line.clear();
+            io::BufRead::read_line(&mut reader, &mut line).unwrap();
+        }
+        // No handler, or no task window: "none", so the launch goes on.
+        s.on_line("@andruna activity com.example.app 1 - - unspecified 36 - -");
+        line.clear();
+        io::BufRead::read_line(&mut reader, &mut line).unwrap();
+        assert_eq!(line, "task-config com.example.app none\n");
+        let seen: Arc<Mutex<Vec<(String, bool)>>> = Arc::default();
+        let v = seen.clone();
+        s.set_activity_handler(Box::new(move |p, spec| {
+            v.lock().unwrap().push((p.to_string(), spec.resizeable));
+            None
+        }));
+        s.on_line("@andruna activity com.example.b 0 - - landscape 30 - -");
+        line.clear();
+        io::BufRead::read_line(&mut reader, &mut line).unwrap();
+        assert_eq!(line, "task-config com.example.b none\n");
+        assert_eq!(
+            seen.lock().unwrap()[0],
+            ("com.example.b".to_string(), false)
+        );
     }
 
     #[test]

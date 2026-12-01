@@ -277,6 +277,25 @@ impl Supervisor {
             )
             .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?,
         );
+        // The launched activity's window attributes go to its task window;
+        // the system server gets the window's monitor and configuration
+        // back before it launches the activity (ADR 0088).
+        let me = Arc::downgrade(self);
+        let srv = Arc::downgrade(&server);
+        server.set_activity_handler(Box::new(move |package, spec| {
+            let sup = me.upgrade()?;
+            let layout = sup
+                .windows
+                .set_activity(package, spec)
+                .inspect_err(|e| warn!("activity_window_failed", package = package, error = e))
+                .ok()
+                .flatten()?;
+            if let (Some((_, Some(d))), Some(s)) = (sup.windows.task_state(package), srv.upgrade())
+            {
+                let _ = s.task_changed(package, &crate::wm::TaskChange::Display(d));
+            }
+            Some(layout)
+        }));
         let lines = server.clone();
         let t = Instant::now();
         let fs = FrameworkStart {
@@ -300,6 +319,11 @@ impl Supervisor {
             Some(Box::new(move || closer.closed())),
         )?;
         drop(stdin_r);
+        if let Err(e) = self.connect_broker(&server) {
+            // The services that need sysd (clipboard, documents) answer as
+            // with an empty clipboard and no picker; the rest run.
+            warn!("broker_channel_failed", error = e);
+        }
         *fw.server.lock().unwrap_or_else(|e| e.into_inner()) = Some(server.clone());
         if !server.wait_ready(framework::READY_TIMEOUT) {
             if let Some(h) = self.host(framework::SYSTEM_PACKAGE) {
@@ -312,6 +336,27 @@ impl Supervisor {
         }
         info!("system_server_started", ready_ms = t.elapsed().as_millis());
         Ok(server)
+    }
+
+    /// Gives the system server its broker channel (ADR 0073, ADR 0074): a
+    /// sequenced-packet pipe whose end is duplicated into its process and
+    /// named on the control channel (`broker <handle>`, ADR 0089); sysd
+    /// serves the other end, duplicating file handles into the same
+    /// process.
+    fn connect_broker(self: &Arc<Self>, server: &SystemServer) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        let host = self
+            .host(framework::SYSTEM_PACKAGE)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no system server process"))?;
+        let process = host.process().try_clone_to_owned()?;
+        let (ours, theirs) = andruna_seqpacket::SeqPacket::pair()?;
+        let value = theirs.duplicate_into(process.as_raw_handle(), false)? as u64;
+        drop(theirs);
+        self.broker()
+            .serve(ours, crate::broker::Peer::new(process))?;
+        server.give_broker(value)?;
+        info!("broker_channel", handle = value);
+        Ok(())
     }
 
     fn missing_sink(&self) -> apps::MissingSink {
@@ -335,11 +380,22 @@ impl Supervisor {
         &self.windows
     }
 
-    /// Closing a task window stops its app.
+    /// Closing a task window stops its app; its configuration and display
+    /// changes go to the system server (ADR 0088).
     fn wire_close(self: &Arc<Self>) {
         if self.close_wired.swap(true, Ordering::SeqCst) {
             return;
         }
+        let me = Arc::downgrade(self);
+        self.windows
+            .set_task_handler(Box::new(move |package: &str, change| {
+                let Some(sup) = me.upgrade() else { return };
+                if let Some(s) = sup.system_server()
+                    && let Err(e) = s.task_changed(package, &change)
+                {
+                    warn!("task_change_lost", package = package, error = e);
+                }
+            }));
         let me = Arc::downgrade(self);
         self.windows
             .set_close_handler(Box::new(move |package: &str, pid: Option<u32>| {

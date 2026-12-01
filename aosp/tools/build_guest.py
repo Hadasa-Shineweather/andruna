@@ -402,6 +402,8 @@ def check_no_gs_access(lib_dir):
 
 FRAMEWORK_SYSTEM_LIBS = ("libutils.so", "libcutils.so", "libbinder.so", "libvndksupport.so",
                          "libapexsupport.so")
+# Stage input's library, linked by the input natives when it was built.
+FRAMEWORK_INPUT_LIBS = ("libinput.so",)
 FRAMEWORK_FILES = ("framework.jar", "framework-location.jar", "framework-telecom.jar",
                    "framework-connectivity-t.jar", "framework-res.apk")
 
@@ -416,13 +418,20 @@ def step_framework(arch, out):
         # guest-check without the binder stage: the framework stage's farm
         # outputs carry its libraries (FRAMEWORK_SYSTEM_LIBS) in the ART root.
         system = root
-    binder_h = build_root(out) / "binder" / "gen" / "binder" / "h"
+    # Stage input builds stage binder too, in its own directory; its
+    # libinput.so and generated headers give the framework the input
+    # natives (aosp/modules/framework_natives.cmake).
+    gen = build_root(out) / ("input" if (build_root(out) / "input" / "gen" / "input" / "h").is_dir() else "binder") / "gen"
     b = stage(arch, out, "framework", [f"-DANDRUNA_ART_ROOT={root}",
                                        f"-DANDRUNA_SYSTEM_ROOT={system}",
-                                       f"-DANDRUNA_BINDER_HEADERS={binder_h}"])
+                                       f"-DANDRUNA_BINDER_HEADERS={gen / 'binder' / 'h'}",
+                                       f"-DANDRUNA_INPUT_HEADERS={gen / 'input' / 'h'}"])
     # The binder stage's libraries the framework's natives link.
     for name in FRAMEWORK_SYSTEM_LIBS:
         shutil.copy2(system / "lib64" / name, root / "lib64" / name)
+    for name in FRAMEWORK_INPUT_LIBS:
+        if (system / "lib64" / name).is_file():
+            shutil.copy2(system / "lib64" / name, root / "lib64" / name)
     for f in (b / "out").iterdir():
         dst = root / ("bin" if f.name == "andruna_app_process" else "lib64") / f.name
         shutil.copy2(f, dst)

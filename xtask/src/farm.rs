@@ -362,11 +362,16 @@ pub const STAGES: &[Stage] = &[
             "system/incremental_delivery",
             "system/libhwbinder",
         ],
-        // aosp/guest as a whole: hwui.cmake, the binder build, graphics/
-        // and view/ (on branches) and the sources they share with the
-        // framework stage.
+        // hwui.cmake, the binder build it runs first, graphics/ (gralloc,
+        // statsd, the JNI loader), view/ (included by hwui.cmake) and the
+        // incfs stub of libandroidfw.cmake; not the framework's natives, so
+        // a framework-only change does not rebuild this stage.
         glue: layers_glue![
-            "aosp/guest",
+            "aosp/guest/binder",
+            "aosp/guest/graphics",
+            "aosp/guest/hwui.cmake",
+            "aosp/guest/incfs_unavailable.cpp",
+            "aosp/guest/view",
             "aosp/modules/boringssl.cmake",
             "aosp/modules/hwui.cmake",
             "aosp/modules/hwui_deps.cmake",
@@ -408,7 +413,13 @@ pub const STAGES: &[Stage] = &[
             "system/server_configurable_flags",
         ],
         glue: &["aosp/framework", "aosp/tools/blueprint.py"],
-        inputs: &["tests/framework", "spikes/s1/java/build_boot.py"],
+        inputs: &[
+            "tests/framework",
+            "spikes/s1/java/build_boot.py",
+            // Compiled into configchangescheck.dex (its build-with lines).
+            "java/services/src/org/andruna/server/ConfigChanges.java",
+            "java/services/src/org/andruna/server/TaskConfig.java",
+        ],
         recipe: 1,
         outputs: &[
             Out::File("out/framework/framework.jar"),
@@ -425,6 +436,9 @@ pub const STAGES: &[Stage] = &[
             // TrafficStats' JNI sources for the framework stage.
             Out::Tree("out/framework/deps/packages/modules/Connectivity/framework-t/jni"),
             Out::File("out/framework-tests/frameworkbasics.dex"),
+            Out::File("out/framework-tests/frameworkinput.dex"),
+            Out::File("out/framework-tests/choreographerframes.dex"),
+            Out::File("out/framework-tests/configchangescheck.dex"),
         ],
     },
     Stage {
@@ -481,6 +495,7 @@ pub const STAGES: &[Stage] = &[
             Out::File("out/guest/{arch}/art-root/lib64/libutils.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libcutils.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libbinder.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libinput.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libvndksupport.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libapexsupport.so"),
         ],
@@ -1227,12 +1242,13 @@ pub fn build(s: &Stage, arch: &str) -> Result<()> {
             run_py(&["aosp/framework/build.py"], &[])?;
             run_py(&["tests/framework/build.py"], &[])
         }
-        // The binder stage again for its generated headers, which its
-        // artifact does not carry, then the framework's natives.
+        // The input stage (stage binder and libinput) again for the
+        // generated headers, which its artifact does not carry, then the
+        // framework's natives with the input natives on libinput.
         "framework" => {
             let aidl = root.join("out/host/x64/bin/aidl.exe");
             run_py(
-                &[guest, "--arch", arch, "binder", "framework"],
+                &[guest, "--arch", arch, "input", "framework"],
                 &[("ANDRUNA_AIDL", aidl.display().to_string())],
             )
         }
@@ -1420,7 +1436,15 @@ mod tests {
                 "crates/andruna-gles/guest/egl.c"
             ]
         );
-        assert!(uncovered(stage("hwui").unwrap(), &reads[..3]).is_empty());
+        assert!(uncovered(stage("framework").unwrap(), &reads[..3]).is_empty());
+        // hwui does not read the framework's natives.
+        assert_eq!(
+            uncovered(
+                stage("hwui").unwrap(),
+                &["aosp/guest/jni/andruna_jni.h".to_string()]
+            ),
+            ["aosp/guest/jni/andruna_jni.h"]
+        );
     }
 
     #[test]

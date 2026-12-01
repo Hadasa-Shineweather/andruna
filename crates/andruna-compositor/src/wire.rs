@@ -49,6 +49,12 @@
 //!   duplicated into the app process and owned by the app; ADR 0053)
 //! - presented (0x82, app to compositor): u64 surface, u32 width,
 //!   u32 height, u8 flags (bit 0: bottom-up content, as OpenGL renders)
+//! - open display events (0xA0, app to compositor): u32 request (chosen
+//!   by the app): asks for a display event connection (ADR 0087)
+//! - display events (0x20, compositor to app): u32 request, u64 handle
+//!   (the app's end of a display event channel, a sequenced-packet pipe
+//!   already duplicated into the app process and owned by it; 0 when the
+//!   compositor could not make one)
 
 use crate::input::{
     ImeEvent, InputEvent, KeyEvent, MotionEvent, MotionSample, PointerCoords, PointerProperties,
@@ -72,6 +78,8 @@ const KIND_DETACH: u16 = 7;
 const KIND_CONFIGURATION: u16 = 8;
 const KIND_INPUT_CHANNEL: u16 = 9;
 const KIND_PRESENTED: u16 = 0x82;
+const KIND_DISPLAY_EVENTS: u16 = 0x20;
+const KIND_OPEN_DISPLAY_EVENTS: u16 = 0xA0;
 
 /// The window configuration an app process gets with each change (a
 /// compact form of [`crate::config::WindowLayout`] until the framework's
@@ -129,6 +137,18 @@ pub enum SurfaceMessage {
         width: u32,
         height: u32,
         bottom_up: bool,
+    },
+    /// The app asks for a display event connection (vsync for a
+    /// `DisplayEventReceiver`, ADR 0087); `request` comes back in the
+    /// answer.
+    OpenDisplayEvents {
+        request: u32,
+    },
+    /// The answer: `handle` is the app's end of the connection, valid in
+    /// the app process and owned by it, or 0 when there is none.
+    DisplayEvents {
+        request: u32,
+        handle: u64,
     },
 }
 
@@ -262,6 +282,8 @@ pub fn encode(msg: &Message) -> Vec<u8> {
                 SurfaceMessage::Configuration(_) => KIND_CONFIGURATION,
                 SurfaceMessage::InputChannel { .. } => KIND_INPUT_CHANNEL,
                 SurfaceMessage::Presented { .. } => KIND_PRESENTED,
+                SurfaceMessage::OpenDisplayEvents { .. } => KIND_OPEN_DISPLAY_EVENTS,
+                SurfaceMessage::DisplayEvents { .. } => KIND_DISPLAY_EVENTS,
             });
             0
         }
@@ -364,6 +386,11 @@ fn encode_surface(w: &mut W, m: &SurfaceMessage) {
             w.u32(width);
             w.u32(height);
             w.u8(bottom_up as u8);
+        }
+        SurfaceMessage::OpenDisplayEvents { request } => w.u32(request),
+        SurfaceMessage::DisplayEvents { request, handle } => {
+            w.u32(request);
+            w.u64(handle);
         }
     }
 }
@@ -510,6 +537,13 @@ pub fn decode(buf: &[u8]) -> Result<Message, DecodeError> {
                 1 => true,
                 _ => return Err(DecodeError::BadValue),
             },
+        }),
+        KIND_OPEN_DISPLAY_EVENTS => {
+            Message::Surface(SurfaceMessage::OpenDisplayEvents { request: r.u32()? })
+        }
+        KIND_DISPLAY_EVENTS => Message::Surface(SurfaceMessage::DisplayEvents {
+            request: r.u32()?,
+            handle: r.u64()?,
         }),
         k => return Err(DecodeError::UnknownKind(k)),
     };
@@ -687,6 +721,11 @@ mod tests {
                 width: 400,
                 height: 600,
                 bottom_up: true,
+            }),
+            Message::Surface(SurfaceMessage::OpenDisplayEvents { request: 3 }),
+            Message::Surface(SurfaceMessage::DisplayEvents {
+                request: 3,
+                handle: 0x9abc,
             }),
         ];
         for m in msgs {
