@@ -290,7 +290,7 @@ def gen_javastream(gen, tree, report):
     return out
 
 
-def gen_statslog(gen, tree, generated, report):
+def gen_statslog(gen, tree, generated, report, sources=()):
     """The statslog-*-java-gen genrules of the source universe
     (FrameworkStatsLog, TelephonyStatsLog, ...): stats-log-api-gen's Java
     output, from gen_statslog.py with the genrule's arguments."""
@@ -321,6 +321,14 @@ def gen_statslog(gen, tree, generated, report):
         run([sys.executable, "-I", HERE / "gen_statslog.py", dest, AOSP, "--module", module,
              "--javaPackage", pkg, "--javaClass", cls] + extra)
         done.append(cls)
+    # Statslog genrules of other projects' static libraries, named in
+    # sources.toml (`statslog`: {module, package, class}).
+    for e in sources:
+        for x in e.get("statslog", []):
+            dest = out / Path(*x["package"].split(".")) / f"{x['class']}.java"
+            run([sys.executable, "-I", HERE / "gen_statslog.py", dest, AOSP, "--module",
+                 x["module"], "--javaPackage", x["package"], "--javaClass", x["class"]])
+            done.append(x["class"])
     report["statslog"] = done
     return out
 
@@ -1348,7 +1356,7 @@ def main():
     else:
         r_java, apk = build_res(gen)
     gen_dirs = [gen_messagequeue(gen), aidl_out, gen_aconfig(gen), gen_logtags(gen), r_java,
-                gen_javastream(gen, tree, report), gen_statslog(gen, tree, generated, report),
+                gen_javastream(gen, tree, report), gen_statslog(gen, tree, generated, report, sources),
                 gen_sysprop(gen, sources), gen_nano(gen, sources), gen_xsd(gen, sources),
                 gen_device_protos(gen, sources), gen_expresslog(gen),
                 gen_systemfeatures(gen, java), gen_cachedproperty(gen, java)]
