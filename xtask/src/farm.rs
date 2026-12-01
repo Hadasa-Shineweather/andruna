@@ -962,6 +962,20 @@ pub fn prepare(s: &Stage) -> Result<()> {
             .context(|| format!("moving {} aside", dir.display()))?;
         println!("{}: not used by stage {}, moved aside", p.path, s.name);
     }
+    // The restored checkout set may be an earlier one (main's, for another
+    // lock): a stage project at another commit is fetched again.
+    for p in &lock.projects {
+        let dir = aosp_dir.join(&p.path);
+        if !s.projects.contains(&p.path.as_str()) {
+            continue;
+        }
+        if let Some(c) = aosp::head_commit(&dir)?
+            && c != p.commit
+        {
+            println!("{}: restored at {c}, the lock wants {}", p.path, p.commit);
+            util::remove_dir_all_if_exists(&dir)?;
+        }
+    }
     let projects: Vec<String> = s.projects.iter().map(|p| p.to_string()).collect();
     let sel = aosp::Selection::only(projects);
     aosp::fetch(&sel)?;

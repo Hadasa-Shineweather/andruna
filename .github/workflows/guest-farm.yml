@@ -87,12 +87,16 @@ jobs:
           ${{ format('{0}', inputs.reuse) == 'false' && '--no-reuse' || '' }}
 
   # The pristine AOSP checkouts of every project, shared by all stages (and
-  # with the other workflows that use the same key). Skipped when every leg
-  # that needs AOSP sources reuses an earlier artifact.
+  # with the other workflows that use the same key). Saved from main only:
+  # caches saved on a branch are visible to that branch alone, and one
+  # 3.4 GB set per branch evicted main's from the repository's 10 GB, so
+  # every run fetched every project again. Branch runs restore main's set
+  # and farm-prepare fetches the few projects their lock adds or moves.
+  # Skipped when every leg that needs AOSP sources reuses an artifact.
   sources:
     name: AOSP sources
     needs: plan
-    if: needs.plan.outputs.source_builds != '0'
+    if: needs.plan.outputs.source_builds != '0' && github.ref == 'refs/heads/main'
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
