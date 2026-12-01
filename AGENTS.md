@@ -62,6 +62,10 @@ work in parallel without breaking each other or the product.
   minutes; a farm run takes 45 minutes or more to report the same compile
   error. It also fails when the stage reads a repository file its farm key
   does not list (see [aosp/README.md](aosp/README.md#checking-a-change-before-the-farm)).
+- **Record shortcuts.** Until the first preview ships, speed may win over
+  the better design. Every such shortcut gets an entry in
+  [docs/plan/quality-debt.md](docs/plan/quality-debt.md) (what was
+  simplified, the proper fix, where) in the same change.
 - Every behavior change comes with tests that exercise the production path.
   Mocks and synthetic devices live only in tests, never in shipped behavior.
 - Measure before claiming a performance gain. Put numbers in the PR.
