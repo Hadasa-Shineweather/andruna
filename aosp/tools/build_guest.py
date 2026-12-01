@@ -148,15 +148,39 @@ def keep_going():
     return ["--"] + opts if opts else []
 
 
+# Configure-only mode for `cargo xtask guest-check`: with ANDRUNA_GUEST_CHECK_DIR
+# set, each stage is configured into <dir>/<name> (with compile_commands.json
+# and a CMake file API query) and not built; the step stops there.
+CHECK_DIR = Path(os.environ["ANDRUNA_GUEST_CHECK_DIR"]) if os.environ.get("ANDRUNA_GUEST_CHECK_DIR") else None
+
+
+class Configured(Exception):
+    """Raised by stage() in configure-only mode to end the step."""
+
+
+def build_root(out):
+    """Where the stages' build directories are."""
+    return CHECK_DIR or out
+
+
 def stage(arch, out, name, extra=(), build_dir=None, targets=()):
-    b = out / (build_dir or name)
+    b = build_root(out) / (build_dir or name)
+    check = []
+    if CHECK_DIR:
+        query = b / ".cmake" / "api" / "v1" / "query"
+        query.mkdir(parents=True, exist_ok=True)
+        (query / "codemodel-v2").touch()
+        check = ["-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]
     run(["cmake", "-S", GUEST, "-B", b] + cmake_common(arch, out) + [
         f"-DANDRUNA_GUEST_STAGE={name}",
         f"-DANDRUNA_AOSP_DIR={AOSP}",
         f"-DANDRUNA_LLVM_PROJECT={LLVM_PROJECT}",
         f"-DANDRUNA_LIBCXX_DIR={out / 'libcxx-install'}",
         f"-DCMAKE_INSTALL_PREFIX={out / 'sysroot' / 'usr'}",
-    ] + list(extra))
+    ] + list(extra) + check)
+    if CHECK_DIR:
+        print(f"configured {b}", flush=True)
+        raise Configured()
     run(["cmake", "--build", b] + (["--target", *targets] if targets else []) + keep_going())
     return b
 
@@ -388,9 +412,14 @@ def step_framework(arch, out):
     jars and framework-res.apk, mounted as the guest's /system/framework)."""
     root = out / "art-root"
     system = out / "system-root"
+    if CHECK_DIR and not (system / "lib64" / "libbinder.so").exists():
+        # guest-check without the binder stage: the framework stage's farm
+        # outputs carry its libraries (FRAMEWORK_SYSTEM_LIBS) in the ART root.
+        system = root
+    binder_h = build_root(out) / "binder" / "gen" / "binder" / "h"
     b = stage(arch, out, "framework", [f"-DANDRUNA_ART_ROOT={root}",
                                        f"-DANDRUNA_SYSTEM_ROOT={system}",
-                                       f"-DANDRUNA_BINDER_HEADERS={out / 'binder' / 'gen' / 'binder' / 'h'}"])
+                                       f"-DANDRUNA_BINDER_HEADERS={binder_h}"])
     # The binder stage's libraries the framework's natives link.
     for name in FRAMEWORK_SYSTEM_LIBS:
         shutil.copy2(system / "lib64" / name, root / "lib64" / name)
@@ -507,7 +536,10 @@ def main():
     out = ROOT / "out" / "guest" / args.arch
     out.mkdir(parents=True, exist_ok=True)
     for s in args.steps:
-        STEPS[s](args.arch, out)
+        try:
+            STEPS[s](args.arch, out)
+        except Configured:
+            pass
 
 
 if __name__ == "__main__":

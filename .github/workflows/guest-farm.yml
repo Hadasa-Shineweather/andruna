@@ -72,6 +72,7 @@ jobs:
       wave1_count: ${{ steps.plan.outputs.wave1_count }}
       wave2_count: ${{ steps.plan.outputs.wave2_count }}
       wave3_count: ${{ steps.plan.outputs.wave3_count }}
+      source_builds: ${{ steps.plan.outputs.source_builds }}
     steps:
       - uses: actions/checkout@v4
 
@@ -86,11 +87,12 @@ jobs:
           ${{ format('{0}', inputs.reuse) == 'false' && '--no-reuse' || '' }}
 
   # The pristine AOSP checkouts of every project, shared by all stages (and
-  # with the other workflows that use the same key).
+  # with the other workflows that use the same key). Skipped when every leg
+  # that needs AOSP sources reuses an earlier artifact.
   sources:
     name: AOSP sources
     needs: plan
-    if: needs.plan.outputs.wave0_count != '0' || needs.plan.outputs.wave1_count != '0'
+    if: needs.plan.outputs.source_builds != '0'
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -107,12 +109,30 @@ jobs:
           key: aosp-all-${{ hashFiles('aosp/aosp.lock') }}
           lookup-only: true
 
+      # A changed lock (usually one project added or moved) starts from the
+      # newest earlier checkout set, so only what changed is cloned (about
+      # 5 minutes for every project otherwise).
+      - name: Restore an earlier checkout set
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: third_party/aosp
+          key: aosp-all-${{ hashFiles('aosp/aosp.lock') }}
+          restore-keys: aosp-all-
+
       - name: Fetch every project
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           git config --global core.longpaths true
           cargo xtask fetch
-          if ($LASTEXITCODE -ne 0) { throw "fetch failed" }
+          if ($LASTEXITCODE -ne 0) {
+            # A project of the earlier set at another commit (a new tag):
+            # start from scratch.
+            Write-Host "fetch over the earlier checkout set failed; fetching every project again"
+            Remove-Item -Recurse -Force third_party/aosp
+            cargo xtask fetch
+            if ($LASTEXITCODE -ne 0) { throw "fetch failed" }
+          }
 
       - name: Save
         if: steps.cache.outputs.cache-hit != 'true'

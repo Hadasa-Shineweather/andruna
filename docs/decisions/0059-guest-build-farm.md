@@ -61,9 +61,34 @@ already full (the shared AOSP source cache alone is 2.9 GB).
   hundreds of MB instead of building for an hour.
 - Hashing all of `aosp/` is coarse: a change to any guest glue file
   rebuilds every guest stage. That is chosen over finer lists that could go
-  stale silently.
+  stale silently. (Replaced by the amendment of 2026-12-01.)
 - Changing a stage's build commands (in farm.rs or guest-farm-stage.yml)
   needs a bump of its `recipe`, or the old outputs are reused.
 - A branch that changes a stage's inputs gets no matching artifact until
   the farm runs on it (`gh workflow run guest-farm.yml --ref <branch>`).
 - workflow_dispatch works once the farm workflow is on main.
+
+## Amendment of 2026-12-01: glue lists per stage, checked in CI
+
+Hashing all of `aosp/` made every change to the framework's natives
+(`aosp/modules/framework_natives.cmake`, `sqlite.cmake`, `aosp/guest/jni`)
+rebuild the sysroot, host, art, tests, binder, input and hwui stages too:
+run 46640044570 rebuilt art (24 minutes) and sysroot and host for a one-file
+change to `sqlite.cmake`.
+
+- Each stage now lists its glue (`Stage::glue` in `xtask/src/farm.rs`):
+  the files and directories of `aosp/` it reads. Only those are hashed into
+  its key. The lists are built from shared sets (`guest_glue!`,
+  `layers_glue!`, `art_glue!`); leaf stages (framework, hwui) take
+  `aosp/guest` as a whole.
+- The lists cannot go stale silently. In CI, `farm-prepare` deletes every
+  committed file of `aosp/` that the stage does not list (documentation and
+  the lock stay), so a CMake `include`, a source, a Python import or a
+  script that reads an unlisted file fails. After the build, `farm-build`
+  reads every CMake build directory of the stage: `build.ninja` (the CMake
+  files read at configure time, sources, include directories, forced
+  includes, custom commands) and `ninja -t deps` (every header each object
+  included), and fails when any repository file outside the stage's glue,
+  `inputs` and the common inputs is named. An include directory that was
+  pruned would otherwise let the compiler fall back to another header.
+- `cargo xtask guest-check` runs the same read check on its local build.

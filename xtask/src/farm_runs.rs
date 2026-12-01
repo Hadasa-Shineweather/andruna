@@ -157,6 +157,8 @@ pub fn plan(o: &PlanOptions) -> Result<()> {
         "| Stage | Arch | Key | Action |".to_string(),
         "| --- | --- | --- | --- |".to_string(),
     ];
+    // Legs built from AOSP sources: the sources job runs only for them.
+    let mut source_builds = 0;
     for (s, a) in closure(&o.stages, &o.arches)? {
         let key = farm::key(&tree, s, a, &mut memo)?;
         let reuse = if o.reuse {
@@ -164,6 +166,9 @@ pub fn plan(o: &PlanOptions) -> Result<()> {
         } else {
             None
         };
+        if reuse.is_none() && !s.projects.is_empty() {
+            source_builds += 1;
+        }
         let runner = if reuse.is_some() {
             "ubuntu-latest"
         } else if s.name == "boot-image" && a == "arm64" {
@@ -211,6 +216,7 @@ pub fn plan(o: &PlanOptions) -> Result<()> {
             text.push_str(&format!("wave{w}={}\n", json!({ "include": legs })));
             text.push_str(&format!("wave{w}_count={}\n", legs.len()));
         }
+        text.push_str(&format!("source_builds={source_builds}\n"));
         append_env_file("GITHUB_OUTPUT", &text)?;
         append_env_file("GITHUB_STEP_SUMMARY", &(summary.join("\n") + "\n"))?;
     }
