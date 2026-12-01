@@ -251,9 +251,22 @@ handleBindApplication`.
 
 Not run: the merge of `p2-startup-audit` (c901e32, the startup path's
 not-built methods) is on this branch and its farm run (46665477879)
-succeeded, but fetching its outputs was stopped by the machine's memory
-pressure before any stage was installed, so the sweep has not been run on
-it. arm64 was not run.
+succeeded, but both attempts to fetch its outputs were stopped by the
+machine's memory pressure (the second after the sysroot and java stages
+were installed, before the framework), so the sweep has not been run on
+it: whether Editor and AnDraw still reach onResume with it is not known.
+The local `out/guest` now mixes those two stages of run 46665477879 with
+main's run 46649483065. arm64 was not run.
+
+### Processes
+
+servicemanager and andruna_inputd (andruna-elf processes) were plain
+children of sysd and outlived it: after a kill (the sweep ends its sysd
+that way), after an exit and after an idle shutdown. Nine were left from
+these runs. sysd now puts them in a kill-on-close job (`Binder::contain`,
+test `contained_children_end_with_the_broker`), as it already did for app
+hosts and the system server; the sweep itself also runs in a kill-on-close
+job, so nothing it starts outlives it.
 ## Not done / next
 
 - arm64: the harness takes `--arch arm64` and the list has no native code,
