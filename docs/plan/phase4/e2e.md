@@ -18,6 +18,7 @@ Owner: `installer/`, `tests/e2e/`. Decision: [ADR 0043](../../decisions/0043-run
 | E2E test in CI on both architectures | `installer.yml` job `end-to-end`: windows-latest (x64) and windows-11-arm (ARM64) after every installer build; green on run 46259222311 |
 | CI builds the installer with the runtime for both architectures | `.github/workflows/installer.yml`: ART roots (arm64 cross-built), ANGLE, GLES stubs, unsigned installer as an artifact; green on run 46090425548 (168.5 MiB, before the GLES stubs) and run 46190395413 (with them); since 2026-11-29 every guest input comes from the guest farm (art, angle, gles, input stages) |
 | The system root sysd needs (servicemanager, libbinder, andruna_inputd) in the installer | Done ([ADR 0067](../../decisions/0067-system-root-in-the-installer.md)): `andruna-elf.exe` and `system\` (`bin\servicemanager`, `bin\andruna_inputd`, the `DT_NEEDED` closure of their libraries in `lib64`, the key maps in `usr`), stripped, DWARF in the symbol archive; the e2e test checks that the installed sysd runs both |
+| The Android framework in the installer (branch `p4-installer-framework`) | Done (ADR 0043's amendment): the framework stages in `art\`, `andruna-services.jar`, the graphics libraries in `system\lib64`, the framework's boot image extension written at install; the headless test APK's activity reaches onResume from the installed product, in CI on x64 and ARM64 (run 46730768625) and locally from the signed staging (below) |
 
 ## Inputs of the local build
 
@@ -187,6 +188,47 @@ Found by the first CI runs (fixed in the test, not in the product):
   `WS_EX_LAYOUTRTL`) mirrored; the capture is flipped back, and a blank
   capture now fails the step.
 
+## The framework in the installer (2026-12-01)
+
+Installer workflow run 46730768625 (branch `p4-installer-framework`,
+unsigned, guest farm stages reused): the installer job and both
+end-to-end jobs green.
+
+| | x64 (windows-latest) | ARM64 (windows-11-arm) |
+| --- | ---: | ---: |
+| Installer (both architectures in one file) | 239.8 MiB (was 184.9 MiB) | same file |
+| Staged per architecture: all / `art\` / `system\` | 396.1 / 129.2 / 26.6 MiB | 411.1 / 131.5 / 26.9 MiB |
+| Framework jars in `art\framework\` | 51.0 MiB | 51.0 MiB |
+| Graphics libraries added to `system\lib64` | libhwui, libgui, libui, libnativewindow, libnativedisplay, libandruna_overlay, libbinder_ndk | same |
+| Silent install, whole | 26.3 s | 35.7 s |
+| Boot image at install (dex2oat) | 2.8 s, 15 files, 45.4 MiB | 2.6 s, 15 files, 40.9 MiB |
+| Framework boot image extension at install (dex2oat) | 8.9 s, 12 files, 164.1 MiB | 8.1 s, 12 files, 149.8 MiB |
+| Installed, with both images | 605.6 MiB (was 358.0) | 602 MiB (was 371.2) |
+| StartPackage of `headless.apk` to `activity_resumed` (system server already started by the e2e APK's start) | 0.87 s | 1.23 s |
+| Silent uninstall of Andruna | 3.0 s | 8.1 s |
+
+The framework's boot image extension is most of the growth on disk:
+164 MiB written on the PC at install, against 51 MiB of jars shipped.
+
+Locally (Core Ultra 7 258V, Windows 11 Pro 10.0.26300, x64 only): `build.ps1
+-Arch x64 -SkipRustBuild` with the signing certificate staged and signed
+everything, then stopped at makensis, since NSIS cannot be downloaded on
+this machine (SourceForge answers HTTP 418) and no copy is available
+(`ANDRUNA_NSIS`). The staging folder, copied to a scratch install folder:
+every `.exe` and `.dll` signed (9 of ours with the thumbprint and a
+timestamp, the rest by their vendor, none unsigned); `andruna-sysd
+--prepare-runtime` wrote the boot image (1.6 s) and the framework's
+extension (6.1 s), 8.3 s in all; the installed sysd (its own instance and
+root) started servicemanager and andruna_inputd, installed `headless.apk`
+with dex2oat, and StartPackage reached `activity_resumed` in 1.58 s cold
+(the system server started by the call) and 0.61 s with the system
+server running.
+
+Not verified: a signed installer built with makensis on this machine
+(the CI one is unsigned); the installer's UI; a reinstall over the
+previous version with an old boot image extension present (the
+installer removes `art\` before copying, which covers it).
+
 ## Found and fixed on the way
 
 - The uninstaller left the manager's notification registration:
@@ -206,9 +248,9 @@ Found by the first CI runs (fixed in the test, not in the product):
 
 - ARM64 runs only in CI (no ARM64 PC here), on the unsigned installer:
   signer and timestamp are checked on x64 only, on the release machine.
-- An APK's activity: refused until the framework is in the runtime (step
-  5); no window, no GL in this test (ANGLE and the stubs are installed but
-  not exercised).
+- An APK's activity: reaches onResume headless with the framework in the
+  runtime (branch `p4-installer-framework`); no window, no GL in this
+  test (ANGLE and the stubs are installed but not exercised).
 - Debug symbols are not shipped; every build writes a symbol archive
   instead (ADR 0063, docs/plan/phase4/symbols.md).
 - The installer UI (non-silent) was not driven by the test; the

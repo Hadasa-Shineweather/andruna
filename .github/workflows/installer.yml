@@ -1,9 +1,11 @@
 # The installer with the runtime (installer/README.md, ADR 0043): the guest
-# ART root, ANGLE's DLLs, the guest GLES stubs and the system root (the
-# input stage: servicemanager, andruna_inputd and their libraries) of each
-# architecture come from the guest farm (guest-farm.yml, ADR 0059; arm64 is
-# cross-built there), then one unsigned installer for x64 and arm64 and its
-# symbol archives. Signing needs the maintainer's certificate and is done
+# ART root, ANGLE's DLLs, the guest GLES stubs, the system root (the
+# input stage: servicemanager, andruna_inputd and their libraries), the
+# framework (framework-java and framework stages, into the ART root) and
+# the graphics libraries (hwui stage) of each architecture come from the
+# guest farm (guest-farm.yml, ADR 0059; arm64 is cross-built there), the
+# system server's andruna-services.jar is compiled here, then one unsigned
+# installer for x64 and arm64 and its symbol archives. Signing needs the maintainer's certificate and is done
 # on the release machine. The end-to-end test (tests/e2e) runs on the
 # unsigned installer on windows-latest (x64) and windows-11-arm (arm64);
 # the release machine runs it again on the signed one.
@@ -38,7 +40,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/guest-farm.yml
     with:
-      stages: art,angle,gles,input
+      stages: art,angle,gles,input,hwui,framework-java,framework
       arches: x64,arm64
 
   installer:
@@ -90,9 +92,33 @@ jobs:
       - name: Guest farm outputs
         uses: actions/download-artifact@v4
         with:
-          pattern: guest-{art,angle,gles,input}-{x64,arm64}
+          pattern: guest-{art,angle,gles,input,hwui}-{x64,arm64}
           path: .
           merge-multiple: true
+
+      # After the ART roots: the framework stage adds its files to them.
+      - name: Framework jars and boot class path (farm)
+        uses: actions/download-artifact@v4
+        with:
+          pattern: guest-{framework-java,java}-any
+          path: .
+          merge-multiple: true
+
+      - name: Framework natives (farm)
+        uses: actions/download-artifact@v4
+        with:
+          pattern: guest-framework-{x64,arm64}
+          path: .
+          merge-multiple: true
+
+      # The system server's services (out/services/andruna-services.jar,
+      # where build.ps1 looks by default), compiled against the farm's
+      # framework classes.
+      - name: andruna-services.jar
+        run: |
+          $env:PATH = "$env:JAVA_HOME_21_X64\bin;$env:PATH"
+          python java/services/build.py
+          if ($LASTEXITCODE -ne 0) { throw "java/services/build.py failed" }
 
       - name: Installer
         run: ./installer/build.ps1 -Unsigned *>&1 | Tee-Object out/installer-build.txt
@@ -107,7 +133,7 @@ jobs:
             Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
           if (Test-Path out/installer-build.txt) {
             "`n``````text" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
-            Get-Content out/installer-build.txt | Select-String 'ART root|ANGLE|system root|Staged|MiB|x64|arm64' | ForEach-Object Line |
+            Get-Content out/installer-build.txt | Select-String 'ART root|ANGLE|system root|framework|graphics|Staged|MiB|x64|arm64' | ForEach-Object Line |
               Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
             "``````" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
           }
@@ -128,10 +154,11 @@ jobs:
 
   # The end-to-end test (tests/e2e/run.ps1) of the unsigned installer on
   # each architecture: silent install into the runner's temp folder (the
-  # boot image is written at install, on that machine), sysd with
-  # servicemanager and andruna_inputd, three APKs with dex2oat, Java code
-  # (JIT and AOT), StartPackage in the AppContainer, uninstall and the
-  # profile restore. -Unsigned skips the signature check; screenshots that
+  # boot image and the framework's extension are written at install, on
+  # that machine), sysd with servicemanager and andruna_inputd, four APKs
+  # with dex2oat, Java code (JIT and AOT), StartPackage in the AppContainer,
+  # the headless test APK's activity reaching onResume through the installed
+  # framework, uninstall and the profile restore. -Unsigned skips the signature check; screenshots that
   # cannot be taken without a desktop session are recorded as skipped.
   e2e:
     name: end-to-end (${{ matrix.arch }})

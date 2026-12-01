@@ -81,13 +81,17 @@ signed); Andruna's own Installed apps entry and shortcut; sysd start and
 ping over the pipe; servicemanager and andruna_inputd started by the
 installed sysd (`servicemanager_started` and `inputd_started` in its log,
 both running as `andruna-elf.exe` children of that sysd); inspect and install of `e2e.apk`, the package
-manager's fixture APK and Binary Eye 1.76.1 from F-Droid (pinned SHA-256,
+manager's fixture APK, the headless test APK
+(`tests/headless-activity/headless.apk`) and Binary Eye 1.76.1 from F-Droid (pinned SHA-256,
 cached in `.cache\e2e`); dex2oat output, Start menu shortcut and
 Installed apps entry per package; ListPackageInfo in Hebrew;
 `org.andruna.e2e.Main` from the installed `base.apk` with the installed
 `andruna-app` (JIT and AOT); StartPackage of the APK through
 `andruna-launch` (a start, or sysd's refusal while the framework is not in
-the runtime, with its reason); StartPackage of a main-class program
+the runtime, with its reason); StartPackage of the headless test APK,
+whose activity reaches onResume through the installed framework
+(`activity_resumed` in `sysd.log` within 180 s, the system server
+started by the call); StartPackage of a main-class program
 (sysd's record store) that sysd runs as `andruna-app` in its AppContainer,
 checked through its output in `sysd.log`;
 manager screenshots (library and app page, English and Hebrew); uninstall

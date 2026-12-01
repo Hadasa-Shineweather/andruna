@@ -17,6 +17,7 @@ powershell -ExecutionPolicy Bypass -File installer\build.ps1            # x64 an
 powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Arch x64  # one architecture
 powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Unsigned  # local development only
 powershell -ExecutionPolicy Bypass -File installer\build.ps1 -NoRuntime # manager, sysd, launcher only
+powershell -ExecutionPolicy Bypass -File installer\build.ps1 -NoFramework # the runtime without the Android framework
 ```
 
 Output: `out\installer\Andruna-<version>-setup-<arches>.exe`. The version
@@ -69,9 +70,22 @@ the runtime ([ADR 0043](../docs/decisions/0043-runtime-in-the-installer-and-boot
 | `angle\`, `gles\` | ANGLE's DLLs ([ADR 0029](../docs/decisions/0029-angle-build-cmake-llvm-mingw.md)) and andruna-gles's guest stubs (see "Graphics runtime" below): `-AngleDirX64` / `-AngleDirArm64` and `-GlesDirX64` / `-GlesDirArm64`, else `ANDRUNA_ANGLE_DIR_<ARCH>` / `ANDRUNA_GLES_DIR_<ARCH>`, else `out\angle\<arch>\bin` and `out\gles\<arch>\guest` |
 | `andruna-elf.exe`, `system\` (`bin\servicemanager`, `bin\andruna_inputd`, `lib64\`, `usr\keylayout`, `usr\keychars`) | the guest loader from `target\<triple>\release\`, and the system root sysd starts servicemanager and andruna_inputd from (see "System root" below): `-SystemRootX64` / `-SystemRootArm64`, else `ANDRUNA_SYSTEM_ROOT_<ARCH>`, else `out\guest\<arch>\system-root` |
 
+Unless `-NoFramework` is given, the runtime also carries the Android
+framework (ADR 0024, 0051, ADR 0043's amendment), so that sysd starts
+framework packages through the system server:
+
+| Installed as | Taken from |
+| --- | --- |
+| `art\bin\andruna_app_process`, `art\lib64\libandroid_runtime.so` and the libraries it links, `art\framework\` (`framework.jar`, `framework-location.jar`, `framework-telecom.jar`, the module jars, `framework-res.apk`) | the ART root, where the guest farm's framework-java and framework stages stage them (`cargo xtask fetch-guest --stage framework-java --stage framework`); the build fails when `andruna_sysd::framework_files` would |
+| `art\framework\andruna-services.jar` | the system server's services: `-ServicesJar`, else `ANDRUNA_SERVICES_JAR`, else `out\services\andruna-services.jar` (`python java/services/build.py`) |
+| `system\lib64\` (added to the system root below) | every shared library of the hwui stage's output that the staged system and ART roots do not have (`libhwui.so`, `libgui.so`, `libui.so`, `libnativewindow.so`, `libnativedisplay.so`, `libandruna_overlay.so`, `libbinder_ndk.so`, ...), with the `DT_NEEDED` closure of the required ones checked: `-HwuiDirX64` / `-HwuiDirArm64`, else `ANDRUNA_HWUI_DIR_<ARCH>`, else `out\guest\<arch>\hwui\out` |
+
+The framework's boot image extension (`art\framework\<isa>\`) is left
+out like the boot image and written at install (below).
+
 Every guest folder above is a stage of the guest build farm
 ([docs/plan/ci-build-farm.md](../docs/plan/ci-build-farm.md)):
-`cargo xtask fetch-guest --stage art --stage angle --stage gles --stage input --arch <arch>`
+`cargo xtask fetch-guest --stage art --stage angle --stage gles --stage input --stage hwui --stage framework-java --stage framework --arch <arch>`
 puts them at the default paths, as the Installer workflow does.
 
 The build checks that each ART root has what andruna-app needs and that
@@ -88,7 +102,9 @@ At install, after copying the files, the installer runs
 `andruna-sysd --prepare-runtime`: it grants the `andrunaRuntime`
 capability read and execute on the install folder (ADR 0036) and writes
 the boot image with `andruna-app --compile-boot` into
-`art\javalib\<isa>\` (x64: 9 files, 36.4 MiB, 1.5 to 3.3 s). The
+`art\javalib\<isa>\` (x64: 9 files, 36.4 MiB, 1.5 to 3.3 s), then, with
+the framework, its boot image extension with `andruna-app --framework
+--compile-boot` into `art\framework\<isa>\`. The
 installer first removes `art\`, so an update never keeps the previous
 runtime's boot image. If the step fails the install still succeeds; sysd
 grants again and writes a missing boot image in the background at every
@@ -120,7 +136,7 @@ goes next to `andruna-app.exe`:
 | Folder | Files | Taken from |
 | --- | --- | --- |
 | `angle\` | `libEGL.dll`, `libGLESv2.dll` (ANGLE on Direct3D 11) | `out\angle\<arch>\bin\` (`cargo xtask angle-build --arch <arch>`) |
-| `gles\` | `libEGL.so`, `libGLESv1_CM.so`, `libGLESv2.so`, `libGLESv3.so`, `libandruna_window.so` (guest stubs, Android ELF) | `out\gles\<arch>\guest\` (`python crates/andruna-gles/tools/build_guest.py --arch <arch>`) |
+| `gles\` | `libEGL.so`, `libGLESv1_CM.so`, `libGLESv2.so`, `libGLESv3.so`, `libandruna_window.so` (guest stubs, Android ELF; required) and the other guest libraries of the folder (`libandruna_gralloc.so`) | `out\gles\<arch>\guest\` (`python crates/andruna-gles/tools/build_guest.py --arch <arch>`) |
 
 andruna-app finds them there (`ANDRUNA_ANGLE_DIR` and `ANDRUNA_GLES_GUEST`
 override the folders). The ANGLE DLLs are signed like the other DLLs; the
