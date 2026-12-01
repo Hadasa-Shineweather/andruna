@@ -52,10 +52,18 @@ public final class InputChannels {
         }
     }
 
-    /** An InputChannel on a pipe handle sysd passed (ADR 0089). */
+    /** Linux's {@code O_PATH} (not in {@code OsConstants}). */
+    private static final int O_PATH = 010000000;
+
+    /**
+     * An InputChannel on a pipe handle sysd passed (ADR 0089), to hand to the
+     * app. The handle is opened {@code O_PATH}, only to be passed on: as a
+     * socket the system server would read the pipe too and take the app's
+     * input events.
+     */
     public static InputChannel fromHandle(String name, long handle, IBinder token)
             throws IOException {
-        FileDescriptor fd = Broker.openHandle(handle, android.system.OsConstants.O_RDWR);
+        FileDescriptor fd = Broker.openHandle(handle, O_PATH);
         try {
             return fromFd(name, fd, token);
         } finally {
