@@ -268,7 +268,19 @@ service (ADR 0095). Farm run 46692178838's framework.jar held the entry
 libphonenumber's two resource directories); ART refused the jar and the
 system server aborted before registering its services, so every app
 stopped at process start. Fixed in the framework build (`.commit` is not a
-resource); the table follows from the next farm run's outputs.
+resource).
+
+With that fixed (farm run 46700613128), all 14 apps ended in
+`handleBindApplication`: with the `connectivity` service registered,
+ActivityThread calls `ConnectivityManager.getDefaultProxy()`, which asks
+`NetworkUtils` for the process's bound network, and NetworkUtils' static
+initializer loads `libframework-connectivity-jni.so`, which was not built
+(`UnsatisfiedLinkError`). This branch adds it to the framework stage
+(`aosp/guest/connectivity_jni_no_netd.cpp`, ADR 0095): one network, Windows'
+default; binding the process or a socket to it or to none succeeds and
+changes nothing, to another fails with ENONET as netd answers; per-network
+DNS, eBPF filters, TCP repair windows and socket cookies are unavailable.
+The table follows from the next farm run's outputs.
 
 ### Processes
 
