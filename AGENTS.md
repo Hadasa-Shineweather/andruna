@@ -55,6 +55,13 @@ work in parallel without breaking each other or the product.
   from local builds or from other worktrees. Build a stage locally only when
   you change its inputs, and prefer running the farm on your branch
   (`gh workflow run guest-farm.yml --ref <branch>`).
+- **Run `cargo xtask guest-check --stage <stage>` before triggering the
+  farm** for a change to a guest stage's C or C++ code, patches or CMake
+  files (framework natives: `--stage framework`). It compiles only the
+  translation units your branch changed, against the farm's outputs, in
+  minutes; a farm run takes 45 minutes or more to report the same compile
+  error. It also fails when the stage reads a repository file its farm key
+  does not list (see [aosp/README.md](aosp/README.md#checking-a-change-before-the-farm)).
 - Every behavior change comes with tests that exercise the production path.
   Mocks and synthetic devices live only in tests, never in shipped behavior.
 - Measure before claiming a performance gain. Put numbers in the PR.

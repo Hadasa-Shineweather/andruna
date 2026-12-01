@@ -139,6 +139,55 @@ so: run the farm on your branch (`gh workflow run guest-farm.yml --ref
 keys; `--material` shows what goes into one. It needs the GitHub CLI
 (`gh auth login`).
 
+A stage's key covers only the glue of `aosp/` it lists (`glue` in
+`xtask/src/farm.rs`), so a change to the framework's natives does not
+rebuild art. CI deletes the unlisted glue before building and fails a
+stage whose build names a repository file outside its key; when that
+happens, add the file to the stage's `glue` (or `inputs`).
+
+### Checking a change before the farm
+
+```
+cargo xtask guest-check --stage framework             # what your branch changed
+cargo xtask guest-check --stage framework --files aosp/guest/jni/debug_partial.cpp
+cargo xtask guest-check --stage hwui --arch arm64
+cargo xtask guest-check --stage framework --target android_runtime_so   # also link
+```
+
+`guest-check` configures the stage exactly as the farm does
+(`build_guest.py` in configure-only mode, `ANDRUNA_GUEST_CHECK_DIR`) into
+`out/guest/<arch>/check/<step>`, against the farm's outputs and the stage's
+AOSP projects, and builds only the objects of the translation units your
+change touches, with the generated headers they wait for. It covers the
+CMake guest stages: `tests`, `art`, `binder`, `input`, `hwui` and
+`framework` (which configures `binder` first for libbinder's generated
+headers).
+
+What it compiles, by default for the files changed since the merge base
+with origin/main (committed, uncommitted and untracked; `--base <rev>` to
+diff against another revision, `--files a,b` to name files):
+
+- a C, C++ or assembly source: itself;
+- a header: the sources in its directory and those that include a file of
+  that name;
+- a patch in `patches/<project>/`: every file the patch changes;
+- a CMake file: every source of the targets it defines, or whose sources,
+  include directories, definitions or flags it sets (CMake file API).
+
+More than `--max` translation units (default 200) stops with a message.
+Before configuring it fetches what is missing: the farm outputs the stage
+is configured against (`fetch-guest --stage <stage>`, by key of HEAD or the
+merge base) and the stage's AOSP projects, then applies the patches.
+`--no-fetch` skips both; a changed patch needs `--reset-patches`, which
+restores the stage's projects to the locked commit first (this discards
+edits made directly in `third_party/aosp`). `--jobs` (default 4) limits
+Ninja. The check directory is kept, so a later run recompiles only what
+changed since; `--target <ninja target>` builds a library or program too,
+which links it but first compiles all its objects (as long as the farm the
+first time). At the end it reports the build steps that failed and any
+repository file the build read that the stage's farm key does not list
+(the farm would fail on those).
+
 ## How AOSP code is compiled
 
 AOSP code is compiled **as Android code for a Windows target**: the clang

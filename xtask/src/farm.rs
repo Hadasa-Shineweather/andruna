@@ -42,19 +42,6 @@ pub const WORKFLOW: &str = "guest-farm.yml";
 /// Where a stage's manifest lives, in the artifact and in the checkout.
 pub const MANIFEST_DIR: &str = "out/farm/manifests";
 
-/// Build glue under `aosp/` hashed into a stage's key.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Glue {
-    /// All of `aosp/` except the lock, documentation, `angle/` and `host/`.
-    Guest,
-    /// All of `aosp/` except the lock, documentation and `angle/`.
-    Host,
-    /// `aosp/angle` and the Windows toolchain file.
-    Angle,
-    /// Nothing from `aosp/`.
-    None,
-}
-
 /// A stage this one is built from.
 #[derive(Debug)]
 pub enum Dep {
@@ -88,7 +75,12 @@ pub struct Stage {
     pub deps: &'static [Dep],
     /// `path` of the aosp.lock projects the stage reads.
     pub projects: &'static [&'static str],
-    pub glue: Glue,
+    /// The build glue under `aosp/` the stage reads (files or directories;
+    /// documentation is left out). CI keeps only these in the checkout
+    /// before building ([`prune_glue`]) and fails a build whose CMake
+    /// files, compiler flags or included headers name any other repository
+    /// file ([`check_reads`]), so a stage cannot read glue its key misses.
+    pub glue: &'static [&'static str],
     /// Further repository paths (files or directories) the stage reads.
     pub inputs: &'static [&'static str],
     pub outputs: &'static [Out],
@@ -116,6 +108,48 @@ macro_rules! layers {
     };
 }
 
+/// The glue of every stage that configures aosp/guest with build_guest.py.
+macro_rules! guest_glue {
+    ($($extra:literal),* $(,)?) => {
+        &[
+            "aosp/cmake/android-elf.cmake", "aosp/cmake/android.cmake",
+            "aosp/cmake/blueprint.cmake", "aosp/cmake/toolchain-android-elf.cmake",
+            "aosp/guest/CMakeLists.txt", "aosp/overlay/include", "aosp/tools/blueprint.py",
+            "aosp/tools/build_guest.py", $($extra),*
+        ]
+    };
+}
+
+/// [`guest_glue`] and the modules of layers 1 and 2 (aosp/CMakeLists.txt).
+macro_rules! layers_glue {
+    ($($extra:literal),* $(,)?) => {
+        guest_glue![
+            "aosp/CMakeLists.txt", "aosp/modules/fmtlib.cmake", "aosp/modules/libartbase.cmake",
+            "aosp/modules/libartpalette.cmake", "aosp/modules/libbase.cmake",
+            "aosp/modules/libcutils.cmake", "aosp/modules/libdexfile.cmake",
+            "aosp/modules/liblog.cmake", "aosp/modules/liblz4.cmake",
+            "aosp/modules/libutils.cmake", "aosp/modules/libz.cmake",
+            "aosp/modules/libziparchive.cmake", "aosp/tools/aconfig_cc.py", $($extra),*
+        ]
+    };
+}
+
+/// [`layers_glue`] and the runtime the art stage builds
+/// (ANDRUNA_AOSP_RUNTIME in aosp/CMakeLists.txt, aosp/guest/art.cmake).
+macro_rules! art_glue {
+    ($($extra:literal),* $(,)?) => {
+        layers_glue![
+            "aosp/guest/art.cmake", "aosp/guest/unwindstack_unavailable.cpp",
+            "aosp/modules/art_elf.cmake", "aosp/modules/boringssl.cmake",
+            "aosp/modules/conscrypt.cmake", "aosp/modules/dex2oat.cmake",
+            "aosp/modules/icu.cmake", "aosp/modules/libart.cmake",
+            "aosp/modules/libart_compiler.cmake", "aosp/modules/libcore_natives.cmake",
+            "aosp/modules/libexpat.cmake", "aosp/modules/libfdlibm.cmake",
+            "aosp/overlay/art-gen", "aosp/overlay/dex2oat", $($extra),*
+        ]
+    };
+}
+
 pub const STAGES: &[Stage] = &[
     Stage {
         name: "sysroot",
@@ -133,7 +167,15 @@ pub const STAGES: &[Stage] = &[
             "system/core",
             "system/logging",
         ],
-        glue: Glue::Guest,
+        glue: guest_glue![
+            "aosp/bionic",
+            "aosp/modules/bionic.cmake",
+            "aosp/modules/bionic_libc.cmake",
+            "aosp/modules/bionic_libdl.cmake",
+            "aosp/modules/bionic_libm.cmake",
+            "aosp/tools/gen_android_ids.py",
+            "aosp/tools/gensyscalls_andruna.py",
+        ],
         inputs: &[],
         recipe: 2,
         outputs: &[
@@ -157,7 +199,7 @@ pub const STAGES: &[Stage] = &[
             "external/icu",
             "libcore",
         ],
-        glue: Glue::None,
+        glue: &[],
         inputs: &["spikes/s1/java"],
         recipe: 1,
         outputs: &[Out::Tree("out/s1/java")],
@@ -176,7 +218,11 @@ pub const STAGES: &[Stage] = &[
             "system/logging",
             "system/tools/aidl",
         ],
-        glue: Glue::Host,
+        glue: &[
+            "aosp/cmake/toolchain-llvm-mingw.cmake",
+            "aosp/host",
+            "aosp/tools/build_host.py",
+        ],
         inputs: &[],
         recipe: 1,
         outputs: &[Out::Tree("out/host/{arch}/bin")],
@@ -188,7 +234,7 @@ pub const STAGES: &[Stage] = &[
         wave: 0,
         deps: &[],
         projects: &["external/angle", "external/zlib"],
-        glue: Glue::Angle,
+        glue: &["aosp/angle", "aosp/cmake/toolchain-llvm-mingw.cmake"],
         inputs: &["xtask/src/angle.rs", "xtask/src/aosp_build.rs"],
         recipe: 1,
         outputs: &[Out::Tree("out/angle/{arch}/bin")],
@@ -200,7 +246,7 @@ pub const STAGES: &[Stage] = &[
         wave: 2,
         deps: &[Dep::Same("sysroot")],
         projects: layers!["external/gwp_asan"],
-        glue: Glue::Guest,
+        glue: layers_glue!["aosp/guest/bionic_tests.cmake", "aosp/guest/libbase.cmake"],
         inputs: &[],
         recipe: 1,
         outputs: &[
@@ -230,7 +276,7 @@ pub const STAGES: &[Stage] = &[
             "system/timezone",
             "system/unwinding",
         ],
-        glue: Glue::Guest,
+        glue: art_glue![],
         inputs: &[],
         recipe: 1,
         outputs: &[Out::Tree("out/guest/{arch}/art-root")],
@@ -242,7 +288,7 @@ pub const STAGES: &[Stage] = &[
         wave: 2,
         deps: &[Dep::Same("sysroot"), Dep::Fixed("host", "x64")],
         projects: layers!["frameworks/base", "frameworks/native", "system/libhwbinder"],
-        glue: Glue::Guest,
+        glue: layers_glue!["aosp/guest/binder"],
         inputs: &[],
         recipe: 1,
         outputs: &[
@@ -262,7 +308,7 @@ pub const STAGES: &[Stage] = &[
         wave: 2,
         deps: &[Dep::Same("sysroot"), Dep::Fixed("host", "x64")],
         projects: layers!["frameworks/base", "frameworks/native", "system/libhwbinder"],
-        glue: Glue::Guest,
+        glue: layers_glue!["aosp/guest/binder", "aosp/guest/input"],
         inputs: &[],
         recipe: 1,
         outputs: &[
@@ -279,7 +325,7 @@ pub const STAGES: &[Stage] = &[
         wave: 2,
         deps: &[Dep::Same("sysroot")],
         projects: &["external/angle"],
-        glue: Glue::None,
+        glue: &[],
         inputs: &[
             "crates/andruna-gles/guest",
             "crates/andruna-gles/tests/guest",
@@ -316,7 +362,25 @@ pub const STAGES: &[Stage] = &[
             "system/incremental_delivery",
             "system/libhwbinder",
         ],
-        glue: Glue::Guest,
+        // aosp/guest as a whole: hwui.cmake, the binder build, graphics/
+        // and view/ (on branches) and the sources they share with the
+        // framework stage.
+        glue: layers_glue![
+            "aosp/guest",
+            "aosp/modules/boringssl.cmake",
+            "aosp/modules/hwui.cmake",
+            "aosp/modules/hwui_deps.cmake",
+            "aosp/modules/hwui_gen.cmake",
+            "aosp/modules/icu.cmake",
+            "aosp/modules/libandroidfw.cmake",
+            "aosp/modules/libexpat.cmake",
+            "aosp/modules/libgui.cmake",
+            "aosp/modules/skia.cmake",
+            "aosp/modules/skia_deps.cmake",
+            "aosp/overlay/skia",
+            "aosp/tools/hidl_types_h.py",
+            "aosp/tools/sysprop_cc.py",
+        ],
         inputs: &[
             "crates/andruna-gles/guest",
             "crates/andruna-gles/tests/guest",
@@ -343,7 +407,7 @@ pub const STAGES: &[Stage] = &[
             "system/core",
             "system/server_configurable_flags",
         ],
-        glue: Glue::Guest,
+        glue: &["aosp/framework", "aosp/tools/blueprint.py"],
         inputs: &["tests/framework", "spikes/s1/java/build_boot.py"],
         recipe: 1,
         outputs: &[
@@ -397,7 +461,15 @@ pub const STAGES: &[Stage] = &[
             "system/timezone",
             "system/unwinding",
         ],
-        glue: Glue::Guest,
+        // The art stage's glue (its static libraries are configured again)
+        // and aosp/guest as a whole: the binder build it runs first,
+        // framework.cmake and the natives' sources (jni/, graphics/, ...).
+        glue: art_glue![
+            "aosp/guest",
+            "aosp/modules/framework_natives.cmake",
+            "aosp/modules/libandroidfw.cmake",
+            "aosp/modules/sqlite.cmake",
+        ],
         inputs: &[],
         recipe: 1,
         outputs: &[
@@ -420,7 +492,7 @@ pub const STAGES: &[Stage] = &[
         wave: 2,
         deps: &[Dep::Fixed("java", "any")],
         projects: &["libcore"],
-        glue: Glue::None,
+        glue: &[],
         inputs: &["tests/libcore"],
         recipe: 1,
         outputs: &[
@@ -436,7 +508,7 @@ pub const STAGES: &[Stage] = &[
         wave: 3,
         deps: &[Dep::Same("art")],
         projects: &[],
-        glue: Glue::None,
+        glue: &[],
         inputs: &["crates/andruna-app/src"],
         recipe: 1,
         outputs: &[Out::Tree("out/guest/{arch}/art-root/javalib/{isa}")],
@@ -559,18 +631,20 @@ impl Tree {
     }
 }
 
-fn glue_wanted(glue: Glue, path: &str) -> bool {
+/// `path` is `prefix` or below it.
+fn under_prefix(path: &str, prefix: &str) -> bool {
+    path == prefix
+        || path
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// A committed file of `aosp/` that is part of the stage's glue.
+pub fn glue_wanted(s: &Stage, path: &str) -> bool {
     if path == "aosp/aosp.lock" || path.ends_with(".md") {
         return false;
     }
-    match glue {
-        Glue::Guest => !path.starts_with("aosp/angle/") && !path.starts_with("aosp/host/"),
-        Glue::Host => !path.starts_with("aosp/angle/"),
-        Glue::Angle => {
-            path.starts_with("aosp/angle/") || path == "aosp/cmake/toolchain-llvm-mingw.cmake"
-        }
-        Glue::None => false,
-    }
+    s.glue.iter().any(|g| under_prefix(path, g))
 }
 
 /// The text a stage's key is the SHA-256 of; `memo` caches dependency keys.
@@ -584,7 +658,7 @@ pub fn key_material(
     let mut lines = vec![
         format!("format {FORMAT}"),
         format!("stage {} {arch} recipe {}", s.name, s.recipe),
-        format!("glue {:?} inputs {:?}", s.glue, s.inputs),
+        format!("inputs {:?}", s.inputs),
         format!("outputs {:?}", s.outputs),
     ];
     for (ds, da) in deps_of(s, arch) {
@@ -611,11 +685,11 @@ pub fn key_material(
             lines.push(format!("file {meta} {p}"));
         }
     }
-    if s.glue != Glue::None {
-        for (p, meta) in tree.under("aosp") {
-            if glue_wanted(s.glue, p) {
-                lines.push(format!("file {meta} {p}"));
-            }
+    // The glue list itself is not hashed, only the files it selects: a
+    // narrower or wider list that selects the same files builds the same.
+    for (p, meta) in tree.under("aosp") {
+        if glue_wanted(s, p) {
+            lines.push(format!("file {meta} {p}"));
         }
     }
     for input in COMMON_INPUTS.iter().chain(s.inputs) {
@@ -653,9 +727,7 @@ pub fn dirty_inputs(s: &Stage) -> Result<Vec<String>> {
         .map(|p| p.to_string())
         .collect();
     paths.extend(s.projects.iter().map(|p| format!("patches/{p}")));
-    if s.glue != Glue::None {
-        paths.push("aosp".into());
-    }
+    paths.push("aosp".into());
     let out = util::output_raw(
         Command::new("git")
             .arg("-C")
@@ -670,7 +742,7 @@ pub fn dirty_inputs(s: &Stage) -> Result<Vec<String>> {
         .filter(|p| {
             !p.starts_with("aosp/")
                 || (*p == "aosp/aosp.lock" && !s.projects.is_empty())
-                || glue_wanted(s.glue, p)
+                || glue_wanted(s, p)
         })
         .map(|p| p.to_string())
         .collect())
@@ -862,14 +934,16 @@ pub fn pack(s: &Stage, arch: &str, key: &str, dir: &Path, marker: &Path) -> Resu
 // CI: sources and build
 
 /// Leaves only a stage's projects in third_party/aosp (the others move to
-/// third_party/aosp-unused), fetches what is missing and applies the
-/// patches from a clean checkout. CI only: it rearranges the checkout.
+/// third_party/aosp-unused) and only its glue in aosp/ ([`prune_glue`]),
+/// fetches what is missing and applies the patches from a clean checkout.
+/// CI only: it rearranges the checkout.
 pub fn prepare(s: &Stage) -> Result<()> {
     if std::env::var_os("GITHUB_ACTIONS").is_none() {
         return Err(Error::msg(
             "farm-prepare rearranges third_party/aosp and runs in CI only",
         ));
     }
+    prune_glue(s)?;
     if s.projects.is_empty() {
         println!("stage {} uses no AOSP sources", s.name);
         return Ok(());
@@ -889,10 +963,200 @@ pub fn prepare(s: &Stage) -> Result<()> {
             .context(|| format!("moving {} aside", dir.display()))?;
         println!("{}: not used by stage {}, moved aside", p.path, s.name);
     }
+    // The restored checkout set may be an earlier one (main's, for another
+    // lock): a stage project at another commit is fetched again.
+    for p in &lock.projects {
+        let dir = aosp_dir.join(&p.path);
+        if !s.projects.contains(&p.path.as_str()) {
+            continue;
+        }
+        if let Some(c) = aosp::head_commit(&dir)?
+            && c != p.commit
+        {
+            println!("{}: restored at {c}, the lock wants {}", p.path, p.commit);
+            util::remove_dir_all_if_exists(&dir)?;
+        }
+    }
     let projects: Vec<String> = s.projects.iter().map(|p| p.to_string()).collect();
     let sel = aosp::Selection::only(projects);
     aosp::fetch(&sel)?;
     aosp::patch(&sel, &root.join("patches"), true, false)
+}
+
+/// Deletes the committed files of aosp/ that are not the stage's glue (the
+/// lock and documentation stay), so that a build reading one of them fails
+/// instead of getting a key that misses it. CI only (from [`prepare`]).
+fn prune_glue(s: &Stage) -> Result<()> {
+    let root = util::repo_root();
+    let tree = Tree::at("HEAD")?;
+    let mut removed = 0;
+    for (p, _) in tree.under("aosp") {
+        if p == "aosp/aosp.lock" || p.ends_with(".md") || glue_wanted(s, p) {
+            continue;
+        }
+        let f = root.join(p);
+        if f.is_file() {
+            fs::remove_file(&f).context(|| format!("removing {p}"))?;
+            removed += 1;
+        }
+    }
+    println!(
+        "stage {}: {removed} files of aosp/ that are not its glue removed",
+        s.name
+    );
+    Ok(())
+}
+
+/// Build directories directly below `out/<group>/<arch>/` that hold a
+/// `build.ninja` (CMake build directories of the stages).
+pub fn build_dirs(arch: &str) -> Vec<PathBuf> {
+    let root = util::repo_root();
+    let mut dirs = Vec::new();
+    for group in ["guest", "host", "angle", "gles"] {
+        let base = root.join("out").join(group).join(arch);
+        let Ok(rd) = fs::read_dir(&base) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.join("build.ninja").is_file() {
+                dirs.push(p);
+            }
+        }
+    }
+    dirs.sort();
+    dirs
+}
+
+fn ninja() -> String {
+    std::env::var("ANDRUNA_NINJA").unwrap_or_else(|_| "ninja".into())
+}
+
+/// Repository paths (relative, `/`-separated) a CMake build directory
+/// names: in build.ninja (the CMake files read at configure time, sources,
+/// compiler flags such as include directories and forced includes, custom
+/// commands and their scripts) and, when `deps` is set, in Ninja's record
+/// of the headers each object included (`ninja -t deps`). Paths below
+/// `out/`, `third_party/` and `target/` are left out.
+pub fn reads_of(build_dir: &Path, deps: bool) -> Result<std::collections::BTreeSet<String>> {
+    let mut text = fs::read_to_string(build_dir.join("build.ninja"))
+        .context(|| format!("reading {}/build.ninja", build_dir.display()))?;
+    if deps {
+        let out = Command::new(ninja())
+            .arg("-C")
+            .arg(build_dir)
+            .args(["-t", "deps"])
+            .output()
+            .context(|| format!("running {} -t deps", ninja()))?;
+        if !out.status.success() {
+            return Err(Error::msg(format!(
+                "ninja -t deps failed in {}",
+                build_dir.display()
+            )));
+        }
+        text.push('\n');
+        text.push_str(&String::from_utf8_lossy(&out.stdout));
+    }
+    Ok(repo_paths_in(&text, &util::repo_root()))
+}
+
+/// `a/b/../c/./d` as `a/c/d` (CMake writes `aosp/modules/../tools/x.py`).
+fn lexical(p: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for c in p.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            c => parts.push(c),
+        }
+    }
+    parts.join("/")
+}
+
+/// The repository paths named in `text` (absolute paths below `root`, as
+/// CMake and Ninja write them on Windows: `$:` escapes, either slash).
+fn repo_paths_in(text: &str, root: &Path) -> std::collections::BTreeSet<String> {
+    let text = text.replace("$:", ":").replace('\\', "/");
+    let lower = text.to_ascii_lowercase();
+    let mut prefix = root
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+    prefix.push('/');
+    let mut found = std::collections::BTreeSet::new();
+    let mut at = 0;
+    while let Some(i) = lower[at..].find(&prefix) {
+        let start = at + i + prefix.len();
+        let end = text[start..]
+            .find(|c: char| c.is_whitespace() || "\"';$,()|<>=".contains(c))
+            .map_or(text.len(), |n| start + n);
+        let rel = lexical(text[start..end].trim_end_matches(['/', ':']));
+        let rel = rel.as_str();
+        let skip = rel.is_empty()
+            || ["out", "third_party", "target", ".git"]
+                .iter()
+                .any(|d| under_prefix(rel, d));
+        if !skip {
+            found.insert(rel.to_string());
+        }
+        at = end.max(start);
+    }
+    found
+}
+
+/// The paths of `reads` (from [`reads_of`]) that the stage's key does not
+/// cover: not below its glue, its inputs or the common inputs. A directory
+/// (an include directory, a CMake source directory) counts as covered when
+/// glue lies below it, since the files read from it are checked one by
+/// one through Ninja's header records.
+pub fn uncovered<'a>(s: &Stage, reads: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+    let root = util::repo_root();
+    let covered: Vec<&str> = s
+        .glue
+        .iter()
+        .chain(s.inputs)
+        .chain(COMMON_INPUTS)
+        .copied()
+        .collect();
+    reads
+        .into_iter()
+        .filter(|p| !p.ends_with(".md"))
+        .filter(|p| !covered.iter().any(|c| under_prefix(p, c)))
+        .filter(|p| !(root.join(p).is_dir() && covered.iter().any(|c| under_prefix(c, p))))
+        .cloned()
+        .collect()
+}
+
+/// CI, after a build: fails when a build directory of the stage names a
+/// repository file its key does not cover (see [`uncovered`]).
+pub fn check_reads(s: &Stage, arch: &str) -> Result<()> {
+    let arch = stage_arch(s, arch);
+    let mut bad = std::collections::BTreeSet::new();
+    let dirs = build_dirs(arch);
+    for d in &dirs {
+        let reads = reads_of(d, true)?;
+        for p in uncovered(s, &reads) {
+            bad.insert(p);
+        }
+    }
+    if bad.is_empty() {
+        println!(
+            "stage {}: the {} build directories read no repository file outside its key",
+            s.name,
+            dirs.len()
+        );
+        return Ok(());
+    }
+    let list: Vec<String> = bad.into_iter().collect();
+    Err(Error::msg(format!(
+        "stage {} reads repository files its key does not cover; add them to its \
+         `glue` (aosp/) or `inputs` in xtask/src/farm.rs:\n  {}",
+        s.name,
+        list.join("\n  ")
+    )))
 }
 
 fn python() -> Command {
@@ -1051,14 +1315,112 @@ mod tests {
 
     #[test]
     fn glue_selection() {
-        assert!(glue_wanted(Glue::Guest, "aosp/modules/libart.cmake"));
-        assert!(!glue_wanted(Glue::Guest, "aosp/aosp.lock"));
-        assert!(!glue_wanted(Glue::Guest, "aosp/README.md"));
-        assert!(!glue_wanted(Glue::Guest, "aosp/angle/CMakeLists.txt"));
-        assert!(!glue_wanted(Glue::Guest, "aosp/host/aidl.cmake"));
-        assert!(glue_wanted(Glue::Host, "aosp/host/aidl.cmake"));
-        assert!(glue_wanted(Glue::Angle, "aosp/angle/CMakeLists.txt"));
-        assert!(!glue_wanted(Glue::Angle, "aosp/modules/libart.cmake"));
+        let art = stage("art").unwrap();
+        let fw = stage("framework").unwrap();
+        assert!(glue_wanted(art, "aosp/modules/libart.cmake"));
+        assert!(glue_wanted(art, "aosp/overlay/art-gen/src/statsd_none.cc"));
+        assert!(!glue_wanted(art, "aosp/aosp.lock"));
+        assert!(!glue_wanted(art, "aosp/README.md"));
+        assert!(!glue_wanted(art, "aosp/angle/CMakeLists.txt"));
+        assert!(!glue_wanted(art, "aosp/host/aidl.cmake"));
+        // The framework's natives are not the art stage's glue.
+        assert!(!glue_wanted(art, "aosp/modules/framework_natives.cmake"));
+        assert!(!glue_wanted(art, "aosp/modules/sqlite.cmake"));
+        assert!(!glue_wanted(art, "aosp/guest/jni/andruna_jni.h"));
+        assert!(!glue_wanted(art, "aosp/guest/framework.cmake"));
+        assert!(glue_wanted(fw, "aosp/modules/sqlite.cmake"));
+        assert!(glue_wanted(fw, "aosp/guest/jni/andruna_jni.h"));
+        assert!(glue_wanted(fw, "aosp/modules/libart.cmake"));
+        // Prefixes match whole path components.
+        assert!(!glue_wanted(art, "aosp/guest/art.cmake.orig"));
+        assert!(!glue_wanted(art, "aosp/modules/libart.cmake2"));
+        assert!(glue_wanted(stage("host").unwrap(), "aosp/host/aidl.cmake"));
+        assert!(!glue_wanted(
+            stage("host").unwrap(),
+            "aosp/modules/libbase.cmake"
+        ));
+        assert!(glue_wanted(
+            stage("angle").unwrap(),
+            "aosp/angle/CMakeLists.txt"
+        ));
+        assert!(!glue_wanted(
+            stage("java").unwrap(),
+            "aosp/tools/build_guest.py"
+        ));
+    }
+
+    #[test]
+    fn every_aosp_file_is_some_stages_glue_or_not_a_build_input() {
+        // Files of aosp/ no stage lists: they must not be build inputs.
+        // Adding a file to aosp/ that a stage reads without listing it
+        // fails that stage's farm build (check_reads, prune_glue).
+        let tree = Tree::at("HEAD").unwrap();
+        let unlisted: Vec<&String> = tree
+            .under("aosp")
+            .map(|(p, _)| p)
+            .filter(|p| *p != "aosp/aosp.lock" && !p.ends_with(".md"))
+            .filter(|p| !STAGES.iter().any(|s| glue_wanted(s, p)))
+            .collect();
+        for p in &unlisted {
+            assert!(
+                p.starts_with("aosp/tools/")
+                    || p.starts_with("aosp/fonts/")
+                    || p.starts_with("aosp/guest/")
+                    || p.starts_with("aosp/cmake/"),
+                "{p} is no stage's glue"
+            );
+        }
+    }
+
+    #[test]
+    fn repo_paths_are_found_in_ninja_text() {
+        let root = Path::new(r"D:\a\andruna\andruna");
+        let text = "build x.o: CXX_COMPILER__t D$:/a/andruna/andruna/aosp/guest/jni/a.cpp || gen\n\
+            FLAGS = -isystem D:/a/andruna/andruna/aosp/overlay/include \"-ID:/a/andruna/andruna/aosp/guest/graphics\"\n\
+            -include;D:/A/andruna/andruna/aosp/guest/jni/andruna_jni.h\n\
+            command = cmake -SD:/a/andruna/andruna/aosp/guest -BD:/a/andruna/andruna/out/guest/x64/art\n\
+            COMMAND python D:/a/andruna/andruna/aosp/modules/../tools/gen_android_ids.py\n\
+            D:/a/andruna/andruna/out/guest/../../aosp/cmake/./android.cmake\n\
+            D:\\a\\andruna\\andruna\\third_party\\aosp\\art\\x.h\n    D:\\a\\andruna\\andruna\\aosp\\overlay\\include\\andruna\\data_model.h\n";
+        let found: Vec<String> = repo_paths_in(text, root).into_iter().collect();
+        assert_eq!(
+            found,
+            [
+                "aosp/cmake/android.cmake",
+                "aosp/guest",
+                "aosp/guest/graphics",
+                "aosp/guest/jni/a.cpp",
+                "aosp/guest/jni/andruna_jni.h",
+                "aosp/overlay/include",
+                "aosp/overlay/include/andruna/data_model.h",
+                "aosp/tools/gen_android_ids.py",
+            ]
+        );
+    }
+
+    #[test]
+    fn reads_outside_the_glue_are_reported() {
+        let art = stage("art").unwrap();
+        let reads: Vec<String> = [
+            "aosp/guest",
+            "aosp/guest/art.cmake",
+            "aosp/overlay/include/andruna/data_model.h",
+            "aosp/modules/sqlite.cmake",
+            "aosp/guest/jni/andruna_jni.h",
+            "crates/andruna-gles/guest/egl.c",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            uncovered(art, &reads),
+            [
+                "aosp/modules/sqlite.cmake",
+                "aosp/guest/jni/andruna_jni.h",
+                "crates/andruna-gles/guest/egl.c"
+            ]
+        );
+        assert!(uncovered(stage("hwui").unwrap(), &reads[..3]).is_empty());
     }
 
     #[test]
