@@ -674,6 +674,13 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
     activity.stop();
     server.stop();
     supervisor.shutdown();
+    // servicemanager is sysd's child (andruna-elf); dropping the handle
+    // does not end it, and it would outlive sysd and keep the install
+    // folder's andruna-elf.exe in use.
+    if let Some(mut c) = _servicemanager {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
     info!("stopped");
     drop(instance_mutex);
     Ok(EXIT_OK)

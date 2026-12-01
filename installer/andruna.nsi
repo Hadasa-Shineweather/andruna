@@ -112,8 +112,12 @@ FunctionEnd
 ; Ends Andruna processes of this user that run from the install folder (the
 ; manager, sysd and the apps it started), so their files can be replaced or
 ; removed. Processes of other users are not touched.
+; The installer is a 32-bit program, so $SYSDIR is SysWOW64 and this
+; PowerShell is 32-bit: Get-Process gives it no path for 64-bit processes,
+; so the processes are found by their executable path through CIM
+; (Win32_Process), which works from either.
 !macro StopAndruna
-  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Get-Process -Name Andruna.Manager,andruna-sysd,andruna-launch,andruna-app,andruna-elf -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like \"$INSTDIR\*\" } | Stop-Process -Force"'
+  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -like \"$INSTDIR\*\" } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"'
   Pop $0
 !macroend
 
