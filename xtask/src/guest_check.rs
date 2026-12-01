@@ -296,8 +296,9 @@ fn includes_name(source: &str, name: &str) -> bool {
     let Ok(bytes) = fs::read(source) else {
         return false;
     };
+    // `name` is lower case (normalized paths); so is the line compared.
     String::from_utf8_lossy(&bytes).lines().any(|l| {
-        let l = l.trim_start();
+        let l = l.trim_start().to_ascii_lowercase();
         (l.starts_with("#include") || l.starts_with("# include") || l.starts_with("#import"))
             && (l.contains(&format!("/{name}"))
                 || l.contains(&format!("\"{name}\""))
