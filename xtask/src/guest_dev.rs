@@ -1187,8 +1187,18 @@ fn services(arch: &str, verbose: bool) -> Result<bool> {
 // ---------------------------------------------------------------------------
 // stage-dev
 
-/// The farm stages the headless, window and app-sweep tests use.
-const TEST_STAGES: &[&str] = &["art", "boot-image", "input", "framework", "hwui", "gles"];
+/// The farm stages the headless, window and app-sweep tests use (ANGLE:
+/// with the guest GLES libraries staged, app processes need an EGL
+/// display; the sysd tests copy it beside andruna-app).
+const TEST_STAGES: &[&str] = &[
+    "art",
+    "boot-image",
+    "input",
+    "framework",
+    "hwui",
+    "gles",
+    "angle",
+];
 
 pub fn stage_dev(o: &StageOptions) -> Result<()> {
     let wt = util::repo_root();
@@ -1288,6 +1298,11 @@ pub fn stage_dev(o: &StageOptions) -> Result<()> {
     // 4. The framework boot image extension.
     let ext_dir = root.join("framework").join(farm::isa(arch));
     let ext = ext_dir.join("boot-framework.art");
+    // The extension's directory stays (the framework stage does not bring
+    // it): andruna-app in an AppContainer cannot create it in the ART root.
+    if root.join("framework").is_dir() {
+        fs::create_dir_all(&ext_dir)?;
+    }
     let newest_jar = fs::read_dir(root.join("framework"))
         .into_iter()
         .flatten()
