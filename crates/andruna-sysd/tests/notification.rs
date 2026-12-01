@@ -137,8 +137,8 @@ fn app_notification_is_published() {
         vec!["servicemanager.ready=true".into()],
     ));
 
-    let apk = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(r"..\..\tests\notification-app\notify.apk");
+    let apk =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\notification-app\notify.apk");
     let report = store.install(&[apk]).expect("install");
     assert_eq!(report.record.package, PACKAGE);
     assert!(
@@ -158,8 +158,9 @@ fn app_notification_is_published() {
     let mut after = 0;
     let mut posted: Option<Notification> = None;
     while posted.is_none() && t.elapsed() < Duration::from_secs(180) {
-        let Response::Events { next, events: got, .. } =
-            events.wait(events.epoch(), after, Duration::from_secs(5))
+        let Response::Events {
+            next, events: got, ..
+        } = events.wait(events.epoch(), after, Duration::from_secs(5))
         else {
             panic!("not an events response");
         };
@@ -167,7 +168,9 @@ fn app_notification_is_published() {
         for e in got {
             match e.kind {
                 EventKind::NotificationPosted(n) if n.package == PACKAGE => posted = Some(n),
-                EventKind::AppCrashed { package, reason, .. } if package == PACKAGE => {
+                EventKind::AppCrashed {
+                    package, reason, ..
+                } if package == PACKAGE => {
                     panic!("the app crashed: {reason}")
                 }
                 _ => {}
