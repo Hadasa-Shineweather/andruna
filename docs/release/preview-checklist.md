@@ -21,10 +21,13 @@ this checklist on main `7327c0c` (x64, local): the headless activity, and
 an app's activity copying and pasting Hebrew through the Windows clipboard
 and reading a picked document; memory measured on the same path (R16).
 
-What did not change for users: **the installer still does not ship the
-framework** (its runtime stages are art, angle, gles and input), so an
-installed Andruna still refuses to open apps. Every phase 2 criterion now
-has evidence, but `onResume` only on x64 and only in local runs. Phase 3
+**The installer now ships the framework** (branch `p4-installer-framework`):
+an installed Andruna starts framework apps through the system server, and
+the headless test APK reaches `onResume` from the installed product in CI
+on x64 and ARM64. Apps still get no window. The user status page and the
+release notes still describe the earlier refusal ("could not be started")
+and must be updated with what a user sees now when starting a real app,
+which was not checked by hand. Every phase 2 criterion has evidence. Phase 3
 still waits for activities with a window, which depend on branches that
 are not merged: window drawing (`p3-window-surfaces-rebuilt`), the app
 sweep against the framework (`p3-app-sweep-headless`) and runtime fixes
@@ -40,7 +43,7 @@ that phases 2 and 3 are not closed.
 | --- | --- | --- | --- |
 | 2.1 | sysd with servicemanager and Binder over shared memory | Done (x64 and ARM64) | [^p2-1] |
 | 2.2 | A test APK is installed (parsed, verified, dex2oat) | Done (x64 and ARM64) | [^p2-2] |
-| 2.3 | Its Activity reaches `onResume` headless | Done on x64 in local runs (not in CI; ARM64 not run) | [^p2-3] |
+| 2.3 | Its Activity reaches `onResume` headless | Done: from the installed product in CI on x64 and ARM64 (end-to-end test, run 46730768625), and in local runs on x64 | [^p2-3] |
 | 2.4 | Binder round trip meets its target (under 20 us) | Done with the default (adaptive) spinning: p50 about 6 to 7 us. Spinning now stops when calls are sparse, and idle costs no CPU (ADR 0102). Not met without spinning: p50 about 21 us on a light load, 21 to 28 us on a loaded machine. Measured on a loaded x64 machine only | [^p2-4] |
 
 ## Phase 3: windows, graphics and input
@@ -56,7 +59,7 @@ that phases 2 and 3 are not closed.
 
 | # | Exit criterion | Status | Evidence |
 | --- | --- | --- | --- |
-| 4.1 | Installer | Done: per user, both architectures, runtime and system root included, signed, end to end in CI on x64 and ARM64. It does not include the framework yet | [^p4-1] |
+| 4.1 | Installer | Done: per user, both architectures, runtime, system root and the Android framework included (the framework's boot image extension written at install), signed, end to end in CI on x64 and ARM64 | [^p4-1] |
 | 4.2 | `andruna-launch` | Done: starts sysd and the app, uninstall entry; reports a refused start in a Windows dialog | [^p4-2] |
 | 4.3 | Start menu | Done: shortcut per launcher activity with icon and AppUserModelID; removed with the app and with Andruna | [^p4-3] |
 | 4.4 | Manager app (library, app page, settings) | Done, plus Diagnostics (now with the keystore's data protection status); Clear data, window size and GPU preference say "not available yet" | [^p4-4] |
@@ -93,10 +96,10 @@ that phases 2 and 3 are not closed.
 ## Open questions for the maintainer
 
 1. Ship the preview before phase 3's apps land, with apps that install
-   but do not open? The user docs are written for that case. The
-   headless activity on main does not change what users see, because the
-   installer does not ship the framework; shipping it would let apps start
-   and then fail without a window, which is worse than the honest refusal.
+   but do not open? With the framework in the installer, starting an app
+   now runs it without a window instead of refusing it with a reason;
+   decide whether the preview ships that (`build.ps1 -NoFramework` keeps
+   the refusal), and the user docs follow the decision.
 2. Signing certificate for the public installer (R2).
 3. System requirements: measured now (R16, [memory.md](../plan/phase4/memory.md)).
    Proposed minimum 8 GB and recommended 16 GB of RAM, and at least 1 GB
@@ -156,7 +159,12 @@ that phases 2 and 3 are not closed.
 [^p3-4]: [docs/plan/phase3/app-sweep.md](../plan/phase3/app-sweep.md)
     "First results" (2026-11-29, x64, main's runtime before `f43d40d`;
     arm64 not run).
-[^p4-1]: [installer/README.md](../../installer/README.md); e2e.md "Goals and
+[^p4-1]: The framework: [docs/plan/phase4/e2e.md](../plan/phase4/e2e.md)
+    "The framework in the installer (2026-12-01)" (installer 239.8 MiB,
+    installed 605.6 MiB on x64, install 26.3 s x64 and 35.7 s ARM64 in CI;
+    the headless test APK reaches onResume from the installed product);
+    ADR 0043's amendment.
+    [installer/README.md](../../installer/README.md); e2e.md "Goals and
     status", "What works end to end" (38 steps, x64 signed) and "In CI on
     x64 and ARM64" (run 46259222311, unsigned). Stages:
     `.github/workflows/installer.yml` (`stages: art,angle,gles,input`).
