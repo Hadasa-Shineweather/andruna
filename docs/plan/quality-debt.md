@@ -32,6 +32,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Wide colour** - HWUI's wide colour type is fixed to RGBA8888 under
   ANDRUNA instead of asking the display. Proper: report the monitor's real
   capabilities (HDR, P3) through the compositor. (frameworks/base patch 0007)
+- **No audio** - no audio output or input: the audio natives answer as a
+  device without an audio HAL (AudioTrack and AudioRecord uninitialized,
+  SoundPool loads fail, MediaPlayer.setDataSource fails, ToneGenerator
+  init fails), the `audio` service keeps volumes as settings and never
+  grants focus; AudioEffect and the other `media_jni` classes are
+  unregistered. Proper: WASAPI output and input, Media Foundation decoders,
+  the real audio policy (phase 6). (ADR 0106)
+- **IME tracker** - `getImeTrackerService` answers null in
+  `andruna_inputd` and the Java `input_method`, so ImeTracker events are
+  dropped on the client. Proper: a tracker when IME show/hide requests are
+  traced or reported. (branch `p3-audio-none-imetracker`)
 - **ComposerService** - answers null under ANDRUNA; callers that need
   SurfaceFlinger features get nothing. Proper: route the needed calls to
   the compositor. (frameworks/native patch 0005)

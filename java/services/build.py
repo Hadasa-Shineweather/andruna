@@ -55,6 +55,7 @@ INTERFACES = [
     "android.content.IClipboard",
     "android.app.IUriGrantsManager",
     "android.app.INotificationManager",
+    "android.media.IAudioService",
 ]
 # The phase 1 outputs (d8 and the boot jars); ANDRUNA_S1_OUT points to
 # another checkout's out/s1.

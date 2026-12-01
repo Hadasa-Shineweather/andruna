@@ -45,6 +45,7 @@ public final class SystemServer {
         s.put(InputMethodManagerService.NAME, new InputMethodManagerService());
         s.put(ClipboardService.NAME, new ClipboardService(control));
         s.put(UriGrantsManagerService.NAME, new UriGrantsManagerService(control));
+        s.put(AudioService.NAME, new AudioService());
         atm.setPickers(new Pickers(control, atm));
         s.put(ActivityTaskManagerService.NAME, atm);
         ActivityManagerService am =

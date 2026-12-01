@@ -12,12 +12,13 @@
  *   input_method: addClient and startInputOrWindowGainedFocus with an
  *                 IInputMethodClient and an editor's IRemoteInputConnection
  *                 (local binders here); the client's setActive and
- *                 onStartInputResult calls; then the IME text the
+ *                 onStartInputResult calls; getImeTrackerService (null);
+ *                 then the IME text the
  *                 compositor sends arrives on the connection as
  *                 setComposingText / commitText / finishComposingText
  *
  * Output (stdout): IDS ..., DEVICE ..., RANGE ..., KCM ..., POINTER_ICON,
- * CLIENT lines, IME_READY, then one IC line per input connection call.
+ * CLIENT lines, IME_TRACKER, IME_READY, then one IC line per input connection call.
  * Each time the listener is told about a change: DEVICES_CHANGED and the
  * keyboard's key character map read again (KCM ...). After the expected
  * number of calls (argv[1], default 3): with argv[2] = "layout",
@@ -359,6 +360,17 @@ int main(int argc, char** argv) {
         if (!call(imm, input_method_manager::TRANSACTION_startInputOrWindowGainedFocus, d, &r)) {
             return 1;
         }
+    }
+    {
+        // getImeTrackerService, as IInputMethodManagerGlobalInvoker asks
+        // before each ImeTracker event: no tracker (null).
+        Parcel d, r;
+        d.writeInterfaceToken(String16(kImm));
+        if (!call(imm, input_method_manager::TRANSACTION_getImeTrackerService, d, &r)) return 1;
+        sp<IBinder> tracker;
+        r.readNullableStrongBinder(&tracker);
+        printf("IME_TRACKER %s
+", tracker == nullptr ? "null" : "set");
     }
     // The client's one-way calls (setActive, onStartInputResult).
     for (int i = 0; i < 500 && gClientCalls.load() < 2; i++) usleep(10000);

@@ -3,7 +3,7 @@
 // AndroidRuntime.cpp, whose registration table (andruna_reg_jni.inc) names
 // them. Each answers as the device without the feature does: tracing
 // disabled, no sensors, no performance hints, no fs-verity, no incremental
-// file system. Natives of these classes that are not listed stay
+// file system, no audio output. Natives of these classes that are not listed stay
 // unregistered and throw UnsatisfiedLinkError.
 
 #pragma once
@@ -25,7 +25,8 @@ inline int andrunaRegisterNatives(JNIEnv* env, const char* cls, const JNINativeM
     }
     if (env->RegisterNatives(c, methods, count) < 0) {
         env->ExceptionClear();
-        __android_log_print(ANDROID_LOG_WARN, "AndrunaJni", "%s: RegisterNatives failed", cls);
+        __android_log_print(ANDROID_LOG_WARN, "AndrunaJni", "%s: RegisterNatives failed (%s)", cls,
+                            count == 1 ? methods[0].name : "table");
     }
     env->DeleteLocalRef(c);
     return 0;
@@ -37,3 +38,5 @@ int register_andruna_perfetto_sdk(JNIEnv* env);
 int register_andruna_os_Debug(JNIEnv* env);
 // features_unavailable.cpp
 int register_andruna_features_unavailable(JNIEnv* env);
+// audio_none.cpp
+int register_andruna_audio_none(JNIEnv* env);

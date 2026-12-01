@@ -370,6 +370,10 @@ fn framework_basics(mode: &str, extra: &[&str]) -> Option<Out> {
         "MimeTypeMap png",
         "Process.setArgV0",
         "ApplicationSharedMemory",
+        "Audio attributes of a legacy stream",
+        "AudioTrack.getMinBufferSize",
+        "AudioTrack without audio output",
+        "ToneGenerator without audio output",
     ] {
         assert!(
             o.stdout.contains(&format!("PASS {check}")),
