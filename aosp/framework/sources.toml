@@ -263,6 +263,13 @@ java = ["telecomm/framework/java"]
 aidl = ["telecomm/framework/java"]
 
 [[source]]
+project = "frameworks/base"
+local = true
+purpose = "framework-network-security-config (android.security.NetworkSecurityPolicy), its own jar on Android's boot class path; compiled into framework.jar when referenced (NetworkSecurityConfigProvider.install in bindApplication)"
+jar = "framework"
+implicit = ["packages/NetworkSecurityConfig/platform/src"]
+
+[[source]]
 project = "packages/modules/AppSearch"
 commit = "85ee215beafd0236559a12b8764d6f78421db215"
 purpose = "android.app.appsearch, the parts in framework/java/external (framework-appsearch)"
