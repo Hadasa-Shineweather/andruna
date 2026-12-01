@@ -51,11 +51,20 @@ aconfig = ["framework"]
 [[source]]
 project = "packages/modules/Connectivity"
 commit = "347fbd34b368d19f0d87e908ea101eed3601a731"
-purpose = "android.net (framework-connectivity, framework-tethering)"
+purpose = "android.net (framework-tethering, nearby): compile-only"
 jar = "stub"
-java = ["framework/src", "Tethering/common/TetheringLib/src", "nearby/framework/java"]
-aidl = ["framework/src", "Tethering/common/TetheringLib/src"]
+java = ["Tethering/common/TetheringLib/src", "nearby/framework/java"]
+aidl = ["Tethering/common/TetheringLib/src"]
 aidl_include = ["framework/aidl-export"]
+
+[[source]]
+project = "packages/modules/Connectivity"
+commit = "347fbd34b368d19f0d87e908ea101eed3601a731"
+purpose = "framework-connectivity (ConnectivityManager, Network, ProxyInfo, InetAddresses), its own jar on Android's boot class path: compiled into framework.jar when referenced, since handleBindApplication, the network security config and apps call it (a reference to a class that is not on the boot class path ends the app with NoClassDefFoundError). Of its initializer's registrations only the connectivity service's is kept"
+jar = "framework"
+implicit = ["framework/src"]
+aidl = ["framework/src"]
+services = ["CONNECTIVITY_SERVICE"]
 
 [[source]]
 project = "packages/modules/Connectivity"
