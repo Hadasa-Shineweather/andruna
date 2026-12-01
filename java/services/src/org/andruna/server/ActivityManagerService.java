@@ -8,6 +8,7 @@ import android.content.ComponentName;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.FeatureInfo;
+import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfoList;
 import android.content.pm.SystemFeaturesCache;
 import android.content.res.CompatibilityInfo;
@@ -27,7 +28,7 @@ import org.andruna.server.gen.UnsupportedIActivityManager;
 
 import java.io.FileDescriptor;
 import java.io.IOException;
-import java.util.Collections;
+import java.util.List;
 
 /**
  * {@code activity}: app processes attach here. On attachApplication the
@@ -36,9 +37,10 @@ import java.util.Collections;
  * and given its activity ({@link ActivityTaskManagerService#launch}).
  *
  * <p>Implemented: attachApplication, finishAttachApplication,
- * getContentProvider (the settings provider; other authorities have no
- * provider: null, as for an authority nothing provides), refContentProvider,
- * removeContentProvider, checkPermission, handleApplicationCrash (logged; the
+ * getContentProvider (the settings provider and providers app processes
+ * published; other authorities have no provider: null, as for an authority
+ * nothing provides), publishContentProviders, refContentProvider,
+ * removeContentProvider, checkPermission, checkPermissionForDevice, handleApplicationCrash (logged; the
  * app's handler then ends its process), handleApplicationWtf (not fatal),
  * getCurrentUserId, setRenderThread. Other methods: Android's unsupported
  * path.
@@ -55,6 +57,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     private final FileDescriptor mSharedMemoryFd;
     /** Bound applications by start sequence, until finishAttachApplication. */
     private final ArrayMap<Long, String> mBinding = new ArrayMap<>();
+    /** Providers app processes published, by authority. */
+    private final ArrayMap<String, ContentProviderHolder> mPublished = new ArrayMap<>();
 
     public ActivityManagerService(Control control, Packages packages,
             ActivityTaskManagerService atm, SettingsProvider settings) {
@@ -128,7 +132,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             app.bindApplication(ai.processName, ai,
                     null /* sdkSandboxClientAppVolumeUuid */, null /* sdkSandboxClientAppPackage */,
                     false /* isSdkInSandbox */,
-                    ProviderInfoList.fromList(Collections.emptyList()),
+                    ProviderInfoList.fromList(mPackages.processProviders(ai,
+                            PackageManager.GET_URI_PERMISSION_PATTERNS)),
                     null /* testName */, null /* profilerInfo */, null /* testArguments */,
                     null /* testWatcher */, null /* uiAutomationConnection */,
                     0 /* debugMode */, false /* enableBinderTracking */,
@@ -170,7 +175,29 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         if (SettingsProvider.AUTHORITY.equals(name)) {
             return mSettings.holder();
         }
-        return null;
+        // A provider an app process published (its own process asks its
+        // local copy first; another package gets the published binder).
+        synchronized (mPublished) {
+            return mPublished.get(name);
+        }
+    }
+
+    @Override
+    public void publishContentProviders(IApplicationThread caller,
+            List<ContentProviderHolder> providers) {
+        if (providers == null) {
+            return;
+        }
+        synchronized (mPublished) {
+            for (ContentProviderHolder h : providers) {
+                if (h == null || h.info == null || h.info.authority == null) {
+                    continue;
+                }
+                for (String a : h.info.authority.split(";")) {
+                    mPublished.put(a, h);
+                }
+            }
+        }
     }
 
     @Override
@@ -186,6 +213,11 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
 
     @Override
     public int checkPermission(String permission, int pid, int uid) {
+        return Permissions.check(permission, uid);
+    }
+    @Override
+    public int checkPermissionForDevice(String permission, int pid, int uid, int deviceId) {
+        // One device (the default device): the same answer.
         return Permissions.check(permission, uid);
     }
 

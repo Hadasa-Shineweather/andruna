@@ -159,6 +159,11 @@ public final class Control {
         return mPackages.get(name);
     }
 
+    /** The names of the packages sysd announced. */
+    public synchronized List<String> packageNames() {
+        return new ArrayList<>(mPackages.keySet());
+    }
+
     /** The packages that run as {@code uid}. */
     public synchronized List<Pkg> packagesForUid(int uid) {
         List<Pkg> out = new ArrayList<>();

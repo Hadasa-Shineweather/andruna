@@ -6,6 +6,7 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.IPackageManager;
 import android.content.pm.PackageInfo;
+import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.os.Parcel;
 import android.os.RemoteException;
@@ -63,6 +64,16 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     @Override
     public ActivityInfo getActivityInfo(ComponentName className, long flags, int userId) {
         return mPackages.activityInfo(className, (int) flags);
+    }
+
+    @Override
+    public ProviderInfo getProviderInfo(ComponentName className, long flags, int userId) {
+        return mPackages.providerInfo(className, (int) flags);
+    }
+
+    @Override
+    public ProviderInfo resolveContentProvider(String name, long flags, int userId) {
+        return mPackages.resolveProvider(name, (int) flags);
     }
 
     @Override

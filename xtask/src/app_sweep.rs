@@ -1372,7 +1372,15 @@ mod imp {
                 // The apps' lifecycle records (andruna-linker writes the
                 // event log with ANDRUNA_LOG_EVENTS=1): onCreate and onResume
                 // of an activity whose window cannot be added yet.
-                .env("ANDRUNA_APP_ENV", "ANDRUNA_LOG_EVENTS=1")
+                // More entries from the harness's own ANDRUNA_APP_ENV (for
+                // example RUST_BACKTRACE=1 or ANDRUNA_LOG_PRIORITY=I).
+                .env(
+                    "ANDRUNA_APP_ENV",
+                    match std::env::var("ANDRUNA_APP_ENV") {
+                        Ok(more) if !more.is_empty() => format!("ANDRUNA_LOG_EVENTS=1;{more}"),
+                        _ => "ANDRUNA_LOG_EVENTS=1".into(),
+                    },
+                )
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -1380,6 +1388,19 @@ mod imp {
                 .context(|| format!("cannot start {}", exe.display()))?;
             let client = Client::connect(&endpoint, Duration::from_secs(30))
                 .map_err(|e| Error::msg(format!("sysd did not answer: {e}")))?;
+            // sysd answers on its pipe before Binder, servicemanager and the
+            // framework are set up; a start before its `ready` event runs
+            // without the framework. Wait for it.
+            let until = Instant::now() + Duration::from_secs(120);
+            while !read_logs(&root.join("logs"))
+                .iter()
+                .any(|l| l.event() == "ready")
+            {
+                if Instant::now() > until {
+                    return Err(Error::msg("sysd logged no `ready` in 120 s"));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
             Ok(Self {
                 child,
                 client,
