@@ -5,23 +5,27 @@
 // network, eBPF socket filters. Andruna has no netd; an app's sockets use
 // Windows' network stack and its default route (ADR 0095). So:
 //
-// - There is one network, the default one (netId 100, the system server's
-//   connectivity service, java/services ConnectivityService.NET_ID). Binding
-//   the process, its DNS or a socket to it or to "unspecified" succeeds and
-//   changes nothing; binding to any other network fails with ENONET, as
-//   netd answers for a network that does not exist.
+// - There is at most one network, the default one (netId 100, the system
+//   server's connectivity service, java/services ConnectivityService.NET_ID),
+//   present when sysd's property andruna.net.default is "100" (Windows had a
+//   network when sysd started the framework). Binding the process, its DNS
+//   or a socket to it or to "unspecified" succeeds and changes nothing;
+//   binding to any other network fails with ENONET, as netd answers for a
+//   network that does not exist.
 // - DNS queries on a chosen network (DnsResolver's raw queries), eBPF
 //   socket filters, TCP repair windows and socket cookies are not available:
 //   the calls fail with the errno Linux gives for an unsupported operation,
 //   as Java callers expect from these natives.
 // - setsockoptBytes is the plain setsockopt.
 
+#include <android/file_descriptor_jni.h>
 #include <android/log.h>
 #include <errno.h>
 #include <jni.h>
 #include <nativehelper/JNIHelp.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/system_properties.h>
 #include <sys/utsname.h>
 
 #include <atomic>
@@ -36,12 +40,18 @@ constexpr jlong kUnspecified = 0;
 
 std::atomic<jlong> gProcessNetwork{kUnspecified};
 
+bool networkExists() {
+    char v[PROP_VALUE_MAX] = {};
+    __system_property_get("andruna.net.default", v);
+    return strcmp(v, "100") == 0;
+}
+
 bool known(jlong handle) {
-    return handle == kUnspecified || handle == kDefaultHandle;
+    return handle == kUnspecified || (handle == kDefaultHandle && networkExists());
 }
 
 int fdOf(JNIEnv* env, jobject javaFd) {
-    return jniGetFDFromFileDescriptor(env, javaFd);
+    return AFileDescriptor_getFd(env, javaFd);
 }
 
 jboolean bindProcessToNetworkHandle(JNIEnv*, jclass, jlong handle) {
@@ -58,7 +68,7 @@ jlong getBoundNetworkHandleForProcess(JNIEnv*, jclass) {
 }
 
 jboolean bindProcessToNetworkForHostResolution(JNIEnv*, jclass, jint netId) {
-    return netId == 0 || netId == kDefaultNetId ? JNI_TRUE : JNI_FALSE;
+    return netId == 0 || (netId == kDefaultNetId && networkExists()) ? JNI_TRUE : JNI_FALSE;
 }
 
 jint bindSocketToNetworkHandle(JNIEnv*, jclass, jobject, jlong handle) {
@@ -100,7 +110,11 @@ void resNetworkCancel(JNIEnv*, jclass, jobject) {
 }
 
 jobject getDnsNetwork(JNIEnv* env, jclass) {
-    // Host names are resolved on the default network.
+    // Host names are resolved on the default network, when there is one.
+    if (!networkExists()) {
+        jniThrowErrnoException(env, "getDnsNetwork", ENONET);
+        return nullptr;
+    }
     jclass cls = env->FindClass("android/net/Network");
     if (cls == nullptr) {
         return nullptr;
