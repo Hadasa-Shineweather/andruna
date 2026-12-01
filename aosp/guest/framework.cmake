@@ -149,6 +149,7 @@ add_custom_target(framework_install ALL
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different
     $<TARGET_FILE:androidfw_so> $<TARGET_FILE:android_runtime_so>
     $<TARGET_FILE:andruna_app_process> $<TARGET_FILE:connectivity_t_jni>
-    $<TARGET_FILE:stats_jni> "${FW_OUT}"
+    $<TARGET_FILE:stats_jni> $<TARGET_FILE:connectivity_jni> "${FW_OUT}"
   DEPENDS androidfw_so android_runtime_so andruna_app_process connectivity_t_jni stats_jni
+    connectivity_jni
   VERBATIM)
