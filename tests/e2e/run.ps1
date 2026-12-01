@@ -443,6 +443,15 @@ try {
         $files = Get-ChildItem $dir -File
         "$($files.Count) files, $([math]::Round(($files | Measure-Object Length -Sum).Sum / 1MB, 1)) MiB, dex2oat $ms ms"
     }
+    Test-Step "framework's boot image extension written at install" {
+        $dir = Join-Path $InstallDir "art\framework\$Isa"
+        if (-not (Test-Path (Join-Path $dir 'boot-framework.art'))) { throw "no $dir\boot-framework.art" }
+        $m = Select-String -Path (Join-Path $DataRoot 'logs\sysd.log') -Pattern 'event=framework_boot_image_written ms=(\d+)' | Select-Object -Last 1
+        $ms = if ($m) { [int]$m.Matches[0].Groups[1].Value } else { -1 }
+        $results.framework_boot_image_ms = $ms
+        $files = Get-ChildItem $dir -File
+        "$($files.Count) files, $([math]::Round(($files | Measure-Object Length -Sum).Sum / 1MB, 1)) MiB, dex2oat $ms ms"
+    }
     Test-Step 'andrunaRuntime ACE' {
         $acl = & icacls.exe $InstallDir
         $ace = $acl | Where-Object { $_ -match 'S-1-15-3-1024-[\d-]+:\(OI\)\(CI\)\(RX\)' }
@@ -638,6 +647,14 @@ try {
             throw "no activity_resumed within 180 s; sysd log: $tail"
         }
         $server = if (@(Get-Content $log | Select-Object -Skip $before) -match 'event=system_server_ready') { 'system server started by the call' } else { 'system server already running' }
+        # The activity finished in onResume (it has no window); its process
+        # stays, as on Android. It is ended here so the package can be
+        # uninstalled below.
+        Stop-Process -Id $r.HostPid -Force -ErrorAction SilentlyContinue
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $deadline -and -not (@(Get-Content $log | Select-Object -Skip $before) -match "event=host_exited.*pid=$($r.HostPid)\b")) {
+            Start-Sleep -Milliseconds 200
+        }
         "host pid $($r.HostPid), StartPackage to activity_resumed $ms ms ($server)"
     }
 
