@@ -104,6 +104,74 @@ pub enum Reply {
     },
     /// The broker channel: opened, or the reason it was not.
     Broker(Result<(), String>),
+    /// An app posted or updated a notification (ADR 0096).
+    Notify(andruna_ipc::Notification),
+    /// An app cancelled a notification.
+    Unnotify {
+        package: String,
+        id: i32,
+        tag: String,
+    },
+}
+
+/// Bytes of a hex word (lower or upper case); `-` is empty.
+fn unhex(w: &str) -> Option<Vec<u8>> {
+    if w == "-" {
+        return Some(Vec::new());
+    }
+    if w.is_empty() || !w.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..w.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(w.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+/// A UTF-8 string of a hex word.
+fn unhex_str(w: &str) -> Option<String> {
+    String::from_utf8(unhex(w)?).ok()
+}
+
+/// Longest PNG a notify line may carry (NotificationCodec.MAX_ICON).
+pub const MAX_NOTIFICATION_ICON: usize = 64 * 1024;
+
+fn parse_notify<'a>(w: &mut impl Iterator<Item = &'a str>) -> Option<andruna_ipc::Notification> {
+    let package = w.next()?;
+    if !andruna_ipc::is_valid_package_name(package) {
+        return None;
+    }
+    let id = w.next()?.parse().ok()?;
+    let tag = unhex_str(w.next()?)?;
+    let channel = unhex_str(w.next()?)?;
+    let importance: u8 = w.next()?.parse().ok()?;
+    if importance > 5 {
+        return None;
+    }
+    let activity = match w.next()? {
+        "-" => String::new(),
+        a if andruna_ipc::is_valid_activity_name(a) && !a.starts_with('.') => a.to_string(),
+        _ => return None,
+    };
+    let title = unhex_str(w.next()?)?;
+    let text = unhex_str(w.next()?)?;
+    let icon_png = unhex(w.next()?)?;
+    if icon_png.len() > MAX_NOTIFICATION_ICON
+        || (!icon_png.is_empty() && !icon_png.starts_with(b"\x89PNG\r\n\x1a\n"))
+    {
+        return None;
+    }
+    Some(andruna_ipc::Notification {
+        package: package.to_string(),
+        id,
+        tag,
+        channel,
+        title,
+        text,
+        importance,
+        activity,
+        icon_png,
+    })
 }
 
 fn opt<T: std::str::FromStr>(w: &str) -> Option<Option<T>> {
@@ -180,6 +248,18 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             package: w.next()?.to_string(),
             spec: parse_activity(&mut w)?,
         },
+        "notify" => Reply::Notify(parse_notify(&mut w)?),
+        "unnotify" => {
+            let package = w.next()?;
+            if !andruna_ipc::is_valid_package_name(package) {
+                return None;
+            }
+            Reply::Unnotify {
+                package: package.to_string(),
+                id: w.next()?.parse().ok()?,
+                tag: unhex_str(w.next()?)?,
+            }
+        }
         "configured" => Reply::Configured {
             package: w.next()?.to_string(),
             component: w.next()?.to_string(),
@@ -267,6 +347,10 @@ pub fn task_config_line(package: &str, layout: &WindowLayout, changes: u32) -> S
 /// configuration afterwards (`None`: the package has no task window).
 pub type ActivityHandler = Box<dyn Fn(&str, ActivitySpec) -> Option<WindowLayout> + Send + Sync>;
 
+/// Receives the system server's notification events (ADR 0096): sysd
+/// publishes them to its event stream, which the manager shows.
+pub type NotificationHandler = Box<dyn Fn(andruna_ipc::EventKind) + Send + Sync>;
+
 /// The control line passing the broker channel: the value of the pipe end
 /// sysd duplicated into the system server, which opens it as
 /// `/dev/andruna-handle/<handle>` (ADR 0089).
@@ -302,6 +386,8 @@ pub struct SystemServer {
     on_missing: crate::apps::MissingSink,
     /// Activity window attributes go here (the task windows).
     on_activity: Mutex<Option<ActivityHandler>>,
+    /// Notifications go here (the event stream).
+    on_notification: Mutex<Option<NotificationHandler>>,
 }
 
 impl SystemServer {
@@ -312,6 +398,7 @@ impl SystemServer {
             changed: Condvar::new(),
             on_missing,
             on_activity: Mutex::new(None),
+            on_notification: Mutex::new(None),
         };
         s.send(&hello_line())?;
         let (w, h, dpi, hz) = crate::sys::primary_display().unwrap_or((1920, 1080, 96, 60));
@@ -370,6 +457,23 @@ impl SystemServer {
             Reply::Failed { package, reason } => {
                 crate::warn!("launch_failed", package = package, reason = reason);
                 s.failed.insert(package, reason);
+            }
+            Reply::Notify(n) => {
+                drop(s);
+                crate::info!(
+                    "notification_posted",
+                    package = n.package,
+                    id = n.id,
+                    importance = n.importance
+                );
+                self.notification(andruna_ipc::EventKind::NotificationPosted(n));
+                return;
+            }
+            Reply::Unnotify { package, id, tag } => {
+                drop(s);
+                crate::info!("notification_removed", package = package, id = id);
+                self.notification(andruna_ipc::EventKind::NotificationRemoved { package, id, tag });
+                return;
             }
             Reply::Broker(Ok(())) => crate::info!("broker_connected"),
             Reply::Broker(Err(reason)) => crate::warn!("broker_failed", reason = reason),
@@ -475,6 +579,25 @@ impl SystemServer {
     /// Where activity window attributes go (the task windows).
     pub fn set_activity_handler(&self, h: ActivityHandler) {
         *self.on_activity.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
+    }
+
+    /// Where the system server's notifications go.
+    pub fn set_notification_handler(&self, h: NotificationHandler) {
+        *self
+            .on_notification
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(h);
+    }
+
+    fn notification(&self, kind: andruna_ipc::EventKind) {
+        if let Some(h) = self
+            .on_notification
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            h(kind);
+        }
     }
 
     /// Tells the system server about a change of a package's task window.

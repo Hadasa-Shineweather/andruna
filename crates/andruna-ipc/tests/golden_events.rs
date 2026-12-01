@@ -83,6 +83,9 @@ fn responses() -> Vec<(&'static str, u32, Response)> {
                             channel: "messages".into(),
                             title: "\u{5d3}\u{5e0}\u{5d4}".into(),
                             text: "Hello".into(),
+                            importance: 4,
+                            activity: "com.example.chat.MainActivity".into(),
+                            icon_png: vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a],
                         }),
                     },
                     Event {

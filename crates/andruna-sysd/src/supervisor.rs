@@ -296,6 +296,14 @@ impl Supervisor {
             }
             Some(layout)
         }));
+        // The system server's notifications go to the event stream, which
+        // the manager shows as Windows notifications (ADR 0033, 0096).
+        let me = Arc::downgrade(self);
+        server.set_notification_handler(Box::new(move |kind| {
+            if let Some(sup) = me.upgrade() {
+                sup.events.publish(kind);
+            }
+        }));
         let lines = server.clone();
         let t = Instant::now();
         let fs = FrameworkStart {
