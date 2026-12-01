@@ -892,13 +892,32 @@ def absent_modules(explicit, origin, report):
     def is_absent(q):
         return origin.get(q.replace(".", "/") + ".java") is None
 
+    provider_classes = set()
+    for j in PROVIDER_CLASSES:
+        with zipfile.ZipFile(j) as z:
+            provider_classes.update(n[:-len(".class")] for n in z.namelist()
+                                    if n.endswith(".class"))
+
+    def is_built_type(q):
+        """Whether a referenced type is in a jar the process has: the
+        framework's own sources, the boot class path, java.lang."""
+        parts = q.split(".")
+        for n in range(len(parts), 0, -1):
+            path = "/".join(parts[:n])
+            if origin.get(path + ".java") is not None:
+                return True
+            if (BOOT_CLASSES / (path + ".class")).is_file() or path in provider_classes:
+                return True
+        return (BOOT_CLASSES / "java" / "lang" / (parts[-1] + ".class")).is_file()
+
     out = []
     for f in explicit:
         text = Path(f).read_text(encoding="utf-8", errors="replace")
-        if "Initializer" not in text and not any(n in text for n in names):
+        if ("Initializer" not in text and "registerService(" not in text
+                and not any(n in text for n in names)):
             out.append(f)
             continue
-        new, done = absent.transform(text, is_absent)
+        new, done = absent.transform(text, is_absent, is_built_type)
         if new is None:
             out.append(f)
             continue

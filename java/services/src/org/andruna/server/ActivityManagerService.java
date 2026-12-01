@@ -7,7 +7,9 @@ import android.app.IApplicationThread;
 import android.content.ComponentName;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.FeatureInfo;
 import android.content.pm.ProviderInfoList;
+import android.content.pm.SystemFeaturesCache;
 import android.content.res.CompatibilityInfo;
 import android.os.Binder;
 import android.os.Build;
@@ -16,6 +18,7 @@ import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteException;
 import android.os.SystemClock;
+import android.util.ArrayMap;
 import android.util.Slog;
 
 import com.android.internal.os.ApplicationSharedMemory;
@@ -66,7 +69,10 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         // does before the services start.
         ApplicationSharedMemory shm = ApplicationSharedMemory.create();
         ApplicationSharedMemory.setInstance(shm);
-        shm.writeSystemFeaturesCache(new int[0]);
+        // Every SDK feature unavailable (no features are declared yet, as
+        // PackageManagerService.hasSystemFeature answers).
+        shm.writeSystemFeaturesCache(
+                new SystemFeaturesCache(new ArrayMap<String, FeatureInfo>()).getSdkFeatureVersions());
         try {
             mSharedMemoryFd = shm.getReadOnlyFileDescriptor();
         } catch (IOException e) {

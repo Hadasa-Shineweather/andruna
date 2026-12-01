@@ -13,6 +13,11 @@ process for a module the app never asked for:
   built the statement is left out: the module's services are not registered,
   so `getSystemService` answers null for them, which is Android's answer
   for a service the device does not have.
+- **Service registrations of the registry** (SystemServiceRegistry's
+  `registerService(...)` statements) whose fetcher uses a class that is not
+  built are left out: the service is not registered, as above. Without
+  this the repair step turns the whole registry into a "not built"
+  exception for one missing manager class.
 - **Queries listed in QUERIES**, each with the answer that is true when the
   module is absent (for example: without the SDK sandbox no intent starts a
   sandbox activity).
@@ -63,7 +68,12 @@ def keep_lines(s):
     return "\n" * s.count("\n")
 
 
-def transform(text, is_absent):
+# Classes whose `registerService(...)` statements are checked.
+REGISTRIES = {"android.app.SystemServiceRegistry"}
+TYPE_NAME = re.compile(r"[A-Z]\w*[a-z]\w*$")
+
+
+def transform(text, is_absent, is_built_type=None):
     """(new text or None, [(description, reason)]). `is_absent(qualified
     class name)` says whether a class is not built."""
     imp = imports(text)
@@ -120,6 +130,37 @@ def transform(text, is_absent):
             i = end + 2
             continue
         i += 1
+    this_class = f"{pkg}." + _top_class(text) if pkg else _top_class(text)
+    if is_built_type is not None and this_class in REGISTRIES:
+        taken = [(a, b) for a, b, _ in edits]
+        # Types declared in this file (nested fetcher classes and the like).
+        declared = set(re.findall(r"\b(?:class|interface|enum|record)\s+(\w+)", text))
+        # Type parameters of generic methods (<T> void f(...)).
+        declared |= set(re.findall(r"<\s*(\w+)\s*(?:extends\s+[\w.<>]+\s*)?>\s+\w", text))
+        j = 0
+        while j + 1 < len(toks):
+            if (toks[j][1] == "registerService" and toks[j + 1][1] == "("
+                    and j > 0 and toks[j - 1][1] in (";", "{", "}")):
+                end = close_paren(j + 1)
+                if end is None or end + 1 >= len(toks) or toks[end + 1][1] != ";":
+                    j += 1
+                    continue
+                s0, e0 = toks[j][2], toks[end + 1][3]
+                names = {toks[k][1] for k in range(j, end + 1)
+                         if toks[k][0] == "id" and TYPE_NAME.match(toks[k][1])
+                         and len(toks[k][1]) > 1 and toks[k - 1][1] != "."
+                         and toks[k][1] not in declared}
+                missing = sorted(q for q in map(qualified, names) if not is_built_type(q))
+                overlaps = any(a < e0 and s0 < b for a, b in taken)
+                if missing and not overlaps:
+                    note = "/* Andruna: service not built (ADR 0075) */"
+                    edits.append((s0, e0, note + keep_lines(text[s0:e0])))
+                    done.append((f"registerService(..) with {missing[0]} left out",
+                                 f"{', '.join(missing)} not built"))
+                j = end + 2
+                continue
+            j += 1
+        edits.sort()
     if not edits:
         return None, []
     out = []
@@ -130,6 +171,11 @@ def transform(text, is_absent):
         last = e
     out.append(text[last:])
     return "".join(out), done
+
+
+def _top_class(text):
+    m = re.search(r"\b(?:class|interface|enum)\s+(\w+)", text)
+    return m.group(1) if m else ""
 
 
 def main(argv):

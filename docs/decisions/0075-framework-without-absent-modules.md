@@ -35,6 +35,12 @@ ended there.
     fetched), are left out. The module's services are not registered, so
     `getSystemService` answers null for them: Android's answer for a
     service the device does not have.
+  - **Service registrations** of SystemServiceRegistry
+    (`registerService(...)` statements) whose fetcher names a type that is
+    not built (not a framework source, not on the boot class path) are
+    left out the same way: that one service is not registered. Without
+    this, the repair step replaces the whole registration method, and
+    with it every system service, for one missing manager class.
   - **Queries** listed in `absent.QUERIES` are replaced by the answer that is
     true without the module, with the reason next to it. The first entry:
     `SdkSandboxActivityAuthority.isSdkSandboxActivityIntent` is `false`
