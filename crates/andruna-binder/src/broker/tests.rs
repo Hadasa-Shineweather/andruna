@@ -890,3 +890,115 @@ fn concurrent(spin: Duration) {
     }
     assert_eq!(b.stats().transactions, 0);
 }
+
+/// Where a parked read's results go in the tests.
+#[derive(Default)]
+struct Sink(Mutex<Vec<(usize, Result<Vec<u8>, i32>)>>);
+
+impl ReadSink for Sink {
+    fn complete(&self, write_consumed: usize, read: Result<Vec<u8>, i32>) {
+        self.0.lock().unwrap().push((write_consumed, read));
+    }
+}
+
+impl Sink {
+    fn take(&self) -> Vec<(usize, Result<Vec<u8>, i32>)> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+impl P {
+    /// One write_read_park; the write stream must be consumed whole.
+    fn park(&self, tid: i32, w: W, sink: &Arc<Sink>) -> Park {
+        // SAFETY: the data pointers of `w` point into `w.keep`.
+        let packed = unsafe { pack::pack(&w.bytes, &mut |fd| Some(fd as u32)) }.unwrap();
+        self.b
+            .write_read_park(self.id, tid, &packed.bytes, 256, true, false, sink.clone())
+            .unwrap()
+    }
+}
+
+/// A parked looper thread gets its work from the thread that gave it,
+/// with no thread blocked in the broker (ADR 0102).
+#[test]
+fn parked_read_is_completed_by_the_sender() {
+    let b = Broker::new();
+    let sm = ctx_mgr(&b);
+    let a = proc(&b, 2, 1);
+    sm.looper(1);
+    let sink = Arc::new(Sink::default());
+    assert!(matches!(
+        sm.park(1, W::new(), &sink),
+        Park::Parked { write_consumed: 0 }
+    ));
+    assert!(sink.take().is_empty());
+    a.wr(5, W::new().tx(BC_TRANSACTION, 0, 4, TF_ONE_WAY, b"hi", &[]));
+    let got = sink.take();
+    assert_eq!(got.len(), 1, "completed once");
+    let r = decode(got[0].1.as_ref().unwrap());
+    assert_eq!(r[0], Br::Noop, "a first read starts with BR_NOOP");
+    assert!(
+        matches!(&r[1], Br::Tx { tr, data, .. } if tr.code == 4 && data.starts_with(b"hi")),
+        "{r:?}"
+    );
+}
+
+/// A synchronous call between two parked threads: the server's read is
+/// completed by the client's write, the client's by the server's reply.
+#[test]
+fn round_trip_between_parked_threads() {
+    let b = Broker::new();
+    let sm = ctx_mgr(&b);
+    let a = proc(&b, 2, 1);
+    sm.looper(1);
+    let (ss, cs) = (Arc::new(Sink::default()), Arc::new(Sink::default()));
+    assert!(matches!(sm.park(1, W::new(), &ss), Park::Parked { .. }));
+    // A new thread's first read returns at once (BR_NOOP, as the kernel's);
+    // its next one waits for the reply.
+    let p = a.park(5, W::new().tx(BC_TRANSACTION, 0, 7, 0, b"ping", &[]), &cs);
+    assert!(matches!(&p, Park::Done(r) if r.write_consumed > 0), "{p:?}");
+    assert!(matches!(a.park(5, W::new(), &cs), Park::Parked { .. }));
+    let got = ss.take();
+    let r = decode(got[0].1.as_ref().unwrap());
+    let Some(Br::Tx { tr, .. }) = r.iter().find(|x| matches!(x, Br::Tx { .. })) else {
+        panic!("{r:?}")
+    };
+    // The reply, and the server waits again.
+    let reply = W::new()
+        .cmd(BC_FREE_BUFFER)
+        .u64(tr.buffer)
+        .tx(BC_REPLY, 0, 0, 0, b"pong", &[]);
+    // The server's own BR_TRANSACTION_COMPLETE comes back at once, as the
+    // kernel's; then it waits again.
+    let p = sm.park(1, reply, &ss);
+    assert!(
+        matches!(&p, Park::Done(r) if decode(&r.read).contains(&Br::Complete)),
+        "{p:?}"
+    );
+    assert!(matches!(sm.park(1, W::new(), &ss), Park::Parked { .. }));
+    let got = cs.take();
+    assert_eq!(got.len(), 1);
+    let r = decode(got[0].1.as_ref().unwrap());
+    assert!(
+        r.iter()
+            .any(|x| matches!(x, Br::Reply { data, .. } if data.starts_with(b"pong"))),
+        "{r:?}"
+    );
+    assert!(r.contains(&Br::Complete), "{r:?}");
+}
+
+/// After unpark the sink is not called; the work waits for a read.
+#[test]
+fn unparked_read_gets_no_completion() {
+    let b = Broker::new();
+    let sm = ctx_mgr(&b);
+    let a = proc(&b, 2, 1);
+    sm.looper(1);
+    let sink = Arc::new(Sink::default());
+    assert!(matches!(sm.park(1, W::new(), &sink), Park::Parked { .. }));
+    b.unpark(sm.id, 1);
+    a.wr(5, W::new().tx(BC_TRANSACTION, 0, 9, TF_ONE_WAY, b"", &[]));
+    assert!(sink.take().is_empty());
+    let r = sm.read(1);
+    assert!(matches!(&r[0], Br::Tx { tr, .. } if tr.code == 9), "{r:?}");
+}
