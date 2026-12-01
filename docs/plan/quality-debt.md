@@ -64,6 +64,27 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   SurfaceFlinger features get nothing. Proper: route the needed calls to
   the compositor. (frameworks/native patch 0005)
 
+- **Window resize** - the window service reports every frame change with
+  `IWindow.resized(reportDraw=true)` and no buffer sync (no
+  `syncWithBuffers`, no drag-resize mode): the old frame stays on screen,
+  stretched by the compositor, until the app draws at the new size.
+  `relayoutAsync` keeps only the title. Only task configurations are
+  numbered (`TaskConfig.seq`); the global configuration's seq stays 1, so
+  a global change (another monitor) relies on the activity manager's
+  ConfigurationChangeItem alone. Proper: a configuration sequence for
+  every configuration the system server sends, and a drawn-frame sync
+  between resize and present. (p3-window-features, ADR 0088)
+
+- **More windows per task** - dialogs and popups draw in surfaces of
+  their own and get input channels of their own (ADR 0108), but
+  `FLAG_DIM_BEHIND` draws no dim layer, a task window resize does not
+  re-lay out them, a hidden and shown again window keeps its channel's
+  old placement until its next relayout, and pointer capture and drag
+  between windows are not handled. The window test's AlertDialog
+  shows its message clipped by its scroll view (the frame matches the
+  size ViewRootImpl asked for; not investigated). Proper: per-window
+  InputChannels with hit testing and focus in the compositor, a dim
+  surface, relayout of further windows on resize. (p3-window-features)
 - **Broadcasts do not start processes** - a broadcast to a manifest
   receiver of a package whose process is not running is dropped (logged,
   counted as missing `activity.broadcast.startProcess`); implicit

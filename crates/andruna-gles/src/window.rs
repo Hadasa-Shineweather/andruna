@@ -33,8 +33,8 @@ use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Multithread, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
-    DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+    DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM,
+    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
     DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
@@ -57,6 +57,13 @@ pub trait WindowTarget: Send + Sync {
     /// The composition surface handle the swap chain presents into. The
     /// target owns it and keeps it valid while it exists.
     fn surface_handle(&self) -> HANDLE;
+
+    /// The target shows what is below it where the content is not opaque:
+    /// the swap chain presents premultiplied alpha. Otherwise alpha is
+    /// ignored (an opaque window, whose alpha Android does not keep).
+    fn translucent(&self) -> bool {
+        false
+    }
 
     /// After each present, with the size of the presented buffer. The
     /// target shows the content flipped vertically ([`flip_transform`])
@@ -186,6 +193,9 @@ pub struct WindowSurface {
     pub interval: u32,
     /// Extra pbuffer attributes from the guest (`EGL_GL_COLORSPACE`).
     attribs: Vec<i32>,
+    /// Presents since the buffers were made or resized (their contents
+    /// are undefined then), for the buffer age.
+    presents: u32,
 }
 
 // SAFETY: the COM objects are used under the surface's mutex; ANGLE's
@@ -223,7 +233,11 @@ fn new_chain(
         BufferCount: 2,
         Scaling: DXGI_SCALING_STRETCH,
         SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-        AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+        AlphaMode: if target.translucent() {
+            DXGI_ALPHA_MODE_PREMULTIPLIED
+        } else {
+            DXGI_ALPHA_MODE_IGNORE
+        },
         Flags: SWAP_FLAGS.0 as u32,
     };
     let f = factory(device).map_err(|_| EglError::BadAlloc)?;
@@ -296,6 +310,7 @@ impl WindowSurface {
                     .load(std::sync::atomic::Ordering::Relaxed)
                     .clamp(0, 4) as u32,
                 attribs: attribs.clone(),
+                presents: 0,
             };
             match s.make_pbuffer() {
                 Ok(p) => {
@@ -338,6 +353,15 @@ impl WindowSurface {
         }
     }
 
+    /// `EGL_BUFFER_AGE_EXT` of the current back buffer: the swap chain is
+    /// flip-sequential with two buffers, which keep their contents, so from
+    /// the second present on the back buffer holds the frame presented two
+    /// swaps ago (age 2); before that, and after a resize, its content is
+    /// undefined (age 0).
+    pub fn buffer_age(&self) -> i32 {
+        if self.presents >= 2 { 2 } else { 0 }
+    }
+
     /// `eglSwapBuffers`: presents, follows the target's size and waits for
     /// a free buffer.
     pub fn swap(&mut self) -> Result<(), EglError> {
@@ -351,6 +375,7 @@ impl WindowSurface {
             crate::log(format_args!("Present: {hr:?}"));
             return Err(EglError::BadSurface);
         }
+        self.presents = self.presents.saturating_add(1);
         self.rebind_after_present();
         self.target.presented(self.width, self.height);
         let tp = qpc();
@@ -406,6 +431,7 @@ impl WindowSurface {
         egl::destroy_surface_raw(self.dpy, self.pbuffer);
         self.set_pbuffer(0);
         egl::flush();
+        self.presents = 0;
         self.width = w;
         self.height = h;
         // SAFETY: COM call; the only reference to the buffers was the

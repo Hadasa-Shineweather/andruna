@@ -672,6 +672,81 @@ impl Supervisor {
                             let _ = s.input_channel_reply(token, handle);
                         }
                     }
+                    framework::Request::Surface {
+                        token,
+                        package,
+                        z,
+                        translucent,
+                        rect,
+                    } => {
+                        let id = sup
+                            .child_surface_for(&package, z, translucent, rect)
+                            .inspect_err(|e| warn!("surface_failed", package = package, error = e))
+                            .ok();
+                        if let Some(s) = sup.system_server() {
+                            let _ = s.surface_reply(token, id);
+                        }
+                    }
+                    framework::Request::SurfaceLayout {
+                        package,
+                        surface,
+                        rect,
+                    } => {
+                        if let Some(w) = sup.windows.window_of(&package)
+                            && let Err(e) = sup.windows.layout_child_surface(
+                                w,
+                                andruna_compositor::compositor::SurfaceId(surface),
+                                rect,
+                            )
+                        {
+                            warn!("surface_layout_failed", package = package, error = e);
+                        }
+                    }
+                    framework::Request::ChildInput { token, package } => {
+                        let channel = sup
+                            .child_input_for(&package)
+                            .inspect_err(|e| {
+                                warn!("child_input_failed", package = package, error = e)
+                            })
+                            .ok();
+                        if let Some(s) = sup.system_server() {
+                            let _ = s.child_input_reply(token, channel);
+                        }
+                    }
+                    framework::Request::ChildInputBind {
+                        package,
+                        id,
+                        surface,
+                        rect,
+                        flags,
+                    } => {
+                        if let Some(w) = sup.windows.window_of(&package)
+                            && let Err(e) = sup.windows.bind_child_input(
+                                w,
+                                id,
+                                andruna_compositor::compositor::SurfaceId(surface),
+                                rect,
+                                flags,
+                            )
+                        {
+                            warn!("child_input_bind_failed", package = package, error = e);
+                        }
+                    }
+                    framework::Request::ChildInputRemove { package, id } => {
+                        if let Some(w) = sup.windows.window_of(&package) {
+                            let _ = sup.windows.remove_child_input(w, id);
+                        }
+                    }
+                    framework::Request::SurfaceRemove { package, surface } => {
+                        if let Some(w) = sup.windows.window_of(&package)
+                            && let Err(e) = sup.windows.remove_child_surface(
+                                w,
+                                andruna_compositor::compositor::SurfaceId(surface),
+                            )
+                        {
+                            warn!("surface_remove_failed", package = package, error = e);
+                        }
+                    }
                 }
             });
         if let Err(e) = spawned {
@@ -696,6 +771,59 @@ impl Supervisor {
         let value = pipe.duplicate_into(server.process().as_raw_handle(), false)?;
         info!("input_channel_given", package = package, handle = value);
         Ok(value as u64)
+    }
+
+    /// An InputChannel for another window of `package` (ADR 0108): its id
+    /// and the app's end duplicated into the system server, which opens it
+    /// as `/dev/andruna-handle/<value>` (ADR 0089).
+    fn child_input_for(&self, package: &str) -> io::Result<(u64, u64)> {
+        use std::os::windows::io::AsRawHandle;
+        let window = self
+            .windows
+            .window_of(package)
+            .ok_or_else(|| io::Error::other(format!("{package} has no task window")))?;
+        let (id, pipe) = self.windows.child_input(window)?;
+        let server = self
+            .host(framework::SYSTEM_PACKAGE)
+            .ok_or_else(|| io::Error::other("the system server is not running"))?;
+        let value = pipe.duplicate_into(server.process().as_raw_handle(), false)?;
+        info!(
+            "child_input_given",
+            package = package,
+            id = id,
+            handle = value
+        );
+        Ok((id, value as u64))
+    }
+
+    /// A surface for another window of `package` in its task window (ADR
+    /// 0108), handed to the app's process.
+    fn child_surface_for(
+        &self,
+        package: &str,
+        z: i32,
+        translucent: bool,
+        rect: andruna_compositor::geom::Rect,
+    ) -> io::Result<u64> {
+        let window = self
+            .windows
+            .window_of(package)
+            .ok_or_else(|| io::Error::other(format!("{package} has no task window")))?;
+        let host = self
+            .host(package)
+            .ok_or_else(|| io::Error::other(format!("{package} is not running")))?;
+        let sid = self
+            .windows
+            .add_child_surface(window, z, rect, translucent, host.process())?;
+        info!(
+            "child_surface",
+            package = package,
+            surface = sid.0,
+            z = z,
+            width = rect.width(),
+            height = rect.height()
+        );
+        Ok(sid.0)
     }
 
     /// Brings the package's window forward: its task window, else a window
