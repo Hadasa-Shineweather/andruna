@@ -22,9 +22,21 @@ public class MainActivity extends Activity {
     private static final String TAG = "WindowActivity";
     /** The background: a teal no theme uses, so a screenshot shows it is the app's. */
     public static final int BACKGROUND = 0xFF00897B;
+    /**
+     * The background after onConfigurationChanged (window_cc.apk): the
+     * screenshot shows the callback ran.
+     */
+    public static final int BACKGROUND_CONFIGURED = 0xFF00695C;
+    /**
+     * A strip at the top of the content that fits the system bar insets
+     * (the caption bar on Andruna): the screenshot shows the inset.
+     */
+    public static final int INSET_STRIP = 0xFFFFC107;
     public static final String TEXT = "שלום מאנדרונה\nHello from Andruna";
 
     private boolean mDrawn;
+    private FrameLayout mRoot;
+    private android.view.View mDamage;
 
     private static void step(String name) {
         String line = "window: " + name + " at " + SystemClock.uptimeMillis() + " ms";
@@ -38,6 +50,7 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         step("onCreate");
         FrameLayout root = new FrameLayout(this);
+        mRoot = root;
         root.setBackgroundColor(BACKGROUND);
         TextView text = new TextView(this);
         text.setText(TEXT);
@@ -46,6 +59,32 @@ public class MainActivity extends Activity {
         text.setGravity(Gravity.CENTER);
         root.addView(text, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER));
+        // A small view in the bottom right corner, in the background's
+        // color, repainted alone one frame after the first draw: HWUI then
+        // redraws only its damaged region (the screenshot shows whether
+        // the rest of the buffer kept the previous frame).
+        mDamage = new android.view.View(this);
+        mDamage.setBackgroundColor(BACKGROUND);
+        int side = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 24,
+                getResources().getDisplayMetrics());
+        root.addView(mDamage, new FrameLayout.LayoutParams(side, side,
+                Gravity.BOTTOM | Gravity.END));
+        // The window is edge to edge (target SDK 36): the content is padded
+        // by the system bars' insets, the caption bar's included, as an app
+        // that keeps its content clear of them does.
+        android.view.View strip = new android.view.View(this);
+        strip.setBackgroundColor(INSET_STRIP);
+        int stripHeight = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 6,
+                getResources().getDisplayMetrics());
+        root.addView(strip, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                stripHeight, Gravity.TOP));
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            android.graphics.Insets bars =
+                    insets.getInsets(android.view.WindowInsets.Type.systemBars());
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            step("system bar insets " + bars);
+            return android.view.WindowInsets.CONSUMED;
+        });
         setContentView(root);
         root.getViewTreeObserver().addOnDrawListener(new ViewTreeObserver.OnDrawListener() {
             @Override
@@ -53,9 +92,45 @@ public class MainActivity extends Activity {
                 if (!mDrawn) {
                     mDrawn = true;
                     step("first draw " + root.getWidth() + "x" + root.getHeight());
+                    root.post(() -> mDamage.setBackground(
+                            new android.graphics.drawable.ColorDrawable(BACKGROUND)));
+                    if (showsDialog()) {
+                        root.post(MainActivity.this::showDialog);
+                    }
                 }
             }
         });
+    }
+
+    /** window_dialog.apk's manifest asks for the dialog (meta-data). */
+    private boolean showsDialog() {
+        try {
+            android.os.Bundle meta = getPackageManager().getActivityInfo(getComponentName(),
+                    android.content.pm.PackageManager.GET_META_DATA).metaData;
+            return meta != null && meta.getBoolean("org.andruna.window.dialog");
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return false;
+        }
+    }
+
+    /** A second window of the task: an AlertDialog over the activity. */
+    private void showDialog() {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Andruna")
+                .setMessage("A dialog over the activity")
+                .setPositiveButton("OK", (d, which) -> step("dialog OK"))
+                .setOnDismissListener(d -> step("dialog dismissed"))
+                .show();
+        step("dialog shown");
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        // Only with the configChanges of window_cc.apk's manifest.
+        step("onConfigurationChanged " + config.screenWidthDp + "x" + config.screenHeightDp
+                + " dp");
+        mRoot.setBackgroundColor(BACKGROUND_CONFIGURED);
     }
 
     @Override

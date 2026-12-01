@@ -752,9 +752,75 @@ macro_rules! surface_fns {
     };
 }
 
+/// `EGL_BUFFER_AGE_EXT` (EGL_EXT_buffer_age, EGL_KHR_partial_update).
+const EGL_BUFFER_AGE_EXT: i32 = 0x313D;
+const EGL_SWAP_BEHAVIOR: i32 = 0x3093;
+const EGL_BUFFER_PRESERVED: i32 = 0x3094;
+const EGL_BUFFER_DESTROYED: i32 = 0x3095;
+
+// A window surface's back buffer is one of the swap chain's buffers behind
+// a pbuffer: after a present the next back buffer holds an older frame, or
+// nothing yet. Window surfaces report EGL_BUFFER_DESTROYED, refuse
+// EGL_BUFFER_PRESERVED and give the back buffer's real age
+// (EGL_EXT_buffer_age, WindowSurface::buffer_age): a renderer that
+// repaints only damaged regions (HWUI) repaints what changed in the frames
+// the buffer missed, and everything when its content is undefined (age 0).
+// Other surfaces report age 0.
+
+gfn! {
+    unsafe fn query_surface(dpy: usize, s: usize, attr: i32, value: usize) -> u32 {
+        crate::guard(EGL_FALSE, || {
+            entered();
+            if attr == EGL_BUFFER_AGE_EXT && value != 0 {
+                let age = match ours(s) {
+                    Some(Kind::Window(w)) => w.lock().unwrap_or_else(|e| e.into_inner()).buffer_age(),
+                    _ => 0,
+                };
+                // SAFETY: the guest passed a pointer to an EGLint.
+                unsafe { *(value as *mut i32) = age };
+                return EGL_TRUE;
+            }
+            if value != 0 && ours(s).is_some() {
+                let answer = match attr {
+                    EGL_SWAP_BEHAVIOR => Some(EGL_BUFFER_DESTROYED),
+                    _ => None,
+                };
+                if let Some(v) = answer {
+                    // SAFETY: the guest passed a pointer to an EGLint.
+                    unsafe { *(value as *mut i32) = v };
+                    return EGL_TRUE;
+                }
+            }
+            match angle_fn!("eglQuerySurface", fn(usize, usize, i32, usize) -> u32) {
+                // SAFETY: forwarded with ANGLE's surface handle.
+                Some(f) => unsafe { f(dpy, map(s), attr, value) },
+                None => EGL_FALSE,
+            }
+        })
+    }
+}
+
+gfn! {
+    unsafe fn surface_attrib(dpy: usize, s: usize, attr: i32, value: i32) -> u32 {
+        crate::guard(EGL_FALSE, || {
+            entered();
+            if attr == EGL_SWAP_BEHAVIOR && ours(s).is_some() {
+                if value == EGL_BUFFER_PRESERVED {
+                    set_error(EglError::BadMatch);
+                    return EGL_FALSE;
+                }
+                return EGL_TRUE;
+            }
+            match angle_fn!("eglSurfaceAttrib", fn(usize, usize, i32, i32) -> u32) {
+                // SAFETY: forwarded with ANGLE's surface handle.
+                Some(f) => unsafe { f(dpy, map(s), attr, value) },
+                None => EGL_FALSE,
+            }
+        })
+    }
+}
+
 surface_fns! {
-    query_surface = "eglQuerySurface"(attr: i32, value: usize);
-    surface_attrib = "eglSurfaceAttrib"(attr: i32, value: i32);
     bind_tex_image = "eglBindTexImage"(buffer: i32);
     release_tex_image = "eglReleaseTexImage"(buffer: i32);
     copy_buffers = "eglCopyBuffers"(target: usize);
@@ -787,6 +853,8 @@ const ANDROID_EXTENSIONS: &[&str] = &[
     "EGL_ANDROID_get_native_client_buffer",
     "EGL_ANDROID_image_native_buffer",
     "EGL_KHR_swap_buffers_with_damage",
+    // The window surfaces' back buffer age (query_surface).
+    "EGL_EXT_buffer_age",
     // On Direct3D 11 event queries (sync.rs).
     "EGL_KHR_fence_sync",
     "EGL_KHR_wait_sync",
@@ -999,6 +1067,8 @@ pub fn intercepts() -> Vec<(&'static str, usize)> {
         ),
         ("eglCreateImageKHR", create_image_khr as usize),
         ("eglCreateImage", create_image as usize),
+        ("eglQuerySurface", query_surface as usize),
+        ("eglSurfaceAttrib", surface_attrib as usize),
     ];
     v.extend(surface_fn_table());
     v
