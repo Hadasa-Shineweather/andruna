@@ -235,7 +235,8 @@ fn a_process_ended_from_outside_is_killed_not_a_crash() {
     let Some(mut env) = Env::new("killed", &art, true) else {
         return;
     };
-    init_log(&env);
+    // No init_log: the log is global and the first test to set it owns it
+    // (hello reads its own); the report, events and dialogs are checked.
     let name = pkg("killed");
     env.install(&name, Some(&dex.join("faults.dex")), "Faults", &["wait"]);
     let (pid, _) = env.sup.start(&name).unwrap();
@@ -255,13 +256,6 @@ fn a_process_ended_from_outside_is_killed_not_a_crash() {
         Response::Events { events, .. } => assert!(events.is_empty(), "{events:?}"),
         r => panic!("{r:?}"),
     }
-    let log = env.log();
-    assert!(
-        log.lines()
-            .any(|l| l.contains("event=host_exited") && l.contains("killed=true")),
-        "{log}"
-    );
-    assert!(!log.contains("event=app_crashed"), "{log}");
     // No crash dialog waits for the manager.
     assert!(env.sup.dialogs().is_empty());
 }
