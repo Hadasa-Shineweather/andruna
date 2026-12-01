@@ -474,6 +474,30 @@
   <data name="DiagServiceHeader" xml:space="preserve">
     <value>Andruna service</value>
   </data>
+  <data name="DiagProtectionHeader" xml:space="preserve">
+    <value>App keys and data</value>
+  </data>
+  <data name="DiagKeystoreTpm" xml:space="preserve">
+    <value>App keys are kept in this PC's security chip (TPM).</value>
+  </data>
+  <data name="DiagKeystoreSoftware" xml:space="preserve">
+    <value>App keys are protected by Windows (DPAPI); this PC's security chip is not used.</value>
+  </data>
+  <data name="DiagKeystoreUnavailable" xml:space="preserve">
+    <value>App keys are not available.</value>
+  </data>
+  <data name="DiagKeystoreUnknown" xml:space="preserve">
+    <value>App keys: no app has used them yet.</value>
+  </data>
+  <data name="DiagDataEncrypted" xml:space="preserve">
+    <value>App data is encrypted on disk.</value>
+  </data>
+  <data name="DiagDataNotEncrypted" xml:space="preserve">
+    <value>App data is not encrypted on disk.</value>
+  </data>
+  <data name="DiagDataUnknown" xml:space="preserve">
+    <value>App data encryption has not been checked yet.</value>
+  </data>
   <data name="DiagCrashesHeader" xml:space="preserve">
     <value>Recent app crashes</value>
   </data>

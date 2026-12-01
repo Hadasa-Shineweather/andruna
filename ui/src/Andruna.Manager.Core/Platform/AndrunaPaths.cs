@@ -15,6 +15,9 @@ public sealed class AndrunaPaths(string root)
 
     public string Logs => Path.Combine(Root, "logs");
 
+    /// <summary>What sysd records for Diagnostics (missing functions, data protection).</summary>
+    public string Diagnostics => Path.Combine(Root, "diagnostics");
+
     /// <summary>Installed APKs and compiled code of a package.</summary>
     public string AppDir(string package) => Path.Combine(Root, "app", package);
 
