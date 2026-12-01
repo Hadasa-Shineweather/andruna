@@ -18,10 +18,6 @@
 //                          are registered (libandroid is not built)
 //   SystemSensorManager    no sensor service: an empty sensor list, direct
 //                          channels and operation parameters fail
-//   AudioSystem            the constant limits its static initializer
-//                          reads (FCC_LIMIT, SAMPLE_RATE_HZ_MIN/MAX of
-//                          system/audio.h); the rest of the class is not
-//                          registered
 //
 // @CriticalNative methods take no JNIEnv or jclass; the others do.
 
@@ -126,20 +122,6 @@ jint sensorSetOperationParameter(JNIEnv*, jclass, jlong, jint, jint, jfloatArray
     return -ENODEV;
 }
 
-// ---- android.media.AudioSystem (system/audio.h)
-constexpr jint kFccLimit = 12;
-constexpr jint kSampleRateHzMax = 192000;
-constexpr jint kSampleRateHzMin = 4000;
-jint audioMaxChannelCount(JNIEnv*, jclass) {
-    return kFccLimit;
-}
-jint audioMaxSampleRate(JNIEnv*, jclass) {
-    return kSampleRateHzMax;
-}
-jint audioMinSampleRate(JNIEnv*, jclass) {
-    return kSampleRateHzMin;
-}
-
 #define M(name, sig, fn) {name, sig, reinterpret_cast<void*>(fn)}
 
 const JNINativeMethod gDebugStore[] = {
@@ -207,11 +189,6 @@ const JNINativeMethod gSensors[] = {
         M("nativeSetOperationParameter", "(JII[F[I)I", sensorSetOperationParameter),
 };
 
-const JNINativeMethod gAudioSystem[] = {
-        M("native_getMaxChannelCount", "()I", audioMaxChannelCount),
-        M("native_getMaxSampleRate", "()I", audioMaxSampleRate),
-        M("native_getMinSampleRate", "()I", audioMinSampleRate),
-};
 
 #undef M
 
@@ -230,7 +207,6 @@ const Table gTables[] = {
         T("com/android/internal/protolog/ProtoLogNative", gProtoLog),
         T("android/hardware/display/DisplayManagerGlobal", gDisplayManagerGlobal),
         T("android/hardware/SystemSensorManager", gSensors),
-        T("android/media/AudioSystem", gAudioSystem),
 };
 #undef T
 
