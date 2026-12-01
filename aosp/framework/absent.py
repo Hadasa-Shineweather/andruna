@@ -184,6 +184,56 @@ def transform(text, is_absent, is_built_type=None):
     return "".join(out), done
 
 
+def keep_registrations(text, allowed):
+    """(new text or None, [(description, reason)]): a module initializer's
+    `SystemServiceRegistry.register<Kind>Service(<name>, ..);` statements
+    whose service name (the last identifier of the first argument, such as
+    CONNECTIVITY_SERVICE) is not in `allowed` are left out. For a module
+    compiled into framework.jar whose other services Andruna does not run:
+    `getSystemService` answers null for them, as for a service the device
+    does not have."""
+    toks = tokenize(text)
+    edits, done = [], []
+    j = 0
+    while j + 3 < len(toks):
+        if (toks[j][1] == "SystemServiceRegistry" and toks[j + 1][1] == "."
+                and REGISTER.match(toks[j + 2][1]) and toks[j + 3][1] == "("
+                and j > 0 and toks[j - 1][1] in (";", "{", "}")):
+            depth, k, name, end = 0, j + 3, None, None
+            while k < len(toks):
+                v = toks[k][1]
+                if v == "(":
+                    depth += 1
+                elif v == ")":
+                    depth -= 1
+                    if depth == 0:
+                        end = k
+                        break
+                elif depth == 1 and v == "," and name is None:
+                    name = toks[k - 1][1]
+                k += 1
+            if end is None or end + 1 >= len(toks) or toks[end + 1][1] != ";":
+                break
+            if name not in allowed:
+                s0, e0 = toks[j][2], toks[end + 1][3]
+                note = f"/* Andruna: {name} is not run (ADR 0075) */"
+                edits.append((s0, e0, note + keep_lines(text[s0:e0])))
+                done.append((f"{toks[j + 2][1]}({name}, ..) left out",
+                             f"Andruna does not run {name}"))
+            j = end + 2
+            continue
+        j += 1
+    if not edits:
+        return None, []
+    out, last = [], 0
+    for s, e, r in edits:
+        out.append(text[last:s])
+        out.append(r)
+        last = e
+    out.append(text[last:])
+    return "".join(out), done
+
+
 def _top_class(text):
     m = re.search(r"\b(?:class|interface|enum)\s+(\w+)", text)
     return m.group(1) if m else ""
