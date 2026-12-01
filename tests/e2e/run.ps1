@@ -723,13 +723,30 @@ try {
     }
     Get-Process -Name 'Andruna.Manager' -ErrorAction SilentlyContinue | Stop-Process -Force
 
-    # 7. Uninstall the packages.
-    Get-CimInstance Win32_Process -Filter "Name='andruna-sysd.exe'" | Where-Object { $_.CommandLine -match '--host' } |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-    Start-Sleep -Seconds 1
+    # 7. Uninstall the packages. Apps still running (an app with a window
+    # stays up) are stopped through sysd first, as a user does: closing
+    # their task windows. sysd records those exits as stopped.
+    Test-Step 'stop running apps through sysd (close their task windows)' {
+        $wins = [AndrunaE2E.TopWindows]::Of([uint32]$script:sysdProc.Id)
+        foreach ($w in $wins) { [void][AndrunaE2E.TopWindows]::Close($w) }
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $deadline -and [AndrunaE2E.TopWindows]::Of([uint32]$script:sysdProc.Id).Count -gt 0) { Start-Sleep -Milliseconds 200 }
+        $log = Join-Path $DataRoot 'logs\sysd.log'
+        $bad = @(Get-Content $log | Where-Object { $_ -match 'event=host_exited' -and $_ -match 'org\.andruna\.(e2e|headless)\b' -and $_ -match 'crashed=true' })
+        if ($bad.Count -gt 0) { throw "recorded as a crash: $($bad -join ' | ')" }
+        "$($wins.Count) task window(s) closed"
+    }
     foreach ($pkg in $apks.Keys) {
         Test-Step "uninstall $pkg" {
-            Invoke-SysdUninstall $script:conn $pkg $false
+            # A process whose window just closed may still be ending.
+            $deadline = (Get-Date).AddSeconds(30)
+            while ($true) {
+                try { Invoke-SysdUninstall $script:conn $pkg $false; break }
+                catch {
+                    if ("$_" -notmatch 'is running' -or (Get-Date) -gt $deadline) { throw }
+                    Start-Sleep -Milliseconds 500
+                }
+            }
             if (Test-Path (Get-AppDir $pkg)) { throw "$(Get-AppDir $pkg) is still there" }
             if (Test-Path (Join-Path $DataRoot "data\$pkg")) { throw "data\$pkg is still there" }
             Test-PackageDesktop $pkg $false
