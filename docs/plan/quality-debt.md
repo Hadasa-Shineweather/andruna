@@ -120,6 +120,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   show the Andruna logo; actions and inline reply are not mapped.
 - **Notification state** - channels and active notifications live in
   memory and are lost when the system server restarts.
+- **Window size before the manifest** - a task window opens before the
+  system server reports the activity's orientation and resizability, so a
+  window at its preset size can resize once when they arrive. Proper: read
+  those attributes from the package database before opening. (ADR 0109)
+- **Remembered placement** - the maximized state and Snap arrangement are
+  not remembered (the snapped size is); a "Reset saved size" while the app
+  runs is overwritten by the next move of its window. (ADR 0109)
+- **Letterbox input** - pointer input over the backdrop of a letterboxed
+  window (ADR 0110) is not filtered out; not tested.
 
 ## Tests and CI
 

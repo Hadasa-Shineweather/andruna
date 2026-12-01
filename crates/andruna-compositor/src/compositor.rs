@@ -67,6 +67,13 @@ pub struct WindowSpec {
     pub splash: Option<Splash>,
     /// Client size in pixels instead of the default size (tests).
     pub client_size: Option<Size>,
+    /// The size the window opens at when it has no `placement` (ADR
+    /// 0109); an activity that requests an orientation turns it.
+    pub size_preset: config::SizePreset,
+    /// Where the user left the app's window last time (ADR 0109): the
+    /// window opens there, on the monitor at that position, its size in
+    /// DIP at that monitor's scale, kept inside the work area.
+    pub placement: Option<config::Placement>,
     /// Show without taking focus.
     pub no_activate: bool,
     /// The AppUserModelID (`Andruna.App.<package>`, ADR 0034): the taskbar
@@ -108,6 +115,13 @@ pub enum Event {
     KeyboardLayout {
         layout: isize,
         kcm: String,
+    },
+    /// The user moved or resized the window (a drag, Snap, or any move
+    /// the compositor did not make itself); not sent while the window is
+    /// minimized or maximized (ADR 0109).
+    Placement {
+        window: WindowId,
+        placement: config::Placement,
     },
     /// The user asked to close the window (Android decides what happens).
     CloseRequested {
@@ -512,11 +526,24 @@ impl Drop for Compositor {
     }
 }
 
+/// Where a window's size came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sizing {
+    /// The size preset: follows the activity's orientation and
+    /// resizability when they become known.
+    Preset,
+    /// The caller's size, the saved placement, or the user's: kept.
+    Kept,
+}
+
 struct Win {
     id: WindowId,
     hwnd: Hwnd,
     spec: WindowSpec,
     fixed_dp: Option<Size>,
+    sizing: Sizing,
+    /// The last placement seen (reported when the user changes it).
+    placement: Option<config::Placement>,
     tree: WindowTree,
     layout: Option<WindowLayout>,
     dpi: u32,
@@ -584,6 +611,47 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     /// Minimum client sizes, readable while the state is borrowed.
     static MIN_SIZE: RefCell<HashMap<isize, Size>> = RefCell::new(HashMap::new());
+    /// Nonzero while the compositor itself moves or sizes a window: those
+    /// changes are not the user's placement.
+    static PROGRAMMATIC: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// True inside the user's move or size loop (reported once at its end).
+    static IN_SIZE_MOVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f`, a move or resize the compositor makes itself.
+fn programmatic<R>(f: impl FnOnce() -> R) -> R {
+    PROGRAMMATIC.with(|p| p.set(p.get() + 1));
+    let r = f();
+    PROGRAMMATIC.with(|p| p.set(p.get() - 1));
+    r
+}
+
+/// Records the window's placement; reports it when the user changed it
+/// (ADR 0109). Minimized and maximized windows keep their last one.
+fn track_placement(h: Hwnd) {
+    if IN_SIZE_MOVE.with(|c| c.get()) || win::is_minimized(h) || win::is_maximized(h) {
+        return;
+    }
+    let size = win::client_size(h);
+    if size.width <= 0 || size.height <= 0 {
+        return;
+    }
+    let p = config::placement_of(win::window_rect(h), size, win::dpi(h));
+    let user = PROGRAMMATIC.with(|c| c.get()) == 0;
+    with_state(|s| {
+        if let Some(w) = s.wins.get_mut(&h.0)
+            && w.placement != Some(p)
+        {
+            w.placement = Some(p);
+            if user {
+                w.sizing = Sizing::Kept;
+                let _ = s.events.send(Event::Placement {
+                    window: w.id,
+                    placement: p,
+                });
+            }
+        }
+    });
 }
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
@@ -772,37 +840,50 @@ fn command(c: Cmd) {
                 if win.spec.activity == activity {
                     return None;
                 }
-                let was_resizeable = win.spec.activity.resizeable;
                 let mon = win::monitor_of(win.hwnd);
-                win.fixed_dp = (!activity.resizeable)
-                    .then(|| config::fixed_content_dp(&activity, mon.work.size(), win.dpi));
+                win.fixed_dp = (!activity.resizeable).then(|| {
+                    config::fixed_content_dp(
+                        &activity,
+                        mon.work.size(),
+                        win.dpi,
+                        win.spec.size_preset,
+                    )
+                });
                 win.spec.activity = activity;
                 Some((
                     win.hwnd,
-                    was_resizeable,
                     win.fixed_dp,
                     win.dpi,
                     mon.work.size(),
+                    win.sizing,
+                    win.spec.size_preset,
                 ))
             })
             .flatten();
-            if let Some((h, was_resizeable, fixed_dp, dpi, work)) = changed {
-                win::set_resizable(h, activity.resizeable);
-                let min = config::min_client_size(&activity, fixed_dp, dpi);
+            if let Some((h, fixed_dp, dpi, work, sizing, preset)) = changed {
+                // Every window stays resizable (ADR 0110).
+                let min = config::min_client_size(&activity, dpi);
                 MIN_SIZE.with(|m| m.borrow_mut().insert(h.0, min));
-                if was_resizeable != activity.resizeable || !activity.resizeable {
-                    let size = config::initial_client_size(&activity, fixed_dp, work, dpi);
-                    win::set_client_size(h, size);
-                } else {
-                    let now = win::client_size(h);
-                    if now.width < min.width || now.height < min.height {
-                        win::set_client_size(
-                            h,
-                            Size::new(now.width.max(min.width), now.height.max(min.height)),
-                        );
+                programmatic(|| {
+                    if sizing == Sizing::Preset && !win::is_maximized(h) {
+                        // Still the preset's size: it follows the activity
+                        // (a landscape game opens landscape, a fixed app
+                        // at its content size).
+                        let size =
+                            config::initial_client_size(&activity, fixed_dp, work, dpi, preset);
+                        win::set_client_size(h, size);
+                        win::center_on_monitor(h);
+                    } else {
+                        let now = win::client_size(h);
+                        if now.width < min.width || now.height < min.height {
+                            win::set_client_size(
+                                h,
+                                Size::new(now.width.max(min.width), now.height.max(min.height)),
+                            );
+                        }
                     }
-                }
-                relayout(h);
+                    relayout(h);
+                });
             }
         }
         Cmd::SetCaptionColor(w, c) => {
@@ -943,19 +1024,26 @@ fn command(c: Cmd) {
             });
         }
         Cmd::SetClientSize(w, size) => {
-            if let Some(h) = with_window(w, |_, win| win.hwnd) {
-                win::set_client_size(h, size);
-                relayout(h);
+            if let Some(h) = with_window(w, |_, win| {
+                win.sizing = Sizing::Kept;
+                win.hwnd
+            }) {
+                programmatic(|| {
+                    win::set_client_size(h, size);
+                    relayout(h);
+                });
             }
         }
         Cmd::Maximize(w, m) => {
             if let Some(h) = with_window(w, |_, win| win.hwnd) {
-                if m {
-                    win::maximize(h);
-                } else {
-                    win::restore(h);
-                }
-                relayout(h);
+                programmatic(|| {
+                    if m {
+                        win::maximize(h);
+                    } else {
+                        win::restore(h);
+                    }
+                    relayout(h);
+                });
             }
         }
         Cmd::Close(w) => {
@@ -1044,15 +1132,33 @@ fn screenshot(h: Hwnd) -> io::Result<Image> {
 }
 
 fn create_window(spec: WindowSpec) -> io::Result<WindowId> {
-    // Size from the primary work area at the system DPI; the window is
+    programmatic(|| create_window_inner(spec))
+}
+
+fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
+    // Size from the work area of the monitor the window opens on (the
+    // saved placement's, or the default one) at its DPI; the window is
     // re-laid out on its real monitor right after creation.
     let probe = win::create_window(&spec.title, Size::new(100, 100), 96)?;
-    let dpi = win::dpi(probe);
-    let monitor = win::monitor_of(probe);
-    let fixed_dp = (!spec.activity.resizeable)
-        .then(|| config::fixed_content_dp(&spec.activity, monitor.work.size(), dpi));
+    let saved = spec.placement.filter(|_| spec.client_size.is_none());
+    let (dpi, monitor) = match saved {
+        Some(p) => {
+            let m = win::monitor_at(p.left + p.width_dip / 2, p.top + CAPTION_HEIGHT_DIP / 2);
+            (win::monitor_dpi(m.handle), m)
+        }
+        None => (win::dpi(probe), win::monitor_of(probe)),
+    };
+    let fixed_dp = (!spec.activity.resizeable).then(|| {
+        config::fixed_content_dp(&spec.activity, monitor.work.size(), dpi, spec.size_preset)
+    });
     let client = spec.client_size.unwrap_or_else(|| {
-        config::initial_client_size(&spec.activity, fixed_dp, monitor.work.size(), dpi)
+        config::initial_client_size(
+            &spec.activity,
+            fixed_dp,
+            monitor.work.size(),
+            dpi,
+            spec.size_preset,
+        )
     });
     let hwnd = probe;
     let night = with_state(|s| s.traits.night).unwrap_or(false);
@@ -1064,17 +1170,28 @@ fn create_window(spec: WindowSpec) -> io::Result<WindowId> {
         },
         spec.caption_color,
     );
-    if !spec.activity.resizeable {
-        win::set_resizable(hwnd, false);
+    let min = config::min_client_size(&spec.activity, dpi);
+    MIN_SIZE.with(|m| m.borrow_mut().insert(hwnd.0, min));
+    match saved {
+        Some(p) => {
+            let frame = Size::new(2 * win::frame_x(dpi), win::frame_y(dpi));
+            let outer = config::restore_placement(&p, dpi, monitor.work, frame, min);
+            // The first move may cross to a monitor of another scale, and
+            // Windows then rescales the window: the second one sets the
+            // size at the window's final DPI.
+            win::set_window_rect(hwnd, outer);
+            win::set_window_rect(hwnd, outer);
+        }
+        None => {
+            win::set_client_size(hwnd, client);
+            win::center_on_monitor(hwnd);
+        }
     }
-    MIN_SIZE.with(|m| {
-        m.borrow_mut().insert(
-            hwnd.0,
-            config::min_client_size(&spec.activity, fixed_dp, dpi),
-        )
-    });
-    win::set_client_size(hwnd, client);
-    win::center_on_monitor(hwnd);
+    let sizing = if spec.client_size.is_some() || saved.is_some() {
+        Sizing::Kept
+    } else {
+        Sizing::Preset
+    };
     // Before the window is shown, so the taskbar button appears in the
     // app's group with its icon.
     if let Some(id) = &spec.app_user_model_id
@@ -1110,6 +1227,8 @@ fn create_window(spec: WindowSpec) -> io::Result<WindowId> {
                 hwnd,
                 spec: spec.clone(),
                 fixed_dp,
+                sizing,
+                placement: None,
                 tree,
                 layout: None,
                 dpi,
@@ -1238,10 +1357,8 @@ fn relayout(h: Hwnd) {
                 c.set_display(target, period);
             }
             MIN_SIZE.with(|ms| {
-                ms.borrow_mut().insert(
-                    h.0,
-                    config::min_client_size(&w.spec.activity, w.fixed_dp, dpi),
-                )
+                ms.borrow_mut()
+                    .insert(h.0, config::min_client_size(&w.spec.activity, dpi))
             });
             let _ = s.events.send(Event::Display {
                 window: w.id,
@@ -1774,8 +1891,22 @@ fn handle_message(m: Msg) -> Option<isize> {
             relayout(m.hwnd);
             Some(0)
         }
-        wm::WM_WINDOWPOSCHANGED | wm::WM_SIZE | WM_APP_RELAYOUT => {
+        wm::WM_WINDOWPOSCHANGED => {
             relayout(m.hwnd);
+            track_placement(m.hwnd);
+            None
+        }
+        wm::WM_SIZE | WM_APP_RELAYOUT => {
+            relayout(m.hwnd);
+            None
+        }
+        wm::WM_ENTERSIZEMOVE => {
+            IN_SIZE_MOVE.with(|c| c.set(true));
+            None
+        }
+        wm::WM_EXITSIZEMOVE => {
+            IN_SIZE_MOVE.with(|c| c.set(false));
+            track_placement(m.hwnd);
             None
         }
         wm::WM_PAINT => {
