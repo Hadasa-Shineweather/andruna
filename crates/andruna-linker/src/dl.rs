@@ -5,14 +5,15 @@
 //! and released while guest initializers and finalizers run (they may call
 //! `dlopen` themselves).
 //!
-//! Namespaces: the process has one namespace, which sees every object.
-//! `android_get_exported_namespace("default")` returns it and
-//! `android_dlopen_ext` accepts it with `ANDROID_DLEXT_USE_NAMESPACE`
-//! (ART opens oat files that way). Not supported yet, reported as
-//! failures with a `dlerror` message: other namespaces
-//! (`android_create_namespace` and friends) and the other
-//! `android_dlopen_ext` options (callers such as ART then use their own
-//! loading path).
+//! Namespaces (crate::namespace, ADR 0112): `android_create_namespace`,
+//! `android_link_namespaces` (and `_all_libs`),
+//! `android_init_anonymous_namespace` and `android_dlopen_ext` with
+//! `ANDROID_DLEXT_USE_NAMESPACE`, as libnativeloader uses them for
+//! application class loaders. `dlopen` loads in the caller's namespace.
+//! `android_get_exported_namespace` knows only "default". The other
+//! `android_dlopen_ext` options are not supported yet and fail with a
+//! `dlerror` message (callers such as ART then use their own loading
+//! path).
 
 use core::ffi::{CStr, c_char, c_void};
 use std::cell::RefCell;
@@ -20,6 +21,7 @@ use std::ffi::CString;
 use std::sync::{Mutex, MutexGuard};
 
 use crate::linker::{Linker, run_fini_fns, run_init_fns};
+use crate::namespace::{self, NsId};
 use crate::object::ObjectId;
 
 /// The process's linker.
@@ -67,6 +69,30 @@ fn set_error(msg: impl Into<String>) {
 
 /// Loads `name` for guest code; runs its initializers.
 pub fn dlopen(name: Option<&str>, flags: i32, caller: u64) -> Result<u64, String> {
+    dlopen_in(None, name, flags, caller)
+}
+
+/// The namespace of a `dlopen` caller: the namespace of the object that
+/// contains `caller`; for code the linker did not load, the anonymous
+/// namespace when one was set up, else the default one.
+fn caller_namespace(l: &Linker, caller: u64) -> NsId {
+    match l.object_at(caller) {
+        Some(o) => o.ns,
+        None if caller != 0 => match ANONYMOUS.load(std::sync::atomic::Ordering::Acquire) {
+            0 => namespace::DEFAULT,
+            n => n,
+        },
+        None => namespace::DEFAULT,
+    }
+}
+
+/// [`dlopen`] in namespace `ns` (default: the caller's).
+pub fn dlopen_in(
+    ns: Option<NsId>,
+    name: Option<&str>,
+    flags: i32,
+    caller: u64,
+) -> Result<u64, String> {
     let (root, fns) = {
         let mut g = lock();
         let l = g.as_mut().ok_or("no linker in this process")?;
@@ -79,7 +105,8 @@ pub fn dlopen(name: Option<&str>, flags: i32, caller: u64) -> Result<u64, String
             return Ok(handle_of(main));
         };
         let by = l.object_at(caller).map(|o| o.id);
-        let loaded = l.load(name, by, flags).map_err(|e| e.to_string())?;
+        let ns = ns.unwrap_or_else(|| caller_namespace(l, caller));
+        let loaded = l.load_in(ns, name, by, flags).map_err(|e| e.to_string())?;
         let fns = l.init_fns(&loaded.init_order).map_err(|e| e.to_string())?;
         if !loaded.init_order.is_empty() {
             ADDS.fetch_add(
@@ -118,9 +145,10 @@ pub fn dlsym(h: u64, name: &str, version: Option<&str>, caller: u64) -> Result<u
     let g = lock();
     let l = g.as_ref().ok_or("no linker")?;
     let caller_obj = l.object_at(caller).map(|o| o.id);
+    let caller_ns = caller_namespace(l, caller);
     let found = match h {
         RTLD_DEFAULT => {
-            let mut scope = l.global_scope();
+            let mut scope = l.global_scope_of(caller_ns);
             if let Some(c) = caller_obj {
                 for o in l.local_group(l.get(c).map(|o| o.group_root).unwrap_or(c)) {
                     if !scope.contains(&o) {
@@ -132,7 +160,7 @@ pub fn dlsym(h: u64, name: &str, version: Option<&str>, caller: u64) -> Result<u
         }
         RTLD_NEXT => {
             let c = caller_obj.ok_or("RTLD_NEXT used in code not loaded by the linker")?;
-            let scope = l.global_scope();
+            let scope = l.global_scope_of(caller_ns);
             let after: Vec<_> = match scope.iter().position(|&x| x == c) {
                 Some(i) => scope[i + 1..].to_vec(),
                 None => vec![],
@@ -278,12 +306,16 @@ gfn! {
         crate::host::guard(core::ptr::null_mut(), || {
             // SAFETY: a non-NULL extinfo starts with its 64-bit flags.
             let mut ext_flags = if ext.is_null() { 0 } else { unsafe { ext.read_unaligned() } };
+            let mut ns = None;
             if ext_flags & DLEXT_USE_NAMESPACE != 0 {
                 // SAFETY: android_dlextinfo.library_namespace (offset 40).
-                let ns = unsafe { ext.add(5).read_unaligned() };
-                if ns != default_namespace() {
-                    set_error("android_dlopen_ext failed: unknown linker namespace");
-                    return core::ptr::null_mut();
+                let h = unsafe { ext.add(5).read_unaligned() };
+                match ns_of_handle(h) {
+                    Some(n) => ns = Some(n),
+                    None => {
+                        set_error("android_dlopen_ext failed: unknown linker namespace");
+                        return core::ptr::null_mut();
+                    }
                 }
                 ext_flags &= !DLEXT_USE_NAMESPACE;
             }
@@ -293,8 +325,19 @@ gfn! {
                 ));
                 return core::ptr::null_mut();
             }
-            // SAFETY: forwarded guest arguments.
-            unsafe { loader_dlopen(name, flags, caller) }
+            // SAFETY: guest string argument.
+            let n = unsafe { str_arg(name) };
+            if !name.is_null() && n.is_none() {
+                set_error("dlopen failed: file name is not UTF-8");
+                return core::ptr::null_mut();
+            }
+            match dlopen_in(ns, n, flags, caller as u64) {
+                Ok(h) => h as *mut c_void,
+                Err(e) => {
+                    set_error(format!("dlopen failed: {e}"));
+                    core::ptr::null_mut()
+                }
+            }
         })
     }
 }
@@ -436,11 +479,76 @@ gfn! {
 /// `ANDROID_DLEXT_USE_NAMESPACE`.
 const DLEXT_USE_NAMESPACE: u64 = 0x200;
 
-/// The process's one namespace (an opaque handle for guest code).
+/// The default namespace's handle for guest code (opaque).
 static DEFAULT_NAMESPACE: u8 = 0;
 
 fn default_namespace() -> u64 {
     &DEFAULT_NAMESPACE as *const u8 as u64
+}
+
+/// Handles of the other namespaces, by namespace id: the addresses of
+/// leaked one-byte allocations (namespaces live as long as the process,
+/// as in bionic).
+static NS_HANDLES: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// The anonymous namespace (`android_init_anonymous_namespace`), 0 when
+/// there is none.
+static ANONYMOUS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn handle_of_ns(ns: NsId) -> u64 {
+    if ns == namespace::DEFAULT {
+        return default_namespace();
+    }
+    let mut v = NS_HANDLES.lock().unwrap_or_else(|e| e.into_inner());
+    while v.len() <= ns {
+        v.push(Box::into_raw(Box::new(0u8)) as u64);
+    }
+    v[ns]
+}
+
+fn ns_of_handle(h: u64) -> Option<NsId> {
+    if h == default_namespace() {
+        return Some(namespace::DEFAULT);
+    }
+    let v = NS_HANDLES.lock().unwrap_or_else(|e| e.into_inner());
+    v.iter()
+        .position(|&x| x == h)
+        .filter(|&i| i != namespace::DEFAULT)
+}
+
+/// `android_create_namespace`.
+pub fn create_namespace(
+    name: &str,
+    ld_library_path: &str,
+    default_library_path: &str,
+    ty: u64,
+    permitted: &str,
+    parent: Option<NsId>,
+    caller: u64,
+) -> Result<NsId, String> {
+    let mut g = lock();
+    let l = g.as_mut().ok_or("no linker")?;
+    let parent = parent.unwrap_or_else(|| caller_namespace(l, caller));
+    let ns = l
+        .create_namespace(
+            name,
+            ld_library_path,
+            default_library_path,
+            ty,
+            permitted,
+            parent,
+        )
+        .map_err(|e| e.to_string())?;
+    if ty & namespace::ty::ALSO_USED_AS_ANONYMOUS != 0 {
+        ANONYMOUS.store(ns, std::sync::atomic::Ordering::Release);
+    }
+    Ok(ns)
+}
+
+/// `android_link_namespaces` (`libs`: `None` for all libraries).
+pub fn link_namespaces(from: NsId, to: NsId, libs: Option<&str>) -> Result<(), String> {
+    with(|l| l.link_namespaces(from, to, libs).map_err(|e| e.to_string()))
+        .unwrap_or_else(|| Err("no linker".into()))
 }
 
 gfn! {
@@ -449,8 +557,13 @@ gfn! {
             // SAFETY: guest string argument.
             match unsafe { str_arg(name) } {
                 Some("default") => default_namespace() as *mut c_void,
-                _ => {
-                    set_error("linker namespaces are not supported yet");
+                n => {
+                    // Only the default namespace is exported (Andruna has
+                    // no linker configuration with other exported ones).
+                    set_error(format!(
+                        "android_get_exported_namespace: no exported namespace \"{}\"",
+                        n.unwrap_or("")
+                    ));
                     core::ptr::null_mut()
                 }
             }
@@ -459,16 +572,131 @@ gfn! {
 }
 
 gfn! {
-    unsafe fn loader_namespace_unsupported() -> *mut c_void {
-        set_error("linker namespaces are not supported yet");
-        core::ptr::null_mut()
+    unsafe fn loader_create_namespace(
+        name: *const c_char,
+        ld_library_path: *const c_char,
+        default_library_path: *const c_char,
+        ty: u64,
+        permitted: *const c_char,
+        parent: *mut c_void,
+        caller: *const c_void,
+    ) -> *mut c_void {
+        crate::host::guard(core::ptr::null_mut(), || {
+            // SAFETY: guest string arguments (each NULL or NUL-terminated).
+            let (n, lp, dp, pp) = unsafe {
+                (
+                    str_arg(name).unwrap_or("(unnamed)"),
+                    str_arg(ld_library_path).unwrap_or(""),
+                    str_arg(default_library_path).unwrap_or(""),
+                    str_arg(permitted).unwrap_or(""),
+                )
+            };
+            let parent = if parent.is_null() {
+                None
+            } else {
+                match ns_of_handle(parent as u64) {
+                    Some(p) => Some(p),
+                    None => {
+                        set_error("android_create_namespace failed: unknown parent namespace");
+                        return core::ptr::null_mut();
+                    }
+                }
+            };
+            match create_namespace(n, lp, dp, ty, pp, parent, caller as u64) {
+                Ok(ns) => handle_of_ns(ns) as *mut c_void,
+                Err(e) => {
+                    set_error(format!("android_create_namespace failed: {e}"));
+                    core::ptr::null_mut()
+                }
+            }
+        })
+    }
+}
+
+/// The namespaces of a link: `to` NULL is the default namespace.
+fn link_ends(from: *mut c_void, to: *mut c_void) -> Option<(NsId, NsId)> {
+    let f = ns_of_handle(from as u64)?;
+    let t = if to.is_null() {
+        namespace::DEFAULT
+    } else {
+        ns_of_handle(to as u64)?
+    };
+    Some((f, t))
+}
+
+gfn! {
+    unsafe fn loader_link_namespaces(
+        from: *mut c_void,
+        to: *mut c_void,
+        libs: *const c_char,
+    ) -> bool {
+        crate::host::guard(false, || {
+            let Some((f, t)) = link_ends(from, to) else {
+                set_error("android_link_namespaces failed: unknown namespace");
+                return false;
+            };
+            // SAFETY: guest string argument.
+            let libs = unsafe { str_arg(libs) }.unwrap_or("");
+            match link_namespaces(f, t, Some(libs)) {
+                Ok(()) => true,
+                Err(e) => {
+                    set_error(e);
+                    false
+                }
+            }
+        })
     }
 }
 
 gfn! {
-    unsafe fn loader_namespace_unsupported_bool() -> bool {
-        set_error("linker namespaces are not supported yet");
-        false
+    unsafe fn loader_link_namespaces_all_libs(from: *mut c_void, to: *mut c_void) -> bool {
+        crate::host::guard(false, || {
+            let Some((f, t)) = link_ends(from, to) else {
+                set_error("android_link_namespaces_all_libs failed: unknown namespace");
+                return false;
+            };
+            match link_namespaces(f, t, None) {
+                Ok(()) => true,
+                Err(e) => {
+                    set_error(e);
+                    false
+                }
+            }
+        })
+    }
+}
+
+gfn! {
+    unsafe fn loader_init_anonymous_namespace(
+        shared_libs: *const c_char,
+        search_path: *const c_char,
+    ) -> bool {
+        crate::host::guard(false, || {
+            if ANONYMOUS.load(std::sync::atomic::Ordering::Acquire) != 0 {
+                set_error("android_init_anonymous_namespace: the anonymous namespace has already been initialized");
+                return false;
+            }
+            // SAFETY: guest string arguments.
+            let (libs, path) = unsafe { (str_arg(shared_libs).unwrap_or(""), str_arg(search_path).unwrap_or("")) };
+            let r = create_namespace(
+                "(anonymous)",
+                "",
+                path,
+                namespace::ty::ISOLATED | namespace::ty::ALSO_USED_AS_ANONYMOUS,
+                "",
+                Some(namespace::DEFAULT),
+                0,
+            )
+            .and_then(|ns| link_namespaces(ns, namespace::DEFAULT, Some(libs)));
+            match r {
+                Ok(()) => true,
+                Err(e) => {
+                    ANONYMOUS.store(0, std::sync::atomic::Ordering::Release);
+                    set_error(format!("android_init_anonymous_namespace failed: {e}"));
+                    false
+                }
+            }
+        })
     }
 }
 
@@ -554,7 +782,7 @@ pub fn symbols() -> Vec<(&'static str, u64)> {
         ),
         (
             "__loader_android_create_namespace",
-            loader_namespace_unsupported as usize as u64,
+            loader_create_namespace as usize as u64,
         ),
         (
             "__loader_android_get_exported_namespace",
@@ -562,15 +790,15 @@ pub fn symbols() -> Vec<(&'static str, u64)> {
         ),
         (
             "__loader_android_init_anonymous_namespace",
-            loader_namespace_unsupported_bool as usize as u64,
+            loader_init_anonymous_namespace as usize as u64,
         ),
         (
             "__loader_android_link_namespaces",
-            loader_namespace_unsupported_bool as usize as u64,
+            loader_link_namespaces as usize as u64,
         ),
         (
             "__loader_android_link_namespaces_all_libs",
-            loader_namespace_unsupported_bool as usize as u64,
+            loader_link_namespaces_all_libs as usize as u64,
         ),
         (
             "__loader_android_dlwarning",
