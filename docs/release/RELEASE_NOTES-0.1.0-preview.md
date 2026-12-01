@@ -63,7 +63,7 @@ run it.
 
 In development builds, a test app's activity already starts without a
 window, with Android's system services in their own isolated process, and
-Android's clipboard and file picker services run on Andruna's Windows
+Android's notification, clipboard and file picker services run on Andruna's Windows
 side. None of that is in this preview, which does not include the Android
 framework.
 

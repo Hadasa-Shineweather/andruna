@@ -64,7 +64,7 @@ Uninstall: installer/README.md; e2e.md steps 8 and 9. -->
 | --- | --- | --- |
 | **פתיחת אפליקציות Android** | הפעלת אפליקציה מציגה "לא ניתן היה להפעיל את האפליקציה ...", עם הסיבה: מסגרת Android עדיין לא חלק מהגרסה הזו. לא נפתח חלון של האפליקציה. | חלונות לאפליקציות (שלב 3 במפת הדרכים) |
 | מגע, עכבר, מקלדת והקלדה בעברית באפליקציות | הצד של Windows קיים ונבדק, אבל אין עדיין אפליקציה שרצה ומקבלת את הקלט. | יחד עם חלונות האפליקציות |
-| התראות, לוח העתקה ובחירת קבצים באפליקציות | הצד של Windows קיים ונבדק (התראות Windows, לוח ההעתקה של Windows, חלון הקבצים של Windows), וכך גם השירותים של Android ללוח ההעתקה ולבחירת קבצים בגרסאות הפיתוח, אבל אין עדיין אפליקציה שרצה ומשתמשת בהם. | יחד עם חלונות האפליקציות |
+| התראות, לוח העתקה ובחירת קבצים באפליקציות | הצד של Windows קיים ונבדק (התראות Windows, לוח ההעתקה של Windows, חלון הקבצים של Windows), וכך גם השירותים של Android להתראות, ללוח ההעתקה ולבחירת קבצים בגרסאות הפיתוח, אבל אין עדיין אפליקציה שרצה ומשתמשת בהם. | יחד עם חלונות האפליקציות |
 | **שירותי Google** | אין. אפליקציות שצריכות את Google Play Services, כניסה עם חשבון Google או הודעות Push של Google לא יעבדו. | שלב 7 |
 | **אפליקציות עם קוד מקורי (native)** | אפשר להתקין אפליקציות שכוללות ספריות מקוריות למעבד שלכם, אבל הקוד המקורי שלהן עוד לא רץ. אפליקציה שהקוד המקורי שלה מיועד רק למעבדים אחרים (למשל רק ל-ARM של 32 ביט) נדחית כבר בהתקנה. | שלב 5 |
 | שמע, מצלמה, מיקום, חיישנים, Bluetooth, תצוגות אינטרנט | לא זמינים. | שלב 6 |
@@ -79,8 +79,8 @@ framework.jar is not part of this runtime", andruna-launch exits 3);
 crates/andruna-launch/res/strings.he.txt "host_failed"; app-sweep.md
 "First results"; roadmap phases 2 and 3 exit criteria.
 Input: docs/plan/phase3/compositor.md, input-framework.md "Not done".
-Notifications: ui/README.md "Notifications"; crates/andruna-sysd/src/events.rs
-(no notification service yet). Clipboard and pickers:
+Notifications: ui/README.md "Notifications"; ADR 0096 (merge 2a85b1e,
+crates/andruna-sysd/tests/notification.rs). Clipboard and pickers:
 docs/plan/phase4/clipboard-and-files.md "The Java side" (merge a55b96d)
 and "Not done".
 Google services: docs/spec/07-google-services.md; roadmap phase 7.

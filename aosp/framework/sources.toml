@@ -21,10 +21,27 @@
 #   aconfig         directories whose .aconfig declarations become flag
 #                   classes (all flags disabled, like every other flag)
 #   native          directories only fetched, for the guest stage framework
+#   aidl_files      some AIDL files of a root ({dir, files: glob patterns}),
+#                   as a Soong filegroup or aidl_interface names them; the
+#                   root is an import root
+#   java_files      some Java files of a package root ({dir, files: glob
+#                   patterns}), as a Soong filegroup names them; always
+#                   compiled into the jar
+#   statslog        stats-log-api-gen outputs of the project's static
+#                   libraries ({module, package, class}), as their genrules
+#                   name them
+#   services        for a module compiled in when referenced (implicit):
+#                   the services (Context constant names) its initializers
+#                   register that Andruna runs; registrations of others are
+#                   left out (ADR 0075)
+#   device_protos   aconfig_device_paths_java: DeviceProtos.java from its
+#                   template ({dir, template, paths})
 #   resources       Java resources put into the jar after d8 ({dir, files,
 #                   prefix, format}; "" is the project's root; format
 #                   "mime.types" or "vendor.mime.types" minimizes the file
-#                   as the mimemap genrules do)
+#                   as the mimemap genrules do); a file name with * is a
+#                   pattern: every non-Java file it matches, at its path
+#                   below dir
 
 # --- APIs of mainline modules (compile-only) ------------------------------------
 
@@ -40,11 +57,23 @@ aconfig = ["framework"]
 [[source]]
 project = "packages/modules/Connectivity"
 commit = "347fbd34b368d19f0d87e908ea101eed3601a731"
-purpose = "android.net (framework-connectivity, framework-tethering)"
+purpose = "android.net (framework-tethering, nearby): compile-only"
 jar = "stub"
-java = ["framework/src", "Tethering/common/TetheringLib/src", "nearby/framework/java"]
-aidl = ["framework/src", "Tethering/common/TetheringLib/src"]
+java = ["Tethering/common/TetheringLib/src", "nearby/framework/java"]
+aidl = ["Tethering/common/TetheringLib/src"]
 aidl_include = ["framework/aidl-export"]
+
+[[source]]
+project = "packages/modules/Connectivity"
+commit = "347fbd34b368d19f0d87e908ea101eed3601a731"
+purpose = "framework-connectivity (ConnectivityManager, Network, ProxyInfo, InetAddresses), its own jar on Android's boot class path: compiled into framework.jar when referenced, since handleBindApplication, the network security config and apps call it (a reference to a class that is not on the boot class path ends the app with NoClassDefFoundError). Of its initializer's registrations only the connectivity service's is kept"
+jar = "framework"
+implicit = ["framework/src"]
+aidl = ["framework/src"]
+services = ["CONNECTIVITY_SERVICE"]
+# statslog-framework-connectivity-java-gen (staticlibs), which
+# NetworkCapabilities' redaction reports errors with.
+statslog = [{ module = "connectivity", package = "com.android.net.module.util", class = "FrameworkConnectivityStatsLog" }]
 
 [[source]]
 project = "packages/modules/Connectivity"
@@ -118,16 +147,38 @@ java = ["apex/framework/java"]
 [[source]]
 project = "packages/modules/Media"
 commit = "efe6c6621fe6a6faee106a1230b010c32cb30c35"
-purpose = "android.media.MediaSession2, MediaCommunicationManager (framework-media)"
+purpose = "framework-media (MediaSession2, MediaCommunicationManager, MediaFrameworkInitializer), its own jar on Android's boot class path: compiled into framework.jar when referenced, since MediaSessionManager's constructor asks for MediaCommunicationManager (a reference to a class that is not on the boot class path ends the app with NoClassDefFoundError). Its AIDL: the stable parcelable declarations (Session2Token, stable-media-aidl-srcs), which ISessionManager imports, and the private interfaces (private-media-aidl-srcs)"
+jar = "framework"
+implicit = ["apex/framework/java"]
+aidl_include = ["apex/aidl/stable"]
+aidl_files = [
+  { dir = "apex/aidl/private", files = ["android/media/I*.aidl"] },
+]
+aconfig = ["flags"]
+# No media_communication or media_transcoding service runs.
+services = []
+
+[[source]]
+project = "packages/modules/SdkExtensions"
+commit = "3d78a2fea79f2a17831e6fad8c257deaeb8dee85"
+purpose = "framework-sdkextensions (android.os.ext.SdkExtensions), its own jar on Android's boot class path, which apps call to check API extension levels: compiled into framework.jar (framework-sdkextensions-sources). Its levels are the build.version.extensions.* properties, 0 when unset: no extension SDK beyond the platform's"
+jar = "framework"
+java_files = [{ dir = "java", files = ["android/os/ext/SdkExtensions.java"] }]
+
+[[source]]
+project = "packages/modules/common"
+commit = "2c5d816b30e439bdfaf3a52a94e4ee8fbf6d739c"
+purpose = "modules-annotation-minsdk (com.android.modules.annotation.MinSdk), which framework-media's API (MediaCommunicationManager) is annotated with"
 jar = "stub"
-java = ["apex/framework/java"]
+java = ["java"]
 
 [[source]]
 project = "packages/modules/StatsD"
 commit = "8129a553528b0ef83e87e00c9f2604ed8afb2949"
-purpose = "android.app.StatsManager, android.util.StatsEvent (framework-statsd)"
-jar = "stub"
-java = ["framework/java"]
+purpose = "framework-statsd (android.util.StatsEvent, StatsLog), its own jar on Android's boot class path: compiled into framework.jar when referenced, since the framework's generated statslog classes (FrameworkStatsLog, HwuiStatsLog: ViewRootImpl's first traversal logs its color mode) write with it (a reference to a class that is not on the boot class path ends the app with NoClassDefFoundError). StatsLog loads libstats_jni, which drops the atoms (aosp/guest/stats_jni_dropped.cpp: no statsd). No stats_manager service runs"
+jar = "framework"
+implicit = ["framework/java"]
+services = []
 
 # --- HAL and native service interfaces (AIDL, compiled into framework.jar) -------
 
@@ -310,10 +361,39 @@ nano = ["stats/message/devicepolicy/device_policy.proto", "stats/enums/stats/dev
 [[source]]
 project = "build"
 commit = "5ce6f787337d0223710bf7d4a16dbe6d2a35f777"
-purpose = "libaconfig_java_proto_nano and aconfig_storage_reader_java (android.os.flagging, android.aconfig.storage), static libraries of the framework"
+purpose = "libaconfig_java_proto_nano, aconfig_storage_reader_java (android.os.flagging, android.aconfig.storage) and aconfig_device_paths_java (android.aconfig.DeviceProtos, which the package parser's AconfigFlags reads), static libraries of the framework"
 jar = "framework"
 nano = ["tools/aconfig/aconfig_protos/protos"]
 implicit = ["tools/aconfig/aconfig_storage_read_api/srcs", "tools/aconfig/aconfig_storage_file/srcs"]
+device_protos = { dir = "tools/aconfig/aconfig_device_paths", template = "src/DeviceProtosTemplate.java", paths = "partition_aconfig_flags_paths.txt" }
+
+[[source]]
+project = "frameworks/av"
+commit = "475269ec44acec82792be6b01fb8e16357d4d2c8"
+purpose = "av-types-aidl-java (android.media.IAudioManagerNative, which IAudioService imports) and libaudioclient_aidl (IPlayer, AudioHalVersion, which AudioPlaybackConfiguration and AudioManager use): a static library and a source filegroup of the framework"
+jar = "framework"
+aidl_files = [
+  { dir = "media/aidl", files = ["android/media/*.aidl"] },
+  { dir = "media/libaudioclient/aidl", files = ["android/media/IPlayer.aidl", "android/media/AudioHalVersion.aidl"] },
+]
+
+[[source]]
+project = "external/tagsoup"
+commit = "2f796dab146419542a7d44da9035bb3853fd6361"
+purpose = "tagsoup (org.ccil.cowan.tagsoup), which Html.fromHtml parses with. On Android it is in ext.jar on the boot class path; here it is compiled into framework.jar"
+jar = "framework"
+java = ["src"]
+
+[[source]]
+project = "external/libphonenumber"
+commit = "0b437881ecebeace98400b7c5d4874f5bff68692"
+purpose = "libphonenumber-platform without the geocoder (com.android.i18n.phonenumbers), which Linkify and PhoneNumberUtils use, with its metadata resources. On Android it is in ext.jar on the boot class path; here it is compiled into framework.jar"
+jar = "framework"
+java = ["repackaged/libphonenumber/src", "repackaged/internal/prefixmapper/src"]
+resources = [
+  { dir = "repackaged/libphonenumber/src", files = ["**/*"] },
+  { dir = "repackaged/internal/prefixmapper/src", files = ["**/*"] },
+]
 
 # --- XML schemas (xsd_config) ---------------------------------------------------
 

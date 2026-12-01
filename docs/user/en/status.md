@@ -63,7 +63,7 @@ Uninstall: installer/README.md; e2e.md steps 8 and 9. -->
 | --- | --- | --- |
 | **Opening Android apps** | Starting an app shows "The app ... could not be started", with the reason that the Android framework is not part of this version yet. No app window opens. | App windows (roadmap phase 3) |
 | Touch, mouse, keyboard and Hebrew typing in apps | The Windows side exists and is tested, but no app runs to receive it. | With app windows |
-| Notifications, clipboard, file pickers in apps | The Windows side exists and is tested (Windows notifications, the Windows clipboard, the Windows file dialog), and so do Android's clipboard and file picker services in development builds, but no app runs to use them. | With app windows |
+| Notifications, clipboard, file pickers in apps | The Windows side exists and is tested (Windows notifications, the Windows clipboard, the Windows file dialog), and so do Android's notification, clipboard and file picker services in development builds, but no app runs to use them. | With app windows |
 | **Google services** | None. Apps that need Google Play services, Google sign-in or Google push messages will not work. | Phase 7 |
 | **Apps with native code** | Apps that carry native libraries for your processor can be installed, but their native code is not run yet. An app whose native code is only for other processors (for example only 32-bit ARM) is refused at install. | Phase 5 |
 | Sound, camera, location, sensors, Bluetooth, web views | Not available. | Phase 6 |
@@ -78,8 +78,8 @@ framework.jar is not part of this runtime", andruna-launch exits 3);
 crates/andruna-launch/res/strings.en.txt "host_failed"; app-sweep.md
 "First results"; roadmap phases 2 and 3 exit criteria.
 Input: docs/plan/phase3/compositor.md, input-framework.md "Not done".
-Notifications: ui/README.md "Notifications"; crates/andruna-sysd/src/events.rs
-(no notification service yet). Clipboard and pickers:
+Notifications: ui/README.md "Notifications"; ADR 0096 (merge 2a85b1e,
+crates/andruna-sysd/tests/notification.rs). Clipboard and pickers:
 docs/plan/phase4/clipboard-and-files.md "The Java side" (merge a55b96d)
 and "Not done".
 Google services: docs/spec/07-google-services.md; roadmap phase 7.

@@ -262,6 +262,12 @@ internal static class TestWire
                             Str(n.Channel);
                             Str(n.Title);
                             Str(n.Text);
+                            // As sysd writes them (ADR 0096).
+                            body.Add(n.Importance);
+                            Str(n.Activity);
+                            var icon = n.Icon?.Bytes ?? [];
+                            U32((uint)icon.Length);
+                            body.AddRange(icon);
                             break;
                         case SysdEvent.NotificationRemoved r:
                             type = SysdWire.EventType.NotificationRemoved;

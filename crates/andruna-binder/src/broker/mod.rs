@@ -131,7 +131,59 @@ struct Thread {
     last: Option<Instant>,
     /// Blocked in a read.
     waiting: bool,
+    /// The read waits without a blocked broker thread (ADR 0102): whoever
+    /// gives the thread work completes it.
+    parked: Option<ParkedRead>,
     dead: bool,
+}
+
+/// Where a parked read's result goes: the guest thread's lane, written and
+/// woken by the thread that gave it work (host.rs).
+pub trait ReadSink: Send + Sync {
+    /// The call finished: bytes of the write stream consumed, and the
+    /// `BR_*` stream or an errno. Called with the broker's lock held; it
+    /// must not call the broker.
+    fn complete(&self, write_consumed: usize, read: Result<Vec<u8>, i32>);
+}
+
+/// A read waiting for work with no broker thread blocked in it.
+struct ParkedRead {
+    write_consumed: usize,
+    cap: usize,
+    first: bool,
+    /// What the read has so far (`BR_NOOP` of a first read).
+    out: Vec<u8>,
+    sink: Arc<dyn ReadSink>,
+}
+
+impl std::fmt::Debug for ParkedRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ParkedRead")
+            .field("cap", &self.cap)
+            .field("first", &self.first)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The outcome of [`Broker::write_read_park`].
+#[derive(Debug)]
+pub enum Park {
+    /// The call finished (as [`Broker::write_read`]).
+    Done(WriteRead),
+    /// The write was processed and the read waits; its result goes to the
+    /// sink.
+    Parked { write_consumed: usize },
+}
+
+/// One look for a thread's work (the body of a read's wait loop).
+enum Step {
+    /// The read has its result.
+    Ready,
+    /// Nothing yet; `for_proc` is whether process work would do.
+    Wait {
+        for_proc: bool,
+    },
+    Err(i32),
 }
 
 impl Thread {
@@ -146,6 +198,7 @@ impl Thread {
             wake: Arc::default(),
             last: None,
             waiting: false,
+            parked: None,
             dead: false,
         }
     }
@@ -291,6 +344,32 @@ struct State {
     next_id: u64,
     ctx_mgr: Option<NodeId>,
     ctx_mgr_uid: Option<u32>,
+    /// Parked threads that got work; completed before the lock is released
+    /// ([`flush_kicks`]), once the operation that gave the work is done.
+    kicks: Vec<(ProcId, i32)>,
+}
+
+/// The state's lock; parked threads that got work are completed when it
+/// is released.
+struct Locked<'a>(MutexGuard<'a, State>);
+
+impl std::ops::Deref for Locked<'_> {
+    type Target = State;
+    fn deref(&self) -> &State {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Locked<'_> {
+    fn deref_mut(&mut self) -> &mut State {
+        &mut self.0
+    }
+}
+
+impl Drop for Locked<'_> {
+    fn drop(&mut self) {
+        flush_kicks(&mut self.0);
+    }
 }
 
 /// The broker. See the module documentation.
@@ -447,7 +526,7 @@ impl Broker {
 
     /// `BINDER_THREAD_EXIT`.
     pub fn thread_exit(&self, p: ProcId, tid: i32) {
-        let mut s = lock(&self.state);
+        let mut s = Locked(lock(&self.state));
         release_thread(&mut s, p, tid);
         if let Some(proc) = s.procs.get_mut(&p) {
             proc.threads.remove(&tid);
@@ -458,7 +537,7 @@ impl Broker {
     /// death notifications go out, its references and buffers are
     /// released and every transaction it was part of fails.
     pub fn proc_exit(&self, p: ProcId) {
-        let mut s = lock(&self.state);
+        let mut s = Locked(lock(&self.state));
         let s = &mut *s;
         let Some(proc) = s.procs.get_mut(&p) else {
             return;
@@ -620,15 +699,18 @@ impl Broker {
                 }
             }
         }
+        flush_kicks(&mut g);
         if read_cap > 0 {
             let r = self.thread_read(g, p, tid, read_cap, first_read, nonblock);
             match r {
                 Ok((mut g, read)) => {
                     out.read = read;
                     clear_need_return(&mut g, p, tid);
+                    flush_kicks(&mut g);
                 }
                 Err((mut g, e)) => {
                     clear_need_return(&mut g, p, tid);
+                    flush_kicks(&mut g);
                     return Err((e, out.write_consumed));
                 }
             }
@@ -636,6 +718,102 @@ impl Broker {
             clear_need_return(&mut g, p, tid);
         }
         Ok(out)
+    }
+
+    /// [`Broker::write_read`] without blocking: when the read would wait,
+    /// the thread is parked and its result goes to `sink` when it gets work
+    /// (ADR 0102). The broker thread of a guest thread then waits for the
+    /// guest's next request instead of for work, and the thread that gives
+    /// the work writes the guest's read stream and wakes it: no wake-up of
+    /// the receiver's broker thread on the way.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_read_park(
+        &self,
+        p: ProcId,
+        tid: i32,
+        write: &[u8],
+        read_cap: usize,
+        first_read: bool,
+        nonblock: bool,
+        sink: Arc<dyn ReadSink>,
+    ) -> Result<Park, (i32, usize)> {
+        let mut g = Locked(lock(&self.state));
+        {
+            let proc = g.procs.get_mut(&p).ok_or((ESRCH, 0))?;
+            if proc.dead {
+                return Err((ESRCH, 0));
+            }
+            let t = proc.threads.entry(tid).or_insert_with(Thread::new);
+            if t.looper & LOOPER_EXITED != 0 {
+                t.looper &= !LOOPER_EXITED;
+            }
+            // A read parked before (the guest gave up on it) is replaced.
+            t.parked = None;
+        }
+        let mut out = WriteRead::default();
+        if !write.is_empty() {
+            match thread_write(&mut g, p, tid, write) {
+                Ok(n) => out.write_consumed = n,
+                Err(e) => {
+                    clear_need_return(&mut g, p, tid);
+                    return Err(e);
+                }
+            }
+        }
+        if read_cap == 0 {
+            clear_need_return(&mut g, p, tid);
+            return Ok(Park::Done(out));
+        }
+        let mut read = Vec::new();
+        if first_read {
+            if read_cap < 4 {
+                clear_need_return(&mut g, p, tid);
+                return Ok(Park::Done(out));
+            }
+            read.extend_from_slice(&BR_NOOP.to_ne_bytes());
+        }
+        match read_step(&mut g, p, tid, read_cap, first_read, &mut read) {
+            Step::Ready => {
+                finish_read(&mut g, p, tid, first_read, read_cap, &mut read);
+                clear_need_return(&mut g, p, tid);
+                out.read = read;
+                Ok(Park::Done(out))
+            }
+            Step::Err(e) => {
+                clear_need_return(&mut g, p, tid);
+                Err((e, out.write_consumed))
+            }
+            Step::Wait { for_proc } => {
+                if nonblock {
+                    clear_need_return(&mut g, p, tid);
+                    return Err((EAGAIN, out.write_consumed));
+                }
+                mark_waiting(&mut g, p, tid, for_proc);
+                if let Some(t) = g.procs.get_mut(&p).and_then(|pr| pr.threads.get_mut(&tid)) {
+                    t.parked = Some(ParkedRead {
+                        write_consumed: out.write_consumed,
+                        cap: read_cap,
+                        first: first_read,
+                        out: read,
+                        sink,
+                    });
+                }
+                Ok(Park::Parked {
+                    write_consumed: out.write_consumed,
+                })
+            }
+        }
+    }
+
+    /// Drops a parked read of `tid` (its lane goes away). After this, its
+    /// sink is not called.
+    pub fn unpark(&self, p: ProcId, tid: i32) {
+        let mut s = lock(&self.state);
+        if let Some(t) = s.procs.get_mut(&p).and_then(|pr| pr.threads.get_mut(&tid))
+            && t.parked.take().is_some()
+        {
+            unmark_waiting(&mut s, p, tid);
+        }
     }
 
     fn thread_read<'a>(
@@ -656,37 +834,18 @@ impl Broker {
         }
         let mut spun = false;
         loop {
-            let Some(proc) = g.procs.get_mut(&p) else {
-                return Err((g, ESRCH));
+            let for_proc = match read_step(&mut g, p, tid, cap, first, &mut out) {
+                Step::Ready => break,
+                Step::Err(e) => return Err((g, e)),
+                Step::Wait { for_proc } => for_proc,
             };
-            let t = proc.threads.get_mut(&tid).unwrap();
-            if t.dead {
-                return Err((g, ESRCH));
-            }
-            let for_proc = t.stack.is_none()
-                && t.todo.is_empty()
-                && t.looper & (LOOPER_REGISTERED | LOOPER_ENTERED) != 0;
-            let has = !t.todo.is_empty()
-                || t.return_error.is_some()
-                || (for_proc && !proc.todo.is_empty());
-            if has {
-                let progress = deliver(&mut g, p, tid, for_proc, cap, &mut out);
-                // Stale work only: look again.
-                if out.len() > usize::from(first) * 4 || !progress {
-                    break;
-                }
-                continue;
-            }
-            if t.need_return || out.len() > usize::from(first) * 4 {
-                break;
-            }
             if nonblock {
                 return Err((g, EAGAIN));
             }
-            t.waiting = true;
-            if for_proc && !proc.waiting.contains(&tid) {
-                proc.waiting.push_back(tid);
-            }
+            // Work this read gave others goes out before it sleeps.
+            flush_kicks(&mut g);
+            mark_waiting(&mut g, p, tid, for_proc);
+            let t = &g.procs[&p].threads[&tid];
             let wake = t.wake.clone();
             let spin_us = self.spin_us.load(Ordering::Relaxed);
             let hot = t
@@ -710,32 +869,138 @@ impl Broker {
             } else {
                 g = wake.cv.wait(g).unwrap_or_else(|e| e.into_inner());
             }
-            if let Some(proc) = g.procs.get_mut(&p) {
-                proc.waiting.retain(|&w| w != tid);
-                if let Some(t) = proc.threads.get_mut(&tid) {
-                    t.waiting = false;
+            unmark_waiting(&mut g, p, tid);
+        }
+        finish_read(&mut g, p, tid, first, cap, &mut out);
+        Ok((g, out))
+    }
+}
+
+/// One look for thread `tid`'s work, delivering what there is into `out`.
+fn read_step(
+    s: &mut State,
+    p: ProcId,
+    tid: i32,
+    cap: usize,
+    first: bool,
+    out: &mut Vec<u8>,
+) -> Step {
+    loop {
+        let Some(proc) = s.procs.get_mut(&p) else {
+            return Step::Err(ESRCH);
+        };
+        let Some(t) = proc.threads.get_mut(&tid) else {
+            return Step::Err(ESRCH);
+        };
+        if t.dead {
+            return Step::Err(ESRCH);
+        }
+        let for_proc = t.stack.is_none()
+            && t.todo.is_empty()
+            && t.looper & (LOOPER_REGISTERED | LOOPER_ENTERED) != 0;
+        let has =
+            !t.todo.is_empty() || t.return_error.is_some() || (for_proc && !proc.todo.is_empty());
+        if has {
+            let progress = deliver(s, p, tid, for_proc, cap, out);
+            // Stale work only: look again.
+            if out.len() > usize::from(first) * 4 || !progress {
+                return Step::Ready;
+            }
+            continue;
+        }
+        if t.need_return || out.len() > usize::from(first) * 4 {
+            return Step::Ready;
+        }
+        return Step::Wait { for_proc };
+    }
+}
+
+fn mark_waiting(s: &mut State, p: ProcId, tid: i32, for_proc: bool) {
+    if let Some(proc) = s.procs.get_mut(&p) {
+        if for_proc && !proc.waiting.contains(&tid) {
+            proc.waiting.push_back(tid);
+        }
+        if let Some(t) = proc.threads.get_mut(&tid) {
+            t.waiting = true;
+        }
+    }
+}
+
+fn unmark_waiting(s: &mut State, p: ProcId, tid: i32) {
+    if let Some(proc) = s.procs.get_mut(&p) {
+        proc.waiting.retain(|&w| w != tid);
+        if let Some(t) = proc.threads.get_mut(&tid) {
+            t.waiting = false;
+        }
+    }
+}
+
+/// The end of a read: when the thread last got work, and a request for
+/// another looper thread when none is left waiting.
+fn finish_read(s: &mut State, p: ProcId, tid: i32, first: bool, cap: usize, out: &mut Vec<u8>) {
+    if let Some(proc) = s.procs.get_mut(&p) {
+        if out.len() > usize::from(first) * 4
+            && let Some(t) = proc.threads.get_mut(&tid)
+        {
+            t.last = Some(Instant::now());
+        }
+        let looper = proc
+            .threads
+            .get(&tid)
+            .is_some_and(|t| t.looper & (LOOPER_REGISTERED | LOOPER_ENTERED) != 0);
+        if proc.requested_threads == 0
+            && proc.waiting.is_empty()
+            && proc.requested_started < proc.max_threads
+            && looper
+            && cap - out.len() >= 4
+        {
+            proc.requested_threads += 1;
+            out.extend_from_slice(&BR_SPAWN_LOOPER.to_ne_bytes());
+        }
+    }
+}
+
+/// Wakes a thread waiting in a read: a parked one is completed before the
+/// lock is released ([`flush_kicks`]), a blocked one is notified.
+fn wake_waiting(s: &mut State, p: ProcId, tid: i32) {
+    let Some(t) = s.procs.get(&p).and_then(|pr| pr.threads.get(&tid)) else {
+        return;
+    };
+    if t.parked.is_some() {
+        s.kicks.push((p, tid));
+    } else {
+        t.wake.notify();
+    }
+}
+
+/// Completes the parked threads that got work.
+fn flush_kicks(s: &mut State) {
+    while let Some((p, tid)) = s.kicks.pop() {
+        let Some(t) = s.procs.get_mut(&p).and_then(|pr| pr.threads.get_mut(&tid)) else {
+            continue;
+        };
+        let Some(mut r) = t.parked.take() else {
+            continue;
+        };
+        unmark_waiting(s, p, tid);
+        match read_step(s, p, tid, r.cap, r.first, &mut r.out) {
+            Step::Ready => {
+                finish_read(s, p, tid, r.first, r.cap, &mut r.out);
+                clear_need_return(s, p, tid);
+                r.sink.complete(r.write_consumed, Ok(r.out));
+            }
+            Step::Err(e) => {
+                clear_need_return(s, p, tid);
+                r.sink.complete(r.write_consumed, Err(e));
+            }
+            Step::Wait { for_proc } => {
+                // Woken without work for it: back to waiting.
+                mark_waiting(s, p, tid, for_proc);
+                if let Some(t) = s.procs.get_mut(&p).and_then(|pr| pr.threads.get_mut(&tid)) {
+                    t.parked = Some(r);
                 }
             }
         }
-        // Ask for another looper thread when none is left waiting.
-        if let Some(proc) = g.procs.get_mut(&p) {
-            if out.len() > usize::from(first) * 4
-                && let Some(t) = proc.threads.get_mut(&tid)
-            {
-                t.last = Some(Instant::now());
-            }
-            let looper = proc.threads[&tid].looper & (LOOPER_REGISTERED | LOOPER_ENTERED) != 0;
-            if proc.requested_threads == 0
-                && proc.waiting.is_empty()
-                && proc.requested_started < proc.max_threads
-                && looper
-                && cap - out.len() >= 4
-            {
-                proc.requested_threads += 1;
-                out.extend_from_slice(&BR_SPAWN_LOOPER.to_ne_bytes());
-            }
-        }
-        Ok((g, out))
     }
 }
 
@@ -754,12 +1019,12 @@ fn clear_need_return(s: &mut State, p: ProcId, tid: i32) {
     }
 }
 
-fn wake_thread(s: &State, p: ProcId, tid: i32) {
+fn wake_thread(s: &mut State, p: ProcId, tid: i32) {
     if let Some(proc) = s.procs.get(&p)
         && let Some(t) = proc.threads.get(&tid)
     {
         if t.waiting {
-            t.wake.notify();
+            wake_waiting(s, p, tid);
         } else {
             proc.env.notify_work();
         }
@@ -785,7 +1050,7 @@ fn enqueue_proc(s: &mut State, p: ProcId, w: Work) {
     if let Some(tid) = proc.waiting.pop_back() {
         let t = proc.threads.get_mut(&tid).unwrap();
         t.todo.push_back(w);
-        t.wake.notify();
+        wake_waiting(s, p, tid);
     } else {
         proc.todo.push_back(w);
         proc.env.notify_work();
@@ -1017,7 +1282,14 @@ fn release_thread(s: &mut State, p: ProcId, tid: i32) {
         return;
     };
     t.dead = true;
+    let parked = t.parked.is_some();
     t.wake.notify();
+    if parked {
+        s.kicks.push((p, tid));
+    }
+    let Some(t) = s.procs.get_mut(&p).and_then(|pr| pr.threads.get_mut(&tid)) else {
+        return;
+    };
     let mut cur = t.stack.take();
     let todo: Vec<Work> = t.todo.drain(..).collect();
     s.procs.get_mut(&p).unwrap().waiting.retain(|&w| w != tid);

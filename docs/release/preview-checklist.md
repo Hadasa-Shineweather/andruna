@@ -28,8 +28,9 @@ has evidence, but `onResume` only on x64 and only in local runs. Phase 3
 still waits for activities with a window, which depend on branches that
 are not merged: window drawing (`p3-window-surfaces-rebuilt`), the app
 sweep against the framework (`p3-app-sweep-headless`) and runtime fixes
-(`p3-runtime-fixes`); phase 4's notifications wait for
-`p4-notification-service`. The preview can honestly ship as "install and
+(`p3-runtime-fixes`). Notifications and toasts (`2a85b1e`) and the
+Binder latency work (`656fd71`, ADR 0102) were merged after this
+checklist was first refreshed. The preview can honestly ship as "install and
 manage Android apps, apps do not open yet" only if the maintainer accepts
 that phases 2 and 3 are not closed.
 
@@ -40,7 +41,7 @@ that phases 2 and 3 are not closed.
 | 2.1 | sysd with servicemanager and Binder over shared memory | Done (x64 and ARM64) | [^p2-1] |
 | 2.2 | A test APK is installed (parsed, verified, dex2oat) | Done (x64 and ARM64) | [^p2-2] |
 | 2.3 | Its Activity reaches `onResume` headless | Done on x64 in local runs (not in CI; ARM64 not run) | [^p2-3] |
-| 2.4 | Binder round trip meets its target (under 20 us) | Done with spinning (p50 about 7 us); not met without spinning (p50 about 30 us); measured on a loaded x64 machine only | [^p2-4] |
+| 2.4 | Binder round trip meets its target (under 20 us) | Done with the default (adaptive) spinning: p50 about 6 to 7 us. Spinning now stops when calls are sparse, and idle costs no CPU (ADR 0102). Not met without spinning: p50 about 21 us on a light load, 21 to 28 us on a loaded machine. Measured on a loaded x64 machine only | [^p2-4] |
 
 ## Phase 3: windows, graphics and input
 
@@ -59,7 +60,7 @@ that phases 2 and 3 are not closed.
 | 4.2 | `andruna-launch` | Done: starts sysd and the app, uninstall entry; reports a refused start in a Windows dialog | [^p4-2] |
 | 4.3 | Start menu | Done: shortcut per launcher activity with icon and AppUserModelID; removed with the app and with Andruna | [^p4-3] |
 | 4.4 | Manager app (library, app page, settings) | Done, plus Diagnostics (now with the keystore's data protection status); Clear data, window size and GPU preference say "not available yet" | [^p4-4] |
-| 4.5 | Notifications | Partial: the manager's bridge to Windows notifications is done and tested; sysd has no notification service on main, so no app notification reaches it. The service is on branch `p4-notification-service`, not merged | [^p4-5] |
+| 4.5 | Notifications | Partial: done in development builds on x64: an app posts a notification through the system server's `notification` service and sysd publishes it to the manager's bridge to Windows notifications; text toasts as bubbles at the bottom of the app's window (local run, not in CI). Not in the installed product, which has no framework; resource icons show the Andruna logo | [^p4-5] |
 | 4.6 | Clipboard | Partial: done in development builds on x64: an app's activity (no window) copies and pastes Hebrew through the system server's `clipboard` service, sysd's broker and the real Windows clipboard (local run, not in CI). Not in the installed product, which has no framework; the focus rule waits for app windows | [^p4-6] |
 | 4.7 | File pickers | Partial: done in development builds on x64: an app's activity asks for a document, the picker is answered through sysd's dialog queue, and the app reads it through the documents provider (local run, not in CI); the Windows file dialog itself is tested from sysd to the manager. Not in the installed product; document queries (`query`) not built | [^p4-7] |
 | 4.8 | AppContainer isolation on | Done: every app process in its own AppContainer, no fallback; capabilities from granted permissions; network access follows INTERNET (ADR 0100), loopback stays within the package (ADR 0101) | [^p4-8] |
@@ -128,7 +129,10 @@ that phases 2 and 3 are not closed.
     art, angle, gles, input), so an installed sysd refuses the framework
     entry (e2e.md step 5).
 [^p2-4]: binder.md, libbinder and raw protocol tables (p50 6.7 to 9.9 us
-    with spinning, 26.6 to 38.4 us without; "Heavily loaded"); target in
+    with spinning, 26.6 to 38.4 us without; "Heavily loaded", before ADR
+    0102). Also "Wake-ups, CPU and the spin default (ADR 0102)": four
+    wake-ups per round trip, CPU per call for back-to-back and sparse
+    calls, idle CPU. Target in
     [docs/spec/05-performance.md](../spec/05-performance.md).
 [^p3-1]: [docs/plan/phase3/hwui.md](../plan/phase3/hwui.md) "Part 3",
     "Verification" (`hwui_scene --window` in an app process; CI run
@@ -164,9 +168,14 @@ that phases 2 and 3 are not closed.
     ui/tests/Andruna.Manager.Tests`; e2e.md step 6 (screenshots of library
     and app page against the installed sysd); data protection status:
     [docs/plan/phase4/keystore.md](../plan/phase4/keystore.md) "Done".
-[^p4-5]: ui/README.md "Notifications" (ADR 0033); crates/andruna-sysd/src/events.rs
-    ("the notification service once it exists"). Branch
-    `p4-notification-service` (not merged).
+[^p4-5]: Merge `2a85b1e`; ui/README.md "Notifications" (ADR 0033);
+    [ADR 0096](../decisions/0096-notification-service.md) (the service,
+    toasts; `crates/andruna-sysd/tests/notification.rs`: the test APK
+    creates a channel and posts a notification with a PNG icon and a
+    content intent, every field of sysd's NotificationPosted checked;
+    passed locally on 2026-12-01 with the framework of farm run
+    46700613128, 1.4 s from start to the event), ADR 0097 (pending
+    intents). Not run again for this checklist.
 [^p4-6]: Merge `a55b96d`;
     [docs/plan/phase4/clipboard-and-files.md](../plan/phase4/clipboard-and-files.md)
     "The Java side" and "Verification" (`--test clipboard`, `--test
