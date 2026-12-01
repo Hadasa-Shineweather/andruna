@@ -258,30 +258,68 @@ it: whether Editor and AnDraw still reach onResume with it is not known.
 The local `out/guest` now mixes those two stages of run 46665477879 with
 main's run 46649483065. arm64 was not run.
 
-### Round 4 (in progress)
+### Rounds 4 and 5: the merged base with connectivity
 
-On the merged base (main with the display and input tracks, the startup
-audit's batches 1 and 2, framework-media, framework-connectivity,
-SdkExtensions and framework-statsd) with this branch's `connectivity`
-service (ADR 0095). Farm run 46692178838's framework.jar held the entry
-`.commit` twice (the deps' download stamp, taken as a Java resource of
-libphonenumber's two resource directories); ART refused the jar and the
-system server aborted before registering its services, so every app
-stopped at process start. Fixed in the framework build (`.commit` is not a
-resource).
+Round 4 used farm run 46692178838 (main with the display and input tracks,
+the startup audit's batches 1 and 2, framework-media,
+framework-connectivity, SdkExtensions and framework-statsd), plus this
+branch's `connectivity` service (ADR 0095). No app got past its start:
+- framework.jar held the entry `.commit` twice: the deps' download stamp
+  was taken as a Java resource of libphonenumber's two resource
+  directories. ART refused the jar and the system server aborted. Fixed in
+  the framework build.
+- Then every app ended in `handleBindApplication`: `getDefaultProxy()`
+  reaches `NetworkUtils`, whose library `libframework-connectivity-jni.so`
+  was not built. It is now part of the framework stage
+  (`aosp/guest/connectivity_jni_no_netd.cpp`, ADR 0095).
 
-With that fixed (farm run 46700613128), all 14 apps ended in
-`handleBindApplication`: with the `connectivity` service registered,
-ActivityThread calls `ConnectivityManager.getDefaultProxy()`, which asks
-`NetworkUtils` for the process's bound network, and NetworkUtils' static
-initializer loads `libframework-connectivity-jni.so`, which was not built
-(`UnsatisfiedLinkError`). This branch adds it to the framework stage
-(`aosp/guest/connectivity_jni_no_netd.cpp`, ADR 0095): one network, Windows'
-default; binding the process or a socket to it or to none succeeds and
-changes nothing, to another fails with ENONET as netd answers; per-network
-DNS, eBPF filters, TCP repair windows and socket cookies are unavailable.
-The table follows from the next farm run's outputs.
+Round 5 (2026-12-02) ran on main at 1bc5b17, which has the runtime fixes
+(syscall stack alignment, lx chmod, sysd startup wait), merged into this
+branch at 745e11d. The ART root, input, hwui, gles and framework-java
+stages come from the farm. The framework natives (with the new library)
+and andruna-services.jar were built locally with the inner loop
+(`guest-dev framework`, `stage-dev --boot-ext`, ADR 0103), with the
+framework boot image extension compiled. Same machine and settings as
+before (`--stage resume --survive 5 --timeout 90`).
 
+| App | onCreate | onResume | Start to onResume | First failure | Owner |
+| --- | --- | --- | ---: | --- | --- |
+| Editor | yes | **yes** | 4898 ms (first app: includes the system server's start) | after onResume: SurfaceControl natives | window surfaces |
+| Notally | yes | no | - | NPE in WorkManager: `getSystemService("jobscheduler")` is null | jobscheduler service (not started) |
+| ArityCalc | yes | no | - | SurfaceControl natives in the activity's onCreate | window surfaces |
+| Flowit | yes | no | - | SurfaceControl natives | window surfaces |
+| 2048 | yes | no | - | `ActivityNotFoundException`: the app starts another activity; apps' startActivity is not served yet | activity manager |
+| AnDraw | yes | **yes** | 1385 ms | after onResume: SurfaceControl natives | window surfaces |
+| Pocket Paint | yes | no | - | SurfaceControl natives | window surfaces |
+| Activity Launcher | yes | no | - | SurfaceControl natives | window surfaces |
+| Coffee | yes | no | - | NPE in ShortcutManagerCompat: no `shortcut` service | shortcut service (not started) |
+| Diary | yes | no | - | no WebView | later phase |
+| FOSDEM Companion | no | no | - | androidx "Required value was null" in Application.onCreate; `alarm` is not registered | alarm and broadcasts (assigned) |
+| Currency | yes | **yes** | 1310 ms | after onResume: SurfaceControl natives | window surfaces |
+| Giant Stopwatch | yes | no | - | audio policy natives behind AudioTrack | audio (assigned) |
+| Teyin | yes | no | - | `getImeTrackerService` unsupported in andruna_inputd | input (assigned) |
+
+Summary of round 5:
+- 14 of 14 apps installed, compiled and started.
+- 13 reached Application.onCreate.
+- 3 reached onResume: Editor, AnDraw and Currency. Currency is new: it is
+  the connectivity service's first app.
+- The four native crashes of the exploratory run before the runtime fixes
+  (ArityCalc, 2048, Activity Launcher, Coffee) are gone.
+
+Problems seen in every app but not fatal:
+- `libperfetto_hprof.so` is not built.
+- `netstats` is not registered.
+- SurfaceControl's static initializer fails in bindApplication. It is
+  logged; the app crashes only when it uses SurfaceControl later.
+
+Services apps looked up and did not find: `alarm` (Notally, FOSDEM),
+`jobscheduler` (Notally), `shortcut` (Coffee), `locale` (Activity Launcher,
+not fatal).
+
+The window surfaces natives would take seven apps further: Editor, AnDraw
+and Currency past onResume, and ArityCalc, Flowit, Pocket Paint and
+Activity Launcher to it. The next step is the sweep with windows.
 ### Processes
 
 servicemanager and andruna_inputd (andruna-elf processes) were plain
