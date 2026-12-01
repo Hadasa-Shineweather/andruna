@@ -52,6 +52,11 @@ INTERFACES = [
     "android.permission.IPermissionManager",
     "com.android.internal.app.IAppOpsService",
     "android.os.IUserManager",
+    "android.content.IContentService",
+    "android.os.storage.IStorageManager",
+    "android.net.IConnectivityManager",
+    "android.content.pm.IShortcutService",
+    "android.app.job.IJobScheduler",
     "android.content.IClipboard",
     "android.app.IUriGrantsManager",
     "android.app.INotificationManager",
@@ -118,6 +123,7 @@ def sourcepath_from(javac_args):
 
 HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/BrokerCodec.java"],
                ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-broker.txt"),
+              ("org.andruna.server.ObserverMatchTest", ["org/andruna/server/ObserverMatch.java"], ""),
               ("org.andruna.server.NotificationCodecTest",
                ["org/andruna/server/NotificationCodec.java"],
                ROOT / "crates" / "andruna-sysd" / "tests" / "golden" / "v1-notify.txt")]

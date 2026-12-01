@@ -35,7 +35,7 @@ calling convention (see `src/lib.rs` and `aosp/bionic/host_symbols.txt`).
   go to andruna-lx, which answers all of them (the loader keeps only the
   calls that are about its own state: threads, the thread pointer, exit);
   liblog's logd socket is a stand-in that writes the records to the
-  guest's stderr (`logd.rs`, `ANDRUNA_LOG_PRIORITY`). A fault whose
+  guest's stderr (`logd.rs`, `ANDRUNA_LOG_PRIORITY`; event log records with `ANDRUNA_LOG_EVENTS=1`, ADR 0094). A fault whose
   signal is at its default action ends the process with lx's signal exit
   code after the loader's crash report (lx's fatal hook; every frame
   names its module, the module's build id and path and the offset, so

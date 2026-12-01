@@ -11,6 +11,7 @@
 //! ```text
 //! andruna-system 1                                    first line, protocol version
 //! display <width> <height> <dpi> <refresh Hz>         the PC's primary monitor
+//! network <none|local|internet> <metered|unmetered> <roaming|home> <wifi|ethernet|other|->
 //! package <name> <uid> <permission,...|->             a package and its granted permissions
 //! launch <seq> <package> <uid> <activity|->           before the app's process starts
 //! broker <handle>                                     the broker channel's end (ADR 0073, ADR 0089)
@@ -47,6 +48,7 @@
 //! ```text
 //! @andruna ready                                      services registered
 //! @andruna attached <package> <pid> <seq>             attachApplication matched a launch
+//! @andruna created <package> <pid> <seq>              Application.onCreate returned (finishAttachApplication)
 //! @andruna resumed <package> <component> <pid>        the activity reported it resumed
 //! @andruna failed <package> <reason...>               a launch could not be done
 //! @andruna missing <package> <name> <calls>           unimplemented service methods called
@@ -96,6 +98,13 @@ pub const READY_TIMEOUT: Duration = Duration::from_secs(120);
 pub enum Reply {
     Ready,
     Attached {
+        package: String,
+        pid: u32,
+        seq: u64,
+    },
+    /// The app's `finishAttachApplication`, which ActivityThread calls
+    /// after `Application.onCreate` returned.
+    Created {
         package: String,
         pid: u32,
         seq: u64,
@@ -302,6 +311,11 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             pid: w.next()?.parse().ok()?,
             seq: w.next()?.parse().ok()?,
         },
+        "created" => Reply::Created {
+            package: w.next()?.to_string(),
+            pid: w.next()?.parse().ok()?,
+            seq: w.next()?.parse().ok()?,
+        },
         "resumed" => Reply::Resumed {
             package: w.next()?.to_string(),
             component: w.next()?.to_string(),
@@ -381,6 +395,17 @@ pub fn hello_line() -> String {
 /// The control line describing the display.
 pub fn display_line(width: u32, height: u32, dpi: u32, hz: u32) -> String {
     format!("display {width} {height} {dpi} {hz}\n")
+}
+
+/// The control line describing the PC's network (ADR 0095).
+pub fn network_line(n: &crate::sys::NetworkState) -> String {
+    format!(
+        "network {} {} {} {}\n",
+        n.level,
+        if n.metered { "metered" } else { "unmetered" },
+        if n.roaming { "roaming" } else { "home" },
+        n.transport
+    )
 }
 
 /// The control line describing a package.
@@ -536,6 +561,15 @@ impl SystemServer {
         let (w, h, dpi, hz) = crate::sys::primary_display().unwrap_or((1920, 1080, 96, 60));
         crate::info!("display", width = w, height = h, dpi = dpi, hz = hz);
         s.send(&display_line(w, h, dpi, hz))?;
+        let n = crate::sys::network_state();
+        crate::info!(
+            "network",
+            level = n.level,
+            metered = n.metered,
+            roaming = n.roaming,
+            transport = n.transport
+        );
+        s.send(&network_line(&n))?;
         Ok(s)
     }
 
@@ -591,6 +625,14 @@ impl SystemServer {
             }
             Reply::Attached { package, pid, seq } => {
                 crate::info!("app_attached", package = package, pid = pid, seq = seq);
+            }
+            Reply::Created { package, pid, seq } => {
+                crate::info!(
+                    "application_created",
+                    package = package,
+                    pid = pid,
+                    seq = seq
+                );
             }
             Reply::Resumed {
                 package,
@@ -921,6 +963,24 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn network_lines() {
+        let n = crate::sys::NetworkState {
+            level: "internet",
+            metered: false,
+            roaming: false,
+            transport: "wifi",
+        };
+        assert_eq!(network_line(&n), "network internet unmetered home wifi\n");
+        // What Windows reports on this machine, in the line's vocabulary.
+        let n = crate::sys::network_state();
+        assert!(["none", "local", "internet"].contains(&n.level), "{n:?}");
+        assert!(
+            ["wifi", "ethernet", "other", "-"].contains(&n.transport),
+            "{n:?}"
+        );
+        assert!(n.level == "none" || n.transport != "-", "{n:?}");
+    }
+    #[test]
     fn replies() {
         assert_eq!(broker_line(420), "broker 420\n");
         assert_eq!(
@@ -944,6 +1004,14 @@ mod tests {
         assert_eq!(
             parse_reply("@andruna attached com.example.app 42 7"),
             Some(Reply::Attached {
+                package: "com.example.app".into(),
+                pid: 42,
+                seq: 7
+            })
+        );
+        assert_eq!(
+            parse_reply("@andruna created com.example.app 42 7"),
+            Some(Reply::Created {
                 package: "com.example.app".into(),
                 pid: 42,
                 seq: 7
@@ -1072,6 +1140,8 @@ mod tests {
             io::BufRead::read_line(reader, &mut line).unwrap();
             line
         };
+        // andruna-system, display, network.
+        next(&mut reader);
         next(&mut reader);
         next(&mut reader);
         // Without a handler a request is answered as failed.
@@ -1214,7 +1284,8 @@ mod tests {
         .unwrap();
         let mut reader = io::BufReader::new(r);
         let mut line = String::new();
-        for _ in 0..2 {
+        // andruna-system, display, network.
+        for _ in 0..3 {
             line.clear();
             io::BufRead::read_line(&mut reader, &mut line).unwrap();
         }
@@ -1257,10 +1328,11 @@ mod tests {
             .unwrap();
         let mut text = String::new();
         let mut reader = io::BufReader::new(r);
-        for _ in 0..3 {
+        for _ in 0..4 {
             io::BufRead::read_line(&mut reader, &mut text).unwrap();
         }
         assert!(text.starts_with("andruna-system 1\ndisplay "), "{text}");
+        assert!(text.contains("\nnetwork "), "{text}");
         assert!(
             text.ends_with("\nlaunch 1 com.example.app 10001 .Main\n"),
             "{text}"

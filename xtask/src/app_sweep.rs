@@ -237,9 +237,19 @@ pub struct Missing {
 pub struct Failure {
     /// The step where it happened.
     pub step: &'static str,
-    /// `refused`, `crash:<kind>`, `exit`, `error`.
+    /// `refused`, `crash:<kind>`, `exception`, `exit`, `error`.
     pub kind: String,
     pub summary: String,
+    /// What stopped the app, as a key that is the same for every app it
+    /// stops (`native <method>`, `not built: <method>`, `class <name>`,
+    /// `service <name>`, `<exception class> at <frame>`), from the app's
+    /// own log; see [`JavaCrash::blocker`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocker: Option<String>,
+    /// The exception and its causes with their top frames, from the app's
+    /// log.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub trace: Vec<String>,
     /// `cargo xtask symbolize` output for a native crash.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub symbolized: Option<String>,
@@ -259,6 +269,9 @@ pub struct AppResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host_pid: Option<u32>,
     pub missing_functions: Vec<Missing>,
+    /// Every distinct problem in the app's output ([`issues`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_failure: Option<Failure>,
     /// The app's lines of sysd's log, relative to the output directory.
@@ -279,6 +292,7 @@ impl AppResult {
             inspected: None,
             host_pid: None,
             missing_functions: vec![],
+            issues: vec![],
             first_failure: None,
             log: None,
         }
@@ -323,6 +337,8 @@ impl AppResult {
                 step,
                 kind: kind.into(),
                 summary: summary.into(),
+                blocker: None,
+                trace: vec![],
                 symbolized: None,
             });
         }
@@ -379,11 +395,11 @@ impl Report {
         for (_, title, _) in STEPS {
             let _ = write!(s, " {title} |");
         }
-        s.push_str(" Missing functions | First failure |\n|---|---|---|");
+        s.push_str(" To onResume | Missing functions | First failure |\n|---|---|---|");
         for _ in STEPS {
             s.push_str("---|");
         }
-        s.push_str("---|---|\n");
+        s.push_str("---|---|---|\n");
         for a in &self.apps {
             let _ = write!(
                 s,
@@ -402,13 +418,78 @@ impl Report {
                 };
                 let _ = write!(s, " {cell} |");
             }
+            match a
+                .step("activity_resumed")
+                .filter(|x| x.status == Status::Reached)
+                .and_then(|x| x.ms)
+            {
+                Some(ms) => {
+                    let _ = write!(s, " {ms:.0} ms |");
+                }
+                None => s.push_str(" - |"),
+            }
             let missing: u64 = a.missing_functions.iter().map(|m| m.calls).sum();
             let _ = write!(s, " {} ({} calls) |", a.missing_functions.len(), missing);
             match &a.first_failure {
                 Some(f) => {
-                    let _ = writeln!(s, " {}: {} |", f.step, md(&short(&f.summary, 160)));
+                    let what = f.blocker.as_deref().unwrap_or(&f.summary);
+                    let _ = writeln!(s, " {}: {} |", f.step, md(&short(what, 160)));
                 }
                 None => s.push_str(" - |\n"),
+            }
+        }
+        // What stopped the apps, most common first.
+        let mut blockers: Vec<(String, Vec<&str>)> = vec![];
+        for a in &self.apps {
+            let Some(f) = &a.first_failure else {
+                continue;
+            };
+            let key = format!(
+                "{} ({})",
+                f.blocker.clone().unwrap_or_else(|| short(&f.summary, 160)),
+                f.step
+            );
+            match blockers.iter_mut().find(|b| b.0 == key) {
+                Some(b) => b.1.push(&a.name),
+                None => blockers.push((key, vec![&a.name])),
+            }
+        }
+        // Every problem seen, by how many apps it touches.
+        let mut all: Vec<(String, Vec<&str>)> = vec![];
+        for a in &self.apps {
+            for i in &a.issues {
+                match all.iter_mut().find(|b| &b.0 == i) {
+                    Some(b) => b.1.push(&a.name),
+                    None => all.push((i.clone(), vec![&a.name])),
+                }
+            }
+        }
+        if !all.is_empty() {
+            all.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(&b.0)));
+            s.push_str("\n## Every problem seen, fatal or not\n\n| Apps | Problem | Which |\n|---|---|---|\n");
+            for (k, apps) in &all {
+                let _ = writeln!(
+                    s,
+                    "| {} | {} | {} |",
+                    apps.len(),
+                    md(k),
+                    md(&apps.join(", "))
+                );
+            }
+        }
+        if !blockers.is_empty() {
+            blockers.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+            s.push_str(
+                "\n## First failures by cause\n\n| Apps | Cause (step) | Which |\n|---|---|---|\n",
+            );
+            for (k, apps) in &blockers {
+                let _ = writeln!(
+                    s,
+                    "| {} | {} | {} |",
+                    apps.len(),
+                    md(k),
+                    md(&apps.join(", "))
+                );
             }
         }
         s.push_str("\n## Details\n");
@@ -446,6 +527,11 @@ impl Report {
                     .map(|m| format!("`{}` x{}", m.name, m.calls))
                     .collect();
                 let _ = writeln!(s, "- missing functions (top 5): {}", top.join(", "));
+            }
+            if let Some(f) = &a.first_failure
+                && !f.trace.is_empty()
+            {
+                let _ = writeln!(s, "- exception:\n\n```\n{}\n```", f.trace.join("\n"));
             }
             if let Some(f) = &a.first_failure
                 && let Some(sym) = &f.symbolized
@@ -604,6 +690,246 @@ pub fn parse_ts_ms(ts: &str) -> Option<i64> {
     Some(((days * 24 + hh) * 60 + mm) * 60_000 + ss * 1000 + frac_ms)
 }
 
+/// Event log tags of Android's activity lifecycle
+/// (frameworks/base/core/java/android/app/EventLogTags.logtags), written by
+/// the app's own Activity after the callback returned.
+pub const EVENT_ON_CREATE: u32 = 30057;
+pub const EVENT_ON_RESUME: u32 = 30022;
+
+/// One record of the app's event log as andruna-linker writes it with
+/// `ANDRUNA_LOG_EVENTS=1`: `I/event(<tid>): <tag> [<values>]`.
+pub fn parse_event_line(text: &str) -> Option<(u32, Vec<String>)> {
+    let rest = text.strip_prefix("I/event(")?;
+    let (_, rest) = rest.split_once("): ")?;
+    let (tag, values) = rest.split_once(' ').unwrap_or((rest, ""));
+    let tag = tag.parse().ok()?;
+    let values = values.trim();
+    let values = values
+        .strip_prefix('[')
+        .and_then(|v| v.strip_suffix(']'))
+        .unwrap_or(values);
+    Some((tag, values.split(',').map(String::from).collect()))
+}
+
+/// A Java exception that ended the app: the uncaught exception handler's
+/// report (`E/AndroidRuntime: FATAL EXCEPTION`) in the app's output.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JavaCrash {
+    /// The thread named in the report.
+    pub thread: String,
+    /// The exception and each `Caused by:`, in order: the header line
+    /// (`<class>: <message>`) and its frames (`a.b.C.m(File.java:1)`).
+    pub throwables: Vec<(String, Vec<String>)>,
+}
+
+impl JavaCrash {
+    /// The innermost cause: what actually failed.
+    pub fn root(&self) -> Option<&(String, Vec<String>)> {
+        self.throwables.last()
+    }
+
+    /// The exception class of a header line.
+    fn class_of(header: &str) -> &str {
+        header.split(':').next().unwrap_or(header).trim()
+    }
+
+    /// The key of what stopped the app, the same for every app it stops:
+    /// a native method without an implementation, a method the framework
+    /// build did not build, a class that is not there, a system service
+    /// that is not registered, else the root exception class and the
+    /// first frame it was thrown from.
+    pub fn blocker(&self) -> String {
+        for (h, _) in self.throwables.iter().rev() {
+            let class = Self::class_of(h);
+            let msg = h.split_once(": ").map_or("", |x| x.1).trim();
+            if class == "java.lang.UnsatisfiedLinkError"
+                && let Some(m) = msg.strip_prefix("No implementation found for ")
+            {
+                let m = m.split(" (tried").next().unwrap_or(m);
+                return format!("native {m}");
+            }
+            if let Some(i) = msg.find("Andruna: not built: ") {
+                return format!("not built: {}", &msg[i + "Andruna: not built: ".len()..]);
+            }
+            if matches!(
+                class,
+                "java.lang.NoClassDefFoundError" | "java.lang.ClassNotFoundException"
+            ) {
+                let name = msg.split_whitespace().next().unwrap_or(msg);
+                return format!(
+                    "class {}",
+                    name.trim_start_matches('L')
+                        .trim_end_matches(';')
+                        .replace('/', ".")
+                );
+            }
+            if class == "android.os.ServiceManager$ServiceNotFoundException" {
+                return format!(
+                    "service {}",
+                    msg.trim_start_matches("No service published for: ")
+                );
+            }
+        }
+        match self.root() {
+            Some((h, frames)) => match frames.first() {
+                Some(f) => format!("{} at {}", Self::class_of(h), frame_method(f)),
+                None => Self::class_of(h).to_string(),
+            },
+            None => "an exception".into(),
+        }
+    }
+
+    /// One line: the root cause with its first frames.
+    pub fn summary(&self) -> String {
+        let Some((h, frames)) = self.root() else {
+            return String::new();
+        };
+        let mut s = h.clone();
+        if !frames.is_empty() {
+            s.push_str(" at ");
+            s.push_str(
+                &frames
+                    .iter()
+                    .take(3)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" < "),
+            );
+        }
+        s
+    }
+
+    /// The trace kept in the report: each throwable with up to `n` frames.
+    pub fn trace(&self, n: usize) -> Vec<String> {
+        let mut v = vec![];
+        for (i, (h, frames)) in self.throwables.iter().enumerate() {
+            v.push(if i == 0 {
+                h.clone()
+            } else {
+                format!("Caused by: {h}")
+            });
+            for f in frames.iter().take(n) {
+                v.push(format!("    at {f}"));
+            }
+            if frames.len() > n {
+                v.push(format!("    ... {} more", frames.len() - n));
+            }
+        }
+        v
+    }
+}
+
+/// `a.b.C.m` of a frame `a.b.C.m(File.java:1)`.
+fn frame_method(f: &str) -> &str {
+    f.split('(').next().unwrap_or(f)
+}
+
+/// Parses the `AndroidRuntime` report of an uncaught exception out of the
+/// app's output lines (`E/AndroidRuntime(<tid>): ...`); the first report
+/// counts.
+pub fn parse_java_crash(lines: &[&str]) -> Option<JavaCrash> {
+    let body = |l: &str| -> Option<String> {
+        let rest = l.strip_prefix("E/AndroidRuntime(")?;
+        Some(rest.split_once("): ")?.1.to_string())
+    };
+    let start = lines
+        .iter()
+        .position(|l| body(l).is_some_and(|b| b.starts_with("FATAL EXCEPTION")))?;
+    let mut c = JavaCrash {
+        thread: body(lines[start])
+            .unwrap_or_default()
+            .trim_start_matches("FATAL EXCEPTION:")
+            .trim()
+            .to_string(),
+        throwables: vec![],
+    };
+    for l in &lines[start + 1..] {
+        let Some(b) = body(l) else {
+            continue;
+        };
+        if b.starts_with("FATAL EXCEPTION") {
+            break;
+        }
+        let t = b.trim();
+        if t.starts_with("Process: ") || t.is_empty() {
+            continue;
+        }
+        if let Some(f) = t.strip_prefix("at ") {
+            if let Some(last) = c.throwables.last_mut() {
+                last.1.push(f.to_string());
+            }
+        } else if t.starts_with("... ") && t.ends_with(" more") {
+            continue;
+        } else if let Some(h) = t.strip_prefix("Caused by: ") {
+            c.throwables.push((h.to_string(), vec![]));
+        } else if c.throwables.is_empty() {
+            c.throwables.push((t.to_string(), vec![]));
+        } else if let Some(last) = c.throwables.last_mut()
+            && last.1.is_empty()
+        {
+            // A message over several lines.
+            last.0.push(' ');
+            last.0.push_str(t);
+        }
+    }
+    (!c.throwables.is_empty()).then_some(c)
+}
+
+/// Every distinct problem an app's output names, fatal or not, as keys that
+/// are the same across apps: `native <method>`, `library <name>`,
+/// `not built: <method>`, `class <name>`, `service <name>`. A run can then
+/// fix all of them at once instead of one first failure per app.
+pub fn issues(lines: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut add = |k: String| {
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    };
+    for l in lines {
+        if let Some(i) = l.find("No implementation found for ") {
+            let m = &l[i + "No implementation found for ".len()..];
+            add(format!(
+                "native {}",
+                m.split(" (tried").next().unwrap_or(m).trim()
+            ));
+        }
+        if let Some(i) = l.find("dlopen failed: library \"") {
+            let m = &l[i + "dlopen failed: library \"".len()..];
+            add(format!("library {}", m.split('"').next().unwrap_or(m)));
+        }
+        if let Some(i) = l.find("Andruna: not built: ") {
+            add(format!(
+                "not built: {}",
+                l[i + "Andruna: not built: ".len()..].trim()
+            ));
+        }
+        if let Some(i) = l.find("No service published for: ") {
+            let m = l[i + "No service published for: ".len()..].trim();
+            add(format!(
+                "service {}",
+                m.split_whitespace().next().unwrap_or(m)
+            ));
+        }
+        for e in [
+            "java.lang.ClassNotFoundException: ",
+            "java.lang.NoClassDefFoundError: ",
+        ] {
+            if let Some(i) = l.find(e) {
+                let m = l[i + e.len()..].trim();
+                let name = m.split_whitespace().next().unwrap_or(m);
+                add(format!(
+                    "class {}",
+                    name.trim_start_matches('L')
+                        .trim_end_matches(';')
+                        .replace('/', ".")
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// What sysd's log says about one start of a package.
 #[derive(Debug, Default)]
 pub struct Observation {
@@ -620,6 +946,17 @@ pub struct Observation {
     pub window_opened: Option<LogLine>,
     pub crashed: Option<LogLine>,
     pub exited: Option<LogLine>,
+    /// The activity's onCreate and onResume records of the app's event log
+    /// (written after the callback returned), with the activity's class.
+    pub activity_created_event: Option<(LogLine, String)>,
+    pub resumed_event: Option<(LogLine, String)>,
+    /// The uncaught exception report of the app's output.
+    pub java_crash: Option<JavaCrash>,
+    /// Every distinct problem in the app's output.
+    pub issues: Vec<String>,
+    /// When the harness sent StartPackage (ms since the Unix epoch); step
+    /// times are measured from it, else from `host_created`.
+    pub t0_ms: Option<i64>,
     pub pid: Option<u32>,
     /// Every line of the package (after the start).
     pub lines: Vec<LogLine>,
@@ -684,11 +1021,50 @@ impl Observation {
                 "task_window_opened" => first(&mut o.window_opened),
                 "app_crashed" => first(&mut o.crashed),
                 "host_exited" => first(&mut o.exited),
+                "app_output" => {
+                    if let Some((tag, v)) = l.get("line").and_then(parse_event_line) {
+                        let class = v.get(1).cloned().unwrap_or_default();
+                        let slot = match tag {
+                            EVENT_ON_CREATE => Some(&mut o.activity_created_event),
+                            EVENT_ON_RESUME => Some(&mut o.resumed_event),
+                            _ => None,
+                        };
+                        if let Some(slot) = slot
+                            && slot.is_none()
+                        {
+                            *slot = Some(((*l).clone(), class));
+                        }
+                    }
+                }
                 _ => {}
             }
             o.lines.push((*l).clone());
         }
+        let out: Vec<&str> = o
+            .lines
+            .iter()
+            .filter(|l| l.event() == "app_output")
+            .filter_map(|l| l.get("line"))
+            .collect();
+        o.java_crash = parse_java_crash(&out);
+        o.issues = issues(&out);
         o
+    }
+
+    /// The activity's onResume: reported by the system server
+    /// (`activity_resumed`, after the window was added) or recorded by the
+    /// app's Activity in its event log (`wm_on_resume_called`, right after
+    /// onResume returned). The line and a description.
+    pub fn resumed_any(&self) -> Option<(&LogLine, String)> {
+        if let Some(l) = &self.resumed {
+            return Some((l, l.get("component").unwrap_or("").to_string()));
+        }
+        self.resumed_event.as_ref().map(|(l, c)| {
+            (
+                l,
+                format!("{c} (wm_on_resume_called in the app's event log)"),
+            )
+        })
     }
 
     /// The lines of a native crash report (andruna-linker frames).
@@ -700,9 +1076,13 @@ impl Observation {
         })
     }
 
-    /// Milliseconds from the start of the host to `l`.
+    /// Milliseconds from StartPackage (or, without it, from the start of
+    /// the host) to `l`.
     pub fn since_created(&self, l: &LogLine) -> Option<f64> {
-        let a = self.created.as_ref()?.time_ms()?;
+        let a = match self.t0_ms {
+            Some(t) => t,
+            None => self.created.as_ref()?.time_ms()?,
+        };
         Some((l.time_ms()? - a) as f64)
     }
 }
@@ -740,6 +1120,7 @@ pub fn record_start(
 ) {
     let ms = |l: &Option<LogLine>| l.as_ref().and_then(|l| o.since_created(l));
     r.host_pid = o.pid;
+    r.issues = o.issues.clone();
     let refusal = o
         .refused
         .clone()
@@ -802,6 +1183,8 @@ pub fn record_start(
     // Why the later steps did not happen, in order of precedence.
     let stopper = if let Some(m) = &o.refused {
         Some(("refused", format!("the host refused the start: {m}")))
+    } else if let Some(j) = &o.java_crash {
+        Some(("exception", format!("uncaught exception: {}", j.summary())))
     } else if let Some((k, s)) = &crash {
         Some(("crash", format!("crashed ({k}): {s}")))
     } else if let Some(m) = &o.launch_failed {
@@ -814,20 +1197,32 @@ pub fn record_start(
         exit.clone().map(|e| ("exit", e))
     };
     if let Some((kind, why)) = &stopper {
-        let step = if r.reached("process_started") {
-            if o.resumed.is_some() {
-                "survived"
-            } else {
-                "application_created"
-            }
-        } else {
+        // The first step the app did not reach.
+        let app_created = o.created_app.is_some()
+            || o.activity_created_event.is_some()
+            || o.resumed_any().is_some();
+        let step = if !r.reached("process_started") {
             "process_started"
+        } else if !app_created {
+            "application_created"
+        } else if o.resumed_any().is_none() {
+            "activity_resumed"
+        } else if stage >= Stage::Window && o.first_frame.is_none() {
+            "first_frame"
+        } else {
+            "survived"
         };
         let kind = match (*kind, &crash) {
             ("crash", Some((k, _))) => format!("crash:{k}"),
             (k, _) => k.to_string(),
         };
         r.fail(step, &kind, why.clone());
+        if kind == "exception"
+            && let (Some(f), Some(j)) = (r.first_failure.as_mut(), &o.java_crash)
+        {
+            f.blocker = Some(j.blocker());
+            f.trace = j.trace(8);
+        }
     }
     let reason = |default: &str| {
         stopper
@@ -844,7 +1239,14 @@ pub fn record_start(
             "",
             o.since_created(l),
         );
-    } else if let Some(l) = &o.resumed {
+    } else if let Some((l, c)) = &o.activity_created_event {
+        r.set_ms(
+            "application_created",
+            Status::Reached,
+            format!("implied by the onCreate of {c} (wm_on_create_called)"),
+            o.since_created(l),
+        );
+    } else if let Some((l, _)) = o.resumed_any() {
         r.set_ms(
             "application_created",
             Status::Reached,
@@ -862,19 +1264,19 @@ pub fn record_start(
         r.set("application_created", Status::NotReached, detail);
     }
     if stage >= Stage::Resume {
-        if let Some(l) = &o.resumed {
+        if let Some((l, what)) = o.resumed_any() {
             r.set_ms(
                 "activity_resumed",
                 Status::Reached,
-                l.get("component").unwrap_or("").to_string(),
+                what,
                 o.since_created(l),
             );
         } else if r.reached("process_started") {
-            r.set(
-                "activity_resumed",
-                Status::NotReached,
-                reason("no activity_resumed for the package in sysd's log"),
-            );
+            let mut d = reason("no activity_resumed for the package in sysd's log");
+            if let Some((_, c)) = &o.activity_created_event {
+                d = format!("{c}.onCreate returned; {d}");
+            }
+            r.set("activity_resumed", Status::NotReached, d);
         }
     }
     if stage >= Stage::Window {
@@ -1030,6 +1432,8 @@ mod imp {
 
     /// The sysd instance the sweep runs (its own pipe and mutex).
     const INSTANCE: &str = "app-sweep";
+    /// The system server's package in sysd's log (ADR 0051).
+    const SYSTEM_PACKAGE: &str = "android";
 
     struct Sysd {
         child: Child,
@@ -1051,6 +1455,18 @@ mod imp {
                 .args(["--instance", INSTANCE, "--root"])
                 .arg(root)
                 .args(["--idle-timeout-ms", "3600000"])
+                // The apps' lifecycle records (andruna-linker writes the
+                // event log with ANDRUNA_LOG_EVENTS=1): onCreate and onResume
+                // of an activity whose window cannot be added yet.
+                // More entries from the harness's own ANDRUNA_APP_ENV (for
+                // example RUST_BACKTRACE=1 or ANDRUNA_LOG_PRIORITY=I).
+                .env(
+                    "ANDRUNA_APP_ENV",
+                    match std::env::var("ANDRUNA_APP_ENV") {
+                        Ok(more) if !more.is_empty() => format!("ANDRUNA_LOG_EVENTS=1;{more}"),
+                        _ => "ANDRUNA_LOG_EVENTS=1".into(),
+                    },
+                )
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -1058,6 +1474,19 @@ mod imp {
                 .context(|| format!("cannot start {}", exe.display()))?;
             let client = Client::connect(&endpoint, Duration::from_secs(30))
                 .map_err(|e| Error::msg(format!("sysd did not answer: {e}")))?;
+            // sysd answers on its pipe before Binder, servicemanager and the
+            // framework are set up; a start before its `ready` event runs
+            // without the framework. Wait for it.
+            let until = Instant::now() + Duration::from_secs(120);
+            while !read_logs(&root.join("logs"))
+                .iter()
+                .any(|l| l.event() == "ready")
+            {
+                if Instant::now() > until {
+                    return Err(Error::msg("sysd logged no `ready` in 120 s"));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
             Ok(Self {
                 child,
                 client,
@@ -1091,7 +1520,40 @@ mod imp {
         }
     }
 
+    /// Puts this process into a kill-on-close job: every process the sweep
+    /// starts (sysd, and what sysd starts) is in it and ends when the sweep
+    /// ends, however it ends. The job handle is kept open for the life of
+    /// the process on purpose.
+    fn contain_children() {
+        use windows::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        };
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        // SAFETY: an unnamed job whose handle is never closed (it lives as
+        // long as this process); the info struct is fully initialized; the
+        // current-process pseudo handle is always valid.
+        let ok = unsafe {
+            CreateJobObjectW(None, windows::core::PCWSTR::null()).and_then(|job| {
+                let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    &info as *const _ as *const std::ffi::c_void,
+                    std::mem::size_of_val(&info) as u32,
+                )?;
+                AssignProcessToJobObject(job, GetCurrentProcess())
+            })
+        };
+        if let Err(e) = ok {
+            println!("app-sweep: no kill-on-close job ({e}); processes may outlive the sweep");
+        }
+    }
+
     pub fn run(o: &Options, manifest: &Manifest, apps: &[App]) -> Result<()> {
+        contain_children();
         std::fs::create_dir_all(&o.out)?;
         std::fs::create_dir_all(&o.cache)?;
         let runtime = match &o.runtime {
@@ -1301,6 +1763,10 @@ mod imp {
         logs_out: &Path,
     ) {
         let t0 = Instant::now();
+        let t0_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .ok();
         let started = sysd.request(&Request::StartPackage {
             package: app.package.clone(),
         });
@@ -1314,6 +1780,7 @@ mod imp {
         let mut obs;
         loop {
             obs = Observation::from_lines(&app.package, &sysd.logs());
+            obs.t0_ms = t0_ms;
             let ended = obs.exited.is_some()
                 || (started_pid.is_none() && obs.refused.is_some())
                 || (started_pid.is_none()
@@ -1321,7 +1788,7 @@ mod imp {
                     && t0.elapsed() > Duration::from_secs(5));
             let seen = match o.stage {
                 Stage::Install | Stage::Start => true,
-                Stage::Resume => obs.resumed.is_some(),
+                Stage::Resume => obs.resumed_any().is_some(),
                 Stage::Window | Stage::Interact => obs.first_frame.is_some(),
             };
             if ended || (seen && t0.elapsed() >= o.survive) || Instant::now() >= deadline {
@@ -1340,6 +1807,31 @@ mod imp {
             alive_for,
             o.survive,
             o.stage,
+        );
+
+        // The system server's lines while this app ran (its view of the
+        // launch, missing methods, the crash report); an exit of the system
+        // server is part of the failure.
+        let since = t0_ms.unwrap_or(0) - 1000;
+        let server: Vec<LogLine> = sysd
+            .logs()
+            .into_iter()
+            .filter(|l| l.get("package") == Some(SYSTEM_PACKAGE))
+            .filter(|l| l.time_ms().is_some_and(|t| t >= since))
+            .collect();
+        if let Some(e) = server.iter().find(|l| l.event() == "host_exited")
+            && let Some(f) = r.first_failure.as_mut()
+        {
+            let _ = write!(
+                f.summary,
+                " (the system server exited with code {} during this start)",
+                e.get("code").unwrap_or("?")
+            );
+        }
+        let server_lines: String = server.iter().map(|l| format!("{}\n", l.raw)).collect();
+        let _ = std::fs::write(
+            logs_out.join(format!("{}.system-server.log", app.package)),
+            server_lines,
         );
 
         // A native crash: symbolize the app's lines.
@@ -1472,7 +1964,92 @@ mod imp {
             copy_if_changed(&bin.join(f), &dst.join(f))?;
         }
         copy_tree(&art, &dst.join("art"))?;
+        // The framework's pieces where an install has them (ADR 0067, ADR
+        // 0076): andruna-elf beside sysd (servicemanager runs under it),
+        // the system root (servicemanager, libbinder, andruna_inputd) in
+        // `system`, the graphics libraries of the hwui stage in its
+        // `lib64`, the guest GLES libraries in `gles`. Without them sysd
+        // runs apps without the framework and says so in its log.
+        let guest = root.join("out").join("guest").join(o.arch.name());
+        if bin.join("andruna-elf.exe").is_file() {
+            copy_if_changed(&bin.join("andruna-elf.exe"), &dst.join("andruna-elf.exe"))?;
+        }
+        let system = guest.join("system-root");
+        if system.join("lib64").is_dir() {
+            copy_tree(&system, &dst.join("system"))?;
+            let hwui = guest.join("hwui").join("out");
+            for f in GRAPHICS_LIBS {
+                if hwui.join(f).is_file() {
+                    copy_if_changed(&hwui.join(f), &dst.join("system").join("lib64").join(f))?;
+                }
+            }
+        }
+        let gles = root
+            .join("out")
+            .join("gles")
+            .join(o.arch.name())
+            .join("guest");
+        if gles.join("libEGL.so").is_file() {
+            std::fs::create_dir_all(dst.join("gles"))?;
+            for e in std::fs::read_dir(&gles)?.flatten() {
+                if e.path().extension().is_some_and(|x| x == "so") {
+                    copy_if_changed(&e.path(), &dst.join("gles").join(e.file_name()))?;
+                }
+            }
+        }
+        // ANGLE's DLLs in `angle` beside andruna-app (ADR 0048), for apps
+        // that draw into their windows (the angle stage's out/angle/<arch>/bin).
+        let angle = root
+            .join("out")
+            .join("angle")
+            .join(o.arch.name())
+            .join("bin");
+        if angle.join("libGLESv2.dll").is_file() {
+            std::fs::create_dir_all(dst.join("angle"))?;
+            for e in std::fs::read_dir(&angle)?.flatten() {
+                if e.path().extension().is_some_and(|x| x == "dll") {
+                    copy_if_changed(&e.path(), &dst.join("angle").join(e.file_name()))?;
+                }
+            }
+        } else {
+            println!(
+                "app-sweep: no ANGLE in {} (cargo xtask fetch-guest --stage angle): apps cannot draw",
+                angle.display()
+            );
+        }
         Ok(dst)
+    }
+
+    /// The hwui stage's libraries an install puts in the system root's
+    /// `lib64` (libhwui.so with the graphics JNI and what it links).
+    const GRAPHICS_LIBS: &[&str] = &[
+        "libhwui.so",
+        "libandruna_overlay.so",
+        "libandruna_view.so",
+        "libandroid.so",
+        "libgui.so",
+        "libui.so",
+        "libnativewindow.so",
+        "libnativedisplay.so",
+    ];
+
+    /// The framework's files in an ART root (sysd's `framework_files`).
+    fn framework_in(art: &Path) -> std::result::Result<(), String> {
+        let missing: Vec<&str> = [
+            "bin/andruna_app_process",
+            "lib64/libandroid_runtime.so",
+            "framework/framework.jar",
+            "framework/framework-res.apk",
+            "framework/andruna-services.jar",
+        ]
+        .into_iter()
+        .filter(|f| !art.join(f).is_file())
+        .collect();
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(missing.join(", "))
+        }
     }
 
     fn copy_if_changed(from: &Path, to: &Path) -> Result<()> {
@@ -1517,6 +2094,69 @@ mod imp {
                 "andruna-sysd --prepare-runtime failed ({status}); see {}",
                 root.join("logs").join("sysd.log").display()
             )));
+        }
+        let art = runtime.join("art");
+        // The ART root's own boot image (`javalib/<isa>/boot.art`) when it
+        // is missing: the framework's extension is compiled against it.
+        let has_boot = std::fs::read_dir(art.join("javalib"))
+            .map(|d| d.flatten().any(|e| e.path().join("boot.art").is_file()))
+            .unwrap_or(false);
+        if !has_boot {
+            let t = Instant::now();
+            let status = Command::new(runtime.join("andruna-app.exe"))
+                .arg("--art-root")
+                .arg(&art)
+                .arg("--compile-boot")
+                .stdout(Stdio::null())
+                .status()
+                .context(|| "cannot run andruna-app --compile-boot".to_string())?;
+            println!(
+                "app-sweep: boot image: {status} in {:.1} s",
+                t.elapsed().as_secs_f64()
+            );
+        }
+        // The framework: its boot image extension when it is missing
+        // (without it the framework's jars run without compiled code).
+        match framework_in(&art) {
+            Ok(()) => {
+                // `framework/<isa>/boot-framework.art`.
+                let has_ext = std::fs::read_dir(art.join("framework"))
+                    .map(|d| {
+                        d.flatten()
+                            .any(|e| e.path().join("boot-framework.art").is_file())
+                    })
+                    .unwrap_or(false);
+                if !has_ext {
+                    let t = Instant::now();
+                    let status = Command::new(runtime.join("andruna-app.exe"))
+                        .arg("--art-root")
+                        .arg(&art)
+                        .args(["--framework", "--compile-boot"])
+                        .stdout(Stdio::null())
+                        .status()
+                        .context(|| {
+                            "cannot run andruna-app --framework --compile-boot".to_string()
+                        })?;
+                    println!(
+                        "app-sweep: framework boot image extension: {status} in {:.1} s",
+                        t.elapsed().as_secs_f64()
+                    );
+                }
+                println!(
+                    "app-sweep: framework present; system root {}",
+                    if runtime
+                        .join("system")
+                        .join("bin")
+                        .join("servicemanager")
+                        .is_file()
+                    {
+                        "with servicemanager"
+                    } else {
+                        "missing: apps start without the framework"
+                    }
+                );
+            }
+            Err(m) => println!("app-sweep: no framework in the ART root (missing {m})"),
         }
         println!(
             "app-sweep: runtime prepared in {:.1} s ({})",
@@ -1739,6 +2379,127 @@ mod tests {
         assert_eq!(
             r.step("activity_resumed").unwrap().status,
             Status::NotAttempted
+        );
+    }
+
+    #[test]
+    fn on_resume_from_the_event_log_and_the_window_crash_after_it() {
+        let a = app();
+        let p = &a.package;
+        let out = |t: &str| {
+            format!(
+                "ts=2026-12-01T10:00:01.{t} level=info pid=1 event=app_output package={p} pid=9 stream=stderr line="
+            )
+        };
+        let log = lines(&format!(
+            "ts=2026-12-01T10:00:01.000Z level=info pid=1 event=host_created package={p} pid=9\n\
+             ts=2026-12-01T10:00:01.010Z level=info pid=1 event=host_hello package={p} pid=9\n\
+             ts=2026-12-01T10:00:01.300Z level=info pid=1 event=app_attached package={p} pid=9 seq=1\n\
+             ts=2026-12-01T10:00:01.400Z level=info pid=1 event=application_created package={p} pid=9 seq=1\n\
+             {}\"I/event(9): 30057 [5,{p}.Main,LAUNCH_ACTIVITY,20]\"\n\
+             {}\"I/event(9): 30022 [5,{p}.Main,RESUME_ACTIVITY,1]\"\n\
+             {}\"E/AndroidRuntime(9): FATAL EXCEPTION: main\"\n\
+             {}\"E/AndroidRuntime(9): Process: {p}, PID: 9\"\n\
+             {}\"E/AndroidRuntime(9): java.lang.RuntimeException: Unable to resume activity\"\n\
+             {}\"E/AndroidRuntime(9): \\tat android.app.ActivityThread.handleResumeActivity(ActivityThread.java:6059)\"\n\
+             {}\"E/AndroidRuntime(9): Caused by: java.lang.UnsatisfiedLinkError: No implementation found for long android.view.DisplayEventReceiver.nativeInit(java.lang.ref.WeakReference) (tried Java_x)\"\n\
+             {}\"E/AndroidRuntime(9): \\tat android.view.DisplayEventReceiver.nativeInit(Native Method)\"\n\
+             {}\"E/AndroidRuntime(9): \\tat android.view.Choreographer.<init>(Choreographer.java:1)\"\n\
+             {}\"E/AndroidRuntime(9): \\t... 12 more\"\n\
+             ts=2026-12-01T10:00:01.900Z level=info pid=1 event=host_exited package={p} pid=9 code=1 run_ms=900\n",
+            out("500Z"),
+            out("600Z"),
+            out("700Z"),
+            out("700Z"),
+            out("700Z"),
+            out("700Z"),
+            out("700Z"),
+            out("700Z"),
+            out("700Z"),
+            out("700Z"),
+        ));
+        let mut o = Observation::from_lines(p, &log);
+        o.t0_ms = parse_ts_ms("2026-12-01T10:00:00.500Z");
+        let j = o.java_crash.clone().unwrap();
+        assert_eq!(j.thread, "main");
+        assert_eq!(j.throwables.len(), 2);
+        assert_eq!(
+            j.blocker(),
+            "native long android.view.DisplayEventReceiver.nativeInit(java.lang.ref.WeakReference)"
+        );
+        let mut r = AppResult::new(&a);
+        record_start(
+            &mut r,
+            &o,
+            None,
+            Duration::from_secs(2),
+            Duration::from_secs(10),
+            Stage::Resume,
+        );
+        r.finish(Stage::Resume, "x");
+        let st = |n: &str| r.step(n).unwrap().status;
+        assert_eq!(st("application_created"), Status::Reached);
+        assert_eq!(r.step("application_created").unwrap().ms, Some(900.0));
+        assert_eq!(st("activity_resumed"), Status::Reached);
+        assert_eq!(r.step("activity_resumed").unwrap().ms, Some(1100.0));
+        assert_eq!(st("survived"), Status::Failed);
+        let f = r.first_failure.as_ref().unwrap();
+        assert_eq!((f.step, f.kind.as_str()), ("survived", "exception"));
+        assert!(f.blocker.as_deref().unwrap().starts_with("native "));
+        assert!(f.trace.iter().any(|t| t.contains("Caused by")));
+    }
+
+    #[test]
+    fn blockers_of_other_exceptions() {
+        let c = |h: &str, f: &[&str]| JavaCrash {
+            thread: "main".into(),
+            throwables: vec![(h.into(), f.iter().map(|s| s.to_string()).collect())],
+        };
+        assert_eq!(
+            c(
+                "java.lang.UnsupportedOperationException: Andruna: not built: android.media.AudioManager.<init>",
+                &[]
+            )
+            .blocker(),
+            "not built: android.media.AudioManager.<init>"
+        );
+        assert_eq!(
+            c("java.lang.NoClassDefFoundError: Landroid/x/Y;", &[]).blocker(),
+            "class android.x.Y"
+        );
+        assert_eq!(
+            c("java.lang.NullPointerException: boom", &["a.B.c(B.java:3)"]).blocker(),
+            "java.lang.NullPointerException at a.B.c"
+        );
+        assert_eq!(
+            parse_event_line("I/event(12): 30022 [1,a.Main,R,0]"),
+            Some((
+                30022,
+                vec!["1".into(), "a.Main".into(), "R".into(), "0".into()]
+            ))
+        );
+        assert_eq!(parse_event_line("W/x(1): y"), None);
+    }
+
+    #[test]
+    fn every_issue_is_listed_once() {
+        let lines = [
+            "W/x(1): Landroid/view/SurfaceControl; failed initialization: java.lang.UnsatisfiedLinkError: No implementation found for long android.view.SurfaceControl.nativeGetNativeSurfaceControlFinalizer() (tried Java_a)",
+            "E/y(1): java.lang.UnsatisfiedLinkError: No implementation found for long android.view.SurfaceControl.nativeGetNativeSurfaceControlFinalizer() (tried Java_a)",
+            "E/y(1): java.lang.UnsatisfiedLinkError: dlopen failed: library \"libframework-connectivity-jni.so\" not found",
+            "W/SystemServiceRegistry(1): No service published for: netstats",
+            "E/y(1): Caused by: java.lang.ClassNotFoundException: android.os.ext.SdkExtensions",
+            "E/y(1): java.lang.UnsupportedOperationException: Andruna: not built: android.media.AudioManager.<init>",
+        ];
+        assert_eq!(
+            issues(&lines),
+            [
+                "native long android.view.SurfaceControl.nativeGetNativeSurfaceControlFinalizer()",
+                "library libframework-connectivity-jni.so",
+                "service netstats",
+                "class android.os.ext.SdkExtensions",
+                "not built: android.media.AudioManager.<init>",
+            ]
         );
     }
 

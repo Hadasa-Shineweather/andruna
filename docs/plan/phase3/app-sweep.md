@@ -31,7 +31,7 @@ harness downloads them.
 | Diary | `org.billthefarmer.diary` | 1.105 | GPL-3.0-only | 21/28 | dialogs (date picker), text input, WebView, settings |
 | FOSDEM Companion | `be.digitalia.fosdem` | 2.3.0 | Apache-2.0 | 23/36 | networking, lists, tabs, search |
 | Currency | `org.billthefarmer.currency` | 1.58 | GPL-3.0-only | 21/35 | networking, lists, numeric input, dialogs |
-| Stopwatch | `com.github.muellerma.stopwatch` | 1.7 | Apache-2.0 | 24/33 | timer, frame pacing, notifications |
+| Giant Stopwatch | `omegacentauri.mobi.simplestopwatch` | 1.31 | MIT | 4/29 | timer, frame pacing, settings |
 | Teyin | `com.rama.teyin` | 2026.8 | GPL-3.0-or-later | 21/37 | file manager, lists, all-files access |
 
 Notes: Currency carries F-Droid's NonFreeNet anti-feature (the rates come
@@ -151,6 +151,243 @@ installed, compiled, process started; onCreate not reached for the same
 refusal), about 2.5 s per app including the install; the job took
 6 min 53 s with the farm stages reused.
 
+## Headless run through the framework (2026-12-01, branch `p3-app-sweep-headless`)
+
+Decision: [ADR 0094](../../decisions/0094-app-sweep-lifecycle-evidence.md)
+(proposed). The harness now stages the whole runtime an install has: the
+ART root with the framework and `andruna-services.jar`, `andruna-elf.exe`,
+the system root (servicemanager, libbinder, andruna_inputd) in `system`,
+the hwui stage's graphics libraries in its `lib64`, the guest GLES
+libraries in `gles`, and the framework's boot image extension
+(`andruna-app --framework --compile-boot`) when it is missing. Its sysd
+starts servicemanager, andruna_inputd and the system server, and every
+app goes through `InstallPackage` and `StartPackage` as on a user's PC.
+
+What the harness records, and from where (ADR 0094):
+
+| Step | Seen as |
+| --- | --- |
+| onCreate (Application) | `application_created`: the system server's `@andruna created`, sent from `finishAttachApplication`, which ActivityThread calls after `Application.onCreate` returned |
+| onResume | `activity_resumed` from the system server, or `wm_on_resume_called` (30022) in the app's event log, written by Activity.performResume after onResume returned; the detail says which |
+| first failure | the app's uncaught exception report (`E/AndroidRuntime: FATAL EXCEPTION`): the exception, its causes and their top 8 frames, and a cause key (`native <method>`, `not built: <method>`, `class <name>`, `service <name>`, else `<exception> at <frame>`); the report groups apps by key |
+
+The event log reaches sysd's log through andruna-linker's logd stand-in
+when `ANDRUNA_LOG_EVENTS=1`; sysd passes `ANDRUNA_APP_ENV` entries to the
+apps of a `--root` (test) instance only, and the harness sets it (more
+entries, such as `RUST_BACKTRACE=1` or `ANDRUNA_LOG_PRIORITY=I`, from the
+harness's own `ANDRUNA_APP_ENV`). Times are measured from the harness's
+`StartPackage` request. The system server's lines during each start are
+written to `<out>/logs/<package>.system-server.log`.
+
+The harness waits for sysd's `ready` event before its first request:
+sysd answers on its pipe before Binder, servicemanager and the framework
+are set up, and a start in that window runs without the framework (the
+first run hit it: the app aborted on a missing `/dev/binder`). That is a
+startup race in sysd itself, left to its owner.
+
+### Runs
+
+All on this PC (Core Ultra 7 258V, Windows 11 26300, other agents
+building), x64, `--stage resume --survive 5 --timeout 90`, the guest
+farm's outputs of main at f43d40d (run 46649483065: framework-java,
+framework, hwui, input, gles, boot-image), sysd, andruna-app and
+`andruna-services.jar` built from this branch.
+
+| App | Run 1 (main's services) | Run 3 (this branch's services) | Start to onResume (run 3) |
+| --- | --- | --- | ---: |
+| Editor | onCreate; activity onCreate: NPE in `Environment.getExternalDirs` (no `mount` service) | **onResume**; then SurfaceControl natives (window) | 6804 ms (first app: includes the system server's cold start; process at 4122 ms) |
+| Notally | Application.onCreate: WorkManager not initialized (the app's providers were not installed) | Application.onCreate (androidx.startup): `getSystemService("connectivity")` is null (ConnectivityManager not built) | - |
+| ArityCalc | onCreate; `KeyEvent.nativeNextId` | the same | - |
+| Flowit | onCreate; `SurfaceControl.nativeGetNativeSurfaceControlFinalizer` | the same | - |
+| 2048 | onCreate; Rust panic in lx (`fault_kind` at address usize::MAX) | onCreate; SIGSEGV right after `getDefaultSharedPreferences` (no native frames: libunwindstack is not built) | - |
+| AnDraw | **onResume**; then SurfaceControl natives | **onResume**; the same | 1328 ms (983 and 822 ms in runs 1 and 2) |
+| Pocket Paint | onCreate; SurfaceControl natives | onCreate; the same | - |
+| Activity Launcher | onCreate; the same lx panic as 2048 | provider init: `DisplayEventReceiver.nativeGetDisplayEventReceiverFinalizer` (androidx profileinstaller's Choreographer) | - |
+| Coffee | onCreate; `android.os.ext.SdkExtensions` not on the boot class path | provider init: DisplayEventReceiver | - |
+| Diary | onCreate; WebView not available | onCreate; `WebViewFactory.getProvider`: no WebView (honest; later phase) | - |
+| FOSDEM Companion | Application.onCreate: ProcessLifecycleOwner not initialized (providers) | provider init: DisplayEventReceiver | - |
+| Currency | onCreate; NPE in `registerContentObserver` (no `content` service) | onCreate; `android.net.ConnectivityManager` not on the boot class path | - |
+| Stopwatch | "it has no launcher activity" | the same: the APK has no activity at all (a Quick Settings tile and a service); apps.toml's description is wrong | - |
+| Teyin | onCreate; NPE in `registerContentObserver` | provider init: DisplayEventReceiver | - |
+
+Run 3: 14 of 14 installed, compiled and started; Application.onCreate in 8;
+onResume in 2 (Editor, AnDraw). Process start (host hello) 177
+to 605 ms after StartPackage with the system server running.
+
+### Fixed on this branch
+
+- **System server services** (java/services): `content` (content
+  observers with ContentService's matching rules: Currency, Teyin),
+  `mount` (Android's own answer when no primary storage is defined: one
+  emulated primary volume, state `removed`, since apps have no shared
+  storage yet: Editor, Diary), the app's own content providers installed
+  in `bindApplication` and published (`publishContentProviders`,
+  `getContentProvider` for published authorities: androidx.startup,
+  FileProvider, WorkManager), `getProviderInfo`,
+  `resolveContentProvider`, `checkPermissionForDevice`.
+- **lx:** a fault Windows reports at address usize::MAX (a general
+  protection fault, non-canonical address) panicked in `fault_kind`
+  (`addr + 1` overflowed); it is SEGV_MAPERR now (2048, Activity
+  Launcher).
+
+### Blockers left, by apps blocked (run 3), and who has them
+
+| Blocker | Apps | Owner |
+| --- | --- | --- |
+| DisplayEventReceiver natives (Choreographer in androidx profileinstaller's initializer) | Activity Launcher, Coffee, FOSDEM, Teyin | display track, `p3-display-config` (ADR 0087) |
+| SurfaceControl natives (after onResume, or in the activity's onCreate) | Editor, AnDraw (after onResume), Flowit, Pocket Paint | window surfaces, `p3-window-surfaces` (ADR 0085) |
+| `android.net.ConnectivityManager` not on the boot class path, no `connectivity` service | Currency, Notally | framework build, missing classes (`p2-startup-audit`); then a `connectivity` service |
+| KeyEvent natives | ArityCalc | input track, `p3-input-java` |
+| SIGSEGV after `getSharedPreferences` without frames | 2048 | runtime (lx / ART); needs libunwindstack or a fault report from lx |
+| WebView | Diary | later phase (WebView2) |
+| `android.os.ext.SdkExtensions` (run 1) | Coffee | framework build (`p2-startup-audit`) |
+| No launcher activity | Stopwatch | the list: replace the entry |
+
+Also seen in every app, not fatal so far: `chmod` of a directory the app
+just created under `/data/user/0/<package>` fails with EACCES (lx opens
+it with FILE_WRITE_EA, which the AppContainer's data directory refuses;
+ContextImpl logs it and goes on), and `ConnectivityService is null in
+handleBindApplication`.
+
+Not run: the merge of `p2-startup-audit` (c901e32, the startup path's
+not-built methods) is on this branch and its farm run (46665477879)
+succeeded, but both attempts to fetch its outputs were stopped by the
+machine's memory pressure (the second after the sysroot and java stages
+were installed, before the framework), so the sweep has not been run on
+it: whether Editor and AnDraw still reach onResume with it is not known.
+The local `out/guest` now mixes those two stages of run 46665477879 with
+main's run 46649483065. arm64 was not run.
+
+### Rounds 4 and 5: the merged base with connectivity
+
+Round 4 used farm run 46692178838 (main with the display and input tracks,
+the startup audit's batches 1 and 2, framework-media,
+framework-connectivity, SdkExtensions and framework-statsd), plus this
+branch's `connectivity` service (ADR 0095). No app got past its start:
+- framework.jar held the entry `.commit` twice: the deps' download stamp
+  was taken as a Java resource of libphonenumber's two resource
+  directories. ART refused the jar and the system server aborted. Fixed in
+  the framework build.
+- Then every app ended in `handleBindApplication`: `getDefaultProxy()`
+  reaches `NetworkUtils`, whose library `libframework-connectivity-jni.so`
+  was not built. It is now part of the framework stage
+  (`aosp/guest/connectivity_jni_no_netd.cpp`, ADR 0095).
+
+Round 5 (2026-12-02) ran on main at 1bc5b17, which has the runtime fixes
+(syscall stack alignment, lx chmod, sysd startup wait), merged into this
+branch at 745e11d. The ART root, input, hwui, gles and framework-java
+stages come from the farm. The framework natives (with the new library)
+and andruna-services.jar were built locally with the inner loop
+(`guest-dev framework`, `stage-dev --boot-ext`, ADR 0103), with the
+framework boot image extension compiled. Same machine and settings as
+before (`--stage resume --survive 5 --timeout 90`).
+
+| App | onCreate | onResume | Start to onResume | First failure | Owner |
+| --- | --- | --- | ---: | --- | --- |
+| Editor | yes | **yes** | 4898 ms (first app: includes the system server's start) | after onResume: SurfaceControl natives | window surfaces |
+| Notally | yes | no | - | NPE in WorkManager: `getSystemService("jobscheduler")` is null | jobscheduler service (not started) |
+| ArityCalc | yes | no | - | SurfaceControl natives in the activity's onCreate | window surfaces |
+| Flowit | yes | no | - | SurfaceControl natives | window surfaces |
+| 2048 | yes | no | - | `ActivityNotFoundException`: the app starts another activity; apps' startActivity is not served yet | activity manager |
+| AnDraw | yes | **yes** | 1385 ms | after onResume: SurfaceControl natives | window surfaces |
+| Pocket Paint | yes | no | - | SurfaceControl natives | window surfaces |
+| Activity Launcher | yes | no | - | SurfaceControl natives | window surfaces |
+| Coffee | yes | no | - | NPE in ShortcutManagerCompat: no `shortcut` service | shortcut service (not started) |
+| Diary | yes | no | - | no WebView | later phase |
+| FOSDEM Companion | no | no | - | androidx "Required value was null" in Application.onCreate; `alarm` is not registered | alarm and broadcasts (assigned) |
+| Currency | yes | **yes** | 1310 ms | after onResume: SurfaceControl natives | window surfaces |
+| Giant Stopwatch | yes | no | - | audio policy natives behind AudioTrack | audio (assigned) |
+| Teyin | yes | no | - | `getImeTrackerService` unsupported in andruna_inputd | input (assigned) |
+
+Summary of round 5:
+- 14 of 14 apps installed, compiled and started.
+- 13 reached Application.onCreate.
+- 3 reached onResume: Editor, AnDraw and Currency. Currency is new: it is
+  the connectivity service's first app.
+- The four native crashes of the exploratory run before the runtime fixes
+  (ArityCalc, 2048, Activity Launcher, Coffee) are gone.
+
+Problems seen in every app but not fatal:
+- `libperfetto_hprof.so` is not built.
+- `netstats` is not registered.
+- SurfaceControl's static initializer fails in bindApplication. It is
+  logged; the app crashes only when it uses SurfaceControl later.
+
+Services apps looked up and did not find: `alarm` (Notally, FOSDEM),
+`jobscheduler` (Notally), `shortcut` (Coffee), `locale` (Activity Launcher,
+not fatal).
+
+The window surfaces natives would take seven apps further: Editor, AnDraw
+and Currency past onResume, and ArityCalc, Flowit, Pocket Paint and
+Activity Launcher to it. The next step is the sweep with windows.
+### Windowed sweep 1 (2026-12-02)
+
+This run uses main 2b48840, which brings the window surfaces: Activities
+draw into real Windows windows through HWUI, ANGLE and the compositor
+(ADR 0085, ADR 0086). It was merged into this branch at e4738c2.
+
+New on this branch for the run:
+- the `shortcut` service: an app's dynamic shortcuts, no pinning;
+- `startActivity` for activities of the caller's own package: the source
+  activity pauses, the new one launches, and the source gets its result and
+  resumes when the new one finishes;
+- ANGLE staged beside andruna-app.
+
+Local build: framework natives built with `guest-dev framework`;
+services jar and framework boot image extension built locally.
+Settings: `--stage window --survive 5 --timeout 90`, on the same PC
+(hardware GPU, 250 % scaling).
+
+| App | onResume | First frame | Alive 5 s | StartPackage to onResume / first frame | First failure | Owner |
+| --- | --- | --- | --- | ---: | --- | --- |
+| Editor | yes | yes (2160x1296) | yes | 7059 / 7817 ms (first app, system server start included) | - | |
+| Notally | no | no | no | - | NPE in WorkManager: `jobscheduler` missing | this branch (added after this run) |
+| ArityCalc | yes | yes | yes | 1479 / 1697 ms | - | |
+| Flowit | yes | yes (710x1260) | yes | 1182 / 1282 ms | - | |
+| 2048 | yes | yes | yes | 1332 / 1652 ms | - (its second activity starts now) | |
+| AnDraw | yes | yes | yes | 1138 / 1273 ms | - | |
+| Pocket Paint | yes | yes | yes | 1512 / 1752 ms | - | |
+| Activity Launcher | yes | yes | no | 2153 / 2311 ms | after the first frame: `SQLiteDiskIOException` in `nativePrepareStatement` | runtime (lx file I/O under SQLite) |
+| Coffee | yes | yes | yes | 1104 / 1239 ms | - (shortcut service) | |
+| Diary | no | no | no | - | no WebView | later phase |
+| FOSDEM Companion | no | no | no | - | `alarm` missing | broadcasts and alarm agent |
+| Currency | yes | no | no | 2263 ms / - | `ClassNotFoundException: com.android.okhttp.HttpsHandler` (its HTTPS fetch) | framework build (okhttp on the boot class path) |
+| Giant Stopwatch | no | no | no | - | audio policy natives | audio agent |
+| Teyin | no | no | no | - | `getImeTrackerService` in andruna_inputd | input agent |
+
+Result: 9 of 14 apps reach onResume, 8 draw a first frame and 7 run for
+5 s with their window open. Start to first frame is 1.2 to 2.3 s with the
+system server already running.
+
+### Windowed sweep 2: farm outputs only (2026-12-02)
+
+This run checks that the branch is ready to merge. Every guest stage
+comes from the farm; the framework stage is run 46750452148 on 9994d58,
+this branch with window surfaces merged, which includes
+`libframework-connectivity-jni.so`. Only andruna-services.jar is built
+locally, as always. Since the first windowed run it also has the
+`jobscheduler` service.
+
+The same apps get as far as in the first run:
+- First frame: Editor 7573 ms (first app), ArityCalc 2201, Flowit 2030,
+  2048 2069, AnDraw 1074, Pocket Paint 1233, Activity Launcher 1783,
+  Coffee 1549.
+- Alive after 5 s: the same apps except Activity Launcher (its SQLite I/O
+  error).
+- Currency reaches onResume (1206 ms), then hits the okhttp class.
+
+Notally now gets past `Application.onCreate` with the job scheduler. Its
+main activity's view model then fails on `getSystemService("alarm")`,
+which is null; `alarm` is the broadcasts and alarm agent's.
+### Processes
+
+servicemanager and andruna_inputd (andruna-elf processes) were plain
+children of sysd and outlived it: after a kill (the sweep ends its sysd
+that way), after an exit and after an idle shutdown. Nine were left from
+these runs. sysd now puts them in a kill-on-close job (`Binder::contain`,
+test `contained_children_end_with_the_broker`), as it already did for app
+hosts and the system server; the sweep itself also runs in a kill-on-close
+job, so nothing it starts outlives it.
 ## Not done / next
 
 - arm64: the harness takes `--arch arm64` and the list has no native code,
