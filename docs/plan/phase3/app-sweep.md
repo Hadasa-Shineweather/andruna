@@ -379,6 +379,55 @@ The same apps get as far as in the first run:
 Notally now gets past `Application.onCreate` with the job scheduler. Its
 main activity's view model then fails on `getSystemService("alarm")`,
 which is null; `alarm` is the broadcasts and alarm agent's.
+### Interaction smoke run (2026-12-02, branch `p3-app-sweep-windows`)
+
+This run uses main e749c17 (broadcasts and alarm, the false-crash fix),
+merged into the branch, plus three changes of this branch:
+- advisory record locks in lx, which fixed Activity Launcher's
+  `SQLiteDiskIOException`;
+- `okhttp.jar` on the boot class path (ADR 0104), which fixed Currency's
+  HTTPS fetch;
+- the interact stage of the harness.
+
+What the interact stage does, 1.5 s after the app's first frame:
+- **Tap and stroke.** A synthetic touch screen taps the middle of the task
+  window, then draws a stroke across its lower middle. This goes through
+  Windows' input stack, the compositor and the app's InputChannel. The
+  harness first makes the task window the foreground window, and taps only
+  when that window is under the point.
+- **Typing.** It types "andruna" as WM_CHAR messages, which reach the
+  focused text field through the input method service.
+- **Check.** It compares the window's pixels before and after
+  (PrintWindow) and checks that the app is still running.
+
+Settings: `--stage interact --survive 8`.
+
+| App | First frame | After the input | Window changed | Notes |
+| --- | --- | --- | --- | --- |
+| Editor | yes | alive | no | the tap lands in an empty area of the text view |
+| Notally | no | - | - | `getImeTrackerService` (IME agent) |
+| ArityCalc | yes | **crashed** | - | the click's sound effect: `AudioManager.areNavigationRepeatSoundEffectsEnabled` NPE, no `audio` service (audio agent) |
+| Flowit | yes | alive | no | the tap is on the level list's background |
+| 2048 | yes | alive | yes (69051 px) | |
+| AnDraw | yes | alive | yes (76048 px) | the stroke is drawn |
+| Pocket Paint | yes | **crashed** | yes, then ended | the same AudioManager NPE |
+| Activity Launcher | yes | alive | no | |
+| Coffee | yes | alive | yes (whole window) | the tap toggled the preference screen |
+| Diary | no | - | - | no WebView |
+| FOSDEM Companion | yes | alive | yes (2690 px) | new: reaches its window with `alarm` |
+| Currency | yes | alive | yes (136170 px) | new: draws with okhttp |
+| Giant Stopwatch | no | - | - | audio policy natives (audio agent) |
+| Teyin | no | - | - | `getImeTrackerService` (IME agent) |
+
+Result:
+- 10 of 14 apps draw their window.
+- 8 survive the tap, the stroke and typing.
+- 5 of those visibly respond to the input: 2048, AnDraw, Coffee, FOSDEM
+  and Currency.
+
+A click with sound effects enabled ends ArityCalc and Pocket Paint: there
+is no `audio` service. This is the next common blocker; it belongs to the
+audio agent.
 ### Processes
 
 servicemanager and andruna_inputd (andruna-elf processes) were plain
