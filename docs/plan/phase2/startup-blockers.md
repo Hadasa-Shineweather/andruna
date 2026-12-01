@@ -44,10 +44,34 @@ classes, 33 not built, 11 classes, 44 services.
 - Debug.dumpNativeHeap, dumpNativeMallocInfo, getUnreachableMemory
   (debuggerd and libmemunreachable are not built); OverlayConfig.createIdmap
   (zygote only).
-- Methods not built (the framework build): telecom's initializer,
-  MediaRouter, MediaSessionManager and AudioManager (IAudioService and
-  ISessionManager), AudioPlaybackConfiguration, AconfigFlags, expresslog's
-  Counter, Linkify's phone numbers, Html.fromHtml.
+- Methods not built (the framework build): none left on the path. Built
+  on p2-startup-audit since this list: telecom's initializer, MediaRouter,
+  MediaSessionManager and AudioManager (IAudioService and ISessionManager),
+  AudioPlaybackConfiguration, AconfigFlags (DeviceProtos), expresslog's
+  Counter (MetricIds, StatsExpressLog), Linkify's phone numbers
+  (libphonenumber), Html.fromHtml (tagsoup); the build's not_built went
+  from 2293 to 1575. A local audit of that build lists 2 methods not built
+  (expresslog, since fixed) and 11 classes, the list below predates it.
+- Classes of mainline modules that are not on the boot class path (open):
+  - framework-connectivity: ConnectivityManager, ProxyInfo, Network and
+    ConnectivityThread (proxy updates, NsdManager), InetAddresses
+    (network security config's `Domain.isLocalhost`, which an app's
+    cleartext check can reach). Compiling the module in when referenced
+    (ADR 0075) also brings its service registrations back and pulls in
+    much of the module; not decided yet.
+  - framework-statsd: StatsEvent, StatsLog (FrameworkStatsLog.write, on
+    APK signature verification metrics and expresslog's counters).
+    Compiling them in does not help alone: StatsLog's static initializer
+    loads libstats_jni, which is not built, so this needs a decision on
+    the native side (a library that drops the atoms, as there is no
+    statsd).
+  - framework-media: MediaCommunicationManager, which MediaSessionManager's
+    constructor asks for; being compiled into framework.jar when
+    referenced (in progress).
+  - framework-bluetooth (BluetoothDevice in `Intent.prepareToEnterProcess`
+    for Bluetooth intents) and framework-mediaprovider (MediaStore in
+    `Intent.migrateExtraStreamToClipData` for file URIs): conditions a
+    normal start does not meet.
 
 
 
