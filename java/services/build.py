@@ -118,7 +118,8 @@ def sourcepath_from(javac_args):
 
 
 HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/BrokerCodec.java"],
-               ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-broker.txt")]
+               ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-broker.txt"),
+              ("org.andruna.server.ObserverMatchTest", ["org/andruna/server/ObserverMatch.java"], "")]
 
 
 def host_tests(out):

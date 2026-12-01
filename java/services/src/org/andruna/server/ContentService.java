@@ -85,36 +85,6 @@ public final class ContentService extends UnsupportedIContentService {
         return s;
     }
 
-    static boolean prefix(List<String> a, List<String> b) {
-        if (a.size() > b.size()) {
-            return false;
-        }
-        for (int i = 0; i < a.size(); i++) {
-            if (!a.get(i).equals(b.get(i))) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    /**
-     * Whether an observer of {@code observed} (with {@code descendants})
-     * is told about a change of {@code changed}, as ContentService's
-     * observer tree decides.
-     */
-    static boolean matches(List<String> observed, boolean descendants, List<String> changed,
-            int flags) {
-        boolean skipDescendants = (flags & ContentResolver.NOTIFY_SKIP_NOTIFY_FOR_DESCENDANTS) != 0;
-        if (prefix(changed, observed)) {
-            // The changed URI itself or one above the observer's.
-            return !(skipDescendants && descendants);
-        }
-        if (prefix(observed, changed)) {
-            // The observer's URI is above the changed one.
-            return descendants;
-        }
-        return false;
-    }
 
     @Override
     public void registerContentObserver(Uri uri, boolean notifyForDescendants,
@@ -178,7 +148,8 @@ public final class ContentService extends UnsupportedIContentService {
                             && e.userHandle != userHandle) {
                         continue;
                     }
-                    if (matches(e.segments, e.descendants, changed, flags)) {
+                    if (ObserverMatch.matches(e.segments, e.descendants, changed,
+                            (flags & ContentResolver.NOTIFY_SKIP_NOTIFY_FOR_DESCENDANTS) != 0)) {
                         calls.computeIfAbsent(e, k -> new ArrayList<>()).add(uri);
                     }
                 }
