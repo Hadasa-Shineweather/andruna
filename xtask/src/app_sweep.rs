@@ -1434,7 +1434,40 @@ mod imp {
         }
     }
 
+    /// Puts this process into a kill-on-close job: every process the sweep
+    /// starts (sysd, and what sysd starts) is in it and ends when the sweep
+    /// ends, however it ends. The job handle is kept open for the life of
+    /// the process on purpose.
+    fn contain_children() {
+        use windows::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        };
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        // SAFETY: an unnamed job whose handle is never closed (it lives as
+        // long as this process); the info struct is fully initialized; the
+        // current-process pseudo handle is always valid.
+        let ok = unsafe {
+            CreateJobObjectW(None, windows::core::PCWSTR::null()).and_then(|job| {
+                let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    &info as *const _ as *const std::ffi::c_void,
+                    std::mem::size_of_val(&info) as u32,
+                )?;
+                AssignProcessToJobObject(job, GetCurrentProcess())
+            })
+        };
+        if let Err(e) = ok {
+            println!("app-sweep: no kill-on-close job ({e}); processes may outlive the sweep");
+        }
+    }
+
     pub fn run(o: &Options, manifest: &Manifest, apps: &[App]) -> Result<()> {
+        contain_children();
         std::fs::create_dir_all(&o.out)?;
         std::fs::create_dir_all(&o.cache)?;
         let runtime = match &o.runtime {

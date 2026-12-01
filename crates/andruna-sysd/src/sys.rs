@@ -169,6 +169,21 @@ impl Job {
         self.0.as_handle()
     }
 
+    /// Puts a running child process into the job, so it ends when the job's
+    /// last handle closes (when sysd exits, however it exits).
+    pub fn assign(&self, child: &std::process::Child) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle as _;
+        // SAFETY: both handles are valid for the call: the job is owned by
+        // `self`, the process handle by `child`.
+        unsafe {
+            windows::Win32::System::JobObjects::AssignProcessToJobObject(
+                handle(&self.0),
+                HANDLE(child.as_raw_handle()),
+            )
+            .map_err(to_io)
+        }
+    }
+
     pub fn terminate(&self, code: u32) {
         // SAFETY: the job handle is valid.
         unsafe {
