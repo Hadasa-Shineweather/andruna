@@ -235,7 +235,7 @@ fn resize_and_check(
 
 /// A dialog over the activity: the dialog theme's light panel in the
 /// middle, the activity's background at the window's left and right
-/// edges (no dim layer: ADR 0104).
+/// edges (no dim layer: ADR 0108).
 fn shows_dialog(img: &Image) -> bool {
     let (w, h) = (img.width, img.height);
     let edges = [(w / 40, h / 2), (w - w / 40, h / 2)]
@@ -524,7 +524,7 @@ fn an_activity_draws_into_its_task_window() {
         .expect("window_cc's first frame");
     resize_and_check(&supervisor, window_cc, PACKAGE_CC, &root, false);
 
-    // A second window of a task (ADR 0104): the activity shows an
+    // A second window of a task (ADR 0108): the activity shows an
     // AlertDialog after its first draw; the dialog gets a surface of its
     // own in the same task window, above the activity's, at the frame the
     // window service computed (centered, the dialog theme's width).

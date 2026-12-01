@@ -701,7 +701,7 @@ impl Supervisor {
     }
 
     /// A surface for another window of `package` in its task window (ADR
-    /// 0104), handed to the app's process.
+    /// 0108), handed to the app's process.
     fn child_surface_for(
         &self,
         package: &str,

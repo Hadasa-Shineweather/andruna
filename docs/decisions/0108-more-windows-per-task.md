@@ -1,4 +1,4 @@
-# 0104 - More windows per task: a surface of their own in the task window
+# 0108 - More windows per task: a surface of their own in the task window
 
 **Status:** proposed, 2026-12-02
 

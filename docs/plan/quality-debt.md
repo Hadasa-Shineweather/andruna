@@ -48,7 +48,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   between resize and present. (p3-window-features, ADR 0088)
 
 - **More windows per task** - dialogs and popups draw in surfaces of
-  their own (ADR 0104) but get no input of their own yet (taps go to the
+  their own (ADR 0108) but get no input of their own yet (taps go to the
   activity's window), `FLAG_DIM_BEHIND` draws no dim layer, and a task
   window resize does not re-lay out them. The window test's AlertDialog
   shows its message clipped by its scroll view (the frame matches the

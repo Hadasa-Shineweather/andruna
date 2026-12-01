@@ -113,7 +113,7 @@ pub enum SurfaceMessage {
         z: i32,
         /// The surface shows what is below it where its content is not
         /// opaque (premultiplied alpha): a translucent window (a dialog
-        /// with a shadow, a popup; ADR 0104). Otherwise alpha is ignored.
+        /// with a shadow, a popup; ADR 0108). Otherwise alpha is ignored.
         translucent: bool,
     },
     /// The size the compositor wants the surface's buffers to have.

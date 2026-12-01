@@ -251,7 +251,7 @@ public final class TaskWindows {
 
     /**
      * The z order of a new window of {@code packageName} above its others
-     * (ADR 0104): windows shown later are above, as Android stacks the
+     * (ADR 0108): windows shown later are above, as Android stacks the
      * dialogs and popups of a task by when they were added.
      */
     public synchronized int nextZ(String packageName) {
@@ -262,7 +262,7 @@ public final class TaskWindows {
 
     /**
      * Asks sysd for a surface for another window of {@code packageName} in
-     * its task window (ADR 0104), at z order {@code z} and {@code frame}
+     * its task window (ADR 0108), at z order {@code z} and {@code frame}
      * relative to the task window's frame; {@code translucent} when the
      * window's pixel format has alpha (what is below shows through). Waits
      * up to {@code timeoutMs}. The surface's id, or -1.

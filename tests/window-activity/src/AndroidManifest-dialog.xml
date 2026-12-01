@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The same activity in another package, showing an AlertDialog over
-     itself after its first draw (ADR 0104: a second window of the task). -->
+     itself after its first draw (ADR 0108: a second window of the task). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.andruna.window.dialog">
     <application android:label="Window" android:hasCode="true">

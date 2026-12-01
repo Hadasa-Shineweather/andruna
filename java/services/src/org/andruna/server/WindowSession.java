@@ -83,7 +83,7 @@ public final class WindowSession extends UnsupportedIWindowSession
         boolean drawnReported;
         /** The window's frame in display pixels, once laid out. */
         Rect frame;
-        /** A surface of its own (another window of the task, ADR 0104), or -1. */
+        /** A surface of its own (another window of the task, ADR 0108), or -1. */
         long child = -1;
         /** That surface's frame relative to the task window. */
         Rect childFrame;
@@ -258,7 +258,7 @@ public final class WindowSession extends UnsupportedIWindowSession
         fill(outRelayoutResult, w);
         // The first window shown (the activity's) draws into the task
         // window's main surface; the others (dialogs, popups) get surfaces
-        // of their own in the same task window (ADR 0104).
+        // of their own in the same task window (ADR 0108).
         if (w != null && s != null && (s.child >= 0 || (viewVisibility == View.VISIBLE
                 && !mWindows.claimSurface(w.packageName, window.asBinder(), this)))) {
             return relayoutChild(s, w, attrs, requestedWidth, requestedHeight, viewVisibility,

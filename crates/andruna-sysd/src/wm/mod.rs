@@ -157,7 +157,7 @@ struct Task {
     display: Option<TaskDisplay>,
     opened: Instant,
     first_frame: Option<Instant>,
-    /// Surfaces of the app's other windows (dialogs, popups; ADR 0104).
+    /// Surfaces of the app's other windows (dialogs, popups; ADR 0108).
     children: Vec<SurfaceId>,
 }
 
@@ -436,7 +436,7 @@ impl WindowManager {
     }
 
     /// Adds a surface for another window of the task window's app (a
-    /// dialog, a popup; ADR 0104) at z order `z` (above the main surface's
+    /// dialog, a popup; ADR 0108) at z order `z` (above the main surface's
     /// 0) and `rect` relative to the task window's frame, and hands it to
     /// the app's process on the window channel, as the main surface.
     pub fn add_child_surface(

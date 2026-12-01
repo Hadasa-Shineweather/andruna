@@ -18,7 +18,7 @@
 //!                                                     the app's task window: its surface and frame
 //! window-closed <package> <pid>                       the task window is gone
 //! input-channel <token> <handle|->                    the answer to an input-channel request
-//! surface <token> <surface|->                         the answer to a surface request (ADR 0104)
+//! surface <token> <surface|->                         the answer to a surface request (ADR 0108)
 //! task-display <package> <width> <height> <dpi> <Hz>  the monitor of the package's task window
 //! task-config <package> <changes> <configuration...>  its window's configuration (ADR 0088)
 //! ```
@@ -65,7 +65,7 @@
 //! @andruna surface-remove <package> <surface>         that window is gone or hidden
 //! ```
 //!
-//! `surface` (ADR 0104): a dialog, popup or other window of a package
+//! `surface` (ADR 0108): a dialog, popup or other window of a package
 //! beyond the one drawing into the task window's main surface gets a
 //! surface of its own in the same task window, at z order `z` above the
 //! main surface (0), its frame relative to the task window's frame in
@@ -130,7 +130,7 @@ pub enum Reply {
     Drawn {
         package: String,
     },
-    /// A request about another window's surface (ADR 0104).
+    /// A request about another window's surface (ADR 0108).
     Window(Request),
     InputChannel {
         token: u64,
@@ -230,7 +230,7 @@ pub enum Request {
     /// The task window's `InputChannel` for `package`, answered with
     /// [`SystemServer::input_channel_reply`].
     InputChannel { token: u64, package: String },
-    /// A surface for another window of `package` (ADR 0104), answered with
+    /// A surface for another window of `package` (ADR 0108), answered with
     /// [`SystemServer::surface_reply`]: `z` above the main surface, `rect`
     /// relative to the task window's frame.
     Surface {
@@ -933,7 +933,7 @@ impl SystemServer {
         self.send(&window_closed_line(package, pid))
     }
 
-    /// Answers a surface request (ADR 0104).
+    /// Answers a surface request (ADR 0108).
     pub fn surface_reply(&self, token: u64, surface: Option<u64>) -> io::Result<()> {
         self.send(&surface_line(token, surface))
     }
