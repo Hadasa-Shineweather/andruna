@@ -24,7 +24,7 @@ lists phases 2 and 3 as prerequisites of a preview in which apps run.
 | 2.1 | sysd with servicemanager and Binder over shared memory | Done (x64 and ARM64) | [^p2-1] |
 | 2.2 | A test APK is installed (parsed, verified, dex2oat) | Done (x64 and ARM64) | [^p2-2] |
 | 2.3 | Its Activity reaches `onResume` headless | Not done on main (work in progress, not merged) | [^p2-3] |
-| 2.4 | Binder round trip meets its target (under 20 us) | Done with spinning (p50 about 7 us); not met without spinning (p50 about 30 us); measured on a loaded x64 machine only | [^p2-4] |
+| 2.4 | Binder round trip meets its target (under 20 us) | Done with the default (adaptive) spinning: p50 about 6 to 7 us. Spinning now stops when calls are sparse, and idle costs no CPU (ADR 0102). Not met without spinning: p50 about 21 us on a light load, 21 to 28 us on a loaded machine. Measured on a loaded x64 machine only | [^p2-4] |
 
 ## Phase 3: windows, graphics and input
 
@@ -103,7 +103,10 @@ lists phases 2 and 3 as prerequisites of a preview in which apps run.
     [docs/plan/phase2/framework-build.md](../plan/phase2/framework-build.md)
     "Verification" (FrameworkBasics, x64 and arm64 CI run 46241335589).
 [^p2-4]: binder.md, libbinder and raw protocol tables (p50 6.7 to 9.9 us
-    with spinning, 26.6 to 38.4 us without; "Heavily loaded"); target in
+    with spinning, 26.6 to 38.4 us without; "Heavily loaded", before ADR
+    0102). Also "Wake-ups, CPU and the spin default (ADR 0102)": four
+    wake-ups per round trip, CPU per call for back-to-back and sparse
+    calls, idle CPU. Target in
     [docs/spec/05-performance.md](../spec/05-performance.md).
 [^p3-1]: [docs/plan/phase3/hwui.md](../plan/phase3/hwui.md) "Part 3",
     "Verification" (`hwui_scene --window` in an app process; CI run

@@ -214,6 +214,58 @@ fn call(d: &Dev, code: u32, flags: u32, data: &[u8], offs: &[u64]) -> Vec<u8> {
     }
 }
 
+/// Reads the client's output; at its `WINDOW start` and `WINDOW end`
+/// markers, the CPU time of the three processes (the test process holds
+/// the broker's threads). Prints, per window, the CPU time per call and
+/// how much of the wall time the processes were busy.
+fn cpu_windows(client: &mut std::process::Child, sm: &std::process::Child) -> String {
+    use std::io::BufRead;
+    use windows::Win32::Foundation::HANDLE;
+    let cpu = |h: HANDLE| andruna_binder::sys::process_cpu_us(h);
+    let procs = [
+        HANDLE(client.as_raw_handle()),
+        HANDLE(sm.as_raw_handle()),
+        andruna_binder::sys::current_process(),
+    ];
+    let sample = || procs.map(cpu);
+    let mut text = String::new();
+    let mut start = [0u64; 3];
+    for line in std::io::BufReader::new(client.stdout.take().unwrap()).lines() {
+        let line = line.unwrap();
+        if let Some(w) = line.strip_prefix("WINDOW ") {
+            let f: Vec<&str> = w.split(' ').collect();
+            match f[0] {
+                "start" => start = sample(),
+                "end" => {
+                    let end = sample();
+                    let d: Vec<u64> = (0..3).map(|i| end[i] - start[i]).collect();
+                    let total: u64 = d.iter().sum();
+                    let calls: u64 = f[2].parse().unwrap();
+                    let wall: u64 = f[3].parse().unwrap();
+                    let per = if calls > 0 {
+                        format!(" per_call_us={:.1}", total as f64 / calls as f64)
+                    } else {
+                        String::new()
+                    };
+                    text.push_str(&format!(
+                        "CPU {}{per} busy={:.2}_cpus client_ms={:.1} server_ms={:.1} broker_ms={:.1}\n",
+                        f[1],
+                        total as f64 / wall as f64,
+                        d[0] as f64 / 1e3,
+                        d[1] as f64 / 1e3,
+                        d[2] as f64 / 1e3,
+                    ));
+                }
+                _ => {}
+            }
+            continue;
+        }
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text
+}
+
 fn percentile(v: &mut [f64], p: f64) -> f64 {
     v.sort_by(f64::total_cmp);
     v[((v.len() - 1) as f64 * p).round() as usize]
@@ -233,22 +285,59 @@ fn run_client() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(5000);
+    // Each timed loop is a window: the test process measures the CPU time
+    // of all three processes between the markers (see `cpu_windows`).
+    let window = |what: &str| {
+        use std::io::Write;
+        println!("WINDOW {what}");
+        let _ = std::io::stdout().flush();
+        // Lets the test process read the marker before the window starts.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
     for size in [100usize, 4096] {
         let payload = vec![0x5au8; size];
         for _ in 0..500 {
             call(&d, 1, 0, &payload, &[]);
         }
         let mut t = Vec::with_capacity(iters);
+        window(&format!("start {size}"));
+        let wall = Instant::now();
         for _ in 0..iters {
             let s = Instant::now();
             let r = call(&d, 1, 0, &payload, &[]);
             t.push(s.elapsed().as_secs_f64() * 1e6);
             assert_eq!(r.len(), size);
         }
+        let wall = wall.elapsed();
+        window(&format!("end {size} {iters} {}", wall.as_micros()));
         let p50 = percentile(&mut t, 0.5);
         let p99 = percentile(&mut t, 0.99);
         println!("ROUNDTRIP bytes={size} iters={iters} p50_us={p50:.1} p99_us={p99:.1}");
     }
+    // Sparse calls, about 1 ms apart (an app calling now and then): what
+    // waiting costs when the peer is not about to answer.
+    {
+        let payload = vec![0x5au8; 100];
+        let n = 2000;
+        let mut t = Vec::with_capacity(n);
+        window("start sparse");
+        let wall = Instant::now();
+        for _ in 0..n {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            let s = Instant::now();
+            call(&d, 1, 0, &payload, &[]);
+            t.push(s.elapsed().as_secs_f64() * 1e6);
+        }
+        window(&format!("end sparse {n} {}", wall.elapsed().as_micros()));
+        let p50 = percentile(&mut t, 0.5);
+        let p99 = percentile(&mut t, 0.99);
+        println!("SPARSE bytes=100 iters={n} p50_us={p50:.1} p99_us={p99:.1}");
+    }
+    // Idle: both sides wait in BINDER_WRITE_READ (the server's looper) or
+    // not at all (the client); nothing may spin.
+    window("start idle");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    window("end idle 0 2000000");
 
     // A file descriptor: the server reads the file through the passed
     // descriptor.
@@ -403,10 +492,10 @@ fn two_processes_through_the_broker() {
         .unwrap();
     drop(client_end);
     server.attach(server_end, client.id(), CLIENT_UID).unwrap();
-    let out = client.wait_with_output().unwrap();
-    let text = String::from_utf8_lossy(&out.stdout);
+    let mut client = client;
+    let text = cpu_windows(&mut client, &sm);
     println!("{text}");
-    assert!(out.status.success(), "client failed");
+    assert!(client.wait().unwrap().success(), "client failed");
     assert!(text.contains("FD_PASSING ok"));
     assert!(text.contains("SHARED_MEMORY ok"));
     assert!(text.contains("DEATH ok"));

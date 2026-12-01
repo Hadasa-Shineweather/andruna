@@ -152,13 +152,101 @@ the hop between the two broker threads (the sender's broker thread
 writing the reply into the receiver's lane directly) is the next step if
 the non-spinning case matters.
 
-Spinning is bounded (30 us per wait), only while a lane had a message in
-the last 2 ms, and off on machines with fewer than four logical
-processors, so idle threads sleep in the kernel.
+The tables above predate ADR 0102. Spinning was then bounded (30 us per
+wait), only while a lane had a message in the last 2 ms, and off on
+machines with fewer than four logical processors, so idle threads slept in
+the kernel. Since ADR 0102 a round trip has four wake-ups and spinning is
+adaptive (next section).
 
 Death notification: from the manager's exit request to `BR_DEAD_BINDER`
 in the client, 2.2 to 4.2 ms, almost all of it process teardown before
 the broker's pipe breaks (as in S3).
+
+## Wake-ups, CPU and the spin default (ADR 0102)
+
+Two changes ([ADR 0102](../../decisions/0102-binder-parked-reads-and-adaptive-spinning.md)):
+
+- **Parked reads.** The thread that gives work to a waiting thread writes
+  it into that thread's lane and wakes the guest. The receiver's broker
+  thread is no longer woken in between, so a round trip has four
+  wake-ups instead of six.
+- **Adaptive spinning.** A waiting side spins only when its last wait of
+  the same kind ended within the 30 us budget. Kinds: a guest call that
+  writes commands or a plain read; the broker's wait after an answered
+  call or after a parked read.
+
+Method: `cargo test --release -p andruna-binder-device --test transport --
+--nocapture two_processes`, with `BINDER_ITERS=50000`. It runs a client and
+a context manager as two processes, with the broker's threads in the test
+process. The client times each call (`Instant` around it).
+
+- **Back to back:** 50,000 calls per size after 500 warm-up calls.
+- **Sparse:** 2,000 calls of 100 bytes, each after a 1 ms sleep.
+- **Idle:** 2 s with the server's looper waiting and no calls.
+
+The test process reads the client's window markers and takes the CPU time
+(user plus kernel, `GetProcessTimes`) of all three processes at each one.
+CPU per call is their sum over the window divided by the calls. Each
+process's figure has a resolution of about 16 ms, which is why there are
+50,000 calls.
+
+Machine: the one above (Intel Core Ultra 7 258V, 8 cores, Windows 11
+26300), release builds. Other sessions kept it loaded: 20 to 100 % CPU in
+`Win32_Processor.LoadPercentage`. Runs of the three policies were
+interleaved, so they share the load.
+
+### Before and after parked reads (spinning as before, light load)
+
+| Wake-ups, spin | Size | p50 us | p99 us | CPU per call us |
+| --- | ---: | --- | --- | --- |
+| 6, spin 30 us (main) | 100 B | 5.8 / 6.0 | 24.8 / 23.9 | 27.8 / 30.0 |
+| 6, spin 30 us (main) | 4 KiB | 8.1 / 8.6 | 84.2 / 89.4 | 36.9 / 45.0 |
+| 6, no spinning (main) | 100 B | 25.1 / 25.2 | 57.5 / 60.2 | 31.2 / 30.9 |
+| 6, no spinning (main) | 4 KiB | 28.5 / 28.6 | 96.6 / 100.1 | 32.8 / 34.4 |
+| 4, spin 30 us | 100 B | 6.0 / 6.0 | 14.1 / 17.6 | 25.9 / 27.2 |
+| 4, spin 30 us | 4 KiB | 7.8 / 7.8 | 81.7 / 88.9 | 35.9 / 33.1 |
+| 4, no spinning | 100 B | 21.2 / 20.4 | 51.5 / 52.8 | 20.6 / 23.8 |
+| 4, no spinning | 4 KiB | 23.7 / 22.8 | 85.1 / 83.2 | 23.4 / 23.1 |
+
+### The spin policies (four wake-ups, loaded machine, three interleaved runs)
+
+The load at the start of each run of the three policies was 40 %, 73 %
+and 20 %. "Always" spins on every wait (the old rule, under which a
+benchmark's lane is always busy; `ANDRUNA_BINDER_SPIN_ADAPT=0`).
+"Adaptive" is the new default. "None" is `ANDRUNA_BINDER_SPIN_US=0`.
+
+| Policy | 100 B p50 us | 100 B p99 us | 100 B CPU per call us | 4 KiB p50 us | 4 KiB CPU per call us |
+| --- | --- | --- | --- | --- | --- |
+| Always | 7.0 / 7.1 / 5.9 | 49.1 / 105.4 / 20.1 | 36.6 / 41.9 / 29.1 | 10.6 / 11.0 / 7.7 | 51.2 / 57.8 / 35.9 |
+| Adaptive | 7.0 / 6.5 / 6.0 | 56.7 / 34.5 / 43.8 | 35.6 / 33.1 / 28.8 | 10.4 / 11.4 / 8.6 | 50.6 / 45.6 / 43.4 |
+| None | 27.5 / 27.8 / 20.8 | 364.7 / 452.8 / 52.1 | 35.0 / 32.5 / 22.2 | 35.1 / 29.2 / 25.6 | 37.2 / 32.2 / 29.1 |
+
+| Policy | Sparse p50 us | Sparse CPU per call us | Idle CPU (2 s, three processes) |
+| --- | --- | --- | --- |
+| Always | 102.3 / 114.3 / 114.2 | 210.9 / 289.1 / 226.6 | 0 |
+| Adaptive | 132.1 / 82.0 / 102.7 | 179.7 / 93.8 / 164.1 | 0 |
+| None | 99.2 / 75.7 / 95.0 | 109.4 / 140.6 / 85.9 | 0 |
+
+Reading the tables:
+
+- Back to back, adaptive spinning keeps spinning's latency (p50 6 to 7 us,
+  within the 20 us target).
+- Sparse calls cost about 40 us of CPU above not spinning, against about
+  120 us when spinning on every wait.
+- Sparse calls are slower than back-to-back ones under every policy (about
+  100 us). The client sleeps 1 ms between them, so each call starts on an
+  idle core.
+- Idle costs nothing.
+- Without spinning, the target is still not met: four cross-process event
+  wake-ups remain, at about 5 us each on this machine.
+- The tails depend on the load. The p99 of several hundred microseconds
+  without spinning comes from the 73 to 100 % load runs.
+- The libbinder tables above (servicemanager test) are from before ADR 0102.
+  After it, the same test (`binder_sm_test`, the full libbinder path with
+  the service's thread pool) passes:
+  - adaptive (default): p50 6.0 us at 100 B and 8.1 us at 4 KiB, p99 93.7
+    and 86.3 us;
+  - no spinning: p50 33.6 and 38.7 us, at a load of about 87 %.
 
 ## Not done
 

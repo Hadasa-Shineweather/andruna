@@ -151,6 +151,25 @@ pub fn current_process() -> HANDLE {
     unsafe { GetCurrentProcess() }
 }
 
+/// User plus kernel CPU time of a process (a handle with
+/// `PROCESS_QUERY_LIMITED_INFORMATION`), in microseconds; 0 when it cannot
+/// be read. For measurements.
+pub fn process_cpu_us(process: HANDLE) -> u64 {
+    let (mut c, mut e, mut k, mut u) = Default::default();
+    // SAFETY: valid out pointers.
+    if unsafe {
+        windows::Win32::System::Threading::GetProcessTimes(process, &mut c, &mut e, &mut k, &mut u)
+    }
+    .is_err()
+    {
+        return 0;
+    }
+    let t = |f: windows::Win32::Foundation::FILETIME| {
+        (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)
+    };
+    (t(k) + t(u)) / 10
+}
+
 /// A server instance of the message-mode pipe `name`.
 pub fn create_pipe(name: &[u16]) -> io::Result<OwnedHandle> {
     // SAFETY: `name` is NUL-terminated; default security (the user and
