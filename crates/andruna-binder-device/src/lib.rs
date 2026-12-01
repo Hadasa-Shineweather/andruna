@@ -349,6 +349,11 @@ fn fd_handle(fd: i32) -> Option<u32> {
         return u32::try_from(h as usize).ok();
     }
     let any: &dyn Any = f.ops();
+    if let Some(held) = any.downcast_ref::<andruna_lx::handles::HeldHandle>() {
+        // Opened only to be passed on (an InputChannel's pipe in the
+        // system server): the receiver adopts it as what it is.
+        return u32::try_from(held.raw_handle() as usize).ok();
+    }
     let h = if let Some(rf) = any.downcast_ref::<RegularFile>() {
         rf.raw_handle()
     } else {
