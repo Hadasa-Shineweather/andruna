@@ -157,6 +157,10 @@ struct Task {
     display: Option<TaskDisplay>,
     opened: Instant,
     first_frame: Option<Instant>,
+    /// Frames the app's surface presented, and when the count was last logged.
+    frames: u64,
+    frames_logged: Option<Instant>,
+    last_present: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -370,6 +374,9 @@ impl WindowManager {
                 display: None,
                 opened: t,
                 first_frame: None,
+            frames: 0,
+            frames_logged: None,
+            last_present: None,
             },
         );
         info!(
@@ -664,6 +671,25 @@ impl WindowManager {
                 ..
             } => {
                 let mut g = self.state();
+                if let Some(t) = g.tasks.get_mut(&window) {
+                    t.frames += 1;
+                    // The count of frames: the first one after the app was
+                    // idle for 0.5 s, then at most every 2 s while it draws
+                    // (the app sweep sees whether input made it redraw).
+                    let now = Instant::now();
+                    let idle = t
+                        .last_present
+                        .is_none_or(|l| now - l >= std::time::Duration::from_millis(500));
+                    t.last_present = Some(now);
+                    if t.first_frame.is_some()
+                        && (idle
+                            || t.frames_logged
+                                .is_none_or(|l| now - l >= std::time::Duration::from_secs(2)))
+                    {
+                        t.frames_logged = Some(now);
+                        info!("task_frames", package = t.package, frames = t.frames);
+                    }
+                }
                 if let Some(t) = g.tasks.get_mut(&window)
                     && t.first_frame.is_none()
                 {

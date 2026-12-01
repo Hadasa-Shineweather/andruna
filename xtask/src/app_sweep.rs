@@ -1316,13 +1316,6 @@ pub fn record_start(
             );
         }
     }
-    if stage >= Stage::Interact {
-        r.set(
-            "interacted",
-            Status::NotReached,
-            "the harness has no input scripts yet",
-        );
-    }
 }
 
 /// Options of `cargo xtask app-sweep`.
@@ -1778,6 +1771,9 @@ mod imp {
         // seen and the survival time passed (or the time limit).
         let deadline = t0 + o.timeout.max(o.survive);
         let mut obs;
+        // The interaction (stage interact): when it was done (ms since the
+        // epoch) and what it did, or why it could not be done.
+        let mut interaction: Option<(i64, std::result::Result<String, String>)> = None;
         loop {
             obs = Observation::from_lines(&app.package, &sysd.logs());
             obs.t0_ms = t0_ms;
@@ -1789,8 +1785,19 @@ mod imp {
             let seen = match o.stage {
                 Stage::Install | Stage::Start => true,
                 Stage::Resume => obs.resumed_any().is_some(),
-                Stage::Window | Stage::Interact => obs.first_frame.is_some(),
+                Stage::Window => obs.first_frame.is_some(),
+                Stage::Interact => obs.first_frame.is_some() && interaction.is_some(),
             };
+            // 1.5 s after the first frame, the input of the smoke run.
+            if o.stage == Stage::Interact
+                && interaction.is_none()
+                && !ended
+                && let Some(ff) = obs.first_frame.as_ref().and_then(LogLine::time_ms)
+                && now_ms() >= ff + 1500
+            {
+                let at = now_ms();
+                interaction = Some((at, input_smoke(sysd.child.id())));
+            }
             if ended || (seen && t0.elapsed() >= o.survive) || Instant::now() >= deadline {
                 break;
             }
@@ -1808,6 +1815,9 @@ mod imp {
             o.survive,
             o.stage,
         );
+        if o.stage >= Stage::Interact {
+            record_interaction(r, &obs, interaction.as_ref());
+        }
 
         // The system server's lines while this app ran (its view of the
         // launch, missing methods, the crash report); an exit of the system
@@ -1875,6 +1885,148 @@ mod imp {
         }
     }
 
+    fn now_ms() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    }
+
+    /// The visible top-level window of sysd's process with the largest
+    /// client area: the app's task window (one app runs at a time).
+    fn task_window(sysd_pid: u32) -> Option<windows::Win32::Foundation::HWND> {
+        use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetClientRect, GetWindowThreadProcessId, IsWindowVisible,
+        };
+        use windows::core::BOOL;
+        struct Find {
+            pid: u32,
+            best: Option<(HWND, i64)>,
+        }
+        unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+            // SAFETY: `l` is the `Find` passed to EnumWindows below, alive
+            // for the call.
+            let f = unsafe { &mut *(l.0 as *mut Find) };
+            let mut pid = 0u32;
+            // SAFETY: `h` is a window handle EnumWindows gave; the out
+            // pointers are valid locals.
+            unsafe {
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                if pid == f.pid && IsWindowVisible(h).as_bool() {
+                    let mut r = RECT::default();
+                    if GetClientRect(h, &mut r).is_ok() {
+                        let area = i64::from(r.right - r.left) * i64::from(r.bottom - r.top);
+                        if area > 0 && f.best.is_none_or(|(_, a)| area > a) {
+                            f.best = Some((h, area));
+                        }
+                    }
+                }
+            }
+            BOOL(1)
+        }
+        let mut f = Find {
+            pid: sysd_pid,
+            best: None,
+        };
+        // SAFETY: the callback only reads and writes `f`, which outlives the
+        // call.
+        let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut f as *mut Find as isize)) };
+        f.best.map(|(h, _)| h)
+    }
+
+    /// The smoke input of the interact stage, through the window's input
+    /// path (window messages, as Windows delivers a click and typing): a
+    /// click in the middle of the client area, then the text "andruna"
+    /// typed. Returns what was sent.
+    fn input_smoke(sysd_pid: u32) -> std::result::Result<String, String> {
+        use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, PostMessageW};
+        const WM_LBUTTONDOWN: u32 = 0x201;
+        const WM_LBUTTONUP: u32 = 0x202;
+        const WM_MOUSEMOVE: u32 = 0x200;
+        const WM_CHAR: u32 = 0x102;
+        const MK_LBUTTON: usize = 1;
+        let Some(h) = task_window(sysd_pid) else {
+            return Err("no visible task window of sysd".into());
+        };
+        let mut r = RECT::default();
+        // SAFETY: `h` is a live window of sysd; `r` is a valid local.
+        unsafe { GetClientRect(h, &mut r) }.map_err(|e| e.to_string())?;
+        let (x, y) = ((r.right - r.left) / 2, (r.bottom - r.top) / 2);
+        let pos = LPARAM((((y as u32) << 16) | (x as u32 & 0xffff)) as isize);
+        let post = |msg: u32, w: usize, l: LPARAM| {
+            // SAFETY: posting to a window of another process of this user;
+            // the parameters are plain values.
+            unsafe { PostMessageW(Some(h), msg, WPARAM(w), l) }.map_err(|e| e.to_string())
+        };
+        post(WM_MOUSEMOVE, 0, pos)?;
+        post(WM_LBUTTONDOWN, MK_LBUTTON, pos)?;
+        std::thread::sleep(Duration::from_millis(120));
+        post(WM_LBUTTONUP, 0, pos)?;
+        std::thread::sleep(Duration::from_millis(800));
+        let text = "andruna";
+        for c in text.chars() {
+            post(WM_CHAR, c as usize, LPARAM(1))?;
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        Ok(format!(
+            "clicked at the window's center ({x},{y} of {}x{}) and typed \"{text}\"",
+            r.right - r.left,
+            r.bottom - r.top
+        ))
+    }
+
+    /// The interacted step: the input was delivered and the app is still
+    /// alive; whether it drew again after the input is in the detail
+    /// (sysd's task_frames).
+    fn record_interaction(
+        r: &mut AppResult,
+        o: &Observation,
+        i: Option<&(i64, std::result::Result<String, String>)>,
+    ) {
+        match i {
+            None => {
+                if r.step("interacted").is_none() || r.reached("first_frame") {
+                    r.set(
+                        "interacted",
+                        Status::NotReached,
+                        "the app ended or drew no frame before the input",
+                    );
+                }
+            }
+            Some((_, Err(e))) => r.set("interacted", Status::Failed, e.clone()),
+            Some((at, Ok(what))) => {
+                let ended = o.exited.is_some() || o.crashed.is_some() || o.java_crash.is_some();
+                let redrew = o
+                    .lines
+                    .iter()
+                    .any(|l| l.event() == "task_frames" && l.time_ms().is_some_and(|t| t > *at));
+                let detail = format!(
+                    "{what}; {}; {}",
+                    if redrew {
+                        "the app drew again after the input"
+                    } else {
+                        "no new frame after the input"
+                    },
+                    if ended {
+                        "the app ended after the input"
+                    } else {
+                        "the app is still running"
+                    }
+                );
+                let status = if ended {
+                    Status::Failed
+                } else {
+                    Status::Reached
+                };
+                if ended {
+                    r.fail("interacted", "exit", detail.clone());
+                }
+                r.set("interacted", status, detail);
+            }
+        }
+    }
     fn describe(r: Result<Response>) -> String {
         match r {
             Ok(Response::Error { code, message }) => format!("{code:?}: {message}"),
