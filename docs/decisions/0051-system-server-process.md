@@ -1,6 +1,6 @@
 # 0051 - The system server: a host process started by sysd
 
-**Status:** proposed, 2026-11-28
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-11-28)
 
 ## Context
 The components spec puts the services whose logic is the framework's own

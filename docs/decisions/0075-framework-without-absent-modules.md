@@ -1,6 +1,6 @@
 # 0075 - The framework's calls into mainline modules that are not built
 
-**Status:** proposed, 2026-11-29
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-11-29)
 
 ## Context
 On Android every mainline module's framework jar (framework-bluetooth,

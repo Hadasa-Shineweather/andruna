@@ -1,6 +1,6 @@
 # 0101 - Loopback stays within the package; no loopback exemption
 
-**Status:** proposed, 2026-12-01
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-12-01)
 
 ## Context
 On Android every app with `INTERNET` can connect to any listening socket

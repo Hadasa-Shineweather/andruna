@@ -90,7 +90,7 @@ that phases 2 and 3 are not closed.
 | R12 | Product name check (trademarks, domains) | Decision (open question 13) | [^r12] |
 | R13 | An issue tracker for problem reports (the user docs link to the repository's GitHub issues) | Decision: enable issues, or change the link | [^r13] |
 | R14 | Outside contributions: the CLA is a draft | Decision before accepting contributions (not needed for the release itself) | [^r14] |
-| R15 | Phase 1 closed by the maintainer (evidence on x64 and ARM64; Linux comparison of the lx suite open) | Decision | [^r15] |
+| R15 | Phase 1 closed by the maintainer (evidence on x64 and ARM64; Linux comparison of the lx suite open) | Done: phases 1 and 2 closed by the maintainer on 2026-12-01 (docs/plan/roadmap.md) | [^r15] |
 | R16 | Memory requirement measured | Done for the headless path, one app, x64: sysd, servicemanager and andruna_inputd idle about 43 MiB private working set; with the system server and one app (no window) about 387 MiB private working set and 1 GB commit; each further app about 173 MiB (estimated). Proposed: minimum 8 GB, recommended 16 GB. To measure again with an app that draws a window | [^r16] |
 
 ## Open questions for the maintainer

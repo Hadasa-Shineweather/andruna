@@ -1,6 +1,6 @@
 # 0098 - App starts wait for sysd's startup
 
-**Status:** proposed, 2026-12-01
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-12-01)
 
 ## Context
 sysd binds its pipe and answers requests before it starts the Binder

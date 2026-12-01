@@ -1,6 +1,6 @@
 # 0076 - The android.graphics JNI in libhwui, registered from libandroid_runtime
 
-**Status:** proposed, 2026-11-29
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-11-29)
 
 ## Context
 `ActivityThread.handleBindApplication` calls graphics natives before any

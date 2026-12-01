@@ -1,6 +1,6 @@
 # 0097 - Pending intents in the activity manager
 
-**Status:** proposed, 2026-12-01
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-12-01)
 
 ## Context
 `PendingIntent.getActivity` (and getBroadcast, getService) asks the

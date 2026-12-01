@@ -1,6 +1,6 @@
 # 0089 - Handles passed to the system server open as /dev/andruna-handle
 
-**Status:** proposed, 2026-11-29
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-11-29)
 
 ## Context
 sysd gives the system server Windows handles it made for it: the broker

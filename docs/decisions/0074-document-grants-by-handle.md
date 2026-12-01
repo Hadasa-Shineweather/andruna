@@ -1,6 +1,6 @@
 # 0074 - File pickers: sysd grants documents and passes open handles
 
-**Status:** proposed, 2026-11-29
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-11-29)
 
 ## Context
 Apps reach the user's files through the Storage Access Framework

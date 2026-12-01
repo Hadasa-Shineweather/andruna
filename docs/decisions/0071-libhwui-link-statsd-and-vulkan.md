@@ -1,6 +1,6 @@
 # 0071 - libhwui.so for the guest: no statsd, no Vulkan pipeline, shared core libraries
 
-**Status:** proposed, 2026-11-29
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-11-29)
 
 ## Context
 Linking `libhwui.so` (ADR 0045) needs, besides the sources that compile

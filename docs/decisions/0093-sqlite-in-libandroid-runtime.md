@@ -1,6 +1,6 @@
 # 0093 - SQLite and the database natives in libandroid_runtime
 
-**Status:** proposed, 2026-12-01
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-12-01)
 
 ## Context
 `android.database.sqlite` (SQLiteDatabase, SQLiteOpenHelper, Room and
