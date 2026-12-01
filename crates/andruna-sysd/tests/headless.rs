@@ -62,6 +62,24 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
 
+/// Memory measurement (docs/plan/phase4/memory.md): with
+/// `ANDRUNA_MEMORY_HOLD_SECS` set, the test stays at each named point for
+/// that many seconds and writes the point's name into the file named by
+/// `ANDRUNA_MEMORY_MARK` (if set), which an outside sampler reads.
+fn memory_hold(point: &str) {
+    let Some(secs) = std::env::var("ANDRUNA_MEMORY_HOLD_SECS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+    else {
+        return;
+    };
+    if let Some(mark) = std::env::var_os("ANDRUNA_MEMORY_MARK") {
+        let _ = std::fs::write(mark, point);
+    }
+    eprintln!("memory point {point}: holding {secs} s");
+    std::thread::sleep(Duration::from_secs(secs));
+}
+
 #[test]
 fn test_apk_activity_reaches_on_resume() {
     let Some((art, _)) = common::guest() else {
@@ -167,6 +185,7 @@ fn test_apk_activity_reaches_on_resume() {
     let report = store.install(&[apk]).expect("install");
     let install = t_install.elapsed();
     assert_eq!(report.record.package, PACKAGE);
+    memory_hold("idle");
 
     // Start: the system server first (once), then the app.
     let t_start = Instant::now();
@@ -179,6 +198,7 @@ fn test_apk_activity_reaches_on_resume() {
     let to_resume = resumed.at.duration_since(t_start);
     assert_eq!(resumed.pid, pid, "reported by the app's own process");
     assert_eq!(resumed.component, "org.andruna.headless/.MainActivity");
+    memory_hold("app");
 
     // A second start of the same activity: the system server already runs.
     supervisor.stop(PACKAGE).unwrap();
@@ -190,6 +210,7 @@ fn test_apk_activity_reaches_on_resume() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+    memory_hold("server");
     let t2 = Instant::now();
     supervisor.start(PACKAGE).expect("second start");
     let resumed2 = supervisor

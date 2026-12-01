@@ -2,7 +2,7 @@
 
 What must be true before Andruna 0.1.0 is published as the first public
 preview (roadmap phase 4). Each row has its status on main as of
-2026-11-29 (main at `6dc56d1`) and a footnote with the evidence. The
+2026-12-01 (main at `7327c0c`) and a footnote with the evidence. The
 maintainer closes each phase and decides the release.
 
 Status words: **Done** (evidence on main), **Partial** (some of the
@@ -11,11 +11,28 @@ criterion has evidence, the rest is named), **Not done**, **Decision**
 
 ## Summary
 
-The preview can honestly ship as "install and manage Android apps, apps do
-not open yet" only if the maintainer accepts that phases 2 and 3 are not
-closed. Phase 4's own product items are done or have their Windows side
-done; their app side waits for the framework in app processes. The roadmap
-lists phases 2 and 3 as prerequisites of a preview in which apps run.
+Since the last version of this checklist (main at `6dc56d1`, 2026-11-29),
+main gained the headless activity (phase 2's `onResume`, `f43d40d`),
+display events and configuration change decisions (`e90e290`), the input
+natives and the Java clipboard and documents services (`a55b96d`), the
+Android keystore backed by the TPM (`a8ef498`, `a033238`) and network
+access that follows the INTERNET permission (`7327c0c`). Run again for
+this checklist on main `7327c0c` (x64, local): the headless activity, and
+an app's activity copying and pasting Hebrew through the Windows clipboard
+and reading a picked document; memory measured on the same path (R16).
+
+What did not change for users: **the installer still does not ship the
+framework** (its runtime stages are art, angle, gles and input), so an
+installed Andruna still refuses to open apps. Every phase 2 criterion now
+has evidence, but `onResume` only on x64 and only in local runs. Phase 3
+still waits for activities with a window, which depend on branches that
+are not merged: window drawing (`p3-window-surfaces-rebuilt`), the app
+sweep against the framework (`p3-app-sweep-headless`) and runtime fixes
+(`p3-runtime-fixes`). Notifications and toasts (`2a85b1e`) and the
+Binder latency work (`656fd71`, ADR 0102) were merged after this
+checklist was first refreshed. The preview can honestly ship as "install and
+manage Android apps, apps do not open yet" only if the maintainer accepts
+that phases 2 and 3 are not closed.
 
 ## Phase 2: headless framework and system server
 
@@ -23,33 +40,34 @@ lists phases 2 and 3 as prerequisites of a preview in which apps run.
 | --- | --- | --- | --- |
 | 2.1 | sysd with servicemanager and Binder over shared memory | Done (x64 and ARM64) | [^p2-1] |
 | 2.2 | A test APK is installed (parsed, verified, dex2oat) | Done (x64 and ARM64) | [^p2-2] |
-| 2.3 | Its Activity reaches `onResume` headless | Not done on main (work in progress, not merged) | [^p2-3] |
+| 2.3 | Its Activity reaches `onResume` headless | Done on x64 in local runs (not in CI; ARM64 not run) | [^p2-3] |
 | 2.4 | Binder round trip meets its target (under 20 us) | Done with the default (adaptive) spinning: p50 about 6 to 7 us. Spinning now stops when calls are sparse, and idle costs no CPU (ADR 0102). Not met without spinning: p50 about 21 us on a light load, 21 to 28 us on a loaded machine. Measured on a loaded x64 machine only | [^p2-4] |
 
 ## Phase 3: windows, graphics and input
 
 | # | Exit criterion | Status | Evidence |
 | --- | --- | --- | --- |
-| 3.1 | HWUI draws through ANGLE into a DirectComposition window | Partial: HWUI draws a scene in an app process into a compositor window (test program); not yet from the framework's views | [^p3-1] |
-| 3.2 | Freeform resize with configuration changes | Partial: a native GL program started by sysd gets resizes in its task window; not yet as Android `Configuration` changes in an activity | [^p3-2] |
-| 3.3 | Mouse, touch, keyboard, IME (Hebrew) | Partial: Windows input translated to Android events and consumed by libinput in a guest process; Hebrew layout and IME composition reach the interim input services; not yet in an app's views | [^p3-3] |
-| 3.4 | Several pure-Java open-source apps usable end to end | Not done: 14 of 14 pinned apps install and compile, 0 of 14 reach `onCreate` | [^p3-4] |
+| 3.1 | HWUI draws through ANGLE into a DirectComposition window | Partial: HWUI draws a scene in an app process into a compositor window (test program); not from the framework's views. Activities with a window and their surfaces: branch `p3-window-surfaces-rebuilt`, not merged | [^p3-1] |
+| 3.2 | Freeform resize with configuration changes | Partial: task windows resize; the system server sends the window's configuration at launch; relaunch or `onConfigurationChanged` decisions tested on the framework's classes; Choreographer frames on the compositor's vsync; delivery to a live activity with a window not yet (needs `p3-window-surfaces-rebuilt`) | [^p3-2] |
+| 3.3 | Mouse, touch, keyboard, IME (Hebrew) | Partial: Windows input reaches the framework's `InputEventReceiver` in an app process (keys, touch, mouse); Hebrew layout and IME composition reach the input services over Binder; not yet in an activity's views (needs `p3-window-surfaces-rebuilt`) | [^p3-3] |
+| 3.4 | Several pure-Java open-source apps usable end to end | Not done: the sweep on main's runtime (before the headless activity) installed and compiled 14 of 14 apps, 0 of 14 reached `onCreate`. A sweep against the framework is on branch `p3-app-sweep-headless`, runtime fixes on `p3-runtime-fixes`, neither merged | [^p3-4] |
 
 ## Phase 4: desktop product preview
 
 | # | Exit criterion | Status | Evidence |
 | --- | --- | --- | --- |
-| 4.1 | Installer | Done: per user, both architectures, runtime and system root included, signed, end to end in CI on x64 and ARM64 | [^p4-1] |
+| 4.1 | Installer | Done: per user, both architectures, runtime and system root included, signed, end to end in CI on x64 and ARM64. It does not include the framework yet | [^p4-1] |
 | 4.2 | `andruna-launch` | Done: starts sysd and the app, uninstall entry; reports a refused start in a Windows dialog | [^p4-2] |
 | 4.3 | Start menu | Done: shortcut per launcher activity with icon and AppUserModelID; removed with the app and with Andruna | [^p4-3] |
-| 4.4 | Manager app (library, app page, settings) | Done, plus Diagnostics; Clear data, window size and GPU preference say "not available yet" | [^p4-4] |
-| 4.5 | Notifications | Partial: the manager's bridge to Windows notifications is done and tested; sysd has no notification service yet, so no app notification reaches it | [^p4-5] |
-| 4.6 | Clipboard | Partial: sysd's side and the broker protocol done and tested with the real Windows clipboard; the Java `clipboard` service is not built | [^p4-6] |
-| 4.7 | File pickers | Partial: grants, broker and the Windows file dialog done and tested end to end from sysd to the manager; the documents provider and picker activity in Java are not built | [^p4-7] |
-| 4.8 | AppContainer isolation on | Done: every app process in its own AppContainer, no fallback; capabilities from granted permissions | [^p4-8] |
+| 4.4 | Manager app (library, app page, settings) | Done, plus Diagnostics (now with the keystore's data protection status); Clear data, window size and GPU preference say "not available yet" | [^p4-4] |
+| 4.5 | Notifications | Partial: done in development builds on x64: an app posts a notification through the system server's `notification` service and sysd publishes it to the manager's bridge to Windows notifications; text toasts as bubbles at the bottom of the app's window (local run, not in CI). Not in the installed product, which has no framework; resource icons show the Andruna logo | [^p4-5] |
+| 4.6 | Clipboard | Partial: done in development builds on x64: an app's activity (no window) copies and pastes Hebrew through the system server's `clipboard` service, sysd's broker and the real Windows clipboard (local run, not in CI). Not in the installed product, which has no framework; the focus rule waits for app windows | [^p4-6] |
+| 4.7 | File pickers | Partial: done in development builds on x64: an app's activity asks for a document, the picker is answered through sysd's dialog queue, and the app reads it through the documents provider (local run, not in CI); the Windows file dialog itself is tested from sysd to the manager. Not in the installed product; document queries (`query`) not built | [^p4-7] |
+| 4.8 | AppContainer isolation on | Done: every app process in its own AppContainer, no fallback; capabilities from granted permissions; network access follows INTERNET (ADR 0100), loopback stays within the package (ADR 0101) | [^p4-8] |
 | 4.9 | Crash dialog and diagnostics | Done | [^p4-9] |
 | 4.10 | Spikes S6 and S7 done | Done (written results) | [^p4-10] |
 | 4.11 | First public preview | This checklist | |
+| 4.12 | Android keystore (not a roadmap criterion; data apps keep on the PC) | Partial: sysd's keystore service, keys in the TPM or the software provider, removal at uninstall with data, all tested; the Java keystore service in the system server is not built | [^p4-12] |
 
 ## Release items
 
@@ -60,8 +78,8 @@ lists phases 2 and 3 as prerequisites of a preview in which apps run.
 | R3 | SHA-256 of the installer published with the release | Not done (the user docs ask users to compare it) | [^r3] |
 | R4 | Symbol archives of the release build kept (not published in the installer) | Not done for the release commit | [^r4] |
 | R5 | End-to-end test green on the release installer, x64 and ARM64 | Not done for the release commit (green on run 46259222311) | [^r5] |
-| R6 | Isolation stated honestly to users (04-security.md) | Done: user docs, Permissions and isolation | [^r6] |
-| R7 | User docs in English and Hebrew, matching the product | Done, without screenshots | [^r7] |
+| R6 | Isolation stated honestly to users (04-security.md) | Done: user docs, Permissions and isolation, Privacy (network access and app keys) | [^r6] |
+| R7 | User docs in English and Hebrew, matching the product | Done, without screenshots; status pages updated 2026-12-01 | [^r7] |
 | R8 | Screenshots in the user docs (01-product.md asks for them) | Not done | [^r8] |
 | R9 | Release notes | Draft: [RELEASE_NOTES-0.1.0-preview.md](RELEASE_NOTES-0.1.0-preview.md) | |
 | R10 | Third-party notices complete for everything in the installer (ART, ANGLE, ICU, the system root, .NET, Windows App SDK) | To verify against the staged files | [^r10] |
@@ -70,16 +88,19 @@ lists phases 2 and 3 as prerequisites of a preview in which apps run.
 | R13 | An issue tracker for problem reports (the user docs link to the repository's GitHub issues) | Decision: enable issues, or change the link | [^r13] |
 | R14 | Outside contributions: the CLA is a draft | Decision before accepting contributions (not needed for the release itself) | [^r14] |
 | R15 | Phase 1 closed by the maintainer (evidence on x64 and ARM64; Linux comparison of the lx suite open) | Decision | [^r15] |
+| R16 | Memory requirement measured | Done for the headless path, one app, x64: sysd, servicemanager and andruna_inputd idle about 43 MiB private working set; with the system server and one app (no window) about 387 MiB private working set and 1 GB commit; each further app about 173 MiB (estimated). Proposed: minimum 8 GB, recommended 16 GB. To measure again with an app that draws a window | [^r16] |
 
 ## Open questions for the maintainer
 
-1. Ship the preview before phase 2's `onResume` and phase 3's apps land,
-   with apps that install but do not open? The user docs are written for
-   that case; if not, they need only the status page and release notes
-   changed.
+1. Ship the preview before phase 3's apps land, with apps that install
+   but do not open? The user docs are written for that case. The
+   headless activity on main does not change what users see, because the
+   installer does not ship the framework; shipping it would let apps start
+   and then fail without a window, which is worse than the honest refusal.
 2. Signing certificate for the public installer (R2).
-3. System requirements: no minimum RAM is measured; the docs suggest 8 GB
-   and at least 1 GB of free disk. Confirm or replace with measured values.
+3. System requirements: measured now (R16, [memory.md](../plan/phase4/memory.md)).
+   Proposed minimum 8 GB and recommended 16 GB of RAM, and at least 1 GB
+   of free disk. Confirm, or measure again once apps draw windows.
 4. Issue tracker (R13).
 5. The privacy page promises that anything that sends data in later
    versions will be off until the user turns it on (from 01-product.md
@@ -95,13 +116,18 @@ lists phases 2 and 3 as prerequisites of a preview in which apps run.
 [^p2-2]: [docs/plan/phase2/pkg.md](../plan/phase2/pkg.md) "Goals and status";
     e2e.md step 3 (three packages installed with dex2oat, `oat\x86_64` and
     `oat\arm64`).
-[^p2-3]: [docs/plan/phase3/app-sweep.md](../plan/phase3/app-sweep.md) "First
-    results" ("The headless activity work ... is not on main yet"); e2e.md
-    step 5 (the APK is refused: "framework.jar is not part of this
-    runtime"); [docs/plan/phase2/app-lifecycle.md](../plan/phase2/app-lifecycle.md)
-    "Not done". The framework itself runs in app processes:
-    [docs/plan/phase2/framework-build.md](../plan/phase2/framework-build.md)
-    "Verification" (FrameworkBasics, x64 and arm64 CI run 46241335589).
+[^p2-3]: Merge `f43d40d`;
+    [docs/plan/phase2/headless-activity.md](../plan/phase2/headless-activity.md)
+    "Verified" and "Numbers" (`cargo test -p andruna-sysd --test headless`,
+    `test_apk_activity_reaches_on_resume`: StartPackage to
+    `activity_resumed` 1.4 to 2.9 s cold, 0.5 to 1.1 s with the system
+    server running). Run again for this checklist on main `7327c0c` with
+    the farm's stages of run 46710121175 (2026-12-01, x64: passed; StartPackage to `activity_resumed` 1.7 s cold, 0.73 s with the system server running; and twice more with the memory holds of R16). The test is not
+    in a CI workflow, and the framework stages are not run on ARM64 with
+    it. Not in the installed product: the installer's runtime stages do
+    not include the framework (`.github/workflows/installer.yml`, stages
+    art, angle, gles, input), so an installed sysd refuses the framework
+    entry (e2e.md step 5).
 [^p2-4]: binder.md, libbinder and raw protocol tables (p50 6.7 to 9.9 us
     with spinning, 26.6 to 38.4 us without; "Heavily loaded", before ADR
     0102). Also "Wake-ups, CPU and the spin default (ADR 0102)": four
@@ -110,42 +136,74 @@ lists phases 2 and 3 as prerequisites of a preview in which apps run.
     [docs/spec/05-performance.md](../spec/05-performance.md).
 [^p3-1]: [docs/plan/phase3/hwui.md](../plan/phase3/hwui.md) "Part 3",
     "Verification" (`hwui_scene --window` in an app process; CI run
-    46237004872 on x64 and arm64) and "What is not done" (JNI,
-    Choreographer, cross-process buffers).
-[^p3-2]: [docs/plan/phase3/compositor-in-sysd.md](../plan/phase3/compositor-in-sysd.md)
-    "Tests" (`a_started_app_draws_into_its_task_window`, resize reaches the
-    producer) and "Not done" (framework apps);
-    [docs/plan/phase3/compositor.md](../plan/phase3/compositor.md);
-    ADR 0031.
+    46237004872 on x64 and arm64) and "What is not done";
+    the graphics JNI in libhwui.so (ADR 0076) is what the headless activity
+    uses in `bindApplication`; [docs/plan/phase2/headless-activity.md](../plan/phase2/headless-activity.md)
+    "Next" (the decor view and the window natives).
+[^p3-2]: [docs/plan/phase3/display-config.md](../plan/phase3/display-config.md)
+    "Verification" (`tests/display_events.rs`, `tests/activity.rs`,
+    `framework_configuration_changes_decide_relaunch_or_on_configuration_changed`,
+    `tests/choreographer.rs`; CI framework run 46538349934 on x64 and
+    arm64) and "Not done" (delivery to a live activity);
+    [docs/plan/phase3/compositor-in-sysd.md](../plan/phase3/compositor-in-sysd.md)
+    "Tests"; ADR 0031, 0087, 0088.
 [^p3-3]: [docs/plan/phase3/input-framework.md](../plan/phase3/input-framework.md)
     "Verification" (`tests/input_framework.rs`, `input_services`: Hebrew
-    layout, composition and commit) and "Not done in this round";
-    compositor.md "Not done in this round" (TSF text store, touchpad pinch).
-[^p3-4]: app-sweep.md "First results" (2026-11-29, x64; arm64 not run).
+    layout, composition and commit), "The framework side" (`cargo test -p
+    andruna-app --test run framework_input`: keys, touch, mouse through the
+    framework's `InputEventReceiver`; CLICK and TEXT in widgets not
+    checked) and "Not done in this round"; ADR 0053, 0054.
+[^p3-4]: [docs/plan/phase3/app-sweep.md](../plan/phase3/app-sweep.md)
+    "First results" (2026-11-29, x64, main's runtime before `f43d40d`;
+    arm64 not run).
 [^p4-1]: [installer/README.md](../../installer/README.md); e2e.md "Goals and
     status", "What works end to end" (38 steps, x64 signed) and "In CI on
-    x64 and ARM64" (run 46259222311, unsigned).
+    x64 and ARM64" (run 46259222311, unsigned). Stages:
+    `.github/workflows/installer.yml` (`stages: art,angle,gles,input`).
 [^p4-2]: crates/andruna-launch (`host_failed` in `res/strings.en.txt` and
     `res/strings.he.txt`); app-lifecycle.md "Tests" (`cargo test -p
     andruna-launch`); pkg.md "Uninstall entry"; e2e.md step 5.
 [^p4-3]: pkg.md "Start menu shortcuts" (ADR 0034); e2e.md steps 3, 7 and 8.
 [^p4-4]: [ui/README.md](../../ui/README.md) "Pages"; `dotnet test
     ui/tests/Andruna.Manager.Tests`; e2e.md step 6 (screenshots of library
-    and app page against the installed sysd).
-[^p4-5]: ui/README.md "Notifications" (ADR 0033); crates/andruna-sysd/src/events.rs
-    ("the notification service once it exists").
-[^p4-6]: [docs/plan/phase4/clipboard-and-files.md](../plan/phase4/clipboard-and-files.md)
-    "Verification" (`--test clipboard`, `--test broker`) and "Not done"
-    (ADR 0073).
+    and app page against the installed sysd); data protection status:
+    [docs/plan/phase4/keystore.md](../plan/phase4/keystore.md) "Done".
+[^p4-5]: Merge `2a85b1e`; ui/README.md "Notifications" (ADR 0033);
+    [ADR 0096](../decisions/0096-notification-service.md) (the service,
+    toasts; `crates/andruna-sysd/tests/notification.rs`: the test APK
+    creates a channel and posts a notification with a PNG icon and a
+    content intent, every field of sysd's NotificationPosted checked;
+    passed locally on 2026-12-01 with the framework of farm run
+    46700613128, 1.4 s from start to the event), ADR 0097 (pending
+    intents). Not run again for this checklist.
+[^p4-6]: Merge `a55b96d`;
+    [docs/plan/phase4/clipboard-and-files.md](../plan/phase4/clipboard-and-files.md)
+    "The Java side" and "Verification" (`--test clipboard`, `--test
+    broker`, `python java/services/build.py --test`, the system server with
+    sysd in `--test clipboard_files`: `broker_connected`) and "Not done";
+    ADR 0073, 0089, 0090. From an app: `cargo test -p andruna-sysd --test clipboard_files`
+    (`copy_paste_and_open_a_document_from_an_app`) passed on main
+    `7327c0c` (2026-12-01, x64, local, an unlocked desktop, the stages of
+    R16): the activity reached `onResume` (8.2 s cold), copied Hebrew text
+    with ClipboardManager and read it back through the Windows clipboard,
+    asked for a document with ACTION_OPEN_DOCUMENT, got its content URI in
+    `onActivityResult` (answered through sysd's dialog queue as the manager
+    would) and read the document's Hebrew text through the ContentResolver.
+    The app has no window, so the test gives it the clipboard focus (a
+    stand-in for its window having the focus). Not in CI, not on ARM64,
+    not in the installed product (no framework in the installer).
 [^p4-7]: clipboard-and-files.md "Verification" (`--test documents`,
-    `RealSysdPickerTests`, `WindowsFileDialogTests`) and "Not done"
-    (ADR 0074).
+    `RealSysdPickerTests`, `WindowsFileDialogTests`, `uri_grants`) and
+    "Not done" (document queries need the `CursorWindow` natives); ADR
+    0074, 0090. From an app: as in [^p4-6].
 [^p4-8]: crates/andruna-sysd/src/appcontainer/mod.rs (module docs: "nothing
     falls back to running outside the container"; `capabilities_for`);
     app-lifecycle.md "What runs" (token SID checked); e2e.md step 5 on x64
     and ARM64; [docs/spec/04-security.md](../spec/04-security.md);
-    ADR 0007, 0035, 0036. Brokered camera, microphone and location wait
-    for phase 6.
+    ADR 0007, 0035, 0036. Network: merge `7327c0c`, ADR 0100 and 0101,
+    `crates/andruna-sysd/tests/appcontainer_network.rs` (probes through
+    lx in real package containers). Brokered camera, microphone and
+    location wait for phase 6.
 [^p4-9]: ui/README.md "Crash dialog" and "Diagnostics" (ADR 0070);
     app-lifecycle.md (AppCrashed event); [docs/plan/phase4/symbols.md](../plan/phase4/symbols.md)
     (crash frames, `cargo xtask symbolize` reads a problem report).
@@ -153,6 +211,11 @@ lists phases 2 and 3 as prerequisites of a preview in which apps run.
     (ADR 0069, 0070); [docs/plan/spike-results/S7.md](../plan/spike-results/S7.md)
     (ADR 0035, 0036; arm64 not run in S7 itself, AppContainer start on
     ARM64 shown by e2e.md in CI).
+[^p4-12]: Merges `a8ef498` and `a033238`;
+    [docs/plan/phase4/keystore.md](../plan/phase4/keystore.md) "Done"
+    (`crates/andruna-keystore` tests, `tests/tpm.rs` on Intel PTT,
+    `crates/andruna-sysd/tests/keystore.rs`, `tests/remove.rs`) and "What
+    the Java service needs (not on main yet)"; ADR 0091, 0092.
 [^r1]: e2e.md "Sizes" (final signed two-architecture installer 184.4 MiB)
     and "What works end to end" (signatures of 10 binaries checked, x64);
     installer/README.md "Signing".
@@ -165,7 +228,10 @@ lists phases 2 and 3 as prerequisites of a preview in which apps run.
     artifact `symbols`).
 [^r5]: e2e.md "In CI on x64 and ARM64".
 [^r6]: docs/spec/04-security.md "Honest limits, stated to users";
-    [docs/user/en/permissions-and-isolation.md](../user/en/permissions-and-isolation.md).
+    [docs/user/en/permissions-and-isolation.md](../user/en/permissions-and-isolation.md);
+    [docs/user/en/privacy.md](../user/en/privacy.md) "What network access
+    apps get" and "App keys and app data on your disk" (merges `a8ef498`,
+    `7327c0c`).
 [^r7]: [docs/user/en/README.md](../user/en/README.md),
     [docs/user/he/README.md](../user/he/README.md); every page cites its
     sources in hidden comments.
@@ -183,3 +249,7 @@ lists phases 2 and 3 as prerequisites of a preview in which apps run.
 [^r14]: [CLA.md](../../CLA.md) ("Status: draft"); [LICENSING.md](../../LICENSING.md).
 [^r15]: [docs/plan/phase1/README.md](../plan/phase1/README.md) "Status";
     [docs/plan/roadmap.md](../plan/roadmap.md) (phase 1 active).
+[^r16]: [docs/plan/phase4/memory.md](../plan/phase4/memory.md) (the
+    headless test with `ANDRUNA_MEMORY_HOLD_SECS`, sampled from outside;
+    the app shows no window, so graphics memory is not in it);
+    docs/user/en/requirements.md.
