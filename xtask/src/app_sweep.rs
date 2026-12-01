@@ -1423,8 +1423,14 @@ mod imp {
 
     use crate::util;
 
-    /// The sysd instance the sweep runs (its own pipe and mutex).
-    const INSTANCE: &str = "app-sweep";
+    /// The sysd instance the sweep runs (its own pipe and mutex): one per
+    /// data root, so sweeps of other worktrees do not meet.
+    fn instance(root: &Path) -> String {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        root.hash(&mut h);
+        format!("app-sweep-{:08x}", h.finish() as u32)
+    }
     /// The system server's package in sysd's log (ADR 0051).
     const SYSTEM_PACKAGE: &str = "android";
 
@@ -1438,14 +1444,15 @@ mod imp {
     impl Sysd {
         fn start(runtime: &Path, root: &Path) -> Result<Self> {
             let exe = runtime.join("andruna-sysd.exe");
-            let endpoint = Endpoint::for_current_user(INSTANCE)?;
+            let instance = instance(root);
+            let endpoint = Endpoint::for_current_user(&instance)?;
             if Client::connect(&endpoint, Duration::from_millis(200)).is_ok() {
                 return Err(Error::msg(format!(
-                    "a sysd already serves the `{INSTANCE}` instance; end it first (a stale andruna-sysd process)"
+                    "a sysd already serves the `{instance}` instance; end it first (a stale andruna-sysd process)"
                 )));
             }
             let child = Command::new(&exe)
-                .args(["--instance", INSTANCE, "--root"])
+                .args(["--instance", instance.as_str(), "--root"])
                 .arg(root)
                 .args(["--idle-timeout-ms", "3600000"])
                 // The apps' lifecycle records (andruna-linker writes the
@@ -1935,48 +1942,231 @@ mod imp {
         f.best.map(|(h, _)| h)
     }
 
-    /// The smoke input of the interact stage, through the window's input
-    /// path (window messages, as Windows delivers a click and typing): a
-    /// click in the middle of the client area, then the text "andruna"
-    /// typed. Returns what was sent.
+    /// The task window's client area as pixels (PrintWindow with the
+    /// window's full content, which includes its swap chain), or None when
+    /// Windows gives nothing (all black: the content is not captured).
+    fn window_pixels(sysd_pid: u32) -> Option<Vec<u8>> {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::Graphics::Gdi::{
+            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC,
+            DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject,
+        };
+        use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+        use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+        const PW_CLIENTONLY: u32 = 1;
+        const PW_RENDERFULLCONTENT: u32 = 2;
+        let h = task_window(sysd_pid)?;
+        let mut r = RECT::default();
+        // SAFETY: GDI calls on a live window with locals as out parameters;
+        // every object made here is released before returning.
+        unsafe {
+            GetClientRect(h, &mut r).ok()?;
+            let (w, ht) = (r.right - r.left, r.bottom - r.top);
+            if w <= 0 || ht <= 0 {
+                return None;
+            }
+            let wdc = GetDC(Some(h));
+            let mdc = CreateCompatibleDC(Some(wdc));
+            let bmp = CreateCompatibleBitmap(wdc, w, ht);
+            let old = SelectObject(mdc, bmp.into());
+            let ok = PrintWindow(
+                h,
+                mdc,
+                PRINT_WINDOW_FLAGS(PW_CLIENTONLY | PW_RENDERFULLCONTENT),
+            )
+            .as_bool();
+            let mut info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -ht,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut px = vec![0u8; (w * ht * 4) as usize];
+            let lines = GetDIBits(
+                mdc,
+                bmp,
+                0,
+                ht as u32,
+                Some(px.as_mut_ptr().cast()),
+                &mut info,
+                DIB_RGB_COLORS,
+            );
+            SelectObject(mdc, old);
+            let _ = DeleteObject(bmp.into());
+            let _ = DeleteDC(mdc);
+            ReleaseDC(Some(h), wdc);
+            if !ok || lines == 0 || px.chunks(4).all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0) {
+                return None;
+            }
+            Some(px)
+        }
+    }
+
+    /// The smoke input of the interact stage, through Windows' input stack
+    /// to the task window: a tap in the middle of the window with a
+    /// synthetic touch screen (only when Windows puts the task window under
+    /// that point; the harness never touches another window), then the
+    /// text "andruna" as the characters a keyboard produces (`WM_CHAR`,
+    /// which the window turns into text input). Returns what was done.
     fn input_smoke(sysd_pid: u32) -> std::result::Result<String, String> {
-        use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
-        use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, PostMessageW};
-        const WM_LBUTTONDOWN: u32 = 0x201;
-        const WM_LBUTTONUP: u32 = 0x202;
-        const WM_MOUSEMOVE: u32 = 0x200;
+        use windows::Win32::Foundation::{LPARAM, POINT, RECT, WPARAM};
+        use windows::Win32::Graphics::Gdi::ClientToScreen;
+        use windows::Win32::UI::Controls::{
+            CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, POINTER_FEEDBACK_NONE,
+            POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
+        };
+        use windows::Win32::UI::Input::Pointer::*;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GA_ROOT, GetAncestor, GetClientRect, PT_TOUCH, PostMessageW, SetForegroundWindow,
+            TOUCH_MASK_CONTACTAREA, TOUCH_MASK_PRESSURE, WindowFromPoint,
+        };
         const WM_CHAR: u32 = 0x102;
-        const MK_LBUTTON: usize = 1;
         let Some(h) = task_window(sysd_pid) else {
             return Err("no visible task window of sysd".into());
         };
         let mut r = RECT::default();
         // SAFETY: `h` is a live window of sysd; `r` is a valid local.
         unsafe { GetClientRect(h, &mut r) }.map_err(|e| e.to_string())?;
-        let (x, y) = ((r.right - r.left) / 2, (r.bottom - r.top) / 2);
-        let pos = LPARAM((((y as u32) << 16) | (x as u32 & 0xffff)) as isize);
-        let post = |msg: u32, w: usize, l: LPARAM| {
-            // SAFETY: posting to a window of another process of this user;
-            // the parameters are plain values.
-            unsafe { PostMessageW(Some(h), msg, WPARAM(w), l) }.map_err(|e| e.to_string())
+        let mut pt = POINT {
+            x: (r.right - r.left) / 2,
+            y: (r.bottom - r.top) / 2,
         };
-        post(WM_MOUSEMOVE, 0, pos)?;
-        post(WM_LBUTTONDOWN, MK_LBUTTON, pos)?;
-        std::thread::sleep(Duration::from_millis(120));
-        post(WM_LBUTTONUP, 0, pos)?;
+        let mut done = vec![];
+        let before = window_pixels(sysd_pid);
+        // SAFETY: `pt` is a valid local; `h` a live window.
+        let under = unsafe {
+            let _ = ClientToScreen(h, &mut pt);
+            // Windows lets the process that sent the last input event bring
+            // a window to the front: F24 (bound to nothing) down and up.
+            {
+                use windows::Win32::UI::Input::KeyboardAndMouse::{
+                    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_F24,
+                };
+                let key = |flags| INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: VK_F24,
+                            dwFlags: flags,
+                            ..Default::default()
+                        },
+                    },
+                };
+                let _ = SendInput(
+                    &[key(Default::default()), key(KEYEVENTF_KEYUP)],
+                    size_of::<INPUT>() as i32,
+                );
+            }
+            let _ = SetForegroundWindow(h);
+            std::thread::sleep(Duration::from_millis(300));
+            GetAncestor(WindowFromPoint(pt), GA_ROOT)
+        };
+        if under == h {
+            // SAFETY: no pointers; the device is destroyed below.
+            match unsafe { CreateSyntheticPointerDevice(PT_TOUCH, 1, POINTER_FEEDBACK_NONE) } {
+                Err(e) => done.push(format!("no tap (synthetic touch unavailable: {e})")),
+                Ok(dev) => {
+                    let frame = |flags: POINTER_FLAGS, at: POINT| {
+                        let touch = POINTER_TOUCH_INFO {
+                            pointerInfo: POINTER_INFO {
+                                pointerType: PT_TOUCH,
+                                pointerId: 1,
+                                pointerFlags: flags,
+                                ptPixelLocation: at,
+                                ..Default::default()
+                            },
+                            touchMask: TOUCH_MASK_CONTACTAREA | TOUCH_MASK_PRESSURE,
+                            rcContact: RECT {
+                                left: at.x - 4,
+                                top: at.y - 4,
+                                right: at.x + 4,
+                                bottom: at.y + 4,
+                            },
+                            pressure: 512,
+                            ..Default::default()
+                        };
+                        let info = POINTER_TYPE_INFO {
+                            r#type: PT_TOUCH,
+                            Anonymous: POINTER_TYPE_INFO_0 { touchInfo: touch },
+                        };
+                        // SAFETY: a live device and one initialized entry.
+                        unsafe { InjectSyntheticPointerInput(dev, &[info]) }
+                    };
+                    let down = POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+                    let moving =
+                        POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+                    // A tap in the middle, then a stroke across the lower
+                    // middle (what a drawing app draws, a list scrolls).
+                    let w = r.right - r.left;
+                    let y = (r.bottom - r.top) / 8;
+                    let at = |dx: i32| POINT {
+                        x: pt.x + dx,
+                        y: pt.y + y,
+                    };
+                    let tapped = frame(down, pt)
+                        .and_then(|_| {
+                            std::thread::sleep(Duration::from_millis(80));
+                            frame(POINTER_FLAG_UP, pt)
+                        })
+                        .and_then(|_| {
+                            std::thread::sleep(Duration::from_millis(600));
+                            frame(down, at(-w / 5))?;
+                            for i in 1..=10 {
+                                std::thread::sleep(Duration::from_millis(16));
+                                frame(moving, at(-w / 5 + i * w / 25))?;
+                            }
+                            frame(POINTER_FLAG_UP, at(w / 5))
+                        });
+                    // SAFETY: created above, destroyed once.
+                    unsafe { DestroySyntheticPointerDevice(dev) };
+                    match tapped {
+                        Ok(()) => done.push(format!(
+                            "tapped the window's middle and drew a stroke below it ({}x{} client)",
+                            r.right - r.left,
+                            r.bottom - r.top
+                        )),
+                        Err(e) => done.push(format!("no tap (injection refused: {e})")),
+                    }
+                }
+            }
+        } else {
+            done.push("no tap (the task window is not under its middle: not in front)".into());
+        }
         std::thread::sleep(Duration::from_millis(800));
         let text = "andruna";
         for c in text.chars() {
-            post(WM_CHAR, c as usize, LPARAM(1))?;
+            // SAFETY: posting to a window of another process of this user;
+            // plain values.
+            unsafe { PostMessageW(Some(h), WM_CHAR, WPARAM(c as usize), LPARAM(1)) }
+                .map_err(|e| e.to_string())?;
             std::thread::sleep(Duration::from_millis(40));
         }
-        Ok(format!(
-            "clicked at the window's center ({x},{y} of {}x{}) and typed \"{text}\"",
-            r.right - r.left,
-            r.bottom - r.top
-        ))
+        done.push(format!("typed \"{text}\""));
+        std::thread::sleep(Duration::from_millis(1500));
+        let after = window_pixels(sysd_pid);
+        done.push(match (before, after) {
+            (Some(b), Some(a)) if a != b => {
+                let changed = a
+                    .chunks(4)
+                    .zip(b.chunks(4))
+                    .filter(|(x, y)| x[..3] != y[..3])
+                    .count();
+                format!(
+                    "the window's content changed ({changed} of {} pixels)",
+                    a.len() / 4
+                )
+            }
+            (Some(_), Some(_)) => "the window's content did not change".into(),
+            _ => "the window's content could not be captured".into(),
+        });
+        Ok(done.join(", "))
     }
-
     /// The interacted step: the input was delivered and the app is still
     /// alive; whether it drew again after the input is in the detail
     /// (sysd's task_frames).
@@ -1998,17 +2188,9 @@ mod imp {
             Some((_, Err(e))) => r.set("interacted", Status::Failed, e.clone()),
             Some((at, Ok(what))) => {
                 let ended = o.exited.is_some() || o.crashed.is_some() || o.java_crash.is_some();
-                let redrew = o
-                    .lines
-                    .iter()
-                    .any(|l| l.event() == "task_frames" && l.time_ms().is_some_and(|t| t > *at));
+                let _ = at;
                 let detail = format!(
-                    "{what}; {}; {}",
-                    if redrew {
-                        "the app drew again after the input"
-                    } else {
-                        "no new frame after the input"
-                    },
+                    "{what}; {}",
                     if ended {
                         "the app ended after the input"
                     } else {
