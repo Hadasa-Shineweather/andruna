@@ -277,6 +277,25 @@ impl Supervisor {
             )
             .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?,
         );
+        // The launched activity's window attributes go to its task window;
+        // the system server gets the window's monitor and configuration
+        // back before it launches the activity (ADR 0088).
+        let me = Arc::downgrade(self);
+        let srv = Arc::downgrade(&server);
+        server.set_activity_handler(Box::new(move |package, spec| {
+            let sup = me.upgrade()?;
+            let layout = sup
+                .windows
+                .set_activity(package, spec)
+                .inspect_err(|e| warn!("activity_window_failed", package = package, error = e))
+                .ok()
+                .flatten()?;
+            if let (Some((_, Some(d))), Some(s)) = (sup.windows.task_state(package), srv.upgrade())
+            {
+                let _ = s.task_changed(package, &crate::wm::TaskChange::Display(d));
+            }
+            Some(layout)
+        }));
         let lines = server.clone();
         let t = Instant::now();
         let fs = FrameworkStart {
@@ -335,11 +354,22 @@ impl Supervisor {
         &self.windows
     }
 
-    /// Closing a task window stops its app.
+    /// Closing a task window stops its app; its configuration and display
+    /// changes go to the system server (ADR 0088).
     fn wire_close(self: &Arc<Self>) {
         if self.close_wired.swap(true, Ordering::SeqCst) {
             return;
         }
+        let me = Arc::downgrade(self);
+        self.windows
+            .set_task_handler(Box::new(move |package: &str, change| {
+                let Some(sup) = me.upgrade() else { return };
+                if let Some(s) = sup.system_server()
+                    && let Err(e) = s.task_changed(package, &change)
+                {
+                    warn!("task_change_lost", package = package, error = e);
+                }
+            }));
         let me = Arc::downgrade(self);
         self.windows
             .set_close_handler(Box::new(move |package: &str, pid: Option<u32>| {

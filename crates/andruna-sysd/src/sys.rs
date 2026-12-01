@@ -536,7 +536,10 @@ pub fn primary_display() -> io::Result<(u32, u32, u32, u32)> {
         DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, MONITOR_DEFAULTTOPRIMARY,
         MonitorFromPoint,
     };
-    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use windows::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
+        SetThreadDpiAwarenessContext,
+    };
     let mut mode = DEVMODEW {
         dmSize: std::mem::size_of::<DEVMODEW>() as u16,
         ..Default::default()
@@ -549,10 +552,18 @@ pub fn primary_display() -> io::Result<(u32, u32, u32, u32)> {
     }
     let (mut dx, mut dy) = (96u32, 96u32);
     // SAFETY: MonitorFromPoint takes a value and returns a handle that
-    // needs no release; GetDpiForMonitor writes the two integers.
+    // needs no release; GetDpiForMonitor writes the two integers. The
+    // thread is per-monitor DPI aware for the call (sysd's manifest is
+    // not), else Windows reports 96 for every monitor; the previous
+    // awareness is restored.
     let r = unsafe {
+        let old = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let m = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy)
+        let r = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        if !old.is_invalid() {
+            SetThreadDpiAwarenessContext(old);
+        }
+        r
     };
     if r.is_err() {
         dx = 96;

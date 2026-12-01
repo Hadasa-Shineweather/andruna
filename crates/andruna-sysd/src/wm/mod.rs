@@ -100,12 +100,38 @@ impl OpenedTask {
 /// Called when the user closes a task window: (package, app process id).
 pub type CloseHandler = Box<dyn Fn(&str, Option<u32>) + Send + Sync>;
 
+/// What changed about a package's task window, for the framework's
+/// services (ADR 0088).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TaskChange {
+    /// The window's configuration: the first one (`changes` 0) or a change
+    /// (`ActivityInfo.CONFIG_*` bits).
+    Configuration { layout: WindowLayout, changes: u32 },
+    /// The window is on another monitor (or its first one).
+    Display(TaskDisplay),
+}
+
+/// The monitor a task window is on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TaskDisplay {
+    pub width: u32,
+    pub height: u32,
+    /// Effective DPI (96 at 100%).
+    pub dpi: u32,
+    /// Refresh rate in Hz.
+    pub refresh_hz: f32,
+}
+
+/// Called with each [`TaskChange`] of a package's task window.
+pub type TaskHandler = Box<dyn Fn(&str, TaskChange) + Send + Sync>;
+
 #[derive(Debug)]
 struct Task {
     package: String,
     pid: Option<u32>,
     surface: Option<SurfaceId>,
     layout: Option<WindowLayout>,
+    display: Option<TaskDisplay>,
     opened: Instant,
     first_frame: Option<Instant>,
 }
@@ -124,6 +150,7 @@ pub struct WindowManager {
     state: Mutex<State>,
     changed: Condvar,
     on_close: Mutex<Option<Arc<CloseHandler>>>,
+    on_task: Mutex<Option<Arc<TaskHandler>>>,
     input: Mutex<Option<Arc<crate::input::InputServices>>>,
 }
 
@@ -140,6 +167,7 @@ impl WindowManager {
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
             on_close: Mutex::new(None),
+            on_task: Mutex::new(None),
             input: Mutex::new(None),
         })
     }
@@ -157,6 +185,55 @@ impl WindowManager {
     /// in any case).
     pub fn set_close_handler(&self, h: CloseHandler) {
         *self.on_close.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(h));
+    }
+
+    /// Who hears about task windows' configurations and displays (the
+    /// system server, ADR 0088).
+    pub fn set_task_handler(&self, h: TaskHandler) {
+        *self.on_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(h));
+    }
+
+    fn task_changed(&self, package: &str, change: TaskChange) {
+        let h = self
+            .on_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(h) = h {
+            h(package, change);
+        }
+    }
+
+    /// The latest configuration and display of `package`'s task window.
+    pub fn task_state(&self, package: &str) -> Option<(Option<WindowLayout>, Option<TaskDisplay>)> {
+        self.state()
+            .tasks
+            .values()
+            .find(|t| t.package == package)
+            .map(|t| (t.layout, t.display))
+    }
+
+    /// The activity of `package`'s task window as its manifest declares it
+    /// (the system server parsed it, ADR 0088): applied to the window
+    /// (size compatibility for a non-resizable activity, minimum size),
+    /// then the window's configuration afterwards. `Ok(None)` when the
+    /// package has no task window.
+    pub fn set_activity(
+        self: &Arc<Self>,
+        package: &str,
+        activity: andruna_compositor::config::ActivitySpec,
+    ) -> io::Result<Option<WindowLayout>> {
+        let Some(window) = self.window_of(package) else {
+            return Ok(None);
+        };
+        let c = self.compositor()?;
+        c.set_activity(window, activity)?;
+        // Commands run in order: this layout follows the new activity.
+        let layout = c.layout(window)?;
+        if let (Some(l), Some(t)) = (layout, self.state().tasks.get_mut(&window)) {
+            t.layout = Some(l);
+        }
+        Ok(layout)
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -233,6 +310,7 @@ impl WindowManager {
                 pid: None,
                 surface: None,
                 layout,
+                display: None,
                 opened: t,
                 first_frame: None,
             },
@@ -420,18 +498,52 @@ impl WindowManager {
                 layout,
                 changes,
             } => {
-                let surface = {
+                let (surface, package) = {
                     let mut g = self.state();
                     let Some(t) = g.tasks.get_mut(&window) else {
                         return;
                     };
                     t.layout = Some(layout);
-                    t.surface
+                    (t.surface, t.package.clone())
                 };
                 if let (Some(sid), true, Some(c)) = (surface, changes != 0, self.running()) {
                     let r = content_rect(&layout);
                     let _ = c.resize_surface(window, sid, r.width() as u32, r.height() as u32);
                 }
+                self.task_changed(&package, TaskChange::Configuration { layout, changes });
+            }
+            Event::Display {
+                window,
+                dpi,
+                size,
+                refresh_period_ns,
+                ..
+            } => {
+                let d = TaskDisplay {
+                    width: size.width.max(1) as u32,
+                    height: size.height.max(1) as u32,
+                    dpi,
+                    refresh_hz: refresh_period_ns
+                        .filter(|p| *p > 0)
+                        .map_or(60.0, |p| (1e9 / p as f64) as f32),
+                };
+                let package = {
+                    let mut g = self.state();
+                    let Some(t) = g.tasks.get_mut(&window) else {
+                        return;
+                    };
+                    t.display = Some(d);
+                    t.package.clone()
+                };
+                info!(
+                    "task_display",
+                    package = package,
+                    width = d.width,
+                    height = d.height,
+                    dpi = d.dpi,
+                    hz = format!("{:.2}", d.refresh_hz)
+                );
+                self.task_changed(&package, TaskChange::Display(d));
             }
             Event::SurfacePresented {
                 window,

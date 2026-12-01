@@ -28,6 +28,7 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod display;
 pub mod fonts;
 pub mod framework;
 pub mod host;
@@ -676,6 +677,9 @@ pub fn execute(plan: Plan) -> Result<std::convert::Infallible, String> {
     // `__andruna_gles_resolve` for the guest GLES stubs, before the linker
     // binds any guest library.
     andruna_gles::register();
+    // `__andruna_display_events_open` for the framework's
+    // DisplayEventReceiver (ADR 0087).
+    display::register();
     let _ = andruna_lx::fs::set_cwd("/data/local/tmp");
     let config = andruna_linker::Config {
         search: plan.search,
@@ -696,6 +700,11 @@ const SURFACE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 static COMPOSITOR: std::sync::OnceLock<andruna_compositor::producer::Connection> =
     std::sync::OnceLock::new();
+
+/// The window channel, when the process has one (`--compositor`).
+pub(crate) fn compositor_connection() -> Option<&'static andruna_compositor::producer::Connection> {
+    COMPOSITOR.get()
+}
 
 /// Opens the window channel given with `--compositor` (inherited handles)
 /// and makes the compositor's surfaces the guest's windows.

@@ -430,3 +430,57 @@ fn framework_basics_ahead_of_time_with_the_framework_boot_image() {
         "Handler.dispatchMessage runs from {code}"
     );
 }
+
+/// A framework test program of `tests/framework/build.py` (next to
+/// `frameworkbasics.dex`) and the ART root, or None (skipped).
+fn framework_program(dex: &str) -> Option<(PathBuf, PathBuf)> {
+    let (root, basics) = framework_inputs()?;
+    let d = basics.with_file_name(dex);
+    if d.is_file() {
+        return Some((root, d));
+    }
+    if std::env::var_os("ANDRUNA_REQUIRE_FRAMEWORK").is_some() {
+        panic!("{} is missing; run tests/framework/build.py", d.display());
+    }
+    eprintln!("skipped: {} is not built", d.display());
+    None
+}
+
+/// The system server's configuration change decisions (ADR 0088) on the
+/// framework's Configuration, ActivityInfo and SizeConfigurationBuckets.
+#[test]
+fn framework_configuration_changes_decide_relaunch_or_on_configuration_changed() {
+    let Some((root, dex)) = framework_program("configchangescheck.dex") else {
+        return;
+    };
+    let data = scratch("config-changes");
+    let d = dex.display().to_string();
+    let pipe = format!(
+        r"\\.\pipe\andruna-app-config-changes-test-{}",
+        std::process::id()
+    );
+    let _broker = andruna_binder::host::Server::start(&pipe, Box::new(|_pid| Some(10_000)))
+        .expect("binder broker");
+    let o = app_env(
+        &root,
+        &data,
+        &["--framework", "--classpath", &d, "ConfigChangesCheck"],
+        &[("ANDRUNA_BINDER_PIPE", &pipe)],
+    );
+    for check in [
+        "task configuration over the display's",
+        "same configuration: nothing",
+        "window moved: new configuration, no relaunch",
+        "resized to portrait without configChanges: relaunch",
+        "resized to portrait with configChanges: onConfigurationChanged",
+        "size change within the app's buckets: no relaunch",
+        "size change across the app's buckets: relaunch",
+        "monitor with another density: relaunch for density",
+        "monitor with another density, configChanges density: onConfigurationChanged",
+        "non-resizable activity in its fixed size: no relaunch",
+    ] {
+        assert!(o.stdout.contains(&format!("PASS {check}")), "{check}");
+    }
+    assert!(o.stdout.contains("ALL PASSED"));
+    assert_eq!(o.code, 0);
+}

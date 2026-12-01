@@ -130,6 +130,9 @@ string(APPEND _reg "        REG_JNI(register_com_android_internal_os_RuntimeInit
 string(APPEND _reg "        REG_JNI(register_com_android_internal_os_ZygoteInit_nativeZygoteInit),\n")
 # android.graphics, from libhwui.so (aosp/guest/graphics/graphics_jni_loader.cpp).
 string(APPEND _reg "        REG_JNI(register_android_graphics_from_hwui),\n")
+# android.view.DisplayEventReceiver on the compositor's display events
+# (aosp/guest/view/display_event_receiver.cpp, ADR 0087).
+string(APPEND _reg "        REG_JNI(register_android_view_DisplayEventReceiver),\n")
 list(LENGTH ANDRUNA_FRAMEWORK_JNI _n)
 math(EXPR _last "${_n} - 1")
 foreach(i RANGE 0 ${_last} 2)
@@ -177,7 +180,10 @@ add_library(libandroid_runtime_jni STATIC
   "${AOSP}/frameworks/native/libs/graphicsenv/FeatureOverrides.cpp"
   "${AOSP}/frameworks/native/libs/graphicsenv/GpuStatsInfo.cpp"
   "${AOSP}/frameworks/native/libs/graphicsenv/GraphicsEnv.cpp"
-  "${AOSP}/frameworks/native/libs/graphicsenv/IGpuService.cpp")
+  "${AOSP}/frameworks/native/libs/graphicsenv/IGpuService.cpp"
+  # Andruna: DisplayEventReceiver's natives on the compositor's display
+  # event channel instead of libgui's SurfaceFlinger connection (ADR 0087).
+  "${CMAKE_CURRENT_LIST_DIR}/../guest/view/display_event_receiver.cpp")
 set_source_files_properties("${_jni}/AndroidRuntime.cpp" PROPERTIES COMPILE_OPTIONS
   "-include;${CMAKE_CURRENT_LIST_DIR}/../guest/graphics/graphics_jni_loader.h;-include;${_aj}/andruna_jni.h")
 aconfig_cc_library(android_core_jni_flags_lib "${_jni}/flags.aconfig")

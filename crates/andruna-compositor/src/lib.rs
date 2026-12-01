@@ -10,7 +10,9 @@
 //!   machines), key character maps from Windows layouts.
 //! - [`surface`]: the producer side of a surface, the interface the GLES
 //!   track builds `ANativeWindow` on.
-//! - [`vsync`]: vsync events from the compositor clock.
+//! - [`vsync`]: vsync events from the compositor clock;
+//!   [`display_event`]: the same as Android's display event records on a
+//!   channel per `DisplayEventReceiver` (ADR 0087).
 //! - [`wire`] and [`channel`]: the input message format and transport to
 //!   app processes until Binder's `InputChannel`.
 //! - [`producer`]: the app process's end of a window channel (surfaces
@@ -24,6 +26,7 @@ pub mod channel;
 pub mod clock;
 pub mod compositor;
 pub mod config;
+pub mod display_event;
 pub mod geom;
 pub mod input;
 pub mod input_channel;

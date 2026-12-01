@@ -75,6 +75,10 @@ struct State {
     input: Option<InputHandler>,
     /// The window's `InputChannel` end (ADR 0053), until taken.
     input_channel: Option<std::os::windows::io::OwnedHandle>,
+    /// Display event connections the compositor answered, by request
+    /// (`None`: refused), until taken.
+    display_events: HashMap<u32, Option<std::os::windows::io::OwnedHandle>>,
+    next_request: u32,
     /// The channel failed (corrupted or closed); nothing more arrives.
     broken: bool,
 }
@@ -160,8 +164,23 @@ impl Inner {
                 // A later channel replaces an earlier one (closing it).
                 self.lock().input_channel = Some(h);
             }
+            Message::Surface(SurfaceMessage::DisplayEvents { request, handle }) => {
+                let h = (handle != 0).then(|| {
+                    // SAFETY: the compositor duplicated this handle into
+                    // this process for us; nothing else owns it.
+                    unsafe {
+                        std::os::windows::io::FromRawHandle::from_raw_handle(
+                            handle as usize as *mut _,
+                        )
+                    }
+                });
+                self.lock().display_events.insert(request, h);
+            }
             // Sent by apps, not to them.
-            Message::Surface(SurfaceMessage::Presented { .. }) | Message::Finished { .. } => {}
+            Message::Surface(
+                SurfaceMessage::Presented { .. } | SurfaceMessage::OpenDisplayEvents { .. },
+            )
+            | Message::Finished { .. } => {}
             Message::Event { seq, event } => {
                 let handled = self.lock().input.as_mut().is_some_and(|h| h(&event));
                 let _ = self.send(&Message::Finished {
@@ -208,6 +227,8 @@ impl Connection {
                 configs: 0,
                 input: None,
                 input_channel: None,
+                display_events: HashMap::new(),
+                next_request: 1,
                 broken: false,
             }),
             changed: Condvar::new(),
@@ -296,6 +317,47 @@ impl Connection {
         loop {
             if let Some(h) = st.input_channel.take() {
                 return Some(h);
+            }
+            let left = end.checked_duration_since(Instant::now())?;
+            if st.broken {
+                return None;
+            }
+            st = self
+                .inner
+                .changed
+                .wait_timeout(st, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    /// A new display event connection for a `DisplayEventReceiver` (ADR
+    /// 0087): asks the compositor and waits up to `timeout` for its end.
+    /// The caller owns the handle: in a guest process it becomes a socket
+    /// descriptor (`andruna_lx::hostsock::adopt_handle`) from which the
+    /// framework reads libgui's display event records
+    /// ([`crate::display_event`]). `None` when the compositor refused or
+    /// did not answer.
+    pub fn open_display_events(
+        &self,
+        timeout: Duration,
+    ) -> Option<std::os::windows::io::OwnedHandle> {
+        let request = {
+            let mut st = self.inner.lock();
+            let r = st.next_request;
+            st.next_request = st.next_request.wrapping_add(1).max(1);
+            r
+        };
+        self.inner
+            .send(&Message::Surface(SurfaceMessage::OpenDisplayEvents {
+                request,
+            }))
+            .ok()?;
+        let end = Instant::now() + timeout;
+        let mut st = self.inner.lock();
+        loop {
+            if let Some(h) = st.display_events.remove(&request) {
+                return h;
             }
             let left = end.checked_duration_since(Instant::now())?;
             if st.broken {
