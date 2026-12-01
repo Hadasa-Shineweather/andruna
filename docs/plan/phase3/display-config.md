@@ -96,6 +96,7 @@ libhwui.so for DisplayManagerGlobal's ColorSpace):
 | This machine, 120 Hz panel, first run (2026-12-01) | 240 vsyncs, frame interval 8.333 ms (from the records), median frame time interval 8.333 ms, min 8.333 ms; mean 16.4 ms with stalls up to 267 ms; 4 frame timelines, ids increasing |
 | Same, three later runs, the desktop's compositor clock itself measuring 29.9 / 61.8 / 36.5 ms per tick (memory under 2 GB free, other builds running) | frame interval 8.333 ms; median 25.0 / 16.7 / 8.3 ms (whole periods, following the clock) |
 | CI x64 and arm64 (windows-latest, windows-11-arm, WARP, 64 Hz virtual display; clock measured 21.0 and 23.7 ms) | 240 vsyncs, frame interval 15.625 ms, median 31.25 ms, min 15.62 ms, ids increasing, 4 timelines; the assertion then required one period, the test now compares with the clock as above |
+| CI framework run 46538349934 (2026-12-01), x64 | passed: frame interval 15.625 ms, median 15.625 ms, mean 21.2 ms, min 15.61 ms over 240 frames (clock measured 23.2 ms); the configuration decisions passed on x64 and arm64 |
 
 The display event path itself (Rust, `tests/display_events.rs`) gave 120
 of 120 intervals of one period on this machine on 2026-11-29, and on the
@@ -114,9 +115,7 @@ CI arm64 runner (15.625 ms period) 48 intervals of one period, 65 of two,
   `DisplayEventReceiver` still asks for SurfaceFlinger; a libgui patch
   onto the same host function and records (ADR 0087).
 - Choreographer in CI depends on the runner's compositor clock; the test
-  reports "skipped" where it does not tick. The latest commits (the clock
-  comparison, `set_app_process`) were not run in CI: GitHub Actions did
-  not start jobs (account billing) on 2026-12-01.
+  reports "skipped" where it does not tick.
 - The framework's Choreographer class itself (not only the receiver it
   uses) needs libhwui.so in the ART root for DisplayManagerGlobal; the
   headless test stages it, the andruna-app tests do not yet.
