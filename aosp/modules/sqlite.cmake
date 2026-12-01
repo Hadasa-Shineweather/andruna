@@ -38,7 +38,11 @@ target_compile_definitions(libsqlite PRIVATE
   SQLITE_OMIT_LOAD_EXTENSION SQLITE_DEFAULT_FILE_PERMISSIONS=0600 SQLITE_SECURE_DELETE
   SQLITE_ENABLE_BATCH_ATOMIC_WRITE BIONIC_IOCTL_NO_SIGNEDNESS_OVERLOAD
   SQLITE_DEFAULT_LEGACY_ALTER_TABLE SQLITE_ALLOW_ROWID_IN_VIEW SQLITE_ENABLE_BYTECODE_VTAB
-  USE_PREAD64 HAVE_MALLOC_H=1 SQLITE_ENABLE_ICU)
+  USE_PREAD64 HAVE_MALLOC_H=1 SQLITE_ENABLE_ICU
+  # Android links libandroidicu (an unversioned shim) here; Andruna has no
+  # libandroidicu and links the ART root's libicuuc and libicui18n, as the
+  # runtime's own libraries do.
+  ANDROID_LINK_SHARED_ICU4C)
 target_compile_options(libsqlite PRIVATE -Wno-unused-parameter -Wno-unused-function
   -Wno-unused-variable -ftrivial-auto-var-init=pattern)
 target_link_libraries(libsqlite PUBLIC aosp_android libicuuc_headers libicui18n_headers)
