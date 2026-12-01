@@ -22,9 +22,15 @@ public class MainActivity extends Activity {
     private static final String TAG = "WindowActivity";
     /** The background: a teal no theme uses, so a screenshot shows it is the app's. */
     public static final int BACKGROUND = 0xFF00897B;
+    /**
+     * The background after onConfigurationChanged (window_cc.apk): the
+     * screenshot shows the callback ran.
+     */
+    public static final int BACKGROUND_CONFIGURED = 0xFF00695C;
     public static final String TEXT = "שלום מאנדרונה\nHello from Andruna";
 
     private boolean mDrawn;
+    private FrameLayout mRoot;
 
     private static void step(String name) {
         String line = "window: " + name + " at " + SystemClock.uptimeMillis() + " ms";
@@ -38,6 +44,7 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         step("onCreate");
         FrameLayout root = new FrameLayout(this);
+        mRoot = root;
         root.setBackgroundColor(BACKGROUND);
         TextView text = new TextView(this);
         text.setText(TEXT);
@@ -56,6 +63,15 @@ public class MainActivity extends Activity {
                 }
             }
         });
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        // Only with the configChanges of window_cc.apk's manifest.
+        step("onConfigurationChanged " + config.screenWidthDp + "x" + config.screenHeightDp
+                + " dp");
+        mRoot.setBackgroundColor(BACKGROUND_CONFIGURED);
     }
 
     @Override

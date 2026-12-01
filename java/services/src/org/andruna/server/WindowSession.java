@@ -40,11 +40,17 @@ import java.util.Map;
  * display's frame and no surface, which is what ViewRootImpl sees for a
  * window the system does not show; it lays out and does not draw.
  *
- * <p>Implemented: addToDisplay, addToDisplayAsUser, relayout, finishDrawing,
- * remove, setOnBackInvokedCallbackInfo. Other methods: Android's
+ * <p>When sysd reports a new frame for the task window (a resize, a move,
+ * another monitor), the window drawing into it gets {@code IWindow.resized}
+ * with the new frames, insets and configuration; ViewRootImpl relayouts
+ * and draws at the new size into the same compositor surface.
+ *
+ * <p>Implemented: addToDisplay, addToDisplayAsUser, relayout, relayoutAsync,
+ * finishDrawing, remove, setOnBackInvokedCallbackInfo. Other methods: Android's
  * unsupported path.
  */
-public final class WindowSession extends UnsupportedIWindowSession {
+public final class WindowSession extends UnsupportedIWindowSession
+        implements TaskWindows.Resizer {
     private static final String TAG = "AndrunaWindowSession";
 
     /**
@@ -238,7 +244,7 @@ public final class WindowSession extends UnsupportedIWindowSession {
         // activity's): further windows (dialogs, popups) would need surfaces
         // of their own and stay headless.
         if (w != null && viewVisibility == View.VISIBLE
-                && !mWindows.claimSurface(w.packageName, window.asBinder())) {
+                && !mWindows.claimSurface(w.packageName, window.asBinder(), this)) {
             Slog.w(TAG, "a second window of " + w.packageName + " has no surface: "
                     + (s != null ? s.title : null));
             w = null;
@@ -270,6 +276,42 @@ public final class WindowSession extends UnsupportedIWindowSession {
             s.surface = w.surface;
         }
         return res;
+    }
+
+    /**
+     * The client computed its frame itself from its configuration's bounds
+     * (ViewRootImpl's local layout, when the frame's position or size did
+     * not both change) and sends only its attributes: the frame is the
+     * task window's, and the surface does not change.
+     */
+    @Override
+    public void relayoutAsync(IWindow window, WindowManager.LayoutParams attrs,
+            int requestedWidth, int requestedHeight, int viewVisibility, int flags, int seq,
+            int lastSyncSeqId) {
+        State s;
+        synchronized (mStates) {
+            s = mStates.get(window.asBinder());
+        }
+        if (s != null && attrs != null) {
+            s.title = attrs.getTitle();
+        }
+    }
+
+    @Override
+    public void resized(IBinder window, TaskWindows.Window w) {
+        WindowRelayoutResult r = new WindowRelayoutResult(new android.window.ClientWindowFrames(),
+                new android.util.MergedConfiguration(), new InsetsState(), null);
+        fill(r, w);
+        try {
+            // Oneway: ViewRootImpl schedules a traversal, relayouts with the
+            // new frame and reports the drawn frame (reportDraw).
+            IWindow.Stub.asInterface(window).resized(r, true /* reportDraw */,
+                    false /* forceLayout */, android.view.Display.DEFAULT_DISPLAY,
+                    false /* syncWithBuffers */, false /* dragResizing */);
+            Slog.i(TAG, "resized " + w);
+        } catch (RemoteException e) {
+            Slog.w(TAG, "resize not delivered to " + w.packageName, e);
+        }
     }
 
     @Override

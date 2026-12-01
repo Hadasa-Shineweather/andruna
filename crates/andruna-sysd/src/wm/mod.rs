@@ -614,6 +614,9 @@ impl WindowManager {
                     let r = content_rect(&layout);
                     let _ = c.resize_surface(window, sid, r.width() as u32, r.height() as u32);
                 }
+                // The task's configuration first: the window service's
+                // IWindow.resized for the new frame carries it (ADR 0088).
+                self.task_changed(&package, TaskChange::Configuration { layout, changes });
                 if let (Some(sid), Some(pid)) = (surface, owner) {
                     self.notify(WindowNotice::Layout {
                         package: package.clone(),
@@ -622,7 +625,6 @@ impl WindowManager {
                         layout,
                     });
                 }
-                self.task_changed(&package, TaskChange::Configuration { layout, changes });
             }
             Event::Display {
                 window,

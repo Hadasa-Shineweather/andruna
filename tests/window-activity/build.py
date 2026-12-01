@@ -5,6 +5,10 @@ key is not kept). The APK is committed so the window activity test
 (crates/andruna-sysd/tests/window_activity.rs) needs no SDK; rerun this script
 only to change the app.
 
+Two APKs from the same source: window.apk (org.andruna.window, relaunched
+on a size change) and window_cc.apk (org.andruna.window.cc, whose manifest
+declares the size and layout configChanges: onConfigurationChanged).
+
 usage: python tests/window-activity/build.py
        (needs ANDROID_HOME or %LOCALAPPDATA%\\Android\\Sdk with build-tools
        34+ and platforms/android-34+, and a JDK)
@@ -38,6 +42,12 @@ def run(*args):
 
 
 def main():
+    for manifest, apk in (("AndroidManifest.xml", "window.apk"),
+                          ("AndroidManifest-configchanges.xml", "window_cc.apk")):
+        build(os.path.join(SRC, manifest), os.path.join(HERE, apk))
+
+
+def build(manifest, out):
     tools, android_jar = sdk()
     tool = lambda name: os.path.join(tools, name)
     # Inside the checkout's out directory, never outside the repository.
@@ -47,7 +57,7 @@ def main():
     try:
         linked = os.path.join(work, "linked.apk")
         run(tool("aapt2.exe"), "link", "-o", linked, "-I", android_jar,
-            "--manifest", os.path.join(SRC, "AndroidManifest.xml"),
+            "--manifest", manifest,
             "--min-sdk-version", "26", "--target-sdk-version", "36",
             "--version-code", "1", "--version-name", "1.0")
         classes = os.path.join(work, "classes")
@@ -66,7 +76,6 @@ def main():
         run("keytool", "-genkeypair", "-keystore", ks, "-storetype", "PKCS12",
             "-storepass", "window", "-alias", "window", "-keyalg", "EC",
             "-groupname", "secp256r1", "-dname", "CN=Andruna window test", "-validity", "36500")
-        out = os.path.join(HERE, "window.apk")
         run(tool("apksigner.bat"), "sign", "--ks", ks, "--ks-pass", "pass:window",
             "--v1-signing-enabled", "false", "--v2-signing-enabled", "true",
             "--v3-signing-enabled", "true", "--v4-signing-enabled", "false",

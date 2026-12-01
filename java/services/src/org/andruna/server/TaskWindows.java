@@ -17,7 +17,11 @@ import java.util.Map;
  * </pre>
  *
  * A package without a window line has no task window: the window service
- * keeps its windows headless.
+ * keeps its windows headless. A {@code window} line for a package that has
+ * one already is a change of its frame (the user resized or moved the task
+ * window, or it moved to another monitor): the window that draws into the
+ * surface gets {@code IWindow.resized} from the session that gave it the
+ * surface ({@link Resizer}), as WindowManagerService reports a new frame.
  */
 public final class TaskWindows {
     private static final String TAG = "AndrunaTaskWindows";
@@ -82,9 +86,13 @@ public final class TaskWindows {
                     if (win.width <= 0 || win.height <= 0 || win.density <= 0) {
                         return false;
                     }
-                    mWindows.put(win.packageName, win);
+                    Window old = mWindows.put(win.packageName, win);
                     Slog.i(TAG, "task window: " + win);
                     notifyAll();
+                    if (old != null && old.surface == win.surface && old.pid == win.pid
+                            && !sameFrame(old, win)) {
+                        resized(win);
+                    }
                     return true;
                 }
                 case "window-closed": {
@@ -121,25 +129,60 @@ public final class TaskWindows {
         }
     }
 
-    /** The window (IWindow binder) that draws into each package's surface. */
-    private final Map<String, android.os.IBinder> mSurfaceOwners = new HashMap<>();
+    private static boolean sameFrame(Window a, Window b) {
+        return a.left == b.left && a.top == b.top && a.width == b.width
+                && a.height == b.height && a.density == b.density && a.caption == b.caption;
+    }
+
+    /** Reports a task window's new frame to the window that draws into it. */
+    public interface Resizer {
+        void resized(android.os.IBinder window, Window w);
+    }
+
+    /** The window (IWindow binder) that draws into a package's surface. */
+    private static final class Owner {
+        final android.os.IBinder window;
+        final Resizer resizer;
+
+        Owner(android.os.IBinder window, Resizer resizer) {
+            this.window = window;
+            this.resizer = resizer;
+        }
+    }
+
+    private final Map<String, Owner> mSurfaceOwners = new HashMap<>();
 
     /**
      * Gives the package's surface to {@code window} if no other window has
-     * it; true when {@code window} has it.
+     * it; true when {@code window} has it. {@code resizer} reports the task
+     * window's later frames to it.
      */
-    public synchronized boolean claimSurface(String packageName, android.os.IBinder window) {
-        android.os.IBinder owner = mSurfaceOwners.get(packageName);
-        if (owner != null && owner != window && owner.isBinderAlive()) {
+    public synchronized boolean claimSurface(String packageName, android.os.IBinder window,
+            Resizer resizer) {
+        Owner owner = mSurfaceOwners.get(packageName);
+        if (owner != null && owner.window != window && owner.window.isBinderAlive()) {
             return false;
         }
-        mSurfaceOwners.put(packageName, window);
+        mSurfaceOwners.put(packageName, new Owner(window, resizer));
         return true;
     }
 
     /** The window was removed: its surface is free again. */
     public synchronized void releaseSurface(android.os.IBinder window) {
-        mSurfaceOwners.values().removeIf(b -> b == window);
+        mSurfaceOwners.values().removeIf(o -> o.window == window);
+    }
+
+    /** Called with this object locked; the report is a oneway call. */
+    private void resized(Window w) {
+        Owner owner = mSurfaceOwners.get(w.packageName);
+        if (owner == null || !owner.window.isBinderAlive()) {
+            return;
+        }
+        try {
+            owner.resizer.resized(owner.window, w);
+        } catch (RuntimeException e) {
+            Slog.w(TAG, "resize not reported to " + w.packageName, e);
+        }
     }
 
     /** The task window of {@code packageName}, or null (headless). */
