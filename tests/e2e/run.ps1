@@ -533,6 +533,9 @@ try {
     $apks = [ordered]@{}
     $apks['org.andruna.e2e'] = Join-Path $PSScriptRoot 'fixture\e2e.apk'
     $apks['org.andruna.fixture'] = Join-Path $Repo 'crates\andruna-pkg\tests\fixtures\real\fixture.apk'
+    # The headless activity (docs/plan/phase2/headless-activity.md): started
+    # through the installed framework below.
+    $apks['org.andruna.headless'] = Join-Path $Repo 'tests\headless-activity\headless.apk'
     if (-not $SkipNetwork) {
         Test-Step 'download Binary Eye (F-Droid, pinned SHA-256)' {
             $dst = Join-Path $Work $BinaryEye.File
@@ -608,6 +611,33 @@ try {
         $why = try { Invoke-SysdStartPackage $script:conn 'org.andruna.e2e' | Out-Null; 'started on retry' } catch { $_.Exception.Message }
         if ($why -notmatch '(?i)framework') { throw "refused for another reason: $why" }
         "refused, as expected while the framework is not in the runtime (andruna-launch exit 3): $why"
+    }
+
+    # The framework in the installed runtime (installer/README.md): the
+    # system server starts with the first framework package, and the test
+    # APK's activity reaches onResume (headless, no window).
+    Test-Step 'StartPackage of the headless test APK reaches onResume (installed framework)' {
+        $log = Join-Path $DataRoot 'logs\sysd.log'
+        $before = @(Get-Content $log).Count
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $r = Invoke-SysdStartPackage $script:conn 'org.andruna.headless'
+        $deadline = (Get-Date).AddSeconds(180)
+        $resumed = $null
+        $failed = $null
+        while ((Get-Date) -lt $deadline -and -not $resumed -and -not $failed) {
+            Start-Sleep -Milliseconds 200
+            $new = @(Get-Content $log | Select-Object -Skip $before)
+            $resumed = $new | Where-Object { $_ -match 'event=activity_resumed' -and $_ -match 'org\.andruna\.headless' } | Select-Object -First 1
+            $failed = $new | Where-Object { $_ -match 'event=(framework_unavailable|launch_failed|system_server_failed)' } | Select-Object -First 1
+        }
+        $ms = [math]::Round($sw.Elapsed.TotalMilliseconds)
+        if ($failed) { throw "framework start failed: $failed" }
+        if (-not $resumed) {
+            $tail = @(Get-Content $log | Select-Object -Skip $before | Select-Object -Last 8) -join ' | '
+            throw "no activity_resumed within 180 s; sysd log: $tail"
+        }
+        $server = if (@(Get-Content $log | Select-Object -Skip $before) -match 'event=system_server_ready') { 'system server started by the call' } else { 'system server already running' }
+        "host pid $($r.HostPid), StartPackage to activity_resumed $ms ms ($server)"
     }
 
     # A main-class program (sysd's record store, apps/store.rs) runs in

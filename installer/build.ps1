@@ -32,6 +32,18 @@ Builds the Andruna installer (ADR 0017).
    them: cargo xtask fetch-guest --stage art,angle,gles,input --arch <arch>.
    A missing or incomplete one fails the build; -NoRuntime builds an
    installer without the runtime (manager, sysd and launcher only).
+   With the runtime, the Android framework is staged too (ADR 0024, 0051):
+   the framework's jars, framework-res.apk, andruna_app_process and the
+   framework natives come with the ART root (the guest farm's
+   framework-java and framework stages stage them there), the system
+   server's andruna-services.jar from -ServicesJar, ANDRUNA_SERVICES_JAR or
+   out\services\andruna-services.jar (python java/services/build.py), and
+   the graphics libraries (libhwui.so and the libraries it links, the
+   farm's hwui stage) into system\lib64 from -HwuiDirX64 / -HwuiDirArm64,
+   ANDRUNA_HWUI_DIR_X64 / ANDRUNA_HWUI_DIR_ARM64 or out\guest\<arch>\hwui\out.
+   The framework's boot image extension is written at install, like the
+   boot image. A missing piece fails the build; -NoFramework builds an
+   installer whose runtime refuses framework apps, as before.
 3. Publishes Andruna.Manager self-contained for each architecture and stages
    the Rust executables next to it.
 4. Signs every .exe and .dll in the staged files that has no signature yet
@@ -80,6 +92,10 @@ param(
     [string] $GlesDirArm64,
     [string] $SystemRootX64,
     [string] $SystemRootArm64,
+    [switch] $NoFramework,
+    [string] $ServicesJar,
+    [string] $HwuiDirX64,
+    [string] $HwuiDirArm64,
     [string] $SymbolsDir
 )
 
@@ -109,6 +125,14 @@ $ElfMachine = @{ x64 = 62; arm64 = 183 }
 $ArtRequired = @('lib64\libart.so', 'lib64\libc.so', 'bin\dalvikvm', 'bin\dex2oat',
     'javalib\core-oj.jar', 'javalib\core-libart.jar', 'javalib\core-icu4j.jar', 'javalib\bouncycastle.jar',
     'javalib\conscrypt.jar', 'lib64\libjavacrypto.so', 'tzdata\etc\tz\tzdata')
+# What sysd needs in the ART root to start framework packages
+# (andruna_sysd::framework_files), andruna-services.jar aside, which the
+# build adds.
+$FrameworkRequired = @('bin\andruna_app_process', 'lib64\libandroid_runtime.so', 'framework\framework.jar',
+    'framework\framework-location.jar', 'framework\framework-telecom.jar', 'framework\framework-res.apk')
+# The graphics libraries framework processes load from the system root
+# (ADR 0076: the android.graphics JNI is in libhwui.so).
+$HwuiRequired = @('libhwui.so', 'libandruna_overlay.so', 'libgui.so', 'libui.so', 'libnativewindow.so', 'libnativedisplay.so')
 
 function Invoke-Cargo([string[]] $CargoArgs) {
     Push-Location $Repo
@@ -282,16 +306,17 @@ function Resolve-ArtRoot([string] $A) {
     $dir
 }
 
-# Stages the ART root as <stage>\art: everything except boot images (the
-# installer writes the boot image on the user's PC, ADR 0043). The DWARF of
-# the ELF files goes to the symbol directory and their debug sections are
-# stripped (.symtab stays for crash reports).
+# Stages the ART root as <stage>\art: everything except boot images and
+# the framework's boot image extension (the installer writes them on the
+# user's PC, ADR 0043). The DWARF of the ELF files goes to the symbol
+# directory and their debug sections are stripped (.symtab stays for crash
+# reports).
 function Copy-ArtRoot([string] $Src, [string] $Dst, [string] $SymDir, [string] $Stage) {
     New-Item -ItemType Directory -Force $Dst | Out-Null
     foreach ($d in Get-ChildItem $Src -Directory) {
-        if ($d.Name -eq 'javalib') {
-            New-Item -ItemType Directory -Force (Join-Path $Dst 'javalib') | Out-Null
-            Get-ChildItem $d.FullName -File | Copy-Item -Destination (Join-Path $Dst 'javalib')
+        if ($d.Name -in 'javalib', 'framework') {
+            New-Item -ItemType Directory -Force (Join-Path $Dst $d.Name) | Out-Null
+            Get-ChildItem $d.FullName -File | Copy-Item -Destination (Join-Path $Dst $d.Name)
         }
         else {
             Copy-Item -Recurse $d.FullName (Join-Path $Dst $d.Name)
@@ -471,6 +496,81 @@ function Copy-SystemRoot([string] $Src, [string] $Dst, [string] $SymDir, [string
     Write-Host "  system root: $($SystemPrograms -join ', '); lib64: $($libs -join ', ')"
 }
 
+function Get-FrameworkProblem([string] $ArtRoot) {
+    $missing = @($FrameworkRequired | Where-Object { -not (Test-Path (Join-Path $ArtRoot $_)) })
+    if ($missing.Count -gt 0) { return "$ArtRoot has no framework; missing: $($missing -join ', ')" }
+    $null
+}
+
+function Resolve-ServicesJar {
+    $p = if ($ServicesJar) { $ServicesJar } elseif ($env:ANDRUNA_SERVICES_JAR) { $env:ANDRUNA_SERVICES_JAR } else { Join-Path $Repo 'out\services\andruna-services.jar' }
+    $p = [IO.Path]::GetFullPath($p)
+    if (-not (Test-Path $p)) {
+        throw "No andruna-services.jar at $p. Build it with python java/services/build.py (after cargo xtask fetch-guest --stage framework-java), point -ServicesJar or ANDRUNA_SERVICES_JAR at one, or pass -NoFramework."
+    }
+    $p
+}
+
+function Get-HwuiProblem([string] $Dir, [string] $A) {
+    foreach ($l in $HwuiRequired) {
+        $p = Join-Path $Dir $l
+        if (-not (Test-Path $p)) { return "$p does not exist" }
+        $b = [byte[]]::new(20)
+        $fs = [IO.File]::OpenRead($p)
+        try { [void]$fs.Read($b, 0, 20) } finally { $fs.Dispose() }
+        if ($b[0] -ne 0x7f -or [BitConverter]::ToUInt16($b, 18) -ne $ElfMachine[$A]) { return "$p is not an ELF file for $A" }
+    }
+    $null
+}
+
+function Resolve-HwuiDir([string] $A) {
+    $given = if ($A -eq 'x64') { $HwuiDirX64 } else { $HwuiDirArm64 }
+    $envName = "ANDRUNA_HWUI_DIR_$($A.ToUpperInvariant())"
+    $fromEnv = [Environment]::GetEnvironmentVariable($envName)
+    $dir = if ($given) { $given } elseif ($fromEnv) { $fromEnv } else { Join-Path $Repo "out\guest\$A\hwui\out" }
+    $dir = [IO.Path]::GetFullPath($dir)
+    $problem = Get-HwuiProblem $dir $A
+    if ($problem) {
+        throw "No usable graphics libraries for ${A}: $problem. Fetch them (cargo xtask fetch-guest --stage hwui --arch $A), point -HwuiDir$(if ($A -eq 'x64') { 'X64' } else { 'Arm64' }) or $envName at them, or pass -NoFramework."
+    }
+    $dir
+}
+
+# Stages the graphics libraries into <stage>\system\lib64: every shared
+# library of the hwui stage's output (libhwui.so, the libraries it links,
+# JNI libraries built with it) that the staged system or ART root does not
+# already have. The DT_NEEDED closure of the required ones must resolve in
+# system\lib64 or art\lib64. DWARF to the symbol directory, stripped.
+function Copy-Graphics([string] $Src, [string] $Stage, [string] $SymDir, [string] $LlvmMingw) {
+    $lib = Join-Path $Stage 'system\lib64'
+    $art = Join-Path $Stage 'art\lib64'
+    $added = @()
+    foreach ($f in Get-ChildItem $Src -File -Filter '*.so') {
+        if ((Test-Path (Join-Path $lib $f.Name)) -or (Test-Path (Join-Path $art $f.Name))) { continue }
+        Copy-Item $f.FullName $lib
+        $added += Join-Path $lib $f.Name
+    }
+    $readelf = Join-Path $LlvmMingw 'bin\llvm-readelf.exe'
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $queue = [Collections.Generic.Queue[string]]::new()
+    foreach ($l in $HwuiRequired) { $queue.Enqueue((Join-Path $lib $l)) }
+    while ($queue.Count -gt 0) {
+        $f = $queue.Dequeue()
+        $out = & $readelf --needed-libs $f
+        if ($LASTEXITCODE -ne 0) { throw "llvm-readelf failed on $f" }
+        $needed = @($out | ForEach-Object { if ($_ -match '^\s+(\S+\.so[.\d]*)\s*$') { $Matches[1] } })
+        foreach ($n in @($needed | Where-Object { $_ -ne 'libandruna_host.so' })) {
+            if (-not $seen.Add($n)) { continue }
+            $p = Join-Path $lib $n
+            if (Test-Path $p) { $queue.Enqueue($p); continue }
+            if (Test-Path (Join-Path $art $n)) { continue }
+            throw "$f needs $n, which is in neither $lib nor $art"
+        }
+    }
+    Add-Symbols $SymDir $Stage $added -Strip
+    Write-Host "  graphics libraries: $(@($added | ForEach-Object { Split-Path -Leaf $_ }) -join ', ')"
+}
+
 function Get-DirSize([string] $Dir) {
     $s = (Get-ChildItem $Dir -Recurse -File | Measure-Object Length -Sum).Sum
     if ($s) { [int64]$s } else { [int64]0 }
@@ -506,6 +606,17 @@ if (-not $NoRuntime) {
     foreach ($a in $Arch) { $glesDirs[$a] = Resolve-GlesDir $a }
     $systemRoots = @{}
     foreach ($a in $Arch) { $systemRoots[$a] = Resolve-SystemRoot $a }
+    if (-not $NoFramework) {
+        foreach ($a in $Arch) {
+            $problem = Get-FrameworkProblem $artRoots[$a]
+            if ($problem) {
+                throw "No framework for ${a}: $problem. Fetch it (cargo xtask fetch-guest --stage framework-java --stage framework --arch $a), or pass -NoFramework."
+            }
+        }
+        $servicesJar = Resolve-ServicesJar
+        $hwuiDirs = @{}
+        foreach ($a in $Arch) { $hwuiDirs[$a] = Resolve-HwuiDir $a }
+    }
 }
 $sizes = @()
 
@@ -579,7 +690,9 @@ foreach ($a in $Arch) {
         # symbol directory, debug sections stripped.
         $glesStage = Join-Path $stage 'gles'
         New-Item -ItemType Directory -Force $glesStage | Out-Null
-        $stubs = foreach ($s in $GlesStubs) { Copy-Item (Join-Path $glesDirs[$a] $s) $glesStage; Join-Path $glesStage $s }
+        # The stubs and the other guest libraries built with them (the
+        # gralloc HWUI allocates through); the test programs stay out.
+        $stubs = foreach ($s in Get-ChildItem $glesDirs[$a] -File -Filter '*.so') { Copy-Item $s.FullName $glesStage; Join-Path $glesStage $s.Name }
         Add-Symbols $symDir $stage @($stubs) -Strip
         Write-Host "  GLES guest stubs ($a): $($glesDirs[$a])"
         # The system root sysd starts servicemanager and andruna_inputd
@@ -587,6 +700,19 @@ foreach ($a in $Arch) {
         Write-Host "Staging the system root ($a): $($systemRoots[$a])"
         Copy-SystemRoot $systemRoots[$a] (Join-Path $stage 'system') $symDir $stage $llvmMingw
         Write-Host "  system root ($a): $(Format-MiB (Get-DirSize (Join-Path $stage 'system'))) staged"
+        if (-not $NoFramework) {
+            # The framework came with the ART root; the system server's
+            # services and the graphics libraries are added here.
+            Copy-Item $servicesJar (Join-Path $stage 'art\framework')
+            Write-Host "  andruna-services.jar: $servicesJar"
+            Copy-Graphics $hwuiDirs[$a] $stage $symDir $llvmMingw
+            Write-Host "  framework ($a): $(Format-MiB (Get-DirSize (Join-Path $stage 'art\framework'))) of jars staged"
+        }
+        elseif (-not (Get-FrameworkProblem (Join-Path $stage 'art'))) {
+            # -NoFramework: an ART root that carries the framework does not
+            # ship it.
+            foreach ($f in $FrameworkRequired) { Remove-Item (Join-Path $stage "art\$f") }
+        }
     }
 
     if (-not $Unsigned) {

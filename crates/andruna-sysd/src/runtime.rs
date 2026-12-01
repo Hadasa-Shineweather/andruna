@@ -9,7 +9,10 @@
 //!   capability on the install directory, so that app containers can load
 //!   the runtime;
 //! - the boot image (`art\javalib\<isa>\boot.art` and its companions),
-//!   written by `andruna-app --compile-boot` on the user's PC. The installer
+//!   written by `andruna-app --compile-boot` on the user's PC, and, when the
+//!   ART root holds the framework, the framework's boot image extension
+//!   (`art\framework\<isa>\boot-framework.art` and its companions, written
+//!   by `andruna-app --framework --compile-boot`). The installer
 //!   runs `andruna-sysd --prepare-runtime`, which does both and waits; a sysd
 //!   that starts and finds no boot image (a failed or interrupted install
 //!   step) builds it in the background.
@@ -69,6 +72,30 @@ impl Runtime {
         self.boot_image().is_file()
     }
 
+    /// Whether the ART root holds the framework and the system server's
+    /// code ([`crate::framework_files`]).
+    pub fn has_framework(&self) -> bool {
+        crate::framework_files(&self.art_root).is_ok()
+    }
+
+    /// The boot image extension's directory, `art\framework\<isa>`.
+    pub fn framework_boot_image_dir(&self) -> PathBuf {
+        self.art_root
+            .join("framework")
+            .join(andruna_pkg::compile::isa())
+    }
+
+    /// The first file of the framework's boot image extension.
+    pub fn framework_boot_image(&self) -> PathBuf {
+        self.framework_boot_image_dir().join("boot-framework.art")
+    }
+
+    /// The boot image, and the framework's extension when the framework is
+    /// installed.
+    pub fn is_prepared(&self) -> bool {
+        self.has_boot_image() && (!self.has_framework() || self.framework_boot_image().is_file())
+    }
+
     /// Lets every Andruna container read and execute the install directory
     /// (idempotent).
     pub fn grant(&self) -> Result<(), String> {
@@ -78,6 +105,22 @@ impl Runtime {
     /// Writes the boot image with `andruna-app --compile-boot`, using
     /// `scratch` as the guest root. A failed run leaves no partial image.
     pub fn compile_boot_image(&self, scratch: &Path) -> Result<Duration, String> {
+        self.compile(scratch, false)
+    }
+
+    /// Writes the framework's boot image extension with `andruna-app
+    /// --framework --compile-boot` (on top of the boot image). A failed run
+    /// leaves no partial extension.
+    pub fn compile_framework_boot_image(&self, scratch: &Path) -> Result<Duration, String> {
+        self.compile(scratch, true)
+    }
+
+    fn compile(&self, scratch: &Path, framework: bool) -> Result<Duration, String> {
+        let (image, dir) = if framework {
+            (self.framework_boot_image(), self.framework_boot_image_dir())
+        } else {
+            (self.boot_image(), self.boot_image_dir())
+        };
         std::fs::create_dir_all(scratch)
             .map_err(|e| format!("cannot create {}: {e}", scratch.display()))?;
         let err_log = scratch.join("compile-boot.err.log");
@@ -90,12 +133,15 @@ impl Runtime {
         let start = Instant::now();
         let mut child = {
             use std::os::windows::process::CommandExt as _;
-            Command::new(&self.app_exe)
-                .arg("--art-root")
+            let mut c = Command::new(&self.app_exe);
+            c.arg("--art-root")
                 .arg(&self.art_root)
                 .arg("--data")
-                .arg(scratch)
-                .arg("--compile-boot")
+                .arg(scratch);
+            if framework {
+                c.arg("--framework");
+            }
+            c.arg("--compile-boot")
                 .stdin(Stdio::null())
                 .stdout(out)
                 .stderr(err)
@@ -109,7 +155,7 @@ impl Runtime {
                 Ok(None) if start.elapsed() > BOOT_IMAGE_TIMEOUT => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    self.remove_partial_image();
+                    let _ = std::fs::remove_dir_all(&dir);
                     return Err(format!(
                         "dex2oat did not finish in {} s",
                         BOOT_IMAGE_TIMEOUT.as_secs()
@@ -120,20 +166,17 @@ impl Runtime {
             }
         };
         let took = start.elapsed();
-        if status.success() && self.has_boot_image() {
+        if status.success() && image.is_file() {
             return Ok(took);
         }
-        self.remove_partial_image();
+        let _ = std::fs::remove_dir_all(&dir);
         let tail = std::fs::read_to_string(&err_log).unwrap_or_default();
         let tail: Vec<&str> = tail.lines().rev().take(5).collect();
         Err(format!(
-            "andruna-app --compile-boot exited with {status}: {}",
+            "andruna-app {}--compile-boot exited with {status}: {}",
+            if framework { "--framework " } else { "" },
             tail.into_iter().rev().collect::<Vec<_>>().join(" | ")
         ))
-    }
-
-    fn remove_partial_image(&self) {
-        let _ = std::fs::remove_dir_all(self.boot_image_dir());
     }
 }
 
@@ -155,23 +198,38 @@ pub fn prepare(rt: &Runtime, layout: &Layout) -> Result<(), String> {
         dir = rt.install_dir.display(),
         ms = t.elapsed().as_millis()
     );
-    if rt.has_boot_image() {
-        return Ok(());
-    }
-    info!("boot_image_started", art_root = rt.art_root.display());
     let dir = scratch(layout);
-    let r = rt.compile_boot_image(&dir);
-    let _ = std::fs::remove_dir_all(&dir);
-    match r {
-        Ok(took) => {
-            info!("boot_image_written", ms = took.as_millis());
-            Ok(())
-        }
-        Err(e) => {
-            warn!("boot_image_failed", error = e);
-            Err(e)
+    if !rt.has_boot_image() {
+        info!("boot_image_started", art_root = rt.art_root.display());
+        let r = rt.compile_boot_image(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        match r {
+            Ok(took) => info!("boot_image_written", ms = took.as_millis()),
+            Err(e) => {
+                warn!("boot_image_failed", error = e);
+                return Err(e);
+            }
         }
     }
+    // The framework's extension, on top of the boot image (ADR 0043):
+    // without it a framework process opens the framework's jars without an
+    // image, which is slower.
+    if rt.has_framework() && !rt.framework_boot_image().is_file() {
+        info!(
+            "framework_boot_image_started",
+            art_root = rt.art_root.display()
+        );
+        let r = rt.compile_framework_boot_image(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        match r {
+            Ok(took) => info!("framework_boot_image_written", ms = took.as_millis()),
+            Err(e) => {
+                warn!("framework_boot_image_failed", error = e);
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// At sysd start: the same as [`prepare`], in the background, when the
@@ -181,7 +239,7 @@ pub fn prepare_in_background(layout: &Layout) {
     let Some(rt) = Runtime::beside_exe() else {
         return;
     };
-    if rt.has_boot_image() {
+    if rt.is_prepared() {
         // Granting again keeps the capability on files a repair or an
         // update added; it is quick.
         if let Err(e) = rt.grant() {
@@ -212,6 +270,14 @@ mod tests {
         std::fs::write(d.join("art").join("lib64").join("libart.so"), b"").unwrap();
         let rt = Runtime::in_dir(&d).unwrap();
         assert!(!rt.has_boot_image());
+        assert!(!rt.has_framework() && !rt.is_prepared());
+        assert!(
+            rt.framework_boot_image().ends_with(
+                Path::new("framework")
+                    .join(andruna_pkg::compile::isa())
+                    .join("boot-framework.art")
+            )
+        );
         assert!(
             rt.boot_image().ends_with(
                 Path::new("javalib")
@@ -238,6 +304,50 @@ mod tests {
         let e = rt.compile_boot_image(&d.join("scratch")).unwrap_err();
         assert!(e.contains("--compile-boot"), "{e}");
         assert!(!rt.boot_image_dir().exists());
+        std::fs::create_dir_all(rt.framework_boot_image_dir()).unwrap();
+        std::fs::write(
+            rt.framework_boot_image_dir().join("boot-framework.oat"),
+            b"partial",
+        )
+        .unwrap();
+        let e = rt
+            .compile_framework_boot_image(&d.join("scratch"))
+            .unwrap_err();
+        assert!(e.contains("--framework --compile-boot"), "{e}");
+        assert!(!rt.framework_boot_image_dir().exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn prepared_needs_the_extension_only_with_the_framework() {
+        let d = std::env::temp_dir().join(format!("andruna-sysd-rt-fw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let art = d.join("art");
+        std::fs::create_dir_all(art.join("lib64")).unwrap();
+        std::fs::write(art.join("lib64").join("libart.so"), b"").unwrap();
+        std::fs::write(d.join("andruna-app.exe"), b"").unwrap();
+        let rt = Runtime::in_dir(&d).unwrap();
+        std::fs::create_dir_all(rt.boot_image_dir()).unwrap();
+        std::fs::write(rt.boot_image(), b"").unwrap();
+        assert!(rt.is_prepared());
+        for f in [
+            r"bin\andruna_app_process",
+            r"lib64\libandroid_runtime.so",
+            r"framework\framework.jar",
+            r"framework\framework-location.jar",
+            r"framework\framework-telecom.jar",
+            r"framework\framework-res.apk",
+            r"framework\andruna-services.jar",
+        ] {
+            let p = art.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"").unwrap();
+        }
+        assert!(rt.has_framework());
+        assert!(!rt.is_prepared());
+        std::fs::create_dir_all(rt.framework_boot_image_dir()).unwrap();
+        std::fs::write(rt.framework_boot_image(), b"").unwrap();
+        assert!(rt.is_prepared());
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
