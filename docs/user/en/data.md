@@ -22,8 +22,12 @@ address bar.
 - **Uninstalling an app** removes its `app` folder, and its `data` folder
   unless you chose to keep the data.
 - **Uninstalling Andruna** asks whether to remove the apps and their data.
-  If you answer No, `%LOCALAPPDATA%\Andruna` stays. You can delete the
-  folder yourself after uninstalling.
+  If you answer Yes, the keys the apps kept in Android's keystore are
+  removed from your PC too (from the TPM and from Windows' key storage).
+  If you answer No, `%LOCALAPPDATA%\Andruna` and the apps' keys stay, and
+  the apps find them when you install Andruna again. You can delete the
+  folder yourself after uninstalling, but then the apps' keys stay in
+  Windows' key storage, unused.
 
 <!-- Sources: docs/spec/02-architecture.md "Data on disk";
 installer/README.md (install folder; uninstall question);

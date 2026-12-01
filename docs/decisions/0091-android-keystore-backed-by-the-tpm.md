@@ -87,6 +87,10 @@ and OAEP decryption with MGF1 over the OAEP digest, and no raw RSA.
   malware running as the user or as administrator.
 - Application-visible: the security level of TPM keys and the absence of
   attestation (compatibility policy table).
+- Keys outlive the files unless removed: uninstalling Andruna with
+  "remove data" also deletes the user's keystore keys from both providers
+  (`andruna-sysd --remove-keystore-keys`); keeping the data keeps them,
+  so the keystore opens again after a reinstall.
 - Not done: the Java service in the system server (the framework build,
   ADR 0051; what it needs is in docs/plan/phase4/keystore.md), ECDH
   (`AGREE_KEY`), wrapped-key import, grants between apps, 3DES, P-224.

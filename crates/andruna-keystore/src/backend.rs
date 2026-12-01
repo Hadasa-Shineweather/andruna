@@ -117,7 +117,7 @@ fn wrap_key_name(dir: &Path) -> Result<String, OpenError> {
     let canon = dir.to_string_lossy().to_lowercase();
     let h = cng::digest(Hash::Sha256, canon.as_bytes())?;
     let hex: String = h[..8].iter().map(|b| format!("{b:02x}")).collect();
-    Ok(format!("Andruna Keystore {hex}"))
+    Ok(format!("{WRAP_KEY_PREFIX}{hex}"))
 }
 
 fn meta_path(dir: &Path) -> PathBuf {
@@ -277,4 +277,69 @@ pub fn destroy(dir: &Path) -> Result<(), OpenError> {
         p.delete_key(&name)?;
     }
     Ok(())
+}
+
+/// The prefix of app keys' names ([`crate::keystore`]).
+pub const APP_KEY_PREFIX: &str = "Andruna.ks.";
+/// The prefix of wrapping keys' names (one per keystore directory).
+pub const WRAP_KEY_PREFIX: &str = "Andruna Keystore ";
+
+/// Whether `name` is the name of a key the keystore creates: an app key
+/// or a wrapping key.
+pub fn is_keystore_key(name: &str) -> bool {
+    name.starts_with(APP_KEY_PREFIX) || name.starts_with(WRAP_KEY_PREFIX)
+}
+
+/// What [`remove_all_keys`] did.
+#[derive(Debug, Default)]
+pub struct Removed {
+    /// Keys deleted from the Microsoft Platform Crypto Provider.
+    pub tpm: usize,
+    /// Keys deleted from the Microsoft Software Key Storage Provider.
+    pub software: usize,
+    /// Whether the TPM provider was there to look in.
+    pub tpm_present: bool,
+    /// Keys that matched but could not be deleted, with the error.
+    pub failed: Failed,
+}
+
+/// Deletes every key of the current user that the keystore created, in
+/// both providers: app keys (`Andruna.ks.*`) and wrapping keys
+/// (`Andruna Keystore *`). Run by the uninstaller when the user removes
+/// Andruna's data; afterwards no keystore of this user can be opened. A
+/// missing TPM is skipped. Other keys are not touched.
+pub fn remove_all_keys() -> cng::Result<Removed> {
+    remove_keys_where(is_keystore_key)
+}
+
+/// [`remove_all_keys`] for the keys whose name satisfies `pred` (tests
+/// narrow it to their own keys).
+pub fn remove_keys_where(pred: impl Fn(&str) -> bool) -> cng::Result<Removed> {
+    let mut out = Removed::default();
+    if let Ok(tpm) = open_tpm() {
+        out.tpm_present = true;
+        out.tpm = remove_from(&tpm, &pred, &mut out.failed)?;
+    }
+    let software = Provider::open(ProviderKind::Software)?;
+    out.software = remove_from(&software, &pred, &mut out.failed)?;
+    Ok(out)
+}
+
+type Failed = Vec<(ProviderKind, String, cng::CngError)>;
+
+fn remove_from(
+    p: &Provider,
+    pred: &impl Fn(&str) -> bool,
+    failed: &mut Failed,
+) -> cng::Result<usize> {
+    let mut n = 0;
+    for name in p.key_names()?.into_iter().filter(|n| pred(n)) {
+        match p.open_key(&name).and_then(|k| k.delete()) {
+            Ok(()) => n += 1,
+            // Deleted meanwhile.
+            Err(e) if e.is_missing_key() => {}
+            Err(e) => failed.push((p.kind(), name, e)),
+        }
+    }
+    Ok(n)
 }

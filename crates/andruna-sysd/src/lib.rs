@@ -113,6 +113,10 @@ pub enum Mode {
     PrepareRuntime {
         root: Option<PathBuf>,
     },
+    /// Deletes every keystore key of the current user from the key storage
+    /// providers (the uninstaller's step when the user removes Andruna's
+    /// data; [`andruna_keystore::backend::remove_all_keys`]).
+    RemoveKeystoreKeys,
 }
 
 #[derive(Debug)]
@@ -137,7 +141,8 @@ pub const USAGE: &str = "\
 usage: andruna-sysd [--instance <name>] [--root <dir>] [--idle-timeout-ms <n>] [--ready-event <handle>]
                     [--app-exe <andruna-app.exe>] [--art-root <dir>] [--test-dialogs]
        andruna-sysd --host <package> [--activity <name>] [--root <dir>]
-       andruna-sysd --prepare-runtime [--root <dir>]";
+       andruna-sysd --prepare-runtime [--root <dir>]
+       andruna-sysd --remove-keystore-keys";
 
 /// Parses the command line (without the program name).
 pub fn parse_args(args: &[String]) -> Result<Mode, String> {
@@ -197,6 +202,12 @@ pub fn parse_args(args: &[String]) -> Result<Mode, String> {
                 activity = Some(a);
             }
             "--prepare-runtime" => prepare_runtime = true,
+            "--remove-keystore-keys" => {
+                if args.len() != 1 {
+                    return Err("--remove-keystore-keys takes no other argument".into());
+                }
+                return Ok(Mode::RemoveKeystoreKeys);
+            }
             "--test-dialogs" => test_dialogs = true,
             other => return Err(format!("unexpected argument `{other}`")),
         }
@@ -252,7 +263,45 @@ pub fn main_with_args(args: &[String]) -> i32 {
             Err(_) => EXIT_STARTUP_FAILED,
         },
         Ok(Mode::PrepareRuntime { root }) => prepare_runtime(root),
+        Ok(Mode::RemoveKeystoreKeys) => remove_keystore_keys(),
         Ok(Mode::Server(cfg)) => run_server(cfg),
+    }
+}
+
+/// `--remove-keystore-keys`: run by the uninstaller when the user removes
+/// Andruna's data, after it stopped this user's sysd (which would otherwise
+/// create a new wrapping key when it opens the keystore) and before it
+/// removes the data folder. Writes what it did to stdout (the uninstaller's
+/// details) and not to the log, whose folder goes next. Nothing to remove
+/// is success; a key that cannot be deleted is a failure.
+fn remove_keystore_keys() -> i32 {
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    match andruna_keystore::backend::remove_all_keys() {
+        Ok(r) => {
+            let tpm = if r.tpm_present {
+                r.tpm.to_string()
+            } else {
+                "no TPM".to_string()
+            };
+            let _ = writeln!(
+                out,
+                "keystore keys removed: TPM {tpm}, software {}",
+                r.software
+            );
+            for (kind, name, e) in &r.failed {
+                let _ = writeln!(out, "not removed: {name} ({kind:?}): {e}");
+            }
+            if r.failed.is_empty() {
+                EXIT_OK
+            } else {
+                EXIT_STARTUP_FAILED
+            }
+        }
+        Err(e) => {
+            let _ = writeln!(out, "keystore keys not removed: {e}");
+            EXIT_STARTUP_FAILED
+        }
     }
 }
 
@@ -572,6 +621,12 @@ mod tests {
             m => panic!("{m:?}"),
         }
         assert!(parse_args(&args(&["--prepare-runtime", "--host", "com.example.app"])).is_err());
+        assert!(matches!(
+            parse_args(&args(&["--remove-keystore-keys"])).unwrap(),
+            Mode::RemoveKeystoreKeys
+        ));
+        assert!(parse_args(&args(&["--remove-keystore-keys", "--root", "C:\\x"])).is_err());
+        assert!(parse_args(&args(&["--root", "C:\\x", "--remove-keystore-keys"])).is_err());
         match parse_args(&args(&["--host", "com.example.app"])).unwrap() {
             Mode::Host { package, .. } => assert_eq!(package, "com.example.app"),
             m => panic!("{m:?}"),

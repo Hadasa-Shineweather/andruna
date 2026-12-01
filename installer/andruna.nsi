@@ -220,9 +220,24 @@ Function un.onInit
   ${EndIf}
 FunctionEnd
 
+; 1 when the user chose to remove the Android apps and their data.
+Var RemoveData
+
 Section "Uninstall"
   SetShellVarContext current
   !insertmacro StopAndruna
+
+  ; Installed Android apps, their data and the keystore live in
+  ; %LOCALAPPDATA%\Andruna (P-4). They are kept unless the user asks to
+  ; remove them; a silent uninstall keeps them. The question comes first,
+  ; because removing the keystore's keys needs sysd from the install folder.
+  StrCpy $RemoveData 0
+  ${If} ${FileExists} "$LOCALAPPDATA\Andruna\*.*"
+    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "$(RemoveDataQuestion)" /SD IDNO IDNO keep_data
+      StrCpy $RemoveData 1
+    keep_data:
+  ${EndIf}
+
   ; The manager removes its Windows notification registration.
   ${If} ${FileExists} "$INSTDIR\${MANAGER_EXE}"
     ExecWait '"$INSTDIR\${MANAGER_EXE}" --unregister'
@@ -237,6 +252,17 @@ Section "Uninstall"
     nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\uninstall-cleanup.ps1" -InstallDir "$INSTDIR"'
     Pop $0
   ${EndIf}
+  ; With the data go the keys the keystore holds for the apps in the TPM
+  ; and in the software key storage provider (ADR 0091); kept data keeps
+  ; them, so the keystore opens again after a reinstall. sysd of this
+  ; folder was stopped above (it would make a new wrapping key when it
+  ; opens the keystore); stopping again covers one started meanwhile.
+  ${If} $RemoveData == 1
+  ${AndIf} ${FileExists} "$INSTDIR\andruna-sysd.exe"
+    !insertmacro StopAndruna
+    nsExec::ExecToLog '"$INSTDIR\andruna-sysd.exe" --remove-keystore-keys'
+    Pop $0
+  ${EndIf}
   RMDir /r "$INSTDIR"
   DeleteRegKey HKCU "${UNINST_KEY}"
 
@@ -248,11 +274,7 @@ Section "Uninstall"
   DeleteRegKey HKCU "${CLASSES}\Applications\${MANAGER_EXE}"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
-  ; Installed Android apps and their data live in %LOCALAPPDATA%\Andruna (P-4).
-  ; They are kept unless the user asks to remove them; a silent uninstall keeps them.
-  ${If} ${FileExists} "$LOCALAPPDATA\Andruna\*.*"
-    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "$(RemoveDataQuestion)" /SD IDNO IDNO keep_data
-      RMDir /r "$LOCALAPPDATA\Andruna"
-    keep_data:
+  ${If} $RemoveData == 1
+    RMDir /r "$LOCALAPPDATA\Andruna"
   ${EndIf}
 SectionEnd

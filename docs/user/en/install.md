@@ -41,7 +41,8 @@ This preview does not update itself.
    and their data?"
    - **No** (the default) keeps your apps and their data in
      `%LOCALAPPDATA%\Andruna`, for when you install Andruna again.
-   - **Yes** removes them too.
+   - **Yes** removes them too, with the keys the apps kept in Android's
+     keystore (in the TPM and in Windows' key storage).
 
 The uninstaller closes Andruna's processes, and removes the program folder,
 the Start menu entry, the file associations, the notification registration,
