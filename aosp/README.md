@@ -188,6 +188,116 @@ first time). At the end it reports the build steps that failed and any
 repository file the build read that the stage's farm key does not list
 (the farm would fail on those).
 
+## The local inner loop
+
+The farm stays the source of truth: what merges is built and tested from
+farm outputs. For iterating on a change, `cargo xtask guest-dev` rebuilds
+only what the change touches, locally, and installs it into `out/`
+([ADR 0103](../docs/decisions/0103-local-inner-loop.md)):
+
+```
+cargo xtask guest-dev framework          # framework natives (libandroid_runtime, ...)
+cargo xtask guest-dev hwui               # Skia, libhwui, libgui, ...
+cargo xtask guest-dev binder             # also: input, art, tests
+cargo xtask guest-dev framework-java     # changed Java sources of framework.jar
+cargo xtask guest-dev framework-java --files frameworks/base/core/java/android/app/ActivityThread.java
+cargo xtask guest-dev services           # andruna-services.jar, when its inputs changed
+cargo xtask stage-dev                    # out/ ready for the headless, window and app-sweep tests
+cargo xtask stage-dev --boot-ext         # ... with the framework boot image extension compiled
+```
+
+### Native stages
+
+`guest-dev <stage>` builds in a development root shared by every worktree
+of the machine: `out/guest-dev/<arch>` of the main checkout
+(`$ANDRUNA_GUEST_DEV_DIR/<arch>` if set). It holds a copy of the stage's
+glue and inputs (the paths of its farm key) from the calling worktree,
+the farm outputs of the stages it is built from (the files of their
+manifests, from the worktree's `out/`, fetched first when missing; with
+`--fetch` always) and the stage's CMake build directories, which persist.
+The AOSP projects are one shared shallow checkout, `out/guest-dev/aosp`,
+patched with the calling worktree's `patches/`.
+
+Every copy is by content. A file whose bytes did not change keeps its time
+stamp, also when the patches are reset and applied again (when another
+worktree used the checkout, or a patch changed): files that end up as they
+were get their old time stamp back. So Ninja rebuilds exactly what differs
+from the last build, whichever worktree ran it. The steps are the farm's
+(`input framework` for framework, `hwui`, ...), run through
+[`tools/guest_dev.py`](tools/guest_dev.py), which only skips CMake's
+configure step when its command line did not change (Ninja reconfigures by
+itself when a CMake file changed). `--jobs` (default 2) limits Ninja.
+
+The stage's outputs (its farm outputs) are then copied into the worktree's
+`out/`. Files that differ from the farm's are recorded as local overrides
+in `out/farm/local/<stage>-<arch>.json`, with a copy, so that `stage-dev`
+can put them back after fetching. A change to the framework's jars removes
+the framework boot image extension (see below). One guest-dev runs at a
+time on the machine (`out/guest-dev/lock`); a second one waits.
+
+The first `guest-dev` of a stage on the machine compiles the whole stage
+once (the AOSP checkout and the farm outputs are not built locally);
+every later run, from any worktree, is incremental. Measured times are in
+[ADR 0103](../docs/decisions/0103-local-inner-loop.md).
+
+### framework.jar and the system server
+
+`guest-dev framework-java` compiles only the changed Java sources against
+the farm's classes (`out/framework/*-classes.jar`, the boot module and the
+compile-only stubs of `aosp/framework/stubs`), with the absent-module
+rewrite and the repair rounds of `aosp/framework/build.py`, and replaces
+every class of those sources (inner classes included) in a copy of the
+farm's jar; only the jars that changed are dexed again
+([`tools/java_dev.py`](tools/java_dev.py)). By default the sources are the
+Java files of the patches changed since the commit the farm built
+framework-java from (in the shared checkout); `--files` names others (also
+files edited in place). The jars go to `out/framework` and the ART root.
+What it does not see: a change that breaks other classes (they are not
+recompiled), generated sources (AIDL, aconfig, resources) and changes to
+`aosp/framework` itself; those need the farm or `aosp/framework/build.py`.
+
+`guest-dev services` runs `java/services/build.py --stage` only when its
+sources, tools or the framework's classes changed (a hash in
+`out/services/inputs.sha256`).
+
+### Staging for the tests
+
+`stage-dev` fetches the farm stages the tests use (art, boot-image, input,
+framework, hwui, gles; a stage with local overrides is not fetched, its
+dependencies are), puts the local overrides back on top, builds or stages
+andruna-services.jar (`--no-services` skips it) and removes a framework
+boot image extension that is older than the framework's jars. Then it
+prints, per stage, the farm run its files come from and which files are
+local. `--drop-local` forgets the overrides and takes everything from the
+farm; `--no-fetch` stages what is there.
+
+### The framework boot image extension in development
+
+andruna-app uses the framework's boot image extension
+(`art-root/framework/<isa>/boot-framework.art`) only when it exists;
+without it the framework's jars are opened as they are and run in the
+interpreter and the JIT. Nothing in the product path changes: sysd and the
+installer do not compile the extension. So during development the
+extension is not compiled after each jar change; `guest-dev` removes a
+stale one, and `stage-dev --boot-ext` (or `andruna-app --art-root <root>
+--framework --compile-boot`) compiles it when a test needs it. The cost of
+each choice is measured in
+[ADR 0103](../docs/decisions/0103-local-inner-loop.md).
+
+### Farm outputs and sources shared by the worktrees
+
+Before downloading a stage whose key it knows, `fetch-guest` looks in the
+other worktrees of the repository (and the main checkout): when one has
+installed the same key and every file still matches the manifest (size
+and SHA-256), it copies those files instead. Next it looks in
+`out/guest-dev/farm-cache` of the main checkout, where it keeps each
+artifact it downloads (the two newest keys per stage and architecture).
+`ANDRUNA_FARM_CACHE=0` turns both off. guest-dev clones a project missing
+from the shared AOSP checkout from another worktree's checkout at the
+locked commit (a local clone shares the objects) and copies the SDK
+build-tools archive from another worktree (build_boot.py checks its
+SHA-256), before going to the network.
+
 ## How AOSP code is compiled
 
 AOSP code is compiled **as Android code for a Windows target**: the clang
