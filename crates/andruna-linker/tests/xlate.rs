@@ -212,6 +212,7 @@ fn arm64_library_matches_x86_64_build() {
     println!("--- arm64 (translated) ---\n{oa}");
     assert_eq!(ca, 0, "arm64 run failed:\n{oa}\n{ea}");
     assert!(oa.contains("signal: caught 11 at 0x10"), "{oa}");
+    assert!(oa.contains("signal: usr1 handled 10"), "{oa}");
     assert!(oa.contains("add(4,5) -> 28"), "{oa}");
     assert!(oa.trim_end().ends_with("done"), "{oa}");
     let (lx, la): (Vec<&str>, Vec<&str>) = (ox.lines().collect(), oa.lines().collect());

@@ -261,6 +261,43 @@ void xlt_signal(void) {
     sigaction(SIGSEGV, &old, NULL);
 }
 
+/* ---- an IFUNC: its resolver runs while the library is relocated ---- */
+
+static int pick_plain(int x) {
+    return x + 1;
+}
+
+static int pick_wide(int x) {
+    return x * 3;
+}
+
+static void* resolve_pick(void) {
+    volatile int choose = 1;
+    return choose ? (void*)pick_wide : (void*)pick_plain;
+}
+
+int xlt_pick(int x) __attribute__((ifunc("resolve_pick")));
+
+void xlt_ifunc(void) {
+    int (*volatile f)(int) = xlt_pick;
+    printf("ifunc %d\n", f(14));
+}
+
+/* ---- an asynchronous signal to a handler of the library ---- */
+
+static volatile int usr1_sig;
+
+static void on_usr1(int sig) {
+    usr1_sig = sig;
+}
+
+void xlt_signal_async(void) {
+    signal(SIGUSR1, on_usr1);
+    raise(SIGUSR1);
+    printf("signal: usr1 handled %d\n", usr1_sig);
+    signal(SIGUSR1, SIG_DFL);
+}
+
 /* ---- host function pointers with many arguments ---- */
 
 typedef double (*many_fn)(int, int, int, int, int, int, int, int, int, int, double, double, double,

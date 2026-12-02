@@ -592,6 +592,11 @@ impl Linker {
         // Dependencies first.
         for &id in new.iter().rev() {
             if !self.obj(id).linked {
+                // Translated code is registered before relocation: IFUNC
+                // resolvers run during it.
+                if self.is_translated(self.obj(id).machine) {
+                    self.register_translated(id);
+                }
                 self.relocate(id)?;
                 self.protect_and_register(id)?;
             }
@@ -603,9 +608,7 @@ impl Linker {
     fn protect_and_register(&mut self, id: ObjectId) -> Result<()> {
         let o = self.obj(id);
         o.image.protect(&o.headers)?;
-        if self.is_translated(o.machine) {
-            self.register_translated(id);
-        } else if self.config.unwind_tables && self.runs_code() {
+        if self.config.unwind_tables && self.runs_code() && !self.is_translated(o.machine) {
             let _ = crate::unwind::register(o);
         }
         crate::debug::register(o);
@@ -1230,10 +1233,7 @@ impl Linker {
     }
 
     fn drop_object(&mut self, id: ObjectId) {
-        if self
-            .get(id)
-            .is_some_and(|o| o.linked && self.is_translated(o.machine))
-        {
+        if self.get(id).is_some_and(|o| self.is_translated(o.machine)) {
             let code = self.translated_code(id);
             andruna_xlate::unregister_module(self.obj(id).image.base, &code);
         }

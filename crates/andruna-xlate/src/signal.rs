@@ -143,8 +143,6 @@ extern "sysv64" fn relay(sig: i32, info: *const u8, _uc: *mut u8) {
     }
 }
 
-/// Runs the guest handler `a` for `sig`. With `d`, the handler sees and
-/// may change the interrupted guest registers, which are returned.
 /// Runs the guest handler `a` for an asynchronous signal (from the host):
 /// a nested call, without an interrupted guest context.
 fn deliver_nested(cpu: &mut Cpu, sig: i32, a: &SigAction, si: &[u8; 128]) {
@@ -159,7 +157,8 @@ fn deliver_nested(cpu: &mut Cpu, sig: i32, a: &SigAction, si: &[u8; 128]) {
     x[0] = sig as u64;
     x[1] = sp;
     x[2] = sp + 128;
-    let _ = cpu.call(a.handler, &x, &[[0; 2]; 8], &[]);
+    // The handler's stack starts below the frame.
+    let _ = cpu.call_below(a.handler, &x, &[[0; 2]; 8], &[], Some(sp));
 }
 
 /// Sets up the guest handler `a` for a synchronous signal of the code the

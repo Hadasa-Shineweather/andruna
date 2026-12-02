@@ -215,25 +215,39 @@ impl Cpu {
         v: &[[u64; 2]; 8],
         stack: &[u64],
     ) -> GuestRet {
+        self.call_below(target, x, v, stack, None)
+    }
+
+    /// [`Self::call`] with the guest stack starting below `top` (a signal
+    /// frame already placed there) instead of below the free stack.
+    pub fn call_below(
+        &mut self,
+        target: u64,
+        x: &[u64; 8],
+        v: &[[u64; 2]; 8],
+        stack: &[u64],
+        top: Option<u64>,
+    ) -> GuestRet {
         let saved = (self.depth > 0).then(|| self.state());
         let mut st = saved.unwrap_or_default();
-        let mut sp = match &saved {
+        let mut sp = match (top, &saved) {
+            (Some(t), _) => t,
             // Below the interrupted guest frame (no red zone in AAPCS64,
             // but signal frames may sit there).
-            Some(s) => s.sp.saturating_sub(128),
-            None => self.stack_top,
+            (None, Some(s)) => s.sp.saturating_sub(128),
+            (None, None) => self.stack_top,
         };
         sp -= (stack.len() as u64 * 8 + 15) & !15;
         sp &= !15;
-        for (i, w) in stack.iter().enumerate() {
-            // SAFETY: `sp` lies inside this thread's guest stack, below the
-            // live frames; the words fit (reserved above).
-            unsafe { ((sp + i as u64 * 8) as *mut u64).write(*w) };
-        }
         assert!(
-            sp > self.stack_alloc + GUARD,
+            sp > self.stack_alloc + GUARD && sp <= self.stack_top,
             "andruna-xlate: guest stack exhausted by nested calls"
         );
+        for (i, w) in stack.iter().enumerate() {
+            // SAFETY: `sp` lies inside this thread's guest stack (checked
+            // above), below the live frames; the words fit (reserved above).
+            unsafe { ((sp + i as u64 * 8) as *mut u64).write(*w) };
+        }
         st.x[..8].copy_from_slice(x);
         st.x[30] = intrinsics::return_address();
         st.sp = sp;

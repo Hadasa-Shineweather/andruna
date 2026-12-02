@@ -60,7 +60,25 @@ fn main() {
     let bin = mingw.join("bin");
     let cxx = bin.join("x86_64-w64-mingw32-clang++.exe");
     let cc = bin.join("x86_64-w64-mingw32-clang.exe");
-    let cmake = find_tool("cmake", &[r"C:\Program Files\CMake\bin\cmake.exe"]);
+    let cmake = find_tool(
+        "cmake",
+        "ANDRUNA_CMAKE",
+        &[PathBuf::from(r"C:\Program Files\CMake\bin\cmake.exe")],
+    );
+    let winget = std::env::var_os("LOCALAPPDATA")
+        .map(|l| PathBuf::from(l).join("Microsoft").join("WinGet"))
+        .unwrap_or_default();
+    let ninja = find_tool(
+        "ninja",
+        "ANDRUNA_NINJA",
+        &[
+            winget.join("Links").join("ninja.exe"),
+            winget
+                .join("Packages")
+                .join("Ninja-build.Ninja_Microsoft.Winget.Source_8wekyb3d8bbwe")
+                .join("ninja.exe"),
+        ],
+    );
     let compiler_version = Command::new(&cxx)
         .arg("--version")
         .output()
@@ -94,9 +112,9 @@ fn main() {
                 &patches,
                 &manifest.join("cpp"),
                 &cmake,
+                &ninja,
                 &cc,
                 &cxx,
-                &bin,
             );
             fs::write(&done, b"ok").expect("write done marker");
         }
@@ -124,10 +142,11 @@ fn build(
     patches: &[PathBuf],
     cpp: &Path,
     cmake: &Path,
+    ninja: &Path,
     cc: &Path,
     cxx: &Path,
-    bin: &Path,
 ) {
+    let bin = cc.parent().expect("compiler directory");
     let src = dir.join("dynarmic-src");
     if src.exists() {
         let _ = fs::remove_dir_all(&src);
@@ -164,6 +183,7 @@ fn build(
         .arg(&build)
         .args(["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"])
         .arg("-DCMAKE_POLICY_VERSION_MINIMUM=3.5")
+        .arg(format!("-DCMAKE_MAKE_PROGRAM={}", slash(ninja)))
         .arg(format!("-DCMAKE_C_COMPILER={}", slash(cc)))
         .arg(format!("-DCMAKE_CXX_COMPILER={}", slash(cxx)))
         // fmt 10's compile-time format checks do not compile with current
@@ -191,7 +211,12 @@ fn env(k: &str) -> String {
     std::env::var(k).unwrap_or_default()
 }
 
-fn find_tool(name: &str, fallbacks: &[&str]) -> PathBuf {
+/// `var`, else `name` on PATH, else the first existing fallback.
+fn find_tool(name: &str, var: &str, fallbacks: &[PathBuf]) -> PathBuf {
+    println!("cargo:rerun-if-env-changed={var}");
+    if let Some(p) = std::env::var_os(var) {
+        return PathBuf::from(p);
+    }
     if let Some(paths) = std::env::var_os("PATH") {
         for d in std::env::split_paths(&paths) {
             let p = d.join(format!("{name}.exe"));
@@ -202,8 +227,8 @@ fn find_tool(name: &str, fallbacks: &[&str]) -> PathBuf {
     }
     fallbacks
         .iter()
-        .map(PathBuf::from)
         .find(|p| p.is_file())
+        .cloned()
         .unwrap_or_else(|| PathBuf::from(name))
 }
 
