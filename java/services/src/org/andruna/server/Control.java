@@ -65,7 +65,7 @@ public final class Control {
         return mNetwork;
     }
 
-    /** The PC's power state (sysd's {@code power} line, ADR 0121). */
+    /** The PC's power state (sysd's {@code power} line, ADR 0123). */
     public static final class PowerSpec {
         /** On AC power; false on battery or unknown. */
         public final boolean ac;

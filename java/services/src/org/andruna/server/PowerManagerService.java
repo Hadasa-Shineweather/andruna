@@ -18,7 +18,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * {@code power} (ADR 0121): the PC's power as Windows reports it, and the
+ * {@code power} (ADR 0123): the PC's power as Windows reports it, and the
  * apps' wake locks, which keep the PC awake while they are held.
  *
  * <ul>

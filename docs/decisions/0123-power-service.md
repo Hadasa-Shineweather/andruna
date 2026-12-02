@@ -1,6 +1,6 @@
-# 0121 - The power service: wake locks and the PC's power state
+# 0123 - The power service: wake locks and the PC's power state
 
-**Status:** proposed, 2026-12-02 (number to be confirmed by the maintainer)
+**Status:** proposed, 2026-12-02
 
 ## Context
 `Context.getSystemService(POWER_SERVICE)` needs both `power` and
