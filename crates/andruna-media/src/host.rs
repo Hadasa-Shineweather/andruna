@@ -128,8 +128,10 @@ fn timeout(ns: i64) -> Option<Duration> {
 pub fn open(c: &AudioConfig) -> Result<(u64, AudioInfo), i32> {
     let direction = match c.direction {
         0 => Direction::Output,
-        1 => Direction::Input,
-        2 => Direction::Loopback,
+        // Capture is not given to guest code: no RECORD_AUDIO check exists
+        // yet, and the container does not keep a process from capturing
+        // (ADR 0114). Loopback (other apps' sound) never is.
+        1 | 2 => return Err(errno::EACCES),
         _ => return Err(errno::EINVAL),
     };
     let encoding = Encoding::from_u32(c.encoding).ok_or(errno::EINVAL)?;
@@ -580,4 +582,25 @@ pub fn symbols() -> Vec<(&'static str, u64)> {
         ("andruna_audio_decode", audio_decode as usize as u64),
         ("andruna_audio_pcm_free", audio_pcm_free as usize as u64),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guest_capture_is_refused() {
+        for d in [1, 2] {
+            let c = AudioConfig {
+                size: size_of::<AudioConfig>() as u32,
+                direction: d,
+                sample_rate: 48_000,
+                channels: 1,
+                encoding: 1,
+                capacity_frames: 0,
+                flags: 0,
+            };
+            assert_eq!(open(&c).err(), Some(errno::EACCES));
+        }
+    }
 }

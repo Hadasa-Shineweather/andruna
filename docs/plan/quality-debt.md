@@ -60,13 +60,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Wide colour** - HWUI's wide colour type is fixed to RGBA8888 under
   ANDRUNA instead of asking the display. Proper: report the monitor's real
   capabilities (HDR, P3) through the compositor. (frameworks/base patch 0007)
-- **No audio input** - AudioRecord, AAudio and OpenSL ES input still
-  answer as a device without input (ADR 0106), although andruna-media's
-  capture streams work. A process in an AppContainer without the
-  `microphone` capability can open WASAPI capture (ADR 0114), so the
-  container alone may not guard the microphone. Proper: RECORD_AUDIO
-  brokered or enforced as 04-security.md says, with Windows' microphone
-  consent, then the Android side on the capture streams. (ADR 0114)
+- **No audio input; capture not guarded by the container** - AudioRecord,
+  AAudio and OpenSL ES input answer as a device without input (ADR 0106)
+  and the host functions refuse capture to guest code. Measured: a process
+  in a package's AppContainer, without any capability, captures other
+  programs' sound by loopback and opens the microphone, so an app's
+  native code calling Windows itself is not stopped. Proper: the
+  maintainer's choice among ADR 0114's options (capture brokered by sysd
+  with the RECORD_AUDIO check, a package identity per app, LPAC), then
+  the Android side on it. (ADR 0114)
 - **Audio output gaps** - not implemented on the WASAPI output (ADR 0114):
   AudioTrack playback rate and parameters other than the track's own,
   volume shapers, aux effects and `AudioEffect`, offload, direct and

@@ -232,6 +232,15 @@ pub fn master(level: Option<f32>, mute: Option<bool>) -> Option<(f32, bool)> {
     .flatten()
 }
 
+/// The default input's level and mute (read only).
+pub fn capture_master() -> Option<(f32, bool)> {
+    on_worker(move |e| {
+        let d = wasapi::default_device(e, Flow::Capture).ok()?;
+        wasapi::endpoint_volume(&d, None, None).ok()
+    })
+    .flatten()
+}
+
 /// This process's session volume and mute (its entry in the volume mixer);
 /// sets them first when given.
 pub fn session(set: Option<(f32, bool)>) -> Option<(f32, bool)> {

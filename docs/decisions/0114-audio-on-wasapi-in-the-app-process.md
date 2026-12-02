@@ -70,13 +70,10 @@ output needs no capability and no broker.
   Android side still reports no input), video and streaming in
   MediaPlayer, effects, offload, direct and encoded formats, playback rate
   changes on AudioTrack. They are listed in `docs/plan/quality-debt.md`.
-- **Microphone and the container.** Measured: a process in a package's
-  AppContainer without the `microphone` capability opens a WASAPI capture
-  stream and receives frames (on the test machine the microphone gives
-  digital silence even outside the container, so whether sound would
-  reach it was not verified). The container alone may not keep an app
-  from the microphone; capture must not be enabled before that is
-  settled (04-security.md says RECORD_AUDIO is brokered by sysd).
+- **Capture and the container.** See "Capture and the container" below:
+  the container does not stop capture, so the host functions refuse
+  capture (input and loopback) to guest code (`-EACCES`) until the
+  maintainer decides how RECORD_AUDIO is enforced.
 
 ## Measurements
 x64 laptop, Cirrus Logic speakers through Intel Smart Sound, 48 kHz,
@@ -95,6 +92,65 @@ own delay on this machine (about 27 ms more than the clock, constant);
 neither includes the speaker's hardware latency. In the test app, AAudio's
 timestamps give 23 ms, a streaming AudioTrack with a 4x minimum buffer
 119 ms.
+
+## Capture and the container (amendment, 2026-12-02)
+
+Measured by `crates/andruna-sysd/tests/audio_appcontainer.rs`, with a
+package's AppContainer token holding only the runtime capability (no
+`microphone`, no `internetClient`), through the same WASAPI calls
+andruna-media makes (`IMMDeviceEnumerator`, shared-mode
+`IAudioClient::Initialize`):
+
+- **Loopback capture works and carries real sound.** While the test
+  process plays a 770 Hz tone, the contained process captures the default
+  output by loopback and hears 770 Hz at the tone's level. A contained
+  app can record what every other program plays.
+- **The default microphone opens.** The capture stream initializes,
+  starts and delivers every frame asked for. On the test machine the
+  microphone (Intel Smart Sound array, endpoint not muted, level 0.67)
+  delivers digital silence to every process, inside the container and
+  out, and no virtual or "stereo mix" input exists, so whether speech
+  would reach the container could not be shown directly. Windows did not
+  record either capture in the microphone consent store (where it lists
+  desktop apps that used the microphone), which the loopback result makes
+  unlikely to mean a block.
+- The likely reason (not verified from Windows' sources): the audio
+  service checks the microphone capability and per-app consent for
+  processes with a package identity. An AppContainer made by
+  CreateAppContainerProfile has none, so it is treated as a desktop app,
+  governed only by "Let desktop apps access your microphone", which the
+  user grants to all desktop programs at once.
+
+So the container is not the boundary for audio capture. In-process checks
+(the guest's AudioRecord, the host functions) only stop well-behaved code:
+an app's native code can call Windows in its own process. Options for the
+maintainer:
+
+1. **Capture in sysd, brokered.** sysd (outside the container) opens the
+   capture stream after checking the package's RECORD_AUDIO grant and
+   Windows' consent, and passes the samples over a pipe; the app process
+   never captures itself. 04-security.md already says "Brokered by sysd".
+   Cost: a copy per period and a pipe hop (about one period more latency
+   for input); a sysd stream per recording app. It does not stop a
+   malicious app from opening WASAPI itself (the bypass above stays
+   open); it only makes the honest path go through the check.
+2. **A package identity per app** (a sparse package registered per
+   install), so the audio service enforces the `microphone` capability and
+   Windows' per-app consent shows the app's name. This closes the bypass
+   for the microphone (and makes the consent per app), but changes how
+   apps are installed and launched (a signed sparse package per app) and
+   needs to be measured: whether loopback capture is then refused too is
+   not known.
+3. **A less privileged AppContainer (LPAC)**, which loses the access every
+   AppContainer has by default; to be measured whether output still works
+   and capture fails. Untested here.
+4. **Container capability only** (`microphone` in the token when
+   RECORD_AUDIO is granted): changes nothing today, since the token is not
+   checked without a package identity.
+
+Until then: guest code gets no capture (`-EACCES` from the host
+functions, AAudio input reports `AAUDIO_ERROR_UNAVAILABLE`, AudioRecord
+stays uninitialized), and the bypass is listed in the quality debt.
 
 ## Consequences
 - Apps play sound; AudioTrack (streaming and static), AAudio, ToneGenerator,

@@ -70,6 +70,7 @@ fn main() {
 
 fn capture(args: &[String]) -> i32 {
     let ms: u64 = arg(args, "--ms", 500);
+    println!("input endpoint (level, mute): {:?}", devices::capture_master());
     let s = match Stream::open(Config {
         direction: Direction::Input,
         rate: 48_000,
