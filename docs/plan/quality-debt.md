@@ -310,7 +310,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   render thread and their own GL threads at once (Flowit faulted in ANGLE
   without it). Proper: per-context device state in the back end (or
   ANGLE's Vulkan back end on D3D-capable drivers), measured against a game
-  with a busy GL thread. (fix-egl-terminate)
+  with a busy GL thread. Measured with `gl_thread_and_hwui_frame_times`
+  (crates/andruna-sysd/tests/native_graphics.rs, ignored by default; Intel
+  Arc 140V, 120 Hz, debug host binaries): a GLSurfaceView's GL thread
+  making 400 draw calls per frame spends 0.31 to 0.33 ms (p99 0.53 to
+  0.57) in onDrawFrame alone and 0.38 to 0.41 ms (p99 0.60 to 0.78) while
+  HWUI draws a changing view every frame; the GL thread keeps 8.33 ms
+  intervals (p99 8.6 to 8.7), the view 8.37 to 8.49 ms (p99 10.8 to 16.7,
+  three runs each). The ANGLE build without the lock gives no baseline:
+  the same app faults in ANGLE in every run, with and without the view
+  redrawing (7 of 7). (fix-egl-terminate, p5-native-graphics)
 
 - **Binder without spinning** - p50 about 21 us against the 20 us target;
   adaptive spinning is the default to meet it. Proper: fewer cross-process

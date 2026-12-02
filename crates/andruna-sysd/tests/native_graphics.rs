@@ -89,6 +89,22 @@ fn write_png(path: &Path, img: &Image) {
 
 #[test]
 fn native_window_choreographer_and_bitmaps() {
+    run(false);
+}
+
+/// A GL thread drawing continuously beside HWUI drawing every frame
+/// (`tests/window-activity/window_glbench.apk`): the frame times of both,
+/// printed for docs/plan/quality-debt.md (the global ANGLE lock). Run on
+/// demand: `cargo test -p andruna-sysd --test native_graphics -- --ignored`;
+/// with `ANDRUNA_GLBENCH_SOLO=1` the view is drawn once (the GL thread
+/// alone).
+#[test]
+#[ignore]
+fn gl_thread_and_hwui_frame_times() {
+    run(true);
+}
+
+fn run(bench: bool) {
     let Some((art, _)) = common::guest() else {
         return;
     };
@@ -122,10 +138,12 @@ fn native_window_choreographer_and_bitmaps() {
     let _ = andruna_sysd::log::init(&root, "sysd");
     eprintln!("log: {}", root.join("sysd.log").display());
     let layout = Layout::new(root.clone());
-    let Some(config) = common::host_config(&root, &art, true) else {
+    let Some(mut config) = common::host_config(&root, &art, true) else {
         return;
     };
     common::stage_graphics(&system, &config.exe);
+    // The benchmark reports on standard output (System.out, at info).
+    config.environment.push("ANDRUNA_LOG_PRIORITY=I".into());
     let binder = Binder::start(&format!(
         r"\\.\pipe\Andruna.binder.native-graphics.{}",
         std::process::id()
@@ -167,6 +185,41 @@ fn native_window_choreographer_and_bitmaps() {
         vec!["servicemanager.ready=true".into()],
     ));
 
+    if bench {
+        let name = if std::env::var_os("ANDRUNA_GLBENCH_SOLO").is_some() {
+            "window_glbench_solo.apk"
+        } else {
+            "window_glbench.apk"
+        };
+        let apk = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(r"..\..\tests\window-activity")
+            .join(name);
+        let report = store.install(&[apk]).expect("install");
+        let package = report.record.package.clone();
+        supervisor.start(&package).expect("start");
+        let end = Instant::now() + Duration::from_secs(120);
+        let line = loop {
+            let log = std::fs::read_to_string(root.join("sysd.log")).unwrap_or_default();
+            if let Some(l) = log
+                .lines()
+                .find(|l| l.contains("glbench: gl draw") && l.contains("System.out"))
+            {
+                break l.to_string();
+            }
+            assert!(
+                !log.contains(&format!("event=app_crashed package={package}")),
+                "{package} crashed"
+            );
+            assert!(Instant::now() < end, "no glbench report");
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        let i = line.find("glbench:").unwrap();
+        println!("{}", line[i..].trim_end_matches('"'));
+        supervisor.shutdown();
+        drop(_inputd);
+        drop(sm);
+        return;
+    }
     for mode in ["cpu", "egl"] {
         let package = format!("org.andruna.nativegraphics.{mode}");
         let apk = Path::new(env!("CARGO_MANIFEST_DIR"))

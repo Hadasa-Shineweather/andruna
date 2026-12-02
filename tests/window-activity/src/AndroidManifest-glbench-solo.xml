@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- GlBenchActivity with its view drawn once: the GL thread alone. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.window.glbench.solo">
+    <application android:label="GL bench" android:hasCode="true">
+        <activity android:name="org.andruna.window.GlBenchActivity" android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+            <meta-data android:name="org.andruna.window.solo" android:value="true" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
