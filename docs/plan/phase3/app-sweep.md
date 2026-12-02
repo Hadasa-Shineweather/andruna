@@ -508,27 +508,44 @@ window in front:
 - **Gating.** Both requests are answered only by a sysd started with
   `--root` (test instances); any other sysd answers NotPermitted.
 
-Run: `--stage use --survive 6 --timeout 120`, x64, main at e561532 plus
-this branch. Guest stages come from the farm (`stage-dev --drop-local
---boot-ext`); only andruna-services.jar was built locally. The full
-sweep is run 4; 2048 and FOSDEM were rerun after their last changes.
+Final run: `--stage use --survive 6 --timeout 120`, x64, main at 18fa831
+(WebView2, GLUtils) plus this branch at e5f8128. Every guest stage comes
+from the farm (run 46797825160 and the runs it reused; `stage-dev
+--drop-local --boot-ext`); only andruna-services.jar was built locally.
+The pictures and view logs are in the run's `logs/`.
 
 | App | Task | Usable | Checked by | What stops it |
 | --- | --- | --- | --- | --- |
 | Notally | create a note: "Take note", type, back | **yes** | the note's text in the list | - |
-| Pocket Paint | draw a stroke | **yes** | 8029 pixels changed on the canvas (the stroke is visible in the after picture) | - |
+| Pocket Paint | draw a stroke | **yes** | pixels changed on the canvas (the stroke is visible in the after picture) | - |
 | Giant Stopwatch | start, stop | **yes** | the buttons read Stop, then Continue and Reset | - |
-| Editor | type and save | no | the text field | only the first, shifted letter and the spaces arrive ("A  "); not diagnosed |
-| ArityCalc | 2+3 = 5 | no | the result list | its first-run dialog takes no touch (see dialogs below) |
-| Activity Launcher | open a package's activities | no | an app's label in the list | its disclaimer dialog takes no touch |
-| Currency | convert 2 euros | no | the amount field | the tap on the amount field opens the currency choice instead (the field is placed wrong, or the tap lands under it) |
-| 2048 | swipe the tiles | no | the menu is replaced by the game | "Start New Game" calls `startActivities`, which is not implemented |
-| Coffee | toggle on | no | the status text | its service now starts, then throws: there is no `power` service (wake locks) |
-| FOSDEM | load the schedule, open an item | no | "No data available." gone | the update does not start; no network request is seen; not diagnosed |
+| 2048 | start a game, swipe | **yes** | the game replaces the menu; tiles move and merge (the points go from 0 to 4 in the pictures) | - |
+| Activity Launcher | open its own activities | **yes** | after its disclaimer's OK: its row in the package list, then the activity list (`.MainActivity`) | - |
+| Currency | convert 2 euros | **yes** | the amount reads 2 and the dollar 2.380 | - |
+| ArityCalc | 2+3 = 5 | yes before the last main merge | 5 and "2+3" in the history (runs on e561532) | since main 18fa831: a native crash (SIGSEGV) right after its SurfaceView's surface is created |
+| Editor | type and save | yes in an earlier run | the typed text, then Save replaced by New file | depends on the desktop's keyboard layout: with Hebrew active, letter keys insert nothing (Shift+letter and space do: "A  ") |
+| Flowit | start a level | no | - | since main 18fa831: the same native crash after its GL surface is created |
+| Coffee | toggle on | no | the status text | its service starts, then throws: there is no `power` service (wake locks) |
+| FOSDEM | load the schedule, open an item | no | "No data available." gone | the update does not start (with another agent) |
 | Teyin | open a folder | no | the Download folder | no shared storage (`/storage/emulated/0`, spec D-19) |
-| Flowit | start a level | no | - | `GLUtils.native_texImage2D` is not registered: the GL thread throws before the first frame |
 | AnDraw | - | no script | - | it draws only over an image picked through the document picker, which the harness does not drive |
-| Diary | - | - | - | no WebView |
+| Diary | - | no script | - | starts and draws with the WebView now; a script is not written yet |
+
+Six apps are usable in the final run, eight across the branch's runs.
+
+Notes on the harness:
+- **Currency's amount field** lies under the action bar: the app
+  targets API 35 (edge to edge) and does not apply the insets, as
+  ActionBarOverlayLayout leaves them to it at the pinned tag. The
+  script reaches the field with Tab, as a keyboard user would.
+- **Typing goes through the active keyboard layout.** The harness turns
+  each character into the key that types it on the layout of its own
+  thread. The compositor reads the user's current layout, so a desktop
+  in use with another layout changes what arrives.
+- **WebView2 loader.** A GNU-ABI build links the WebView2 loader
+  dynamically, so the harness copies `WebView2Loader.dll` beside
+  andruna-app. Without it every host ended with STATUS_DLL_NOT_FOUND
+  (0xC0000135).
 
 **Fixed on this branch** (each was found by a script; the app-visible
 defaults are ADR 0122):
@@ -561,22 +578,26 @@ defaults are ADR 0122):
   then went nowhere, and the activity drew into a child surface.
 - **Log size.** sysd no longer logs the view dump replies: they rotated
   sysd's log within one app.
+- **Dialog input.** A window the task window's caption bar does not
+  cover gets no caption inset. A floating DecorView took that inset as
+  its top margin: it drew 48 px below where it took touches, so taps on
+  a dialog's buttons missed. Escape still closed dialogs.
+  - The window test taps window_dialog's OK where the view dump places
+    it, and fails without this fix.
+- **Activity stacks.** `startActivities` for the caller's own activities:
+  the top one is launched, and the ones below are created on the way back.
+  `FLAG_ACTIVITY_CLEAR_TASK` finishes the caller's others. 2048 needs it.
+- **Window states of dead processes.** These are removed now: the states
+  are shared by all sessions.
 
 **Left, by owner:**
-- **Dialog input (window work, ADR 0108).** A dialog's channel is placed
-  (`child-input-bind`), and a tap inside its frame is routed to it. Yet
-  the dialog never logs taking the focus and ignores the tap. Escape,
-  which goes to the focused window, does close Giant Stopwatch's dialog.
-  - This blocks ArityCalc and Activity Launcher.
-- **`startActivities`** (activity task service): 2048.
-- **A `power` service with wake locks** mapped to Windows' display and
-  system requests (it needs an ADR): Coffee.
-- **GLUtils natives** (GL bindings, ADR 0120): Flowit.
+- **Native crash after a SurfaceView or GL surface is created** (since
+  main 18fa831; graphics): ArityCalc, Flowit.
+- **Letter keys with the Hebrew layout insert nothing** (input; the key
+  character map overlay or the compositor's layout): Editor.
+- **A `power` service** (p5-native-libs): Coffee.
+- **FOSDEM's update** (p3-usable-currency-fosdem).
 - **Shared storage** (D-19): Teyin.
-- **Not diagnosed:**
-  - Editor's typing;
-  - Currency's tap target;
-  - FOSDEM's update.
 
 ### Processes
 
@@ -591,8 +612,9 @@ job, so nothing it starts outlives it.
 
 - arm64: the harness takes `--arch arm64` and the list has no native code,
   but neither a local nor a CI arm64 run was made (the workflow runs x64).
-- Three of the thirteen apps that start are usable end to end (stage
-  `use`); the others are listed with what stops them above.
+- Six apps are usable end to end in the final run (stage `use`), eight
+  across the branch's runs; the others are listed with what stops them
+  above.
 - The spec asks for 60 s without a crash in the nightly sweep; the
   workflow uses the default 10 s until apps run that long.
 - Hebrew text input, file pickers and networking are covered by the
