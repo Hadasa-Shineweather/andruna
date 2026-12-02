@@ -495,6 +495,7 @@ pub const STAGES: &[Stage] = &[
             Out::File("out/guest/{arch}/art-root/lib64/libandroid_runtime.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libandroid.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libOpenSLES.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libjnigraphics.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libframework-connectivity-tiramisu-jni.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libframework-connectivity-jni.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libstats_jni.so"),
