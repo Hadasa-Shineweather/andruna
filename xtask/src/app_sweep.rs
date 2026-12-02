@@ -123,8 +123,16 @@ impl Manifest {
             if !seen.insert(a.package.clone()) {
                 return bad("listed twice");
             }
-            if a.file != format!("{}_{}.apk", a.package, a.version_code) {
-                return bad("file is not <package>_<version_code>.apk");
+            // F-Droid names a build with a source suffix
+            // <package>_<version_code>_<commit>.apk.
+            let stem = format!("{}_{}", a.package, a.version_code);
+            let suffix_ok = a
+                .file
+                .strip_prefix(&format!("{stem}_"))
+                .and_then(|r| r.strip_suffix(".apk"))
+                .is_some_and(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric()));
+            if a.file != format!("{stem}.apk") && !suffix_ok {
+                return bad("file is not <package>_<version_code>[_<suffix>].apk");
             }
             if a.sha256.len() != 64 || !a.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return bad("sha256 is not 64 hex digits");

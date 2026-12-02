@@ -1,6 +1,8 @@
 # The app sweep's native section: open-source apps from F-Droid that ship
-# x86_64 native libraries, run by `cargo xtask app-sweep --native`
-# (ADR 0112, ADR 0113).
+# native libraries, run by `cargo xtask app-sweep --native` (ADR 0112,
+# ADR 0113). The first apps have x86_64 libraries; the apps after the
+# "arm64 only" marker below ship native code for arm64-v8a only and run on
+# x64 through the arm64 translator (ADR 0118).
 #
 # Every app is pinned to one F-Droid build, as in apps.toml: file name, size
 # and SHA-256 come from F-Droid's signed index (index-v1.jar of the main
@@ -8,8 +10,8 @@
 # APKs are downloaded at run time and never committed. Every app has an
 # OSI-approved license, recorded here.
 #
-# `abis` is what the index says about the build (every app has x86_64,
-# which the install selects on x64). `native_libs` names the app's x86_64
+# `abis` is what the index says about the build (on x64 the install
+# selects x86_64 where the app has it, else arm64-v8a). `native_libs` names the app's x86_64
 # libraries; the report shows which of them its class loader opened during
 # the run (libnativeloader's lines) and which failed to load, with the
 # linker's error. `native_activity` marks an app whose launcher activity is
@@ -168,3 +170,159 @@ permissions = [
 patterns = ["network", "jni"]
 why = "A network scanner with a small JNI library (libipneigh.so, the neighbor table): one library loaded at start, with the network state and permission requests around it."
 native_libs = ["libipneigh.so"]
+
+# ---- arm64 only ----------------------------------------------------------
+# Pinned from F-Droid's index-v1.jar read on 2026-12-02: its signature was
+# checked (signer certificate = the repository key, SHA-256 fingerprint
+# 43:23:8D:51:2C:1E:5E:B2:D6:56:9F:4A:3A:FB:F5:52:34:18:B8:2E:0A:3E:D1:55:27:
+# 70:AB:B9:A9:C9:CC:AB; the signature file's digest of the manifest and the
+# manifest's digest of index-v1.json match), and each APK's SHA-256 matched
+# the index. Each entry is the app's suggested build; `native_libs` lists
+# its lib/arm64-v8a.
+
+[[app]]
+package = "space.avinal.nikki"
+name = "Nikki"
+version_name = "1.5.0"
+version_code = 78
+license = "MIT"
+source = "https://github.com/avinal/nikki"
+file = "space.avinal.nikki_78.apk"
+size = 3811608
+sha256 = "88af0e4ab48d02d08c51f701f224a051edced85eb31abb8d57e50d5e20869f24"
+min_sdk = 26
+target_sdk = 36
+abis = ["arm64-v8a"]
+permissions = [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.INTERNET",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.READ_CALENDAR",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+    "android.permission.SCHEDULE_EXACT_ALARM",
+    "android.permission.USE_EXACT_ALARM",
+    "android.permission.WAKE_LOCK",
+    "android.permission.WRITE_CALENDAR",
+    "space.avinal.nikki.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["compose", "jni", "sqlite-native"]
+why = "A Compose notes app whose only native code is arm64: its own SQLite build (libsqliteJni.so, 1.3 MB, the androidx bundled SQLite driver) for its database, plus Compose's path library and DataStore's shared counter. A JNI workload of many short calls through the translator."
+native_libs = ["libandroidx.graphics.path.so", "libdatastore_shared_counter.so", "libsqliteJni.so"]
+
+[[app]]
+package = "com.vayunmathur.games.solitaire"
+name = "MA Solitaire"
+version_name = "v2.6.5"
+version_code = 20260804
+license = "GPL-3.0-only"
+source = "https://github.com/vayun-mathur/Modern-Apps"
+file = "com.vayunmathur.games.solitaire_20260804.apk"
+size = 3202441
+sha256 = "e87536851b7e9edcea2a5ee8e404bd88e6fea1cf32b15ad4f7b50952d1c0c2e6"
+min_sdk = 31
+target_sdk = 37
+abis = ["arm64-v8a"]
+permissions = [
+    "com.vayunmathur.games.solitaire.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["compose", "jni", "game"]
+why = "A Compose card game with arm64-only androidx native helpers (libandroidx.graphics.path.so for Compose path iteration, libdatastore_shared_counter.so): the common shape of a modern Kotlin app whose few native libraries come from AndroidX and exist for arm64 only."
+native_libs = ["libandroidx.graphics.path.so", "libdatastore_shared_counter.so"]
+
+[[app]]
+package = "app.cclauncher"
+name = "CClauncher"
+version_name = "v10.7.20"
+version_code = 1450
+license = "GPL-3.0-only"
+source = "https://github.com/mlm-games/cclauncher"
+file = "app.cclauncher_1450.apk"
+size = 3955112
+sha256 = "26c02047aaaaa84ab51882244d6d0fe28b4869999db781f18ddca9182bf5986d"
+min_sdk = 24
+target_sdk = 37
+abis = ["arm64-v8a"]
+permissions = [
+    "android.permission.ACCESS_HIDDEN_PROFILES",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.EXPAND_STATUS_BAR",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.QUERY_ALL_PACKAGES",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.REQUEST_DELETE_PACKAGES",
+    "android.permission.SET_WALLPAPER",
+    "android.permission.WAKE_LOCK",
+    "app.cclauncher.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+    "com.android.alarm.permission.SET_ALARM",
+]
+patterns = ["compose", "jni", "launcher"]
+why = "A Compose launcher (lists, icons, package queries) with the same arm64-only AndroidX libraries; a launcher is a home app Andruna starts like any other."
+native_libs = ["libandroidx.graphics.path.so", "libdatastore_shared_counter.so"]
+
+[[app]]
+package = "it.davquar.halfdot"
+name = "HalfDot for Umami"
+version_name = "2.1.2"
+version_code = 83
+license = "MIT"
+source = "https://github.com/davquar/halfdot"
+file = "it.davquar.halfdot_83.apk"
+size = 8098542
+sha256 = "cdd36d51ca0e5139ba9cfab6e31248c1227e3c12121ab756a2a958c149e82eba"
+min_sdk = 19
+target_sdk = 33
+abis = ["arm64-v8a"]
+permissions = [
+    "android.permission.INTERNET",
+    "it.davquar.halfdot.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["flutter", "jni", "gles"]
+why = "A Flutter app: the Flutter engine (libflutter.so, 10 MB) and the Dart program compiled ahead of time (libapp.so, 6 MB), arm64 only. The engine starts its own threads, renders through EGL/GLES and runs the Dart VM, a large translated workload."
+native_libs = ["libapp.so", "libflutter.so"]
+
+[[app]]
+package = "dev.obfusk.sokobang"
+name = "Sokoban(g)"
+version_name = "0.2.5"
+version_code = 1000205002
+license = "AGPL-3.0-or-later"
+source = "https://github.com/obfusk/sokobang"
+file = "dev.obfusk.sokobang_1000205002_e3603f6.apk"
+size = 8709356
+sha256 = "e2d02103a7cfdd98925ef2044a8794761277b8dcf69c1eef2517f5afb44d37eb"
+min_sdk = 23
+target_sdk = 30
+abis = ["arm64-v8a"]
+permissions = [
+    "android.permission.INTERNET",
+]
+patterns = ["python", "sdl", "gles", "jni"]
+why = "A Kivy game: CPython 3.9 (libpython3.9.so) with OpenSSL, SQLite and libffi, started by an SDL2 activity (libmain.so) that runs the Python program on a thread of its own and draws with GLES; all arm64 only."
+native_libs = ["libcrypto1.1.so", "libffi.so", "libmain.so", "libpython3.9.so", "libsqlite3.so", "libssl1.1.so"]
+
+[[app]]
+package = "com.nesbox.tic"
+name = "TIC-80"
+version_name = "1.01.00"
+version_code = 10100
+license = "MIT"
+source = "https://github.com/nesbox/TIC-80"
+file = "com.nesbox.tic_10100.apk"
+size = 7639897
+sha256 = "42c078a05dedcef2fad5ba608db8240cb751598b49714217b0f67cb219f28f69"
+min_sdk = 24
+target_sdk = 31
+abis = ["arm64-v8a"]
+permissions = [
+    "android.permission.BLUETOOTH",
+    "android.permission.BLUETOOTH_CONNECT",
+    "android.permission.INTERNET",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.VIBRATE",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+]
+patterns = ["sdl", "gles", "game", "jni"]
+why = "TIC-80, a fantasy console: one 7 MB arm64 library (SDL2, the console's runtime, Lua and other script engines) behind an SDL activity, drawing with GLES 2."
+native_libs = ["libtic80.so"]

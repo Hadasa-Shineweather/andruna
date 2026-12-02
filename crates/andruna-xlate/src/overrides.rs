@@ -15,6 +15,8 @@
 //! - `struct epoll_event`: packed (12 bytes) on x86_64, 16 bytes on arm64.
 //! - `sigaction`, `signal`: guest handlers (signal.rs).
 //! - `syscall`: different system call numbers (syscall.rs).
+//! - `pthread_getattr_np` of the calling thread: guest code runs on the
+//!   guest stack, not on the host thread's stack.
 //! - `va_list` functions (`vsnprintf` family): different `va_list`
 //!   (vararg.rs).
 
@@ -35,6 +37,7 @@ const BY_NAME: &[(&str, Handler)] = &[
     ("_longjmp", longjmp),
     ("siglongjmp", longjmp),
     ("getauxval", getauxval),
+    ("pthread_getattr_np", pthread_getattr_np),
     ("stat", stat_at1),
     ("stat64", stat_at1),
     ("lstat", stat_at1),
@@ -101,6 +104,7 @@ const CALLED: &[&str] = &[
     "__tls_get_addr",
     "__errno",
     "raise",
+    "pthread_self",
     "vsyslog",
 ];
 
@@ -253,6 +257,34 @@ fn getauxval(cpu: &mut Cpu, c: &XlCallRegs) {
         26 => ret(cpu, c, HWCAP2),
         _ => forward_ret(cpu, "getauxval", c),
     }
+}
+
+// ---- pthread_getattr_np ----------------------------------------------------
+
+/// Offsets in bionic's `pthread_attr_t` (the same on arm64 and x86_64).
+const ATTR_STACK_BASE: u64 = 8;
+const ATTR_STACK_SIZE: u64 = 16;
+const ATTR_GUARD_SIZE: u64 = 24;
+
+/// For the calling thread, the stack of the guest code: runtimes that
+/// compare their stack pointer with the thread's stack bounds (stack
+/// overflow checks) see the guest stack they run on. Other threads keep
+/// the host answer.
+fn pthread_getattr_np(cpu: &mut Cpu, c: &XlCallRegs) {
+    let r = forward(cpu, "pthread_getattr_np", c);
+    let attr = c.x[1];
+    let me = crate::cpu::call_host_ints(host("pthread_self"), &[]);
+    if r.x0 as u32 == 0 && c.x[0] == me && attr != 0 {
+        let (lo, size) = cpu.guest_stack();
+        // SAFETY: `attr` is the caller's pthread_attr_t, just filled by
+        // the host function; the fields are 8-byte aligned words.
+        unsafe {
+            ((attr + ATTR_STACK_BASE) as *mut u64).write(lo);
+            ((attr + ATTR_STACK_SIZE) as *mut u64).write(size);
+            ((attr + ATTR_GUARD_SIZE) as *mut u64).write(crate::cpu::GUARD);
+        }
+    }
+    cpu.set_return(&r, c.lr);
 }
 
 // ---- struct stat -----------------------------------------------------------

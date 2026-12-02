@@ -155,6 +155,63 @@ each app before its libraries matter, none of it native code:
   3.05 s for `native.apk` and 3.52 s for `native-mapped.apk`. No native
   bridge is reported to ART.
 
+### arm64-only F-Droid apps on x64
+
+Six apps from F-Droid's main repository that ship native code for
+arm64-v8a only, chosen from the signed `index-v1.jar` (its JAR signature
+checked against the repository key, each APK's SHA-256 from the index),
+are the second part of `tests/app-sweep/native-apps.toml`. They run on x64
+through the arm64 translator (ADR 0118). `cargo xtask app-sweep --native
+--stage interact` (2026-12-02, main's farm outputs, a loaded laptop):
+
+| App | Native code | Opened by its class loader | onResume | First frame | Interact |
+| --- | --- | --- | --- | --- | --- |
+| Nikki (Compose) | androidx and SQLite JNI | `libsqliteJni.so` | 2638 ms (first app of the run) | 2736 ms | alive, typing accepted |
+| MA Solitaire (Compose) | androidx | none at start (lazy) | 1027 ms | 1149 ms | alive |
+| CClauncher (Compose) | androidx | none at start (lazy) | 1149 ms | 1211 ms | alive |
+| HalfDot for Umami (Flutter) | `libflutter.so`, `libapp.so` | `libflutter.so` (the engine maps `libapp.so` itself) | 1853 ms | 3710 ms | alive; the Dart UI draws |
+| Sokoban(g) (Kivy, Python 3.9) | CPython, libffi, OpenSSL, SQLite, SDL | all six of its libraries | 957 ms | 1031 ms | alive; typing redraws the window |
+| TIC-80 (SDL, GLES 1) | `libtic80.so` | not loaded: `glBlendFuncSeparateOES` missing | 1157 ms | 1243 ms (drawn by its Java side) | alive |
+
+The times count from the launch request; the first app of a run also
+pays for starting the runtime. No tap reached the apps ("the task window
+is not under its middle: not in front"): the sweep's desktop window was
+behind other windows, a harness condition, not the apps'.
+
+Fixed in the translator on the way: the Dart VM aborted
+(`os_thread.cc: HasStackHeadroom()`) because `pthread_getattr_np` of the
+calling thread described the host thread's stack while guest code runs
+on the translator's guest stack. An override now reports the guest stack
+for the calling thread (other threads keep the host answer);
+`tests/xlate` checks the bounds on the main thread and a new thread.
+
+Not fixed (graphics): the guest `libGLESv1_CM.so` lacks
+`glBlendFuncSeparateOES` and `glBlendEquationSeparateOES` (ANGLE does not
+export the OES names; they map to the GLES 2 core functions), and it
+exports none of the GLES 1.x functions that ANGLE lists under GLES 2
+(`glClear`, `glDrawArrays`, `glBlendFunc` and the like), so an app linked
+against `libGLESv1_CM.so` alone fails to load. TIC-80 links both
+libraries and fails on the OES names only.
+
+Translated against native, same app: none of the six has an x86_64
+build, so the comparison uses two dual-ABI apps of the list, GLXY (libGDX,
+`libgdx.so` loaded at start) and RetroArch (NativeActivity,
+`libretroarch-activity.so`, 21 MB), each as published (x86_64) and as a
+local arm64-only copy (the other ABIs removed, re-signed). Three
+alternating window-stage runs, KeePassDX first to absorb the runtime
+start, cold translation cache each run:
+
+| App | x86_64 first frame (3 runs) | arm64 translated first frame (3 runs) |
+| --- | --- | --- |
+| GLXY | 1013, 1055, 1299 ms | 1083, 1107, 1016 ms |
+| RetroArch | 1122, 1158, 1506 ms | 1141, 1238, 1027 ms |
+
+Medians 1055 against 1083 ms (GLXY) and 1158 against 1141 ms
+(RetroArch): at start these apps run little native code before their
+first frame, and the difference is inside the run-to-run spread of this
+machine. The translator's cost shows in native-heavy work (ADR 0118's
+benchmark), not in these starts.
+
 ## Not done
 
 - Public libraries not shipped: libmediandk, libvulkan, libsync,
@@ -168,6 +225,7 @@ each app before its libraries matter, none of it native code:
 - The class loader's `uses-native-library` libraries are not linked;
   ClassLoaderFactory still reports no namespace (the namespace is made on
   the class loader's first library).
+- GLES 1 apps: the guest `libGLESv1_CM.so` gaps above (TIC-80).
 - The arm64 runs of the tests (the farm run for both architectures was
   started; the guest linker test runs in art-arm64.yml).
 

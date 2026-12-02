@@ -4,7 +4,8 @@
 //! runs must print the same lines. Covered: integers, qsort and bsearch
 //! callbacks, printf with stack arguments, vsnprintf with a `va_list`,
 //! libm and the library's own floating point, NEON, threads with atomics
-//! and TLS, setjmp/longjmp, errno, `struct stat` and open flags, a SIGSEGV
+//! and TLS, stack bounds from `pthread_getattr_np`, setjmp/longjmp, errno,
+//! `struct stat` and open flags, a SIGSEGV
 //! caught by the library's handler, host function pointers both ways with
 //! stack arguments, JNI_OnLoad, RegisterNatives and native methods called
 //! from x64.
@@ -214,6 +215,7 @@ fn arm64_library_matches_x86_64_build() {
     assert!(oa.contains("signal: caught 11 at 0x10"), "{oa}");
     assert!(oa.contains("signal: usr1 handled 10"), "{oa}");
     assert!(oa.contains("add(4,5) -> 28"), "{oa}");
+    assert!(oa.contains("stack bounds main=1 thread=1"), "{oa}");
     assert!(oa.trim_end().ends_with("done"), "{oa}");
     let (lx, la): (Vec<&str>, Vec<&str>) = (ox.lines().collect(), oa.lines().collect());
     for (i, (x, a)) in lx.iter().zip(la.iter()).enumerate() {

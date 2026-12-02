@@ -197,6 +197,35 @@ void xlt_threads(void) {
     printf("threads counter=%ld sum=%ld main_tls=%ld\n", atomic_load(&counter), sum, tls_value);
 }
 
+/* ---- stack bounds: a runtime's stack overflow check compares its
+ * stack pointer with pthread_getattr_np's bounds (guest code runs on the
+ * guest stack) ---- */
+
+static int sp_in_own_stack(void) {
+    pthread_attr_t a;
+    if (pthread_getattr_np(pthread_self(), &a) != 0) return -1;
+    void* base;
+    size_t size;
+    pthread_attr_getstack(&a, &base, &size);
+    pthread_attr_destroy(&a);
+    char here;
+    uintptr_t sp = (uintptr_t)&here;
+    return sp > (uintptr_t)base && sp < (uintptr_t)base + size;
+}
+
+static void* stack_worker(void* arg) {
+    (void)arg;
+    return (void*)(long)sp_in_own_stack();
+}
+
+void xlt_stack_bounds(void) {
+    pthread_t t;
+    void* r = NULL;
+    pthread_create(&t, NULL, stack_worker, NULL);
+    pthread_join(t, &r);
+    printf("stack bounds main=%d thread=%ld\n", sp_in_own_stack(), (long)r);
+}
+
 /* ---- setjmp / longjmp ---- */
 
 static jmp_buf jb;
