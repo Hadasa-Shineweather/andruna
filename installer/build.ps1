@@ -191,11 +191,22 @@ function Resolve-WebView2Loader([string] $A) {
     $dll
 }
 
+# The product version from ui\Directory.Build.props: VersionPrefix (a.b.c)
+# and an optional VersionSuffix (alpha.1), as `a.b.c[-suffix]`. Cargo.toml's
+# workspace version must be the same.
 function Get-Version {
     $props = [xml](Get-Content (Join-Path $Repo 'ui\Directory.Build.props') -Raw)
-    $v = $props.Project.PropertyGroup.Version | Select-Object -First 1
-    if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "ui\Directory.Build.props has no a.b.c Version (found '$v')" }
-    $v
+    $group = $props.Project.PropertyGroup | Where-Object { $_.VersionPrefix } | Select-Object -First 1
+    if (-not $group) { throw 'ui\Directory.Build.props has no VersionPrefix' }
+    $prefix = $group.VersionPrefix
+    if ($prefix -notmatch '^\d+\.\d+\.\d+$') { throw "ui\Directory.Build.props has no a.b.c VersionPrefix (found '$prefix')" }
+    $suffix = $group.VersionSuffix
+    $v = if ($suffix) { "$prefix-$suffix" } else { $prefix }
+    $cargo = Select-String -Path (Join-Path $Repo 'Cargo.toml') -Pattern '^version = "(.+)"' | Select-Object -First 1
+    if (-not $cargo -or $cargo.Matches[0].Groups[1].Value -ne $v) {
+        throw "Cargo.toml's workspace version is not $v (ui\Directory.Build.props)"
+    }
+    [pscustomobject]@{ Full = $v; Numeric = $prefix }
 }
 
 function Get-Makensis {
@@ -595,7 +606,8 @@ function Get-DirSize([string] $Dir) {
 
 function Format-MiB([int64] $Bytes) { '{0:N1} MiB' -f ($Bytes / 1MB) }
 
-$version = Get-Version
+$versionInfo = Get-Version
+$version = $versionInfo.Full
 $thumbprint = $null
 $signTool = $null
 if (-not $Unsigned) {
@@ -609,7 +621,7 @@ $stageRoot = Join-Path $OutDir 'stage'
 if (Test-Path $stageRoot) { Remove-Item -Recurse -Force $stageRoot }
 New-Item -ItemType Directory -Force $stageRoot | Out-Null
 $project = Join-Path $Repo 'ui\src\Andruna.Manager\Andruna.Manager.csproj'
-$defines = @("!define VERSION `"$version`"")
+$defines = @("!define VERSION `"$version`"", "!define VERSION_NUMERIC `"$($versionInfo.Numeric)`"")
 $signedOwn = @()
 $llvmMingw = Get-LlvmMingw
 
