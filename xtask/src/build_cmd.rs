@@ -43,6 +43,44 @@ impl Arch {
         }
     }
 
+    /// Microsoft's WebView2 loader for this architecture, from the
+    /// webview2-com-sys package cargo fetched: the GNU builds of
+    /// andruna-app open it beside the executable when an app shows a
+    /// WebView (crates/andruna-webview/src/loader.rs, ADR 0116).
+    pub fn webview2_loader(self) -> Result<std::path::PathBuf> {
+        let root = util::repo_root();
+        let out = std::process::Command::new("cargo")
+            .args(["metadata", "--format-version", "1", "--manifest-path"])
+            .arg(
+                root.join("crates")
+                    .join("andruna-webview")
+                    .join("Cargo.toml"),
+            )
+            .output()?;
+        if !out.status.success() {
+            return Err(Error::msg("cargo metadata failed"));
+        }
+        let meta: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .map_err(|e| Error::msg(format!("cargo metadata: {e}")))?;
+        let manifest = meta["packages"]
+            .as_array()
+            .and_then(|p| p.iter().find(|p| p["name"] == "webview2-com-sys"))
+            .and_then(|p| p["manifest_path"].as_str())
+            .ok_or_else(|| Error::msg("webview2-com-sys is not among the dependencies"))?;
+        let dir = match self {
+            Self::X64 => "x64",
+            Self::Arm64 => "arm64",
+        };
+        let dll = std::path::Path::new(manifest)
+            .with_file_name(dir)
+            .join("WebView2Loader.dll");
+        if dll.is_file() {
+            Ok(dll)
+        } else {
+            Err(Error::msg(format!("{} does not exist", dll.display())))
+        }
+    }
+
     /// The llvm-mingw clang driver that links for this architecture.
     pub fn clang_driver(self) -> &'static str {
         match self {

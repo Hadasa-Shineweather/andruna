@@ -1,165 +1,125 @@
 package org.andruna.server;
 
-import android.content.pm.ParceledListSlice;
-import android.os.Binder;
+import android.content.ComponentName;
 import android.os.Parcel;
-import android.os.Parcelable;
 import android.os.RemoteException;
+import android.widget.RemoteViews;
 
 import com.android.internal.appwidget.IAppWidgetService;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Modifier;
-import java.util.HashMap;
-import java.util.Map;
+import org.andruna.server.gen.UnsupportedIAppWidgetService;
 
 /**
- * {@code appwidget}: the widget service of a device whose desktop hosts no
- * app widgets yet. Apps that update their widgets (AppWidgetManager) find
- * none placed, as on a phone where the user put none on the home screen:
+ * {@code appwidget}: a device whose home screen hosts no app widgets.
+ * Andruna has no widget host yet, so no widget of any provider is bound:
+ * {@code getAppWidgetIds} is empty, updates for the (empty) set of ids
+ * change nothing, and pinning a widget is not supported, which is what
+ * Android answers when the launcher cannot pin. Apps that refresh their
+ * widgets at start (todo lists, trackers) go on.
  *
- * <ul>
- *   <li>getAppWidgetIds and getAppWidgetIdsForHost: no ids; getAppWidgetInfo
- *       and getAppWidgetOptions: none (no widget has the id)
- *   <li>updates of widgets or providers (updateAppWidgetIds,
- *       partiallyUpdateAppWidgetIds, updateAppWidgetProvider,
- *       notifyAppWidgetViewDataChanged) are accepted and change nothing,
- *       since no widget shows them
- *   <li>no host lists providers (getInstalledProvidersForProfile is empty),
- *       pinning is not supported, no package may bind widgets
- *   <li>a host that listens (startListening) gets no widgets
- * </ul>
- *
- * <p>Other methods: Android's unsupported path ({@link Coverage}).
- *
- * <p>Like {@link AudioService}, a plain Binder that reads and writes the
- * parcels of the generated proxy: IAppWidgetService names RemoteViews and
- * other types the methods here never touch.
+ * <p>Implemented: getAppWidgetIds, getAppWidgetIdsForHost (none),
+ * getAppWidgetInfo and getAppWidgetOptions (no widget has the id),
+ * updateAppWidgetIds, partiallyUpdateAppWidgetIds, updateAppWidgetProvider,
+ * notifyAppWidgetViewDataChanged, getInstalledProvidersForProfile (no host
+ * lists providers), startListening (a host gets no widgets),
+ * stopListening, isRequestPinAppWidgetSupported, requestPinAppWidget,
+ * hasBindAppWidgetPermission, isBoundWidgetPackage (ADR 0122, ADR 0125).
+ * Other methods:
+ * Android's unsupported path.
  */
-public final class AppWidgetService extends Binder {
+public final class AppWidgetService extends UnsupportedIAppWidgetService {
     public static final String NAME = "appwidget";
-    static final String DESCRIPTOR = "com.android.internal.appwidget.IAppWidgetService";
-    private static final int RETURN = Parcelable.PARCELABLE_WRITE_RETURN_VALUE;
 
     private final Coverage mCoverage;
-    private final Map<Integer, String> mNames = new HashMap<>();
 
     public AppWidgetService() {
-        attachInterface(null, DESCRIPTOR);
         mCoverage = new Coverage(NAME, getClass(), IAppWidgetService.Stub.class);
-        for (Field f : IAppWidgetService.Stub.class.getDeclaredFields()) {
-            if (f.getName().startsWith("TRANSACTION_") && f.getType() == int.class
-                    && Modifier.isStatic(f.getModifiers())) {
-                try {
-                    f.setAccessible(true);
-                    mNames.put(f.getInt(null), f.getName().substring("TRANSACTION_".length()));
-                } catch (IllegalAccessException e) {
-                    throw new IllegalStateException(e);
-                }
-            }
-        }
-    }
-
-    public Coverage coverage() {
-        return mCoverage;
     }
 
     @Override
-    protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
+    public boolean onTransact(int code, Parcel data, Parcel reply, int flags)
             throws RemoteException {
-        if (code < FIRST_CALL_TRANSACTION || code > LAST_CALL_TRANSACTION) {
-            return super.onTransact(code, data, reply, flags);
-        }
         if (mCoverage.unsupported(code)) {
             return false;
         }
-        data.enforceInterface(DESCRIPTOR);
-        switch (mNames.get(code)) {
-            case "getAppWidgetIds": getAppWidgetIds(data, reply); break;
-            case "getAppWidgetIdsForHost": getAppWidgetIdsForHost(data, reply); break;
-            case "getAppWidgetInfo": getAppWidgetInfo(data, reply); break;
-            case "getAppWidgetOptions": getAppWidgetOptions(data, reply); break;
-            case "updateAppWidgetIds": updateAppWidgetIds(data, reply); break;
-            case "partiallyUpdateAppWidgetIds": partiallyUpdateAppWidgetIds(data, reply); break;
-            case "updateAppWidgetProvider": updateAppWidgetProvider(data, reply); break;
-            case "notifyAppWidgetViewDataChanged":
-                notifyAppWidgetViewDataChanged(data, reply);
-                break;
-            case "getInstalledProvidersForProfile":
-                getInstalledProvidersForProfile(data, reply);
-                break;
-            case "isRequestPinAppWidgetSupported": isRequestPinAppWidgetSupported(data, reply); break;
-            case "hasBindAppWidgetPermission": hasBindAppWidgetPermission(data, reply); break;
-            case "isBoundWidgetPackage": isBoundWidgetPackage(data, reply); break;
-            case "startListening": startListening(data, reply); break;
-            case "stopListening": stopListening(data, reply); break;
-            default: return false;
-        }
-        return true;
+        return super.onTransact(code, data, reply, flags);
     }
 
-    public void getAppWidgetIds(Parcel data, Parcel reply) {
-        reply.writeNoException();
-        reply.writeIntArray(new int[0]);
+    @Override
+    public int[] getAppWidgetIds(ComponentName providerComponent) {
+        return new int[0];
     }
 
-    public void getAppWidgetIdsForHost(Parcel data, Parcel reply) {
-        reply.writeNoException();
-        reply.writeIntArray(new int[0]);
+    @Override
+    public void updateAppWidgetIds(String callingPackage, int[] appWidgetIds, RemoteViews views) {
+        // No widget is bound, so none of the ids is a widget of the caller.
     }
 
-    public void getAppWidgetInfo(Parcel data, Parcel reply) {
-        reply.writeNoException();
-        reply.writeTypedObject(null, RETURN);
+    @Override
+    public void partiallyUpdateAppWidgetIds(String callingPackage, int[] appWidgetIds,
+            RemoteViews views) {
     }
 
-    public void getAppWidgetOptions(Parcel data, Parcel reply) {
-        reply.writeNoException();
-        reply.writeTypedObject(null, RETURN);
+    @Override
+    public void updateAppWidgetProvider(ComponentName provider, RemoteViews views) {
     }
 
-    public void updateAppWidgetIds(Parcel data, Parcel reply) {
-        reply.writeNoException();
+    @Override
+    public void notifyAppWidgetViewDataChanged(String packageName, int[] appWidgetIds,
+            int viewId) {
     }
 
-    public void partiallyUpdateAppWidgetIds(Parcel data, Parcel reply) {
-        reply.writeNoException();
+    @Override
+    public boolean isRequestPinAppWidgetSupported(String packageName) {
+        return false;
     }
 
-    public void updateAppWidgetProvider(Parcel data, Parcel reply) {
-        reply.writeNoException();
+    @Override
+    public boolean requestPinAppWidget(String packageName, ComponentName providerComponent,
+            android.os.Bundle extras, android.content.IntentSender resultIntent) {
+        return false;
     }
 
-    public void notifyAppWidgetViewDataChanged(Parcel data, Parcel reply) {
-        reply.writeNoException();
+    @Override
+    public boolean hasBindAppWidgetPermission(String packageName, int userId) {
+        return false;
     }
 
-    public void getInstalledProvidersForProfile(Parcel data, Parcel reply) {
-        reply.writeNoException();
-        reply.writeTypedObject(new ParceledListSlice<>(java.util.List.of()), RETURN);
+    @Override
+    public boolean isBoundWidgetPackage(String packageName, int userId) {
+        return false;
     }
 
-    public void isRequestPinAppWidgetSupported(Parcel data, Parcel reply) {
-        reply.writeNoException();
-        reply.writeBoolean(false);
+    @Override
+    public int[] getAppWidgetIdsForHost(String callingPackage, int hostId) {
+        return new int[0];
     }
 
-    public void hasBindAppWidgetPermission(Parcel data, Parcel reply) {
-        reply.writeNoException();
-        reply.writeBoolean(false);
+    @Override
+    public android.appwidget.AppWidgetProviderInfo getAppWidgetInfo(String callingPackage,
+            int appWidgetId) {
+        return null;
     }
 
-    public void isBoundWidgetPackage(Parcel data, Parcel reply) {
-        reply.writeNoException();
-        reply.writeBoolean(false);
+    @Override
+    public android.os.Bundle getAppWidgetOptions(String callingPackage, int appWidgetId) {
+        return null;
     }
 
-    public void startListening(Parcel data, Parcel reply) {
-        reply.writeNoException();
-        reply.writeTypedObject(new ParceledListSlice<>(java.util.List.of()), RETURN);
+    @Override
+    public android.content.pm.ParceledListSlice getInstalledProvidersForProfile(int categoryFilter,
+            int profileId, String packageName) {
+        return new android.content.pm.ParceledListSlice<>(java.util.List.of());
     }
 
-    public void stopListening(Parcel data, Parcel reply) {
-        reply.writeNoException();
+    @Override
+    public android.content.pm.ParceledListSlice startListening(
+            com.android.internal.appwidget.IAppWidgetHost host, String callingPackage,
+            int hostId, int[] appWidgetIds) {
+        return new android.content.pm.ParceledListSlice<>(java.util.List.of());
+    }
+
+    @Override
+    public void stopListening(String callingPackage, int hostId) {
     }
 }

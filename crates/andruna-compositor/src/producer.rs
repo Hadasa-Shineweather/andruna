@@ -74,6 +74,9 @@ use crate::input::InputEvent;
 use crate::sys::shm::Handle;
 use crate::wire::{ChildGeometry, Message, SurfaceMessage, WireConfiguration};
 
+/// Receives the task's occluder rectangles (ADR 0116).
+pub type OccluderHandler = Box<dyn Fn(Vec<[i32; 4]>) + Send>;
+
 /// Decides whether an input event was handled (the finished reply).
 pub type InputHandler = Box<dyn FnMut(&InputEvent) -> bool + Send>;
 
@@ -94,6 +97,10 @@ struct State {
     children: HashMap<u32, u64>,
     /// Answers to [`Connection::adopt_child`], by request.
     adopted: HashMap<u32, bool>,
+    /// The task's surfaces above its main surface (ADR 0116), and who
+    /// wants them.
+    occluders: Vec<[i32; 4]>,
+    occluder_handler: Option<OccluderHandler>,
     next_request: u32,
     /// The channel failed (corrupted or closed); nothing more arrives.
     broken: bool,
@@ -200,6 +207,14 @@ impl Inner {
             Message::Surface(SurfaceMessage::ChildAdopted { request, ok }) => {
                 self.lock().adopted.insert(request, ok);
             }
+            Message::Surface(SurfaceMessage::Occluders { count, rects }) => {
+                let n = (count as usize).min(rects.len());
+                let mut st = self.lock();
+                st.occluders = rects[..n].to_vec();
+                if let Some(h) = st.occluder_handler.as_ref() {
+                    h(st.occluders.clone());
+                }
+            }
             // Sent by apps, not to them.
             Message::Surface(
                 SurfaceMessage::Presented { .. }
@@ -259,6 +274,8 @@ impl Connection {
                 display_events: HashMap::new(),
                 children: HashMap::new(),
                 adopted: HashMap::new(),
+                occluders: Vec::new(),
+                occluder_handler: None,
                 next_request: 1,
                 broken: false,
             }),
@@ -542,6 +559,15 @@ impl Connection {
                 .0;
         }
     }
+    /// Gets the task's occluder rectangles now and on every change: the
+    /// rectangles, in client pixels, of its surfaces drawn above the main
+    /// surface, which the app's WebView windows must not cover (ADR 0116).
+    pub fn set_occluder_handler(&self, h: OccluderHandler) {
+        let mut st = self.inner.lock();
+        h(st.occluders.clone());
+        st.occluder_handler = Some(h);
+    }
+
     /// False once the channel failed (the compositor went away or the
     /// section is corrupted).
     pub fn is_alive(&self) -> bool {

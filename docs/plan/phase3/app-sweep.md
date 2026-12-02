@@ -9,7 +9,8 @@ the test layer is described in
 
 ## The apps
 
-`tests/app-sweep/apps.toml` pins 14 builds from F-Droid. All have an
+`tests/app-sweep/apps.toml` pins 49 builds from F-Droid (14 until 2026-12-02; the
+35 added since are listed after Teyin and described in the wide sweep below). All have an
 OSI-approved license and no native libraries (they run on x64 and arm64
 without native code). The file records for each: package, version name and
 code, license, source repository, F-Droid file name, size and SHA-256 (from
@@ -33,6 +34,41 @@ harness downloads them.
 | Currency | `org.billthefarmer.currency` | 1.58 | GPL-3.0-only | 21/35 | networking, lists, numeric input, dialogs |
 | Giant Stopwatch | `omegacentauri.mobi.simplestopwatch` | 1.31 | MIT | 4/29 | timer, frame pacing, settings |
 | Teyin | `com.rama.teyin` | 2026.8 | GPL-3.0-or-later | 21/37 | file manager, lists, all-files access |
+| Markor | `net.gsantner.markor` | 2026.10.0 | Apache-2.0 | 21/35 | text input, file manager, tabs, open document, settings, sharing |
+| Olauncher | `app.olauncher` | v6.10.27 | GPL-3.0-only | 24/36 | launcher, lists, gestures, settings, package manager |
+| Suntimes | `com.forrestguice.suntimeswidget` | 0.17.6 | GPL-3.0-or-later | 14/30 | lists, dialogs, date time, settings, widgets |
+| Notes (Privacy Friendly) | `org.secuso.privacyfriendlynotes` | 2.2.2 | GPL-3.0-or-later | 21/34 | notes, lists, navigation drawer, dialogs, text input |
+| Todo List (Privacy Friendly) | `org.secuso.privacyfriendlytodolist` | 3.4.0 | GPL-3.0-or-later | 21/36 | lists, navigation drawer, dialogs, date time, notifications |
+| Loop Habit Tracker | `org.isoron.uhabits` | 2.3.2 | GPL-3.0-only | 28/36 | lists, charts, dialogs, settings, widgets |
+| Clock | `com.best.deskclock` | 2.35 | GPL-3.0-only | 23/37 | tabs, view pager, timer, notifications, settings |
+| WiFiAnalyzer | `com.vrem.wifianalyzer` | 3.3.1 | GPL-3.0-only | 24/36 | navigation drawer, charts, lists, networking, settings |
+| Gotify | `com.github.gotify` | 2.10.1 | MIT | 26/36 | networking, lists, notifications, dialogs, text input |
+| OpenTracks | `de.dennisguse.opentracks` | v4.29.0irreproducible | Apache-2.0 | 26/37 | location, lists, tabs, settings, sharing |
+| GPS Cockpit | `org.woheller69.gpscockpit` | 3.0 | AGPL-3.0-or-later | 24/35 | location, canvas, settings |
+| Noice | `com.github.ashutoshgngwr.noice` | 2.5.7 | GPL-3.0-only | 21/34 | audio, lists, tabs, settings, networking |
+| LibreTube | `com.github.libretube` | 32.1 | GPL-3.0-or-later | 26/36 | networking, lists, tabs, media, settings |
+| AnyMemo | `org.liberty.android.fantastischmemo` | 10.12.2 | GPL-2.0-only | 23/36 | lists, navigation drawer, open document, dialogs, settings |
+| PassAndroid | `org.ligi.passandroid` | 3.7.3 | GPL-3.0-only | 14/33 | lists, open document, sharing, dialogs |
+| Transistor | `org.y20k.transistor` | 4.3.11 | MIT | 25/37 | audio, lists, dialogs, networking |
+| Tabletop Tools | `com.github.muellerma.tabletoptools` | 1.29 | Apache-2.0 | 21/34 | tabs, touch, canvas, timer |
+| Sudoku (Privacy Friendly) | `org.secuso.privacyfriendlysudoku` | 3.2.6 | GPL-3.0-only | 17/34 | game, touch, navigation drawer, dialogs, settings |
+| Memo Game (Privacy Friendly) | `org.secuso.privacyfriendlymemory` | 1.1.3-google | GPL-3.0-only | 17/34 | game, touch, view pager, dialogs |
+| Pedometer (Privacy Friendly) | `org.secuso.privacyfriendlyactivitytracker` | 3.1.2 | GPL-3.0-or-later | 17/34 | sensors, charts, tabs, notifications, settings |
+| Password Generator (Privacy Friendly) | `org.secuso.privacyfriendlypasswordgenerator` | 1.3.3 | GPL-3.0-only | 21/34 | lists, dialogs, text input, clipboard |
+| Cirrus | `org.woheller69.omweather` | 5.0 | GPL-3.0-only | 21/35 | networking, view pager, lists, location, settings |
+| Bubble | `org.woheller69.level` | 3.5 | GPL-3.0-or-later | 15/35 | sensors, canvas |
+| Smart EggTimer | `org.woheller69.eggtimer` | 3.2 | GPL-3.0-only | 21/35 | timer, notifications, dialogs |
+| Crossword | `org.billthefarmer.crossword` | 1.26 | GPL-3.0-only | 21/35 | game, text input, dialogs |
+| Track Work Time | `org.zephyrsoft.trackworktime` | 1.1.27 | GPL-3.0-only | 23/36 | lists, date time, dialogs, settings, notifications |
+| AlwaysOn | `io.github.domi04151309.alwayson` | 3.10.0 | GPL-3.0-only | 24/34 | settings, services, canvas |
+| Simple Counter | `org.quicksc0p3r.simplecounter` | 1.3 | Apache-2.0 | 21/35 | compose, lists, dialogs |
+| Pile | `es.pile` | 1.2.11 | Apache-2.0 | 28/37 | compose, lists, text input |
+| Lexica | `com.serwylo.lexica` | 3.13.1 | GPL-3.0-only | 18/34 | game, touch, dialogs, settings |
+| Activity Diary | `de.rampro.activitydiary` | 1.4.2 | GPL-3.0-or-later | 21/30 | lists, navigation drawer, dialogs, settings, date time |
+| openHAB | `org.openhab.habdroid` | 3.21.1 | EPL-2.0 | 21/35 | networking, lists, navigation drawer, webview, settings |
+| Metro | `io.github.muntashirakon.Music` | 6.1.0 | GPL-3.0-only | 21/33 | audio, media, tabs, lists, settings |
+| Open Camera | `net.sourceforge.opencamera` | 1.56.2 | GPL-3.0-or-later | 23/36 | camera, settings, dialogs |
+| Dicer (Privacy Friendly) | `org.secuso.privacyfriendlydicer` | 2.0.0 | GPL-3.0-only | 17/34 | game, sensors, navigation drawer, dialogs |
 
 Notes: Currency carries F-Droid's NonFreeNet anti-feature (the rates come
 from the European Central Bank); the app itself is GPL. F-Droid's index
@@ -558,6 +594,7 @@ defaults are ADR 0122):
   widgets: no widget ids, updates accepted and changing nothing, no
   providers listed, no pinning.
   - Before, Currency crashed in `onPause` on a null AppWidgetManager.
+  - It is one service with the wide sweep's (ADR 0125).
 - **Package queries.**
   - sysd now announces every installed package when the system server
     starts, not only the package being started.
@@ -599,6 +636,144 @@ defaults are ADR 0122):
 - **FOSDEM's update** (p3-usable-currency-fosdem).
 - **Shared storage** (D-19): Teyin.
 
+### Wide sweep: 49 apps (2026-12-02, branch `p3-app-sweep-wide`)
+
+The list grew from 14 to 49 apps. The 35 new ones were pinned from
+F-Droid's `index-v1.jar`, because the local network filter blocks
+index-v2. Before reading the index, the jar's signature was checked:
+- the signing certificate is the repository key, SHA-256 fingerprint
+  `43238D51...A9C9CCAB`;
+- it signs the digest of `index-v1.json`.
+
+Each entry is the app's suggested build. Rules for picking them:
+- no native code and an OSI license;
+- a varied set of UI patterns: navigation drawers, tabs and ViewPager,
+  RecyclerView lists, preference screens, dialogs and date pickers;
+- Compose apps (Simple Counter, Pile) and Material 3 apps;
+- launchers, sensors, location, media sessions, widgets, file pickers and
+  sharing.
+
+Many popular apps (Fossify, AntennaPod, Tusky, Material Files, K-9 Mail,
+NewPipe, Catima) ship native code, if only androidx's own `.so`
+files. They are left out under the list's rule.
+
+The run:
+- **Settings:** `cargo xtask app-sweep --stage interact --survive 8
+  --timeout 90` on x64, on the same PC as the earlier runs.
+- **Guest stages:** all from the farm run of this branch after merging
+  main 18fa831 (WebView2, audio on WASAPI, arm64 translation): framework
+  run 46797216997, art run 46801220934. Only andruna-services.jar was built
+  locally (`guest-dev services`).
+- **Input:** Windows did not let the harness bring the task windows to
+  the front (the desktop was in use), so the interact stage only typed.
+
+| App | Installs | onResume | First frame | Survives input | First failure | Owner |
+| --- | --- | --- | --- | --- | --- | --- |
+| Editor | yes | yes | yes | yes | | |
+| Notally | yes | yes | yes | yes | | |
+| ArityCalc | yes | yes | yes | yes | | |
+| Flowit | yes | yes | yes | no | SIGSEGV in the host about 1.7 s after start, right after the GLSurfaceView's first redraw (new since main 18fa831; it passed on 2498431) | SurfaceView and child surfaces (ADR 0120) |
+| 2048 | yes | yes | yes | yes | | |
+| AnDraw | yes | yes | yes | yes | | |
+| Pocket Paint | yes | yes | yes | yes | | |
+| Activity Launcher | yes | yes | yes | yes | | |
+| Coffee | yes | yes | yes | yes | | |
+| Diary | yes | yes | yes | yes | | |
+| FOSDEM Companion | yes | yes | yes | yes | | |
+| Currency | yes | yes | yes | yes | | |
+| Giant Stopwatch | yes | yes | yes | yes | | |
+| Teyin | yes | yes | yes | yes | | |
+| Markor | yes | yes | yes | yes | | |
+| Olauncher | yes | no | no | no | `getSystemService("role")` is null (RoleManager) | system server: a `role` service |
+| Suntimes | yes | yes | yes | yes | | |
+| Notes (PFA) | yes | yes | yes | yes | | |
+| Todo List (PFA) | yes | yes | yes | yes | | |
+| Loop Habit Tracker | yes | yes | yes | yes | | |
+| Clock | yes | yes | yes | yes | | |
+| WiFiAnalyzer | yes | no | no | no | `getSystemService("wifi")` is null | connectivity: framework-wifi is not built |
+| Gotify | yes | yes | yes | yes | | |
+| OpenTracks | yes | yes | yes | yes | | |
+| GPS Cockpit | yes | yes | yes | yes | | |
+| Noice | yes | yes | yes | yes | | |
+| LibreTube | yes | no | no | no | `Application.onCreate`: coil's disk cache size is 0 | not diagnosed (the size LibreTube computes at start) |
+| AnyMemo | yes | yes | yes | yes | | |
+| PassAndroid | yes | yes | yes | yes | | |
+| Transistor | yes | yes | yes | yes | | |
+| Tabletop Tools | yes | yes | yes | yes | | |
+| Sudoku (PFA) | yes | yes | yes | yes | | |
+| Memo Game (PFA) | yes | yes | yes | yes | | |
+| Pedometer (PFA) | yes | yes | yes | yes | | |
+| Password Generator (PFA) | yes | yes | yes | yes | | |
+| Cirrus | yes | yes | yes | yes | | |
+| Bubble | yes | yes | yes | yes | | |
+| Smart EggTimer | yes | no | no | no | requests updates from the `gps` provider without checking: "provider does not exist" | location (Windows location service) |
+| Crossword | yes | yes | yes | yes | | |
+| Track Work Time | yes | yes | yes | yes | | |
+| AlwaysOn | yes | yes | yes | yes | | |
+| Simple Counter (Compose) | yes | yes | yes | yes | | |
+| Pile (Compose) | yes | yes | yes | yes | | |
+| Lexica | yes | yes | yes | yes | | |
+| Activity Diary | yes | yes | yes | yes | | |
+| openHAB | yes | no | no | no | `getSystemService("wifi")` is null | connectivity: framework-wifi |
+| Metro | yes | no | no | no | `android.provider.MediaStore$Audio$Media` not found, then no WebView | framework build: the MediaProvider module's classes; WebView2 |
+| Open Camera | yes | no | no | no | `Camera._getNumberOfCameras` native | camera (later phase) |
+| Dicer (PFA) | yes | yes | yes | yes | | |
+
+**Result: all 49 apps install. 42 reach onResume and draw a first frame;
+41 run 8 s and survive the typed input.**
+- New apps: 28 of the 35.
+- Earlier apps: 13 of the 14. Diary now runs with WebView2; Flowit
+  crashes after its first frame (above).
+- Start to first frame (from StartPackage): median 1.7 s, from 1.0 to
+  5.1 s. The first app's figure includes the system server's start.
+- FOSDEM Companion visibly changed after the typing.
+- The harness copied WebView2Loader.dll beside andruna-app for this run (the
+  gnullvm andruna-app imports it since the WebView2 merge; without it
+  the system server ended with STATUS_DLL_NOT_FOUND at every start);
+  main's WebView2 loader fix (c3123db) now loads the DLL on first use and
+  stages it, and replaces this branch's copy step.
+- The run before the merge of main 18fa831 (branch at c29dd41) had the
+  same results except Diary (no WebView) and Flowit (survived).
+- Metro's crash is reported as "ended by signal 9". The app's own crash
+  handler kills its process after the MediaStore error, so this is not a
+  native fault.
+
+#### Fixed on this branch
+
+The first wide run reached 36 first frames and 34 apps surviving input.
+Its blockers that took less than a day were fixed (ADR 0125):
+
+| Fix | Apps it unblocked |
+| --- | --- |
+| `appwidget`: no widget host, `getAppWidgetIds` empty, updates to unbound ids do nothing | Loop Habit Tracker, Todo List, Track Work Time |
+| `location`: location off, no providers (Windows location is not connected) | GPS Cockpit (Smart EggTimer now ends with Android's own "provider does not exist") |
+| `search`: no searchables | Activity Diary (its search menu) |
+| `wallpaper`: not supported for apps, no wallpaper colors | Metro got past Application.onCreate |
+| `launcherapps`: the launcher activities from the manifests | Olauncher got past its app list |
+| `device_policy`: an unmanaged device | Olauncher got past its lock-screen check |
+| `power`, `thermalservice`, `deviceidle`: in use, no battery saver or doze, every app exempt from battery optimizations | openHAB got past Application.onCreate; Suntimes, whose battery optimization check needs `deviceidle` once `power` exists |
+| package manager `queryIntentServices`, `resolveService`, `queryIntentActivities` | Transistor (Media3 finds its session service) |
+| AndroidKeyStore in every app process (main's keystore merge; seen once the farm framework of this branch was used) | Pile, openHAB |
+
+#### Blockers left, and their owners
+
+| Blocker | Apps | Owner |
+| --- | --- | --- |
+| SIGSEGV after a GLSurfaceView's first redraw | Flowit | SurfaceView and child surfaces (ADR 0120), regression since main 18fa831 |
+| `wifi` service and framework-wifi | WiFiAnalyzer, openHAB | `p5-wifi` (WifiService) |
+| `role` service (RoleManager) | Olauncher | system server; the default-app roles need a decision |
+| MediaProvider classes (`MediaStore.Audio`) | Metro | framework build (the MediaProvider module's framework part); its crash handler then kills the process |
+| Location from Windows | Smart EggTimer | location (Windows location API with its consent prompt) |
+| Camera natives | Open Camera | camera (later phase) |
+| coil disk cache size 0 at start | LibreTube | not diagnosed; next step: log what LibreTube reads for the size (StatFs or its preferences) |
+
+Not exercised in this run:
+- The power and thermal services of `p5-power` (ADR 0123), which replace
+  this branch's interim ones when it merges.
+- Taps and strokes: Windows kept the task windows behind the desktop
+  in use. Interaction runs 1 and 2 show that these paths work.
+- arm64.
+- Survival beyond 8 s.
 ### Processes
 
 servicemanager and andruna_inputd (andruna-elf processes) were plain

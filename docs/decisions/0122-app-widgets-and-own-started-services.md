@@ -47,6 +47,8 @@ activities, not for another package's service.
   answer from these packages.
 
 ## Consequences
+- The `appwidget` service is the same one ADR 0125 describes: one
+  implementation answers both sets of calls.
 - Widget-updating apps run as on a phone without widgets placed. When the
   desktop hosts widgets, this service gets real hosts and these answers
   change.

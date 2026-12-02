@@ -85,3 +85,38 @@ The screenshot showed the page below the header; one run showed the
 header black, the partial-redraw problem that main fixed meanwhile
 (buffer age), and the larger window was not laid out again without
 declared configuration changes (the test app declares them now).
+
+## Follow-ups (branch `p6-webview-followups`)
+
+`webview_activity.rs` now runs every step without the foreground (debug
+builds, the merged main's farm outputs with andruna-webkit.jar built locally,
+start to the first page finished 2088 ms): two keys posted to the task
+window reach the page's field through the focused WebView; the back key
+(Alt+Left) goes back in the WebView's history; a file input gets the file
+the app's `onShowFileChooser` returned (`pick.txt 11 picked text`); a
+download link reaches the `DownloadListener` with the app's URL; a popup
+opens in the WebView of `onCreateWindow` and `window.close` reaches
+`onCloseWindow`; location and camera requests end with
+`PERMISSION_DENIED` and `NotAllowedError`.
+
+App sweep (release builds, `--stage interact`): Diary reaches every step
+(onResume 2504 ms). Metro (`io.github.muntashirakon.Music` 6.1.0, from the
+wide sweep's list) stops before its first activity:
+`WallpaperManager.getWallpaperColors` throws a NullPointerException in
+`Application.onCreate` (no wallpaper service), so neither its WebView nor
+its use of `MediaStore.Audio` was reached; both remain to check once a
+wallpaper service answers.
+
+## IME and z order (branch `p6-webview-ime-zorder`)
+
+`webview_activity.rs` (debug builds, main's farm outputs at 7210bd1,
+andruna-webkit.jar built locally, no foreground): Hebrew keys (the window's
+thread on the Hebrew layout, A K U O) reach the page's field as the
+characters of Android's key character map; a committed character
+(`WM_CHAR` alef, as an IME commits text) reaches it through the WebView's
+`InputConnection`; the Hebrew part of the text lays out right to left
+(`:dir(rtl)` and `direction: rtl`). An `AlertDialog` over the WebView is
+drawn above the page (the WebView's window is cut by the dialog surface's
+rectangle, screenshot `3-dialog.png`), and the page shows there again once
+the back key dismissed it. An IME composition (`setComposingText`) is
+implemented but needs an installed IME to drive, as in the window tests.

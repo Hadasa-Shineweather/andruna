@@ -27,7 +27,10 @@ loads arm64 objects and hands them to this crate.
 | `ANDRUNA_XLATE_INEXACT_NANS=1` | faster floating point, NaNs not bit-exact |
 | `ANDRUNA_XLATE_STACK_KB` | guest stack size per thread |
 | `ANDRUNA_XLATE_CODE_CACHE_MB` | JIT code cache per thread (default 64) |
-| `ANDRUNA_XLATE_CACHE_DIR` | entry list directory, or `off` |
+| `ANDRUNA_XLATE_CACHE_DIR` | entry and block list directory, or `off` |
+| `ANDRUNA_XLATE_WARM=0` | no translation ahead from the block lists |
+| `ANDRUNA_XLATE_WARM_POOL` | spare JITs translated ahead (default 1) |
+| `ANDRUNA_XLATE_TRACE=1` | translation ahead and translated blocks on stderr |
 
 Build: `ANDRUNA_XLATE_CACHE` (where the built JIT library is kept),
 `ANDRUNA_XLATE_JOBS` (default 2), `ANDRUNA_XLATE_SKIP` (build without it).

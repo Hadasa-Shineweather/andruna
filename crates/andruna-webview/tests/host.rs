@@ -126,6 +126,7 @@ fn a_view_loads_an_app_document_with_scripts_assets_and_an_interface() {
                 height: 360,
                 visible: true,
                 clip: None,
+                main: true,
             },
             settings,
             language: Some("he-IL".into()),

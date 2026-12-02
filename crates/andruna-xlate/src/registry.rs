@@ -56,6 +56,33 @@ pub fn is_code(addr: u64) -> bool {
     i > 0 && addr < v[i - 1].end
 }
 
+// ---- function entry points -------------------------------------------------
+
+static FUNCTIONS: RwLock<Vec<u64>> = RwLock::new(Vec::new());
+
+pub fn register_functions(starts: &[u64]) {
+    let mut v = FUNCTIONS.write().unwrap_or_else(|e| e.into_inner());
+    v.extend_from_slice(starts);
+    v.sort_unstable();
+    v.dedup();
+}
+
+pub fn unregister_functions(start: u64, end: u64) {
+    FUNCTIONS
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|a| !(start..end).contains(a));
+}
+
+/// True when `addr` is the entry point of a known guest function.
+pub fn is_function_start(addr: u64) -> bool {
+    FUNCTIONS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .binary_search(&addr)
+        .is_ok()
+}
+
 // ---- live JITs -----------------------------------------------------------
 
 struct JitPtr(*mut core::ffi::c_void, u64, u64);

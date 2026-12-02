@@ -216,6 +216,9 @@ fn a_contained_view_is_adopted_into_another_process_window() {
         let _ = GetWindowRect(HWND(child as *mut _), &mut cr);
         assert_eq!(GetParent(HWND(child as *mut _)).unwrap(), parent);
     }
+    // The title comes with the document; its first frame may follow.
+    let settle = Instant::now() + Duration::from_millis(1000);
+    pump_until(|| (Instant::now() > settle).then_some(()));
     let img = capture::window(
         Hwnd(parent.0 as isize),
         wr.right - wr.left,

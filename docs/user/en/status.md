@@ -2,7 +2,7 @@
 
 [עברית](../he/status.md) | [User guide](README.md)
 
-State of version 0.1.0 preview, 2 December 2026. This page is derived from
+State of version 0.1.0 preview, 2 December 2026 (main at `f06f524`). This page is derived from
 the project's plan documents; each line names its source in a hidden
 comment. When a plan document changes, this page is updated with it.
 
@@ -10,9 +10,9 @@ comment. When a plan document changes, this page is updated with it.
 
 You can install Andruna, install Android apps into it and open them: each
 app runs in its own window on your desktop, isolated from your files and
-from other apps. Many simple open-source apps work; apps that need Google
-services, sound, a camera, web pages inside the app or native code do not
-yet.
+from other apps, and can play sound. Many simple open-source apps work;
+apps that need Google services, a camera, a microphone, web pages inside
+the app or native code do not yet.
 
 <!-- Installed product: docs/plan/phase4/e2e.md "The framework in the
 installer" (installer workflow run 46730768625: an installed Andruna starts
@@ -62,15 +62,17 @@ licenses: tests/app-sweep/apps.toml. -->
 | Opening apps | From the Start menu or the Andruna library. Each app opens in its own window with a title bar. |
 | App windows | Every app window can be resized, snapped and maximized. Apps that support it adapt to the new size; apps that do not keep their layout, centered or scaled down. A new window opens in a phone portrait size by default; you can choose another size (phone or tablet, portrait or landscape, or large) for all apps or per app in Andruna's settings and app page, and Andruna remembers where you last left each app's window. |
 | Dialogs and menus | An app's dialogs, pop-up menus and drop-down lists open in its window and take input. |
-| Video and drawing surfaces | Apps that draw through Android's `SurfaceView` or `TextureView` (games, drawing apps, previews) show their content in the window. |
+| Video and drawing surfaces | Apps that draw through Android's `SurfaceView`, `GLSurfaceView` or `TextureView` (games, drawing apps, previews) show their content in the window. |
 | Input | Mouse, touch, keyboard and text typing, including Hebrew with the Windows keyboard layout. |
+| Sound | Apps play sound through Windows: music and media players, game sounds and tones, and audio files (WAV, MP3, AAC and FLAC; Ogg where Windows has the decoder). Each app has its own entry, under its name, in the Windows volume mixer. When an app changes its media volume it changes your PC's volume, as on a phone; two media apps pause each other as on a phone. |
+| Sound | Apps play sound through Windows: music and media players, game sounds and tones, and audio files (WAV, MP3, AAC and FLAC; Ogg where Windows has the decoder). Each app has its own entry, under its name, in the Windows volume mixer. When an app changes its media volume it changes your PC's volume, as on a phone; two media apps pause each other as on a phone. |
 | Notifications | An app's notifications appear as Windows notifications; clicking one opens the app. Short messages ("toasts") appear as a bubble at the bottom of the app's window. |
 | Alarms and scheduled work | Apps can set alarms and schedule work while Andruna runs. |
 | Internet | Apps with Android's Internet permission can reach the network, including HTTPS. |
 | App keys | Apps can keep keys with Android's key store; Andruna protects them with your PC's TPM when it has one. |
 | Clipboard and files | Apps use the Windows clipboard, and can ask you to pick a file with the Windows file dialog. |
 | Start menu | Each installed app gets its own Start menu entry with its icon, and an entry in Windows "Installed apps". |
-| Removing apps | From the app's page in Andruna, or from Windows "Installed apps". You can keep the app's data. Clearing an app's cache or data is on its page too. |
+| Removing apps | From the app's page in Andruna, or from Windows "Installed apps". You can keep the app's data. Clearing an app's cache or data is on its page too. Clearing an app's data or removing it also removes its notifications, alarms, scheduled work and shortcuts. |
 | The Andruna app | Library with search, app page, Diagnostics (including how app keys are protected on this PC) and Settings, in English and Hebrew, light and dark. |
 | Isolation | Every app process runs in its own Windows AppContainer, separate from your files and from other apps. Network access follows the app's Android Internet permission ([Privacy](privacy.md)). |
 | Problems | A crash dialog that explains what happened, and a problem report file you can save and attach. |
@@ -88,6 +90,16 @@ Window sizes: ADR 0109 (presets, phone portrait default, per app, saved
 placement), merge 9f0040d.
 Dialogs and popups: ADR 0108, merge 213432d.
 SurfaceView and TextureView: ADR 0120, merges e561532 and ad32351.
+Sound: ADR 0114, 0115, merge 57b4f03; checked on the production path by
+crates/andruna-sysd/tests/audio_app.rs (AudioTrack, AAudio, OpenSL ES,
+SoundPool, ToneGenerator and MediaPlayer, tone frequencies in a loopback
+capture); not yet with an app from the sweep.
+GLSurfaceView: ADR 0120; GLUtils natives, merge f06f524.
+Sound: ADR 0114, 0115, merge 57b4f03; checked on the production path by
+crates/andruna-sysd/tests/audio_app.rs (AudioTrack, AAudio, OpenSL ES,
+SoundPool, ToneGenerator and MediaPlayer, tone frequencies in a loopback
+capture); not yet with an app from the sweep.
+GLSurfaceView: ADR 0120; GLUtils natives, merge f06f524.
 Input: merge fe077da (keyboard, Hebrew layout and committed text reach an
 EditText in a real window); app-sweep.md "Interaction smoke run" (tap and
 stroke through a synthetic touch screen).
@@ -99,7 +111,8 @@ ADR 0111 (Currency in app-sweep.md "Interaction smoke run").
 Keys: ADR 0091, merge a578efd.
 Clipboard and file picker: ADR 0073, 0074, 0090,
 docs/plan/phase4/clipboard-and-files.md.
-Clear cache and data: merge 7a60ac4.
+Clear cache and data: merge 7a60ac4; notifications, alarms, jobs,
+shortcuts and pending intents dropped with the data: merge 4bfa0b8.
 Isolation: crates/andruna-sysd/src/appcontainer/mod.rs; ADR 0100, 0101.
 Crash dialog and report: ui/README.md "Crash dialog", "Diagnostics". -->
 
@@ -108,8 +121,9 @@ Crash dialog and report: ui/README.md "Crash dialog", "Diagnostics". -->
 | Area | State in this preview | Planned |
 | --- | --- | --- |
 | **Google services** | None. Apps that need Google Play services, Google sign-in or Google push messages will not work. | Phase 7 |
-| **Apps with native code** | Apps that carry native libraries for your processor can be installed, but their native code is not run yet, so most of them will not open. An app whose native code is only for other processors (for example only 32-bit ARM) is refused at install. | Phase 5 |
-| **Sound** | Apps run but play no sound and record none: Andruna tells them there is no audio device. | Phase 6 |
+| **Apps with native code** | Apps that carry native libraries can be installed, but their native code is not run yet, so most of them will not open. Andruna can already run 64-bit ARM code on x64 PCs by translating it, which is several times slower than code built for the PC (about 2 to 10 times in our measurements); apps will use it once their native code runs. An app whose native code is only for other processors (for example only 32-bit ARM) is refused at install. | Phase 5 |
+| **Microphone** | Apps cannot record sound yet: Andruna tells them there is no input device. | Phase 6 |
+| Video in media players | Android's media player plays audio files, not video or streams from the internet. | Phase 6 |
 | **Web views** | Apps that show web pages inside the app (Android's WebView) stop when they try. | Phase 6 |
 | Camera, location, sensors, Bluetooth | Not available. | Phase 6 |
 | Alarms while the PC sleeps or Andruna is closed | An alarm does not wake a sleeping PC; one that came due while the PC slept goes off when it wakes. Alarms set by apps are kept only while Andruna's service runs: they are lost when it stops, for example when you sign out or restart the PC. | Later |
@@ -121,8 +135,13 @@ Crash dialog and report: ui/README.md "Crash dialog", "Diagnostics". -->
 
 <!-- Google services: docs/spec/07-google-services.md; roadmap phase 7.
 Native code: roadmap phase 5; crates/andruna-pkg/src/apk.rs (ABI policy).
-Sound: ADR 0106 (no audio output until phase 6; p6-audio-wasapi not merged
-at the time of writing).
+Apps' native libraries are not loaded from their install folder yet
+(java/services Packages.java sets nativeLibraryDir to the PC's primary
+ABI; extractNativeLibs=false is not handled). Translation: ADR 0118, 0119,
+merge d5c83a6; speed: ADR 0118 "Consequences" (compute benchmark 5.7x
+native, parts 2.0x to 9.9x) and docs/plan/quality-debt.md "arm64
+translation speed".
+Microphone and video: ADR 0114 "Not covered here".
 WebView: app-sweep.md (Diary: "no WebView"); p6-webview2 not merged at the
 time of writing.
 Devices: roadmap phase 6.

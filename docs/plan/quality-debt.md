@@ -75,13 +75,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Wide colour** - HWUI's wide colour type is fixed to RGBA8888 under
   ANDRUNA instead of asking the display. Proper: report the monitor's real
   capabilities (HDR, P3) through the compositor. (frameworks/base patch 0007)
-- **No audio input** - AudioRecord, AAudio and OpenSL ES input still
-  answer as a device without input (ADR 0106), although andruna-media's
-  capture streams work. A process in an AppContainer without the
-  `microphone` capability can open WASAPI capture (ADR 0114), so the
-  container alone may not guard the microphone. Proper: RECORD_AUDIO
-  brokered or enforced as 04-security.md says, with Windows' microphone
-  consent, then the Android side on the capture streams. (ADR 0114)
+- **No audio input; capture not guarded by the container** - AudioRecord,
+  AAudio and OpenSL ES input answer as a device without input (ADR 0106)
+  and the host functions refuse capture to guest code. Measured: a process
+  in a package's AppContainer, without any capability, captures other
+  programs' sound by loopback and opens the microphone, so an app's
+  native code calling Windows itself is not stopped. Proper: the
+  maintainer's choice among ADR 0114's options (capture brokered by sysd
+  with the RECORD_AUDIO check, a package identity per app, LPAC), then
+  the Android side on it. (ADR 0114)
 - **Audio output gaps** - not implemented on the WASAPI output (ADR 0114):
   AudioTrack playback rate and parameters other than the track's own,
   volume shapers, aux effects and `AudioEffect`, offload, direct and
@@ -95,11 +97,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (memory for long files, no streaming, no video, no network sources).
   Proper: MediaCodec and MediaExtractor on Media Foundation, MediaPlayer
   on them as on Android. (ADR 0114)
-- **Stream volumes** - only the media stream maps to Windows (the output's
-  master volume); the other streams' indexes are kept and not applied, and
-  no VOLUME_CHANGED_ACTION is sent when Windows' volume changes. Audio
-  focus has no automatic ducking and no delayed focus. Proper: per-usage
-  gains in the app processes, volume change notifications. (ADR 0115)
+- **Audio focus details** - no delayed focus (AUDIOFOCUS_FLAG_DELAY_OK) and
+  no external focus policy; the duck ramp is 250 ms for every usage.
+  Proper: as apps need them. (ADR 0115)
+- **Surround Opus** - Ogg Opus with channel mapping family 1 (more than two
+  channels) fails as unsupported: the Opus crate does not export the
+  multistream decoder. Proper: the multistream decoder. (ADR 0126)
 - **Audio latency on 10 ms engines** - the low-latency path keeps one
   engine period in the endpoint buffer; with a 10 ms engine period the
   stream clock gives 19.8 ms from write to presentation, at the 20 ms
@@ -157,9 +160,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   install; there is no "Alarms and reminders" switch. Proper: a per-app
   switch in the manager. (ADR 0105)
 - **arm64 translation gaps** - host functions with struct
-  arguments by value or HFA results, and calls with more than six integer
-  and eight vector arguments interleaved on the stack, use the generic
-  mapping; guest JIT code is seen only after `__clear_cache` (no
+  arguments by value or HFA results, and non-JNI, non-printf calls with
+  more than six integer and eight vector arguments interleaved on the
+  stack, use the generic mapping (none found in the NDK's system
+  interfaces); guest JIT code is seen only after `__clear_cache` (no
   `mprotect`/`mmap` tracking of PROT_EXEC); C++ exceptions and `longjmp`
   across x64 frames are not supported; arm64 `ucontext` registers are
   those of the block start unless `ANDRUNA_XLATE_PRECISE=1`. Proper:
@@ -195,15 +199,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   its producer, HWUI's texture layer. (p3-surfaceview, ADR 0120)
 - **WebView z-order and placement** - a WebView is a child window of the
   task window above all composed content, outside the z order of the
-  window's surfaces and their child surfaces (ADR 0120): a dialog, popup or
-  SurfaceView of the same task that overlaps it is drawn below it, and a WebView in a dialog or
-  in a letterboxed (size-compatibility) window is placed in window
-  coordinates without the surface offset and content scale. Proper: the
+  window's surfaces and their child surfaces (ADR 0120). Mitigated: the
+  compositor sends the rectangles of the task's surfaces above its main
+  surface and the host cuts them out of main-window WebViews, so a dialog,
+  popup or SurfaceView over a WebView shows. Left: the cut is a surface's
+  whole rectangle (a dialog's transparent shadow margin shows the window
+  background, not the page), at most 8 rectangles, and a WebView in a
+  dialog, popup or letterboxed (size-compatibility) window is neither cut
+  nor placed with the surface offset and content scale. Proper: the
   compositor places each adopted window from the surface it belongs to
-  (offset, scale) and hides or clips it under later windows, or hosts the
-  WebView2 visual in the composition tree once a cross-process visual is
-  available. (p6-webview2, ADR 0116)
-- **WebView API gaps** - not backed by WebView2 yet: `postUrl` bodies
+  (offset, scale) and cuts it by the opaque part of what is above, or
+  hosts the WebView2 visual in the composition tree once a cross-process
+  visual is available. (p6-webview2, p6-webview-ime-zorder, ADR 0116)- **WebView API gaps** - not backed by WebView2 yet: `postUrl` bodies
   (loaded with GET), `shouldInterceptRequest` and `onLoadResource`, web
   message ports, saved state and `copyBackForwardList`, find in page,
   printing, `capturePicture`, `goBackOrForward` beyond single steps (sent
@@ -216,6 +223,20 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   WebView2 API (WebResourceRequested for interception, PostWebMessage,
   CallDevToolsProtocolMethod for find and state, ClearBrowsingData).
   (p6-webview2, ADR 0117)
+- **WebView files, keys and permissions** - files chosen for an
+  `<input type=file>` travel to the page as base64 in memory (large files
+  cost memory twice); keys from Android's input path reach the page through
+  the DevTools protocol (`Input.dispatchKeyEvent`; IME text through the
+  WebView's `InputConnection`, but the IME sees no surrounding text: the
+  page's field content is not reported back to it);
+  `onCreateWindow` is always told `isDialog` false; page permission
+  requests are denied without calling `onPermissionRequest` or
+  `onGeolocationPermissionsShowPrompt`; Alt+Left inside WebView2's own
+  window is turned into the back key but no test drives it (it needs real
+  keyboard input in the foreground). Proper: stream chosen files from a
+  file handle, an IME connection for the WebView view, the permission
+  callbacks once WebView device access exists. (p6-webview-followups,
+  ADR 0117)
 - **WebView user agent version** - the default user agent carries the
   installed WebView2's version, queried once per process. Proper: follow
   runtime updates (NewBrowserVersionAvailable). (p6-webview2, ADR 0117)
@@ -225,17 +246,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Binder without spinning** - p50 about 21 us against the 20 us target;
   adaptive spinning is the default to meet it. Proper: fewer cross-process
   wake-ups (shared-memory futex-like wait, priority hints). (ADR 0102)
-- **Memory per app** - about 173 MiB private working set for a headless
-  app; target is 60 MB beyond the app's own use. Not measured with a
-  window yet. (docs/plan/phase4/memory.md)
+- **Memory per app** - about 170 to 200 MiB private working set for an
+  app with its window (Notally, 2048), 173 MiB headless; target is 60 MB
+  beyond the app's own use. (docs/plan/phase4/memory.md)
 - **App start** - 1.4 to 3 s to onResume or first frame in development
   runs; no optimisation done yet.
 - **arm64 translation speed** - JIT only (dynarmic): about 6x native x64
   time on the compute benchmark (hash 2x, insertion sort 5x, Mandelbrot
-  10x); a JNI call into arm64 code costs about 300 ns, other x64 calls
-  into it (callbacks) an exception dispatch (2.7 us). Proper: ahead-of-time
-  translation in the background from the cached entry lists; stubs for
-  callbacks passed to host functions. (ADR 0118)
+  10x); a JNI call into arm64 code costs about 300 ns, a callback whose
+  address is not a known function start an exception dispatch (2.7 us).
+  Blocks are translated ahead from the cache in the background, but the
+  translation is redone each run (dynarmic's code cannot be saved).
+  Proper: saved ahead-of-time code (an own translator), in the spec's
+  background worker process. (ADR 0118 and its amendment)
 
 ## Product
 
@@ -255,6 +278,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   runs is overwritten by the next move of its window. (ADR 0109)
 - **Letterbox input** - pointer input over the backdrop of a letterboxed
   window (ADR 0110) is not filtered out; not tested.
+- **Absent device features** (ADR 0125) - `location` reports location
+  off with no providers until Windows' location service is connected;
+  `appwidget` has no widget host; `search` indexes no searchable
+  activities; `launcherapps` keeps change listeners but never calls them;
+  wake locks of `power` do not keep Windows from sleeping (ADR 0123
+  replaces the power and thermal services).
 
 ## Tests and CI
 

@@ -121,12 +121,6 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     }
 
     @Override
-    public android.content.pm.ParceledListSlice<ResolveInfo> queryIntentActivities(
-            Intent intent, String resolvedType, long flags, int userId) {
-        return new android.content.pm.ParceledListSlice<>(
-                mPackages.queryActivities(intent, (int) flags));
-    }
-    @Override
     public String[] getPackagesForUid(int uid) {
         if (uid == android.os.Process.SYSTEM_UID) {
             return new String[] {Packages.FRAMEWORK};
@@ -173,5 +167,27 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
         // Only what Andruna backs (docs/spec/06-compatibility-policy.md,
         // rule 3): see SystemFeatures.
         return SystemFeatures.has(name, version);
+    }
+
+    @Override
+    public android.content.pm.ParceledListSlice queryIntentServices(Intent intent,
+            String resolvedType, long flags, int userId) {
+        return new android.content.pm.ParceledListSlice<>(
+                mPackages.query(intent, resolvedType, (int) flags, true, false));
+    }
+
+    @Override
+    public ResolveInfo resolveService(Intent intent, String resolvedType, long flags,
+            int userId) {
+        List<ResolveInfo> r = mPackages.query(intent, resolvedType, (int) flags, true, false);
+        return r.isEmpty() ? null : r.get(0);
+    }
+
+    @Override
+    public android.content.pm.ParceledListSlice queryIntentActivities(Intent intent,
+            String resolvedType, long flags, int userId) {
+        boolean defaultOnly = (flags & android.content.pm.PackageManager.MATCH_DEFAULT_ONLY) != 0;
+        return new android.content.pm.ParceledListSlice<>(
+                mPackages.query(intent, resolvedType, (int) flags, false, defaultOnly));
     }
 }
