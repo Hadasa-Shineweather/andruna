@@ -739,7 +739,7 @@ The run:
 | OpenTracks | yes | yes | yes | yes | | |
 | GPS Cockpit | yes | yes | yes | yes | | |
 | Noice | yes | yes | yes | yes | | |
-| LibreTube | yes | no | no | no | `Application.onCreate`: coil's disk cache size is 0 | not diagnosed (the size LibreTube computes at start) |
+| LibreTube | yes | yes | yes | yes | interacts (branch `p3-media-store-libretube`) | - |
 | AnyMemo | yes | yes | yes | yes | | |
 | PassAndroid | yes | yes | yes | yes | | |
 | Transistor | yes | yes | yes | yes | | |
@@ -759,7 +759,7 @@ The run:
 | Lexica | yes | yes | yes | yes | | |
 | Activity Diary | yes | yes | yes | yes | | |
 | openHAB | yes | no | no | no | `getSystemService("wifi")` is null | connectivity: framework-wifi |
-| Metro | yes | no | no | no | `android.provider.MediaStore$Audio$Media` not found, then no WebView | framework build: the MediaProvider module's classes; WebView2 |
+| Metro | yes | yes | yes | yes | interacts (branch `p3-media-store-libretube`) | - |
 | Open Camera | yes | no | no | no | `Camera._getNumberOfCameras` native | camera (later phase) |
 | Dicer (PFA) | yes | yes | yes | yes | | |
 
@@ -806,10 +806,10 @@ Its blockers that took less than a day were fixed (ADR 0125):
 | SIGSEGV after a GLSurfaceView's first redraw | Flowit | SurfaceView and child surfaces (ADR 0120), regression since main 18fa831 |
 | `wifi` service and framework-wifi | WiFiAnalyzer, openHAB | `p5-wifi` (WifiService) |
 | `role` service (RoleManager) | Olauncher | system server; the default-app roles need a decision |
-| MediaProvider classes (`MediaStore.Audio`) | Metro | framework build (the MediaProvider module's framework part); its crash handler then kills the process |
+| MediaProvider classes (`MediaStore.Audio`) | Metro | fixed: framework.jar, an empty media store, then `media_session` and the platform package (ADR 0128, 0129) |
 | Location from Windows | Smart EggTimer | location (Windows location API with its consent prompt) |
 | Camera natives | Open Camera | camera (later phase) |
-| coil disk cache size 0 at start | LibreTube | not diagnosed; next step: log what LibreTube reads for the size (StatFs or its preferences) |
+| coil disk cache size 0 at start | LibreTube | fixed: `getCacheQuotaBytes` (64 MiB), then network callbacks (ADR 0129) |
 
 Not exercised in this run:
 - The power and thermal services of `p5-power` (ADR 0123), which replace
@@ -818,6 +818,35 @@ Not exercised in this run:
   in use. Interaction runs 1 and 2 show that these paths work.
 - arm64.
 - Survival beyond 8 s.
+### LibreTube and Metro (2026-12-02, branch `p3-media-store-libretube`)
+
+Each blocker of the wide sweep was the first of several; all are fixed
+(ADR 0128, ADR 0129):
+- **LibreTube.** The disk cache size was not StatFs: the app passes
+  `StorageManager.getCacheQuotaBytes` to coil, and the `mount` service
+  answered 0 (the unsupported path). It now answers Android's default,
+  64 MiB.
+  - Then coil's `unregisterNetworkCallback` threw "NetworkCallback was not
+    registered", because `requestNetwork` took the unsupported path. Network
+    callbacks are now registered, and `onAvailable` comes for the default
+    network.
+- **Metro.**
+  - The wallpaper NullPointerException did not occur on main: it needs
+    the `wallpaper` service to be missing, which the wide sweep added.
+  - `MediaStore$Audio$Media` was missing: the MediaProvider module's
+    classes are now in framework.jar, and the `media` authority is an
+    empty media store in the system server.
+  - Its music service then needed `media_session`. Sessions now work
+    within the app.
+  - Its media browser service then asked for the platform package
+    `android` with its signature. That lookup failed for every app (the
+    legacy parser cannot read framework-res.apk); the package is now
+    described with Andruna's platform certificate.
+
+Both reach `interacted`. Transistor (Media3, which creates a session in
+its service) still does. `crates/andruna-sysd/tests/platform_services.rs`
+checks each answer from an app.
+
 ### Processes
 
 servicemanager and andruna_inputd (andruna-elf processes) were plain

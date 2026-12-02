@@ -42,9 +42,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 - **Connectivity** - the system server's `connectivity` service and
   `andruna.net.default` are snapshots taken when the framework starts;
-  network changes while apps run are not delivered, and network callbacks
-  use Android's unsupported path. Proper: sysd watches Windows network
-  changes and forwards them; callbacks implemented. (ADR 0095)
+  network changes while apps run are not delivered (a network callback
+  gets `onAvailable` once, at registration, and nothing after). Proper:
+  sysd watches Windows network changes and forwards them to the callbacks.
+  (ADR 0095, ADR 0129)
+- **Media sessions and the media store** - sessions live within their app:
+  Windows' media transport controls (the media overlay, media keys) do not
+  show or control them, and no other app lists them; the media store is
+  empty until shared storage exists. Proper: map active sessions to
+  Windows' system media transport controls and media keys to the session;
+  index the user's music, pictures and videos through sysd. (ADR 0128)
 - **Shortcuts** - the `shortcut` service keeps an app's dynamic shortcuts
   in memory while the system server runs; nothing shows them, manifest
   shortcuts are not read, pinning is unsupported. Proper: persist them
