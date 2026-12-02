@@ -486,6 +486,86 @@ public sealed class AppPageProductTests : IDisposable
         Assert.Equal("AppUninstallUnavailableTitle", vm2.Notice!.Title);
         Assert.False(vm2.CanUninstall);
     }
+
+    [Fact]
+    public async Task ClearCacheAndData_GoThroughSysd_AndMeasureTheDataAgain()
+    {
+        var asked = new List<(string Package, bool CacheOnly)>();
+        var paths = new AndrunaPaths(_dir);
+        var data = paths.DataDir("com.example.app");
+        Directory.CreateDirectory(data);
+        File.WriteAllBytes(Path.Combine(data, "prefs.xml"), new byte[2048]);
+        await using var sysd = TestServices.PackageSysd([TestServices.Info("com.example.app")], (id, req) =>
+        {
+            if (req.Kind != SysdWire.Kind.ClearPackageData)
+            {
+                return null;
+            }
+
+            asked.Add((req.Package!, req.CacheOnly));
+            if (!req.CacheOnly)
+            {
+                // sysd empties the data directory.
+                File.Delete(Path.Combine(data, "prefs.xml"));
+            }
+
+            return TestWire.Encode(new SysdResponse.DataCleared(req.CacheOnly ? 1024u : 2048u), id);
+        });
+        var vm = new AppPageViewModel("com.example.app", new ServiceConnection(sysd.Client(), new FakeHost(true)), Strings,
+            TestServices.AppPage(paths));
+        await vm.LoadAsync();
+        Assert.True(vm.CanClearData);
+        Assert.Equal("2 KB", vm.DataSizeText.Replace(',', '.'));
+
+        await vm.ClearAsync(cacheOnly: true);
+        Assert.Equal(new UserMessage("AppCacheClearedTitle", "AppCacheClearedMessage:Example|1 KB"), vm.Notice);
+
+        await vm.ClearAsync(cacheOnly: false);
+        Assert.Equal(new UserMessage("AppDataClearedTitle", "AppDataClearedMessage:Example|2 KB"), vm.Notice);
+        Assert.Equal("0 B", vm.DataSizeText);
+        Assert.Equal([("com.example.app", true), ("com.example.app", false)], asked);
+        Assert.True(vm.CanClearData);
+    }
+
+    [Fact]
+    public async Task ClearData_Refused_SaysWhy_OlderServiceSaysNotAvailable()
+    {
+        await using var sysd = TestServices.PackageSysd([TestServices.Info("com.example.app")], (id, req) =>
+            req.Kind == SysdWire.Kind.ClearPackageData
+                ? TestWire.Encode(new SysdResponse.Error(SysdErrorCode.Busy, "com.example.app did not stop"), id)
+                : null);
+        var vm = new AppPageViewModel("com.example.app", new ServiceConnection(sysd.Client(), new FakeHost(true)), Strings, TestServices.AppPage());
+        await vm.LoadAsync();
+
+        await vm.ClearAsync(cacheOnly: false);
+
+        Assert.Equal(new UserMessage("AppClearDataFailedTitle", "SysdErrorBusy"), vm.Notice);
+        Assert.True(vm.CanClearData);
+
+        await using var old = FakeSysd.Running("com.example.app");
+        var vm2 = new AppPageViewModel("com.example.app", new ServiceConnection(old.Client(), new FakeHost(true)), Strings, TestServices.AppPage());
+        await vm2.LoadAsync();
+        await vm2.ClearAsync(cacheOnly: true);
+        Assert.Equal("AppClearUnavailableTitle", vm2.Notice!.Title);
+        Assert.False(vm2.CanClearData);
+        Assert.True(vm2.ClearUnavailable);
+    }
+
+    [Fact]
+    public void DevelopmentInstance_ReachesTheLauncherAndTheShortcut()
+    {
+        var root = Path.Combine(_dir, "dev root");
+        string[] args = ["--instance", "manager-e2e", "--root", root];
+        var startMenu = new StartMenu(Path.Combine(_dir, "start-menu"), @"C:\Andruna\andruna-launch.exe", args);
+
+        var link = startMenu.Create(new AppShortcut("Example", "com.example.app", null, "Andruna.com.example.app", null));
+
+        Assert.Equal(($"--instance manager-e2e --root \"{root}\" com.example.app", "Andruna.com.example.app"), StartMenu.Read(link));
+        Assert.Equal(args, new LaunchExecutable(_dir, args).InstanceArguments);
+        Assert.Equal(args, new InstalledServiceHost(_dir, args).Arguments);
+        // CommandLineToArgvW rules: a trailing backslash before the closing quote is doubled.
+        Assert.Equal(@"a ""b c"" d\ ""e\""f"" """" ""g h\\""", LaunchExecutable.CommandLine(["a", "b c", @"d\", "e\"f", "", @"g h\"]));
+    }
 }
 
 public class LibraryProductTests

@@ -1,0 +1,943 @@
+//! One Android audio stream on one WASAPI stream: a ring buffer between
+//! the guest's writer (or reader) and a render (or capture) thread.
+//!
+//! Output: the guest writes app frames into the ring (blocking while the
+//! ring holds `threshold` frames and the stream plays); the render thread
+//! wakes on WASAPI's event, converts as many frames as the endpoint buffer
+//! takes (two periods on a low-latency stream, the whole buffer otherwise)
+//! and keeps the position and its time stamp from `IAudioClock`.
+//! Input: the capture thread converts each packet into the app's format
+//! and appends it to the ring; the guest reads from it.
+//!
+//! The stream follows the default endpoint: on a change (or when the
+//! endpoint goes away) it reopens on the new default, the frames that were
+//! in the old endpoint's buffer counting as played; a stream opened with
+//! `disconnect_on_change` reports a disconnection instead, as AAudio
+//! streams do. With no endpoint at all an output consumes its frames in
+//! real time (a null sink) until one appears, so writers never hang.
+
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crate::errno;
+use crate::format::{self, Encoding};
+use crate::ring::Ring;
+use crate::wasapi::{self, Client, Event, Flow, Open};
+
+/// What a stream does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Direction {
+    Output = 0,
+    Input = 1,
+    /// Capture of what the default output plays (tests, measurements).
+    Loopback = 2,
+}
+
+/// How a stream is opened.
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    pub direction: Direction,
+    /// Frames per second; 0 for the endpoint's rate.
+    pub rate: u32,
+    pub channels: u32,
+    pub encoding: Encoding,
+    /// The ring's capacity in frames; 0 for 100 ms.
+    pub capacity_frames: u32,
+    pub low_latency: bool,
+    /// Report a disconnection when the endpoint changes instead of
+    /// following the default.
+    pub disconnect_on_change: bool,
+}
+
+/// What was opened.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Info {
+    pub rate: u32,
+    pub channels: u32,
+    pub capacity_frames: u32,
+    /// The endpoint's period, in frames of the stream's rate.
+    pub burst_frames: u32,
+    /// The engine's rate.
+    pub device_rate: u32,
+    /// The latency Windows reports for the stream, in frames.
+    pub latency_frames: u32,
+    pub device_id: u32,
+    /// Opened with the engine's smallest period.
+    pub low_latency: bool,
+}
+
+/// A stream's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum State {
+    Open = 0,
+    Started = 1,
+    Paused = 2,
+    /// Output: playing what is queued, then stopped.
+    Stopping = 3,
+    Stopped = 4,
+}
+
+/// A snapshot of a stream.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Status {
+    pub state: i32,
+    /// Frames into the ring (output: written by the app; input: captured).
+    pub written: u64,
+    /// Frames out of the ring (output: given to the endpoint or dropped by
+    /// a flush; input: read by the app).
+    pub read: u64,
+    /// Output: frames presented; input: frames captured.
+    pub position: u64,
+    /// `CLOCK_MONOTONIC` time of `position`, ns (0 when unknown).
+    pub position_ns: i64,
+    pub underruns: u32,
+    pub device_id: u32,
+    pub disconnected: bool,
+    /// Frames the writer may queue (the threshold).
+    pub buffer_frames: u32,
+    /// Frames in the ring now.
+    pub queued_frames: u32,
+}
+
+struct Inner {
+    ring: Ring,
+    threshold: usize,
+    state: State,
+    flush: bool,
+    close: bool,
+    written: u64,
+    read: u64,
+    position: u64,
+    position_ns: i64,
+    underruns: u32,
+    overruns: u32,
+    starved: bool,
+    /// Low latency: the frames the render thread asks for now.
+    demand: usize,
+    gain: [f32; 2],
+    disconnected: bool,
+    info: Info,
+}
+
+struct Shared {
+    cfg: Config,
+    frame: usize,
+    m: Mutex<Inner>,
+    cv: Condvar,
+    wake: Arc<Event>,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.m.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// An open stream; closed on drop.
+pub struct Stream {
+    sh: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+fn now_ns() -> i64 {
+    andruna_lx::time::monotonic_ns() as i64
+}
+
+/// The `CLOCK_MONOTONIC` time of a performance counter value (100 ns).
+fn qpc_to_mono(qpc: u64) -> i64 {
+    let now_q = wasapi::qpc_100ns();
+    now_ns() - (now_q.saturating_sub(qpc) as i64) * 100
+}
+
+impl Stream {
+    pub fn open(cfg: Config) -> Result<Stream, i32> {
+        if !(1..=8).contains(&cfg.channels)
+            || (cfg.rate != 0 && !(4000..=192_000).contains(&cfg.rate))
+        {
+            return Err(errno::EINVAL);
+        }
+        let frame = cfg.encoding.bytes() * cfg.channels as usize;
+        let wake = Arc::new(Event::new().map_err(|_| errno::ENOMEM)?);
+        crate::devices::subscribe(&wake);
+        let sh = Arc::new(Shared {
+            cfg,
+            frame,
+            m: Mutex::new(Inner {
+                ring: Ring::new(1, frame),
+                threshold: 1,
+                state: State::Open,
+                flush: false,
+                close: false,
+                written: 0,
+                read: 0,
+                position: 0,
+                position_ns: 0,
+                underruns: 0,
+                overruns: 0,
+                starved: false,
+                demand: 0,
+                gain: [1.0, 1.0],
+                disconnected: false,
+                info: Info::default(),
+            }),
+            cv: Condvar::new(),
+            wake,
+        });
+        let (tx, rx) = channel();
+        let s2 = sh.clone();
+        let thread = std::thread::Builder::new()
+            .name(match cfg.direction {
+                Direction::Output => "andruna-audio-out".into(),
+                _ => "andruna-audio-in".into(),
+            })
+            .spawn(move || run(s2, tx))
+            .map_err(|_| errno::ENOMEM)?;
+        match rx.recv() {
+            Ok(Ok(())) => Ok(Stream {
+                sh,
+                thread: Some(thread),
+            }),
+            Ok(Err(e)) => {
+                let _ = thread.join();
+                Err(e)
+            }
+            Err(_) => {
+                let _ = thread.join();
+                Err(errno::EIO)
+            }
+        }
+    }
+
+    pub fn info(&self) -> Info {
+        self.sh.lock().info
+    }
+
+    pub fn frame_bytes(&self) -> usize {
+        self.sh.frame
+    }
+
+    fn command(&self, f: impl FnOnce(&mut Inner)) {
+        f(&mut self.sh.lock());
+        self.sh.wake.set();
+        self.sh.cv.notify_all();
+    }
+
+    pub fn start(&self) -> i32 {
+        let mut r = 0;
+        self.command(|i| {
+            if i.disconnected {
+                r = errno::ENODEV;
+            } else {
+                i.state = State::Started;
+                i.starved = false;
+            }
+        });
+        r
+    }
+
+    pub fn pause(&self) {
+        self.command(|i| {
+            if matches!(i.state, State::Started | State::Stopping) {
+                i.state = State::Paused;
+            }
+        });
+    }
+
+    /// Output: plays what is queued, then stops (paused: drops it).
+    /// Input: stops now.
+    pub fn stop(&self) {
+        let input = self.sh.cfg.direction != Direction::Output;
+        self.command(|i| match i.state {
+            State::Started if !input => i.state = State::Stopping,
+            State::Stopping => {}
+            prev => {
+                i.state = State::Stopped;
+                if input || prev == State::Paused {
+                    flush_ring(i);
+                }
+            }
+        });
+    }
+
+    /// Stops now and drops what is queued.
+    pub fn stop_now(&self) {
+        self.command(|i| {
+            i.state = State::Stopped;
+            flush_ring(i);
+        });
+    }
+
+    /// Drops what is queued (not while playing).
+    pub fn flush(&self) -> i32 {
+        let mut r = 0;
+        self.command(|i| {
+            if matches!(i.state, State::Started | State::Stopping) {
+                r = errno::EBUSY;
+            } else {
+                flush_ring(i);
+            }
+        });
+        r
+    }
+
+    pub fn set_gain(&self, left: f32, right: f32) {
+        let clamp = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        self.sh.lock().gain = [clamp(left), clamp(right)];
+    }
+
+    /// Sets how many frames the writer may queue (1 to the capacity);
+    /// returns the value set.
+    pub fn set_threshold(&self, frames: u32) -> u32 {
+        let mut i = self.sh.lock();
+        let cap = i.ring.capacity();
+        i.threshold = (frames as usize).clamp(1, cap);
+        self.sh.cv.notify_all();
+        i.threshold as u32
+    }
+
+    pub fn status(&self) -> Status {
+        let i = self.sh.lock();
+        Status {
+            state: i.state as i32,
+            written: i.written,
+            read: i.read,
+            position: i.position,
+            position_ns: i.position_ns,
+            underruns: if self.sh.cfg.direction == Direction::Output {
+                i.underruns
+            } else {
+                i.overruns
+            },
+            device_id: i.info.device_id,
+            disconnected: i.disconnected,
+            buffer_frames: i.threshold as u32,
+            queued_frames: i.ring.frames() as u32,
+        }
+    }
+
+    /// Frames the writer may queue now. A playing low-latency output takes
+    /// what the render thread asks for (its demand) plus the threshold
+    /// beyond one period: a callback client then computes each period
+    /// just before the endpoint needs it.
+    fn room(&self, i: &Inner) -> usize {
+        if self.sh.cfg.low_latency && i.state == State::Started {
+            let extra = i.threshold.saturating_sub(i.info.burst_frames as usize);
+            (i.demand + extra).saturating_sub(i.ring.frames())
+        } else {
+            i.threshold.saturating_sub(i.ring.frames())
+        }
+    }
+
+    /// Output: queues whole frames of `src`; waits for room while the
+    /// stream plays, up to `timeout` (`None`: until all are queued).
+    /// Returns the frames queued.
+    pub fn write(&self, src: &[u8], timeout: Option<Duration>) -> Result<usize, i32> {
+        let f = self.sh.frame;
+        let frames = src.len() / f;
+        let deadline = timeout.map(|t| Instant::now() + t);
+        let mut done = 0;
+        let mut i = self.sh.lock();
+        loop {
+            if i.close {
+                return if done > 0 {
+                    Ok(done)
+                } else {
+                    Err(errno::EINVAL)
+                };
+            }
+            if i.disconnected {
+                return if done > 0 {
+                    Ok(done)
+                } else {
+                    Err(errno::ENODEV)
+                };
+            }
+            let room = self.room(&i);
+            let n = room.min(frames - done);
+            if n > 0 {
+                i.ring.push(&src[done * f..(done + n) * f]);
+                i.written += n as u64;
+                done += n;
+                // A low-latency render thread may be waiting for these.
+                self.sh.cv.notify_all();
+            }
+            if done == frames || !matches!(i.state, State::Started | State::Stopping) {
+                break;
+            }
+            let wait = match deadline {
+                Some(d) => {
+                    let now = Instant::now();
+                    if now >= d {
+                        break;
+                    }
+                    (d - now).min(Duration::from_millis(50))
+                }
+                None => Duration::from_millis(50),
+            };
+            i = self
+                .sh
+                .cv
+                .wait_timeout(i, wait)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        Ok(done)
+    }
+
+    /// Input: moves whole frames into `dst`; waits for them while the
+    /// stream runs, up to `timeout` (`None`: until `dst` is full).
+    pub fn read(&self, dst: &mut [u8], timeout: Option<Duration>) -> Result<usize, i32> {
+        let f = self.sh.frame;
+        let frames = dst.len() / f;
+        let deadline = timeout.map(|t| Instant::now() + t);
+        let mut done = 0;
+        let mut i = self.sh.lock();
+        loop {
+            let n = i.ring.pop(&mut dst[done * f..frames * f]);
+            i.read += n as u64;
+            done += n;
+            if i.disconnected && done == 0 {
+                return Err(errno::ENODEV);
+            }
+            if done == frames || i.state != State::Started || i.disconnected || i.close {
+                break;
+            }
+            let wait = match deadline {
+                Some(d) => {
+                    let now = Instant::now();
+                    if now >= d {
+                        break;
+                    }
+                    (d - now).min(Duration::from_millis(50))
+                }
+                None => Duration::from_millis(50),
+            };
+            i = self
+                .sh
+                .cv
+                .wait_timeout(i, wait)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        Ok(done)
+    }
+
+    /// Waits until `frames` frames can be written (output) or read
+    /// (input), up to `timeout`; returns the frames that can be, or an
+    /// error once the stream is disconnected.
+    pub fn wait(&self, frames: u32, timeout: Duration) -> Result<u32, i32> {
+        let deadline = Instant::now() + timeout;
+        let output = self.sh.cfg.direction == Direction::Output;
+        let mut i = self.sh.lock();
+        loop {
+            if i.close {
+                return Err(errno::EINVAL);
+            }
+            if i.disconnected {
+                return Err(errno::ENODEV);
+            }
+            let n = if output {
+                self.room(&i)
+            } else {
+                i.ring.frames()
+            } as u32;
+            let now = Instant::now();
+            if n >= frames || now >= deadline {
+                return Ok(n);
+            }
+            i = self
+                .sh
+                .cv
+                .wait_timeout(i, (deadline - now).min(Duration::from_millis(50)))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+impl Stream {
+    /// Ends the stream: its thread stops and waiting writers and readers
+    /// return. The stream is released when the last reference drops.
+    pub fn shutdown(&self) {
+        self.command(|i| i.close = true);
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.command(|i| i.close = true);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn flush_ring(i: &mut Inner) {
+    i.ring.clear();
+    i.read = i.written;
+    i.position = i.read;
+    i.flush = true;
+}
+
+/// The current endpoint of a stream thread.
+struct Endpoint {
+    client: Client,
+    key: String,
+}
+
+fn open_endpoint(
+    e: &windows::Win32::Media::Audio::IMMDeviceEnumerator,
+    cfg: &Config,
+) -> Result<Endpoint, i32> {
+    let flow = match cfg.direction {
+        Direction::Input => Flow::Capture,
+        _ => Flow::Render,
+    };
+    let d = wasapi::default_device(e, flow).map_err(|err| {
+        crate::log(false, format_args!("no default endpoint: {err}"));
+        errno::ENODEV
+    })?;
+    let key = wasapi::device_id(&d).map_err(|_| errno::ENODEV)?;
+    let client = Client::open(
+        &d,
+        Open {
+            flow,
+            loopback: cfg.direction == Direction::Loopback,
+            rate: (cfg.rate != 0).then_some(cfg.rate),
+            low_latency: cfg.low_latency,
+        },
+    )
+    .map_err(|err| {
+        crate::log(true, format_args!("cannot open the endpoint: {err}"));
+        // E_ACCESSDENIED: the microphone is not allowed (privacy settings).
+        if err.code() == windows::Win32::Foundation::E_ACCESSDENIED {
+            errno::EACCES
+        } else {
+            errno::EIO
+        }
+    })?;
+    crate::log(
+        false,
+        format_args!(
+            "opened {:?} at {} Hz ({} Hz engine), {} ch, period {} frames, buffer {}, latency {} frames, low latency {}",
+            cfg.direction,
+            client.rate,
+            client.mix_rate,
+            client.channels,
+            client.period_frames,
+            client.buffer_frames,
+            client.latency_frames,
+            client.low_latency
+        ),
+    );
+    Ok(Endpoint { client, key })
+}
+
+fn run(sh: Arc<Shared>, ready: Sender<Result<(), i32>>) {
+    let _com = wasapi::ComThread::init();
+    let _mmcss = wasapi::Mmcss::pro_audio();
+    let e = match wasapi::enumerator() {
+        Ok(e) => e,
+        Err(_) => {
+            let _ = ready.send(Err(errno::ENODEV));
+            return;
+        }
+    };
+    let cfg = sh.cfg;
+    let ep = match open_endpoint(&e, &cfg) {
+        Ok(ep) => ep,
+        Err(err) => {
+            let _ = ready.send(Err(err));
+            return;
+        }
+    };
+    {
+        let mut i = sh.lock();
+        let c = &ep.client;
+        let default_cap = c.rate / 10;
+        let cap = if cfg.capacity_frames == 0 {
+            default_cap
+        } else {
+            cfg.capacity_frames
+        }
+        .max(c.period_frames);
+        i.ring = Ring::new(cap as usize, sh.frame);
+        i.threshold = cap as usize;
+        i.info = Info {
+            rate: c.rate,
+            channels: cfg.channels,
+            capacity_frames: cap,
+            burst_frames: c.period_frames,
+            device_rate: c.mix_rate,
+            latency_frames: c.latency_frames,
+            device_id: crate::devices::id_of(&ep.key),
+            low_latency: c.low_latency,
+        };
+    }
+    let _ = ready.send(Ok(()));
+    match cfg.direction {
+        Direction::Output => output(&sh, &e, Some(ep)),
+        _ => input(&sh, &e, Some(ep)),
+    }
+}
+
+/// The endpoint to use after a change: `None` to keep the current one.
+fn changed_endpoint(
+    e: &windows::Win32::Media::Audio::IMMDeviceEnumerator,
+    cfg: &Config,
+    cur: &Option<Endpoint>,
+) -> bool {
+    let flow = if cfg.direction == Direction::Input {
+        Flow::Capture
+    } else {
+        Flow::Render
+    };
+    let def = wasapi::default_device(e, flow)
+        .and_then(|d| wasapi::device_id(&d))
+        .ok();
+    match cur {
+        Some(ep) => def.as_deref() != Some(ep.key.as_str()),
+        None => def.is_some(),
+    }
+}
+
+fn output(
+    sh: &Shared,
+    e: &windows::Win32::Media::Audio::IMMDeviceEnumerator,
+    first: Option<Endpoint>,
+) {
+    let cfg = sh.cfg;
+    let mut cur = first;
+    let mut running = false;
+    // Frames of `read` before the current client's position 0.
+    let mut base = 0u64;
+    let mut seen_gen = crate::devices::generation();
+    let mut lost = false;
+    let mut null_clock: Option<(Instant, u64)> = None;
+    let mut retry = Instant::now();
+    loop {
+        let handles: Vec<_> = match &cur {
+            Some(ep) => vec![ep.client.event.handle(), sh.wake.handle()],
+            None => vec![sh.wake.handle()],
+        };
+        let ms = cur.as_ref().map_or(10, |ep| {
+            (2000 * ep.client.period_frames / ep.client.rate.max(1)).clamp(5, 50)
+        });
+        wasapi::wait_any(&handles, ms);
+
+        let g = crate::devices::generation();
+        let mut reroute = lost;
+        if g != seen_gen {
+            seen_gen = g;
+            reroute |= changed_endpoint(e, &cfg, &cur);
+        }
+        if cur.is_none() && !reroute && Instant::now() >= retry {
+            reroute = changed_endpoint(e, &cfg, &cur);
+            retry = Instant::now() + Duration::from_millis(500);
+        }
+
+        let mut i = sh.lock();
+        if i.close {
+            break;
+        }
+        if reroute && !i.disconnected {
+            lost = false;
+            if let Some(ep) = cur.take() {
+                let _ = ep.client.stop();
+            }
+            running = false;
+            // What the old endpoint held counts as played.
+            base = i.read;
+            i.position = i.read;
+            if cfg.disconnect_on_change {
+                i.disconnected = true;
+                crate::log(false, format_args!("output disconnected"));
+            } else {
+                drop(i);
+                let next = open_endpoint(e, &cfg).ok();
+                i = sh.lock();
+                if let Some(ep) = &next {
+                    i.info.device_id = crate::devices::id_of(&ep.key);
+                    i.info.burst_frames = ep.client.period_frames;
+                    i.info.latency_frames = ep.client.latency_frames;
+                    null_clock = None;
+                } else {
+                    null_clock = Some((Instant::now(), i.read));
+                }
+                cur = next;
+            }
+        }
+        if i.disconnected {
+            sh.cv.notify_all();
+            continue;
+        }
+        if i.flush && !matches!(i.state, State::Started | State::Stopping) {
+            i.flush = false;
+            if let Some(ep) = &cur {
+                if running {
+                    let _ = ep.client.stop();
+                    running = false;
+                }
+                let _ = ep.client.reset();
+            }
+            base = i.read;
+            i.position = i.read;
+            null_clock = None;
+        }
+        let want = matches!(i.state, State::Started | State::Stopping);
+        // Low latency: the endpoint holds one period. When the ring lacks
+        // what the period needs, wake the writer (a callback client waits
+        // for room) and give it a moment to deliver, instead of queueing a
+        // period in the ring ahead of time.
+        if want
+            && cfg.low_latency
+            && running
+            && i.state == State::Started
+            && let Some(ep) = &cur
+            && let Ok(pad) = ep.client.padding()
+        {
+            let c = &ep.client;
+            let need = c.period_frames.saturating_sub(pad) as usize;
+            if need > 0 && i.ring.frames() < need {
+                i.demand = need;
+                sh.cv.notify_all();
+                let us = (250_000 * u64::from(c.period_frames) / u64::from(c.rate.max(1)))
+                    .clamp(500, 3000);
+                let deadline = Instant::now() + Duration::from_micros(us);
+                while i.ring.frames() < need && !i.close && i.state == State::Started {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        break;
+                    }
+                    i = sh
+                        .cv
+                        .wait_timeout(i, deadline - now)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                }
+                i.demand = 0;
+            }
+        }
+        let r: windows::core::Result<()> = (|| {
+            let Some(ep) = &cur else {
+                return Ok(());
+            };
+            let c = &ep.client;
+            if want {
+                let pad = c.padding()?;
+                let target = if cfg.low_latency {
+                    c.period_frames.min(c.buffer_frames)
+                } else {
+                    c.buffer_frames
+                };
+                let n = (target.saturating_sub(pad) as usize).min(i.ring.frames());
+                if n > 0 {
+                    let ch = usize::from(c.channels);
+                    let gain = i.gain;
+                    let (a, b) = i.ring.peek(n);
+                    let fa = a.len() / sh.frame;
+                    let cin = cfg.channels as usize;
+                    c.write(n as u32, |dst| {
+                        format::render(cfg.encoding, a, cin, &mut dst[..fa * ch], ch, fa, gain);
+                        format::render(cfg.encoding, b, cin, &mut dst[fa * ch..], ch, n - fa, gain);
+                    })?;
+                    i.ring.consume(n);
+                    i.read += n as u64;
+                    i.starved = false;
+                } else if pad == 0
+                    && running
+                    && i.state == State::Started
+                    && i.read > 0
+                    && !i.starved
+                {
+                    i.starved = true;
+                    i.underruns += 1;
+                }
+                if !running {
+                    c.start()?;
+                    running = true;
+                }
+                if i.state == State::Stopping && i.ring.frames() == 0 && c.padding()? == 0 {
+                    c.stop()?;
+                    running = false;
+                    i.state = State::Stopped;
+                }
+            } else if running {
+                c.stop()?;
+                running = false;
+            }
+            let (p, qpc) = c.position()?;
+            let pos = (base + p).min(i.read);
+            if pos != i.position || i.position_ns == 0 || running {
+                i.position = pos;
+                i.position_ns = qpc_to_mono(qpc);
+            }
+            Ok(())
+        })();
+        if let Err(err) = r {
+            if wasapi::is_invalidated(&err) {
+                crate::log(false, format_args!("output endpoint lost: {err}"));
+                lost = true;
+                sh.wake.set();
+            } else {
+                crate::log(true, format_args!("output: {err}"));
+            }
+        }
+        if cur.is_none() {
+            // A null sink: consume in real time.
+            if want {
+                let (t0, r0) = *null_clock.get_or_insert((Instant::now(), i.read));
+                let due = r0 + (t0.elapsed().as_secs_f64() * f64::from(i.info.rate)) as u64;
+                let n = (due.saturating_sub(i.read) as usize).min(i.ring.frames());
+                i.ring.consume(n);
+                i.read += n as u64;
+                i.position = i.read;
+                i.position_ns = now_ns();
+                if i.state == State::Stopping && i.ring.frames() == 0 {
+                    i.state = State::Stopped;
+                }
+                if n == 0 && i.ring.frames() == 0 {
+                    null_clock = Some((Instant::now(), i.read));
+                }
+            } else {
+                null_clock = None;
+            }
+        }
+        drop(i);
+        sh.cv.notify_all();
+    }
+    if let Some(ep) = cur
+        && running
+    {
+        let _ = ep.client.stop();
+    }
+}
+
+fn input(
+    sh: &Shared,
+    e: &windows::Win32::Media::Audio::IMMDeviceEnumerator,
+    first: Option<Endpoint>,
+) {
+    let cfg = sh.cfg;
+    let mut cur = first;
+    let mut running = false;
+    let mut seen_gen = crate::devices::generation();
+    let mut lost = false;
+    let mut bytes: Vec<u8> = Vec::new();
+    loop {
+        let handles: Vec<_> = match &cur {
+            Some(ep) => vec![ep.client.event.handle(), sh.wake.handle()],
+            None => vec![sh.wake.handle()],
+        };
+        let ms = cur.as_ref().map_or(50, |ep| {
+            (1000 * ep.client.period_frames / ep.client.rate.max(1)).clamp(2, 20)
+        });
+        wasapi::wait_any(&handles, ms);
+        let g = crate::devices::generation();
+        let mut reroute = lost;
+        if g != seen_gen {
+            seen_gen = g;
+            reroute |= changed_endpoint(e, &cfg, &cur);
+        }
+        let mut i = sh.lock();
+        if i.close {
+            break;
+        }
+        if reroute && !i.disconnected {
+            lost = false;
+            if let Some(ep) = cur.take() {
+                let _ = ep.client.stop();
+            }
+            running = false;
+            if cfg.disconnect_on_change {
+                i.disconnected = true;
+            } else {
+                drop(i);
+                let next = open_endpoint(e, &cfg).ok();
+                i = sh.lock();
+                if let Some(ep) = &next {
+                    i.info.device_id = crate::devices::id_of(&ep.key);
+                } else {
+                    i.disconnected = true;
+                }
+                cur = next;
+            }
+        }
+        if i.flush {
+            i.flush = false;
+        }
+        let want = i.state == State::Started && !i.disconnected;
+        let r: windows::core::Result<()> = (|| {
+            let Some(ep) = &cur else {
+                return Ok(());
+            };
+            let c = &ep.client;
+            if want && !running {
+                c.start()?;
+                running = true;
+            } else if !want && running {
+                c.stop()?;
+                running = false;
+            }
+            while running && !i.close {
+                let ch = usize::from(c.channels);
+                let cout = cfg.channels as usize;
+                let frame = sh.frame;
+                let mut got = 0usize;
+                let mut at = 0u64;
+                let more = c.read(|pkt, n, qpc| {
+                    got = n;
+                    at = qpc;
+                    bytes.resize(n * frame, 0);
+                    match pkt {
+                        Some(s) => format::capture(s, ch, cfg.encoding, &mut bytes, cout, n),
+                        None => {
+                            let z = vec![0f32; n * ch];
+                            format::capture(&z, ch, cfg.encoding, &mut bytes, cout, n);
+                        }
+                    }
+                })?;
+                if !more {
+                    break;
+                }
+                let pushed = i.ring.push(&bytes[..got * frame]);
+                if pushed < got {
+                    i.overruns += 1;
+                }
+                i.written += pushed as u64;
+                // The time of the packet's first frame: `position` names
+                // the frame after the ring's newest, so the time of the
+                // frame at `position - got`.
+                i.position += got as u64;
+                i.position_ns = if at != 0 { qpc_to_mono(at) } else { now_ns() }
+                    + (got as i64 * 1_000_000_000 / i64::from(c.rate.max(1)));
+            }
+            Ok(())
+        })();
+        if let Err(err) = r {
+            if wasapi::is_invalidated(&err) {
+                lost = true;
+                sh.wake.set();
+            } else {
+                crate::log(true, format_args!("input: {err}"));
+            }
+        }
+        drop(i);
+        sh.cv.notify_all();
+    }
+    if let Some(ep) = cur
+        && running
+    {
+        let _ = ep.client.stop();
+    }
+}

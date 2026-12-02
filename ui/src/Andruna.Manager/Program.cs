@@ -31,7 +31,7 @@ public static class Program
 
         var current = AppInstance.GetCurrent();
         var activation = current.GetActivatedEventArgs();
-        var main = AppInstance.FindOrRegisterForKey(InstanceKey);
+        var main = AppInstance.FindOrRegisterForKey(InstanceKey + DebugOverrides.InstanceSuffix);
         if (!main.IsCurrent)
         {
             RedirectTo(main, activation);

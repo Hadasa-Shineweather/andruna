@@ -19,7 +19,9 @@ dependencies = [
  "andruna-ipc",
  "andruna-linker",
  "andruna-lx",
+ "andruna-media",
  "andruna-seqpacket",
+ "andruna-xlate",
 ]
 
 [[package]]
@@ -88,6 +90,7 @@ version = "0.1.0"
 dependencies = [
  "andruna-binder-device",
  "andruna-lx",
+ "andruna-xlate",
  "windows",
 ]
 
@@ -97,6 +100,16 @@ version = "0.1.0"
 dependencies = [
  "andruna-seqpacket",
  "windows",
+]
+
+[[package]]
+name = "andruna-media"
+version = "0.1.0"
+dependencies = [
+ "andruna-linker",
+ "andruna-lx",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]
@@ -136,9 +149,17 @@ dependencies = [
  "andruna-ipc",
  "andruna-keystore",
  "andruna-lx",
+ "andruna-media",
  "andruna-pkg",
  "andruna-seqpacket",
  "png",
+ "windows",
+]
+
+[[package]]
+name = "andruna-xlate"
+version = "0.1.0"
+dependencies = [
  "windows",
 ]
 

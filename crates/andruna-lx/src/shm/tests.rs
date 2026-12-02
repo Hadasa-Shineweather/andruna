@@ -355,12 +355,24 @@ fn jit_dual_view() {
 fn shared_view_honors_a_free_hint() {
     let fd = memfd_create(b"hint", 0).unwrap();
     fs::ftruncate(fd, 1 << 20).unwrap();
-    // Find a free 64 KiB-aligned range low in the address space.
-    let probe = mmap(1 << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1).unwrap();
-    crate::mem::munmap(probe, 1 << 20).unwrap();
-    let hint = probe & !0xffff;
-    let a = crate::mem::mmap(hint, 1 << 20, PROT_READ, MAP_SHARED, fd, 0).unwrap();
-    assert_eq!(a, hint);
+    // Find a free 64 KiB-aligned range low in the address space. Another
+    // test's thread may map into it between the probe and the mapping: a
+    // range taken that way is probed again (as ART retries), and the hint
+    // must be honored on one of the tries.
+    let mut landed = None;
+    for _ in 0..20 {
+        let probe = mmap(1 << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1).unwrap();
+        crate::mem::munmap(probe, 1 << 20).unwrap();
+        let hint = probe & !0xffff;
+        let a = crate::mem::mmap(hint, 1 << 20, PROT_READ, MAP_SHARED, fd, 0).unwrap();
+        if a == hint {
+            landed = Some(a);
+            break;
+        }
+        crate::mem::munmap(a, 1 << 20).unwrap();
+    }
+    let a = landed.expect("a free hint was never honored");
+    let hint = a;
     // An occupied hint gives another address, not an error.
     let b = crate::mem::mmap(hint, 1 << 20, PROT_READ, MAP_SHARED, fd, 0).unwrap();
     assert_ne!(b, hint);

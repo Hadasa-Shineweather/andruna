@@ -173,6 +173,16 @@ public final class Broadcasts {
         }
     }
 
+    /**
+     * {@code package-reset}: the package's runtime receivers go (its
+     * process was stopped; its death may not have been seen yet).
+     */
+    public synchronized Map<String, Integer> forgetPackage(String packageName) {
+        int before = mRegistered.size();
+        mRegistered.values().removeIf(r -> r.proc.packageName.equals(packageName));
+        return Map.of("receivers", before - mRegistered.size());
+    }
+
     /** The receivers of a process that ended. */
     public synchronized void processDied(Proc proc) {
         mRegistered.values().removeIf(r -> r.proc == proc);

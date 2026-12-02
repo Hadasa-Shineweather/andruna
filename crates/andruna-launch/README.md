@@ -47,8 +47,8 @@ What a package's entry in Windows "Installed apps" runs
 ([ADR 0027](../../docs/decisions/0027-installed-apps-entries.md)): asks
 "Uninstall <label>?" with a "Keep the app's data" check box, then sends
 `UninstallPackage`. `--quiet` asks nothing and removes the data unless
-`--keep-data` is given. A running app is not removed (the user is asked to
-close it first).
+`--keep-data` is given. A running app is closed first, as Android does; if
+it does not close, nothing is removed and the user is asked to try again.
 
 ## Shortcuts
 

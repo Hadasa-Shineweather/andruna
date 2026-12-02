@@ -20,6 +20,20 @@ public sealed partial class AppPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         Vm = new AppPageViewModel(e.Parameter as string ?? string.Empty, App.Service, Loc.Strings, App.AppPageServices);
+        // The result of an action (cleared, uninstalled) shows at the top of
+        // the page: bring it into view, as the button may be far below it.
+        Vm.PropertyChanged += (_, a) =>
+        {
+            if (a.PropertyName == nameof(AppPageViewModel.Notice) && Vm.HasNotice)
+            {
+                // After the bar opened and was laid out (it may have been closed).
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                {
+                    UpdateLayout();
+                    NoticeBar.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0, AnimationDesired = false });
+                });
+            }
+        };
         Bindings.Update();
         base.OnNavigatedTo(e);
         await Vm.LoadAsync();
@@ -30,6 +44,27 @@ public sealed partial class AppPage : Page
     private void OnPinClick(object sender, RoutedEventArgs e) => Vm.PinToStart();
 
     private void OnResetWindowSizeClick(object sender, RoutedEventArgs e) => Vm.ResetWindowSize();
+
+    private async void OnClearCacheClick(object sender, RoutedEventArgs e) => await Vm.ClearAsync(cacheOnly: true);
+
+    private async void OnClearDataClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = Loc.Format("AppClearDataConfirmTitle", Vm.Title),
+            Content = new TextBlock { Text = Loc.Get("AppClearDataConfirmMessage"), TextWrapping = TextWrapping.Wrap },
+            PrimaryButtonText = Loc.Get("AppClearData"),
+            CloseButtonText = Loc.Get("DialogCancel"),
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot,
+            FlowDirection = App.FlowDirection,
+            RequestedTheme = ActualTheme,
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            await Vm.ClearAsync(cacheOnly: false);
+        }
+    }
 
     private void OnDiagnosticsClick(object sender, RoutedEventArgs e) =>
         App.MainWindow?.Open(new LaunchRequest("diagnostics", Vm.PackageName));

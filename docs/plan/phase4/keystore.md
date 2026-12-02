@@ -46,14 +46,9 @@ and cannot load `ec`. A third start of `a` deletes its keys. The test runs
 sysd with `ANDRUNA_KEYSTORE=software` so it leaves nothing in the machine's
 TPM; the TPM path below the broker is the one `tests/tpm.rs` covers.
 
-`javax.crypto` cannot start without libcore's http URL handler
-(`JceSecurity` builds an http URL), which comes from okhttp.jar on the
-boot class path (ADR 0111, branch `p3-app-sweep-windows`, not on main
-yet). Until it is there the app skips the AES half and deletes a second
-EC key instead, and the test asserts that variant; with okhttp it asserts
-the AES lines. The AES half was run once on this branch with a stand-in
-http handler installed by the app (not committed): all AES lines passed
-(`aes ok iv 12`, `aes tamper rejected`).
+`javax.crypto` needs libcore's http URL handler (`JceSecurity` builds an
+http URL), which comes from okhttp.jar on the boot class path (ADR 0111);
+every line above is asserted.
 
 ## The system server's service
 
@@ -108,8 +103,6 @@ in sysd (`pkg::uninstall` clears the namespace).
 
 ## Not done
 
-- The AES half of the end-to-end test waits for okhttp on the boot class
-  path (ADR 0111).
 - `PackageManager.FEATURE_HARDWARE_KEYSTORE` (above).
 - An app process's open operations are aborted when the system server's
   garbage collector runs, not as soon as the process dies.

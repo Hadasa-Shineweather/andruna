@@ -1,6 +1,7 @@
 //! The package manager requests, served by andruna-pkg's store.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use andruna_ipc::{
     CompileStatus, ErrorCode, InstallOutcome, PackageDetails, PackageInfo, Response,
@@ -202,11 +203,9 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
             format!("`{package}` is not a valid package name"),
         );
     }
-    if ctx.supervisor.host_pid(package).is_some() {
-        return Response::error(
-            ErrorCode::Busy,
-            format!("{package} is running; close it first"),
-        );
+    // Android stops an app it uninstalls.
+    if let Some(r) = stop_and_wait(ctx, package, "uninstalled") {
+        return r;
     }
     let started = std::time::Instant::now();
     match ctx.store.uninstall(package, keep_data) {
@@ -217,11 +216,22 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
                 keep_data = keep_data,
                 ms = format!("{:.1}", started.elapsed().as_secs_f64() * 1000.0)
             );
-            // Android revokes an uninstalled app's URI grants.
+            // Android revokes an uninstalled app's URI grants, and drops
+            // what the system services held for it.
             ctx.supervisor.documents().forget_package(package);
+            ctx.supervisor.reset_package_in_framework(package, true);
             // Its keystore keys go with its data (kept with the data, so
-            // a reinstall can still decrypt what the app encrypted).
+            // a reinstall can still decrypt what the app encrypted), and
+            // so do its window size choices (ADR 0109).
             if !keep_data {
+                let windows = crate::wm::WindowSettings::new(ctx.layout.root.join("system"));
+                if let Err(e) = windows.forget(package) {
+                    warn!(
+                        "window_settings_not_forgotten",
+                        package = package,
+                        error = e
+                    );
+                }
                 let ks = ctx.supervisor.keystore().clone();
                 let p = package.to_string();
                 let _ = std::thread::Builder::new()
@@ -239,6 +249,190 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
             );
             refuse(e)
         }
+    }
+}
+
+/// How long uninstalling or clearing an app's data waits for its process to
+/// end.
+const STOP_WAIT: Duration = Duration::from_secs(10);
+
+/// Stops `package` when it runs and waits until its process has ended;
+/// the error answer when it does not end in time (`what` is what did not
+/// happen to it).
+fn stop_and_wait(ctx: &Context, package: &str, what: &str) -> Option<Response> {
+    // Not running: nothing to stop.
+    ctx.supervisor.host_pid(package)?;
+    let _ = ctx.supervisor.stop(package);
+    let until = Instant::now() + STOP_WAIT;
+    while ctx.supervisor.host_pid(package).is_some() {
+        if Instant::now() > until {
+            return Some(Response::error(
+                ErrorCode::Busy,
+                format!("{package} did not stop; it was not {what}"),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    None
+}
+
+/// The cache directories of `package` in its data directory (the guest
+/// tree mounted as `/`): `cache` and `code_cache` of its credential and
+/// device protected data (`/data/user/0`, `/data/user_de/0`, as
+/// java/services `Packages` sets them) and its external cache.
+pub fn cache_dirs(data: &Path, package: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for base in ["user", "user_de"] {
+        let app = data.join("data").join(base).join("0").join(package);
+        out.push(app.join("cache"));
+        out.push(app.join("code_cache"));
+    }
+    out.push(
+        data.join("storage")
+            .join("emulated")
+            .join("0")
+            .join("Android")
+            .join("data")
+            .join(package)
+            .join("cache"),
+    );
+    out
+}
+
+/// What emptying a directory did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Emptied {
+    /// Bytes of the files deleted.
+    pub freed: u64,
+    /// Entries that could not be deleted (in use, or access denied), with
+    /// the error of the first.
+    pub failed: u32,
+    pub first_error: Option<String>,
+}
+
+/// Deletes the contents of `dir`, not `dir` itself (it keeps its security
+/// descriptor; what is created in it later inherits it). Links are deleted,
+/// never followed. A missing `dir` is empty.
+pub fn empty_dir(dir: &Path) -> Emptied {
+    let mut r = Emptied::default();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return r;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+            continue;
+        };
+        let size = if meta.is_dir() && !meta.is_symlink() {
+            tree_size(&p)
+        } else {
+            meta.len()
+        };
+        let res = if meta.is_dir() && !meta.is_symlink() {
+            std::fs::remove_dir_all(&p)
+        } else if meta.is_dir() {
+            // A directory link: remove the link only.
+            std::fs::remove_dir(&p)
+        } else {
+            std::fs::remove_file(&p)
+        };
+        match res {
+            Ok(()) => r.freed += size,
+            Err(err) => {
+                r.failed += 1;
+                if r.first_error.is_none() {
+                    r.first_error = Some(format!("{}: {err}", p.display()));
+                }
+            }
+        }
+    }
+    r
+}
+
+fn tree_size(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| match std::fs::symlink_metadata(e.path()) {
+            Ok(m) if m.is_dir() && !m.is_symlink() => tree_size(&e.path()),
+            Ok(m) if !m.is_dir() => m.len(),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// `ClearPackageData`: Android's "Clear cache" (`cache_only`) and "Clear
+/// storage". Clearing all data stops the app first, as Android does, then
+/// empties its data directory and deletes its keystore keys and URI
+/// grants; the next start begins as after a fresh install.
+pub fn clear_data(ctx: &Context, package: &str, cache_only: bool) -> Response {
+    if !is_valid_package_name(package) {
+        return Response::error(
+            ErrorCode::InvalidPackageName,
+            format!("`{package}` is not a valid package name"),
+        );
+    }
+    if ctx.store.get(package).is_none() {
+        return Response::error(
+            ErrorCode::NotInstalled,
+            format!("{package} is not installed"),
+        );
+    }
+    let started = Instant::now();
+    let data = ctx.store.data_dir(package);
+    let result = if cache_only {
+        let mut all = Emptied::default();
+        for d in cache_dirs(&data, package) {
+            let r = empty_dir(&d);
+            all.freed += r.freed;
+            all.failed += r.failed;
+            all.first_error = all.first_error.or(r.first_error);
+        }
+        all
+    } else {
+        if let Some(r) = stop_and_wait(ctx, package, "cleared") {
+            return r;
+        }
+        let r = empty_dir(&data);
+        ctx.supervisor.documents().forget_package(package);
+        ctx.supervisor.reset_package_in_framework(package, false);
+        let ks = ctx.supervisor.keystore().clone();
+        let p = package.to_string();
+        let _ = std::thread::Builder::new()
+            .name("keystore-forget".into())
+            .spawn(move || ks.forget_package(&p));
+        r
+    };
+    info!(
+        "data_cleared",
+        package = package,
+        cache_only = cache_only,
+        freed = result.freed,
+        failed = result.failed,
+        ms = format!("{:.1}", started.elapsed().as_secs_f64() * 1000.0)
+    );
+    match result.first_error {
+        // Clearing everything must leave nothing behind; a cache file in
+        // use by the running app stays until its next clear (Android
+        // skips such files too).
+        Some(e) if !cache_only => Response::error(
+            ErrorCode::Internal,
+            format!(
+                "{} entries of {package}'s data could not be deleted ({e})",
+                result.failed
+            ),
+        ),
+        Some(e) => {
+            warn!("cache_not_all_cleared", package = package, error = e);
+            Response::DataCleared {
+                freed_bytes: result.freed,
+            }
+        }
+        None => Response::DataCleared {
+            freed_bytes: result.freed,
+        },
     }
 }
 

@@ -60,6 +60,15 @@ public final class ShortcutService extends UnsupportedIShortcutService {
         return mCoverage;
     }
 
+    /** {@code package-reset}: the package's dynamic shortcuts go. */
+    public Map<String, Integer> forgetPackage(String packageName) {
+        Map<String, ShortcutInfo> gone;
+        synchronized (this) {
+            gone = mShortcuts.remove(packageName);
+        }
+        return Map.of("shortcuts", gone != null ? gone.size() : 0);
+    }
+
     @Override
     public boolean onTransact(int code, Parcel data, Parcel reply, int flags)
             throws RemoteException {

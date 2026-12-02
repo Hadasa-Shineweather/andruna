@@ -146,10 +146,19 @@ pub fn dlsym(h: u64, name: &str, version: Option<&str>, caller: u64) -> Result<u
             l.dlsym_in(&l.local_group(id), name, version, false)
         }
     };
-    found.ok_or_else(|| match version {
+    let found = found.ok_or_else(|| match version {
         Some(v) => format!("undefined symbol: {name}, version {v}"),
         None => format!("undefined symbol: {name}"),
-    })
+    })?;
+    // x64 callers of a translated function get an entry stub (ADR 0118):
+    // the VM calls JNI functions it found this way without the execute
+    // fault. Guest callers get the guest address.
+    let guest_caller =
+        caller_obj.is_some_and(|c| l.get(c).is_some_and(|o| l.is_translated(o.machine)));
+    if !guest_caller && andruna_xlate::is_guest_code(found) {
+        return Ok(andruna_xlate::entry_stub(found));
+    }
+    Ok(found)
 }
 
 /// bionic's `Dl_info`.

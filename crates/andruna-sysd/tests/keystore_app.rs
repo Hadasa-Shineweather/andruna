@@ -10,8 +10,7 @@
 //! deletes the AES key. `org.andruna.keystore.b` lists its own aliases and
 //! cannot load a's EC key. A third start of `a` deletes its keys. The keys
 //! use the software provider (`ANDRUNA_KEYSTORE=software`), not the
-//! machine's TPM. Without okhttp.jar on the guest's boot class path (ADR
-//! 0111) javax.crypto cannot start, and the app skips the AES half.
+//! machine's TPM.
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs; skipped without
 //! it unless `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.
@@ -198,28 +197,14 @@ fn apps_use_the_android_keystore_and_see_only_their_own_keys() {
         "keystore: owner's run {:.1} ms: {a:?}",
         t.elapsed().as_secs_f64() * 1e3
     );
-    // javax.crypto needs okhttp.jar on the boot class path (ADR 0111);
-    // until the guest has it the app skips AES and deletes a second EC key.
-    let wants: &[&str] = if a.iter().any(|l| l.starts_with("aes skipped")) {
-        eprintln!("keystore: AES not exercised (no okhttp on the guest's boot class path)");
-        &[
-            "aliases at start []",
-            "ec ok wrong message rejected",
-            "ec2 ok wrong message rejected",
-            "aliases [ec, ec2]",
-            "aliases after delete [ec]",
-        ]
-    } else {
-        &[
-            "aliases at start []",
-            "aes ok iv 12",
-            "aes tamper rejected",
-            "ec ok wrong message rejected",
-            "aliases [aes, ec]",
-            "aliases after delete [ec]",
-        ]
-    };
-    for want in wants {
+    for want in [
+        "aliases at start []",
+        "aes ok iv 12",
+        "aes tamper rejected",
+        "ec ok wrong message rejected",
+        "aliases [aes, ec]",
+        "aliases after delete [ec]",
+    ] {
         assert!(a.iter().any(|l| l == want), "{want:?} missing in {a:?}");
     }
 
