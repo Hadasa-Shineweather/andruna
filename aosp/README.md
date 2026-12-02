@@ -263,10 +263,12 @@ sources, tools or the framework's classes changed (a hash in
 ### Staging for the tests
 
 `stage-dev` fetches the farm stages the tests use (art, boot-image, input,
-framework, hwui, gles; a stage with local overrides is not fetched, its
-dependencies are), puts the local overrides back on top, builds or stages
-andruna-services.jar (`--no-services` skips it) and removes a framework
-boot image extension that is older than the framework's jars. Then it
+framework, hwui, gles, angle; a stage with local overrides is not fetched,
+its dependencies are), puts the local overrides back on top, builds or
+stages andruna-services.jar (`--no-services` skips it) and removes a
+framework boot image extension that is older than the framework's jars,
+keeping its directory. The sysd tests copy ANGLE (`out/angle/<arch>/bin`)
+beside andruna-app with the guest GLES libraries. Then it
 prints, per stage, the farm run its files come from and which files are
 local. `--drop-local` forgets the overrides and takes everything from the
 farm; `--no-fetch` stages what is there.

@@ -388,6 +388,11 @@ impl FdTable {
                 cloexec: flags & O_CLOEXEC != 0,
             });
         }
+        // Closing any descriptor of a file releases the process's POSIX
+        // record locks on it, also when dup2/dup3 closes it.
+        if let Some(r) = &replaced {
+            crate::fs::locks::closing(&r.file);
+        }
         drop(replaced);
         Ok(new)
     }

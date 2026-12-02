@@ -252,25 +252,27 @@ impl Layout {
             .map_err(|e| format!("cannot write {}: {e}", hosts.display()))?;
         }
         // The dalvik-cache of this architecture, as on Android.
-        std::fs::create_dir_all(self.data.join("data/dalvik-cache").join(ISA))
-            .map_err(|e| e.to_string())?;
-        std::fs::create_dir_all(self.art.javalib().join(ISA)).map_err(|e| e.to_string())?;
+        let create = |d: PathBuf| -> Result<(), String> {
+            if d.is_dir() {
+                return Ok(());
+            }
+            std::fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))
+        };
+        create(self.data.join("data/dalvik-cache").join(ISA))?;
+        create(self.art.javalib().join(ISA))?;
         if self.art.framework().is_dir() {
-            // Where the boot image extension is written (`--compile-boot`,
-            // outside any container). An app in its AppContainer only reads
-            // the ART root, so a root staged without the extension (the
-            // development default, ADR 0103) cannot get the directory
-            // there: the framework then runs from its jars, as it does
-            // when the directory is empty.
-            if let Err(e) = std::fs::create_dir_all(self.art.framework().join(ISA))
-                && e.kind() != std::io::ErrorKind::PermissionDenied
-            {
-                return Err(e.to_string());
+            // Where the boot image extension is written. It is optional (ADR
+            // 0103): an app process in its AppContainer cannot create it in
+            // the read-only ART root, and runs the framework from its jars
+            // without it.
+            let d = self.art.framework().join(ISA);
+            if let Err(e) = create(d) {
+                eprintln!("andruna-app: no boot image extension directory ({e})");
             }
         }
         // An ART root staged without time zone data still mounts (every
         // zone is then GMT).
-        std::fs::create_dir_all(self.art.tzdata()).map_err(|e| e.to_string())?;
+        create(self.art.tzdata())?;
         let mut all = self.mounts(classpath)?;
         all.extend(extra.iter().cloned());
         for (guest, host) in all {
