@@ -6,7 +6,12 @@
                      the libraries are stored page aligned and the linker
                      maps them from base.apk!/lib/x86_64
 
-Both hold lib/x86_64/libnativetest.so (JNI_OnLoad, RegisterNatives, a
+  native-arm64.apk   org.andruna.nativeapp.arm64, the same app with arm64
+                     libraries only (lib/arm64-v8a), extracted at install:
+                     on x64 they run through the arm64 translator
+                     (andruna-xlate, ADR 0118)
+
+The first two hold lib/x86_64/libnativetest.so (JNI_OnLoad, RegisterNatives, a
 dependency on libnativedep.so and liblog.so), libnativedep.so and
 libnativeactivity.so (a NativeActivity drawing with EGL and GLES 2), plus
 assets/hello.txt.
@@ -20,7 +25,10 @@ with a key generated for this run. The APKs are committed so
 crates/andruna-sysd/tests/native_app.rs needs no SDK; rerun this script
 only to change the app.
 
-usage: python tests/native-app/build.py
+usage: python tests/native-app/build.py [--arm64-only]
+  (--arm64-only rebuilds native-arm64.apk only; its libraries link
+  against the arm64 sysroot, out/guest/arm64, cargo xtask fetch-guest
+  --arch arm64 --stage sysroot)
   needs ANDROID_HOME or %LOCALAPPDATA%\\Android\\Sdk (build-tools 34+,
   platforms/android-34+), a JDK, llvm-mingw (ANDRUNA_LLVM_MINGW, default
   C:/tools/llvm-mingw), the guest sysroot and libraries in out/ (cargo
@@ -82,17 +90,38 @@ def find_lib(name):
     sys.exit(f"{name} not found in out/ (cargo xtask stage-dev)")
 
 
-def build_natives(work):
-    """The three libraries, in work/lib."""
+# The target triple and the APK's ABI directory per architecture.
+ARCHES = {"x64": ("x86_64-linux-android29", "x86_64"),
+          "arm64": ("aarch64-linux-android29", "arm64-v8a")}
+SYSTEM_LIBS = ("liblog.so", "libandroid.so", "libEGL.so", "libGLESv2.so")
+
+
+def build_natives(work, arch="x64"):
+    """The three libraries, in work/lib-<arch>."""
     aosp = aosp_dir()
-    sysroot = GUEST / "sysroot"
+    triple = ARCHES[arch][0]
+    guest = ROOT / "out" / "guest" / arch
+    sysroot = guest / "sysroot"
     lib = sysroot / "usr" / "lib"
-    rt = next((LLVM_MINGW / "lib" / "clang").glob("*/lib/linux/libclang_rt.builtins-x86_64.a"))
-    links = work / "links"
+    if arch == "x64":
+        rt = next((LLVM_MINGW / "lib" / "clang").glob("*/lib/linux/libclang_rt.builtins-x86_64.a"))
+    else:
+        rt = guest / "builtins" / "libclang_rt.builtins.a"
+    if not (lib / "crtbegin_so.o").is_file() or not rt.is_file():
+        sys.exit(f"no {arch} guest sysroot in {guest} (cargo xtask fetch-guest --arch {arch} --stage sysroot)")
+    links = work / f"links-{arch}"
     links.mkdir()
-    for n in ("liblog.so", "libandroid.so", "libEGL.so", "libGLESv2.so"):
-        shutil.copy2(find_lib(n), links / n)
-    out = work / "lib"
+    for n in SYSTEM_LIBS:
+        if arch == "x64":
+            shutil.copy2(find_lib(n), links / n)
+        else:
+            # Link-time stand-ins with the system libraries' sonames: an
+            # app links against the system's libraries by name only.
+            empty = links / "empty.c"
+            empty.write_text("", encoding="utf-8")
+            run(LLVM_MINGW / "bin" / "clang.exe", f"--target={triple}", "-fuse-ld=lld", "-shared",
+                "-nostdlib", f"-Wl,-soname,{n}", empty, "-o", links / n)
+    out = work / f"lib-{arch}"
     out.mkdir()
     inc = [aosp / "libnativehelper" / "include_jni",
            aosp / "system" / "logging" / "liblog" / "include",
@@ -102,7 +131,7 @@ def build_natives(work):
            aosp / "frameworks" / "native" / "opengl" / "include"]
 
     def so(name, src, libs):
-        cmd = [LLVM_MINGW / "bin" / "clang.exe", "--target=x86_64-linux-android29", "-fuse-ld=lld",
+        cmd = [LLVM_MINGW / "bin" / "clang.exe", f"--target={triple}", "-fuse-ld=lld",
                "-O2", "-fPIC", "-shared", f"--sysroot={sysroot}", "-nostdlib", "-Wall", "-Werror",
                "-Wl,--build-id=sha1", f"-Wl,-soname,{name}", "-Wl,-z,max-page-size=16384"]
         for i in inc:
@@ -117,7 +146,7 @@ def build_natives(work):
     return out
 
 
-def build_apk(tools, android_jar, work, natives, extract, package, out_name):
+def build_apk(tools, android_jar, work, natives, extract, package, out_name, abi="x86_64"):
     tool = lambda name: os.path.join(tools, name)
     w = work / out_name.replace(".apk", "")
     w.mkdir()
@@ -140,7 +169,7 @@ def build_apk(tools, android_jar, work, natives, extract, package, out_name):
     with zipfile.ZipFile(linked, "a") as z:
         z.write(dex_out / "classes.dex", "classes.dex", compress_type=zipfile.ZIP_DEFLATED)
         for f in sorted(natives.iterdir()):
-            z.write(f, f"lib/x86_64/{f.name}",
+            z.write(f, f"lib/{abi}/{f.name}",
                     compress_type=zipfile.ZIP_DEFLATED if extract else zipfile.ZIP_STORED)
     aligned = w / "aligned.apk"
     run(tool("zipalign.exe"), "-p", "-f", "4", linked, aligned)
@@ -163,10 +192,14 @@ def main():
     scratch.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="build-", dir=scratch))
     try:
-        natives = build_natives(work)
-        build_apk(tools, android_jar, work, natives, True, "org.andruna.nativeapp", "native.apk")
-        build_apk(tools, android_jar, work, natives, False, "org.andruna.nativeapp.mapped",
-                  "native-mapped.apk")
+        if "--arm64-only" not in sys.argv[1:]:
+            natives = build_natives(work)
+            build_apk(tools, android_jar, work, natives, True, "org.andruna.nativeapp", "native.apk")
+            build_apk(tools, android_jar, work, natives, False, "org.andruna.nativeapp.mapped",
+                      "native-mapped.apk")
+        arm64 = build_natives(work, "arm64")
+        build_apk(tools, android_jar, work, arm64, True, "org.andruna.nativeapp.arm64",
+                  "native-arm64.apk", abi="arm64-v8a")
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
