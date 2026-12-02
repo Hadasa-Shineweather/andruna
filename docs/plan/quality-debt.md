@@ -24,6 +24,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   through a file in `/data/system`. Proper: an instrumentation-grade test
   channel (accessibility tree or UiAutomation) with its own permission,
   shared by the sweep and the end-to-end tests. (p3-app-scripts)
+- **Trusted roots and compat overrides** - apps get Windows' trusted roots
+  as written when sysd started its first app (a root added later reaches
+  apps after sysd restarts); CA certificates added inside Android
+  (KeyChain) and per-app compatibility change overrides (`platform_compat`)
+  are not supported. Proper: refresh the store when Windows' root store
+  changes (a registry or store change notification); implement KeyChain's
+  user store and `platform_compat`. (ADR 0127)
+
 - **Keystore operations of a dead app** - the system server's keystore
   service aborts an app's unfinished operation when its operation object
   is garbage collected (after the app's process dies and Binder drops the

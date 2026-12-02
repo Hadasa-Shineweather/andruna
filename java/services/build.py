@@ -158,6 +158,26 @@ def host_tests(out):
         run(["javac", "-encoding", "UTF-8", "--release", "21", "-d", out, test,
              *[HERE / "src" / s for s in srcs]])
         run(["java", "-cp", out, cls, *([arg] if arg else [])])
+    compat_host_test(out / "compat")
+
+
+def compat_host_test(out):
+    """Compat with a table gen_compat.py reads from a compiled fixture (the
+    framework's annotation stubs, CLASS retention, as in the framework)."""
+    import gen_compat  # noqa: E402
+    stubs = ROOT / "aosp" / "framework" / "stubs" / "android" / "compat" / "annotation"
+    fixture = out / "fixture"
+    run(["javac", "-encoding", "UTF-8", "--release", "21", "-d", fixture,
+         HERE / "test" / "org" / "andruna" / "server" / "CompatFixture.java",
+         *[stubs / f"{n}.java" for n in ("ChangeId", "Disabled", "EnabledAfter", "EnabledSince")]])
+    gen = out / "gen"
+    gen_compat.write_java(gen_compat.collect([], [fixture / "org"]), gen)
+    classes = out / "classes"
+    run(["javac", "-encoding", "UTF-8", "--release", "21", "-d", classes,
+         HERE / "test" / "org" / "andruna" / "server" / "CompatTest.java",
+         HERE / "src" / "org" / "andruna" / "server" / "Compat.java",
+         gen / "org" / "andruna" / "server" / "gen" / "CompatTable.java"])
+    run(["java", "-cp", classes, "org.andruna.server.CompatTest"])
 
 
 def main():
@@ -204,6 +224,15 @@ def main():
             [classes_jar] + sorted(fw.glob("framework-*-classes.jar")))
         for i in INTERFACES:
             gen_unsupported.generate(framework_classes, gen, i)
+    # The framework's compatibility changes (gen_compat.py): from the
+    # classes, as Android's build writes its compat config.
+    import gen_compat  # noqa: E402
+    if not classes_jar.is_file():
+        sys.exit(f"missing {classes_jar} (the compat changes are read from it)")
+    n = gen_compat.write_java(gen_compat.collect(
+        [classes_jar] + sorted(fw.glob("framework-*-classes.jar")),
+        [fw / "boot-module"]), gen)
+    print(f"compat changes: {n}")
     sources = sorted((HERE / "src").rglob("*.java")) + sorted(gen.rglob("*.java"))
     classes = out / "classes"
     if classes.is_dir():

@@ -115,6 +115,9 @@ pub struct Supervisor {
     /// Packages whose running process has the framework entry: their task
     /// windows are told to the window service (ADR 0085).
     framework_apps: Mutex<std::collections::HashSet<String>>,
+    /// The CA store apps trust (`system\cacerts`, ADR 0127), written from
+    /// Windows' roots before the first app starts; None when that failed.
+    cacerts: std::sync::OnceLock<Option<PathBuf>>,
     /// sysd's own startup; starts wait for it
     /// ([`Supervisor::begin_startup`]).
     startup: Startup,
@@ -229,6 +232,7 @@ impl Supervisor {
             close_wired: AtomicBool::new(false),
             framework: Mutex::new(None),
             framework_apps: Mutex::new(std::collections::HashSet::new()),
+            cacerts: std::sync::OnceLock::new(),
             startup: Startup::default(),
         })
     }
@@ -1083,6 +1087,34 @@ impl Supervisor {
 
     /// Starts an app with the framework entry: the system server first,
     /// then the launch announcement, then the app's process (ADR 0051).
+    /// The CA store for apps, written on first use (ADR 0127).
+    fn cacerts(&self) -> Option<PathBuf> {
+        self.cacerts
+            .get_or_init(|| {
+                let dir = self.layout.root.join("system").join("cacerts");
+                let t = Instant::now();
+                match crate::cacerts::export(&dir).and_then(|n| {
+                    crate::appcontainer::grant_runtime(&dir)
+                        .map(|_| n)
+                        .map_err(io::Error::other)
+                }) {
+                    Ok(n) => {
+                        info!(
+                            "cacerts_written",
+                            certificates = n,
+                            ms = format!("{:.1}", t.elapsed().as_secs_f64() * 1e3)
+                        );
+                        Some(dir)
+                    }
+                    Err(e) => {
+                        warn!("cacerts_failed", error = e);
+                        None
+                    }
+                }
+            })
+            .clone()
+    }
+
     fn start_framework_app(
         self: &Arc<Self>,
         fw: &Arc<FrameworkRuntime>,
@@ -1107,10 +1139,15 @@ impl Supervisor {
             binder: &fw.binder,
             uid,
             system_root: fw.system_root.as_deref(),
-            mounts: vec![andruna_ipc::host::Mount {
+            mounts: std::iter::once(andruna_ipc::host::Mount {
                 guest: format!("/data/app/{}", pkg.name),
                 host: code.display().to_string(),
-            }],
+            })
+            .chain(self.cacerts().map(|d| andruna_ipc::host::Mount {
+                guest: crate::cacerts::GUEST_DIR.into(),
+                host: d.display().to_string(),
+            }))
+            .collect(),
             properties: fw.properties.clone(),
             stdin: None,
             on_stdout: None,
