@@ -62,6 +62,11 @@ public class FrameworkBasics {
                 SystemProperties.getInt("ro.build.version.sdk", -1));
         check("SystemProperties.get missing", SystemProperties.get("andruna.test.missing", "dflt")
                 .equals("dflt"), "default returned");
+        // The managed heap's limits (ADR 0140): an app's memory class is
+        // dalvik.vm.heapgrowthlimit in MB.
+        int memoryClass = android.app.ActivityManager.staticGetMemoryClass();
+        check("ActivityManager memory class", memoryClass == 256,
+                memoryClass + " MB, Runtime.maxMemory " + Runtime.getRuntime().maxMemory());
 
         // android.util.Log: to the logd stand-in (andruna-linker's logd.rs).
         int written = Log.println(Log.WARN, TAG, "framework log line from FrameworkBasics");

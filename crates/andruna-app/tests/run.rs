@@ -361,6 +361,7 @@ fn framework_basics(mode: &str, extra: &[&str]) -> Option<Out> {
     for check in [
         "SystemClock.uptimeMillis",
         "SystemProperties.get ro.build.version.sdk",
+        "ActivityManager memory class",
         "Log.println",
         "Handler.sendMessage",
         "Handler.postDelayed",
