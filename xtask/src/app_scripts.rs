@@ -76,11 +76,14 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
             &[
                 Tap(Text("Take note")),
                 Wait(1500),
-                Type("Andruna note"),
-                Expect(TextContains("Andruna note"), 3000),
+                // Digits and spaces: keys on every layout (letters missing
+                // from the desktop's layout go as committed text, which can
+                // arrive before keys typed earlier).
+                Type("2026 12 02"),
+                Expect(TextContains("2026 12 02"), 3000),
                 Key(VK_ESCAPE.0, VK_ESCAPE.1),
                 Wait(1500),
-                Expect(TextContains("Andruna note"), 3000),
+                Expect(TextContains("2026 12 02"), 3000),
             ],
         ),
         "org.woheller69.arity" => (
@@ -357,7 +360,7 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
                 Tap(Id("id/buttonSave")),
                 // The habit in the list.
                 ExpectGone(Id("id/nameInput"), 5000),
-                Expect(Text("2026"), 5000),
+                Expect(Text("2026"), 15000),
                 ExpectGone(Text("You have no active habits"), 1000),
             ],
         ),

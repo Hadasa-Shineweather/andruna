@@ -26,11 +26,22 @@ We test Andruna with 49 open-source apps from F-Droid that have no native
 code, and 11 that have native code. In the latest runs (x64):
 
 - **49 apps without native code:** all install; 42 open their window and
-  41 keep running for 8 seconds while text is typed into them. Some were
-  also used end to end: a note written in Notally and Notes, a counter
-  created in Simple Counter, a task added in Todo List, the stopwatch
-  started in Clock, a picture opened in AnDraw, an exchange rate shown in
-  Currency, an entry edited in Diary (which shows it in a web view).
+  41 keep running for 8 seconds while text is typed into them. 17 of them
+  were also used end to end, each for one task, checked by what the app
+  shows:
+  - **writing:** a note written in Notally and Notes, a file created and
+    saved in Markor and in Editor, an entry edited in Diary (which shows
+    it in a web view);
+  - **lists:** a task added in Todo List, a habit created in Loop Habit
+    Tracker, an app's activities listed in Activity Launcher;
+  - **tools:** a sum computed in ArityCalc, two euros converted in
+    Currency, a counter created in Simple Counter, the stopwatch started in
+    Clock and Giant Stopwatch, Coffee switched on;
+  - **drawing and games:** a stroke drawn in Pocket Paint, a picture
+    opened in AnDraw, tiles moved in 2048.
+
+  Flowit opens and responds to taps; its first level was not reached in
+  our test.
 - **5 apps with native code for x64:** all five open their window and keep
   running (among them RetroArch and GLXY, which run their native code).
 - **6 apps with native code only for 64-bit ARM, on an x64 PC:** all six
@@ -45,7 +56,8 @@ the known issues below.
 first frames, 41 survive typed input; median 1.7 s to the first frame),
 "Usable end to end", "Currency and FOSDEM", "Hebrew layout keys and
 Diary", "Usable apps of the wide sweep" (AnDraw, Simple Counter, Todo
-List, Clock, Notes); docs/plan/phase5/native-libraries.md "The native
+List, Clock, Notes), "Alpha use run" (17 of 20 scripted apps usable on
+main 87da1e8); docs/plan/phase5/native-libraries.md "The native
 sweep after the blockers" (5 of 5) and "arm64-only F-Droid apps on x64"
 (6 alive, TIC-80's library not loaded: glBlendFuncSeparateOES missing).
 App lists: tests/app-sweep/apps.toml, native-apps.toml. -->
@@ -137,8 +149,9 @@ ui/README.md "App page". Install progress: pkg.md. Updates: roadmap phase
   about one to two seconds. After Andruna's service stopped (45 seconds
   after the last app), the next app is a "first app" again.
 - **Some apps crash or stop working.** In our latest runs a few apps of
-  the 49 end at start or do nothing on some actions. Please report what
-  you find
+  the 49 end at start or do nothing on some actions. For example, Track
+  Work Time stops answering after it restarts its own screen, and FOSDEM
+  does not load its schedule. Please report what you find
   ([Reporting a problem](reporting-problems.md)).
 - **Not every feature of the tested apps was tried.** Our tests open each
   app, type, and for some apps do one task; they do not go through every
@@ -159,9 +172,11 @@ ui/README.md "App page". Install progress: pkg.md. Updates: roadmap phase
 <!-- Start times: app-sweep.md "Wide sweep: 49 apps" (median 1.7 s, 1.0 to
 5.1 s to the first frame, the first including the system server's start).
 Idle stop: ADR 0132. Crashes and blockers: app-sweep.md "Wide sweep"
-"Blockers left" and "Usable apps of the wide sweep" (Loop Habit Tracker,
-Track Work Time, Pile); Flowit's crash after its first frame was fixed by
-merge f7ba054 (ANGLE context check), not re-run in the wide sweep. Slow installs: e2e.md
+"Blockers left" and "Alpha use run" (Track Work Time's main thread does
+not answer after its relaunch; FOSDEM's update does not start; Teyin has
+no shared storage); Flowit's crash after its first frame was fixed by
+merge f7ba054 (ANGLE context check) and it takes taps in the alpha use
+run. Slow installs: e2e.md
 "Times". Certificate: installer/README.md "Signing". Signatures: pkg.md.
 Tested machines: e2e.md "In CI on x64 and ARM64"; app-sweep.md "Not done /
 next" (arm64 not run). -->

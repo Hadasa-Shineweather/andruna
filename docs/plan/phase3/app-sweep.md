@@ -997,6 +997,44 @@ outputs, andruna-services.jar built locally. Usable:
 Clock and Loop were also checked in their pictures. `window_activity`
 passes.
 
+### Alpha use run (2026-12-02, main at 87da1e8, branch `p3-alpha-sweep`)
+
+The use stage on every app with a script (20), x64, with the farm's
+guest stages (`stage-dev --drop-local`) and andruna-services.jar built
+locally. 17 are usable:
+
+| App | Usable | Notes |
+| --- | --- | --- |
+| Editor, Notally, ArityCalc, 2048, AnDraw, Pocket Paint, Activity Launcher, Diary, Currency, Giant Stopwatch, Markor, Notes, Todo List, Loop Habit Tracker, Clock, Simple Counter | yes | as in the sections above |
+| Coffee | yes | the `power` service from main: the toggle turns it on, and the app keeps running |
+| Flowit | no (takes input) | it draws with GL since the ANGLE context fix and responds to taps. The tap opens its "How to play" page; the first level was not reached |
+| FOSDEM | no | the schedule update does not start |
+| Teyin | no | no shared storage |
+
+**Script changes in this run.**
+- **Notally** types digits and spaces. With the desktop's Hebrew layout,
+  the harness sends Latin letters as committed text, and these arrived
+  out of order with the keys before them ("A ndrunanote"): key events go
+  through the window's channel, committed text through the input
+  connection.
+- **Loop** waits up to 15 s for the new habit in the list. Its "Habit
+  created" message came at once, and the list took longer than 5 s once.
+
+**Track Work Time.** The hypothesis was that the second dialog's content
+belonged to the first, with a stale DecorView kept by the relaunch. It is
+not supported.
+- The app's own log shows ViewDebug's dump of the second dialog timing
+  out (`TimeoutException` in `dumpViewHierarchy`): the dump runs on the
+  view's UI thread, and that thread does not answer.
+- The app's main thread is busy or blocked after the local relaunch. This
+  explains the partial dump and the taps that do nothing. The windows are
+  removed correctly.
+- Next step: a stack of the app's main thread after the relaunch. That
+  needs an ART thread dump, which the sweep cannot take yet.
+
+The 49-app interact sweep was not rerun for the alpha (not blocking). Its
+numbers above are from the wide sweep.
+
 ### Processes
 
 servicemanager and andruna_inputd (andruna-elf processes) were plain
