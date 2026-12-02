@@ -1,0 +1,84 @@
+# 0121 - The NDK's graphics for native games; Vulkan not yet
+
+**Status:** proposed, 2026-12-02
+
+## Context
+Native games draw through the NDK: `ANativeWindow` (EGL, or the CPU with
+`ANativeWindow_lock`, often with `ANativeWindow_setBuffersGeometry` to
+render below the window's resolution), `AChoreographer` to pace frames,
+`libjnigraphics` (`AndroidBitmap_*`) to share pixels with Java bitmaps,
+`ASurfaceControl` for their own layers, and on newer engines Vulkan.
+Andruna's window was drawable only through EGL, libandroid had no
+`AChoreographer` (ADR 0113), libjnigraphics and libvulkan were not
+shipped, and the Java GL utility natives (`GLUtils`) were missing.
+
+The specification says apps that use Vulkan directly run on the real
+driver. This machine (Intel Arc 140V, driver 101.8132) has the Windows
+Vulkan loader (`vulkan-1.dll`, instance 1.4.313) with `VK_KHR_surface`,
+`VK_KHR_win32_surface`, the external memory and semaphore capability
+extensions, and a device with `VK_KHR_external_memory_win32`,
+`VK_KHR_external_semaphore_win32`, `VK_KHR_win32_keyed_mutex` and
+`VK_KHR_swapchain` (vulkaninfo); the other desktop vendors' drivers have
+the same set.
+
+## Decision
+- **ANativeWindow** (andruna-gles `native_window.rs`, `cpu.rs`): the
+  producer's buffer size (`SET_BUFFERS_USER_DIMENSIONS`, what
+  `ANativeWindow_setBuffersGeometry` sets), format (RGBA_8888, RGBX_8888,
+  RGB_565) and scaling mode are kept per window; EGL swap chains and CPU
+  buffers take that size. `perform(LOCK)` and `perform(UNLOCK_AND_POST)`
+  are the window's CPU buffer (ADR 0120), RGB_565 and RGBX converted at
+  post. A producer-sized buffer with a scaling mode other than freeze is
+  stretched by the compositor to the surface (the window channel's
+  `Presented` gains a scale-to-window bit), as SurfaceFlinger does.
+  Frame rate, transform, timestamp, crop and frame timeline hints are
+  accepted without effect (the display keeps its mode).
+- **AChoreographer and ASurfaceTexture** in libandroid: the NDK functions
+  are libnativedisplay's own exports (the hwui stage), found through
+  libandroid.so's dependency on it, as on Android where libandroid holds
+  libnativedisplay. AChoreographer runs on the compositor's display events
+  (ADR 0087) on the caller's looper.
+- **libjnigraphics.so** (framework stage, a public library): AOSP's
+  `bitmap.cpp` on libhwui's ABitmap API, linked against libhwui.so by
+  soname. AImageDecoder (on libhwui's ImageDecoder and Skia) is not built
+  yet; its functions are absent.
+- **GLUtils, Visibility, ETC1** natives in libandruna_view.so with the
+  other OpenGL natives (ADR 0120).
+- **Vulkan: not yet; the design when it comes.** A guest `libvulkan.so`
+  generated from the Khronos registry (`vk.xml`, Apache-2.0) like
+  andruna-gles' stubs, whose entry points go to host functions that call
+  the Windows loader (`vulkan-1.dll`). Vulkan's ABI is the same on Linux
+  and Windows x64 except the calling convention (the API avoids `long`),
+  so every call needs a System V to Microsoft x64 thunk, and every
+  function pointer that crosses (from `vkGet*ProcAddr`, allocation
+  callbacks, debug messengers, `pNext` chains with callbacks) a thunk in
+  the other direction. The app's window is a composition surface, not a
+  window handle, so `VK_KHR_android_surface` and `VK_KHR_swapchain` are
+  implemented by the stub over the driver: swapchain images are
+  allocated as Direct3D 11 shared textures and imported with
+  `VK_KHR_external_memory_win32`, acquire and present are fenced with
+  `VK_KHR_external_semaphore_win32` (or keyed mutexes), and present copies
+  into the surface's composition swap chain. Android-only extensions
+  (`VK_ANDROID_external_memory_android_hardware_buffer`) stay absent.
+  Why not now: the generated thunks (several hundred entry points and
+  their callback types), the swapchain emulation with cross-API
+  synchronization, the loader and ICD loading inside an AppContainer
+  (driver store reads, registry), and arm64 guests on x64 (translated
+  code calling host functions) each need their own work and tests; none
+  is a small step. Until then `libvulkan.so` is not shipped, so an app
+  that requires it fails to load and one that probes for it
+  (`dlopen`, `PackageManager.FEATURE_VULKAN_*`, which the system does not
+  report) falls back to GLES, which is what Android does on a device
+  without Vulkan.
+
+## Consequences
+- NativeActivity games draw through EGL or the CPU at their own buffer
+  size, pace frames with AChoreographer and use bitmaps through
+  libjnigraphics (`crates/andruna-sysd/tests/native_graphics.rs`).
+- Not done: `ASurfaceControl` and `ASurfaceTransaction` (libandroid's
+  `surface_control.cpp` builds on libgui's SurfaceComposerClient; Andruna's
+  would build on the child surfaces of ADR 0120 with buffers from
+  AHardwareBuffer), AImageDecoder, Vulkan. Recorded in
+  docs/plan/quality-debt.md.
+- The window channel's `Presented` message changes; both sides ship
+  together.

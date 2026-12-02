@@ -28,26 +28,31 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   checking the framework processes. (p5-native-libs, ADR 0112)
 - **libandroid coverage** - libandroid.so builds the native activity,
   input, looper, asset, configuration and trace functions and Andruna's
-  window conversions; AChoreographer, ASurfaceControl, ASurfaceTexture,
-  AStorageManager, AObb, AThermal, APerformanceHint, ASharedMemory, AFont,
-  AActivityManager and APermissionManager are absent (an app that needs
-  one fails to load). libandroid.so needs libnativewindow.so through a
-  link-only placeholder instead of holding it. Proper: build the rest of
-  libandroid on the hwui stage's libraries (one stage with the framework's
-  natives), libnativewindow folded in as on Android. (p5-native-libs,
-  ADR 0113)
+  window conversions; AChoreographer and ASurfaceTexture are
+  libnativedisplay's exports found through it (p5-native-graphics, ADR
+  0121); ASurfaceControl, AStorageManager, AObb, AThermal,
+  APerformanceHint, ASharedMemory, AFont, AActivityManager and
+  APermissionManager are absent (an app that needs one fails to load).
+  libandroid.so needs libnativewindow.so and libnativedisplay.so through
+  link-only placeholders instead of holding them. Proper: build the rest
+  of libandroid on the hwui stage's libraries (one stage with the
+  framework's natives), libnativewindow and libnativedisplay folded in as
+  on Android; ASurfaceControl on the child surfaces of ADR 0120 with
+  AHardwareBuffer frames. (p5-native-libs, ADR 0113)
 - **Sensors** - the NDK sensor manager reports no sensors until phase 6
   reads the PC's (the Java SensorManager is unchanged). (p5-native-libs,
   ADR 0113)
-- **Missing public libraries** - libjnigraphics, libmediandk, libaaudio,
-  libvulkan, libsync and libamidi are not shipped; an app that needs one
-  fails to load with "library not found". libOpenSLES.so loads but has no
-  audio engine (slCreateEngine fails). Proper: libjnigraphics on libhwui
-  (hwui stage: AOSP's bitmap.cpp links against libhwui's ABitmap API as
-  is; collecting it means adding it to build_guest.py's HWUI_LIBRARIES,
-  which is in the sysroot stage's key and rebuilds every stage, so it waits
-  for the next change there); libOpenSLES and libaaudio on WASAPI and libmediandk on
-  Media Foundation (phase 6). libstdc++.so needs libc++.so.1 (the guest
+- **Missing public libraries** - libmediandk, libaaudio, libvulkan,
+  libsync and libamidi are not shipped; an app that needs one fails to
+  load with "library not found". libOpenSLES.so loads but has no audio
+  engine (slCreateEngine fails). libjnigraphics.so is built in the
+  framework stage against libhwui.so by soname through a link-only
+  placeholder, without AImageDecoder (p5-native-graphics, ADR 0121).
+  Proper: libjnigraphics with AImageDecoder in the hwui stage (needs
+  build_guest.py's HWUI_LIBRARIES, in the sysroot stage's key, so it waits
+  for the next change there); libOpenSLES and libaaudio on WASAPI and
+  libmediandk on Media Foundation (phase 6); libvulkan as ADR 0121
+  describes. libstdc++.so needs libc++.so.1 (the guest
   link default); bionic's needs only libc. (p5-native-libs, ADR 0112,
   ADR 0113)
 - **Keystore operations of a dead app** - the system server's keystore
@@ -183,6 +188,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `setOnFrameAvailableListener` works (TextureView needs it); frame rate
   hints (`onSetFrameRate`) reach nothing. Proper: forward frame rate hints
   to the compositor's display mode choice. (p3-textureview, ADR 0120)
+- **ANativeWindow hints** - `setFrameRate`, `setBuffersTransform`,
+  timestamps, crop and frame timeline info are accepted without effect;
+  the buffer transform (rotation, mirroring) is not applied. A buffer the
+  producer sized itself is stretched only for the window's own surface
+  (child surfaces follow their layer tree). Proper: frame rate hints to the
+  compositor's display mode choice, transforms in the surface visual.
+  (p5-native-graphics, ADR 0121)
+- **Vulkan** - libvulkan.so is not shipped (apps fall back to GLES as on a
+  device without Vulkan). Proper: the guest loader over the Windows
+  driver with an emulated swapchain on composition surfaces, ADR 0121.
+  (p5-native-graphics)
 
 ## Performance
 
