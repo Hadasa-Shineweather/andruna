@@ -64,6 +64,8 @@ stays open.
 | FinishDialog | 0x0022 | `u64` id, `u16` choice | DialogFinished (0x8022) |
 | RequestDialog | 0x0023 | `str` package, dialog body, `u32` timeout ms | DialogResult (0x8023): `u16` choice, `u64` request to shown, us (0: not reported); for a file picker PickResult (0x8024): `u64` request to shown, us, `u32` count, (`str` uri, `str` display name, `str` MIME type, `u64` size) each |
 | FinishPicker | 0x0024 | `u64` id, `strs` paths | DialogFinished (0x8022) |
+| InjectTouch | 0x0030 | `str` package, `u8` action (0 down, 1 move, 2 up), `i32` x, `i32` y (the app's window pixels); test instances only | Injected (0x8030) |
+| DumpViews | 0x0031 | `str` package; test instances only | Views (0x8031): `bytes` the view hierarchy (ViewDebug DUMP, UTF-8) |
 | (any) | | | Error (0x80FF): `u16` code, `str` message |
 
 `strs` is a `u32` count followed by that many strings. A locale is a tag

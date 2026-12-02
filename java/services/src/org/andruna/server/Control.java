@@ -283,7 +283,34 @@ public final class Control {
                     }
                     return true;
                 }
-                case "window":
+                case "dump-views": {
+                    // A test instance's sysd asks for the view hierarchy of
+                    // a package's windows (the app sweep's scripts).
+                    if (w.length != 3) {
+                        return false;
+                    }
+                    final String seq = w[1];
+                    final String pkg = w[2];
+                    new Thread(() -> {
+                        String dump = WindowSession.dumpViews(pkg, 5000);
+                        if (dump == null) {
+                            reply("views " + seq + " 0 0 -");
+                            return;
+                        }
+                        // In parts below sysd's line limit (64 KiB).
+                        String b64 = java.util.Base64.getEncoder().encodeToString(
+                                dump.getBytes(StandardCharsets.UTF_8));
+                        int part = 48 * 1024;
+                        int count = Math.max(1, (b64.length() + part - 1) / part);
+                        for (int i = 0; i < count; i++) {
+                            String chunk = b64.substring(i * part,
+                                    Math.min(b64.length(), (i + 1) * part));
+                            reply("views " + seq + " " + i + " " + count + " "
+                                    + (chunk.isEmpty() ? "-" : chunk));
+                        }
+                    }, "andruna-dump-views").start();
+                    return true;
+                }                case "window":
                 case "window-closed":
                 case "input-channel":
                 case "surface":

@@ -77,6 +77,8 @@ public final class WindowSession extends UnsupportedIWindowSession
     /** What the session knows of each added window (by its IWindow). */
     private static final class State {
         final String packageName;
+        /** The app's window (ViewRootImpl's W). */
+        IWindow window;
         CharSequence title;
         /** The surface id the window got last, or -1. */
         long surface = -1;
@@ -99,7 +101,8 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
     }
 
-    private final Map<IBinder, State> mStates = new HashMap<>();
+    /** Every session's windows (one session per app process), by IWindow. */
+    private static final Map<IBinder, State> mStates = new HashMap<>();
 
     WindowSession(Control.DisplaySpec display, Control control, TaskWindows windows) {
         mDisplay = display;
@@ -127,6 +130,51 @@ public final class WindowSession extends UnsupportedIWindowSession
         return s == null || s.packageName == null ? null : mWindows.get(s.packageName);
     }
 
+    /**
+     * The view hierarchy of every window of {@code packageName}, as
+     * ViewDebug's DUMP command writes it (ViewRootImpl's executeCommand),
+     * for the app sweep's scripts in a test instance. Each window's dump
+     * starts with a line {@code #window <title>}. Null when the package has
+     * no window.
+     */
+    static String dumpViews(String packageName, long timeoutMs) {
+        java.util.List<State> windows = new java.util.ArrayList<>();
+        synchronized (mStates) {
+            for (State s : mStates.values()) {
+                if (packageName.equals(s.packageName) && s.window != null) {
+                    windows.add(s);
+                }
+            }
+        }
+        if (windows.isEmpty()) {
+            return null;
+        }
+        StringBuilder out = new StringBuilder();
+        for (State s : windows) {
+            out.append("#window ").append(s.title).append('\n');
+            try {
+                android.os.ParcelFileDescriptor[] pipe =
+                        android.os.ParcelFileDescriptor.createPipe();
+                s.window.executeCommand("DUMP", "-1", pipe[1]);
+                pipe[1].close();
+                java.io.InputStream in =
+                        new android.os.ParcelFileDescriptor.AutoCloseInputStream(pipe[0]);
+                java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                long end = System.currentTimeMillis() + timeoutMs;
+                int n;
+                while (System.currentTimeMillis() < end && (n = in.read(buf)) >= 0) {
+                    bytes.write(buf, 0, n);
+                }
+                in.close();
+                out.append(bytes.toString(java.nio.charset.StandardCharsets.UTF_8));
+            } catch (Exception e) {
+                Slog.w(TAG, "cannot dump the views of " + s.title, e);
+                out.append("#error ").append(e).append('\n');
+            }
+        }
+        return out.toString();
+    }
     private Rect displayRect() {
         return new Rect(0, 0, mDisplay.width, mDisplay.height);
     }
@@ -185,6 +233,7 @@ public final class WindowSession extends UnsupportedIWindowSession
             int viewVisibility, int layerStackId, int userId, int requestedVisibleTypes,
             InputChannel outInputChannel, WindowRelayoutResult result) {
         State s = new State(callingPackage());
+        s.window = window;
         s.title = attrs != null ? attrs.getTitle() : null;
         synchronized (mStates) {
             mStates.put(window.asBinder(), s);

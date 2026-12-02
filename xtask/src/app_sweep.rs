@@ -1803,6 +1803,13 @@ mod imp {
                 && now_ms() >= ff + 1500
             {
                 let at = now_ms();
+                // The view hierarchy before the input, for the scripts.
+                if let Ok(Response::Views { text }) = sysd.request(&Request::DumpViews {
+                    package: app.package.clone(),
+                }) {
+                    let _ =
+                        std::fs::write(logs_out.join(format!("{}.views.txt", app.package)), text);
+                }
                 interaction = Some((at, input_smoke(sysd.child.id())));
             }
             if ended || (seen && t0.elapsed() >= o.survive) || Instant::now() >= deadline {
