@@ -59,6 +59,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Sensors** - the NDK sensor manager reports no sensors until phase 6
   reads the PC's (the Java SensorManager is unchanged). (p5-native-libs,
   ADR 0113)
+- **Redundant OES forwarders in libandruna_view.so** -
+  aosp/guest/view/opengl_es1.cpp defines the OES_fixed_point,
+  OES_single_precision and OES_blend_* names (hidden) for the framework's
+  GL natives; libGLESv1_CM.so exports them itself since fix-gles1-exports.
+  Proper: drop them from opengl_es1.cpp (keeping the *Bounds functions)
+  with the next change of the hwui stage, which rebuilds it anyway.
+  (fix-sweep-stale-runtime)
 - **Missing public libraries** - libmediandk, libvulkan, libsync and
   libamidi are not shipped; an app that needs one fails to load with
   "library not found". libjnigraphics.so is built in the framework stage
