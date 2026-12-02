@@ -902,7 +902,7 @@ looked at the before and after pictures myself.
 | Loop Habit Tracker | habits | add a habit | no | the Add habit action does nothing (no dialog, no error); not diagnosed |
 | Track Work Time | time tracking | start tracking | no | the activity relaunches twice at start. The second relaunch does not remove the second storage dialog, which stays on screen until the process ends: the app never calls `remove` for it. Taps then reach the new activity, and the view dump no longer lists the dialog. A first script passed on the dump only; the pictures showed the dialog, so the script was dropped. The leak is not diagnosed (activity relaunch). |
 | Password Generator (PFA) | preferences | - | no script | a card opens a second tutorial and a master password setup, which is longer than one task |
-| Pile | Compose | - | no | with MediaStore on main, it gets further. ART then aborts in the GC ("tried to mark invalid reference", a class's static field) while ViewDebug's dump reflects over its views (runtime; reproduced once) |
+| Pile | Compose | - | no script yet | the GC abort ("tried to mark invalid reference") is fixed on `fix-art-gc-invalid-ref`: apps were compiled at install against ART's boot class path alone, so Pile's own copies of framework classes (compatibility stubs) resolved differently in its compiled code than at run time; apps are now compiled against the framework's boot class path. A stress of 96 view dumps while the app works passes |
 
 **Harness changes:**
 - **DPI awareness.** The harness is now DPI aware. On a scaled display it

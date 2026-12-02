@@ -102,6 +102,18 @@ fn compiler_from_env(scratch: &Path) -> Option<Compiler> {
     }
 }
 
+/// A value of the key-value store in an oat file's header (NUL-separated
+/// key and value pairs near its start).
+fn oat_value(oat: &Path, key: &str) -> Option<String> {
+    let data = std::fs::read(oat).ok()?;
+    let head = &data[..data.len().min(1 << 20)];
+    let k = format!("{key}\0");
+    let at = head.windows(k.len()).position(|w| w == k.as_bytes())?;
+    let rest = &head[at + k.len()..];
+    let end = rest.iter().position(|&b| b == 0)?;
+    Some(String::from_utf8_lossy(&rest[..end]).into_owned())
+}
+
 #[test]
 fn install_fixture_with_dex2oat() {
     let dir = scratch("dex2oat");
@@ -122,6 +134,24 @@ fn install_fixture_with_dex2oat() {
         assert_eq!(r.compile, Outcome::Compiled, "{}", r.compile.message());
         assert!(odex.is_file());
         assert!(odex.with_extension("vdex").is_file());
+        // The odex is compiled against the boot class path the app runs
+        // with: with the framework in the ART root, its jars follow ART's.
+        // (ART takes an odex compiled against a prefix of the runtime's
+        // boot class path; code compiled against ART's jars alone ran with
+        // app classes that shadow framework classes resolved to the app's
+        // copies, and corrupted the heap of an app at run time.)
+        let bcp = oat_value(&odex, "bootclasspath").expect("bootclasspath in the odex");
+        let root = std::env::var_os("ANDRUNA_ART_ROOT")
+            .map(PathBuf::from)
+            .unwrap();
+        if andruna_pkg::compile::framework_in(&root) {
+            assert!(
+                bcp.contains("/system/framework/framework.jar"),
+                "the odex is compiled against {bcp}"
+            );
+        } else {
+            assert!(!bcp.contains("/system/framework/"), "{bcp}");
+        }
         eprintln!(
             "dex2oat wrote {} bytes of odex",
             std::fs::metadata(&odex).unwrap().len()

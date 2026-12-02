@@ -64,6 +64,12 @@ pub fn isa() -> &'static str {
     }
 }
 
+/// Whether the ART root holds the framework (apps then run with its jars
+/// on the boot class path).
+pub fn framework_in(art_root: &Path) -> bool {
+    art_root.join("framework").join("framework.jar").is_file()
+}
+
 impl Compiler {
     /// The ART root andruna-app would use.
     fn effective_art_root(&self, exe: &Path) -> Option<PathBuf> {
@@ -102,14 +108,22 @@ impl Compiler {
             (Ok(o), Ok(e)) => (Stdio::from(o), Stdio::from(e)),
             _ => (Stdio::null(), Stdio::null()),
         };
+        // With the framework in the ART root, apps run with its jars on the
+        // boot class path; they are compiled against the same one
+        // (`--framework`), or ART would run code compiled against another.
+        let framework = framework_in(&root);
         // CREATE_NO_WINDOW: andruna-app is a console program and sysd has no
         // console; without the flag a console window would flash up.
-        let mut child = match Command::new(exe)
-            .creation_flags(0x0800_0000)
+        let mut cmd = Command::new(exe);
+        cmd.creation_flags(0x0800_0000)
             .arg("--art-root")
             .arg(&root)
             .arg("--data")
-            .arg(&self.scratch)
+            .arg(&self.scratch);
+        if framework {
+            cmd.arg("--framework");
+        }
+        let mut child = match cmd
             .arg("--compile")
             .arg(apk)
             .stdin(Stdio::null())

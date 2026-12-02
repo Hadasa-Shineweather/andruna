@@ -284,7 +284,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--compile" => {
                 i += 1;
                 let classpath = split_classpath(&value(i, a)?);
-                return finish(
+                let mut o = finish(
                     art_root,
                     data,
                     mode,
@@ -293,7 +293,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                     compositor,
                     Action::Compile { classpath },
                     &args[i + 1..],
-                );
+                )?;
+                o.framework = framework;
+                return Ok(o);
             }
             "--classpath" | "-cp" | "-classpath" => {
                 i += 1;
@@ -673,13 +675,32 @@ pub fn plan(opts: &Options, layout: &Layout) -> Result<Plan, String> {
             // Where ART looks for the odex of a dex file outside the
             // dalvik-cache: <dir>/oat/<isa>/<name>.odex.
             layout.ensure_oat_dir(&classpath[0])?;
+            // An app is compiled against the boot class path and boot image
+            // it runs with (`--framework`: the framework's jars after ART's,
+            // and the framework's boot image extension when it is
+            // compiled), as Android compiles against the full
+            // BOOTCLASSPATH. ART takes an odex whose boot class path is a
+            // prefix of the runtime's, so code compiled against ART's jars
+            // alone would run in an app whose classes resolve differently
+            // (the framework's classes come first at run time).
+            let (cbcp, image) = if opts.framework {
+                art.validate_framework()?;
+                let image = if art.framework_boot_image().is_file() {
+                    format!("{BOOT_IMAGE}:{FRAMEWORK_BOOT_IMAGE}")
+                } else {
+                    BOOT_IMAGE.to_string()
+                };
+                (framework_boot_classpath(), image)
+            } else {
+                (bcp.clone(), BOOT_IMAGE.to_string())
+            };
             let mut argv = vec![format!("{ART_APEX}/bin/dex2oat")];
             argv.extend(runtime(&["-Xms64m", "-Xmx256m"]));
             argv.extend([
                 format!("--dex-file={dex}"),
                 format!("--dex-location={dex}"),
                 format!("--oat-file={dir}/oat/{ISA}/{stem}.odex"),
-                format!("--boot-image={BOOT_IMAGE}"),
+                format!("--boot-image={image}"),
                 "--class-loader-context=PCL[]".into(),
                 format!("--instruction-set={ISA}"),
                 "--compiler-filter=speed".into(),
@@ -688,8 +709,8 @@ pub fn plan(opts: &Options, layout: &Layout) -> Result<Plan, String> {
                 "--compilation-reason=andruna".into(),
             ]);
             argv.extend(runtime(&[
-                &format!("-Xbootclasspath:{bcp}"),
-                &format!("-Xbootclasspath-locations:{bcp}"),
+                &format!("-Xbootclasspath:{cbcp}"),
+                &format!("-Xbootclasspath-locations:{cbcp}"),
             ]));
             Ok(Plan {
                 exe: art.bin().join("dex2oat"),
@@ -982,6 +1003,72 @@ mod tests {
         assert_eq!(
             image(&plan(&run, &l).unwrap()).as_deref(),
             Some(format!("-Ximage:{BOOT_IMAGE}:{FRAMEWORK_BOOT_IMAGE}").as_str())
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An app is compiled against the boot class path and boot image it
+    /// runs with: ART takes an odex compiled against a prefix of the
+    /// runtime's boot class path, and app classes that shadow framework
+    /// classes (compatibility stubs R8 keeps) would resolve to the app's
+    /// copies in its compiled code and to the framework's at run time.
+    #[test]
+    fn apps_are_compiled_against_the_boot_class_path_they_run_with() {
+        let d = std::env::temp_dir().join(format!("andruna-app-appcompile-{}", std::process::id()));
+        let art = ArtRoot { dir: d.join("art") };
+        for f in FRAMEWORK_JARS.iter().chain(["framework-res.apk"].iter()) {
+            std::fs::create_dir_all(art.framework()).unwrap();
+            std::fs::write(art.framework().join(f), b"x").unwrap();
+        }
+        std::fs::create_dir_all(art.bin()).unwrap();
+        std::fs::write(art.bin().join("andruna_app_process"), b"elf").unwrap();
+        std::fs::create_dir_all(art.lib()).unwrap();
+        std::fs::write(art.lib().join("libandroid_runtime.so"), b"elf").unwrap();
+        std::fs::create_dir_all(art.boot_image().parent().unwrap()).unwrap();
+        std::fs::write(art.boot_image(), b"img").unwrap();
+        let data = d.join("data");
+        let apk = data.join("app").join("base.apk");
+        std::fs::create_dir_all(apk.parent().unwrap()).unwrap();
+        std::fs::write(&apk, b"apk").unwrap();
+        let l = Layout::new(art.clone(), Some(&data));
+        let apk = apk.display().to_string();
+        let arg = |p: &Plan, prefix: &str| {
+            p.argv
+                .iter()
+                .find(|a| a.starts_with(prefix))
+                .cloned()
+                .unwrap_or_default()
+        };
+
+        // With the framework: its jars after ART's, as the app runs.
+        let o = parse(&s(&["--framework", "--compile", &apk])).unwrap();
+        assert!(o.framework);
+        let p = plan(&o, &l).unwrap();
+        assert_eq!(
+            arg(&p, "-Xbootclasspath:"),
+            format!("-Xbootclasspath:{}", framework_boot_classpath())
+        );
+        assert_eq!(
+            arg(&p, "--boot-image="),
+            format!("--boot-image={BOOT_IMAGE}")
+        );
+        // And the framework's boot image extension once it is compiled, as
+        // the app's process maps it.
+        std::fs::create_dir_all(art.framework_boot_image().parent().unwrap()).unwrap();
+        std::fs::write(art.framework_boot_image(), b"img").unwrap();
+        let p = plan(&o, &l).unwrap();
+        assert_eq!(
+            arg(&p, "--boot-image="),
+            format!("--boot-image={BOOT_IMAGE}:{FRAMEWORK_BOOT_IMAGE}")
+        );
+
+        // Without: ART's jars only, as a plain dex runs.
+        let o = parse(&s(&["--compile", &apk])).unwrap();
+        assert!(!o.framework);
+        let p = plan(&o, &l).unwrap();
+        assert_eq!(
+            arg(&p, "-Xbootclasspath:"),
+            format!("-Xbootclasspath:{}", boot_classpath())
         );
         let _ = std::fs::remove_dir_all(&d);
     }
