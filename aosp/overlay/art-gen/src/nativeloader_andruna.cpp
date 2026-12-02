@@ -35,9 +35,13 @@
 #include <string>
 #include <vector>
 
+#include <log/log.h>
 #include <nativeloader/native_loader.h>
 
 #include "nativehelper/scoped_utf_chars.h"
+
+#undef LOG_TAG
+#define LOG_TAG "nativeloader"
 
 // bionic's libdl_android.so (bionic/libdl/libdl_android.cpp).
 extern "C" {
@@ -176,6 +180,12 @@ void* OpenClassLoaderLibrary(JNIEnv* env, int32_t target_sdk_version, const char
   if (handle == nullptr) {
     const char* e = dlerror();
     *error_msg = strdup(e != nullptr ? e : "dlopen failed");
+    ALOGW("Load %s using class loader ns: %s", path, *error_msg);
+  } else {
+    // Android logs this at debug level; Andruna at info, so that an app
+    // run with ANDRUNA_LOG_PRIORITY=I (the app sweep's native section)
+    // shows which libraries its class loader opened.
+    ALOGI("Load %s using class loader ns: ok", path);
   }
   return handle;
 }
