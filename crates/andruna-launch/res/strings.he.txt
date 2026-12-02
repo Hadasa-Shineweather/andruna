@@ -14,5 +14,5 @@ invalid_activity = "{activity}" אינו שם תקין של מסך באפליק�
 sysd_outdated = שרת המערכת של Andruna ישן יותר מרכיב ההפעלה ואינו יכול להפעיל כך את האפליקציה {package}. הפעילו מחדש את Andruna או התקינו אותה מחדש.
 uninstall_confirm = להסיר את {app}?\n\nהאפליקציה, קיצור הדרך שלה בתפריט התחל והקוד המהודר שלה יוסרו מהמחשב.
 keep_data = לשמור את נתוני האפליקציה (להתקנה מחדש בעתיד)
-uninstall_running = {package} פתוחה. סגרו אותה ונסו להסיר שוב.
+uninstall_running = לא הצלחנו לסגור את {package}, ולכן היא לא הוסרה. נסו שוב בעוד רגע.
 uninstall_failed = Andruna לא הצליחה להסיר את {package}.\n\n{detail}

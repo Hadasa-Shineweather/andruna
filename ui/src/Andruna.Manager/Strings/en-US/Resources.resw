@@ -800,4 +800,61 @@
     <value>All files</value>
     <comment>File type filter</comment>
   </data>
+  <data name="AppClearDataConfirmTitle" xml:space="preserve">
+    <value>Clear the data of {0}?</value>
+  </data>
+  <data name="AppClearDataConfirmMessage" xml:space="preserve">
+    <value>The app will be closed, and its files, settings, accounts and saved keys will be deleted from this PC. It will start as if it were newly installed. This can't be undone.</value>
+  </data>
+  <data name="AppCacheClearedTitle" xml:space="preserve">
+    <value>Cache cleared</value>
+  </data>
+  <data name="AppCacheClearedMessage" xml:space="preserve">
+    <value>{1} of temporary files of {0} were deleted.</value>
+  </data>
+  <data name="AppDataClearedTitle" xml:space="preserve">
+    <value>Data cleared</value>
+  </data>
+  <data name="AppDataClearedMessage" xml:space="preserve">
+    <value>The data of {0} was deleted ({1}). The app will start as if newly installed.</value>
+  </data>
+  <data name="AppClearCacheFailedTitle" xml:space="preserve">
+    <value>The cache wasn't cleared</value>
+  </data>
+  <data name="AppClearDataFailedTitle" xml:space="preserve">
+    <value>The data wasn't cleared</value>
+  </data>
+  <data name="AppClearUnavailableTitle" xml:space="preserve">
+    <value>Clearing data isn't available yet</value>
+  </data>
+  <data name="AppClearUnavailableMessage" xml:space="preserve">
+    <value>This version of the Andruna service can't clear an app's data yet. Nothing was deleted.</value>
+  </data>
+  <data name="Perm_SCHEDULE_EXACT_ALARM" xml:space="preserve">
+    <value>Set alarms and reminders for an exact time</value>
+  </data>
+  <data name="Perm_USE_EXACT_ALARM" xml:space="preserve">
+    <value>Set alarms and reminders for an exact time</value>
+  </data>
+  <data name="Perm_MANAGE_EXTERNAL_STORAGE" xml:space="preserve">
+    <value>Read and change all files in shared storage</value>
+  </data>
+  <data name="Perm_ACCESS_MEDIA_LOCATION" xml:space="preserve">
+    <value>Read the locations saved in your photos</value>
+  </data>
+  <data name="Perm_READ_CALENDAR" xml:space="preserve">
+    <value>Read your calendar</value>
+  </data>
+  <data name="Perm_WRITE_CALENDAR" xml:space="preserve">
+    <value>Add or change calendar events</value>
+  </data>
+  <data name="Perm_WRITE_SETTINGS" xml:space="preserve">
+    <value>Change system settings</value>
+  </data>
+  <data name="Perm_QUERY_ALL_PACKAGES" xml:space="preserve">
+    <value>See which other apps are installed</value>
+  </data>
+  <data name="Perm_INSTALL_SHORTCUT" xml:space="preserve">
+    <value>Add shortcuts</value>
+  </data>
 </root>

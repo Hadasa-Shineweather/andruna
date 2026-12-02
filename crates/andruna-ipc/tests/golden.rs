@@ -133,6 +133,22 @@ fn pkg_requests() -> Vec<(&'static str, u32, Request)> {
                 activity: "com.example.app.Second".into(),
             },
         ),
+        (
+            "request.clear_package_data",
+            15,
+            Request::ClearPackageData {
+                package: "com.example.app".into(),
+                cache_only: false,
+            },
+        ),
+        (
+            "request.clear_package_cache",
+            16,
+            Request::ClearPackageData {
+                package: "com.example.app".into(),
+                cache_only: true,
+            },
+        ),
     ]
 }
 
@@ -196,6 +212,13 @@ fn pkg_responses() -> Vec<(&'static str, u32, Response)> {
                 ErrorCode::InvalidSignature,
                 "APK Signature Scheme v2 digest of chunked contents does not match",
             ),
+        ),
+        (
+            "response.data_cleared",
+            15,
+            Response::DataCleared {
+                freed_bytes: 5_000_000_123,
+            },
         ),
     ]
 }
