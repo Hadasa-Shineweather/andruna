@@ -103,6 +103,16 @@ struct Ui {
     >,
     /// Cookie commands waiting for a cookie manager.
     cookie_waiting: Vec<Command>,
+    /// `window.open` requests the Java side answers, by token.
+    new_windows: HashMap<
+        u64,
+        (
+            ICoreWebView2NewWindowRequestedEventArgs,
+            ICoreWebView2Deferral,
+        ),
+    >,
+    /// New windows waiting for their view's controller, by view.
+    attach_waiting: HashMap<u32, u64>,
     next_token: u64,
 }
 
@@ -256,6 +266,8 @@ pub(crate) fn run(shared: Arc<Shared>, started: Arc<(Mutex<bool>, Condvar)>) {
             views: HashMap::new(),
             requests: HashMap::new(),
             cookie_waiting: Vec::new(),
+            new_windows: HashMap::new(),
+            attach_waiting: HashMap::new(),
             next_token: 1,
         })
     });
@@ -302,6 +314,7 @@ fn command(c: Command, data: Vec<u8>) {
             cookie(c)
         }
         Command::Destroy { id } => destroy(id),
+        Command::NewWindow { token, view } => new_window(token, view),
         other => {
             let Some(id) = view_of(&other) else { return };
             // Commands for a view whose controller is not ready wait.
@@ -339,6 +352,7 @@ fn view_of(c: &Command) -> Option<u32> {
         | Command::AddInterface { id, .. }
         | Command::RemoveInterface { id, .. }
         | Command::Focus { id }
+        | Command::Key { id, .. }
         | Command::Create { id, .. }
         | Command::Destroy { id } => *id,
         _ => return None,
@@ -667,6 +681,14 @@ fn controller_ready(id: u32, c: ICoreWebView2Controller) {
     if let Err(e) = add_handlers(id, &wv) {
         log(format_args!("view {id}: event handlers: {e}"));
     }
+    if let Err(e) = add_controller_handlers(id, &c) {
+        log(format_args!("view {id}: key handler: {e}"));
+    }
+    // A window.open waiting for this view shows in it (before anything
+    // navigates it).
+    if let Some(token) = with_ui(|ui| ui.attach_waiting.remove(&id)).flatten() {
+        attach_new_window(token, Some(&wv));
+    }
     emit("created", json!({"id": id, "ok": true}));
     with_ui(|ui| {
         let ready: Vec<Command> = std::mem::take(&mut ui.cookie_waiting);
@@ -857,6 +879,22 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
                     let _ = wv.RemoveScriptToExecuteOnDocumentCreated(&hs(&sid));
                 }
             }
+            Command::Key {
+                down,
+                key,
+                code,
+                text,
+                windows_key,
+                modifiers,
+                ..
+            } => {
+                let params = key_event_params(down, &key, &code, &text, windows_key, modifiers);
+                let _ = wv.CallDevToolsProtocolMethod(
+                    w!("Input.dispatchKeyEvent"),
+                    &hs(&params),
+                    &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(()))),
+                );
+            }
             Command::Focus { .. } => {
                 let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
             }
@@ -1002,16 +1040,24 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
         )?;
         wv.add_NewWindowRequested(
             &NewWindowRequestedEventHandler::create(Box::new(move |s, a| {
-                // No multiple windows: the page opens in this view, as an
-                // Android WebView without onCreateWindow does.
                 if let (Some(s), Some(a)) = (s, a) {
-                    let u = get_str!(a, Uri);
-                    let _ = a.SetHandled(true);
-                    let _ = s.Navigate(&hs(&u));
+                    new_window_requested(id, &s, a);
                 }
                 Ok(())
             })),
             &mut token,
+        )?;
+        wv.add_WindowCloseRequested(
+            &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                emit("closeWindow", json!({"id": id}));
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        // <input type=file> goes to WebChromeClient.onShowFileChooser.
+        wv.AddScriptToExecuteOnDocumentCreated(
+            &hs(&file_chooser_script()),
+            &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))),
         )?;
         wv.add_PermissionRequested(
             &PermissionRequestedEventHandler::create(Box::new(move |_, a| {
@@ -1042,7 +1088,7 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
                         // Downloads go to the app's DownloadListener.
                         let _ = a.SetCancel(true);
                         if let Ok(op) = a.DownloadOperation() {
-                            let u = get_str!(op, Uri);
+                            let u = url::to_app(&get_str!(op, Uri));
                             let mime = get_str!(op, MimeType);
                             let mut len = 0i64;
                             let _ = op.TotalBytesToReceive(&mut len);
@@ -1352,6 +1398,158 @@ pub(crate) fn exception_thrown(params: &str) -> Option<Value> {
     }))
 }
 
+// --- new windows, keys, file chooser ----------------------------------------------
+
+/// `window.open` and links to new windows: in this view unless the app
+/// supports multiple windows, then offered to `onCreateWindow`.
+fn new_window_requested(id: u32, s: &ICoreWebView2, a: ICoreWebView2NewWindowRequestedEventArgs) {
+    let multiple = with_ui(|ui| ui.views.get(&id).map(|v| v.settings.multiple_windows))
+        .flatten()
+        .unwrap_or(false);
+    let u = get_str!(a, Uri);
+    if !multiple {
+        // As an Android WebView without multiple windows: the page opens in
+        // this view.
+        // SAFETY: COM calls on this thread with the event's objects.
+        unsafe {
+            let _ = a.SetHandled(true);
+            let _ = s.Navigate(&hs(&u));
+        }
+        return;
+    }
+    let mut gesture = BOOL::default();
+    // SAFETY: a getter and the deferral of the event's arguments.
+    let deferral = unsafe {
+        let _ = a.IsUserInitiated(&mut gesture);
+        a.GetDeferral()
+    };
+    let Ok(deferral) = deferral else { return };
+    let token = with_ui(|ui| {
+        let t = ui.next_token;
+        ui.next_token += 1;
+        ui.new_windows.insert(t, (a, deferral));
+        t
+    });
+    if let Some(t) = token {
+        emit(
+            "newWindow",
+            json!({"id": id, "token": t, "url": url::to_app(&u), "gesture": gesture.as_bool()}),
+        );
+    }
+}
+
+/// The Java side's answer to `newWindow`.
+fn new_window(token: u64, view: Option<u32>) {
+    let Some(v) = view else {
+        attach_new_window(token, None);
+        return;
+    };
+    let wv = with_ui(|ui| ui.views.get(&v).map(|x| x.webview.clone())).flatten();
+    match wv {
+        Some(Some(wv)) => attach_new_window(token, Some(&wv)),
+        // The view's controller is still being created.
+        Some(None) => {
+            with_ui(|ui| ui.attach_waiting.insert(v, token));
+        }
+        None => attach_new_window(token, None),
+    }
+}
+
+fn attach_new_window(token: u64, wv: Option<&ICoreWebView2>) {
+    let Some((a, d)) = with_ui(|ui| ui.new_windows.remove(&token)).flatten() else {
+        return;
+    };
+    // SAFETY: COM calls on this thread with the event's objects; the new
+    // window's view has not navigated yet.
+    unsafe {
+        if let Some(wv) = wv {
+            let _ = a.SetNewWindow(wv);
+        }
+        let _ = a.SetHandled(true);
+        let _ = d.Complete();
+    }
+}
+
+/// Keys of the WebView's own window that Andruna gives the system:
+/// Alt+Left is Android's back key (as in the task window), so it goes to
+/// the app's activity instead of the page.
+fn add_controller_handlers(id: u32, c: &ICoreWebView2Controller) -> windows::core::Result<()> {
+    let mut token = Default::default();
+    // SAFETY: an event registration on this thread; the handler is a COM
+    // object WebView2 keeps until the controller closes.
+    unsafe {
+        c.add_AcceleratorKeyPressed(
+            &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, a| {
+                let Some(a) = a else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+                let mut vk = 0u32;
+                let _ = a.KeyEventKind(&mut kind);
+                let _ = a.VirtualKey(&mut vk);
+                const VK_LEFT: u32 = 0x25;
+                const VK_MENU: i32 = 0x12;
+                let alt = windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(VK_MENU) < 0;
+                if vk == VK_LEFT && alt {
+                    let _ = a.SetHandled(true);
+                    if kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+                        || kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                    {
+                        emit("backKey", json!({"id": id}));
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+    }
+    Ok(())
+}
+
+/// `Input.dispatchKeyEvent` parameters for a key from Android's input path.
+pub(crate) fn key_event_params(
+    down: bool,
+    key: &str,
+    code: &str,
+    text: &str,
+    windows_key: i32,
+    modifiers: i32,
+) -> String {
+    let mut p = json!({
+        "type": if !down { "keyUp" } else if text.is_empty() { "rawKeyDown" } else { "keyDown" },
+        "key": key,
+        "code": code,
+        "windowsVirtualKeyCode": windows_key,
+        "nativeVirtualKeyCode": windows_key,
+        "modifiers": modifiers,
+    });
+    if down && !text.is_empty() {
+        p["text"] = json!(text);
+        p["unmodifiedText"] = json!(text);
+    }
+    p.to_string()
+}
+
+/// Turns a click on `<input type=file>` into a request to the app's
+/// `WebChromeClient.onShowFileChooser` (the reserved object `__andruna`
+/// of the interface bridge), and puts the files it chose into the input.
+fn file_chooser_script() -> String {
+    let b = serde_json::to_string(&format!("{}/__andruna/chooseFile", url::BRIDGE_ORIGIN))
+        .unwrap_or_default();
+    format!(
+        "(function(){{var B={b};\
+         document.addEventListener('click',function(e){{var t=e.target;\
+         if(!(t instanceof HTMLInputElement)||t.type!=='file'||t.disabled)return;\
+         e.preventDefault();\
+         fetch(B,{{method:'POST',headers:{{'Content-Type':'text/plain'}},\
+         body:JSON.stringify([t.accept||'',t.multiple,t.getAttribute('capture')||''])}})\
+         .then(function(r){{return r.json();}}).then(function(r){{var v=r.value;\
+         if(!v||!v.length)return;var dt=new DataTransfer();\
+         v.forEach(function(f){{var s=atob(f.data),a=new Uint8Array(s.length);\
+         for(var i=0;i<s.length;i++)a[i]=s.charCodeAt(i);\
+         dt.items.add(new File([a],f.name,{{type:f.mime||''}}));}});\
+         t.files=dt.files;t.dispatchEvent(new Event('input',{{bubbles:true}}));\
+         t.dispatchEvent(new Event('change',{{bubbles:true}}));}});}},true);}})();"
+    )
+}
 // --- cookies ----------------------------------------------------------------------
 
 fn cookie_manager() -> Option<ICoreWebView2CookieManager> {
@@ -1498,6 +1696,30 @@ mod tests {
         assert_eq!(e["line"], 1);
     }
 
+    #[test]
+    fn keys_for_devtools() {
+        let p: Value =
+            serde_json::from_str(&key_event_params(true, "h", "KeyH", "h", 0x48, 0)).unwrap();
+        assert_eq!(p["type"], "keyDown");
+        assert_eq!(p["text"], "h");
+        assert_eq!(p["windowsVirtualKeyCode"], 0x48);
+        let p: Value =
+            serde_json::from_str(&key_event_params(true, "Backspace", "Backspace", "", 8, 0))
+                .unwrap();
+        assert_eq!(p["type"], "rawKeyDown");
+        assert!(p.get("text").is_none());
+        let p: Value =
+            serde_json::from_str(&key_event_params(false, "h", "KeyH", "h", 0x48, 8)).unwrap();
+        assert_eq!(p["type"], "keyUp");
+        assert_eq!(p["modifiers"], 8);
+    }
+
+    #[test]
+    fn file_chooser_script_calls_the_reserved_object() {
+        let s = file_chooser_script();
+        assert!(s.contains("https://bridge.andruna.invalid/__andruna/chooseFile"));
+        assert!(s.contains("t.type!=='file'"));
+    }
     #[test]
     fn interface_script_names_its_object() {
         let s = interface_script("Android", &["show".into(), "get\"x".into()]);

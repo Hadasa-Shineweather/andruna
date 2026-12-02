@@ -14,8 +14,13 @@
 //! loadDataWithBaseURL and sets and reads a cookie. The app reports every
 //! callback at warning level ("webview: ..."), which sysd logs; the test
 //! checks the reports and a screenshot of the task window (the header's
-//! color above, the page's below), then makes the window larger and checks
-//! that the page follows.
+//! color above, the page's below). Then, without the foreground, keys
+//! posted to the task window reach the page's field through the focused
+//! WebView (Android's input path), the back key goes back in the WebView's
+//! history, and a features page checks a file input (onShowFileChooser),
+//! a download (DownloadListener), a popup (onCreateWindow, onCloseWindow)
+//! and denied location and camera requests. Last, the window grows and the
+//! page follows.
 //!
 //! Needs what tests/window_activity.rs needs, plus `andruna-webkit.jar`
 //! in the ART root's framework directory (`python java/webkit/build.py
@@ -118,6 +123,27 @@ impl Reports {
                 Instant::now() < end,
                 "no report \"{prefix}\" within {timeout:?}; reports: {:?}",
                 &all[self.seen.min(all.len())..]
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The rest of a report that starts with `prefix`, in any order (for
+    /// reports of independent page events), waiting up to `timeout`.
+    fn wait_any(&self, prefix: &str, timeout: Duration) -> String {
+        let end = Instant::now() + timeout;
+        loop {
+            if let Some(l) = self
+                .all()
+                .iter()
+                .find_map(|l| l.strip_prefix(prefix).map(str::to_string))
+            {
+                return l.trim().to_string();
+            }
+            assert!(
+                Instant::now() < end,
+                "no report \"{prefix}\" within {timeout:?}; reports: {:?}",
+                self.all()
             );
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -324,33 +350,88 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
     assert_eq!(r.wait("cookie ", t), "flavor=mint");
     r.wait("all-done", t);
 
-    // Input: a click on the page's field and keys typed into it reach the
-    // page through WebView2's own window (a child of the task window, in
-    // the app's process). Real input needs the window in the foreground
-    // (an interactive desktop); otherwise the step reports itself skipped.
+    // Keys through Android's input path, as without the foreground: the
+    // task window has Windows' keyboard focus (WM_SETFOCUS, the message
+    // Windows sends a window that gains it), the WebView has Android's
+    // focus, the activity's window delivers the keys to it and the
+    // provider passes them to the page.
     let focused = r.wait("focused ", t);
-    let f: Vec<&str> = focused.trim_matches('"').split(' ').collect();
-    assert_eq!(f[0], "field", "{focused}");
+    assert!(focused.starts_with("\"field "), "{focused}");
+    assert_eq!(r.wait("android-focus ", t), "true");
     let hwnd = win::Hwnd(supervisor.windows().native_window(window).expect("hwnd"));
-    let widget = win::find_descendant(hwnd, "Chrome_RenderWidgetHostHWND")
-        .expect("the WebView's window is a child of the task window");
-    let foreground = supervisor.windows().focus_package(PACKAGE) == Some(true);
-    if foreground {
-        use andruna_compositor::sys::inject;
-        let origin = win::window_rect(win::Hwnd(widget));
-        let (x, y): (i32, i32) = (f[1].parse().unwrap(), f[2].parse().unwrap());
-        inject::mouse_click(origin.left + x, origin.top + y).unwrap();
-        std::thread::sleep(Duration::from_millis(300));
-        for scan in [0x23u16, 0x17] {
-            inject::key(scan, true).unwrap();
-            inject::key(scan, false).unwrap();
-        }
-        assert_eq!(r.wait("js-done typed hi", t), "");
-        eprintln!("input: a click and two keys reached the page");
-    } else {
-        eprintln!("input: skipped (the task window cannot take the foreground here)");
+    use andruna_compositor::sys::{ime, inject};
+    const WM_SETFOCUS: u32 = 0x0007;
+    const WM_KEYDOWN: u32 = 0x100;
+    const WM_KEYUP: u32 = 0x101;
+    const WM_SYSKEYDOWN: u32 = 0x104;
+    const WM_SYSKEYUP: u32 = 0x105;
+    const WM_INPUTLANGCHANGE: u32 = 0x51;
+    let end = Instant::now() + Duration::from_secs(10);
+    while !r.any("window-focus 1") {
+        inject::post(hwnd, WM_SETFOCUS, 0, 0).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(Instant::now() < end, "the activity's window gets the focus");
     }
+    // The US layout, so the scan codes type Latin letters.
+    let us = ime::load_layout("00000409").expect("the US layout");
+    let users = ime::current_layout();
+    assert!(ime::activate_for_process(us));
+    inject::post(hwnd, WM_INPUTLANGCHANGE, 0, us).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    for (vk, scan) in [(0x48usize, 0x23u16), (0x49, 0x17)] {
+        inject::post(hwnd, WM_KEYDOWN, vk, inject::key_lparam(scan, true)).unwrap();
+        inject::post(hwnd, WM_KEYUP, vk, inject::key_lparam(scan, false)).unwrap();
+    }
+    assert_eq!(r.wait_any("js-done typed hi", t), "");
+    eprintln!("input: two keys reached the page through the activity's window");
+    ime::activate_for_process(users);
 
+    // The back key (Alt+Left, Android's back in a task window): the app
+    // goes back in the WebView's history.
+    inject::post(
+        hwnd,
+        WM_SYSKEYDOWN,
+        0x12,
+        inject::key_lparam(0x38, true) | (1 << 29),
+    )
+    .unwrap();
+    inject::post(
+        hwnd,
+        WM_SYSKEYDOWN,
+        0x25,
+        inject::key_lparam(0xE04B, true) | (1 << 29),
+    )
+    .unwrap();
+    inject::post(
+        hwnd,
+        WM_SYSKEYUP,
+        0x25,
+        inject::key_lparam(0xE04B, false) | (1 << 29),
+    )
+    .unwrap();
+    inject::post(hwnd, WM_KEYUP, 0x12, inject::key_lparam(0x38, false)).unwrap();
+    assert_eq!(r.wait_any("back-key ", t), "true");
+    r.wait_any("back-key-done", t);
+
+    // The features page: a file input answered by onShowFileChooser, a
+    // download given to the DownloadListener, a popup in a WebView of
+    // onCreateWindow that the page closes, and location and camera
+    // requests denied.
+    assert_eq!(r.wait_any("chooser ", t), "text/plain mode 0");
+    assert_eq!(r.wait_any("js-done file ", t), "pick.txt 11 picked text");
+    assert_eq!(
+        r.wait_any("download ", t),
+        "file:///android_asset/note.txt text/plain"
+    );
+    // A script the app runs counts as a user gesture in WebView2.
+    r.wait_any("create-window gesture=", t);
+    assert_eq!(
+        r.wait_any("child finished ", t),
+        "file:///android_asset/popup.html title=Popup"
+    );
+    assert_eq!(r.wait_any("close-window ", t), "true");
+    assert_eq!(r.wait_any("js-done geo error ", t), "1");
+    assert_eq!(r.wait_any("js-done camera error ", t), "NotAllowedError");
     // A larger window: the WebView follows its new frame.
     let before = win::window_rect(hwnd);
     win::set_window_rect(

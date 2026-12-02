@@ -2,12 +2,15 @@ package org.andruna.webview;
 
 import android.app.Activity;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.Message;
 import android.util.Log;
 import android.view.Gravity;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -15,6 +18,11 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 
 /**
  * A header and a WebView below it. The WebView loads a page from the
@@ -30,7 +38,11 @@ public class MainActivity extends Activity {
     static final int HEADER = 0xFF00897B;
 
     private WebView mWeb;
+    private WebView mChild;
+    private LinearLayout mRoot;
     private int mFinished;
+    /** Set when the back key went back from the data page. */
+    private boolean mBackKey;
 
     static void report(String s) {
         Log.w("WebViewTest", "webview: " + s);
@@ -59,6 +71,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         LinearLayout root = new LinearLayout(this);
+        mRoot = root;
         root.setOrientation(LinearLayout.VERTICAL);
         root.setFitsSystemWindows(true);
         TextView header = new TextView(this);
@@ -75,6 +88,10 @@ public class MainActivity extends Activity {
 
         mWeb.getSettings().setJavaScriptEnabled(true);
         mWeb.getSettings().setDomStorageEnabled(true);
+        mWeb.getSettings().setSupportMultipleWindows(true);
+        mWeb.getSettings().setJavaScriptCanOpenWindowsAutomatically(true);
+        mWeb.setDownloadListener((url, ua, disposition, mime, length) ->
+                report("download " + url + " " + mime));
         mWeb.addJavascriptInterface(new Bridge(), "Android");
         report("user-agent " + mWeb.getSettings().getUserAgentString());
         mWeb.setWebChromeClient(new WebChromeClient() {
@@ -87,6 +104,50 @@ public class MainActivity extends Activity {
             @Override
             public void onReceivedTitle(WebView view, String title) {
                 report("title " + title);
+            }
+
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                    FileChooserParams params) {
+                report("chooser " + String.join(",", params.getAcceptTypes()) + " mode "
+                        + params.getMode());
+                File f = new File(getFilesDir(), "pick.txt");
+                try (FileOutputStream out = new FileOutputStream(f)) {
+                    out.write("picked text".getBytes(StandardCharsets.UTF_8));
+                } catch (IOException e) {
+                    report("chooser write failed " + e);
+                }
+                callback.onReceiveValue(new Uri[] {Uri.fromFile(f)});
+                return true;
+            }
+
+            @Override
+            public boolean onCreateWindow(WebView view, boolean dialog, boolean gesture,
+                    Message result) {
+                report("create-window gesture=" + gesture);
+                mChild = new WebView(MainActivity.this);
+                mChild.getSettings().setJavaScriptEnabled(true);
+                mChild.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public void onPageFinished(WebView v, String url) {
+                        report("child finished " + url + " title=" + v.getTitle());
+                        mWeb.evaluateJavascript("window.popup.close(); 1", null);
+                    }
+                });
+                mChild.setWebChromeClient(new WebChromeClient() {
+                    @Override
+                    public void onCloseWindow(WebView window) {
+                        report("close-window " + (window == mChild));
+                        mRoot.removeView(mChild);
+                        mChild.destroy();
+                        mChild = null;
+                    }
+                });
+                mRoot.addView(mChild, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, 200));
+                ((WebView.WebViewTransport) result.obj).setWebView(mChild);
+                result.sendToTarget();
+                return true;
             }
         });
         mWeb.setWebViewClient(new WebViewClient() {
@@ -114,6 +175,10 @@ public class MainActivity extends Activity {
             }
         });
         mWeb.loadUrl("file:///android_asset/index.html");
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
+        }
     }
 
     private void next(String url) {
@@ -131,6 +196,16 @@ public class MainActivity extends Activity {
         } else if (url.equals("file:///android_asset/second.html")) {
             report("can-go-back " + mWeb.canGoBack());
             mWeb.goBack();
+        } else if (url.equals("file:///android_asset/index.html") && mBackKey) {
+            mBackKey = false;
+            report("back-key-done");
+            mWeb.loadUrl("file:///android_asset/features.html");
+        } else if (url.equals("file:///android_asset/features.html")) {
+            // A file input, a download link, a popup.
+            mWeb.evaluateJavascript("document.getElementById('file').click(); 1", v ->
+                    mWeb.evaluateJavascript("document.getElementById('dl').click(); 1", w ->
+                            mWeb.evaluateJavascript("window.popup = window.open('popup.html'); 1",
+                                    null)));
         } else if (url.equals("file:///android_asset/index.html")) {
             report("back-done");
             mWeb.loadDataWithBaseURL("file:///android_asset/",
@@ -150,9 +225,34 @@ public class MainActivity extends Activity {
                         + "var r = f.getBoundingClientRect(); "
                         + "document.activeElement.id + ' ' + Math.round((r.left + r.width / 2) "
                         + "* devicePixelRatio) + ' ' + Math.round((r.top + r.height / 2) "
-                        + "* devicePixelRatio)", v -> report("focused " + v));
+                        + "* devicePixelRatio)", v -> {
+                            report("focused " + v);
+                            // Android's focus too: keys of the task window reach the page.
+                            report("android-focus " + mWeb.requestFocus());
+                        });
             });
         }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focus) {
+        report("window-focus " + (focus ? 1 : 0));
+    }
+
+    /** The back key: back in the WebView's history (as browsers do). */
+    private void back() {
+        report("back-key " + mWeb.canGoBack());
+        if (mWeb.canGoBack()) {
+            mBackKey = true;
+            mWeb.goBack();
+        } else {
+            finish();
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        back();
     }
 
     @Override

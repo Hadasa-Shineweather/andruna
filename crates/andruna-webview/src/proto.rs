@@ -39,6 +39,9 @@ pub struct Settings {
     pub zoom: bool,
     /// `WebView.setWebContentsDebuggingEnabled`.
     pub debugging: bool,
+    /// `setSupportMultipleWindows`: `window.open` goes to
+    /// `WebChromeClient.onCreateWindow` instead of loading in this view.
+    pub multiple_windows: bool,
 }
 
 impl Default for Settings {
@@ -49,6 +52,7 @@ impl Default for Settings {
             scale: 1.0,
             zoom: false,
             debugging: false,
+            multiple_windows: false,
         }
     }
 }
@@ -148,6 +152,35 @@ pub enum Command {
     },
     Focus {
         id: u32,
+    },
+    /// A key the app's view hierarchy delivered to the focused WebView
+    /// (Android's input path, while Windows' keyboard focus is elsewhere):
+    /// passed to the page as the browser's own key event.
+    #[serde(rename_all = "camelCase")]
+    Key {
+        id: u32,
+        down: bool,
+        /// DOM `KeyboardEvent.key`.
+        key: String,
+        /// DOM `KeyboardEvent.code`.
+        #[serde(default)]
+        code: String,
+        /// The text the key types (empty for none).
+        #[serde(default)]
+        text: String,
+        /// The Windows virtual key code.
+        #[serde(default)]
+        windows_key: i32,
+        /// DevTools modifiers: 1 Alt, 2 Ctrl, 4 Meta, 8 Shift.
+        #[serde(default)]
+        modifiers: i32,
+    },
+    /// The answer to a `newWindow` event: the view the new window shows
+    /// in (`None`: no window, `window.open` returns null).
+    NewWindow {
+        token: u64,
+        #[serde(default)]
+        view: Option<u32>,
     },
     Destroy {
         id: u32,

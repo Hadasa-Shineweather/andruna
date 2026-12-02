@@ -201,6 +201,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   WebView2 API (WebResourceRequested for interception, PostWebMessage,
   CallDevToolsProtocolMethod for find and state, ClearBrowsingData).
   (p6-webview2, ADR 0117)
+- **WebView files, keys and permissions** - files chosen for an
+  `<input type=file>` travel to the page as base64 in memory (large files
+  cost memory twice); keys from Android's input path reach the page through
+  the DevTools protocol (`Input.dispatchKeyEvent`, no IME composition);
+  `onCreateWindow` is always told `isDialog` false; page permission
+  requests are denied without calling `onPermissionRequest` or
+  `onGeolocationPermissionsShowPrompt`; Alt+Left inside WebView2's own
+  window is turned into the back key but no test drives it (it needs real
+  keyboard input in the foreground). Proper: stream chosen files from a
+  file handle, an IME connection for the WebView view, the permission
+  callbacks once WebView device access exists. (p6-webview-followups,
+  ADR 0117)
 - **WebView user agent version** - the default user agent carries the
   installed WebView2's version, queried once per process. Proper: follow
   runtime updates (NewBrowserVersionAvailable). (p6-webview2, ADR 0117)
