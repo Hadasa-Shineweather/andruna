@@ -26,6 +26,11 @@
 //!    which deliver them to the focused editor and the apps' input device
 //!    listeners.
 //!
+//! 6. The size a window opens at comes from the window size settings
+//!    ([`settings`], ADR 0109): the app's preset or the global default,
+//!    or where the user left the app's window last time; when the user
+//!    moves or resizes a task window, the placement is saved for the app.
+//!
 //! The window service (the system server's `window`, ADR 0085) builds on
 //! the same calls: the supervisor tells it each task window's main surface
 //! and frame ([`WindowNotice`], from [`WindowManager::set_listener`]), and
@@ -51,6 +56,10 @@ use andruna_compositor::sys::toast::{
 use andruna_compositor::toast::{Anchor, Toast};
 
 use crate::{info, warn};
+
+pub mod settings;
+
+pub use settings::{WindowOpening, WindowSettings, WindowSizeChoices};
 
 /// Splash icon size in pixels (the compositor scales it to 160 dp).
 const SPLASH_ICON_PX: u32 = 256;
@@ -183,6 +192,9 @@ pub struct WindowManager {
     /// The monitor each package's window was last on (toasts of an app
     /// without a visible window go there).
     toast_monitors: Mutex<HashMap<String, Anchor>>,
+    /// Window size settings (`None`: the compositor's defaults, nothing
+    /// remembered).
+    window_settings: Mutex<Option<WindowSettings>>,
 }
 
 fn content_rect(l: &WindowLayout) -> Rect {
@@ -203,7 +215,24 @@ impl WindowManager {
             listener: Mutex::new(None),
             toasts: Mutex::new(None),
             toast_monitors: Mutex::new(HashMap::new()),
+            window_settings: Mutex::new(None),
         })
+    }
+
+    /// Where window sizes are chosen and remembered (ADR 0109); `None`:
+    /// every window opens at the default preset and nothing is saved.
+    pub fn set_window_settings(&self, s: Option<WindowSettings>) {
+        *self
+            .window_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = s;
+    }
+
+    fn window_settings(&self) -> Option<WindowSettings> {
+        self.window_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Who hears about layout changes and closed windows of tasks whose
@@ -344,6 +373,13 @@ impl WindowManager {
                 .inspect_err(|e| warn!("splash_icon_failed", icon = p.display(), error = e))
                 .ok()
         });
+        let opening = self
+            .window_settings()
+            .map(|s| s.opening(&spec.package))
+            .unwrap_or(WindowOpening {
+                preset: Default::default(),
+                placement: None,
+            });
         let window = c.create_window(WindowSpec {
             title: spec.title.clone(),
             splash: Some(Splash {
@@ -351,6 +387,8 @@ impl WindowManager {
                 background: None,
             }),
             client_size: spec.client_size,
+            size_preset: opening.preset,
+            placement: opening.placement,
             app_user_model_id: Some(andruna_pkg::desktop::app_user_model_id(&spec.package)),
             icon: spec.icon.clone(),
             ..Default::default()
@@ -380,6 +418,11 @@ impl WindowManager {
             package = spec.package,
             activity = spec.activity.as_deref().unwrap_or("-"),
             window = window.0,
+            size = if opening.placement.is_some() && spec.client_size.is_none() {
+                "saved"
+            } else {
+                opening.preset.name()
+            },
             ms = format!("{:.1}", t.elapsed().as_secs_f64() * 1000.0)
         );
         Ok(OpenedTask { window, app_end })
@@ -803,6 +846,23 @@ impl WindowManager {
                         ms = format!("{:.1}", (now - t.opened).as_secs_f64() * 1000.0)
                     );
                     self.changed.notify_all();
+                }
+            }
+            Event::Placement { window, placement } => {
+                let package = self.state().tasks.get(&window).map(|t| t.package.clone());
+                if let (Some(package), Some(s)) = (package, self.window_settings()) {
+                    match s.remember(&package, &placement) {
+                        Ok(true) => info!(
+                            "window_placement_saved",
+                            package = package,
+                            left = placement.left,
+                            top = placement.top,
+                            width_dip = placement.width_dip,
+                            height_dip = placement.height_dip
+                        ),
+                        Ok(false) => {}
+                        Err(e) => warn!("window_placement_failed", package = package, error = e),
+                    }
                 }
             }
             Event::CloseRequested { window } => {

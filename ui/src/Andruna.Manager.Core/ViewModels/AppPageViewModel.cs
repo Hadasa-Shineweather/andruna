@@ -1,6 +1,7 @@
 using Andruna.Manager.Core.Localization;
 using Andruna.Manager.Core.Mvvm;
 using Andruna.Manager.Core.Platform;
+using Andruna.Manager.Core.Settings;
 using Andruna.Manager.Core.Sysd;
 
 namespace Andruna.Manager.Core.ViewModels;
@@ -8,8 +9,8 @@ namespace Andruna.Manager.Core.ViewModels;
 /// <summary>
 /// The page of one installed app (M-2): what sysd reports for the package
 /// (label, icon, version, size), its data size on disk, the permissions its
-/// APK requests (read by sysd), and the actions Open, Pin to Start and
-/// Uninstall. Clearing data needs a sysd request that does not exist yet and
+/// APK requests (read by sysd), the size its window opens at (ADR 0109), and
+/// the actions Open, Pin to Start and Uninstall. Clearing data needs a sysd request that does not exist yet and
 /// is shown as not available.
 /// </summary>
 public sealed class AppPageViewModel : ObservableObject
@@ -26,6 +27,7 @@ public sealed class AppPageViewModel : ObservableObject
     private string _dataSizeText = string.Empty;
     private bool _uninstalled;
     private bool _uninstallAvailable = true;
+    private readonly WindowSizeStore _windows;
 
     public AppPageViewModel(string packageName, ServiceConnection service, IStrings strings, AppPageServices services)
     {
@@ -34,6 +36,7 @@ public sealed class AppPageViewModel : ObservableObject
         _strings = strings;
         _services = services;
         _permissionsNote = strings.Get("AppPermissionsLoading");
+        _windows = new WindowSizeStore(services.Paths.System);
     }
 
     public string PackageName { get; }
@@ -231,6 +234,58 @@ public sealed class AppPageViewModel : ObservableObject
         RaiseHeader();
     }
 
+    /// <summary>
+    /// The app's window size: 0 is the default from Settings, then Phone
+    /// portrait, Phone landscape, Tablet portrait, Tablet landscape, Large. A
+    /// change also forgets the size sysd saved for the app, so the next window
+    /// opens at the new choice.
+    /// </summary>
+    public int WindowSizeIndex
+    {
+        get => _windows.Load().For(PackageName) is { } p ? (int)p + 1 : 0;
+        set
+        {
+            if (value < 0 || value > (int)WindowSizePreset.Large + 1 || value == WindowSizeIndex)
+            {
+                return;
+            }
+
+            Try(() => _windows.SetApp(PackageName, value == 0 ? null : (WindowSizePreset)(value - 1)));
+            OnPropertyChanged();
+            RaiseSavedSize();
+        }
+    }
+
+    /// <summary>sysd saved where the user last left the app's window, and the next one opens there.</summary>
+    public bool HasSavedWindowSize => _windows.HasSaved(PackageName);
+
+    public string SavedWindowSizeText => _strings.Get(HasSavedWindowSize ? "AppWindowSizeSaved" : "AppWindowSizeNotSaved");
+
+    /// <summary>Forgets the saved size: the next window opens at the app's preset.</summary>
+    public void ResetWindowSize()
+    {
+        Try(() => _windows.ResetSaved(PackageName));
+        RaiseSavedSize();
+    }
+
+    private void Try(Action change)
+    {
+        try
+        {
+            change();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Notice = new UserMessage(_strings.Get("AppWindowSizeFailedTitle"), e.Message);
+        }
+    }
+
+    private void RaiseSavedSize()
+    {
+        OnPropertyChanged(nameof(HasSavedWindowSize));
+        OnPropertyChanged(nameof(SavedWindowSizeText));
+    }
+
     private async Task LoadPermissionsAsync()
     {
         var apks = _services.Paths.InstalledApks(PackageName);
@@ -258,6 +313,7 @@ public sealed class AppPageViewModel : ObservableObject
                  {
                      nameof(Title), nameof(VersionText), nameof(SizeText), nameof(InstalledText), nameof(IconPath), nameof(HasIcon),
                      nameof(IsInstalled), nameof(CanOpen), nameof(CanPin), nameof(CanUninstall),
+                     nameof(WindowSizeIndex), nameof(HasSavedWindowSize), nameof(SavedWindowSizeText),
                  })
         {
             OnPropertyChanged(name);

@@ -1,0 +1,152 @@
+//! Window sizes through sysd's real `WindowManager` and compositor (ADR
+//! 0109): the manager's choices in `system\window-settings.txt` give the
+//! size a task window opens at; when the user resizes the window (here a
+//! `SetWindowPos` from outside the compositor, as a drag or Snap is), the
+//! placement is saved in `system\window-sizes\<package>.txt` and the next
+//! launch opens there; deleting that file (the app page's "Reset saved
+//! size", or another preset for the app) brings the preset back.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use andruna_compositor::compositor::WindowId;
+use andruna_compositor::config::{self, ActivitySpec, SizePreset};
+use andruna_compositor::geom::{Rect, Size};
+use andruna_compositor::sys::win;
+use andruna_sysd::wm::{TaskSpec, WindowManager, WindowSettings};
+
+const PACKAGE: &str = "org.andruna.windowsize";
+
+fn temp_system() -> PathBuf {
+    let d = std::env::temp_dir().join(format!("andruna-window-size-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let s = d.join("system");
+    std::fs::create_dir_all(&s).unwrap();
+    s
+}
+
+fn open(wm: &Arc<WindowManager>) -> Option<(WindowId, win::Hwnd)> {
+    let task = match wm.open_task(&TaskSpec {
+        package: PACKAGE.into(),
+        activity: None,
+        title: "Andruna window size test".into(),
+        icon: None,
+        client_size: None,
+    }) {
+        Ok(t) => t,
+        Err(e) => {
+            // No desktop (a service session): sysd runs apps headless.
+            eprintln!("skipped: no compositor: {e}");
+            return None;
+        }
+    };
+    let h = win::Hwnd(wm.native_window(task.window).expect("native window"));
+    Some((task.window, h))
+}
+
+fn close(wm: &Arc<WindowManager>, w: WindowId) {
+    wm.close(w);
+    assert!(wm.wait_closed(w, Duration::from_secs(5)));
+}
+
+fn preset_size(h: win::Hwnd, preset: SizePreset) -> Size {
+    config::initial_client_size(
+        &ActivitySpec::default(),
+        None,
+        win::monitor_of(h).work.size(),
+        win::dpi(h),
+        preset,
+    )
+}
+
+fn wait_file(path: &Path, want: &str) -> String {
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        let got = std::fs::read_to_string(path).unwrap_or_default();
+        if got == want || Instant::now() > end {
+            return got;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn windows_open_at_the_preset_and_where_the_user_left_them() {
+    win::init_thread();
+    let system = temp_system();
+    let settings = WindowSettings::new(system.clone());
+    let wm = WindowManager::new();
+    wm.set_window_settings(Some(settings.clone()));
+
+    // First launch, no settings file: phone portrait.
+    let Some((w, h)) = open(&wm) else { return };
+    let dpi = win::dpi(h);
+    assert_eq!(
+        win::client_size(h),
+        preset_size(h, SizePreset::PhonePortrait)
+    );
+    let layout = wm.task_state(PACKAGE).unwrap().0.expect("layout");
+    assert!(layout.config.screen_height_dp > layout.config.screen_width_dp);
+    // Opening is not the user's move: nothing saved.
+    std::thread::sleep(Duration::from_millis(300));
+    let saved = settings.placement_file(PACKAGE).unwrap();
+    assert!(!saved.exists());
+
+    // The user resizes and moves it.
+    let work = win::monitor_of(h).work;
+    let client = Size::new(config::dip_to_px(640, dpi), config::dip_to_px(420, dpi));
+    let r = win::window_rect(h);
+    let now = win::client_size(h);
+    let outer = Rect::from_size(
+        work.left + 24,
+        work.top + 16,
+        Size::new(
+            client.width + r.width() - now.width,
+            client.height + r.height() - now.height,
+        ),
+    );
+    win::set_window_rect(h, outer);
+    let want = format!(
+        "left={}\ntop={}\nwidth=640\nheight=420\n",
+        outer.left, outer.top
+    );
+    assert_eq!(wait_file(&saved, &want), want);
+    close(&wm, w);
+
+    // The next launch opens there, at that size.
+    let (w, h) = open(&wm).expect("window");
+    assert_eq!(win::client_size(h), client);
+    let r = win::window_rect(h);
+    assert_eq!((r.left, r.top), (outer.left, outer.top));
+    let layout = wm.task_state(PACKAGE).unwrap().0.expect("layout");
+    assert!(layout.config.screen_width_dp > layout.config.screen_height_dp);
+    close(&wm, w);
+
+    // The app page picks another preset for the app (and deletes the
+    // saved size): the preset.
+    std::fs::write(
+        settings.settings_file(),
+        format!("default=phone_portrait\nremember=yes\napp.{PACKAGE}=tablet_landscape\n"),
+    )
+    .unwrap();
+    std::fs::remove_file(&saved).unwrap();
+    let (w, h) = open(&wm).expect("window");
+    assert_eq!(
+        win::client_size(h),
+        preset_size(h, SizePreset::TabletLandscape)
+    );
+    close(&wm, w);
+
+    // Remembering off: the user's size is not saved, a saved one not used.
+    std::fs::write(settings.settings_file(), "default=large\nremember=no\n").unwrap();
+    let (w, h) = open(&wm).expect("window");
+    assert_eq!(win::client_size(h), preset_size(h, SizePreset::Large));
+    win::set_window_rect(h, outer);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!saved.exists());
+    close(&wm, w);
+
+    wm.shutdown();
+    let _ = std::fs::remove_dir_all(system.parent().unwrap());
+}

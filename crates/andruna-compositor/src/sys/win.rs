@@ -21,15 +21,15 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromWindow, ScreenToClient, ValidateRect,
+    MonitorFromPoint, MonitorFromWindow, ScreenToClient, ValidateRect,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, GetSystemMetricsForDpi,
-    SetThreadDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetDpiForWindow,
+    GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CAPITAL, VK_NUMLOCK, VK_SCROLL};
 use windows::Win32::UI::Input::Pointer::EnableMouseInPointer;
@@ -311,6 +311,11 @@ pub fn is_maximized(h: Hwnd) -> bool {
     unsafe { IsZoomed(h.raw()).as_bool() }
 }
 
+pub fn is_minimized(h: Hwnd) -> bool {
+    // SAFETY: no pointers.
+    unsafe { IsIconic(h.raw()).as_bool() }
+}
+
 /// The client size.
 pub fn client_size(h: Hwnd) -> Size {
     let mut r = RECT::default();
@@ -349,9 +354,34 @@ pub struct Monitor {
 }
 
 pub fn monitor_of(h: Hwnd) -> Monitor {
+    // SAFETY: no pointers.
+    monitor_info(unsafe { MonitorFromWindow(h.raw(), MONITOR_DEFAULTTONEAREST) })
+}
+
+/// The monitor at a point in screen coordinates, or the nearest one.
+pub fn monitor_at(x: i32, y: i32) -> Monitor {
+    // SAFETY: no pointers.
+    monitor_info(unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) })
+}
+
+/// A monitor's effective DPI (96 when Windows does not say).
+pub fn monitor_dpi(monitor: isize) -> u32 {
+    let (mut x, mut y) = (0u32, 0u32);
+    // SAFETY: valid out pointers; a stale handle fails and gives 96.
+    let r = unsafe {
+        GetDpiForMonitor(
+            HMONITOR(monitor as *mut c_void),
+            MDT_EFFECTIVE_DPI,
+            &mut x,
+            &mut y,
+        )
+    };
+    if r.is_ok() && x > 0 { x } else { 96 }
+}
+
+fn monitor_info(m: HMONITOR) -> Monitor {
     // SAFETY: valid out pointer with cbSize set.
     unsafe {
-        let m: HMONITOR = MonitorFromWindow(h.raw(), MONITOR_DEFAULTTONEAREST);
         let mut i = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()

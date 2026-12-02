@@ -16,6 +16,8 @@ public sealed record AppIdentity(string Version, string Architecture);
 public sealed class SettingsViewModel : ObservableObject
 {
     private readonly SettingsStore _store;
+    private readonly WindowSizeStore _windows;
+    private WindowSizeChoices _windowChoices;
     private readonly IStrings _strings;
     private readonly ServiceConnection _service;
     private readonly AppLanguage _startupLanguage;
@@ -27,9 +29,11 @@ public sealed class SettingsViewModel : ObservableObject
     /// <summary>How often About asks sysd for its state while the page is visible.</summary>
     public static readonly TimeSpan ServiceWatchInterval = TimeSpan.FromSeconds(1);
 
-    public SettingsViewModel(SettingsStore store, ManagerSettings current, AppLanguage startupLanguage, AppIdentity identity, ServiceConnection service, IStrings strings)
+    public SettingsViewModel(SettingsStore store, ManagerSettings current, AppLanguage startupLanguage, AppIdentity identity, ServiceConnection service, IStrings strings, WindowSizeStore windows)
     {
         _store = store;
+        _windows = windows;
+        _windowChoices = windows.Load();
         _settings = current;
         _startupLanguage = startupLanguage;
         _service = service;
@@ -100,6 +104,43 @@ public sealed class SettingsViewModel : ObservableObject
 
     public bool RestartRequired => _settings.Language != _startupLanguage;
 
+    /// <summary>
+    /// The size every app's window opens at unless the app has its own: an
+    /// index into Phone portrait, Phone landscape, Tablet portrait, Tablet
+    /// landscape, Large (the order of <see cref="WindowSizePreset"/>). sysd reads
+    /// it when it opens a window.
+    /// </summary>
+    public int WindowSizeIndex
+    {
+        get => (int)_windowChoices.Default;
+        set
+        {
+            if (value < 0 || value > (int)WindowSizePreset.Large || value == (int)_windowChoices.Default)
+            {
+                return;
+            }
+
+            UpdateWindows(_windowChoices with { Default = (WindowSizePreset)value });
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>Apps open at the size and place the user last left their window.</summary>
+    public bool RememberWindowSize
+    {
+        get => _windowChoices.Remember;
+        set
+        {
+            if (value == _windowChoices.Remember)
+            {
+                return;
+            }
+
+            UpdateWindows(_windowChoices with { Remember = value });
+            OnPropertyChanged();
+        }
+    }
+
     /// <summary>Why the last change could not be saved, or null.</summary>
     public string? SaveError
     {
@@ -161,6 +202,21 @@ public sealed class SettingsViewModel : ObservableObject
     {
         var t = TimeSpan.FromMilliseconds(Math.Min(ms, (ulong)TimeSpan.MaxValue.TotalMilliseconds - 1));
         return $"{(long)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}";
+    }
+
+    private void UpdateWindows(WindowSizeChoices next)
+    {
+        // Per-app choices made on app pages since this page opened are kept.
+        _windowChoices = _windows.Load() with { Default = next.Default, Remember = next.Remember };
+        try
+        {
+            _windows.Save(_windowChoices);
+            SaveError = null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            SaveError = _strings.Get("SettingsSaveFailed");
+        }
     }
 
     private void Update(ManagerSettings next)

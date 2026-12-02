@@ -56,6 +56,7 @@ OUT = bb.OUT
 TOOLS = bb.TOOLS
 CONSCRYPT = os.path.join(AOSP, "external", "conscrypt")
 BOUNCYCASTLE = os.path.join(AOSP, "external", "bouncycastle")
+OKHTTP = os.path.join(AOSP, "external", "okhttp")
 BORINGSSL = os.path.join(AOSP, "external", "boringssl")
 FLATBUFFERS = os.path.join(AOSP, "external", "flatbuffers")
 LLVM_MINGW = os.environ.get("ANDRUNA_LLVM_MINGW", "C:/tools/llvm-mingw")
@@ -317,12 +318,30 @@ def build_conscrypt():
     return dex("conscrypt", cj)
 
 
+def build_okhttp():
+    """okhttp.jar (external/okhttp, module "okhttp" of the ART module): the
+    okhttp_impl_files filegroup, compiled against the core libraries and
+    Conscrypt (its intra-core API, here the whole conscrypt classes jar).
+    libcore's URL looks up com.android.okhttp.HttpHandler and HttpsHandler
+    for http and https URLs; HttpURLConnection does not work without it."""
+    srcs = []
+    for d in ("repackaged/android/src/main/java", "repackaged/okhttp/src/main/java",
+              "repackaged/okhttp-urlconnection/src/main/java",
+              "repackaged/okhttp-android-support/src/main/java",
+              "repackaged/okio/okio/src/main/java"):
+        srcs += bb.glob_java(os.path.join(OKHTTP, *d.split("/")))
+    log(f"sources: okhttp {len(srcs)}")
+    conscrypt = os.path.join(OUT, "classes", "conscrypt-classes.jar")
+    cj = compile_library("okhttp", srcs, classpath=[conscrypt])
+    return dex("okhttp", cj, classpath=[conscrypt])
+
+
 def main():
     bb.ensure_build_tools()
     os.makedirs(TOOLS, exist_ok=True)
     build_bouncycastle()
     build_conscrypt()
-
+    build_okhttp()
 
 if __name__ == "__main__":
     main()

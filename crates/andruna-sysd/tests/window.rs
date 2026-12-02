@@ -10,7 +10,12 @@
 //!   locked session works), a resize forwarded to the producer, focus, a
 //!   second start focusing the running app, the user closing the window
 //!   stopping the app (no crash).
-//! - `a_killed_app_closes_its_window_and_reports_a_crash`.
+//! - `a_killed_app_closes_its_window_without_a_crash`: `taskkill /F`
+//!   from outside sysd closes the window and is `app_killed`, not a crash
+//!   (no `AppCrashed` event, no crash dialog).
+//! - `a_crashed_app_closes_its_window_and_reports_the_crash`: the host
+//!   ending with a Windows exception code is a crash, with its event and
+//!   dialog.
 //!
 //! Inputs: andruna-app (see `common`), ANGLE's DLLs (`ANDRUNA_ANGLE_DIR`,
 //! default `out/angle/<arch>/bin`) and the guest GLES build
@@ -347,7 +352,7 @@ fn a_started_app_draws_into_its_task_window() {
 }
 
 #[test]
-fn a_killed_app_closes_its_window_and_reports_a_crash() {
+fn a_killed_app_closes_its_window_without_a_crash() {
     let _g = DESKTOP.lock().unwrap_or_else(|e| e.into_inner());
     let Some(env) = Env::new("kill") else { return };
     let (pid, w, _) = start(&env);
@@ -360,7 +365,53 @@ fn a_killed_app_closes_its_window_and_reports_a_crash() {
         .sup
         .wait_exit(&env.package, pid, Duration::from_secs(30))
         .expect("the app ends");
-    assert!(r.crash.is_some(), "{r:?}");
+    // Ended from outside sysd: killed, not a crash.
+    assert!(r.killed && !r.stopped && r.crash.is_none(), "{r:?}");
+    assert!(
+        env.sup.windows().wait_closed(w, Duration::from_secs(10)),
+        "the window outlived its app"
+    );
+    match env.sup.events().wait(0, 0, Duration::from_millis(500)) {
+        Response::Events { events, .. } => assert!(events.is_empty(), "{events:?}"),
+        r => panic!("{r:?}"),
+    }
+    assert!(env.sup.dialogs().is_empty(), "no crash dialog");
+    let log = env.log();
+    assert!(
+        log.contains(&format!(
+            "event=app_killed package={} pid={pid}",
+            env.package
+        )),
+        "{log}"
+    );
+    assert!(!log.contains("event=app_crashed"), "{log}");
+}
+
+/// The host process ending with a Windows exception code, as an access
+/// violation in the host ends it (gles_window has no way to fault on
+/// purpose): a crash, reported with an `AppCrashed` event and a crash
+/// dialog, and its window closes.
+#[test]
+fn a_crashed_app_closes_its_window_and_reports_the_crash() {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+    const ACCESS_VIOLATION: u32 = 0xC000_0005;
+    let _g = DESKTOP.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(env) = Env::new("crash") else { return };
+    let (pid, w, _) = start(&env);
+    // SAFETY: the handle is opened, used once and closed here.
+    unsafe {
+        let h = OpenProcess(PROCESS_TERMINATE, false, pid).expect("open the host process");
+        TerminateProcess(h, ACCESS_VIOLATION).expect("terminate");
+        let _ = CloseHandle(h);
+    }
+    let r = env
+        .sup
+        .wait_exit(&env.package, pid, Duration::from_secs(30))
+        .expect("the app ends");
+    assert!(!r.killed && !r.stopped, "{r:?}");
+    let crash = r.crash.as_ref().expect("a crash");
+    assert!(crash.summary.contains("0xc0000005"), "{}", crash.summary);
     assert!(
         env.sup.windows().wait_closed(w, Duration::from_secs(10)),
         "the window outlived its app"
@@ -376,6 +427,8 @@ fn a_killed_app_closes_its_window_and_reports_a_crash() {
         }
         r => panic!("{r:?}"),
     }
+    // The crash dialog waits for the manager (ADR 0070).
+    assert_eq!(env.sup.dialogs().len(), 1);
 }
 
 /// `ANDRUNA_MEASURE=<runs>`: StartPackage to first frame, repeated.

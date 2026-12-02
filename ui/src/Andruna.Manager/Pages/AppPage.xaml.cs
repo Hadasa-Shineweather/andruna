@@ -29,6 +29,8 @@ public sealed partial class AppPage : Page
 
     private void OnPinClick(object sender, RoutedEventArgs e) => Vm.PinToStart();
 
+    private void OnResetWindowSizeClick(object sender, RoutedEventArgs e) => Vm.ResetWindowSize();
+
     private void OnDiagnosticsClick(object sender, RoutedEventArgs e) =>
         App.MainWindow?.Open(new LaunchRequest("diagnostics", Vm.PackageName));
 

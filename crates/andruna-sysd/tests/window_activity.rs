@@ -172,7 +172,10 @@ fn read_png(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     Some((info.width, info.height, buf))
 }
 
-/// Resizes `package`'s task window to three quarters of its client area;
+/// Turns `package`'s task window to the other orientation at three
+/// quarters of its client area (the phone portrait window, ADR 0109,
+/// becomes a landscape one: a size change alone within the same size
+/// buckets is not a relaunch on Android, an orientation change is);
 /// checks the configuration change the activity got (a relaunch or
 /// onConfigurationChanged, `relaunch`) and waits for a frame drawn at the
 /// new size.
@@ -189,7 +192,7 @@ fn resize_and_check(
         .map(|v| v.len())
         .unwrap_or(0);
     let img = supervisor.windows().screenshot(window).expect("screenshot");
-    let (nw, nh) = (img.width * 3 / 4, img.height * 3 / 4);
+    let (nw, nh) = (img.height * 3 / 4, img.width * 3 / 4);
     let t_resize = Instant::now();
     supervisor
         .windows()

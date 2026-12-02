@@ -231,6 +231,8 @@ fn input_and_input_method_services() {
         text.contains("CLIENT onStartInputResult flags=oneway nonNull=1 result=6 method=null a11y=-1 channel=0 id=null sequence=-1 suppress=0 startInputSeq=1 rest=0"),
         "{text}"
     );
+    // No IME request tracker: null, which the framework allows.
+    assert!(text.contains("IME_TRACKER null"), "{text}");
 
     // IME text from sysd to the focused editor.
     services
