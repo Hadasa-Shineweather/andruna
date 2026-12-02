@@ -106,3 +106,17 @@ wide sweep's list) stops before its first activity:
 `Application.onCreate` (no wallpaper service), so neither its WebView nor
 its use of `MediaStore.Audio` was reached; both remain to check once a
 wallpaper service answers.
+
+## IME and z order (branch `p6-webview-ime-zorder`)
+
+`webview_activity.rs` (debug builds, main's farm outputs at 7210bd1,
+andruna-webkit.jar built locally, no foreground): Hebrew keys (the window's
+thread on the Hebrew layout, A K U O) reach the page's field as the
+characters of Android's key character map; a committed character
+(`WM_CHAR` alef, as an IME commits text) reaches it through the WebView's
+`InputConnection`; the Hebrew part of the text lays out right to left
+(`:dir(rtl)` and `direction: rtl`). An `AlertDialog` over the WebView is
+drawn above the page (the WebView's window is cut by the dialog surface's
+rectangle, screenshot `3-dialog.png`), and the page shows there again once
+the back key dismissed it. An IME composition (`setComposingText`) is
+implemented but needs an installed IME to drive, as in the window tests.

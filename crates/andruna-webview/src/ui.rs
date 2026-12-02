@@ -26,7 +26,9 @@ use serde_json::{Value, json};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
+use windows::Win32::Graphics::Gdi::{
+    CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn,
+};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, IStream};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -296,6 +298,18 @@ fn drain() {
 fn command(c: Command, data: Vec<u8>) {
     match c {
         Command::Version => {}
+        Command::Reclip => {
+            let views: Vec<(HWND, Option<ICoreWebView2Controller>, Bounds)> = with_ui(|ui| {
+                ui.views
+                    .values()
+                    .map(|v| (v.hwnd, v.controller.clone(), v.bounds))
+                    .collect()
+            })
+            .unwrap_or_default();
+            for (h, c, b) in views {
+                place(h, c.as_ref(), &b);
+            }
+        }
         Command::Create {
             id,
             bounds,
@@ -353,6 +367,7 @@ fn view_of(c: &Command) -> Option<u32> {
         | Command::RemoveInterface { id, .. }
         | Command::Focus { id }
         | Command::Key { id, .. }
+        | Command::Input { id, .. }
         | Command::Create { id, .. }
         | Command::Destroy { id } => *id,
         _ => return None,
@@ -579,6 +594,26 @@ fn adopted(id: u32, child: bool) {
     }
 }
 
+/// The part of a view's window to show, in its own coordinates: its
+/// visible part (`clip`) without the task's surfaces drawn above its
+/// window (occluders in client pixels, ADR 0116). `None`: all of it.
+pub(crate) fn window_region(
+    b: &Bounds,
+    occluders: &[[i32; 4]],
+) -> Option<([i32; 4], Vec<[i32; 4]>)> {
+    let base = b.clip.unwrap_or([0, 0, b.width, b.height]);
+    let holes: Vec<[i32; 4]> = if b.main {
+        occluders
+            .iter()
+            .map(|o| [o[0] - b.x, o[1] - b.y, o[2] - b.x, o[3] - b.y])
+            .filter(|o| o[0] < base[2] && o[2] > base[0] && o[1] < base[3] && o[3] > base[1])
+            .collect()
+    } else {
+        Vec::new()
+    };
+    (b.clip.is_some() || !holes.is_empty()).then_some((base, holes))
+}
+
 /// Moves and shows or hides a host window and its controller.
 fn place(hwnd: HWND, controller: Option<&ICoreWebView2Controller>, b: &Bounds) {
     let (w, h) = (b.width.max(0), b.height.max(0));
@@ -595,9 +630,14 @@ fn place(hwnd: HWND, controller: Option<&ICoreWebView2Controller>, b: &Bounds) {
             h.max(1),
             SWP_NOACTIVATE | if show { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW },
         );
-        match b.clip {
-            Some([l, t, r, bo]) if show => {
-                let rgn = CreateRectRgn(l, t, r, bo);
+        match window_region(b, &crate::host::occluders()) {
+            Some((base, holes)) if show => {
+                let rgn = CreateRectRgn(base[0], base[1], base[2], base[3]);
+                for o in holes {
+                    let hole = CreateRectRgn(o[0], o[1], o[2], o[3]);
+                    CombineRgn(Some(rgn), Some(rgn), Some(hole), RGN_DIFF);
+                    let _ = DeleteObject(hole.into());
+                }
                 SetWindowRgn(hwnd, Some(rgn), true);
             }
             _ => {
@@ -894,6 +934,19 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
                     &hs(&params),
                     &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(()))),
                 );
+            }
+            Command::Input { method, params, .. } => {
+                if input_method_allowed(&method) {
+                    let _ = wv.CallDevToolsProtocolMethod(
+                        &hs(&method),
+                        &hs(&params),
+                        &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+                            |_, _| Ok(()),
+                        )),
+                    );
+                } else {
+                    log(format_args!("input method {method} refused"));
+                }
             }
             Command::Focus { .. } => {
                 let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
@@ -1504,6 +1557,14 @@ fn add_controller_handlers(id: u32, c: &ICoreWebView2Controller) -> windows::cor
     Ok(())
 }
 
+/// The DevTools methods the `input` command may call: text input only.
+pub(crate) fn input_method_allowed(method: &str) -> bool {
+    matches!(
+        method,
+        "Input.insertText" | "Input.imeSetComposition" | "Input.dispatchKeyEvent"
+    )
+}
+
 /// `Input.dispatchKeyEvent` parameters for a key from Android's input path.
 pub(crate) fn key_event_params(
     down: bool,
@@ -1694,6 +1755,28 @@ mod tests {
         assert_eq!(e["message"], "Uncaught ReferenceError: x is not defined");
         assert_eq!(e["level"], "ERROR");
         assert_eq!(e["line"], 1);
+    }
+
+    #[test]
+    fn occluders_cut_main_window_views() {
+        let b = Bounds {
+            x: 100,
+            y: 50,
+            width: 300,
+            height: 200,
+            visible: true,
+            clip: None,
+            main: true,
+        };
+        assert_eq!(window_region(&b, &[]), None);
+        // A dialog over the middle; another away from the view.
+        let occ = [[150, 100, 250, 200], [0, 0, 50, 40]];
+        let (base, holes) = window_region(&b, &occ).unwrap();
+        assert_eq!(base, [0, 0, 300, 200]);
+        assert_eq!(holes, vec![[50, 50, 150, 150]]);
+        // A view in a dialog is not cut by the task's surfaces.
+        let d = Bounds { main: false, ..b };
+        assert_eq!(window_region(&d, &occ), None);
     }
 
     #[test]

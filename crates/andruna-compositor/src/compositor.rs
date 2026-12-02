@@ -585,6 +585,10 @@ struct Win {
     /// keeps open while the app runs), as given with its first surface or
     /// input channel; `None`: this process (tests, in-process producers).
     app_process: Option<usize>,
+    /// Whether the app has child windows in this window (WebViews, ADR
+    /// 0116), and the occluder rectangles last sent to it.
+    adopted: bool,
+    occluders_sent: Vec<[i32; 4]>,
     /// The window's display event connections (ADR 0087).
     display_events: Vec<Arc<DisplayEventConnection>>,
     caption: Option<Caption>,
@@ -783,6 +787,7 @@ fn command(c: Cmd) {
                     }
                     let _ = s.gfx.commit();
                 }
+                send_occluders(win, false);
             });
         }
         Cmd::RemoveSurface(w, sid) => {
@@ -1133,7 +1138,65 @@ fn new_surface(
     });
     restack(w)?;
     s.gfx.commit()?;
+    send_occluders(w, false);
     Ok(id)
+}
+
+/// The rectangles, in client pixels, of the window's surfaces drawn above
+/// its main surface (its lowest one): surfaces of further windows
+/// (dialogs, popups) and child surfaces on top of their parent (ADR 0120).
+/// An app's WebView windows are child windows above all composed content,
+/// so the app clips them by these (ADR 0116).
+fn occluders(w: &Win) -> Vec<[i32; 4]> {
+    let Some(main) = w
+        .surfaces
+        .iter()
+        .filter(|v| v.child.is_none())
+        .min_by_key(|v| v.z)
+        .map(|v| (v.id, v.z))
+    else {
+        return Vec::new();
+    };
+    let (ox, oy) = w.layout.map_or((0, 0), |l| (l.content.left, l.content.top));
+    let scale = w.layout.map_or(1.0, |l| l.scale);
+    w.surfaces
+        .iter()
+        .filter(|v| match v.child {
+            None => v.id != main.0 && v.z > main.1,
+            Some(c) => c.visible && c.sub_z >= 0,
+        })
+        .map(|v| {
+            let (x, y) = v.visual.position();
+            let (cw, ch) = (v.size.0 as f32 * scale, v.size.1 as f32 * scale);
+            let l = ox + (x as f32 * scale) as i32;
+            let t = oy + (y as f32 * scale) as i32;
+            [l, t, l + cw as i32, t + ch as i32]
+        })
+        .take(crate::wire::MAX_OCCLUDERS)
+        .collect()
+}
+
+/// Sends the window's app its occluders when they changed (`force`:
+/// always), if it has WebView windows.
+fn send_occluders(w: &mut Win, force: bool) {
+    if !w.adopted {
+        return;
+    }
+    let now = occluders(w);
+    if !force && now == w.occluders_sent {
+        return;
+    }
+    let mut rects = [[0i32; 4]; crate::wire::MAX_OCCLUDERS];
+    rects[..now.len()].copy_from_slice(&now);
+    if let Some(p) = w.publisher.as_ref()
+        && p.send_surface(SurfaceMessage::Occluders {
+            count: now.len() as u8,
+            rects,
+        })
+        .is_ok()
+    {
+        w.occluders_sent = now;
+    }
 }
 
 /// Puts the window's surfaces in their visual order: by z order, each
@@ -1183,6 +1246,7 @@ fn remove_surface(s: &State, win: &mut Win, sid: SurfaceId) {
     win.surfaces.retain(|v| !gone.contains(&v.id));
     win.presented.retain(|v| !gone.contains(v));
     let _ = restack(win);
+    send_occluders(win, false);
     let _ = s.gfx.commit();
     if let Some(p) = win.publisher.as_ref() {
         for g in gone {
@@ -1270,6 +1334,7 @@ fn place_child(s: &State, w: &mut Win, g: ChildGeometry) {
         let _ = restack(w);
     }
     let _ = s.gfx.commit();
+    send_occluders(w, false);
 }
 
 fn with_window<R>(id: WindowId, f: impl FnOnce(&State, &mut Win) -> R) -> Option<R> {
@@ -1440,6 +1505,8 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
                 presented: Vec::new(),
                 app_process: None,
                 display_events: Vec::new(),
+                adopted: false,
+                occluders_sent: Vec::new(),
                 caption: None,
                 _icons: icons,
             },
@@ -1765,6 +1832,11 @@ fn drain_channel(s: &mut State, w: &mut Win) {
                 let ok = adopt_child(w, hwnd as isize);
                 if let Some(p) = w.publisher.as_ref() {
                     let _ = p.send_surface(SurfaceMessage::ChildAdopted { request, ok });
+                }
+                if ok {
+                    w.adopted = true;
+                    w.occluders_sent.clear();
+                    send_occluders(w, true);
                 }
             }
             // Other surface messages go to the app, not from it.

@@ -33,6 +33,23 @@ pub struct Config {
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
 
+/// The task's surfaces above its main surface, in client pixels (the
+/// compositor's occluders, ADR 0116).
+static OCCLUDERS: Mutex<Vec<[i32; 4]>> = Mutex::new(Vec::new());
+
+/// Sets the occluder rectangles; views in the main window are clipped by
+/// them.
+pub fn set_occluders(rects: Vec<[i32; 4]>) {
+    *OCCLUDERS.lock().unwrap_or_else(|e| e.into_inner()) = rects;
+    if let Some(h) = HOST.get() {
+        h.send(Command::Reclip, Vec::new());
+    }
+}
+
+pub(crate) fn occluders() -> Vec<[i32; 4]> {
+    OCCLUDERS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// Sets the configuration (once; later calls are ignored).
 pub fn configure(config: Config) -> bool {
     CONFIG.set(config).is_ok()

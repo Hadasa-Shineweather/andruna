@@ -16,10 +16,13 @@
 //! checks the reports and a screenshot of the task window (the header's
 //! color above, the page's below). Then, without the foreground, keys
 //! posted to the task window reach the page's field through the focused
-//! WebView (Android's input path), the back key goes back in the WebView's
+//! WebView (Android's input path), Hebrew keys and a committed character
+//! (the WebView's InputConnection) follow with right-to-left layout, the
+//! back key goes back in the WebView's
 //! history, and a features page checks a file input (onShowFileChooser),
 //! a download (DownloadListener), a popup (onCreateWindow, onCloseWindow)
-//! and denied location and camera requests. Last, the window grows and the
+//! and denied location and camera requests; a dialog over the WebView is
+//! drawn above the page (the occluder cut). Last, the window grows and the
 //! page follows.
 //!
 //! Needs what tests/window_activity.rs needs, plus `andruna-webkit.jar`
@@ -384,6 +387,52 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
     }
     assert_eq!(r.wait_any("js-done typed hi", t), "");
     eprintln!("input: two keys reached the page through the activity's window");
+    // Hebrew: the window's thread on the Hebrew layout, keys A K U O type
+    // shin, lamed, vav, final mem; the text is laid out right to left.
+    match ime::load_layout("0000040D") {
+        None => eprintln!("input: no Hebrew layout on this machine; Hebrew keys skipped"),
+        Some(he) => {
+            assert!(ime::activate_for_process(he));
+            inject::post(hwnd, WM_INPUTLANGCHANGE, 0, he).unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            for (vk, scan) in [
+                (0x41usize, 0x1Eu16),
+                (0x4B, 0x25),
+                (0x55, 0x16),
+                (0x4F, 0x18),
+            ] {
+                inject::post(hwnd, WM_KEYDOWN, vk, inject::key_lparam(scan, true)).unwrap();
+                inject::post(hwnd, WM_KEYUP, vk, inject::key_lparam(scan, false)).unwrap();
+            }
+            assert_eq!(
+                r.wait_any("js-done typed hi\u{5e9}\u{5dc}\u{5d5}\u{5dd}", t),
+                ""
+            );
+            eprintln!("input: Hebrew keys reached the page");
+            assert!(ime::activate_for_process(us));
+            inject::post(hwnd, WM_INPUTLANGCHANGE, 0, us).unwrap();
+        }
+    }
+    // A committed character without a key (as an IME or the emoji panel
+    // commits text): the WebView's InputConnection gives it to the page.
+    const WM_CHAR: u32 = 0x102;
+    inject::post(hwnd, WM_CHAR, 0x05D0, 1).unwrap();
+    let typed = r.wait_any("js-done typed ", t);
+    let end = Instant::now() + t;
+    let mut typed = typed;
+    while !typed.ends_with('\u{5d0}') {
+        assert!(Instant::now() < end, "committed text in the field: {typed}");
+        std::thread::sleep(Duration::from_millis(100));
+        typed = r
+            .all()
+            .iter()
+            .rev()
+            .find_map(|l| l.strip_prefix("js-done typed ").map(str::to_string))
+            .unwrap_or_default();
+    }
+    eprintln!("input: committed text reached the page: {typed}");
+    // Right to left: the Hebrew part of the text lays out as RTL.
+    assert_eq!(r.wait_any("js-done rtl ", t), "true rtl");
     ime::activate_for_process(users);
 
     // The back key (Alt+Left, Android's back in a task window): the app
@@ -432,7 +481,56 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
     assert_eq!(r.wait_any("close-window ", t), "true");
     assert_eq!(r.wait_any("js-done geo error ", t), "1");
     assert_eq!(r.wait_any("js-done camera error ", t), "NotAllowedError");
-    // A larger window: the WebView follows its new frame.
+
+    // A dialog over the WebView: the WebView's window is cut where the
+    // dialog's surface is, so the dialog shows above the page.
+    r.wait_any("dialog shown", t);
+    std::thread::sleep(Duration::from_millis(800));
+    let img = supervisor.windows().screenshot(window).expect("screenshot");
+    write_png(&root.join("3-dialog.png"), &img);
+    let mid = rgb(&img, img.width / 2, img.height / 2);
+    assert!(
+        !near(mid, PAGE, 12),
+        "the dialog, not the page, in the middle of the window: {mid:?}"
+    );
+    // Back dismisses the dialog; the page shows there again.
+    inject::post(
+        hwnd,
+        WM_SYSKEYDOWN,
+        0x12,
+        inject::key_lparam(0x38, true) | (1 << 29),
+    )
+    .unwrap();
+    inject::post(
+        hwnd,
+        WM_SYSKEYDOWN,
+        0x25,
+        inject::key_lparam(0xE04B, true) | (1 << 29),
+    )
+    .unwrap();
+    inject::post(
+        hwnd,
+        WM_SYSKEYUP,
+        0x25,
+        inject::key_lparam(0xE04B, false) | (1 << 29),
+    )
+    .unwrap();
+    inject::post(hwnd, WM_KEYUP, 0x12, inject::key_lparam(0x38, false)).unwrap();
+    r.wait_any("dialog dismissed", t);
+    let end = Instant::now() + Duration::from_secs(10);
+    let mid = loop {
+        std::thread::sleep(Duration::from_millis(250));
+        let img = supervisor.windows().screenshot(window).expect("screenshot");
+        let mid = rgb(&img, img.width / 2, img.height / 2);
+        if near(mid, PAGE, 12) || Instant::now() > end {
+            write_png(&root.join("4-dialog-gone.png"), &img);
+            break mid;
+        }
+    };
+    assert!(
+        near(mid, PAGE, 12),
+        "the page again after the dialog: {mid:?}"
+    ); // A larger window: the WebView follows its new frame.
     let before = win::window_rect(hwnd);
     win::set_window_rect(
         hwnd,

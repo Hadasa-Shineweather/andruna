@@ -141,6 +141,7 @@ public class MainActivity extends Activity {
                         mRoot.removeView(mChild);
                         mChild.destroy();
                         mChild = null;
+                        showDialog();
                     }
                 });
                 mRoot.addView(mChild, new LinearLayout.LayoutParams(
@@ -211,7 +212,12 @@ public class MainActivity extends Activity {
             mWeb.loadDataWithBaseURL("file:///android_asset/",
                     "<html><head><title>Data page</title><link rel=stylesheet href=style.css>"
                             + "</head><body><p id=greeting>data</p>"
-                            + "<input id=field oninput=\"Android.done('typed ' + this.value)\">"
+                            + "<input id=field oninput=\"Android.done('typed ' + this.value); "
+                            + "var p = document.getElementById('mirror'); "
+                            + "p.textContent = this.value.replace(/[A-Za-z]/g, ''); "
+                            + "if (p.textContent) Android.done('rtl ' + p.matches(':dir(rtl)') + ' ' "
+                            + "+ getComputedStyle(p).direction)\">"
+                            + "<p id=mirror dir=auto></p>"
                             + "</body></html>",
                     "text/html", "utf-8", null);
         } else if (url.equals("file:///android_asset/")) {
@@ -237,6 +243,18 @@ public class MainActivity extends Activity {
     @Override
     public void onWindowFocusChanged(boolean focus) {
         report("window-focus " + (focus ? 1 : 0));
+    }
+
+    /** A dialog over the WebView: its surface is drawn above the main
+     *  window's, so the WebView's window is cut where the dialog is. */
+    private void showDialog() {
+        android.app.AlertDialog d = new android.app.AlertDialog.Builder(this)
+                .setTitle("Over the WebView")
+                .setMessage("A dialog drawn above the page.")
+                .create();
+        d.setOnShowListener(x -> report("dialog shown"));
+        d.setOnDismissListener(x -> report("dialog dismissed"));
+        d.show();
     }
 
     /** The back key: back in the WebView's history (as browsers do). */
