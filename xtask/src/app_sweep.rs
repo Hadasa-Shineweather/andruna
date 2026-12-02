@@ -2666,6 +2666,20 @@ mod imp {
         for f in ["andruna-sysd.exe", "andruna-app.exe"] {
             copy_if_changed(&bin.join(f), &dst.join(f))?;
         }
+        // A GNU-ABI build links the WebView2 loader as a DLL (the MSVC
+        // build links it statically): it goes beside andruna-app, from the
+        // webview2-com-sys build output.
+        let loader_dir = if o.arch.name() == "arm64" { "arm64" } else { "x64" };
+        if let Ok(builds) = std::fs::read_dir(bin.join("build")) {
+            let loader = builds
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("webview2-com-sys-"))
+                .map(|e| e.path().join("out").join(loader_dir).join("WebView2Loader.dll"))
+                .find(|p| p.is_file());
+            if let Some(l) = loader {
+                copy_if_changed(&l, &dst.join("WebView2Loader.dll"))?;
+            }
+        }
         copy_tree(&art, &dst.join("art"))?;
         // The framework's pieces where an install has them (ADR 0067, ADR
         // 0076): andruna-elf beside sysd (servicemanager runs under it),
