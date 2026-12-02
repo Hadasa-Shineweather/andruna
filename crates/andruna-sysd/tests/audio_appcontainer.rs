@@ -131,7 +131,15 @@ fn a_contained_process_plays_through_wasapi() {
     let f = analysis::frequency(s, lb.rate).expect("a tone in the loopback capture");
     println!("loopback: {} samples, {f:.2} Hz", s.len());
     assert!((f - 660.0).abs() < 3.0, "{f} Hz");
-    assert!(analysis::tone_ratio(s, lb.rate, 660.0) > 0.3);
+    // The tone's own stretch (the capture also has silence around it).
+    let segs = analysis::segments(s, lb.rate, 0.005, 100);
+    let (a, b) = *segs.iter().max_by_key(|(a, b)| b - a).expect("a sound");
+    let r = analysis::tone_ratio(&s[a..b], lb.rate, 660.0);
+    println!(
+        "tone ratio {r:.3} over {} ms",
+        (b - a) * 1000 / lb.rate as usize
+    );
+    assert!(r > 0.8, "{r}");
 
     // The session volume (the app's entry in the volume mixer).
     let (code, stdout, _) = run(&pkg, &exe, &["volume"]);
