@@ -33,6 +33,7 @@ pub mod fonts;
 pub mod framework;
 pub mod host;
 pub mod layout;
+pub mod surfaces;
 
 pub use layout::{ArtRoot, Layout};
 
@@ -715,6 +716,9 @@ pub fn execute(plan: Plan) -> Result<std::convert::Infallible, String> {
     // `__andruna_display_events_open` for the framework's
     // DisplayEventReceiver (ADR 0087).
     display::register();
+    // `__andruna_child_surface` and the others for the view natives'
+    // child surfaces (ADR 0120).
+    surfaces::register();
     let _ = andruna_lx::fs::set_cwd("/data/local/tmp");
     let config = andruna_linker::Config {
         search: plan.search,

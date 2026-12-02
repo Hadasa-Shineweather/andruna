@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Surfaces beside the window's own (ADR 0120): a GLSurfaceView, a
+     SurfaceView drawn with lockCanvas and a view with a software layer. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.window.surfaces">
+    <application android:label="Surfaces" android:hasCode="true">
+        <activity android:name="org.andruna.window.SurfacesActivity" android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

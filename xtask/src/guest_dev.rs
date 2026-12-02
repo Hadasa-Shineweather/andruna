@@ -1285,19 +1285,19 @@ pub fn stage_dev(o: &StageOptions) -> Result<()> {
             println!("stage-dev: {name}: {restored} local files put back over the farm's");
         }
     }
-    // The framework-java jars into the ART root (the framework stage
-    // stages the farm's).
-    // When the framework stage itself is local, it was not fetched, and a
-    // fetched art stage may have replaced the ART root without its
-    // `framework` directory: the framework-java jars go back too.
+    // The framework-java jars into the ART root, always: the framework
+    // stage stages the jars of the framework-java it was built with, which
+    // are not this checkout's when that stage came from another key (the
+    // merge base's outputs while HEAD's are not built yet, or a framework
+    // stage built locally). When the framework stage itself is local, it
+    // was not fetched, and a fetched art stage may have replaced the ART
+    // root without its `framework` directory: the jars go back too.
     let root = art_root(&wt, arch);
     let framework_local = local.iter().any(|l| l == "framework");
     if framework_local {
         fs::create_dir_all(root.join("framework"))?;
     }
-    if (local.iter().any(|l| l == "framework-java") || framework_local)
-        && root.join("framework").is_dir()
-    {
+    if root.join("framework").is_dir() && wt.join("out/framework").is_dir() {
         for e in fs::read_dir(wt.join("out/framework"))?.flatten() {
             let n = e.file_name().to_string_lossy().to_string();
             let staged = [
