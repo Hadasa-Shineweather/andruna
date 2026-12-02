@@ -424,6 +424,18 @@ long xlt_bench_parts(int rounds, int parts) {
         }
         h += (uint64_t)v[128];
         }
+        if (parts & 8) {
+        /* Calls into the system's libc (host calls when translated). */
+        char text[24];
+        memset(text, 'x', sizeof text);
+        text[16] = 0;
+        for (int i = 0; i < 200; i++) {
+            text[i % 16] = (char)('a' + (s & 15));
+            s = s * 1664525u + 1013904223u;
+            const char* q = strchr(text, 'q');
+            h += strlen(text + (s & 7)) + (q ? (uint64_t)(q - text) : 99);
+        }
+        }
         if (parts & 4) {
         /* Floating point: a Mandelbrot row. */
         int it_total = 0;

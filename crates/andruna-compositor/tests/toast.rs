@@ -85,5 +85,9 @@ fn bubble_is_shown_placed_and_hidden() {
             .is_some_and(|b| !b.visible)),
         "the bubble did not hide"
     );
-    assert!(!p.shown().visible);
+    // The window is hidden first, then the presenter's state follows.
+    assert!(
+        wait(Duration::from_secs(5), || !p.shown().visible),
+        "the presenter still shows the bubble"
+    );
 }

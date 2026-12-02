@@ -146,13 +146,14 @@ each app before its libraries matter, none of it native code:
 
 ## Not done
 
-- Public libraries not shipped: libmediandk, libjnigraphics,
-  libvulkan, libsync, libamidi, libcamera2ndk, libneuralnetworks (an app
-  that needs one fails to load with "library not found").
-- libandroid: AChoreographer, ASurfaceControl, ASurfaceTexture,
-  AStorageManager, AObb, AThermal, APerformanceHint, ASharedMemory, AFont,
-  AActivityManager and APermissionManager are absent; the NDK sensor
-  manager has no sensors.
+- Public libraries not shipped: libmediandk, libvulkan, libsync,
+  libamidi, libcamera2ndk, libneuralnetworks (an app that needs one fails
+  to load with "library not found"). libjnigraphics came with ADR 0121.
+- libandroid: AStorageManager, AObb, AThermal, APerformanceHint,
+  ASharedMemory, AFont, AActivityManager and APermissionManager are
+  absent; the NDK sensor manager has no sensors. AChoreographer,
+  ASurfaceTexture, ASurfaceControl and ASurfaceTransaction came with ADR
+  0121.
 - The class loader's `uses-native-library` libraries are not linked;
   ClassLoaderFactory still reports no namespace (the namespace is made on
   the class loader's first library).

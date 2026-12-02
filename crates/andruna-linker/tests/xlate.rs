@@ -265,7 +265,12 @@ fn benchmark_translated_against_native() {
     println!("translated arm64:         {lt} ({:.2}x native time)", t / n);
     println!("translated, precise:      {lp} ({:.2}x native time)", p / n);
     println!("translated, inexact NaNs: {lq} ({:.2}x native time)", q / n);
-    for (part, name) in [("1", "hash"), ("2", "insertion sort"), ("4", "Mandelbrot")] {
+    for (part, name) in [
+        ("1", "hash"),
+        ("2", "insertion sort"),
+        ("4", "Mandelbrot"),
+        ("8", "libc calls"),
+    ] {
         let (n, _) = secs(&b.x64, part, &[]);
         let (t, _) = secs(&b.arm64, part, &[]);
         println!(

@@ -51,6 +51,7 @@ public final class SystemServer {
         s.put(ShortcutService.NAME, shortcuts);
         s.put(DevicePolicyManagerService.NAME, new DevicePolicyManagerService());
         s.put(AppWidgetService.NAME, new AppWidgetService());
+        s.put(StatusBarService.NAME, new StatusBarService());
         s.put(MediaSessionService.NAME, new MediaSessionService(control));
         s.put(LocationManagerService.NAME, new LocationManagerService());
         s.put(SearchManagerService.NAME, new SearchManagerService());

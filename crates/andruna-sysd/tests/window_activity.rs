@@ -590,9 +590,46 @@ fn an_activity_draws_into_its_task_window() {
         .windows()
         .window_of(PACKAGE_CC)
         .expect("a task window for window_cc");
-    supervisor
-        .wait_resumed(PACKAGE_CC, Duration::from_secs(120))
-        .expect("window_cc resumed");
+    // Resizes all through the launch: configuration changes that arrive
+    // while the activity is launched reach it only after its launch
+    // transaction, as on Android (a change before it made the app throw
+    // "Activity client record must not be null").
+    let resizing = std::sync::atomic::AtomicBool::new(true);
+    std::thread::scope(|s| {
+        let compositor = supervisor.windows().compositor().expect("compositor");
+        let base = compositor
+            .layout(window_cc)
+            .expect("layout")
+            .expect("the window has a layout")
+            .config
+            .window
+            .bounds
+            .size();
+        let stop = &resizing;
+        let resizer = s.spawn(move || {
+            let mut i = 0u32;
+            while stop.load(std::sync::atomic::Ordering::Relaxed) || i % 2 == 1 {
+                let (w, h) = if i.is_multiple_of(2) {
+                    (base.width * 7 / 8, base.height * 7 / 8)
+                } else {
+                    (base.width, base.height)
+                };
+                compositor
+                    .set_client_size(window_cc, Size::new(w, h))
+                    .expect("resize at launch");
+                i += 1;
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            i
+        });
+        let resumed = supervisor.wait_resumed(PACKAGE_CC, Duration::from_secs(120));
+        // A few more around the first configuration the activity gets.
+        std::thread::sleep(Duration::from_millis(300));
+        resizing.store(false, std::sync::atomic::Ordering::Relaxed);
+        let n = resizer.join().expect("resizer");
+        resumed.expect("window_cc resumed while its window was resized");
+        println!("window activity: {n} resizes during window_cc's launch");
+    });
     supervisor
         .windows()
         .first_frame(window_cc, Duration::from_secs(60))

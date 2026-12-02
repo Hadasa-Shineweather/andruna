@@ -34,6 +34,10 @@
 //   ANativeWindow itself, so libandroid's ANativeWindow_fromSurface and
 //   HWUI find it. Surface.lockCanvas draws into a CPU buffer of the window
 //   that andruna-gles presents at unlockCanvasAndPost.
+// - The NDK's ASurfaceControl and ASurfaceTransaction (libandroid forwards
+//   them here) are controls and transactions of the same layer tree, with
+//   AHardwareBuffer frames copied into child surfaces (docs/decisions/0121;
+//   at the end of this file).
 // - Every other native method of these classes is registered with a default
 //   that does nothing and returns 0, false or null (logged once per method),
 //   instead of throwing UnsatisfiedLinkError: they set layer properties
@@ -42,8 +46,11 @@
 
 #include "andruna_view.h"
 
+#include <android/hardware_buffer.h>
 #include <android/native_window.h>
 #include <android/rect.h>
+#include <android/surface_control.h>
+#include <android/surface_control_jni.h>
 #include <android_runtime/AndroidRuntime.h>
 #include <android_runtime/android_graphics_SurfaceTexture.h>
 #include <com_android_graphics_libgui_flags.h>
@@ -58,6 +65,8 @@
 #include <jni.h>
 #include <log/log.h>
 #include <system/window.h>
+#include <time.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -638,13 +647,55 @@ std::vector<LayerOp> takeOps(const Transaction* t) {
     return ops;
 }
 
+// What an NDK transaction holds besides its setters (the NDK's
+// ASurfaceTransaction, at the end of this file): buffers and callbacks.
+struct NdkBuffer {
+    sp<SurfaceControl> sc;
+    AHardwareBuffer* buffer = nullptr;  // one reference
+    int fence = -1;
+    void* releaseContext = nullptr;
+    ASurfaceTransaction_OnBufferRelease release = nullptr;
+};
+struct NdkCallback {
+    bool commit;  // OnCommit, else OnComplete
+    void* context;
+    ASurfaceTransaction_OnComplete func;  // the same type as OnCommit
+};
+struct NdkState {
+    std::vector<NdkBuffer> buffers;
+    std::vector<NdkCallback> callbacks;
+    // The controls the transaction changed, for its stats.
+    std::vector<sp<SurfaceControl>> controls;
+};
+NdkState takeNdk(const Transaction* t);
+void applyOpsLocked(std::vector<LayerOp>& ops);
+void dropNdk(const Transaction* t);
+void mergeNdk(const Transaction* into, const Transaction* from);
+bool presentNdkBuffers(NdkState& ndk);
+void completeNdk(NdkState ndk);
+
 // Applies a transaction's recorded setters to the layer tree and sends
-// what changed to the compositor.
+// what changed to the compositor; then the NDK's buffers and callbacks.
 void applyOps(const Transaction* t) {
     callListeners(takeListeners(t));
     std::vector<LayerOp> ops = takeOps(t);
-    if (ops.empty()) return;
-    std::lock_guard<std::mutex> l(gLayersLock);
+    NdkState ndk = takeNdk(t);
+    if (!ops.empty()) {
+        std::lock_guard<std::mutex> l(gLayersLock);
+        applyOpsLocked(ops);
+    }
+    // A buffer layer's first buffer makes its child surface; the geometry
+    // goes to the compositor after the buffers, so a child surface shows
+    // with its content.
+    bool buffers = presentNdkBuffers(ndk);
+    if (!ops.empty() || buffers) {
+        std::lock_guard<std::mutex> l(gLayersLock);
+        flushLocked();
+    }
+    completeNdk(std::move(ndk));
+}
+
+void applyOpsLocked(std::vector<LayerOp>& ops) {
     for (LayerOp& op : ops) {
         Layer* layer = layerLocked(op.layer.get());
         if (layer == nullptr) continue;
@@ -687,16 +738,17 @@ void applyOps(const Transaction* t) {
         }
     }
     collectLocked();
-    flushLocked();
 }
 
 void dropOps(const Transaction* t) {
     deleteListeners(takeListeners(t));
+    dropNdk(t);
     std::lock_guard<std::mutex> l(gOpsLock);
     gOps.erase(t);
 }
 
 void mergeOps(const Transaction* into, const Transaction* from) {
+    mergeNdk(into, from);
     std::lock_guard<std::mutex> l(gOpsLock);
     if (auto li = gListeners.find(from); li != gListeners.end()) {
         std::vector<Listener> moved = std::move(li->second);
@@ -1735,3 +1787,573 @@ ANDRUNA_VIEW_EXPORT jobject andruna_view_surface_object(JNIEnv* env, ANativeWind
     if (s == nullptr) window->common.decRef(&window->common);
     return s;
 }
+
+// --- the NDK's ASurfaceControl and ASurfaceTransaction (docs/decisions/0121) ---
+//
+// libandroid.so forwards them here (aosp/guest/jni/libandroid_surface_control.cpp).
+// An ASurfaceControl is a libgui SurfaceControl of this process's layer
+// tree, as SurfaceControl.Builder makes one; an ASurfaceTransaction is a
+// libgui Transaction whose setters are recorded as the Java ones are, so
+// either kind of transaction may carry both (ASurfaceTransaction_fromJava).
+//
+// Buffers: a buffer layer gets its child surface of the window's
+// compositor surface (ADR 0120) when its first buffer is applied, since the
+// NDK names no size before. An applied buffer is copied into the child
+// surface's window through the CPU (ANativeWindow_lock) at once, so it is
+// free again when the transaction's callbacks run: no release fences (-1)
+// and the release callback right after the commit.
+
+// What the transaction callbacks get.
+struct ASurfaceTransactionStats {
+    int64_t latchTime;
+    std::vector<sp<SurfaceControl>> controls;
+};
+
+namespace {
+
+// The reference owner of the strong references the NDK's callers hold.
+int gNdkOwner;
+
+std::map<const Transaction*, NdkState> gNdk;  // under gOpsLock
+
+int64_t monotonicNow() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return int64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec;
+}
+
+void releaseBuffer(NdkBuffer& b) {
+    if (b.fence >= 0) close(b.fence);
+    b.fence = -1;
+    if (b.buffer != nullptr) AHardwareBuffer_release(b.buffer);
+    b.buffer = nullptr;
+}
+
+NdkState takeNdk(const Transaction* t) {
+    std::lock_guard<std::mutex> l(gOpsLock);
+    auto it = gNdk.find(t);
+    if (it == gNdk.end()) return {};
+    NdkState s = std::move(it->second);
+    gNdk.erase(it);
+    return s;
+}
+
+void dropNdk(const Transaction* t) {
+    NdkState s = takeNdk(t);
+    for (NdkBuffer& b : s.buffers) releaseBuffer(b);
+}
+
+void mergeNdk(const Transaction* into, const Transaction* from) {
+    NdkState s = takeNdk(from);
+    std::lock_guard<std::mutex> l(gOpsLock);
+    NdkState& dst = gNdk[into];
+    for (NdkBuffer& b : s.buffers) dst.buffers.push_back(std::move(b));
+    for (NdkCallback& c : s.callbacks) dst.callbacks.push_back(c);
+    for (sp<SurfaceControl>& sc : s.controls) {
+        if (std::find(dst.controls.begin(), dst.controls.end(), sc) == dst.controls.end()) {
+            dst.controls.push_back(std::move(sc));
+        }
+    }
+}
+
+// The NDK state of transaction `t` (under gOpsLock), noting `sc` as one it
+// changes.
+NdkState& ndkLocked(const Transaction* t, SurfaceControl* sc) {
+    NdkState& s = gNdk[t];
+    if (sc != nullptr) {
+        sp<SurfaceControl> ref = sp<SurfaceControl>::fromExisting(sc);
+        if (std::find(s.controls.begin(), s.controls.end(), ref) == s.controls.end()) {
+            s.controls.push_back(std::move(ref));
+        }
+    }
+    return s;
+}
+
+int bytesPerPixel(int32_t format) {
+    return format == AHARDWAREBUFFER_FORMAT_R5G6B5_UNORM ? 2 : 4;
+}
+
+// Copies `src` (locked) into window `w`; false when the formats differ in
+// size per pixel.
+bool copyInto(ANativeWindow* w, const AHardwareBuffer_Desc& d, const void* src) {
+    ANativeWindow_Buffer out{};
+    if (ANativeWindow_lock(w, &out, nullptr) != 0) return false;
+    int bpp = bytesPerPixel(int32_t(d.format));
+    bool same = bytesPerPixel(out.format) == bpp;
+    if (same) {
+        size_t row = size_t(std::min(uint32_t(out.width), d.width)) * bpp;
+        uint32_t rows = std::min(uint32_t(out.height), d.height);
+        for (uint32_t y = 0; y < rows; y++) {
+            std::memcpy(static_cast<uint8_t*>(out.bits) + size_t(y) * out.stride * bpp,
+                        static_cast<const uint8_t*>(src) + size_t(y) * d.stride * bpp, row);
+        }
+    }
+    ANativeWindow_unlockAndPost(w);
+    return same;
+}
+
+// Shows each buffer in its layer's child surface (made at the first one).
+// True when a layer's surface or size changed.
+bool presentNdkBuffers(NdkState& ndk) {
+    bool changed = false;
+    for (NdkBuffer& b : ndk.buffers) {
+        if (b.buffer == nullptr) continue;
+        AHardwareBuffer_Desc d{};
+        AHardwareBuffer_describe(b.buffer, &d);
+        if (d.format != AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM &&
+            d.format != AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM &&
+            d.format != AHARDWAREBUFFER_FORMAT_R5G6B5_UNORM) {
+            ALOGW("ASurfaceTransaction_setBuffer: format %u is not shown (RGBA_8888, RGBX_8888 "
+                  "and RGB_565 are)",
+                  d.format);
+            releaseBuffer(b);
+            continue;
+        }
+        uint64_t surface = 0;
+        {
+            std::lock_guard<std::mutex> l(gLayersLock);
+            Layer* layer = layerLocked(keyOf(b.sc.get()));
+            if (layer == nullptr || !layer->buffer) {
+                releaseBuffer(b);
+                continue;
+            }
+            if (layer->surface == 0) {
+                const Layer* root = rootOfLocked(layer);
+                uint64_t id = root != nullptr && __andruna_child_surface != nullptr
+                        ? __andruna_child_surface(root->surface, d.width, d.height,
+                                                  layer->opaque ? kChildOpaque : 0)
+                        : 0;
+                if (id == 0) {
+                    ALOGW("%s: no child surface (not under a window's surface)",
+                          b.sc->getName().c_str());
+                    releaseBuffer(b);
+                    continue;
+                }
+                ALOGI("%s: child surface %llu of surface %llu, %ux%u", b.sc->getName().c_str(),
+                      (unsigned long long)id, (unsigned long long)root->surface, d.width,
+                      d.height);
+                layer->surface = id;
+                changed = true;
+            }
+            if (layer->width != d.width || layer->height != d.height) {
+                layer->width = d.width;
+                layer->height = d.height;
+                changed = true;
+            }
+            surface = layer->surface;
+        }
+        ANativeWindow* w = acquireWindow(surface);
+        int fence = b.fence;
+        b.fence = -1;  // the lock takes it
+        void* src = nullptr;
+        bool locked = false;
+        if (w != nullptr &&
+            ANativeWindow_setBuffersGeometry(w, int32_t(d.width), int32_t(d.height),
+                                             int32_t(d.format)) == 0) {
+            locked = AHardwareBuffer_lock(b.buffer, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, fence,
+                                          nullptr, &src) == 0;
+            fence = -1;
+        }
+        if (fence >= 0) close(fence);
+        if (locked) {
+            if (!copyInto(w, d, src)) {
+                ALOGW("%s: the window's format differs from the buffer's (%u)",
+                      b.sc->getName().c_str(), d.format);
+            }
+            AHardwareBuffer_unlock(b.buffer, nullptr);
+        } else {
+            ALOGW("%s: the buffer was not shown (window %p)", b.sc->getName().c_str(), w);
+        }
+        if (w != nullptr) w->common.decRef(&w->common);
+        AHardwareBuffer_release(b.buffer);
+        b.buffer = nullptr;
+    }
+    return changed;
+}
+
+// Calls an applied NDK transaction's callbacks and buffer releases on a
+// thread of their own, as SurfaceFlinger's arrive on a Binder thread.
+void completeNdk(NdkState ndk) {
+    bool releases = std::any_of(ndk.buffers.begin(), ndk.buffers.end(),
+                                [](const NdkBuffer& b) { return b.release != nullptr; });
+    if (ndk.callbacks.empty() && !releases) return;
+    std::thread([ndk = std::move(ndk)] {
+        ASurfaceTransactionStats stats{monotonicNow(), ndk.controls};
+        // OnCommit before OnComplete, as on Android.
+        for (bool commit : {true, false}) {
+            for (const NdkCallback& c : ndk.callbacks) {
+                if (c.commit == commit) c.func(c.context, &stats);
+            }
+        }
+        for (const NdkBuffer& b : ndk.buffers) {
+            if (b.release != nullptr) b.release(b.releaseContext, -1);
+        }
+    }).detach();
+}
+
+SurfaceControl* toControl(ASurfaceControl* sc) {
+    return reinterpret_cast<SurfaceControl*>(sc);
+}
+
+Transaction* toTransaction(ASurfaceTransaction* t) {
+    return reinterpret_cast<Transaction*>(t);
+}
+
+// A layer of the NDK under `parent` (a layer's handle): a buffer layer
+// without a surface until its first buffer, held by the caller.
+ASurfaceControl* createNdkControl(const sp<IBinder>& parent, const char* debugName) {
+    std::string name = debugName != nullptr ? debugName : "";
+    sp<SurfaceControl> sc = sp<SurfaceControl>::make(
+            sp<SurfaceComposerClient>(), sp<BBinder>::make(), 0, name, 0u, 0u,
+            android::PixelFormat(AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM), 0u, kFxBufferState);
+    noteControl(sc.get(), {0, 0, AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM});
+    Layer layer;
+    layer.parent = parent;
+    layer.buffer = true;
+    addLayer(sc, std::move(layer));
+    sc->incStrong(&gNdkOwner);
+    return reinterpret_cast<ASurfaceControl*>(sc.get());
+}
+
+void recordNdkOp(ASurfaceTransaction* t, ASurfaceControl* sc, LayerOp op) {
+    Transaction* tr = toTransaction(t);
+    SurfaceControl* control = toControl(sc);
+    if (tr == nullptr || control == nullptr) return;
+    op.layer = control->getHandle();
+    std::lock_guard<std::mutex> l(gOpsLock);
+    ndkLocked(tr, control);
+    gOps[tr].push_back(std::move(op));
+}
+
+// Logs once per function that what it sets is not shown.
+void notShown(const char* function) {
+    static std::mutex lock;
+    static std::set<std::string> logged;
+    std::lock_guard<std::mutex> l(lock);
+    if (logged.insert(function).second) {
+        ALOGW("%s: not shown by Andruna's compositor (logged once)", function);
+    }
+}
+
+}  // namespace
+
+ANDRUNA_VIEW_EXPORT ASurfaceControl* ASurfaceControl_createFromWindow(ANativeWindow* parent,
+                                                                      const char* name) {
+    if (parent == nullptr) return nullptr;
+    // The window is a compositor surface's (gWindows); its layer is the
+    // window service's control of it (or a SurfaceView's child).
+    uint64_t surface = 0;
+    {
+        std::lock_guard<std::mutex> l(gWindowsLock);
+        for (auto& [id, w] : gWindows) {
+            if (w == parent) surface = id;
+        }
+    }
+    sp<IBinder> handle;
+    if (surface != 0) {
+        std::lock_guard<std::mutex> l(gLayersLock);
+        for (auto& [key, layer] : gLayers) {
+            if (layer.surface == surface && (handle == nullptr || layer.root)) {
+                handle = layer.handle;
+            }
+        }
+    }
+    if (handle == nullptr) {
+        ALOGW("ASurfaceControl_createFromWindow: the window is not a surface of this process's "
+              "windows");
+        return nullptr;
+    }
+    return createNdkControl(handle, name);
+}
+
+ANDRUNA_VIEW_EXPORT ASurfaceControl* ASurfaceControl_create(ASurfaceControl* parent,
+                                                            const char* name) {
+    SurfaceControl* p = toControl(parent);
+    return p != nullptr ? createNdkControl(p->getHandle(), name) : nullptr;
+}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceControl_acquire(ASurfaceControl* sc) {
+    if (SurfaceControl* c = toControl(sc)) {
+        retainLayer(c);
+        c->incStrong(&gNdkOwner);
+    }
+}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceControl_release(ASurfaceControl* sc) {
+    if (SurfaceControl* c = toControl(sc)) {
+        releaseLayer(c);
+        c->decStrong(&gNdkOwner);
+    }
+}
+
+ANDRUNA_VIEW_EXPORT ASurfaceControl* ASurfaceControl_fromJava(JNIEnv* env, jobject object) {
+    static jfieldID field = [env] {
+        jclass c = env->FindClass("android/view/SurfaceControl");
+        jfieldID f = c != nullptr ? env->GetFieldID(c, "mNativeObject", "J") : nullptr;
+        env->ExceptionClear();
+        return f;
+    }();
+    if (field == nullptr || object == nullptr) return nullptr;
+    auto* sc = reinterpret_cast<ASurfaceControl*>(env->GetLongField(object, field));
+    ASurfaceControl_acquire(sc);
+    return sc;
+}
+
+ANDRUNA_VIEW_EXPORT ASurfaceTransaction* ASurfaceTransaction_create() {
+    return reinterpret_cast<ASurfaceTransaction*>(new Transaction);
+}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_delete(ASurfaceTransaction* t) {
+    if (Transaction* tr = toTransaction(t)) deleteTransaction(tr);
+}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_apply(ASurfaceTransaction* t) {
+    if (Transaction* tr = toTransaction(t)) {
+        applyOps(tr);
+        tr->apply();
+    }
+}
+
+ANDRUNA_VIEW_EXPORT ASurfaceTransaction* ASurfaceTransaction_fromJava(JNIEnv* env,
+                                                                      jobject object) {
+    static jfieldID field = [env] {
+        jfieldID f = gJava.transaction != nullptr
+                ? env->GetFieldID(gJava.transaction, "mNativeObject", "J")
+                : nullptr;
+        env->ExceptionClear();
+        return f;
+    }();
+    if (field == nullptr || object == nullptr) return nullptr;
+    return reinterpret_cast<ASurfaceTransaction*>(env->GetLongField(object, field));
+}
+
+ANDRUNA_VIEW_EXPORT int64_t ASurfaceTransactionStats_getLatchTime(ASurfaceTransactionStats* s) {
+    return s != nullptr ? s->latchTime : -1;
+}
+
+// No present fence: the compositor reports no presentation time.
+ANDRUNA_VIEW_EXPORT int ASurfaceTransactionStats_getPresentFenceFd(ASurfaceTransactionStats*) {
+    return -1;
+}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransactionStats_getASurfaceControls(
+        ASurfaceTransactionStats* s, ASurfaceControl*** out, size_t* size) {
+    if (s == nullptr || out == nullptr || size == nullptr) return;
+    auto** controls = new ASurfaceControl*[s->controls.size()];
+    for (size_t i = 0; i < s->controls.size(); i++) {
+        controls[i] = reinterpret_cast<ASurfaceControl*>(s->controls[i].get());
+    }
+    *out = controls;
+    *size = s->controls.size();
+}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransactionStats_releaseASurfaceControls(
+        ASurfaceControl** controls) {
+    delete[] controls;
+}
+
+// The buffer was taken when the transaction was applied (it is copied).
+ANDRUNA_VIEW_EXPORT int64_t ASurfaceTransactionStats_getAcquireTime(ASurfaceTransactionStats* s,
+                                                                   ASurfaceControl*) {
+    return s != nullptr ? s->latchTime : -1;
+}
+
+ANDRUNA_VIEW_EXPORT int ASurfaceTransactionStats_getPreviousReleaseFenceFd(
+        ASurfaceTransactionStats*, ASurfaceControl*) {
+    return -1;
+}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setOnComplete(ASurfaceTransaction* t, void* context,
+                                                           ASurfaceTransaction_OnComplete func) {
+    Transaction* tr = toTransaction(t);
+    if (tr == nullptr || func == nullptr) return;
+    std::lock_guard<std::mutex> l(gOpsLock);
+    ndkLocked(tr, nullptr).callbacks.push_back({false, context, func});
+}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setOnCommit(ASurfaceTransaction* t, void* context,
+                                                         ASurfaceTransaction_OnCommit func) {
+    Transaction* tr = toTransaction(t);
+    if (tr == nullptr || func == nullptr) return;
+    std::lock_guard<std::mutex> l(gOpsLock);
+    ndkLocked(tr, nullptr).callbacks.push_back({true, context, func});
+}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_reparent(ASurfaceTransaction* t,
+                                                      ASurfaceControl* sc,
+                                                      ASurfaceControl* parent) {
+    LayerOp op{LayerOp::Reparent};
+    if (SurfaceControl* p = toControl(parent)) op.other = p->getHandle();
+    recordNdkOp(t, sc, std::move(op));
+}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setVisibility(
+        ASurfaceTransaction* t, ASurfaceControl* sc, enum ASurfaceTransactionVisibility v) {
+    LayerOp op{LayerOp::Flags};
+    op.i[0] = v == ASURFACE_TRANSACTION_VISIBILITY_HIDE ? int32_t(kLayerHidden) : 0;
+    op.i[1] = int32_t(kLayerHidden);
+    recordNdkOp(t, sc, std::move(op));
+}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setZOrder(ASurfaceTransaction* t,
+                                                       ASurfaceControl* sc, int32_t z) {
+    LayerOp op{LayerOp::Z};
+    op.i[0] = z;
+    recordNdkOp(t, sc, std::move(op));
+}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setBufferWithRelease(
+        ASurfaceTransaction* t, ASurfaceControl* sc, AHardwareBuffer* buffer, int fence,
+        void* context, ASurfaceTransaction_OnBufferRelease release) {
+    Transaction* tr = toTransaction(t);
+    SurfaceControl* control = toControl(sc);
+    if (tr == nullptr || control == nullptr) {
+        if (fence >= 0) close(fence);
+        return;
+    }
+    NdkBuffer b;
+    b.sc = sp<SurfaceControl>::fromExisting(control);
+    b.buffer = buffer;
+    if (buffer != nullptr) AHardwareBuffer_acquire(buffer);
+    b.fence = fence;
+    b.releaseContext = context;
+    b.release = release;
+    std::lock_guard<std::mutex> l(gOpsLock);
+    NdkState& s = ndkLocked(tr, control);
+    // A later buffer of the same layer replaces an earlier one.
+    for (NdkBuffer& old : s.buffers) {
+        if (old.sc == b.sc) {
+            releaseBuffer(old);
+            old.sc = nullptr;
+        }
+    }
+    s.buffers.erase(std::remove_if(s.buffers.begin(), s.buffers.end(),
+                                   [](const NdkBuffer& x) { return x.sc == nullptr; }),
+                    s.buffers.end());
+    s.buffers.push_back(std::move(b));
+}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setBuffer(ASurfaceTransaction* t,
+                                                       ASurfaceControl* sc,
+                                                       AHardwareBuffer* buffer, int fence) {
+    ASurfaceTransaction_setBufferWithRelease(t, sc, buffer, fence, nullptr, nullptr);
+}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setColor(ASurfaceTransaction*, ASurfaceControl*,
+                                                      float, float, float, float,
+                                                      enum ADataSpace) {
+    notShown("ASurfaceTransaction_setColor");
+}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setCrop(ASurfaceTransaction* t, ASurfaceControl* sc,
+                                                     const ARect& crop) {
+    LayerOp op{LayerOp::Crop};
+    op.f[0] = float(crop.left);
+    op.f[1] = float(crop.top);
+    op.f[2] = float(crop.right);
+    op.f[3] = float(crop.bottom);
+    recordNdkOp(t, sc, std::move(op));
+}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setPosition(ASurfaceTransaction* t,
+                                                         ASurfaceControl* sc, int32_t x,
+                                                         int32_t y) {
+    LayerOp op{LayerOp::Position};
+    op.f[0] = float(x);
+    op.f[1] = float(y);
+    recordNdkOp(t, sc, std::move(op));
+}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setScale(ASurfaceTransaction* t,
+                                                      ASurfaceControl* sc, float x, float y) {
+    LayerOp op{LayerOp::Matrix};
+    op.f[0] = x;
+    op.f[1] = y;
+    recordNdkOp(t, sc, std::move(op));
+}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setBufferTransform(ASurfaceTransaction*,
+                                                                ASurfaceControl*,
+                                                                int32_t transform) {
+    if (transform != 0) notShown("ASurfaceTransaction_setBufferTransform (a rotation or flip)");
+}
+
+// The source rectangle of the buffer shown in the destination rectangle of
+// the parent: a crop, a scale and a position.
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setGeometry(ASurfaceTransaction* t,
+                                                         ASurfaceControl* sc,
+                                                         const ARect& source,
+                                                         const ARect& destination,
+                                                         int32_t transform) {
+    ASurfaceTransaction_setBufferTransform(t, sc, transform);
+    int32_t sw = source.right - source.left, sh = source.bottom - source.top;
+    int32_t dw = destination.right - destination.left, dh = destination.bottom - destination.top;
+    ASurfaceTransaction_setCrop(t, sc, sw > 0 && sh > 0 ? source : ARect{0, 0, -1, -1});
+    float sx = sw > 0 && dw > 0 ? float(dw) / float(sw) : 1.f;
+    float sy = sh > 0 && dh > 0 ? float(dh) / float(sh) : 1.f;
+    ASurfaceTransaction_setScale(t, sc, sx, sy);
+    // The crop is in the layer's own space: the source's corner goes to
+    // the destination's.
+    LayerOp op{LayerOp::Position};
+    op.f[0] = float(destination.left) - (sw > 0 ? float(source.left) * sx : 0.f);
+    op.f[1] = float(destination.top) - (sh > 0 ? float(source.top) * sy : 0.f);
+    recordNdkOp(t, sc, std::move(op));
+}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setBufferTransparency(
+        ASurfaceTransaction* t, ASurfaceControl* sc, enum ASurfaceTransactionTransparency v) {
+    LayerOp op{LayerOp::Flags};
+    op.i[0] = v == ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE ? int32_t(kLayerOpaque) : 0;
+    op.i[1] = int32_t(kLayerOpaque);
+    recordNdkOp(t, sc, std::move(op));
+}
+
+// The whole buffer is copied whatever changed in it.
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setDamageRegion(ASurfaceTransaction*,
+                                                             ASurfaceControl*, const ARect*,
+                                                             uint32_t) {}
+
+// Applied at once: the compositor shows a buffer at its next frame.
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setDesiredPresentTime(ASurfaceTransaction*,
+                                                                   int64_t) {}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setBufferAlpha(ASurfaceTransaction* t,
+                                                            ASurfaceControl* sc, float alpha) {
+    LayerOp op{LayerOp::Alpha};
+    op.f[0] = alpha;
+    recordNdkOp(t, sc, std::move(op));
+}
+
+// Buffers are shown as sRGB; HDR metadata and brightness are not used.
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setBufferDataSpace(ASurfaceTransaction*,
+                                                                ASurfaceControl*,
+                                                                enum ADataSpace) {}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setHdrMetadata_smpte2086(
+        ASurfaceTransaction*, ASurfaceControl*, struct AHdrMetadata_smpte2086*) {}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setHdrMetadata_cta861_3(
+        ASurfaceTransaction*, ASurfaceControl*, struct AHdrMetadata_cta861_3*) {}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setExtendedRangeBrightness(ASurfaceTransaction*,
+                                                                        ASurfaceControl*,
+                                                                        float, float) {}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setDesiredHdrHeadroom(ASurfaceTransaction*,
+                                                                   ASurfaceControl*, float) {}
+
+// Frame rate hints: the compositor follows the display's refresh rate.
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setFrameRate(ASurfaceTransaction*, ASurfaceControl*,
+                                                          float, int8_t) {}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setFrameRateWithChangeStrategy(
+        ASurfaceTransaction*, ASurfaceControl*, float, int8_t, int8_t) {}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_clearFrameRate(ASurfaceTransaction*,
+                                                            ASurfaceControl*) {}
+
+// Buffers are copied when applied, so none waits for an earlier one.
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setEnableBackPressure(ASurfaceTransaction*,
+                                                                   ASurfaceControl*, bool) {}
+
+ANDRUNA_VIEW_EXPORT void ASurfaceTransaction_setFrameTimeline(ASurfaceTransaction*, AVsyncId) {}

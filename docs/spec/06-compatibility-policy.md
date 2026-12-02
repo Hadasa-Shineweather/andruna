@@ -40,11 +40,11 @@ as an ADR and listed here.
 | --- | --- |
 | Freeform resizable windows with real configuration changes | Decided (spec) |
 | Freeform window details: density from the monitor DPI, caption as a caption bar inset, letterbox for non-resizable apps, input devices, positional key codes with the Windows layout as key character map, Back shortcuts | Accepted ([ADR 0031](../decisions/0031-freeform-window-configuration.md)) |
-| A PC camera not marked as rear is reported as front-facing | Proposed |
-| Camera orientation relative to the display, since Windows delivers upright frames | Proposed |
-| Device identity: the PC's real manufacturer and model; Andruna's own brand, product, device and fingerprint | Proposed |
-| microG presented with Google's public signing certificate, only when signed by microG's key | Proposed ([Google services](07-google-services.md)) |
-| Windows accent color as Android's dynamic color source | Proposed |
+| A PC camera is offered both as a front-facing and as a rear-facing camera, so apps that ask for either one find it | Accepted by the maintainer, 2026-12-02 |
+| Camera orientation relative to the display, since Windows delivers upright frames | Accepted by the maintainer, 2026-12-02 |
+| Device identity: the PC's real manufacturer and model; Andruna's own brand, product, device and fingerprint | Accepted by the maintainer, 2026-12-02 |
+| microG presented with Google's public signing certificate, only when signed by microG's key | Proposed, decision deferred to phase 7 by the maintainer ([Google services](07-google-services.md)) |
+| Windows accent color as Android's dynamic color source | Accepted by the maintainer, 2026-12-02 |
 | System property defaults (SDK level, ABI, Andruna's brand, product and device) | Accepted ([ADR 0019](../decisions/0019-system-property-defaults.md)) |
 | File modes stored by lx, initial umask 077, resource limits of the real process | Accepted ([ADR 0020](../decisions/0020-lx-file-modes-and-limits.md)) |
 | Kernel identity (`Linux 6.19.0-andruna`, node `localhost`), estimated load average, Android's `RLIMIT_NICE` | Accepted ([ADR 0039](../decisions/0039-lx-kernel-identity.md)) |

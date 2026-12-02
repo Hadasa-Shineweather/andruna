@@ -30,26 +30,42 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   input, looper, asset, configuration and trace functions and Andruna's
   window conversions; AChoreographer and ASurfaceTexture are
   libnativedisplay's exports found through it (p5-native-graphics, ADR
-  0121); ASurfaceControl, AStorageManager, AObb, AThermal,
-  APerformanceHint, ASharedMemory, AFont, AActivityManager and
-  APermissionManager are absent (an app that needs one fails to load).
-  libandroid.so needs libnativewindow.so and libnativedisplay.so through
-  link-only placeholders instead of holding them. Proper: build the rest
-  of libandroid on the hwui stage's libraries (one stage with the
+  0121); AStorageManager, AObb, AThermal, APerformanceHint,
+  ASharedMemory, AFont, AActivityManager and APermissionManager are absent
+  (an app that needs one fails to load). libandroid.so needs
+  libnativewindow.so and libnativedisplay.so through link-only
+  placeholders instead of holding them. Proper: build the rest of
+  libandroid on the hwui stage's libraries (one stage with the
   framework's natives), libnativewindow and libnativedisplay folded in as
-  on Android; ASurfaceControl on the child surfaces of ADR 0120 with
-  AHardwareBuffer frames. (p5-native-libs, ADR 0113)
+  on Android. (p5-native-libs, ADR 0113)
+- **ASurfaceControl and AImageDecoder in libandruna_view.so** - both are
+  implemented in the hwui stage's libandruna_view.so (the stage with
+  libgui's, HWUI's and Skia's headers) and libandroid.so and
+  libjnigraphics.so forward each function there by name
+  (aosp/guest/jni/view_forward.h); the decoder's asset stream calls
+  libandroid's AAsset_* the same way back (asset_forward.cpp). Proper:
+  libandroid and libjnigraphics built in one stage with the graphics
+  libraries (needs build_guest.py's HWUI_LIBRARIES, in the sysroot stage's
+  key, so it waits for the next change there). (p5-surface-control, ADR
+  0121)
+- **ASurfaceTransaction buffers through the CPU** - `setBuffer` copies the
+  AHardwareBuffer into the child surface's window with ANativeWindow_lock
+  when the transaction is applied (one copy per frame, RGBA_8888,
+  RGBX_8888 and RGB_565 only); color layers, buffer transforms and HDR
+  metadata are not shown. Proper: the compositor shows the buffer's
+  Direct3D texture (ADR 0072) in the child surface's visual without a
+  copy, with release fences, and color layers as solid visuals.
+  (p5-surface-control, ADR 0121)
 - **Sensors** - the NDK sensor manager reports no sensors until phase 6
   reads the PC's (the Java SensorManager is unchanged). (p5-native-libs,
   ADR 0113)
 - **Missing public libraries** - libmediandk, libvulkan, libsync and
   libamidi are not shipped; an app that needs one fails to load with
   "library not found". libjnigraphics.so is built in the framework stage
-  against libhwui.so by soname through a link-only placeholder, without
-  AImageDecoder (p5-native-graphics, ADR 0121). Proper: libjnigraphics
-  with AImageDecoder in the hwui stage (needs build_guest.py's
-  HWUI_LIBRARIES, in the sysroot stage's key, so it waits for the next
-  change there); libmediandk on Media Foundation (phase 6); libvulkan as
+  against libhwui.so by soname through a link-only placeholder, with
+  AImageDecoder forwarded to libandruna_view.so (p5-native-graphics,
+  p5-surface-control, ADR 0121). Proper: libjnigraphics in the hwui stage
+  (see the entry above); libmediandk on Media Foundation (phase 6); libvulkan as
   ADR 0121 describes. libstdc++.so needs libc++.so.1 (the guest
   link default); bionic's needs only libc. (p5-native-libs, ADR 0112,
   ADR 0113)
@@ -336,9 +352,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   beyond the app's own use. (docs/plan/phase4/memory.md)
 - **App start** - 1.4 to 3 s to onResume or first frame in development
   runs; no optimisation done yet.
-- **arm64 translation speed** - JIT only (dynarmic): about 6x native x64
+- **arm64 translation speed** - JIT only (dynarmic): about 3.8x native x64
   time on the compute benchmark (hash 2x, insertion sort 5x, Mandelbrot
-  10x); a JNI call into arm64 code costs about 300 ns, a callback whose
+  4x), a host (libc) call about 74 ns; a JNI call into arm64 code costs
+  about 240 ns, a callback whose
   address is not a known function start an exception dispatch (2.7 us).
   Blocks are translated ahead from the cache in the background, but the
   translation is redone each run (dynarmic's code cannot be saved).
@@ -375,9 +392,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   is compiled by the test itself with llvm-mingw's clang against the farm's
   x64 and arm64 sysroots. Proper: a farm stage that builds both and a CI
   job that runs the test. (p5-arm64-xlate)
-- **JIT library rebuilds** - any change to `cpp/xlate_jit.cpp` changes the
-  cache key and rebuilds all of dynarmic (several minutes at -j2). Proper:
-  key dynarmic and the C interface separately. (ADR 0119)
 
 - **Timing test tolerance** - `display_events` uses the slow-adapter bound
   on CI runners. Proper: a hardware runner for timing tests.
