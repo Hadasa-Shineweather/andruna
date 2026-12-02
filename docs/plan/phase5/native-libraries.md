@@ -135,12 +135,17 @@ each app before its libraries matter, none of it native code:
 | KeePassDX | first frame | `SQLITE_IOERR_LOCK` on `PRAGMA journal_mode` |
 | Port Authority | onCreate | `SQLITE_IOERR_LOCK` on `PRAGMA journal_mode` |
 
+- arm64 libraries on x64 run through the translator (ADR 0118):
+  `native-arm64.apk` (the test app with `lib/arm64-v8a` only,
+  `build.py --arm64-only`) passes `native_app.rs` on x64 like the x86_64
+  APKs (JNI_OnLoad, RegisterNatives, `Java_` lookup, namespace checks,
+  NativeActivity with EGL and GLES, input queue). With main's farm outputs
+  (2026-12-02, a loaded laptop): start to all events 2.93 s against
+  3.05 s for `native.apk` and 3.52 s for `native-mapped.apk`. No native
+  bridge is reported to ART.
+
 ## Not done
 
-- arm64 libraries on x64: installed and recorded (`primaryCpuAbi`
-  arm64-v8a, `lib/arm64`), but they fail to load with the linker's
-  machine error until translation (andruna-xlat) lands; no native bridge
-  is reported to ART.
 - Public libraries not shipped: libmediandk, libjnigraphics,
   libvulkan, libsync, libamidi, libcamera2ndk, libneuralnetworks (an app
   that needs one fails to load with "library not found").
