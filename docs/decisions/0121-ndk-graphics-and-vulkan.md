@@ -42,6 +42,10 @@ the same set.
   `bitmap.cpp` on libhwui's ABitmap API, linked against libhwui.so by
   soname. AImageDecoder (on libhwui's ImageDecoder and Skia) is not built
   yet; its functions are absent.
+- **EGL initialization is counted per display** (andruna-gles), as
+  Android's libEGL counts it: `eglTerminate` of a library that shares the
+  process's display with HWUI (GLSurfaceView's EglHelper, libGDX) drops
+  its count instead of terminating ANGLE's display under HWUI.
 - **GLUtils, Visibility, ETC1** natives in libandruna_view.so with the
   other OpenGL natives (ADR 0120).
 - **Vulkan: not yet; the design when it comes.** A guest `libvulkan.so`
@@ -74,7 +78,9 @@ the same set.
 ## Consequences
 - NativeActivity games draw through EGL or the CPU at their own buffer
   size, pace frames with AChoreographer and use bitmaps through
-  libjnigraphics (`crates/andruna-sysd/tests/native_graphics.rs`).
+  libjnigraphics (`crates/andruna-sysd/tests/native_graphics.rs`). GLXY
+  (libGDX, `tests/app-sweep/native-apps.toml`) reaches its first frame and
+  survives the native sweep's window stage.
 - Not done: `ASurfaceControl` and `ASurfaceTransaction` (libandroid's
   `surface_control.cpp` builds on libgui's SurfaceComposerClient; Andruna's
   would build on the child surfaces of ADR 0120 with buffers from
