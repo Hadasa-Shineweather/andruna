@@ -79,9 +79,9 @@ pub fn defaults() -> Vec<(String, String)> {
         // The managed heap (ADR 0140): AndroidRuntime passes these to ART
         // (-Xmx, -XX:HeapGrowthLimit, -Xms, ...); without them every app
         // gets the 16 MB default. A largeHeap app gets heapsize, every other
-        // app heapgrowthlimit (ActivityManager.getMemoryClass: 256).
-        ("dalvik.vm.heapsize", "512m"),
-        ("dalvik.vm.heapgrowthlimit", "256m"),
+        // app heapgrowthlimit (ActivityManager.getMemoryClass: 192).
+        ("dalvik.vm.heapsize", "256m"),
+        ("dalvik.vm.heapgrowthlimit", "192m"),
         ("dalvik.vm.heapstartsize", "8m"),
         ("dalvik.vm.heapminfree", "512k"),
         ("dalvik.vm.heapmaxfree", "8m"),
@@ -299,10 +299,10 @@ mod tests {
         assert_eq!(find(a, "ro.build.version.sdk").as_deref(), Some("37"));
         assert!(find(a, "ro.product.cpu.abi").is_some());
         // The managed heap's limits (ADR 0140).
-        assert_eq!(find(a, "dalvik.vm.heapsize").as_deref(), Some("512m"));
+        assert_eq!(find(a, "dalvik.vm.heapsize").as_deref(), Some("256m"));
         assert_eq!(
             find(a, "dalvik.vm.heapgrowthlimit").as_deref(),
-            Some("256m")
+            Some("192m")
         );
         assert_eq!(find(a, "dalvik.vm.heapstartsize").as_deref(), Some("8m"));
         assert_eq!(find(a, "dalvik.vm.heapminfree").as_deref(), Some("512k"));

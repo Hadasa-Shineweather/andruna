@@ -10,13 +10,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 ## Runtime and framework
 
 - **Commit charge of the managed heap** - lx commits a writable private
-  mapping when it is created, so ART's region space (twice the 512 MB
-  heap size, ADR 0140) charges 1.3 to 2.2 GB of commit per app process
-  while its working set is 160 to 520 MB. A PC with little RAM and a small
-  page file reaches its commit limit after a few apps. Proper: reserve
-  writable private mappings and commit pages on first touch in the access
-  violation handler, as Linux overcommits. (crates/andruna-lx/src/mem.rs,
-  fix-framework-public-classes, ADR 0140)
+  mapping when it is created, so ART's region space (twice the heap size)
+  is charged in full at start: with the 256 MB heap of ADR 0140 an app
+  process commits about 1.1 to 1.4 GB while its working set is 160 to
+  520 MB (16 MB heap: 0.4 to 0.6 GB). The heap limits are below those of
+  current phones (512 MB, growth limit 256 MB) for this reason. Proper:
+  reserve writable private mappings and commit pages on first touch in
+  the access violation handler, as Linux overcommits, then raise the
+  limits. (crates/andruna-lx/src/mem.rs, fix-framework-public-classes,
+  ADR 0140)
 
 - **Public API classes not built** - the framework build fails when a
   public SDK class is missing from the boot class path

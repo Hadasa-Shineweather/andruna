@@ -65,7 +65,7 @@ public class FrameworkBasics {
         // The managed heap's limits (ADR 0140): an app's memory class is
         // dalvik.vm.heapgrowthlimit in MB.
         int memoryClass = android.app.ActivityManager.staticGetMemoryClass();
-        check("ActivityManager memory class", memoryClass == 256,
+        check("ActivityManager memory class", memoryClass == 192,
                 memoryClass + " MB, Runtime.maxMemory " + Runtime.getRuntime().maxMemory());
 
         // android.util.Log: to the logd stand-in (andruna-linker's logd.rs).
