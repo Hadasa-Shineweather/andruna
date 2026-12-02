@@ -1,0 +1,170 @@
+# The app sweep's native section: open-source apps from F-Droid that ship
+# x86_64 native libraries, run by `cargo xtask app-sweep --native`
+# (ADR 0112, ADR 0113).
+#
+# Every app is pinned to one F-Droid build, as in apps.toml: file name, size
+# and SHA-256 come from F-Droid's signed index (index-v1.jar of the main
+# repository, read on 2026-12-02, checked against the downloaded APKs). The
+# APKs are downloaded at run time and never committed. Every app has an
+# OSI-approved license, recorded here.
+#
+# `abis` is what the index says about the build (every app has x86_64,
+# which the install selects on x64). `native_libs` names the app's x86_64
+# libraries; the report shows which of them its class loader opened during
+# the run (libnativeloader's lines) and which failed to load, with the
+# linker's error. `native_activity` marks an app whose launcher activity is
+# a NativeActivity.
+#
+# `patterns` names what the app exercises; `why` says why it is here.
+
+mirrors = [
+    "https://f-droid.org/repo/",
+    "https://ftp.lysator.liu.se/pub/fdroid/repo/",
+    "https://mirrors.dotsrc.org/fdroid/repo/",
+    "https://ftp.fau.de/fdroid/repo/",
+    "https://f-droid.org/archive/",
+    "https://ftp.lysator.liu.se/pub/fdroid/archive/",
+    "https://mirrors.dotsrc.org/fdroid/archive/",
+    "https://ftp.fau.de/fdroid/archive/",
+]
+
+[[app]]
+package = "com.retroarch"
+name = "RetroArch"
+version_name = "1.22.2"
+version_code = 1597175267
+license = "GPL-3.0-only"
+source = "https://github.com/libretro/RetroArch"
+file = "com.retroarch_1597175267.apk"
+size = 30940927
+sha256 = "7120fd7a7f15b7a260366a8122c77070a80bc14bf28d34bc609439b2b52fdb64"
+min_sdk = 16
+target_sdk = 28
+abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+permissions = [
+    "android.permission.INTERNET",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.VIBRATE",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+]
+anti_features = ["NonFreeNet"]
+patterns = ["native-activity", "gles", "native-input"]
+why = "A frontend for emulators and game engines whose main activity is a NativeActivity (lib_name retroarch-activity, 21 MB of x86_64 code): ANativeActivity callbacks, the native window with EGL and GLES, the input queue and the asset manager."
+native_libs = ["libretroarch-activity.so"]
+native_activity = true
+
+[[app]]
+package = "com.kaeruct.glxy"
+name = "GLXY"
+version_name = "2.3"
+version_code = 23
+license = "Apache-2.0"
+source = "https://github.com/KaeruCT/GLXY"
+file = "com.kaeruct.glxy_23.apk"
+size = 1313910
+sha256 = "05838298c9d70edff22dcc3590c287a36bf9cd62fc73b64beb2bbc24ba281bca"
+min_sdk = 14
+target_sdk = 30
+abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+permissions = []
+patterns = ["gles", "jni"]
+why = "A small puzzle game on a libGDX backend: loads libgdx.so through System.loadLibrary and draws with GLES 2 on a GLSurfaceView, the usual shape of Java games with a native helper library."
+native_libs = ["libgdx.so"]
+
+[[app]]
+package = "org.sipdroid.sipua"
+name = "Sipdroid"
+version_name = "6.5"
+version_code = 146
+license = "GPL-3.0-only"
+source = "https://github.com/i-p-tel/sipdroid"
+file = "org.sipdroid.sipua_146.apk"
+size = 1039673
+sha256 = "7129183d4fed20a0f93cc80c56850804912dbce2d3918bef75fd406a83edc072"
+min_sdk = 16
+target_sdk = 33
+abis = ["arm64-v8a", "x86", "x86_64"]
+permissions = [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.ACCESS_WIFI_STATE",
+    "android.permission.BLUETOOTH",
+    "android.permission.BLUETOOTH_CONNECT",
+    "android.permission.BROADCAST_STICKY",
+    "android.permission.CALL_PHONE",
+    "android.permission.DISABLE_KEYGUARD",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.GET_ACCOUNTS",
+    "android.permission.INTERACT_ACROSS_USERS_FULL",
+    "android.permission.INTERNET",
+    "android.permission.MODIFY_AUDIO_SETTINGS",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.PROCESS_OUTGOING_CALLS",
+    "android.permission.READ_CALL_LOG",
+    "android.permission.READ_CONTACTS",
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+    "android.permission.SCHEDULE_EXACT_ALARM",
+    "android.permission.USE_EXACT_ALARM",
+    "android.permission.USE_FULL_SCREEN_INTENT",
+    "android.permission.VIBRATE",
+    "android.permission.WAKE_LOCK",
+    "android.permission.WRITE_CALL_LOG",
+    "android.permission.WRITE_CONTACTS",
+]
+patterns = ["codecs", "jni"]
+why = "A SIP client whose audio codecs (Speex, G.722, BroadVoice 16) are JNI libraries: three app libraries opened by System.loadLibrary, and the honest no-audio state until audio lands."
+native_libs = ["libspeex_jni.so", "libg722_jni.so", "libbv16_jni.so"]
+
+[[app]]
+package = "com.kunzisoft.keepass.libre"
+name = "KeePassDX"
+version_name = "4.5.9"
+version_code = 45900
+license = "GPL-3.0-or-later"
+source = "https://github.com/Kunzisoft/KeePassDX"
+file = "com.kunzisoft.keepass.libre_45900.apk"
+size = 16823721
+sha256 = "8ecc3ec70a3e0fae47b4f9fb0205b82f497aea451fa8c88620168f3934a2dd59"
+min_sdk = 19
+target_sdk = 36
+abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+permissions = [
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+    "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.SCHEDULE_EXACT_ALARM",
+    "android.permission.USE_BIOMETRIC",
+    "android.permission.USE_FINGERPRINT",
+    "android.permission.VIBRATE",
+    "com.kunzisoft.keepass.libre.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["crypto", "jni", "lists"]
+why = "A password manager with native cryptography (libaes.so, libargon2.so for the key derivation of KeePass databases): JNI libraries that do real work on user data, in an AndroidX app."
+native_libs = ["libaes.so", "libargon2.so"]
+
+[[app]]
+package = "com.aaronjwood.portauthority"
+name = "Port Authority"
+version_name = "2.4.5"
+version_code = 67
+license = "GPL-3.0-only"
+source = "https://github.com/aaronjwood/PortAuthority"
+file = "com.aaronjwood.portauthority_67.apk"
+size = 1195374
+sha256 = "416791a88e5a5d917ad989a5314f6cb903802d6d6c2e23f6721b88fa0b3f4ba8"
+min_sdk = 19
+target_sdk = 31
+abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+permissions = [
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.ACCESS_WIFI_STATE",
+    "android.permission.INTERNET",
+]
+patterns = ["network", "jni"]
+why = "A network scanner with a small JNI library (libipneigh.so, the neighbor table): one library loaded at start, with the network state and permission requests around it."
+native_libs = ["libipneigh.so"]

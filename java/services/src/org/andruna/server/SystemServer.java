@@ -80,10 +80,11 @@ public final class SystemServer {
         audio.setBroadcaster(am::sendSystemBroadcast);
         control.addPackageListener(am.intentSenders()::forgetPackage);
         control.addPackageListener(am.broadcasts()::forgetPackage);
-        NotificationManagerService notifications =
+        NotificationManagerService nms =
                 new NotificationManagerService(control, packages, am.intentSenders());
-        control.addPackageListener(notifications::forgetPackage);
-        s.put(NotificationManagerService.NAME, notifications);
+        am.setNotifications(nms);
+        control.addPackageListener(nms::forgetPackage);
+        s.put(NotificationManagerService.NAME, nms);
         AlarmManagerService alarms = new AlarmManagerService(control, packages);
         control.addPackageListener(alarms::forgetPackage);
         s.put(AlarmManagerService.NAME, alarms);

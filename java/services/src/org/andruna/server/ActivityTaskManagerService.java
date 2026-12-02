@@ -93,6 +93,12 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         ActivityRecord resultTo;
         String resultWho;
         int requestCode = -1;
+        /**
+         * The activities below this one that startActivities asked for and
+         * that are not created yet, the nearest last: going back creates
+         * them, as Android creates the lower activities of a started stack.
+         */
+        java.util.ArrayDeque<Pending> below = new java.util.ArrayDeque<>();
 
         ActivityRecord(ComponentName component, ActivityInfo info, int pid, int uid,
                 IApplicationThread app) {
@@ -107,6 +113,17 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             Configuration c = new Configuration(global);
             c.updateFrom(override);
             return c;
+        }
+    }
+
+    /** An activity of a started stack that is not created yet. */
+    static final class Pending {
+        final ActivityInfo info;
+        final Intent intent;
+
+        Pending(ActivityInfo info, Intent intent) {
+            this.info = info;
+            this.intent = intent;
         }
     }
 
@@ -197,6 +214,77 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     }
 
     /**
+     * Starts a stack of the caller's own activities (TaskStackBuilder): the
+     * last intent's activity is launched and resumed; the ones before it
+     * are created when the user goes back to them. With
+     * FLAG_ACTIVITY_CLEAR_TASK on the first intent, the caller's other
+     * activities are finished, as clearing the task does. Activities of
+     * other packages are not started (as startActivity).
+     */
+    @Override
+    public int startActivities(IApplicationThread caller, String callingPackage,
+            String callingFeatureId, Intent[] intents, String[] resolvedTypes, IBinder resultTo,
+            Bundle options, int userId) {
+        int uid = Binder.getCallingUid();
+        if (intents == null || intents.length == 0) {
+            throw new IllegalArgumentException("intents is empty");
+        }
+        ActivityRecord source = caller != null ? sourceOf(caller, resultTo, uid) : null;
+        ActivityInfo[] targets = new ActivityInfo[intents.length];
+        for (int i = 0; i < intents.length; i++) {
+            targets[i] = source != null && mPackages != null && intents[i] != null
+                    ? mPackages.resolveActivity(source.component.getPackageName(), intents[i])
+                    : null;
+            if (targets[i] == null) {
+                Missing.count(uid, NAME + ".startActivities");
+                Slog.w(TAG, "startActivities " + intents[i] + " from " + callingPackage
+                        + ": not started");
+                return ActivityManager.START_INTENT_NOT_RESOLVED;
+            }
+        }
+        boolean clear = (intents[0].getFlags() & Intent.FLAG_ACTIVITY_CLEAR_TASK) != 0;
+        java.util.List<ActivityRecord> cleared = new java.util.ArrayList<>();
+        if (clear) {
+            synchronized (this) {
+                for (ActivityRecord a : mActivities.values()) {
+                    if (a.uid == uid && a.app.asBinder() == source.app.asBinder()
+                            && !"finishing".equals(a.state) && !"destroyed".equals(a.state)) {
+                        cleared.add(a);
+                    }
+                }
+            }
+        }
+        long ident = Binder.clearCallingIdentity();
+        try {
+            if (!clear) {
+                ClientTransaction pause = new ClientTransaction(source.app);
+                pause.addTransactionItem(new PauseActivityItem(source.token,
+                        false /* finished */, true /* userLeaving */, false /* dontReport */,
+                        false /* autoEnteringPip */));
+                source.app.scheduleTransaction(pause);
+            }
+            int top = intents.length - 1;
+            Intent launched = new Intent(intents[top]).setComponent(
+                    new ComponentName(targets[top].packageName, targets[top].name));
+            ActivityRecord r = launch(source.app, targets[top], source.pid, source.uid, launched,
+                    clear ? null : source, null, null, -1);
+            for (int i = 0; i < top; i++) {
+                r.below.addLast(new Pending(targets[i], new Intent(intents[i]).setComponent(
+                        new ComponentName(targets[i].packageName, targets[i].name))));
+            }
+            for (ActivityRecord a : cleared) {
+                destroy(a);
+            }
+        } catch (RemoteException e) {
+            Slog.w(TAG, "cannot start " + intents[intents.length - 1], e);
+            return ActivityManager.START_CANCELED;
+        } finally {
+            Binder.restoreCallingIdentity(ident);
+        }
+        return ActivityManager.START_SUCCESS;
+    }
+
+    /**
      * The calling app's activity a start comes from: {@code resultTo} when
      * it is one of the caller's, else the caller's resumed activity.
      */
@@ -226,6 +314,15 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * resumed again.
      */
     void finished(ActivityRecord r, int resultCode, Intent resultData) throws RemoteException {
+        Pending next = r.below.pollLast();
+        if (next != null) {
+            // The activity below was not created yet (startActivities): it
+            // is created now, with the rest of the stack below it.
+            ActivityRecord n = launch(r.app, next.info, r.pid, r.uid, next.intent, r.source,
+                    null, null, -1);
+            n.below.addAll(r.below);
+            return;
+        }
         ActivityRecord back = r.source;
         if (back == null || "finishing".equals(back.state) || "destroyed".equals(back.state)) {
             return;
@@ -356,9 +453,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * one its result goes to. A process attaching for a pending intent's
      * activity (ADR 0104) gets that intent through {@code intent}.
      */
-    void launch(IApplicationThread app, ActivityInfo info, int pid, int uid, Intent intent,
-            ActivityRecord source, ActivityRecord resultTo, String resultWho, int requestCode)
-            throws RemoteException {
+    ActivityRecord launch(IApplicationThread app, ActivityInfo info, int pid, int uid,
+            Intent intent, ActivityRecord source, ActivityRecord resultTo, String resultWho,
+            int requestCode) throws RemoteException {
         ComponentName cn = new ComponentName(info.packageName, info.name);
         ActivityRecord r = new ActivityRecord(cn, info, pid, uid, app);
         r.source = source;
@@ -398,6 +495,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 + (task != null ? " in a " + task.screenWidthDp + "x" + task.screenHeightDp
                         + " dp window" : " without a task window"));
         app.scheduleTransaction(t);
+        return r;
     }
 
     @Override

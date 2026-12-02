@@ -43,6 +43,13 @@ impl Pkg {
         // as sysd grants it.
         let exe = root.join("install").join("andruna-webview-probe.exe");
         std::fs::copy(env!("CARGO_BIN_EXE_andruna-webview-probe"), &exe).unwrap();
+        // The WebView2 loader beside it, as the installer ships it (the GNU
+        // builds open it there; build.rs puts it beside the probe).
+        let loader = std::path::Path::new(env!("CARGO_BIN_EXE_andruna-webview-probe"))
+            .with_file_name("WebView2Loader.dll");
+        if loader.is_file() {
+            std::fs::copy(&loader, root.join("install").join("WebView2Loader.dll")).unwrap();
+        }
         appcontainer::grant_runtime(&root.join("install")).unwrap();
         let name = format!("org.andruna.test.webview.{test}.p{}", std::process::id());
         let salt = Salt::generate().unwrap();

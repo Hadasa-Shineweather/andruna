@@ -17,10 +17,13 @@ import org.andruna.server.gen.UnsupportedIAppWidgetService;
  * Android answers when the launcher cannot pin. Apps that refresh their
  * widgets at start (todo lists, trackers) go on.
  *
- * <p>Implemented: getAppWidgetIds, updateAppWidgetIds,
- * partiallyUpdateAppWidgetIds, updateAppWidgetProvider,
- * notifyAppWidgetViewDataChanged, isRequestPinAppWidgetSupported,
- * requestPinAppWidget, hasBindAppWidgetPermission, isBoundWidgetPackage.
+ * <p>Implemented: getAppWidgetIds, getAppWidgetIdsForHost (none),
+ * getAppWidgetInfo and getAppWidgetOptions (no widget has the id),
+ * updateAppWidgetIds, partiallyUpdateAppWidgetIds, updateAppWidgetProvider,
+ * notifyAppWidgetViewDataChanged, getInstalledProvidersForProfile (no host
+ * lists providers), startListening (a host gets no widgets),
+ * stopListening, isRequestPinAppWidgetSupported, requestPinAppWidget,
+ * hasBindAppWidgetPermission, isBoundWidgetPackage (ADR 0122, ADR 0125).
  * Other methods:
  * Android's unsupported path.
  */
@@ -85,5 +88,38 @@ public final class AppWidgetService extends UnsupportedIAppWidgetService {
     @Override
     public boolean isBoundWidgetPackage(String packageName, int userId) {
         return false;
+    }
+
+    @Override
+    public int[] getAppWidgetIdsForHost(String callingPackage, int hostId) {
+        return new int[0];
+    }
+
+    @Override
+    public android.appwidget.AppWidgetProviderInfo getAppWidgetInfo(String callingPackage,
+            int appWidgetId) {
+        return null;
+    }
+
+    @Override
+    public android.os.Bundle getAppWidgetOptions(String callingPackage, int appWidgetId) {
+        return null;
+    }
+
+    @Override
+    public android.content.pm.ParceledListSlice getInstalledProvidersForProfile(int categoryFilter,
+            int profileId, String packageName) {
+        return new android.content.pm.ParceledListSlice<>(java.util.List.of());
+    }
+
+    @Override
+    public android.content.pm.ParceledListSlice startListening(
+            com.android.internal.appwidget.IAppWidgetHost host, String callingPackage,
+            int hostId, int[] appWidgetIds) {
+        return new android.content.pm.ParceledListSlice<>(java.util.List.of());
+    }
+
+    @Override
+    public void stopListening(String callingPackage, int hostId) {
     }
 }

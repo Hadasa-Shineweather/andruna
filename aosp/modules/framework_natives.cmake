@@ -138,7 +138,12 @@ if(EXISTS "${ANDRUNA_SYSTEM_ROOT}/lib64/libinput.so" AND EXISTS "${ANDRUNA_INPUT
     "android_view_MotionEvent.cpp"        register_android_view_MotionEvent
     "android_view_KeyCharacterMap.cpp"    register_android_view_KeyCharacterMap
     "android_view_InputDevice.cpp"        register_android_view_InputDevice
-    "android_view_VelocityTracker.cpp"    register_android_view_VelocityTracker)
+    "android_view_VelocityTracker.cpp"    register_android_view_VelocityTracker
+    # android.app.NativeActivity and the android.view.InputQueue it hands
+    # to native code (ADR 0113); the window from Andruna's view natives
+    # (aosp/guest/jni/native_activity_surface.cpp).
+    "android_view_InputQueue.cpp"         register_android_view_InputQueue
+    "android_app_NativeActivity.cpp"      register_android_app_NativeActivity)
 else()
   message(STATUS "input natives not built: no libinput.so in ${ANDRUNA_SYSTEM_ROOT}/lib64 or no ANDRUNA_INPUT_HEADERS (build stage input)")
 endif()
@@ -219,6 +224,7 @@ target_include_directories(libandroid_runtime_jni PRIVATE
   "${AOSP}/frameworks/native/libs/tracing_perfetto/include"
   "${AOSP}/frameworks/native/libs/graphicsenv/include"
   "${AOSP}/art/libnativeloader/include"
+  "${AOSP}/art/libnativebridge/include"
   "${AOSP}/frameworks/native/include"
   "${AOSP}/bionic/libc/platform"
   "${AOSP}/libnativehelper/header_only_include"
@@ -278,5 +284,9 @@ if(_input_jni)
   set_source_files_properties("${_jni}/android_view_MotionEvent.cpp" PROPERTIES
     COMPILE_OPTIONS "-idirafter;${_fw}/libs/hwui/apex/include;-DAMatrix_getContents=andruna_AMatrix_getContents")
   target_sources(libandroid_runtime_jni PRIVATE
-    "${CMAKE_CURRENT_LIST_DIR}/../guest/graphics/input_jni_matrix.cpp")
+    "${CMAKE_CURRENT_LIST_DIR}/../guest/graphics/input_jni_matrix.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../guest/jni/native_activity_surface.cpp")
+  # It makes an sp<ANativeWindow> of the window the view natives return.
+  set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/../guest/jni/native_activity_surface.cpp"
+    PROPERTIES COMPILE_OPTIONS "-UANDROID_UTILS_REF_BASE_DISABLE_IMPLICIT_CONSTRUCTION")
 endif()

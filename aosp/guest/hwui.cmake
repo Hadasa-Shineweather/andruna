@@ -14,8 +14,9 @@
 #                       libhwui.map.txt, ADR 0072, ADR 0076)
 #   libandroidfw.so     what the graphics JNI links (aosp/modules/libandroidfw.cmake)
 #   libandruna_view.so  Andruna's view natives (Surface, SurfaceControl,
-#                       BLASTBufferQueue) and libandroid.so, the NDK functions
-#                       the graphics JNI looks up (aosp/guest/view/view.cmake)
+#                       BLASTBufferQueue) (aosp/guest/view/view.cmake);
+#                       libandroid.so, which the graphics JNI looks up, is
+#                       built with the framework's natives (ADR 0113)
 #   hwui_scene          tests/hwui/hwui_scene.cpp: a RenderNode display list
 #                       drawn by HWUI's render thread with SkiaOpenGLPipeline,
 #                       linked with HWUI's objects as HWUI's own benchmark
@@ -139,7 +140,7 @@ target_link_libraries(hwui_so PRIVATE libhwui_objects libhwui_jni_objects
   binder_ndk_so)
 graphics_shared(hwui_so libhwui.so "${AOSP}/frameworks/base/libs/hwui/libhwui.map.txt")
 
-# --- libandruna_view.so, libandroid.so (docs/decisions/0085) --------------------------
+# --- libandruna_view.so (docs/decisions/0085) -----------------------------------------
 include("${CMAKE_CURRENT_LIST_DIR}/view/view.cmake")
 
 # --- libandruna_overlay.so ----------------------------------------------------------

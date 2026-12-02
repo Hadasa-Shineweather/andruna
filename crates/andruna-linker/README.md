@@ -25,10 +25,18 @@ calling convention (see `src/lib.rs` and `aosp/bionic/host_symbols.txt`).
   through the bridge `ld-android.so` (`aosp/bionic/ld_android_bridge.cpp`);
   without bionic a built-in static layout is used.
 - `dlopen`, `dlsym`, `dlvsym`, `dlclose`, `dladdr`, `dl_iterate_phdr`,
-  `android_dlopen_ext` (only `ANDROID_DLEXT_USE_NAMESPACE` with the
-  default namespace), as the `__loader_*` functions bionic's `libdl.so`
-  calls. The process has one namespace, exported as "default"; creating
-  or linking namespaces fails with a `dlerror` message.
+  `android_dlopen_ext` (only `ANDROID_DLEXT_USE_NAMESPACE`), as the
+  `__loader_*` functions bionic's `libdl.so` calls.
+- Linker namespaces with bionic's semantics (`namespace.rs`, ADR 0112):
+  `android_create_namespace` (isolated, shared, exempt list, anonymous),
+  `android_link_namespaces` by shared library name or for all libraries,
+  `android_init_anonymous_namespace`; a name resolves in the requesting
+  object's namespace, then through its links; `dlopen` loads in the
+  caller's namespace. Only "default" is exported
+  (`android_get_exported_namespace`).
+- Objects inside a zip archive, named `archive!/entry` (an APK's
+  `lib/<abi>` with `extractNativeLibs="false"`): stored, page aligned
+  entries, mapped from the archive (`archive.rs`).
 - Threads: `__andruna_clone_thread` (bionic's `__bionic_clone`) on Windows
   threads running on bionic's stacks; `CLONE_*SETTID`/`CLEARTID` semantics.
 - System calls (`__andruna_syscall`) run on the thread's Windows stack and
