@@ -41,6 +41,16 @@ jint Java_XltMain_viaVaList(JNIEnv* env, jclass cls, jint a) {
     return call_static_int(env, cls, mid, a, (int64_t)2, 1.5, 2.25, 1);
 }
 
+/* A variadic JNI call with more vector and integer arguments than
+ * registers, interleaved: they meet on the stack in argument order. */
+double Java_XltMain_manyArgs(JNIEnv* env, jclass cls) {
+    jmethodID mid = JNI_FN(env, JNI_GET_STATIC_METHOD_ID, GetStaticMethodIDFn)(env, cls, "weigh", "(DIDJDDIDDIDDJDFI)D");
+    if (!mid) return -1;
+    return JNI_FN(env, JNI_CALL_STATIC_DOUBLE_METHOD, CallStaticDoubleMethodFn)(
+        env, cls, mid, 1.5, 2, 3.25, (int64_t)4, 5.5, 6.75, 7, 8.125, 9.5, 10, 11.25, 12.5, (int64_t)13,
+        14.75, (double)15.5f, 16);
+}
+
 jint Java_XltMain_twice(JNIEnv* env, jclass cls, jint v) {
     (void)env;
     (void)cls;

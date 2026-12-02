@@ -648,6 +648,7 @@ impl Linker {
             o.image.base + o.image.size,
             &code,
         );
+        andruna_xlate::register_functions(&function_starts(o));
     }
 
     fn register_tls(&mut self, id: ObjectId) -> Result<()> {
@@ -1302,6 +1303,52 @@ impl RelKind {
     fn needs_symbol(self) -> bool {
         !matches!(self, RelKind::None | RelKind::Relative | RelKind::IRelative)
     }
+}
+
+/// The function entry points of an object: its defined `STT_FUNC` dynamic
+/// symbols and the starts of the functions in `.eh_frame_hdr`'s table (kept
+/// in stripped libraries, which have no other record of static functions).
+fn function_starts(o: &Object) -> Vec<u64> {
+    let mut v = Vec::new();
+    for i in 1..o.nsyms {
+        if let Ok(s) = o.sym(i)
+            && s.is_defined()
+            && s.kind() == STT_FUNC
+        {
+            v.push(o.addr(s.st_value));
+        }
+    }
+    if let Some(p) = o.headers.find(PT_GNU_EH_FRAME)
+        && let Ok(hdr) = o.bytes(p.p_vaddr, p.p_memsz)
+    {
+        let base = o.addr(p.p_vaddr);
+        v.extend(eh_frame_hdr_starts(hdr, base));
+    }
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+/// The initial locations of `.eh_frame_hdr`'s binary search table, for
+/// the encoding linkers write (`eh_frame_ptr` 4 bytes, `fde_count` udata4,
+/// table datarel sdata4); other encodings give nothing.
+fn eh_frame_hdr_starts(hdr: &[u8], base: u64) -> Vec<u64> {
+    const UDATA4: u8 = 0x03;
+    const DATAREL_SDATA4: u8 = 0x3b;
+    if hdr.len() < 12 || hdr[0] != 1 || hdr[2] != UDATA4 || hdr[3] != DATAREL_SDATA4 {
+        return Vec::new();
+    }
+    if !matches!(hdr[1] & 0x0f, 0x03 | 0x0b) {
+        return Vec::new();
+    }
+    let count = u32::from_le_bytes(hdr[8..12].try_into().expect("4 bytes")) as usize;
+    let table = &hdr[12..];
+    (0..count.min(table.len() / 8))
+        .map(|i| {
+            let loc = i32::from_le_bytes(table[i * 8..i * 8 + 4].try_into().expect("4 bytes"));
+            base.wrapping_add_signed(i64::from(loc))
+        })
+        .collect()
 }
 
 fn read_table<T: Copy>(o: &Object, a: u64, sz: u64) -> Result<Vec<T>> {

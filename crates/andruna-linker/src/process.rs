@@ -103,6 +103,8 @@ pub fn exit_process(code: i32) -> ! {
     use std::io::Write as _;
     // Shared file mappings that are copies go back to their files.
     andruna_lx::mem::sync_all();
+    // What the arm64 translator learned goes to its cache (ADR 0118).
+    andruna_xlate::flush_cache();
     if let Some(hook) = EXIT_HOOK.get() {
         hook(code & 0xff);
     }

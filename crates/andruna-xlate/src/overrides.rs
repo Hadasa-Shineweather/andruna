@@ -84,7 +84,17 @@ const BY_NAME: &[(&str, Handler)] = &[
 ];
 
 /// Host functions the translator calls itself.
+/// `dladdr`: takes a code address to look up, not a callback, so it gets
+/// the guest address, never an entry stub (0: not resolved).
+static DLADDR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// True when host function `f` takes code addresses as addresses.
+pub fn keeps_addresses(f: u64) -> bool {
+    f == DLADDR.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 const CALLED: &[&str] = &[
+    "dladdr",
     "__loader_dlsym",
     "__loader_dlvsym",
     "sigprocmask",
@@ -109,6 +119,9 @@ static TABLE: RwLock<Option<Table>> = RwLock::new(None);
 
 /// Rebuilds the table from the host symbols the loader resolved.
 pub fn rebuild() {
+    if let Some(a) = registry::host_symbol("dladdr") {
+        DLADDR.store(a, std::sync::atomic::Ordering::Relaxed);
+    }
     let mut t = HashMap::new();
     for (name, h) in BY_NAME {
         if let Some(a) = registry::host_symbol(name) {
