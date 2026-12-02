@@ -56,6 +56,15 @@ INTERFACES = [
     "android.os.storage.IStorageManager",
     "android.net.IConnectivityManager",
     "android.content.pm.IShortcutService",
+    "android.app.admin.IDevicePolicyManager",
+    "com.android.internal.appwidget.IAppWidgetService",
+    "android.location.ILocationManager",
+    "android.app.ISearchManager",
+    "android.app.IWallpaperManager",
+    "android.content.pm.ILauncherApps",
+    "android.os.IPowerManager",
+    "android.os.IThermalService",
+    "android.os.IDeviceIdleController",
     "android.app.job.IJobScheduler",
     "android.content.IClipboard",
     "android.app.IUriGrantsManager",
@@ -189,7 +198,10 @@ def main():
         if not classes_jar.is_file():
             sys.exit(f"missing {classes_jar}; run aosp/framework/build.py, "
                      "cargo xtask fetch-guest --stage framework-java, or use --check-sources")
-        framework_classes = gen_unsupported.Classes([classes_jar])
+        # The framework modules' jars too (ILocationManager is in
+        # framework-location).
+        framework_classes = gen_unsupported.Classes(
+            [classes_jar] + sorted(fw.glob("framework-*-classes.jar")))
         for i in INTERFACES:
             gen_unsupported.generate(framework_classes, gen, i)
     sources = sorted((HERE / "src").rglob("*.java")) + sorted(gen.rglob("*.java"))

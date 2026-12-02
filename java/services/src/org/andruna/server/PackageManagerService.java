@@ -125,4 +125,26 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
         // rule 3): see SystemFeatures.
         return SystemFeatures.has(name, version);
     }
+
+    @Override
+    public android.content.pm.ParceledListSlice queryIntentServices(Intent intent,
+            String resolvedType, long flags, int userId) {
+        return new android.content.pm.ParceledListSlice<>(
+                mPackages.query(intent, resolvedType, (int) flags, true, false));
+    }
+
+    @Override
+    public ResolveInfo resolveService(Intent intent, String resolvedType, long flags,
+            int userId) {
+        List<ResolveInfo> r = mPackages.query(intent, resolvedType, (int) flags, true, false);
+        return r.isEmpty() ? null : r.get(0);
+    }
+
+    @Override
+    public android.content.pm.ParceledListSlice queryIntentActivities(Intent intent,
+            String resolvedType, long flags, int userId) {
+        boolean defaultOnly = (flags & android.content.pm.PackageManager.MATCH_DEFAULT_ONLY) != 0;
+        return new android.content.pm.ParceledListSlice<>(
+                mPackages.query(intent, resolvedType, (int) flags, false, defaultOnly));
+    }
 }

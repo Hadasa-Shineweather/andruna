@@ -46,6 +46,15 @@ public final class SystemServer {
         ShortcutService shortcuts = new ShortcutService(packages);
         control.addPackageListener(shortcuts::forgetPackage);
         s.put(ShortcutService.NAME, shortcuts);
+        s.put(DevicePolicyManagerService.NAME, new DevicePolicyManagerService());
+        s.put(AppWidgetService.NAME, new AppWidgetService());
+        s.put(LocationManagerService.NAME, new LocationManagerService());
+        s.put(SearchManagerService.NAME, new SearchManagerService());
+        s.put(WallpaperManagerService.NAME, new WallpaperManagerService());
+        s.put(LauncherAppsService.NAME, new LauncherAppsService(control, packages));
+        s.put(PowerManagerService.NAME, new PowerManagerService());
+        s.put(ThermalManagerService.NAME, new ThermalManagerService());
+        s.put(DeviceIdleControllerService.NAME, new DeviceIdleControllerService());
         s.put(DisplayManagerService.NAME, new DisplayManagerService(control));
         s.put(WindowManagerService.NAME, new WindowManagerService(display, control));
         s.put(InputMethodManagerService.NAME, new InputMethodManagerService());

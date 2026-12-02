@@ -2543,7 +2543,7 @@ mod tests {
     #[test]
     fn the_apps_file_follows_its_rules() {
         let m = manifest();
-        assert!((10..=15).contains(&m.apps.len()), "{} apps", m.apps.len());
+        assert!((40..=60).contains(&m.apps.len()), "{} apps", m.apps.len());
         for a in &m.apps {
             assert!(a.abis.is_empty(), "{}: native code", a.package);
         }
