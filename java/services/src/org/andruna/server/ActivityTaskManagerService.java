@@ -82,6 +82,12 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         public final int uid;
         public final IApplicationThread app;
         public String state = "launching";
+        /**
+         * Its launch transaction was scheduled. Configuration changes go
+         * only to launched activities, as on Android: one that arrives
+         * before is caught up after the launch. Guarded by the record.
+         */
+        boolean launched;
         /** What the activity has: its process's global configuration and its override. */
         Configuration global;
         Configuration override;
@@ -494,7 +500,25 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         Slog.i(TAG, "launching " + cn.flattenToShortString() + " in pid " + pid
                 + (task != null ? " in a " + task.screenWidthDp + "x" + task.screenHeightDp
                         + " dp window" : " without a task window"));
-        app.scheduleTransaction(t);
+        // The launch goes out before any configuration change of this
+        // activity (deliver holds the same monitor): a change that came in
+        // while the launch was prepared would otherwise reach the app before
+        // it has the activity.
+        synchronized (r) {
+            app.scheduleTransaction(t);
+            r.launched = true;
+        }
+        // A window configuration that arrived after the one the launch
+        // carries (sysd sends a second one right after its answer, or the
+        // window resized while the app started) was skipped by onTaskConfig.
+        if (task != null) {
+            TaskConfig latest = mControl.taskConfig(info.packageName);
+            if (latest != null && latest != task) {
+                deliver(r, DisplayManagerService.configuration(
+                        mControl.displayFor(info.packageName)), latest.overrideConfiguration(),
+                        latest);
+            }
+        }
         return r;
     }
 
@@ -531,8 +555,21 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
     }
 
-    /** Brings {@code r} to its window's new configuration. */
+    /**
+     * Brings {@code r} to its window's new configuration; nothing before its
+     * launch transaction went out (the launch catches up).
+     */
     private void deliver(ActivityRecord r, Configuration global, Configuration override,
+            TaskConfig task) {
+        synchronized (r) {
+            if (!r.launched) {
+                return;
+            }
+            deliverLaunched(r, global, override, task);
+        }
+    }
+
+    private void deliverLaunched(ActivityRecord r, Configuration global, Configuration override,
             TaskConfig task) {
         Configuration last;
         Configuration processLast;
