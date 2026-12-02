@@ -3,9 +3,9 @@
 //! Android.
 //!
 //! [`RUNTIME`] lists the permissions Andruna asks the user for; a
-//! permission group joins by adding its rows (the microphone now,
-//! location next). Every other permission an app requests is granted at
-//! install, as before. An app targeting an API level below 23 holds its
+//! permission group joins by adding its rows (the microphone; nearby
+//! devices and location for Bluetooth, ADR 0135). Every other permission
+//! an app requests is granted at install, as before. An app targeting an API level below 23 holds its
 //! runtime permissions from install, as on Android; sysd still asks the
 //! user before the first use of what it brokers (the microphone), and
 //! keeps that answer in the same [`RuntimeState`].
@@ -37,11 +37,40 @@ pub struct RuntimePermission {
 }
 
 /// The runtime permissions Andruna asks for.
-pub const RUNTIME: &[RuntimePermission] = &[RuntimePermission {
-    name: "android.permission.RECORD_AUDIO",
-    group: "android.permission-group.MICROPHONE",
-    one_time: true,
-}];
+pub const RUNTIME: &[RuntimePermission] = &[
+    RuntimePermission {
+        name: "android.permission.RECORD_AUDIO",
+        group: "android.permission-group.MICROPHONE",
+        one_time: true,
+    },
+    // Bluetooth (ADR 0135): nearby devices, from API 31.
+    RuntimePermission {
+        name: "android.permission.BLUETOOTH_SCAN",
+        group: "android.permission-group.NEARBY_DEVICES",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.BLUETOOTH_CONNECT",
+        group: "android.permission-group.NEARBY_DEVICES",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.BLUETOOTH_ADVERTISE",
+        group: "android.permission-group.NEARBY_DEVICES",
+        one_time: false,
+    },
+    // Location: what Bluetooth scanning needs before API 31 (ADR 0135).
+    RuntimePermission {
+        name: "android.permission.ACCESS_FINE_LOCATION",
+        group: "android.permission-group.LOCATION",
+        one_time: true,
+    },
+    RuntimePermission {
+        name: "android.permission.ACCESS_COARSE_LOCATION",
+        group: "android.permission-group.LOCATION",
+        one_time: true,
+    },
+];
 
 /// The runtime permission named `name`, if it is one.
 pub fn runtime(name: &str) -> Option<&'static RuntimePermission> {

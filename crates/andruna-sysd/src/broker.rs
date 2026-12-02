@@ -61,6 +61,8 @@ pub struct Broker {
     documents: Arc<Documents>,
     keystore: Option<Arc<KeystoreService>>,
     permissions: Option<PermissionHandler>,
+    /// The Bluetooth service of the channel being served (ADR 0135).
+    bluetooth: Mutex<Option<Arc<andruna_bluetooth::service::Service>>>,
 }
 
 /// Answers `requestPermissions` for a package: whether each permission is
@@ -106,6 +108,7 @@ impl Broker {
             documents,
             keystore: None,
             permissions: None,
+            bluetooth: Mutex::new(None),
         }
     }
 
@@ -139,7 +142,8 @@ impl Broker {
             | Call::DocPersist { caller, .. }
             | Call::DocPersisted { caller }
             | Call::Keystore { caller, .. }
-            | Call::PermissionRequest { caller, .. } => caller,
+            | Call::PermissionRequest { caller, .. }
+            | Call::Bluetooth { caller, .. } => caller,
         }
     }
 
@@ -254,6 +258,17 @@ impl Broker {
                 Some(h) => Reply::PermissionResults(h(&caller.package, &permissions)),
                 None => Reply::error(ErrorCode::Unsupported, "no permission service"),
             },
+            Call::Bluetooth { caller: _, request } => {
+                let bt = self
+                    .bluetooth
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                match bt {
+                    Some(bt) => Reply::Bluetooth(bt.handle(&request)),
+                    None => Reply::error(ErrorCode::Unsupported, "no Bluetooth service"),
+                }
+            }
             Call::Keystore { caller, request } => match &self.keystore {
                 Some(k) => Reply::Keystore(k.handle(&caller.package, &request)),
                 None => Reply::error(ErrorCode::Unsupported, "no keystore in this sysd"),
@@ -276,6 +291,13 @@ impl Broker {
         self.clipboard.set_notice_sink(Box::new(move |callers| {
             s2.send(0, &Message::Notice(Notice::ClipChanged { callers }));
         }));
+        // The radio for this system server; its scans and connections end
+        // with the channel.
+        let s3 = sender.clone();
+        let bt = andruna_bluetooth::service::Service::new(move |event| {
+            s3.send(0, &Message::Notice(Notice::Bluetooth(event)));
+        });
+        *self.bluetooth.lock().unwrap_or_else(|e| e.into_inner()) = Some(bt);
         let me = self.clone();
         let peer = Arc::new(peer);
         thread::Builder::new().name("broker".into()).spawn(move || {
@@ -316,6 +338,14 @@ impl Broker {
                         }
                     }
                 }
+            }
+            if let Some(bt) = me
+                .bluetooth
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                bt.reset();
             }
             info!("broker_closed");
         })

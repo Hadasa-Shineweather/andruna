@@ -1,0 +1,279 @@
+package org.andruna.server;
+
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothProfile;
+import android.bluetooth.BluetoothStatusCodes;
+import android.bluetooth.IBluetooth;
+import android.content.AttributionSource;
+import android.os.Binder;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.ParcelUuid;
+import android.os.RemoteException;
+
+import org.andruna.server.gen.UnsupportedIBluetooth;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * The adapter's service (IBluetooth, ADR 0135), which {@code
+ * bluetooth_manager} hands to {@code BluetoothAdapter}: the devices paired
+ * with Windows, their names, types and classes, and the LE scanner and GATT
+ * client services.
+ *
+ * <p>Not supported, answered as by an adapter without them: classic
+ * discovery ({@code startDiscovery} false), bonding from an app ({@code
+ * createBond} false; pairing is Windows'), profiles (A2DP, headset and the
+ * others: Windows uses the devices itself), LE advertising, RFCOMM and
+ * L2CAP sockets (docs/plan/quality-debt.md).
+ */
+public final class BluetoothAdapterService extends UnsupportedIBluetooth {
+    static final String NAME = "bluetooth";
+
+    private final BluetoothRadio mRadio;
+    private final BluetoothScanService mScan;
+    private final BluetoothGattClientService mGatt;
+    private final Coverage mCoverage;
+
+    public BluetoothAdapterService(BluetoothRadio radio, BluetoothScanService scan,
+            BluetoothGattClientService gatt) {
+        mRadio = radio;
+        mScan = scan;
+        mGatt = gatt;
+        mCoverage = new Coverage(NAME, getClass(), IBluetooth.Stub.class);
+    }
+
+    public Coverage coverage() {
+        return mCoverage;
+    }
+
+    @Override
+    public boolean onTransact(int code, Parcel data, Parcel reply, int flags)
+            throws RemoteException {
+        if (mCoverage.unsupported(code)) {
+            return false;
+        }
+        return super.onTransact(code, data, reply, flags);
+    }
+
+    /** The devices paired with Windows (empty when sysd cannot say). */
+    private List<BluetoothWire.Bonded> bonded() {
+        int uid = Binder.getCallingUid();
+        BluetoothWire.Response r = mRadio.ask(uid, mRadio.packageOf(uid),
+                BluetoothWire.OP_BONDED, BluetoothWire.bonded());
+        return r.status == 0 && r.bonded != null ? r.bonded : Collections.emptyList();
+    }
+
+    private BluetoothWire.Bonded bondedOf(BluetoothDevice device) {
+        if (device == null) {
+            return null;
+        }
+        long a = BluetoothWire.parseAddress(device.getAddress());
+        for (BluetoothWire.Bonded b : bonded()) {
+            if (b.address == a) {
+                return b;
+            }
+        }
+        return null;
+    }
+
+    @Override
+    public List<BluetoothDevice> getBondedDevices(AttributionSource source) {
+        mRadio.enforceConnect("getBondedDevices");
+        List<BluetoothDevice> out = new ArrayList<>();
+        for (BluetoothWire.Bonded b : bonded()) {
+            out.add(BluetoothRadio.device(b.address, false));
+        }
+        return out;
+    }
+
+    @Override
+    public int getBondState(BluetoothDevice device, AttributionSource source) {
+        mRadio.enforceConnect("getBondState");
+        return bondedOf(device) != null ? BluetoothDevice.BOND_BONDED : BluetoothDevice.BOND_NONE;
+    }
+
+    @Override
+    public String getRemoteName(BluetoothDevice device, AttributionSource source) {
+        mRadio.enforceConnect("getRemoteName");
+        BluetoothWire.Bonded b = bondedOf(device);
+        return b != null ? b.name : null;
+    }
+
+    @Override
+    public String getRemoteAlias(BluetoothDevice device, AttributionSource source) {
+        return getRemoteName(device, source);
+    }
+
+    @Override
+    public int getRemoteType(BluetoothDevice device, AttributionSource source) {
+        mRadio.enforceConnect("getRemoteType");
+        BluetoothWire.Bonded b = bondedOf(device);
+        if (b == null) {
+            // Seen in a scan: an LE device.
+            return mScan.seen(device) ? BluetoothDevice.DEVICE_TYPE_LE
+                    : BluetoothDevice.DEVICE_TYPE_UNKNOWN;
+        }
+        return b.lowEnergy ? BluetoothDevice.DEVICE_TYPE_LE : BluetoothDevice.DEVICE_TYPE_CLASSIC;
+    }
+
+    @Override
+    public int getRemoteClass(BluetoothDevice device, AttributionSource source) {
+        mRadio.enforceConnect("getRemoteClass");
+        BluetoothWire.Bonded b = bondedOf(device);
+        return b != null ? b.classOfDevice : 0;
+    }
+
+    @Override
+    public List<ParcelUuid> getRemoteUuids(BluetoothDevice device, AttributionSource source) {
+        mRadio.enforceConnect("getRemoteUuids");
+        return new ArrayList<>();
+    }
+
+    @Override
+    public List<ParcelUuid> getUuids(AttributionSource source) {
+        mRadio.enforceConnect("getUuids");
+        return new ArrayList<>();
+    }
+
+    @Override
+    public int getConnectionState(BluetoothDevice device, AttributionSource source) {
+        mRadio.enforceConnect("getConnectionState");
+        BluetoothWire.Bonded b = bondedOf(device);
+        // BluetoothDevice's CONNECTION_STATE_* bits: 0 none, 1 connected.
+        return (b != null && b.connected) || mGatt.connectedTo(device) ? 1 : 0;
+    }
+
+    @Override
+    public boolean isConnected(BluetoothDevice device, AttributionSource source, int transport) {
+        return getConnectionState(device, source) != 0;
+    }
+
+    @Override
+    public int getScanMode(AttributionSource source) {
+        mRadio.enforceScan("getScanMode");
+        return BluetoothAdapter.SCAN_MODE_CONNECTABLE;
+    }
+
+    @Override
+    public boolean startDiscovery(AttributionSource source) {
+        mRadio.enforceScan("startDiscovery");
+        return false;
+    }
+
+    @Override
+    public boolean cancelDiscovery(AttributionSource source) {
+        mRadio.enforceScan("cancelDiscovery");
+        return true;
+    }
+
+    @Override
+    public boolean isDiscovering(AttributionSource source) {
+        mRadio.enforceScan("isDiscovering");
+        return false;
+    }
+
+    @Override
+    public int getAdapterConnectionState() {
+        return BluetoothAdapter.STATE_DISCONNECTED;
+    }
+
+    @Override
+    public int getProfileConnectionState(int profile, AttributionSource source) {
+        return BluetoothProfile.STATE_DISCONNECTED;
+    }
+
+    @Override
+    public boolean createBond(BluetoothDevice device, int transport, AttributionSource source) {
+        mRadio.enforceConnect("createBond");
+        return false;
+    }
+
+    @Override
+    public int[] getSupportedProfiles(AttributionSource source) {
+        return new int[0];
+    }
+
+    @Override
+    public int getBatteryLevel(BluetoothDevice device, AttributionSource source) {
+        return BluetoothDevice.BATTERY_LEVEL_UNKNOWN;
+    }
+
+    @Override
+    public int getMaxConnectedAudioDevices(AttributionSource source) {
+        return 1;
+    }
+
+    @Override
+    public List<BluetoothDevice> getMostRecentlyConnectedDevices(AttributionSource source) {
+        return new ArrayList<>();
+    }
+
+    @Override
+    public List<BluetoothDevice> getActiveDevices(int profile, AttributionSource source) {
+        return new ArrayList<>();
+    }
+
+    @Override
+    public boolean isMultiAdvertisementSupported() {
+        return false;
+    }
+
+    @Override
+    public boolean isOffloadedFilteringSupported() {
+        return false;
+    }
+
+    @Override
+    public boolean isOffloadedScanBatchingSupported() {
+        return false;
+    }
+
+    @Override
+    public boolean isLe2MPhySupported() {
+        return false;
+    }
+
+    @Override
+    public boolean isLeCodedPhySupported() {
+        return false;
+    }
+
+    @Override
+    public boolean isLeExtendedAdvertisingSupported() {
+        return false;
+    }
+
+    @Override
+    public boolean isLePeriodicAdvertisingSupported() {
+        return false;
+    }
+
+    @Override
+    public boolean isLeAudioSupported() {
+        return false;
+    }
+
+    @Override
+    public int getLeMaximumAdvertisingDataLength() {
+        return 31;
+    }
+
+    @Override
+    public int isDistanceMeasurementSupported(AttributionSource source) {
+        return BluetoothStatusCodes.FEATURE_NOT_SUPPORTED;
+    }
+
+    @Override
+    public IBinder getBluetoothGatt() {
+        return mGatt;
+    }
+
+    @Override
+    public IBinder getBluetoothScan() {
+        return mScan;
+    }
+}

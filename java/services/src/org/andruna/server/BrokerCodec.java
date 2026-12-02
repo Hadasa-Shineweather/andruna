@@ -50,6 +50,8 @@ public final class BrokerCodec {
     public static final int KEYSTORE = 0x0320;
     /** {@code requestPermissions}: the permissions to ask the user for (ADR 0134). */
     public static final int PERM_REQUEST = 0x0330;
+    /** A Bluetooth request (andruna-bluetooth's wire format) for the caller (ADR 0135). */
+    public static final int BLUETOOTH = 0x0340;
     public static final int DONE = 0x0381;
     public static final int CLIP = 0x0382;
     public static final int HAS = 0x0384;
@@ -60,8 +62,12 @@ public final class BrokerCodec {
     public static final int KEYSTORE_REPLY = 0x0388;
     /** Whether each requested permission is granted. */
     public static final int PERM_RESULTS = 0x0389;
+    /** The Bluetooth response bytes. */
+    public static final int BLUETOOTH_REPLY = 0x038A;
     public static final int ERROR = 0x03FF;
     public static final int CLIP_CHANGED = 0x03C0;
+    /** A Bluetooth event (advertisement, connection, value, adapter state). */
+    public static final int BLUETOOTH_EVENT = 0x03C1;
 
     // Picker actions.
     public static final int PICK_OPEN = 1;
@@ -303,7 +309,8 @@ public final class BrokerCodec {
             case DOC_CREATE -> w.caller(m.caller).str(m.uri).str(m.mimeType).str(m.name);
             case DOC_PERSIST -> w.caller(m.caller).str(m.uri).bool(m.flag);
             case KEYSTORE -> w.caller(m.caller).bytes(m.data);
-            case KEYSTORE_REPLY -> w.bytes(m.data);
+            case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT -> w.bytes(m.data);
+            case BLUETOOTH -> w.caller(m.caller).bytes(m.data);
             case PERM_REQUEST -> w.caller(m.caller).strs(m.permissions);
             case PERM_RESULTS -> {
                 w.u32(m.results.length);
@@ -517,7 +524,11 @@ public final class BrokerCodec {
                 m.caller = r.caller();
                 m.data = r.bytes();
             }
-            case KEYSTORE_REPLY -> m.data = r.bytes();
+            case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT -> m.data = r.bytes();
+            case BLUETOOTH -> {
+                m.caller = r.caller();
+                m.data = r.bytes();
+            }
             case PERM_REQUEST -> {
                 m.caller = r.caller();
                 m.permissions = r.strs();

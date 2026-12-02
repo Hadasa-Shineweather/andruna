@@ -14,6 +14,7 @@
 //! network <none|local|internet> <metered|unmetered> <roaming|home> <wifi|ethernet|other|->
 //! power <ac|battery|unknown> <percent|-> <saver|normal>   the PC's power state (ADR 0123)
 //! wifi <absent|disconnected|connected> <ipv4|->     the PC's Wi-Fi adapter (ADR 0124)
+//! bluetooth <absent|off|on> <le|-> <classic|->       the PC's Bluetooth radio (ADR 0135)
 //! package <name> <uid> <permission,...|->             a package and its granted permissions
 //! launch <seq> <package> <uid> <activity|->           before the app's process starts
 //! broker <handle>                                     the broker channel's end (ADR 0073, ADR 0089)
@@ -683,6 +684,19 @@ pub fn display_line(width: u32, height: u32, dpi: u32, hz: u32) -> String {
     format!("display {width} {height} {dpi} {hz}\n")
 }
 
+/// The control line describing the PC's Bluetooth radio (ADR 0135).
+pub fn bluetooth_line(a: Option<&andruna_bluetooth::Adapter>) -> String {
+    match a {
+        None => "bluetooth absent - -\n".to_string(),
+        Some(a) => format!(
+            "bluetooth {} {} {}\n",
+            if a.on { "on" } else { "off" },
+            if a.low_energy { "le" } else { "-" },
+            if a.classic { "classic" } else { "-" }
+        ),
+    }
+}
+
 /// The control line describing the PC's network (ADR 0095).
 pub fn network_line(n: &crate::sys::NetworkState) -> String {
     format!(
@@ -937,6 +951,12 @@ impl SystemServer {
         let wifi = crate::wifi::state();
         crate::info!("wifi", link = format!("{:?}", wifi.link).to_lowercase());
         s.send(&crate::wifi::line(&wifi))?;
+        let bt = andruna_bluetooth::adapter().ok().flatten();
+        crate::info!(
+            "bluetooth",
+            state = bluetooth_line(bt.as_ref()).trim_end()
+        );
+        s.send(&bluetooth_line(bt.as_ref()))?;
         Ok(s)
     }
 
