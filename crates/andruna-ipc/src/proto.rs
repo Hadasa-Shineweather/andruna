@@ -54,6 +54,7 @@ mod kind {
     pub const LIST_PACKAGES: u16 = 0x0005;
     /// Defined with the package manager messages (same body there).
     pub const START_ACTIVITY: u16 = 0x000A;
+    pub const CLEAR_PACKAGE_DATA: u16 = 0x000B;
 
     // 0x0010..=0x001F (responses 0x8010..=0x801F): events, crash reports,
     // diagnostics. See proto/events.rs.
@@ -91,6 +92,7 @@ mod kind {
     pub const INSTALLED: u16 = 0x8007;
     pub const UNINSTALLED: u16 = 0x8008;
     pub const PACKAGE_INFOS: u16 = 0x8009;
+    pub const DATA_CLEARED: u16 = 0x800B;
     pub const DIALOGS: u16 = 0x8020;
     pub const DIALOG_SHOWN_NOTED: u16 = 0x8021;
     pub const DIALOG_FINISHED: u16 = 0x8022;
@@ -229,7 +231,8 @@ pub enum Request {
     /// only the compile step failed, see [`CompileStatus`]).
     InstallPackage { paths: Vec<String> },
     /// Removes a package, its shortcuts and its compiled code, and its data
-    /// unless `keep_data`; answered with [`Response::Uninstalled`].
+    /// unless `keep_data`; a running app is stopped first, as Android does.
+    /// Answered with [`Response::Uninstalled`].
     UninstallPackage { package: String, keep_data: bool },
     /// The installed packages with their details; answered with
     /// [`Response::PackageInfos`].
@@ -270,6 +273,13 @@ pub enum Request {
     /// either fully qualified or starting with `.`); answered with
     /// [`Response::Started`].
     StartActivity { package: String, activity: String },
+    /// Clears a package's data, as Android's "Clear storage" and "Clear
+    /// cache" do. `cache_only`: the contents of its cache directories
+    /// (`cache`, `code_cache`); the app may keep running. Otherwise all of
+    /// its data: the app is stopped first, then its data directory is
+    /// emptied, its keystore keys deleted and its URI grants revoked.
+    /// Answered with [`Response::DataCleared`].
+    ClearPackageData { package: String, cache_only: bool },
     /// From the manager: the next system dialog to show, and the dialogs
     /// it holds that were cancelled (their requester gave up); answered
     /// with [`Response::Dialogs`] as soon as there is either, or empty
@@ -363,6 +373,11 @@ pub enum Response {
     PackageDetails(PackageDetails),
     Installed(InstallOutcome),
     Uninstalled,
+    /// The answer to [`Request::ClearPackageData`]: how many bytes of
+    /// files were deleted.
+    DataCleared {
+        freed_bytes: u64,
+    },
     PackageInfos {
         /// Sorted by package name.
         packages: Vec<PackageInfo>,
@@ -805,6 +820,15 @@ impl Request {
                 w.str(activity);
                 w
             }
+            Self::ClearPackageData {
+                package,
+                cache_only,
+            } => {
+                let mut w = Writer::new(kind::CLEAR_PACKAGE_DATA, id);
+                w.str(package);
+                w.u8(u8::from(*cache_only));
+                w
+            }
             Self::WaitDialog { locale, timeout_ms } => {
                 let mut w = Writer::new(kind::WAIT_DIALOG, id);
                 w.str(locale);
@@ -881,6 +905,10 @@ impl Request {
             kind::START_ACTIVITY => Self::StartActivity {
                 package: r.str()?,
                 activity: r.str()?,
+            },
+            kind::CLEAR_PACKAGE_DATA => Self::ClearPackageData {
+                package: r.str()?,
+                cache_only: r.bool()?,
             },
             kind::WAIT_DIALOG => Self::WaitDialog {
                 locale: r.str()?,
@@ -1011,6 +1039,11 @@ impl Response {
                 w
             }
             Self::Uninstalled => Writer::new(kind::UNINSTALLED, id),
+            Self::DataCleared { freed_bytes } => {
+                let mut w = Writer::new(kind::DATA_CLEARED, id);
+                w.u64(*freed_bytes);
+                w
+            }
             Self::PackageInfos { packages } => {
                 let mut w = Writer::new(kind::PACKAGE_INFOS, id);
                 w.u32(packages.len() as u32);
@@ -1141,6 +1174,9 @@ impl Response {
                 shortcuts: r.u32()?,
             }),
             kind::UNINSTALLED => Self::Uninstalled,
+            kind::DATA_CLEARED => Self::DataCleared {
+                freed_bytes: r.u64()?,
+            },
             kind::PACKAGE_INFOS => {
                 // An entry is at least 7 strings, 3 u64 and a u32 count.
                 let n = r.count(7 * 2 + 3 * 8 + 4)?;
@@ -1294,6 +1330,10 @@ mod tests {
             Request::StartActivity {
                 package: "a.b".into(),
                 activity: "a.b.Main".into(),
+            },
+            Request::ClearPackageData {
+                package: "a.b".into(),
+                cache_only: true,
             },
         ];
         for r in reqs {

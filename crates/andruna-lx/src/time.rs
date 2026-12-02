@@ -228,11 +228,16 @@ mod tests {
         ] {
             let a = clock_gettime(clk).unwrap();
             assert!(a.has_valid_nsec());
-            nanosleep(&Timespec {
-                tv_sec: 0,
-                tv_nsec: 20_000_000,
-            })
-            .unwrap();
+            // A process signal of a signal test running in parallel may
+            // interrupt the sleep (EINTR, as on Linux): sleep again until
+            // 20 ms have passed.
+            let t = std::time::Instant::now();
+            while t.elapsed() < std::time::Duration::from_millis(20) {
+                let _ = nanosleep(&Timespec {
+                    tv_sec: 0,
+                    tv_nsec: 20_000_000,
+                });
+            }
             let b = clock_gettime(clk).unwrap();
             assert!(b.as_nanos() > a.as_nanos(), "clock {clk}");
         }
@@ -359,11 +364,17 @@ mod tests {
 
     #[test]
     fn cpu_clocks() {
+        // Spins until the thread itself has used `ms` of CPU time (not wall
+        // time: under load a thread may get little CPU in 60 ms, and
+        // Windows counts thread time in scheduler ticks), at most 10 s.
         let busy = |ms: u128| {
-            let s = std::time::Instant::now();
+            let cpu = || clock_gettime(CLOCK_THREAD_CPUTIME_ID).unwrap().as_nanos();
+            let (s, c0) = (std::time::Instant::now(), cpu());
             let mut x = 0u64;
-            while s.elapsed().as_millis() < ms {
-                x = std::hint::black_box(x.wrapping_add(1));
+            while cpu() - c0 < ms as i128 * 1_000_000 && s.elapsed().as_secs() < 10 {
+                for _ in 0..10_000 {
+                    x = std::hint::black_box(x.wrapping_add(1));
+                }
             }
         };
         let t0 = clock_gettime(CLOCK_THREAD_CPUTIME_ID).unwrap().as_nanos();

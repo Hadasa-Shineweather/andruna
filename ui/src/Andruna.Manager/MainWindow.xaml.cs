@@ -47,6 +47,7 @@ public sealed partial class MainWindow : Window
 
 #if DEBUG
         DebugSnapshot.ScheduleIfRequested(Root);
+        DebugSnapshot.WatchIfRequested(Root);
 #endif
     }
 

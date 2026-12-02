@@ -27,11 +27,14 @@ does not answer, the pages say so instead of showing an empty list.
   you how to pin it: Windows lets only you pin apps.
 - **Permissions**: what the app asks for.
 - **Storage**: the size of the app and of its data, and when it was
-  installed.
+  installed. **Clear cache** deletes the app's temporary files.
+  **Clear data** closes the app and deletes all of its data: files,
+  settings, accounts and saved keys. It then starts as if newly installed.
+- **Window size**: the size the app's window opens at, and "Reset saved
+  size" when Andruna remembered where you left it.
 - **Diagnostics** opens the Diagnostics page for this app.
 - **Uninstall**, with "Keep the app's data".
-- **Clear data**, **Window size** and **Graphics processor** show "Not
-  available yet in this preview".
+- **Graphics processor** shows "Not available yet in this preview".
 
 ## Diagnostics
 
@@ -74,8 +77,7 @@ to show these windows and notifications. It exits when the service stops.
 <!-- Sources: ui/README.md "Pages", "Command line and instances" (background
 manager exits when sysd is gone), "System dialogs", "Notifications";
 ui/src/Andruna.Manager/MainWindow.xaml (three navigation items);
-ui/src/Andruna.Manager/Pages/AppPage.xaml (not available yet: clear data,
-window size, GPU); strings in ui/src/Andruna.Manager/Strings/en-US/Resources.resw.
+ui/src/Andruna.Manager/Pages/AppPage.xaml (not available yet: GPU); strings in ui/src/Andruna.Manager/Strings/en-US/Resources.resw.
 Service idle stop: crates/andruna-sysd/src/lib.rs DEFAULT_IDLE_TIMEOUT,
 crates/andruna-sysd/src/activity.rs. Apps do not run yet:
 docs/plan/phase4/e2e.md step 5; no notification producer:

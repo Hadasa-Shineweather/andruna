@@ -103,6 +103,14 @@ public partial class LocalizationTests
         Assert.Equal(string.Empty, string.Join(", ", used.Where(k => !keys.Contains(k))));
     }
 
+    [Fact]
+    public void EveryKnownPermission_HasADescription()
+    {
+        var keys = Load("en-US").Keys.ToHashSet();
+
+        Assert.Equal(string.Empty, string.Join(", ", Core.ViewModels.Permissions.Known.Keys.Select(k => "Perm_" + k).Where(k => !keys.Contains(k))));
+    }
+
     [GeneratedRegex(@"^LangString (?<key>\w+) ")]
     private static partial Regex LangString();
 

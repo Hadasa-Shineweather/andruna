@@ -166,6 +166,35 @@ impl WindowSettings {
         write_replacing(&path, text.as_bytes())?;
         Ok(true)
     }
+
+    /// Forgets `package`'s window: its saved placement and its preset
+    /// line in the manager's file (the other lines stay as they are).
+    /// Called when the app is uninstalled with its data, so a later
+    /// install opens at the default.
+    pub fn forget(&self, package: &str) -> io::Result<()> {
+        let Some(placement) = self.placement_file(package) else {
+            return Ok(());
+        };
+        match fs::remove_file(&placement) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let file = self.settings_file();
+        let Ok(text) = fs::read_to_string(&file) else {
+            return Ok(());
+        };
+        let key = format!("app.{package}");
+        let kept: Vec<&str> = text
+            .lines()
+            .filter(|l| l.split_once('=').is_none_or(|(k, _)| k.trim() != key))
+            .collect();
+        if kept.len() == text.lines().count() {
+            return Ok(());
+        }
+        let mut out = kept.join("\n");
+        out.push('\n');
+        write_replacing(&file, out.as_bytes())
+    }
 }
 
 fn parse_placement(text: &str) -> Option<Placement> {
@@ -283,6 +312,42 @@ mod tests {
         assert_eq!(s.saved("com.example.app"), None);
         fs::write(&f, "left=1\ntop=2\nwidth=0\nheight=4\n").unwrap();
         assert_eq!(s.saved("com.example.app"), None);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn forgetting_a_package_keeps_the_other_choices() {
+        let d = dir("forget");
+        let s = WindowSettings::new(d.clone());
+        let p = Placement {
+            left: 10,
+            top: 20,
+            width_dip: 412,
+            height_dip: 947,
+        };
+        fs::create_dir_all(&d).unwrap();
+        fs::write(
+            s.settings_file(),
+            "default=large\nremember=yes\napp.com.example.app=tablet_landscape\napp.com.example.other=phone_landscape\n",
+        )
+        .unwrap();
+        assert!(s.remember("com.example.app", &p).unwrap());
+        assert!(s.remember("com.example.other", &p).unwrap());
+
+        s.forget("com.example.app").unwrap();
+
+        assert_eq!(s.saved("com.example.app"), None);
+        assert_eq!(s.saved("com.example.other"), Some(p));
+        assert_eq!(
+            fs::read_to_string(s.settings_file()).unwrap(),
+            "default=large\nremember=yes\napp.com.example.other=phone_landscape\n"
+        );
+        // Nothing to forget, or no files at all: nothing changes.
+        s.forget("com.example.app").unwrap();
+        s.forget("..\\evil").unwrap();
+        WindowSettings::new(d.join("none"))
+            .forget("com.example.app")
+            .unwrap();
         fs::remove_dir_all(&d).unwrap();
     }
 }

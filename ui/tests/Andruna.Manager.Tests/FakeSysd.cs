@@ -223,6 +223,10 @@ internal static class TestWire
             case SysdResponse.Uninstalled:
                 kind = SysdWire.Kind.Uninstalled;
                 break;
+            case SysdResponse.DataCleared { FreedBytes: var freed }:
+                kind = SysdWire.Kind.DataCleared;
+                U64(freed);
+                break;
             case SysdResponse.PackageInfos { Value: var infos }:
                 kind = SysdWire.Kind.PackageInfos;
                 U32((uint)infos.Count);
@@ -509,6 +513,7 @@ internal static class TestWire
             SysdWire.Kind.InspectPackage => new SysdRequest(kind) { Paths = Strs(), Locale = Str() },
             SysdWire.Kind.InstallPackage => new SysdRequest(kind) { Paths = Strs() },
             SysdWire.Kind.UninstallPackage => new SysdRequest(kind, Str()) { KeepData = payload[at++] == 1 },
+            SysdWire.Kind.ClearPackageData => new SysdRequest(kind, Str()) { CacheOnly = payload[at++] == 1 },
             SysdWire.Kind.ListPackageInfo => new SysdRequest(kind) { Locale = Str() },
             SysdWire.Kind.WaitEvents => new SysdRequest(kind) { Epoch = U64(), After = U64(), TimeoutMs = U32() },
             SysdWire.Kind.WaitDialog => new SysdRequest(kind) { Locale = Str(), TimeoutMs = U32() },

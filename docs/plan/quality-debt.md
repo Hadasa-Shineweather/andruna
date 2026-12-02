@@ -124,19 +124,24 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   z order; color layers (a SurfaceView's background), corner radius, blur
   and stretch are dropped, and an opaque surface's alpha below 1 also
   fades its black backing. Transactions apply when applied, not with the
-  frame they were merged into. Proper: a compositor-side layer tree with
-  color and effect visuals, transactions applied at the frame's present.
-  (p3-surfaceview, ADR 0120)
+  frame they were merged into, and their commit listeners run then;
+  completed listeners (behind a disabled flag in this framework) and
+  trusted presentation callbacks are not called. A SurfaceView's color
+  layer is black below everything, which the window's backing already
+  shows, and SurfaceView only scales its layer, so neither was needed for
+  it. Proper: a compositor-side layer tree with color and effect visuals,
+  transactions applied at the frame's present. (p3-surfaceview,
+  p3-textureview, ADR 0120)
 - **CPU drawing into windows** - Surface.lockCanvas posts the whole buffer
   (an upload of width x height x 4 bytes per frame, rows reversed) on a
   Direct3D 11 device per window, whatever the dirty rectangle. Proper:
   upload the dirty rectangle into a persistent texture and copy it into
   the back buffer, on a shared device. (p3-surfaceview, ADR 0120)
-- **TextureView** - android.graphics.SurfaceTexture's natives are not
-  built (an app using a TextureView throws UnsatisfiedLinkError);
-  `eglCreateWindowSurface` on a SurfaceTexture fails. Proper: the
-  SurfaceTexture JNI on libgui's BufferQueue and GLConsumer, a Surface over
-  its producer, HWUI's texture layer. (p3-surfaceview, ADR 0120)
+- **TextureView frames** - a SurfaceTexture's buffers are gralloc
+  textures in the app process; HWUI imports each frame as an EGL image.
+  `setOnFrameAvailableListener` works (TextureView needs it); frame rate
+  hints (`onSetFrameRate`) reach nothing. Proper: forward frame rate hints
+  to the compositor's display mode choice. (p3-textureview, ADR 0120)
 
 ## Performance
 
@@ -167,6 +172,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   runs is overwritten by the next move of its window. (ADR 0109)
 - **Letterbox input** - pointer input over the backdrop of a letterboxed
   window (ADR 0110) is not filtered out; not tested.
+- **Clear data** - stops the app and empties its data directory, keystore
+  keys and URI grants, but its notifications, alarms and jobs held by the
+  system server stay until the system server restarts. Android cancels
+  them. Proper: sysd tells the system server to forget the package, as on
+  uninstall. (p4-manager-real-apps)
 
 ## Tests and CI
 
@@ -174,5 +184,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   on CI runners. Proper: a hardware runner for timing tests.
 - **Local-only end-to-end tests** - headless, window, clipboard and
   notification tests run locally, not in CI; ARM64 not run.
+- **Manager end to end** - the manager against a private sysd with a real
+  app (install dialog, library, app page, clear, window size, uninstall)
+  was driven by a UI Automation script kept outside the repository; only
+  its pieces are tested in the repository (view models against the fake
+  sysd, `app_data.rs` against the real one). Proper: an opt-in xUnit test
+  that stages the runtime and drives the manager the same way.
+  (p4-manager-real-apps)
 - **Window reference image** - one reference screenshot with a tolerant
   comparison. Proper: per-DPI references and a pixel-diff policy.

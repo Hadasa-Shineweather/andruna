@@ -12,8 +12,10 @@ public sealed record AppShortcut(string Label, string Package, string? Activity,
 /// user's Start menu, running <c>andruna-launch.exe &lt;package&gt;[/&lt;activity&gt;]</c>
 /// with the package's AppUserModelID. Windows offers no way for a program
 /// to pin a desktop app to Start; the user pins the shortcut from All apps.
+/// <paramref name="launcherArguments"/> come before the package: <c>--instance</c>
+/// and <c>--root</c> of a development sysd (empty in the product).
 /// </summary>
-public sealed class StartMenu(string programsDirectory, string launcherPath)
+public sealed class StartMenu(string programsDirectory, string launcherPath, IReadOnlyList<string>? launcherArguments = null)
 {
     /// <summary>The current user's Start menu programs folder and the installed launcher.</summary>
     public static StartMenu ForCurrentUser(string installDirectory) => new(
@@ -41,7 +43,8 @@ public sealed class StartMenu(string programsDirectory, string launcherPath)
         try
         {
             link.SetPath(launcherPath);
-            link.SetArguments(LaunchExecutable.Target(shortcut.Package, shortcut.Activity));
+            link.SetArguments(LaunchExecutable.CommandLine(
+                (launcherArguments ?? []).Append(LaunchExecutable.Target(shortcut.Package, shortcut.Activity))));
             link.SetWorkingDirectory(Path.GetDirectoryName(launcherPath) ?? string.Empty);
             link.SetDescription(shortcut.Label);
             if (!string.IsNullOrEmpty(shortcut.IconPath) && File.Exists(shortcut.IconPath))

@@ -13,6 +13,9 @@ namespace Andruna.Manager.Core.ViewModels;
 public sealed record PackageTile(string PackageName, string Label, string VersionText, string IconPath = "", string SizeText = "")
 {
     public bool HasIcon => IconPath.Length > 0 && File.Exists(IconPath);
+
+    /// <summary>The tile's name for screen readers (a list item is named by its item's text).</summary>
+    public override string ToString() => Label;
 }
 
 /// <summary>

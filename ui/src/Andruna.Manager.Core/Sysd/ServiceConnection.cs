@@ -33,9 +33,13 @@ public interface IServiceHost
 /// <summary>
 /// The real service host: andruna-sysd.exe next to Andruna.Manager.exe, as the
 /// installer lays it out in %LOCALAPPDATA%\Programs\Andruna.
+/// <paramref name="arguments"/>: <c>--instance</c> and <c>--root</c> of a
+/// development sysd (empty in the product).
 /// </summary>
-public sealed class InstalledServiceHost(string directory) : IServiceHost
+public sealed class InstalledServiceHost(string directory, IReadOnlyList<string>? arguments = null) : IServiceHost
 {
+    public IReadOnlyList<string> Arguments { get; } = arguments ?? [];
+
     public const string ExecutableName = "andruna-sysd.exe";
 
     public string ExecutablePath { get; } = Path.Combine(directory, ExecutableName);
@@ -49,12 +53,18 @@ public sealed class InstalledServiceHost(string directory) : IServiceHost
             // sysd is single-instance per user and session; if another client
             // started it a moment ago this one exits with "already running"
             // and the connection retry finds the winner.
-            using var process = Process.Start(new ProcessStartInfo(ExecutablePath)
+            var info = new ProcessStartInfo(ExecutablePath)
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 WorkingDirectory = Path.GetDirectoryName(ExecutablePath),
-            });
+            };
+            foreach (var a in Arguments)
+            {
+                info.ArgumentList.Add(a);
+            }
+
+            using var process = Process.Start(info);
             error = process is null ? "the process did not start" : null;
             return process is not null;
         }
