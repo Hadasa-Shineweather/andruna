@@ -1,15 +1,18 @@
 package org.andruna.server;
 
-import android.content.pm.ParceledListSlice;
 import android.net.DhcpInfo;
 import android.net.wifi.IWifiManager;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
+import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
+import android.os.Process;
 import android.os.RemoteException;
 import android.os.WorkSource;
+
+import com.android.modules.utils.ParceledListSlice;
 
 import org.andruna.server.gen.UnsupportedIWifiManager;
 
@@ -39,6 +42,10 @@ import java.util.Map;
  *       Android too; Windows owns the radio).
  * </ul>
  *
+ * <p>Permissions as Android's: ACCESS_WIFI_STATE to read the state, the
+ * connection, scan results and networks; WAKE_LOCK for Wi-Fi locks
+ * (SecurityException otherwise).
+ *
  * <p>Other methods: Android's unsupported path ({@link Coverage}).
  */
 public final class WifiService extends UnsupportedIWifiManager {
@@ -66,6 +73,19 @@ public final class WifiService extends UnsupportedIWifiManager {
         return super.onTransact(code, data, reply, flags);
     }
 
+    private static void enforce(String permission) {
+        int uid = Binder.getCallingUid();
+        if (uid != Process.SYSTEM_UID && Permissions.check(permission, uid)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            throw new SecurityException(
+                    "WifiService: uid " + uid + " does not have " + permission + ".");
+        }
+    }
+
+    private static void enforceAccess() {
+        enforce(android.Manifest.permission.ACCESS_WIFI_STATE);
+    }
+
     private Control.WifiSpec wifi() {
         Control.WifiSpec w = mControl.wifi();
         return w != null ? w : new Control.WifiSpec("absent", null);
@@ -73,6 +93,7 @@ public final class WifiService extends UnsupportedIWifiManager {
 
     @Override
     public int getWifiEnabledState() {
+        enforceAccess();
         switch (wifi().link) {
             case "connected":
                 return WifiManager.WIFI_STATE_ENABLED;
@@ -90,25 +111,28 @@ public final class WifiService extends UnsupportedIWifiManager {
 
     @Override
     public WifiInfo getConnectionInfo(String callingPackage, String callingFeatureId) {
-        WifiInfo.Builder b = new WifiInfo.Builder();
-        b.setRssi(WifiInfo.INVALID_RSSI);
-        b.setNetworkId(-1);
+        enforceAccess();
+        WifiInfo info = new WifiInfo.Builder()
+                .setRssi(WifiInfo.INVALID_RSSI)
+                .setNetworkId(-1)
+                .build();
         Control.WifiSpec w = wifi();
         if (w.link.equals("connected") && w.ipv4 != null) {
             try {
                 InetAddress a = InetAddress.getByName(w.ipv4);
                 if (a instanceof Inet4Address) {
-                    b.setIpAddress(a.getAddress());
+                    info.setInetAddress(a);
                 }
             } catch (java.net.UnknownHostException e) {
                 // Not a numeric address: no address.
             }
         }
-        return b.build();
+        return info;
     }
 
     @Override
     public DhcpInfo getDhcpInfo(String packageName) {
+        enforceAccess();
         DhcpInfo d = new DhcpInfo();
         Control.WifiSpec w = wifi();
         if (w.link.equals("connected") && w.ipv4 != null) {
@@ -131,17 +155,20 @@ public final class WifiService extends UnsupportedIWifiManager {
 
     @Override
     public ParceledListSlice getScanResults(String callingPackage, String callingFeatureId) {
+        enforceAccess();
         return new ParceledListSlice<>(Collections.emptyList());
     }
 
     @Override
     public ParceledListSlice getConfiguredNetworks(String packageName, String featureId,
             boolean callerNetworksOnly) {
+        enforceAccess();
         return new ParceledListSlice<>(Collections.emptyList());
     }
 
     @Override
     public boolean isScanAlwaysAvailable() {
+        enforceAccess();
         return false;
     }
 
@@ -151,6 +178,7 @@ public final class WifiService extends UnsupportedIWifiManager {
         if (lock == null) {
             throw new IllegalArgumentException("lock must not be null");
         }
+        enforce(android.Manifest.permission.WAKE_LOCK);
         IBinder.DeathRecipient r = () -> {
             synchronized (mLocks) {
                 mLocks.remove(lock);
@@ -177,6 +205,7 @@ public final class WifiService extends UnsupportedIWifiManager {
 
     @Override
     public boolean releaseWifiLock(IBinder lock) {
+        enforce(android.Manifest.permission.WAKE_LOCK);
         synchronized (mLocks) {
             IBinder.DeathRecipient r = mLocks.remove(lock);
             if (r == null) {

@@ -15,6 +15,11 @@ and for Wi-Fi locks (VoIP, streaming).
   framework-connectivity is. Of its initializer's registrations only
   `WIFI_SERVICE`'s is kept; scanner, P2P, Aware, RTT and the others are
   not registered (`getSystemService` answers null, a device without them).
+  framework-tethering's referenced classes (TetheringManager and what it
+  names) are compiled in the same way, with no service registered:
+  IWifiManager names `TetheringManager.TetheringRequest`, and ART resolves
+  every type of an interface method that the system server's wifi service
+  (another class loader) implements.
 - **wifi service** (andruna-services, WifiService), from sysd's `wifi`
   control line (the Wi-Fi adapter Windows reports: absent, disconnected or
   connected, and its IPv4 address; read when the system server starts):
@@ -25,6 +30,8 @@ and for Wi-Fi locks (VoIP, streaming).
     read from Windows yet); DHCP info: the address only;
   - no scans and no configured networks; setWifiEnabled false (Windows owns
     the radio, as apps targeting Q and later get false on Android);
+  - permissions as Android's: ACCESS_WIFI_STATE to read, WAKE_LOCK for
+    Wi-Fi locks (SecurityException otherwise);
   - Wi-Fi locks accepted and tracked until released or the holder dies;
     the adapter's power stays Windows';
   - band and standard support, features and every other method: Android's
@@ -35,4 +42,6 @@ and for Wi-Fi locks (VoIP, streaming).
   PC's adapter. Not done: following changes after start, the SSID and
   signal with location permission, scans, capabilities.
 - Tests: `crates/andruna-sysd/src/wifi.rs` unit test (the control line, a
-  read of the PC's adapters); the native app sweep (Sipdroid).
+  read of the PC's adapters); `tests/native-app` reads the Wi-Fi state and
+  address (checked against sysd's reading in native_app.rs) and holds a
+  Wi-Fi lock; the native app sweep (Sipdroid).

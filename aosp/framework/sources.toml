@@ -57,11 +57,20 @@ aconfig = ["framework"]
 [[source]]
 project = "packages/modules/Connectivity"
 commit = "347fbd34b368d19f0d87e908ea101eed3601a731"
-purpose = "android.net (framework-tethering, nearby): compile-only"
+purpose = "android.net nearby: compile-only"
 jar = "stub"
-java = ["Tethering/common/TetheringLib/src", "nearby/framework/java"]
+java = ["nearby/framework/java"]
+aidl_include = ["framework/aidl-export"]
+
+[[source]]
+project = "packages/modules/Connectivity"
+commit = "347fbd34b368d19f0d87e908ea101eed3601a731"
+purpose = "framework-tethering (TetheringManager), its own jar on Android's boot class path: compiled into framework.jar when referenced, since framework-wifi's IWifiManager names TetheringManager.TetheringRequest and the system server's wifi service implements IWifiManager from another class loader (ART resolves every type of an implemented interface method across loaders). No tethering service is registered (ADR 0124)"
+jar = "framework"
+implicit = ["Tethering/common/TetheringLib/src"]
 aidl = ["Tethering/common/TetheringLib/src"]
 aidl_include = ["framework/aidl-export"]
+services = []
 
 [[source]]
 project = "packages/modules/Connectivity"
