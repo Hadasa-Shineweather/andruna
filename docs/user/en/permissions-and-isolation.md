@@ -33,8 +33,16 @@ install dialog and on the app's page.
   wants it, and Windows' own privacy settings for Andruna apply as well:
   both must allow it. Andruna's service opens the microphone for the app;
   the app itself gets no access to the device.
-- **Camera, location.** Not available yet. Andruna will ask for them the
-  same way when they come.
+- **Location.** Asked for the same way; you can allow only an approximate
+  location (within about 2 km). Andruna's service asks Windows for the
+  position, so Windows' location setting applies too. When Windows has
+  no position, you can choose one by hand; apps can see that a chosen
+  location was set by hand. Apps never get your location in the
+  background ("Allow all the time" is not offered).
+- **Nearby devices (Bluetooth).** Asked for the same way. Andruna's
+  service uses the PC's Bluetooth for the app; apps cannot switch it on
+  or off.
+- **Camera.** Not available yet.
 - **Other permissions** are granted when the app is installed.
 
 ## What isolation does not cover

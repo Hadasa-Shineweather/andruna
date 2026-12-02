@@ -2,7 +2,7 @@
 
 What must be true before Andruna 0.1.0-alpha.1 is published as the first
 public alpha (roadmap phase 4, with what phases 5 and 6 brought). Each row
-has its status on main as of 2026-12-02 (main at `ca1182a`) and a footnote
+has its status on main as of 2026-12-02 (main at `c334066`) and a footnote
 with the evidence. The
 maintainer closes each phase and decides the release.
 
@@ -28,10 +28,14 @@ of the earlier summary (`2b48840`, `213432d`, `9f0040d`, `fe077da`,
   (`aad7606`, `3d17c60`, ADR 0121), and **arm64 translation** on x64
   (`d5c83a6`, `3d60fed`, `650747d`, `9f4acb3`; ADR 0118, 0119): 5 of 5
   x64 native apps and 6 of 6 arm64-only apps open and keep running
-  (TIC-80's library does not load).
+  (TIC-80's GLES 1 library loads since `8b008c6`).
 - **Device services:** power and wake locks (`48305de`, ADR 0123), Wi-Fi
-  state (`51df11a`, ADR 0124), services for absent features and Bluetooth
-  without an adapter (`c2cec64`, `caeff8a`; ADR 0125, 0131), the status
+  state (`51df11a`, ADR 0124), services for absent features (`c2cec64`,
+  ADR 0125), **Bluetooth on the PC's radio** (`339a690`, ADR 0135) and
+  **location** from Windows or chosen by hand (`5b7f5cf`, ADR 0136), both
+  behind runtime permissions, a trust service without a lock screen (ADR
+  0137), ordered key and text input (`c3dc1de`), stale app code
+  recompiled at start (`cae5a47`), the status
   bar (ADR 0130), target-SDK compat changes, DNS and Windows' CA roots
   (`f40e628`, ADR 0127), media store and platform package info (`5f6b414`,
   ADR 0128, 0129).
@@ -43,10 +47,12 @@ of the earlier summary (`2b48840`, `213432d`, `9f0040d`, `fe077da`,
   with personal data redacted, and issue forms in the repository
   (`ca1182a`); version 0.1.0-alpha.1 (R11).
 
-The first release candidate (`2498431`, R1 and R5) has none of the above;
-the user docs and release notes describe main at `ca1182a`, and the
-installer numbers in the release notes are placeholders until the alpha's
-candidate is built from the final main.
+**The alpha's release candidate** is built from the final main `c334066`
+(Guest farm, GLES and Installer workflows green; CI's rust (x64) job hung
+and was re-run by the lead, the other CI jobs green): signed, every binary
+checked (R1), its x64 payload smoke-tested with a private root (R5), and
+its numbers are in the release notes (R9). The user docs describe
+`c334066`.
 
 ## Phase 2: headless framework and system server
 
@@ -87,15 +93,15 @@ candidate is built from the final main.
 
 | # | Item | Status | Evidence |
 | --- | --- | --- | --- |
-| R1 | Installer built from main at the release commit, both architectures, signed and timestamped; signer and timestamp verified | Not done for the alpha (asked for from the final main); done for the first release candidate `2498431` (243.4 MiB) | [^r1] |
+| R1 | Installer built from main at the release commit, both architectures, signed and timestamped; signer and timestamp verified | Done for the alpha's candidate from `c334066`: `Andruna-0.1.0-alpha.1-setup-arm64-x64.exe`, 258.7 MiB, SHA-256 `77C1D800...1A7C937`; 505 binaries checked, none unsigned | [^r1] |
 | R2 | Signing certificate Windows trusts (today a self-signed certificate: SmartScreen warns) | Decision | [^r2] |
 | R3 | SHA-256 of the installer published with the release | Not done (the user docs ask users to compare it) | [^r3] |
-| R4 | Symbol archives of the release build kept (not published in the installer) | Written for the release candidate (x64 113.1 MiB, ARM64 114.0 MiB); to be kept with the release | [^r4] |
-| R5 | End-to-end test green on the release installer, x64 and ARM64 | Not done for the alpha; for the first release candidate partial (its x64 payload opens Editor and 2048 to their first frame with a private root) | [^r5] |
+| R4 | Symbol archives of the release build kept (not published in the installer) | Written for the alpha's candidate (x64 123.1 MiB, ARM64 119.3 MiB); to be kept with the release | [^r4] |
+| R5 | End-to-end test green on the release installer, x64 and ARM64 | Partial: the candidate's x64 payload with a private root opens 10 apps to their first frame, uses 5 end to end, opens 4 native apps (2 translated from arm64) and TIC-80; the Installer workflow (CI's end-to-end install on x64 and ARM64) is green for `c334066`; the NSIS installer was not run on this PC; ARM64 not run here | [^r5] |
 | R6 | Isolation stated honestly to users (04-security.md) | Done: user docs, Permissions and isolation, Privacy (network access and app keys) | [^r6] |
-| R7 | User docs in English and Hebrew, matching the product | Done for main at `ca1182a`, without screenshots: status, requirements, install, permissions, manager, reporting problems | [^r7] |
+| R7 | User docs in English and Hebrew, matching the product | Done for main at `c334066` (location, Bluetooth, the map's OpenStreetMap connection in Privacy), without screenshots | [^r7] |
 | R8 | Screenshots in the user docs (01-product.md asks for them) | Not done | [^r8] |
-| R9 | Release notes | Draft: [RELEASE_NOTES-0.1.0-alpha.1.md](RELEASE_NOTES-0.1.0-alpha.1.md) and [Hebrew](RELEASE_NOTES-0.1.0-alpha.1.he.md); installer size and times to fill in from the candidate | |
+| R9 | Release notes | Draft with the candidate's numbers: [RELEASE_NOTES-0.1.0-alpha.1.md](RELEASE_NOTES-0.1.0-alpha.1.md) and [Hebrew](RELEASE_NOTES-0.1.0-alpha.1.he.md); the SHA-256 line is filled in at release | |
 | R10 | Third-party notices complete for everything in the installer (ART, ANGLE, ICU, the system root, .NET, Windows App SDK) | To verify against the staged files | [^r10] |
 | R11 | Version 0.1.0-alpha.1 in the product (installer name, About page, sysd) | Done | [^r11] |
 | R12 | Product name check (trademarks, domains) | Decision (open question 13) | [^r12] |
@@ -106,8 +112,8 @@ candidate is built from the final main.
 
 ## Open questions for the maintainer
 
-1. Which commit is the alpha's release candidate (the "final main"), and
-   whether Bluetooth or the camera must land before it.
+1. Release the candidate built from `c334066` (R1), once CI's re-run of
+   rust (x64) is green?
 2. Signing certificate for the public installer (R2).
 3. Issue tracker (R13): public issues on the repository, with the bug and
    enhancement labels the forms use.
@@ -250,42 +256,54 @@ branch `p4-idle-stop`).
     `crates/andruna-sysd/tests/keystore_app.rs` end to end from two apps)
     and "The system server's service" (branch `p4-keystore-java`); ADR
     0091, 0092.
-[^r1]: Release candidate, 2026-12-02: `installer\build.ps1 -SkipRustBuild`
-    on main `2498431` (Rust built with `cargo xtask build --release` for
-    x64 and arm64), guest stages from main's newest farm runs (fetch-guest
-    `--branch main`: art, angle, gles, input, hwui, framework-java,
-    framework), andruna-services.jar built from the same commit, NSIS
-    3.11, signing thumbprint EBAE118B2C6434273890DE749EC457C34FE1A882.
-    `C:\dev\andruna\out\installer\Andruna-0.1.0-setup-arm64-x64.exe`,
-    255256968 bytes (243.4 MiB), SHA-256
-    937BE0AC439EF9303DD8BCBC70A05E5792D5DDD6B9ECA5FC6AB2F19C6AE1DA2D;
-    staged x64 402.6 MiB, arm64 417.6 MiB; build 7.0 min after the Rust
-    build (9.7 min for both architectures). Signatures checked with
-    `Get-AuthenticodeSignature` over the installer and every .exe and
-    .dll of both staged payloads: 505 files, 19 signed with the
-    thumbprint and timestamped, 486 signed by their vendor, 0 unsigned.
-    Earlier: e2e.md "Sizes" (final signed two-architecture installer 184.4 MiB)
-    and "What works end to end" (signatures of 10 binaries checked, x64);
-    installer/README.md "Signing".
+[^r1]: Alpha release candidate, 2026-12-02: main `c334066`; Rust built with
+    `cargo xtask build --release` for x64 (3.9 min) and arm64 (3.3 min,
+    partly cached), then `installer\build.ps1 -SkipRustBuild` (4.3 min),
+    NSIS 3.11, signing thumbprint EBAE118B2C6434273890DE749EC457C34FE1A882.
+    Guest stages from main's newest farm runs (`cargo xtask stage-dev
+    --arch x64|arm64 --drop-local`, then `fetch-guest --stage binder` and
+    `--stage input`; andruna-services.jar built from `c334066`).
+    `C:\dev\andruna\out\installer\Andruna-0.1.0-alpha.1-setup-arm64-x64.exe`,
+    271272520 bytes (258.7 MiB), SHA-256
+    77C1D800F566CE719F3021A4E6DFB7CCD82DD709EE80B104F611F1EDD1A7C937;
+    ProductVersion and FileVersion 0.1.0-alpha.1; staged x64 448.2 MiB,
+    arm64 440.9 MiB. Signatures (`Get-AuthenticodeSignature` over the
+    installer and every .exe and .dll of both staged payloads): 505
+    files, 19 signed with the thumbprint and timestamped (the installer,
+    andruna-app, -elf, -launch, -sysd, the manager's exe and two dlls,
+    libEGL and libGLESv2, per architecture), 486 signed by their vendor, 0
+    unsigned. First candidate (`2498431`): 243.4 MiB, SHA-256
+    937BE0AC...C6AE1DA2D. Earlier: e2e.md "Sizes"; installer/README.md
+    "Signing".
 [^r2]: installer/README.md "Signing" (a self-signed development certificate
     makes `Get-AuthenticodeSignature` report `UnknownError`);
     [docs/spec/08-build-test-ci.md](../spec/08-build-test-ci.md#code-signing).
 [^r3]: docs/spec/04-security.md "Supply chain and updates" (a SHA-256
     published with the release); docs/user/en/install.md step 2.
 [^r4]: installer/README.md "Symbol archive"; symbols.md (ADR 0063; CI
-    artifact `symbols`). Release candidate: `out\symbols\Andruna-0.1.0-symbols-x64.zip`
-    and `-arm64.zip` in the build worktree.
-[^r5]: Release candidate, x64, this PC: the staged x64 payload copied to a
-    scratch folder (402.6 MiB, 4.7 s), `andruna-sysd --prepare-runtime`
-    (boot image 4.6 s, framework extension 14.9 s; installed size 613.7
-    MiB), then `cargo xtask app-sweep --runtime <folder> --stage window
-    --survive 10` with its private instance and data root: Editor 1.98
-    (onResume 5.7 s, first frame 7.3 s at 618x1421, the phone portrait
-    default, system server start included) and 2048 1.4.2 (onResume
-    2.4 s, first frame 4.3 s) reach their first frame and run 10 s. The
-    NSIS installer was not run (it would register per-user entries next
-    to the maintainer's installed product). Earlier: e2e.md "In CI on x64
-    and ARM64".
+    artifact `symbols`). Alpha candidate: `out\symbols\Andruna-0.1.0-alpha.1-symbols-x64.zip`
+    (123.1 MiB) and `-arm64.zip` (119.3 MiB) in the build worktree.
+[^r5]: Alpha candidate, x64, this PC (a loaded laptop), 2026-12-02: the
+    staged x64 payload copied to a scratch folder, `andruna-sysd
+    --prepare-runtime --root <private root>` (boot image 2.1 s, framework
+    extension 7.2 s; installed size 669.7 MiB), then `cargo xtask
+    app-sweep --runtime <folder>` with its private instance and data root:
+    `--stage window --survive 10`: Editor, Notally, ArityCalc, Flowit,
+    2048, AnDraw, Pocket Paint, Coffee, Diary, Currency all reach their
+    first frame and run 10 s (install 0.4 to 1.7 s; first frame 2.8 s for
+    the first app with the system server's start, 0.9 to 1.6 s for the
+    others); `--stage use`: Notally, Notes, Todo List, Clock and Simple
+    Counter usable (5 of 5); `--native --stage window`: RetroArch, GLXY
+    (x86_64), Nikki and Sokoban(g) (arm64-only, translated) and TIC-80
+    (arm64-only, `libtic80.so` opened by its class loader) reach their
+    first frame and run 10 s. Location and Bluetooth: `cargo test -p
+    andruna-sysd --test location_app` and `--test bluetooth_app` pass on
+    the same farm stages (development layout, not the payload; this PC
+    has a Bluetooth radio with 9 paired devices). CI: the Installer
+    workflow for `c334066` is green (installs on x64 and ARM64). The NSIS
+    installer was not run on this PC (it registers per-user entries next
+    to the maintainer's installed product). First candidate: Editor and
+    2048 to their first frame (`2498431`).
 [^r6]: docs/spec/04-security.md "Honest limits, stated to users";
     [docs/user/en/permissions-and-isolation.md](../user/en/permissions-and-isolation.md);
     [docs/user/en/privacy.md](../user/en/privacy.md) "What network access

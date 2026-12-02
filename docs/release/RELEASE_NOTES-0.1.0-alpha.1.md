@@ -1,9 +1,8 @@
 # Andruna 0.1.0-alpha.1: release notes (draft)
 
-**Draft.** Not released. Contents are from main at `ca1182a`
-(2026-12-02). The installer for this version is not built yet; its size
-and times are filled in from the signed release candidate (see the
-[checklist](preview-checklist.md)).
+**Draft.** Not released. Contents are from main at `c334066`
+(2026-12-02); the installer numbers are from the signed release candidate
+built from that commit (see the [checklist](preview-checklist.md)).
 
 The first public alpha of Andruna, which runs Android apps on Windows 11
 as ordinary Windows programs: each app in its own window and in its own
@@ -12,15 +11,16 @@ isolated container, with no emulator and no virtual machine.
 **What to expect.** Many Android apps open and work, with sound, web pages
 inside the app and native code. In our tests, 41 of 49 open-source apps
 from F-Droid without native code, and all 11 with native code that we
-tried, open and keep running. Apps that need Google services, a camera,
-location or Bluetooth do not work yet. This is an alpha: expect problems,
+tried, open and keep running. Apps can use your PC's location and
+Bluetooth after you allow it. Apps that need Google services, a camera or
+sensors do not work yet. This is an alpha: expect problems,
 and please report them (Diagnostics, **Report a problem**).
 
 ## Download
 
 | File | For |
 | --- | --- |
-| `Andruna-0.1.0-alpha.1-setup-arm64-x64.exe` (SIZE) | Windows 11, x64 and ARM64, one installer |
+| `Andruna-0.1.0-alpha.1-setup-arm64-x64.exe` (about 271 MB) | Windows 11, x64 and ARM64, one installer |
 
 SHA-256: `<to be filled in at release>`
 
@@ -49,6 +49,12 @@ run it.
   record, Andruna asks you with an Android-style dialog ("While using the
   app", "Only this time", "Don't allow"). Andruna's service opens the microphone for
   the app; recording what other programs play is never offered.
+- **Location and Bluetooth, with your permission.** Apps get your PC's
+  position from Windows' location service, precise or approximate as you
+  allow; when Windows has none, you can choose a location by hand from an
+  offline list of cities or on a map. Apps see your paired Bluetooth
+  devices, scan for Bluetooth Low Energy devices and talk to them after
+  you allow "nearby devices".
 - **Web pages inside apps.** Android's WebView renders through Microsoft
   Edge WebView2: scripts and their bridges to the app, navigation,
   cookies, typing (also Hebrew), file choosing, downloads.
@@ -92,7 +98,9 @@ run it.
 - **Background use.** Andruna's service starts with the first app and
   stops by itself 45 seconds after the last app and the Andruna app were
   closed.
-- **Privacy.** No telemetry, and no network connections of Andruna's own.
+- **Privacy.** No telemetry, and no network connections of Andruna's own,
+  except the map you may open to choose a location by hand (its pictures
+  come from OpenStreetMap).
 
 ## Apps we tested
 
@@ -106,19 +114,22 @@ On x64:
   (RetroArch and GLXY run their native code).
 - **With native code only for 64-bit ARM, 6 apps:** all six open and keep
   running through the translation (Compose, Flutter and Python apps among
-  them); TIC-80 cannot load its native code.
+  them, and TIC-80 with OpenGL ES 1).
 
 Our tests do not go through every screen of these apps.
 
 ## What does not work yet
 
 - No Google services.
-- No camera, location, sensors or Bluetooth: apps see a device without
-  them.
-- Permissions other than the microphone are granted at install; revoking
-  permissions in the Andruna app is not there yet.
-- Native code that needs Vulkan, the NDK's media, camera or neural network
-  libraries, or OpenGL ES 1 alone, does not load.
+- No camera or sensors: apps see a device without them.
+- Bluetooth: no classic connections (sockets), pairing from an app or
+  advertising. Location: no "Allow all the time", no address lookup or
+  geofences.
+- Permissions other than the microphone, location and nearby devices are
+  granted at install; revoking permissions in the Andruna app is not
+  there yet.
+- Native code that needs Vulkan, or the NDK's media, camera or neural
+  network libraries, does not load.
 - Android's media player plays audio files only, no video or streams.
 - Alarms do not wake a sleeping PC and are lost when Andruna's service
   stops (45 seconds after the last app, or at sign-out).
@@ -133,7 +144,16 @@ The full list: [What works and what does not yet](../user/en/status.md).
 - ARM64: CI only (`windows-11-arm`). Not tested on a physical ARM64 PC.
   The app tests above ran on x64 only.
 
-INSTALL-NUMBERS
+Release candidate (signed, built from `c334066`; x64 numbers from this
+PC, a loaded laptop): installer 258.7 MiB (271 MB); preparing Android's
+runtime and framework at install 9.3 s (boot image 2.1 s, framework
+extension 7.2 s); installed size 669.7 MiB (702 MB) on x64, ARM64 not
+measured. Installing an F-Droid app with compilation took 0.4 to 2.2 s.
+The first app after Android's services start reached its first frame in
+2.8 s, the others in 0.9 to 1.7 s; five apps were used end to end, and
+four apps with native code (two of them translated from 64-bit ARM) and
+TIC-80 opened, all from the release candidate's files with a private data
+folder.
 
 Memory (x64, the first release candidate, apps in their windows):
 Andruna's service with Android's system services about 180 MB of private
@@ -171,5 +191,7 @@ docs/plan/phase3/app-sweep.md "Wide sweep: 49 apps" and the usable-app
 sections; docs/plan/phase5/native-libraries.md; ADR 0085, 0086, 0095,
 0096, 0100, 0101, 0105, 0108, 0109, 0110, 0111, 0112, 0113, 0114, 0115,
 0116, 0117, 0118, 0120, 0121, 0123, 0124, 0126, 0127, 0131, 0132, 0133,
-0134; problem reports: merge ca1182a; memory: docs/plan/phase4/memory.md
+0134, 0135, 0136; problem reports: merge ca1182a; TIC-80: merge 8b008c6
+and the release candidate's run; installer numbers: preview-checklist.md
+R1 and R5; memory: docs/plan/phase4/memory.md
 "Apps with a window" (first release candidate of 2498431). -->
