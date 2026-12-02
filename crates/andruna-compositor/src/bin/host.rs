@@ -331,6 +331,11 @@ fn main() {
                     }
                 }
             }
+            Event::ImeCommit { id, text, .. } => {
+                // No editor here: taken at once.
+                println!("event=ime_commit text={text:?}");
+                let _ = c.ime_committed(id);
+            }
             Event::Input {
                 event,
                 delivered_ns,
