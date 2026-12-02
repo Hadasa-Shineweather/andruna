@@ -13,6 +13,12 @@ namespace Andruna.Manager.Core.Platform;
 /// </summary>
 public sealed record LaunchRequest(string Page, string? Package = null, string? InstallFile = null, bool Background = false)
 {
+    /// <summary>
+    /// From the crash dialog's "Report a problem": the crash to report; the
+    /// diagnostics page then opens the report for <see cref="Package"/>.
+    /// </summary>
+    public string? CrashSummary { get; init; }
+
     /// <summary>Package files the manager installs (P-3).</summary>
     public static readonly IReadOnlyList<string> PackageFileTypes = [".apk", ".apks", ".xapk", ".apkm"];
 

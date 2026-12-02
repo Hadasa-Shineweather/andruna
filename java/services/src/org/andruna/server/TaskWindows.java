@@ -323,6 +323,14 @@ public final class TaskWindows {
                 + " " + Integer.toHexString(flags));
     }
 
+    /**
+     * Takes a channel from {@link #requestChildInput} out of input while its
+     * window is hidden; {@link #bindChildInput} places it again.
+     */
+    public void hideChildInput(String packageName, long id) {
+        Control.reply("child-input-hide " + packageName + " " + id);
+    }
+
     /** Removes a channel from {@link #requestChildInput}. */
     public void removeChildInput(String packageName, long id) {
         Control.reply("child-input-remove " + packageName + " " + id);

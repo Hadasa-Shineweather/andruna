@@ -18,6 +18,9 @@
 #                   with --structured --version and the frozen hash, as
 #                   Soong's aidl_interface <name>-V<n>-java
 #   aidl_include    AIDL import roots only (parcelable declarations)
+#   aidl_preprocessed  types the module's AIDL files use without importing
+#                   them, which Soong declares through the preprocessed
+#                   framework.aidl (`aidl -p`)
 #   aconfig         directories whose .aconfig declarations become flag
 #                   classes (all flags disabled, like every other flag)
 #   native          directories only fetched, for the guest stage framework
@@ -110,6 +113,9 @@ jar = "framework"
 implicit = ["framework/java"]
 aidl = ["framework/java", "android/app/aidl", "service/aidl", "common"]
 aidl_include = ["framework/aidl-export"]
+# IBluetoothSocketManager names AttributionSource without importing it; without
+# it IBluetoothSocketManager and IBluetooth were not generated (ADR 0135).
+aidl_preprocessed = ["android.content.AttributionSource"]
 aconfig = ["flags"]
 services = ["BLUETOOTH_SERVICE"]
 

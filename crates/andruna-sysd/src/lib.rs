@@ -588,7 +588,7 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         packages,
         activity.clone(),
     )?);
-    runtime::prepare_in_background(&layout);
+    runtime::prepare_in_background(&layout, &store);
     // App secrets (ADR 0091). A development or test root opens its keystore
     // at the first keystore call, so that runs without one make no wrapping
     // key. App data is never encrypted (ADR 0092).

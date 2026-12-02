@@ -205,6 +205,25 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             43,
             Message::Reply(Reply::PermissionResults(vec![true, false])),
         ),
+        (
+            "call.bluetooth",
+            44,
+            Message::Call(Call::Bluetooth {
+                caller: c.clone(),
+                // andruna-bluetooth's Info request.
+                request: vec![1],
+            }),
+        ),
+        (
+            "reply.bluetooth",
+            45,
+            Message::Reply(Reply::Bluetooth(vec![0, 0, 0, 0])),
+        ),
+        (
+            "notice.bluetooth",
+            0,
+            Message::Notice(Notice::Bluetooth(vec![4, 2])),
+        ),
         ("reply.done", 17, Message::Reply(Reply::Done)),
         ("reply.clip", 18, Message::Reply(Reply::Clip(Some(clip())))),
         ("reply.clip_none", 19, Message::Reply(Reply::Clip(None))),

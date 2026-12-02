@@ -79,6 +79,15 @@ fn num(v: Option<&String>) -> f32 {
     v.and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0)
 }
 
+/// The class of the marker [`parse`] adds for a window whose dump is not
+/// complete.
+pub const INCOMPLETE: &str = "#incomplete";
+
+/// Whether every window of the dump is complete.
+pub fn complete(views: &[View]) -> bool {
+    !views.iter().any(|v| v.class == INCOMPLETE)
+}
+
 /// Parses a `DumpViews` answer.
 pub fn parse(text: &str) -> Vec<View> {
     let mut out = vec![];
@@ -101,6 +110,17 @@ pub fn parse(text: &str) -> Vec<View> {
             }
             seen_window = true;
             stack.clear();
+            continue;
+        }
+        if line == "#incomplete" {
+            // The window did not finish its dump (its thread was busy):
+            // a marker view without a size, which no step finds.
+            out.push(View {
+                class: INCOMPLETE.to_string(),
+                window,
+                main_window: main,
+                ..View::default()
+            });
             continue;
         }
         if line.starts_with('#') || line.trim().is_empty() {

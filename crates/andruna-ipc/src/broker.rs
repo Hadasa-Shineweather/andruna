@@ -82,7 +82,8 @@ mod kind {
     pub const DOC_PERSISTED: u16 = 0x0317;
     pub const KEYSTORE: u16 = 0x0320;
     pub const PERM_REQUEST: u16 = 0x0330;
-    pub const LOCATION: u16 = 0x0340;
+    pub const LOCATION: u16 = 0x0350;
+    pub const BLUETOOTH: u16 = 0x0340;
 
     pub const DONE: u16 = 0x0381;
     pub const CLIP: u16 = 0x0382;
@@ -92,10 +93,12 @@ mod kind {
     pub const GRANTS: u16 = 0x0387;
     pub const KEYSTORE_REPLY: u16 = 0x0388;
     pub const PERM_RESULTS: u16 = 0x0389;
-    pub const LOCATION_REPLY: u16 = 0x038A;
+    pub const LOCATION_REPLY: u16 = 0x038B;
+    pub const BLUETOOTH_REPLY: u16 = 0x038A;
     pub const ERROR: u16 = 0x03FF;
 
     pub const CLIP_CHANGED: u16 = 0x03C0;
+    pub const BLUETOOTH_EVENT: u16 = 0x03C1;
 }
 
 /// Why a message could not be decoded.
@@ -373,6 +376,10 @@ pub enum Call {
         max_age_ms: u32,
         timeout_ms: u32,
     },
+    /// A request of the system server's Bluetooth services for the caller
+    /// (ADR 0135): `request` is an `andruna_bluetooth::wire::Request`;
+    /// answered with [`Reply::Bluetooth`].
+    Bluetooth { caller: Caller, request: Vec<u8> },
 }
 
 /// Error codes of [`Reply::Error`], with the exception the system server
@@ -443,6 +450,8 @@ pub enum Reply {
     /// Whether each requested permission is granted now.
     PermissionResults(Vec<bool>),
     Location(LocationAnswer),
+    /// An `andruna_bluetooth::wire::Response`.
+    Bluetooth(Vec<u8>),
     Error {
         code: ErrorCode,
         message: String,
@@ -465,6 +474,8 @@ pub enum Notice {
     /// (the focused one) are to be told
     /// (`IOnPrimaryClipChangedListener.dispatchPrimaryClipChanged`).
     ClipChanged { callers: Vec<Caller> },
+    /// An `andruna_bluetooth::wire::Event` (ADR 0135).
+    Bluetooth(Vec<u8>),
 }
 
 /// Anything on the channel.
@@ -864,6 +875,11 @@ impl Message {
                     w.u32(*timeout_ms);
                     kind::LOCATION
                 }
+                Call::Bluetooth { caller, request } => {
+                    w.caller(caller);
+                    w.bytes(request);
+                    kind::BLUETOOTH
+                }
             },
             Message::Reply(r) => match r {
                 Reply::Done => kind::DONE,
@@ -928,6 +944,10 @@ impl Message {
                     }
                     kind::LOCATION_REPLY
                 }
+                Reply::Bluetooth(b) => {
+                    w.bytes(b);
+                    kind::BLUETOOTH_REPLY
+                }
                 Reply::Error { code, message } => {
                     w.u16(code.to_u16());
                     w.str(message);
@@ -940,6 +960,10 @@ impl Message {
                     w.caller(c);
                 }
                 kind::CLIP_CHANGED
+            }
+            Message::Notice(Notice::Bluetooth(b)) => {
+                w.bytes(b);
+                kind::BLUETOOTH_EVENT
             }
         };
         (k, w.0)
@@ -1043,6 +1067,12 @@ impl Message {
                 caller: r.caller()?,
                 permissions: r.strs()?,
             }),
+            kind::BLUETOOTH => Message::Call(Call::Bluetooth {
+                caller: r.caller()?,
+                request: r.bytes()?,
+            }),
+            kind::BLUETOOTH_REPLY => Message::Reply(Reply::Bluetooth(r.bytes()?)),
+            kind::BLUETOOTH_EVENT => Message::Notice(Notice::Bluetooth(r.bytes()?)),
             kind::PERM_RESULTS => {
                 let n = r.count(1)?;
                 let v = (0..n).map(|_| r.bool()).collect::<Result<_, _>>()?;
@@ -1282,6 +1312,12 @@ mod tests {
                 }),
             })),
             Message::Reply(Reply::Location(LocationAnswer::default())),
+            Message::Call(Call::Bluetooth {
+                caller: c.clone(),
+                request: vec![1],
+            }),
+            Message::Reply(Reply::Bluetooth(vec![0, 0, 0, 0])),
+            Message::Notice(Notice::Bluetooth(vec![4, 2])),
             Message::Reply(Reply::Done),
             Message::Reply(Reply::Clip(Some(clip()))),
             Message::Reply(Reply::Clip(None)),

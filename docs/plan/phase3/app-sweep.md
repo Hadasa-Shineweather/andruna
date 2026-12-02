@@ -902,7 +902,7 @@ looked at the before and after pictures myself.
 | Loop Habit Tracker | habits | add a habit | no | the Add habit action does nothing (no dialog, no error); not diagnosed |
 | Track Work Time | time tracking | start tracking | no | the activity relaunches twice at start. The second relaunch does not remove the second storage dialog, which stays on screen until the process ends: the app never calls `remove` for it. Taps then reach the new activity, and the view dump no longer lists the dialog. A first script passed on the dump only; the pictures showed the dialog, so the script was dropped. The leak is not diagnosed (activity relaunch). |
 | Password Generator (PFA) | preferences | - | no script | a card opens a second tutorial and a master password setup, which is longer than one task |
-| Pile | Compose | - | no | with MediaStore on main, it gets further. ART then aborts in the GC ("tried to mark invalid reference", a class's static field) while ViewDebug's dump reflects over its views (runtime; reproduced once) |
+| Pile | Compose | - | no script yet | the GC abort ("tried to mark invalid reference") is fixed on `fix-art-gc-invalid-ref`: apps were compiled at install against ART's boot class path alone, so Pile's own copies of framework classes (compatibility stubs) resolved differently in its compiled code than at run time; apps are now compiled against the framework's boot class path. A stress of 96 view dumps while the app works passes |
 
 **Harness changes:**
 - **DPI awareness.** The harness is now DPI aware. On a scaled display it
@@ -928,6 +928,112 @@ looked at the before and after pictures myself.
 - Guest stages: the farm's, run 46818684423 with the FileObserver change
   (`stage-dev --drop-local`).
 - andruna-services.jar was built locally.
+
+### Activities over activities, hidden dialogs, Loop and Markor (2026-12-02, branch `p3-relaunch-and-loop`)
+
+**Loop Habit Tracker: Add habit did nothing.** The cause was the task
+window's input, not the app.
+- Its intro activity opened over the main activity and took the task
+  window's main InputChannel. The compositor kept one main channel and
+  replaced the previous one.
+- When the intro finished, input still went to the intro's closed
+  channel, so the main activity got no touches or keys.
+- **Fix in the compositor.** It keeps the earlier main channels. When the
+  current one's app end closes (the activity's window is gone), the latest
+  earlier channel that is still open takes input again, with the window's
+  focus.
+- **Fix in the window service.** It releases its copy of each channel
+  after handing it to the app, so the close is seen.
+- Two other shapes were tried and dropped:
+  - giving later activities channels of their own as further windows
+    broke typing in dialogs over them;
+  - keeping only one main surface owner broke Todo List and Notes.
+
+**Markor: taps went nowhere after its changelog.** The changelog dialog was
+hidden (its relayout made it invisible), but its channel stayed placed and
+touch-modal, so it took every touch.
+- **Fix.** A hidden further window's channel is unplaced
+  (`child-input-hide`, compositor `unplace_child_input`), as Android's
+  dispatcher skips windows that are not visible. It is placed again when
+  shown.
+- **The view dump.** It now lists only shown further windows, in z order,
+  so "topmost" matches the screen.
+
+**Markor: its new-file dialog ended the app.** `KeyguardManager` was null
+because there was no `trust` service.
+- **Fix: a `trust` service without an Android lock screen (ADR 0137).**
+  `isDeviceSecure` and `isDeviceLocked` are false, and listeners are
+  accepted.
+
+**Track Work Time: not usable, partly diagnosed.** The window service
+removes windows correctly: the trace of window adds and removes showed
+each removal arriving.
+- The app recreates its activity at start (a local relaunch) and shows its
+  storage dialog again.
+- The second dialog draws, but its view dump holds only an empty
+  decoration (the dump completes), and taps on its buttons do nothing.
+  Twice in five runs the tap did dismiss it.
+- A script passed on the dump while the pictures showed the dialog, so it
+  was dropped.
+- Next step: look at the second dialog's view tree after the relaunch,
+  whose content view may be the first dialog's.
+
+**Harness:**
+- `ExpectGone` trusts only a complete dump, one that has the activity's
+  window and no window still writing. The window service now waits for
+  ViewDebug's `DONE.` and marks a window it did not get as
+  `#incomplete`.
+- Currency's check no longer uses a fixed rate: the app now downloads the
+  day's rates. The check is the amount, and the list changing in the
+  pictures.
+
+**Run.** `--stage use`, x64, main at caeff8a plus this branch, farm
+outputs, andruna-services.jar built locally. Usable:
+- Editor, Notally, 2048, AnDraw, Pocket Paint, Activity Launcher, Diary;
+- Currency, Giant Stopwatch, Simple Counter, Todo List, Clock, Notes;
+- **Markor** (a file created, typed and saved, then listed);
+- **Loop Habit Tracker** (a habit created and listed).
+
+Clock and Loop were also checked in their pictures. `window_activity`
+passes.
+
+### Alpha use run (2026-12-02, main at 87da1e8, branch `p3-alpha-sweep`)
+
+The use stage on every app with a script (20), x64, with the farm's
+guest stages (`stage-dev --drop-local`) and andruna-services.jar built
+locally. 17 are usable:
+
+| App | Usable | Notes |
+| --- | --- | --- |
+| Editor, Notally, ArityCalc, 2048, AnDraw, Pocket Paint, Activity Launcher, Diary, Currency, Giant Stopwatch, Markor, Notes, Todo List, Loop Habit Tracker, Clock, Simple Counter | yes | as in the sections above |
+| Coffee | yes | the `power` service from main: the toggle turns it on, and the app keeps running |
+| Flowit | no (takes input) | it draws with GL since the ANGLE context fix and responds to taps. The tap opens its "How to play" page; the first level was not reached |
+| FOSDEM | no | the schedule update does not start |
+| Teyin | no | no shared storage |
+
+**Script changes in this run.**
+- **Notally** types digits and spaces. With the desktop's Hebrew layout,
+  the harness sends Latin letters as committed text, and these arrived
+  out of order with the keys before them ("A ndrunanote"): key events go
+  through the window's channel, committed text through the input
+  connection.
+- **Loop** waits up to 15 s for the new habit in the list. Its "Habit
+  created" message came at once, and the list took longer than 5 s once.
+
+**Track Work Time.** The hypothesis was that the second dialog's content
+belonged to the first, with a stale DecorView kept by the relaunch. It is
+not supported.
+- The app's own log shows ViewDebug's dump of the second dialog timing
+  out (`TimeoutException` in `dumpViewHierarchy`): the dump runs on the
+  view's UI thread, and that thread does not answer.
+- The app's main thread is busy or blocked after the local relaunch. This
+  explains the partial dump and the taps that do nothing. The windows are
+  removed correctly.
+- Next step: a stack of the app's main thread after the relaunch. That
+  needs an ART thread dump, which the sweep cannot take yet.
+
+The 49-app interact sweep was not rerun for the alpha (not blocking). Its
+numbers above are from the wide sweep.
 
 ### Processes
 

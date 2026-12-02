@@ -49,6 +49,15 @@ final class SystemFeatures {
         if (w != null && !w.link.equals("absent")) {
             names.add(PackageManager.FEATURE_WIFI);
         }
+        Control.BluetoothSpec b = c != null ? c.bluetooth() : null;
+        if (b != null && b.present()) {
+            if (b.classic) {
+                names.add(PackageManager.FEATURE_BLUETOOTH);
+            }
+            if (b.lowEnergy) {
+                names.add(PackageManager.FEATURE_BLUETOOTH_LE);
+            }
+        }
         return names;
     }
 

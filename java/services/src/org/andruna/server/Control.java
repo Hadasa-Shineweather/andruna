@@ -169,6 +169,23 @@ public final class Control {
         }
     }
 
+    /** The PC's Bluetooth radio: {@code absent}, {@code off} or {@code on}. */
+    public static final class BluetoothSpec {
+        public final String state;
+        public final boolean lowEnergy;
+        public final boolean classic;
+
+        public BluetoothSpec(String state, boolean lowEnergy, boolean classic) {
+            this.state = state;
+            this.lowEnergy = lowEnergy;
+            this.classic = classic;
+        }
+
+        public boolean present() {
+            return !state.equals("absent");
+        }
+    }
+
     /** A monitor, as sysd measured it. */
     public static final class DisplaySpec {
         public final int width;
@@ -256,6 +273,7 @@ public final class Control {
 
     private final Map<Long, Launch> mLaunches = new HashMap<>();
     private final Map<String, Pkg> mPackages = new HashMap<>();
+    private BluetoothSpec mBluetooth;
     private DisplaySpec mDisplay;
     private boolean mHello;
     private final Map<String, DisplaySpec> mTaskDisplays = new HashMap<>();
@@ -408,7 +426,15 @@ public final class Control {
                     }
                     mPower = new PowerSpec(w[1].equals("ac"),
                             w[2].equals("-") ? -1 : Integer.parseInt(w[2]), w[3].equals("saver"));
-                    return true;                case "package": {
+                    return true;                case "bluetooth": {
+                    if (w.length != 4) {
+                        return false;
+                    }
+                    mBluetooth = new BluetoothSpec(w[1], w[2].equals("le"),
+                            w[3].equals("classic"));
+                    return true;
+                }
+                case "package": {
                     if (w.length != 4 && w.length != 5) {
                         return false;
                     }
@@ -497,6 +523,11 @@ public final class Control {
     /** Takes the launch of {@code seq} (each matches one attach). */
     public synchronized Launch takeLaunch(long seq) {
         return mLaunches.remove(seq);
+    }
+
+    /** The PC's Bluetooth radio as sysd reported it at start (ADR 0135). */
+    public synchronized BluetoothSpec bluetooth() {
+        return mBluetooth;
     }
 
     public synchronized Pkg pkg(String name) {

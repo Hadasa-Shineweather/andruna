@@ -1545,6 +1545,135 @@ pub fn run(o: &Options) -> Result<()> {
     imp::run(o, &manifest, &apps)
 }
 
+// --- the runtime directory's staging ------------------------------------------
+//
+// The runtime directory is kept between runs (its boot images take minutes
+// to make), so staging makes each part of it the same as its source: new
+// and changed files are copied, and files the source no longer has are
+// removed (a stale library there would shadow the system's own).
+
+/// Copies `from` to `to` unless `to` has the same size and is not older.
+/// True when it copied.
+fn copy_if_changed(from: &Path, to: &Path) -> Result<bool> {
+    let a = std::fs::metadata(from)?;
+    if let Ok(b) = std::fs::metadata(to)
+        && a.len() == b.len()
+        && b.modified().ok() >= a.modified().ok()
+    {
+        return Ok(false);
+    }
+    std::fs::copy(from, to).context(|| format!("cannot copy {}", from.display()))?;
+    Ok(true)
+}
+
+/// Removes `path`, a file or a directory tree.
+fn remove_path(path: &Path) -> Result<()> {
+    let r = if std::fs::symlink_metadata(path)?.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    r.context(|| format!("cannot remove {}", path.display()))
+}
+
+/// Makes the tree `to` a copy of `from`: copies new and changed files and
+/// removes what `from` does not have, except the paths (relative to `to`)
+/// `keep` accepts. True when anything was copied or removed.
+fn sync_tree(from: &Path, to: &Path, keep: &dyn Fn(&Path) -> bool) -> Result<bool> {
+    fn walk(from: &Path, to: &Path, rel: &Path, keep: &dyn Fn(&Path) -> bool) -> Result<bool> {
+        std::fs::create_dir_all(to)?;
+        let mut changed = false;
+        let mut names = std::collections::HashSet::new();
+        for e in std::fs::read_dir(from).context(|| format!("cannot read {}", from.display()))? {
+            let e = e?;
+            let name = e.file_name();
+            let (p, q, r) = (e.path(), to.join(&name), rel.join(&name));
+            if e.file_type()?.is_dir() {
+                if q.is_file() {
+                    remove_path(&q)?;
+                }
+                changed |= walk(&p, &q, &r, keep)?;
+            } else {
+                if q.is_dir() {
+                    remove_path(&q)?;
+                }
+                changed |= copy_if_changed(&p, &q)?;
+            }
+            names.insert(name);
+        }
+        for e in std::fs::read_dir(to)? {
+            let e = e?;
+            if !names.contains(&e.file_name()) && !keep(&rel.join(e.file_name())) {
+                remove_path(&e.path())?;
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+    walk(from, to, Path::new(""), keep)
+}
+
+/// Makes the directory `to` hold the files of `from` with extension `ext`,
+/// and nothing else.
+fn sync_files(from: &Path, to: &Path, ext: &str) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    let mut names = std::collections::HashSet::new();
+    for e in std::fs::read_dir(from).context(|| format!("cannot read {}", from.display()))? {
+        let e = e?;
+        if e.file_type()?.is_file() && e.path().extension().is_some_and(|x| x == ext) {
+            copy_if_changed(&e.path(), &to.join(e.file_name()))?;
+            names.insert(e.file_name());
+        }
+    }
+    for e in std::fs::read_dir(to)? {
+        let e = e?;
+        if !names.contains(&e.file_name()) {
+            remove_path(&e.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// A boot image file prepare_runtime makes in the runtime's ART root:
+/// `javalib/<isa>/boot*` or `framework/<isa>/boot-framework*` (.art,
+/// .oat, .vdex), or the `<isa>` directory holding them.
+fn generated_boot_image(rel: &Path) -> bool {
+    let parts: Vec<&str> = rel.iter().filter_map(|c| c.to_str()).collect();
+    if let [dir, isa] = parts[..] {
+        return matches!(dir, "javalib" | "framework") && matches!(isa, "x86_64" | "arm64");
+    }
+    let [dir, _isa, name] = parts[..] else {
+        return false;
+    };
+    let ext = Path::new(name).extension().and_then(|e| e.to_str());
+    matches!(ext, Some("art" | "oat" | "vdex"))
+        && ((dir == "javalib" && name.starts_with("boot"))
+            || (dir == "framework" && name.starts_with("boot-framework")))
+}
+
+/// Removes the boot images made in the runtime's ART root `art_dst` that
+/// the source ART root `art` does not have (they are made again from the
+/// changed jars).
+fn remove_generated_boot_images(art: &Path, art_dst: &Path) -> Result<()> {
+    for dir in ["javalib", "framework"] {
+        let Ok(isas) = std::fs::read_dir(art_dst.join(dir)) else {
+            continue;
+        };
+        for isa in isas.flatten() {
+            let Ok(files) = std::fs::read_dir(isa.path()) else {
+                continue;
+            };
+            for f in files.flatten() {
+                let rel = Path::new(dir).join(isa.file_name()).join(f.file_name());
+                if generated_boot_image(&rel) && !art.join(&rel).exists() {
+                    remove_path(&f.path())?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(not(windows))]
 mod imp {
     use super::*;
@@ -2617,7 +2746,10 @@ mod imp {
             let end = Instant::now() + Duration::from_millis(ms);
             loop {
                 let v = views(sysd, &pkg)?;
-                if find(&v, f).is_some() == present {
+                // A dump without the activity's window (its thread did not
+                // answer) says nothing about what is gone.
+                let complete = v.iter().any(|v| v.main_window) && crate::app_views::complete(&v);
+                if find(&v, f).is_some() == present && (present || complete) {
                     return Ok(());
                 }
                 if Instant::now() >= end {
@@ -2886,10 +3018,18 @@ mod imp {
         // The WebView2 loader beside andruna-app.exe, as the installer
         // ships it (apps with a WebView open it).
         match o.arch.webview2_loader() {
-            Ok(l) => copy_if_changed(&l, &dst.join("WebView2Loader.dll"))?,
+            Ok(l) => {
+                copy_if_changed(&l, &dst.join("WebView2Loader.dll"))?;
+            }
             Err(e) => eprintln!("app-sweep: {e}: apps get no WebView"),
         }
-        copy_tree(&art, &dst.join("art"))?;
+        // The ART root as the source has it; the boot images made here
+        // (prepare_runtime) stay unless the ART root changed, when they are
+        // made again.
+        let art_dst = dst.join("art");
+        if sync_tree(&art, &art_dst, &|rel| generated_boot_image(rel))? {
+            remove_generated_boot_images(&art, &art_dst)?;
+        }
         // The framework's pieces where an install has them (ADR 0067, ADR
         // 0076): andruna-elf beside sysd (servicemanager runs under it),
         // the system root (servicemanager, libbinder, andruna_inputd) in
@@ -2902,8 +3042,15 @@ mod imp {
         }
         let system = guest.join("system-root");
         if system.join("lib64").is_dir() {
-            copy_tree(&system, &dst.join("system"))?;
             let hwui = guest.join("hwui").join("out");
+            let graphics: Vec<PathBuf> = GRAPHICS_LIBS
+                .iter()
+                .filter(|f| hwui.join(f).is_file())
+                .map(|f| Path::new("lib64").join(f))
+                .collect();
+            sync_tree(&system, &dst.join("system"), &|rel| {
+                graphics.iter().any(|g| g == rel)
+            })?;
             for f in GRAPHICS_LIBS {
                 if hwui.join(f).is_file() {
                     copy_if_changed(&hwui.join(f), &dst.join("system").join("lib64").join(f))?;
@@ -2916,12 +3063,7 @@ mod imp {
             .join(o.arch.name())
             .join("guest");
         if gles.join("libEGL.so").is_file() {
-            std::fs::create_dir_all(dst.join("gles"))?;
-            for e in std::fs::read_dir(&gles)?.flatten() {
-                if e.path().extension().is_some_and(|x| x == "so") {
-                    copy_if_changed(&e.path(), &dst.join("gles").join(e.file_name()))?;
-                }
-            }
+            sync_files(&gles, &dst.join("gles"), "so")?;
         }
         // ANGLE's DLLs in `angle` beside andruna-app (ADR 0048), for apps
         // that draw into their windows (the angle stage's out/angle/<arch>/bin).
@@ -2931,12 +3073,7 @@ mod imp {
             .join(o.arch.name())
             .join("bin");
         if angle.join("libGLESv2.dll").is_file() {
-            std::fs::create_dir_all(dst.join("angle"))?;
-            for e in std::fs::read_dir(&angle)?.flatten() {
-                if e.path().extension().is_some_and(|x| x == "dll") {
-                    copy_if_changed(&e.path(), &dst.join("angle").join(e.file_name()))?;
-                }
-            }
+            sync_files(&angle, &dst.join("angle"), "dll")?;
         } else {
             println!(
                 "app-sweep: no ANGLE in {} (cargo xtask fetch-guest --stage angle): apps cannot draw",
@@ -2975,33 +3112,6 @@ mod imp {
         } else {
             Err(missing.join(", "))
         }
-    }
-
-    fn copy_if_changed(from: &Path, to: &Path) -> Result<()> {
-        let a = std::fs::metadata(from)?;
-        if let Ok(b) = std::fs::metadata(to)
-            && a.len() == b.len()
-            && b.modified().ok() >= a.modified().ok()
-        {
-            return Ok(());
-        }
-        std::fs::copy(from, to).context(|| format!("cannot copy {}", from.display()))?;
-        Ok(())
-    }
-
-    fn copy_tree(from: &Path, to: &Path) -> Result<()> {
-        std::fs::create_dir_all(to)?;
-        for e in std::fs::read_dir(from).context(|| format!("cannot read {}", from.display()))? {
-            let e = e?;
-            let p = e.path();
-            let q = to.join(e.file_name());
-            if e.file_type()?.is_dir() {
-                copy_tree(&p, &q)?;
-            } else {
-                copy_if_changed(&p, &q)?;
-            }
-        }
-        Ok(())
     }
 
     /// The installer's step: the runtime capability on the install folder
@@ -3123,6 +3233,91 @@ mod tests {
 
     fn manifest() -> Manifest {
         Manifest::load(&crate::util::repo_root().join(APPS_FILE)).unwrap()
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = crate::util::repo_root().join("scratch").join(name);
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// A file the source no longer has leaves the runtime (a stale
+    /// libandroid.so in `system/lib64` shadowed the ART root's), except
+    /// the paths staging adds itself; nothing changes on a second run.
+    #[test]
+    fn runtime_staging_removes_what_the_source_no_longer_has() {
+        let d = scratch("app-sweep-sync-test");
+        let (src, dst) = (d.join("src"), d.join("dst"));
+        write(&src.join("lib64/libbinder.so"), "binder");
+        write(&src.join("bin/servicemanager"), "sm");
+        write(&dst.join("lib64/libandroid.so"), "stale");
+        write(&dst.join("lib64/libhwui.so"), "hwui, added by staging");
+        write(&dst.join("old/dir/file"), "stale tree");
+        write(&dst.join("bin"), "a file where the source has a directory");
+        let keep = |rel: &Path| rel == Path::new("lib64").join("libhwui.so");
+        assert!(sync_tree(&src, &dst, &keep).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(dst.join("lib64/libbinder.so")).unwrap(),
+            "binder"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dst.join("bin/servicemanager")).unwrap(),
+            "sm"
+        );
+        assert!(!dst.join("lib64/libandroid.so").exists());
+        assert!(!dst.join("old").exists());
+        assert!(dst.join("lib64/libhwui.so").is_file());
+        assert!(
+            !sync_tree(&src, &dst, &keep).unwrap(),
+            "a second run changes nothing"
+        );
+
+        // A flat directory of one kind of file (gles, angle).
+        write(&src.join("gles/libEGL.so"), "egl");
+        write(&src.join("gles/gles_test"), "a test program");
+        write(&dst.join("gles/libGLESv1_CM.so"), "stale");
+        sync_files(&src.join("gles"), &dst.join("gles"), "so").unwrap();
+        let mut names: Vec<String> = std::fs::read_dir(dst.join("gles"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["libEGL.so"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The boot images made in the runtime's ART root stay while the ART
+    /// root is unchanged and are removed (made again) when it changes.
+    #[test]
+    fn runtime_boot_images_follow_the_art_root() {
+        let d = scratch("app-sweep-boot-test");
+        let (art, dst) = (d.join("art"), d.join("dst"));
+        write(&art.join("framework/framework.jar"), "v1");
+        write(&art.join("javalib/core-oj.jar"), "core");
+        write(&dst.join("framework/x86_64/boot-framework.art"), "made");
+        write(&dst.join("javalib/x86_64/boot.oat"), "made");
+        let keep = |rel: &Path| generated_boot_image(rel);
+        sync_tree(&art, &dst, &keep).unwrap();
+        // The first sync copied the jars: the boot images go.
+        remove_generated_boot_images(&art, &dst).unwrap();
+        assert!(!dst.join("framework/x86_64/boot-framework.art").exists());
+        write(&dst.join("framework/x86_64/boot-framework.art"), "made");
+        assert!(!sync_tree(&art, &dst, &keep).unwrap(), "unchanged: kept");
+        assert!(dst.join("framework/x86_64/boot-framework.art").is_file());
+        assert!(generated_boot_image(Path::new(
+            "javalib/arm64/boot-core.vdex"
+        )));
+        assert!(!generated_boot_image(Path::new("framework/framework.jar")));
+        assert!(!generated_boot_image(Path::new(
+            "framework/x86_64/other.art"
+        )));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

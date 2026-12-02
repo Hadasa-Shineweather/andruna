@@ -1,8 +1,9 @@
-# First public preview: release checklist
+# First public alpha: release checklist
 
-What must be true before Andruna 0.1.0 is published as the first public
-preview (roadmap phase 4). Each row has its status on main as of
-2026-12-02 (main at `f06f524`) and a footnote with the evidence. The
+What must be true before Andruna 0.1.0-alpha.1 is published as the first
+public alpha (roadmap phase 4, with what phases 5 and 6 brought). Each row
+has its status on main as of 2026-12-02 (main at `ca1182a`) and a footnote
+with the evidence. The
 maintainer closes each phase and decides the release.
 
 Status words: **Done** (evidence on main), **Partial** (some of the
@@ -11,37 +12,41 @@ criterion has evidence, the rest is named), **Not done**, **Decision**
 
 ## Summary
 
-Since the last version of this checklist (main at `7327c0c`), main gained
-what makes the preview an app runner: activities draw into real Windows
-windows (`2b48840`, ADR 0085, 0086), dialogs and popups with their own
-surfaces and input (`213432d`, ADR 0108), window sizes with a phone
-portrait default, per-app presets and remembered placement, every window
-resizable (`9f0040d`, ADR 0109, 0110), `SurfaceView` and `TextureView`
-(`e561532`, `ad32351`, ADR 0120), keyboard and Hebrew text in a real
-window (`fe077da`), broadcasts and alarms (`e749c17`, ADR 0104, 0105),
-the Android keystore for apps (`a578efd`), lx file locks (`a4a55a9`),
-an honest no-audio service (ADR 0106) and okhttp on the boot class path
-(ADR 0111). The app sweep: 13 of 14 F-Droid apps open their window, run 8 s
-and survive a tap, a stroke and typing; Diary needs a WebView (`ee7b8a7`,
-docs/plan/phase3/app-sweep.md).
+The maintainer's goal is now a first public **alpha**, 0.1.0-alpha.1, built
+from the final main. What main has, beyond the windows, input and services
+of the earlier summary (`2b48840`, `213432d`, `9f0040d`, `fe077da`,
+`e749c17`, `a578efd`, ADR 0085 to 0111):
 
-The release candidate: the signed two-architecture installer built from
-`2498431` with farm outputs of main's newest runs (R1), every binary
-signed and timestamped; its x64 payload, laid out as installed with a
-private data root, opens Editor and 2048 from F-Droid to their first frame
-(R5). The user docs and release notes describe what a user sees now (R7,
-R9).
+- **Sound** through WASAPI with per-app mixer entries, audio focus and
+  ducking, Ogg Vorbis and Opus (`57b4f03`, `ee284bb`, `d5c36d6`; ADR 0114,
+  0115, 0126); the **microphone** as a runtime permission with an
+  Android-style dialog, captured by sysd (`bb58888`, ADR 0134); **Windows
+  media controls** for an app's media session (`d581c79`, ADR 0133).
+- **WebView** on WebView2 (`7558e74`, `7210bd1`, `a01687d`, `c3123db`; ADR
+  0116, 0117).
+- **App native libraries** (`530461c`, ADR 0112, 0113), NDK graphics
+  (`aad7606`, `3d17c60`, ADR 0121), and **arm64 translation** on x64
+  (`d5c83a6`, `3d60fed`, `650747d`, `9f4acb3`; ADR 0118, 0119): 5 of 5
+  x64 native apps and 6 of 6 arm64-only apps open and keep running
+  (TIC-80's library does not load).
+- **Device services:** power and wake locks (`48305de`, ADR 0123), Wi-Fi
+  state (`51df11a`, ADR 0124), services for absent features and Bluetooth
+  without an adapter (`c2cec64`, `caeff8a`; ADR 0125, 0131), the status
+  bar (ADR 0130), target-SDK compat changes, DNS and Windows' CA roots
+  (`f40e628`, ADR 0127), media store and platform package info (`5f6b414`,
+  ADR 0128, 0129).
+- **Apps:** the sweep grew to 49 apps without native code: 49 install, 42
+  draw, 41 survive typed input; ten apps are used end to end by scripts
+  (`c2cec64`, `4431a05`, `ab1aae8`; docs/plan/phase3/app-sweep.md).
+- **Product:** idle stop 45 s after the last app (`0103e12`, ADR 0132);
+  problem reports and feature requests through a prefilled GitHub issue
+  with personal data redacted, and issue forms in the repository
+  (`ca1182a`); version 0.1.0-alpha.1 (R11).
 
-After that build, main gained sound through WASAPI (`57b4f03`, ADR 0114,
-0115; no microphone, MediaPlayer for audio files only), translation of
-arm64 libraries on x64 (`d5c83a6`, ADR 0118, 0119; not yet reachable from
-an installed app, whose native libraries are not loaded), clear data and
-uninstall dropping the app's notifications, alarms, jobs and shortcuts
-(`4bfa0b8`) and GLUtils for GLSurfaceView apps (`f06f524`). The user docs
-and release notes describe `f06f524`; the installer numbers are still
-those of the first candidate, which has none of these. Windowed memory is
-measured (R16). The next candidate (RC2) waits for WebView, app native
-libraries, power and Wi-Fi on main.
+The first release candidate (`2498431`, R1 and R5) has none of the above;
+the user docs and release notes describe main at `ca1182a`, and the
+installer numbers in the release notes are placeholders until the alpha's
+candidate is built from the final main.
 
 ## Phase 2: headless framework and system server
 
@@ -59,7 +64,7 @@ libraries, power and Wi-Fi on main.
 | 3.1 | HWUI draws through ANGLE into a DirectComposition window | Done: activities draw into real Windows windows through HWUI, ANGLE and the compositor; dialogs and popups get their own surfaces; `SurfaceView` and `TextureView` content shows | [^p3-1] |
 | 3.2 | Freeform resize with configuration changes | Done: every window resizable; resizable apps get configuration changes at the new size, others keep their size (centered or scaled down); phone portrait default, presets, remembered placement | [^p3-2] |
 | 3.3 | Mouse, touch, keyboard, IME (Hebrew) | Done: keyboard, Hebrew layout and committed text reach an EditText in a real window; taps and strokes through a synthetic touch screen reach apps in the sweep | [^p3-3] |
-| 3.4 | Several pure-Java open-source apps usable end to end | Done on x64: 13 of 14 apps draw, run 8 s and survive input, 6 visibly respond; Diary needs WebView. Not run on ARM64; input scripts per app not written | [^p3-4] |
+| 3.4 | Several pure-Java open-source apps usable end to end | Done on x64: of 49 apps, 42 draw and 41 run 8 s and survive typed input; ten used end to end by scripts (among them Diary in its WebView). Not run on ARM64 | [^p3-4] |
 
 ## Phase 4: desktop product preview
 
@@ -82,29 +87,30 @@ libraries, power and Wi-Fi on main.
 
 | # | Item | Status | Evidence |
 | --- | --- | --- | --- |
-| R1 | Installer built from main at the release commit, both architectures, signed and timestamped; signer and timestamp verified | Done for the first release candidate `2498431` (243.4 MiB); RC2 to be built when WebView, native libraries, power and Wi-Fi are on main | [^r1] |
+| R1 | Installer built from main at the release commit, both architectures, signed and timestamped; signer and timestamp verified | Not done for the alpha (asked for from the final main); done for the first release candidate `2498431` (243.4 MiB) | [^r1] |
 | R2 | Signing certificate Windows trusts (today a self-signed certificate: SmartScreen warns) | Decision | [^r2] |
 | R3 | SHA-256 of the installer published with the release | Not done (the user docs ask users to compare it) | [^r3] |
 | R4 | Symbol archives of the release build kept (not published in the installer) | Written for the release candidate (x64 113.1 MiB, ARM64 114.0 MiB); to be kept with the release | [^r4] |
-| R5 | End-to-end test green on the release installer, x64 and ARM64 | Partial: the release candidate's x64 payload opens Editor and 2048 to their first frame with a private root; the installer itself not run here (it registers per-user entries); the e2e workflow not run on this commit | [^r5] |
+| R5 | End-to-end test green on the release installer, x64 and ARM64 | Not done for the alpha; for the first release candidate partial (its x64 payload opens Editor and 2048 to their first frame with a private root) | [^r5] |
 | R6 | Isolation stated honestly to users (04-security.md) | Done: user docs, Permissions and isolation, Privacy (network access and app keys) | [^r6] |
-| R7 | User docs in English and Hebrew, matching the product | Done, without screenshots; status, requirements and release notes updated 2026-12-02 for apps in windows | [^r7] |
+| R7 | User docs in English and Hebrew, matching the product | Done for main at `ca1182a`, without screenshots: status, requirements, install, permissions, manager, reporting problems | [^r7] |
 | R8 | Screenshots in the user docs (01-product.md asks for them) | Not done | [^r8] |
-| R9 | Release notes | Draft: [RELEASE_NOTES-0.1.0-preview.md](RELEASE_NOTES-0.1.0-preview.md) | |
+| R9 | Release notes | Draft: [RELEASE_NOTES-0.1.0-alpha.1.md](RELEASE_NOTES-0.1.0-alpha.1.md) and [Hebrew](RELEASE_NOTES-0.1.0-alpha.1.he.md); installer size and times to fill in from the candidate | |
 | R10 | Third-party notices complete for everything in the installer (ART, ANGLE, ICU, the system root, .NET, Windows App SDK) | To verify against the staged files | [^r10] |
-| R11 | Version in `ui/Directory.Build.props` is 0.1.0 | Done | [^r11] |
+| R11 | Version 0.1.0-alpha.1 in the product (installer name, About page, sysd) | Done | [^r11] |
 | R12 | Product name check (trademarks, domains) | Decision (open question 13) | [^r12] |
-| R13 | An issue tracker for problem reports (the user docs link to the repository's GitHub issues) | Decision: enable issues, or change the link | [^r13] |
+| R13 | An issue tracker for problem reports | Partial: the manager opens prefilled issues on the repository's GitHub issues, and the repository has issue forms for problems and feature requests; whether issues are open to the public is the maintainer's decision | [^r13] |
 | R14 | Outside contributions: the CLA is a draft | Decision before accepting contributions (not needed for the release itself) | [^r14] |
 | R15 | Phase 1 closed by the maintainer (evidence on x64 and ARM64; Linux comparison of the lx suite open) | Done: phases 1 and 2 closed by the maintainer on 2026-12-01 (docs/plan/roadmap.md) | [^r15] |
 | R16 | Memory requirement measured (the RAM proposal is the maintainer's to confirm) | Done on x64 with apps in their windows: sysd (with the compositor), servicemanager and andruna_inputd about 49 MiB private working set, the system server 127 MiB, Notally 170 MiB and 2048 201 MiB with their windows; one app 345 to 377 MiB in all, commit about 0.9 GB. Two apps at once and ARM64 not measured. Proposed: minimum 8 GB, recommended 16 GB | [^r16] |
 
 ## Open questions for the maintainer
 
-1. Which commit is the release: RC2 after WebView (`p6-webview2`), app
-   native libraries, power and Wi-Fi are on main, as planned?
+1. Which commit is the alpha's release candidate (the "final main"), and
+   whether Bluetooth or the camera must land before it.
 2. Signing certificate for the public installer (R2).
-3. Issue tracker (R13).
+3. Issue tracker (R13): public issues on the repository, with the bug and
+   enhancement labels the forms use.
 4. The privacy page promises that anything that sends data in later
    versions will be off until the user turns it on (from 01-product.md
    M-5). Confirm.
@@ -167,8 +173,11 @@ branch `p4-idle-stop`).
     framework's `InputEventReceiver`; CLICK and TEXT in widgets not
     checked) and "Not done in this round"; ADR 0053, 0054.
 [^p3-4]: [docs/plan/phase3/app-sweep.md](../plan/phase3/app-sweep.md)
-    "Interaction smoke run 2" and "Merge check on farm outputs" (8abcccc,
-    every guest stage from the farm; merged in `ee7b8a7`); arm64 not run.
+    "Wide sweep: 49 apps" (49 install, 42 first frames, 41 survive typed
+    input), "Usable end to end", "Currency and FOSDEM", "Hebrew layout keys
+    and Diary", "Usable apps of the wide sweep"; native apps:
+    [docs/plan/phase5/native-libraries.md](../plan/phase5/native-libraries.md);
+    arm64 not run. Earlier: "Interaction smoke run 2" (13 of 14).
 [^p4-1]: The framework: [docs/plan/phase4/e2e.md](../plan/phase4/e2e.md)
     "The framework in the installer (2026-12-01)" (installer 239.8 MiB,
     installed 605.6 MiB on x64, install 26.3 s x64 and 35.7 s ARM64 in CI;
@@ -291,11 +300,17 @@ branch `p4-idle-stop`).
 [^r10]: [THIRD_PARTY_NOTICES](../../THIRD_PARTY_NOTICES); the installer
     stages the file next to the manager (ui/README.md "Third-party
     notices"). Not checked file by file for this checklist.
-[^r11]: ui/Directory.Build.props (`<Version>0.1.0</Version>`);
-    installer/README.md (installer name from that version).
+[^r11]: ui/Directory.Build.props (`VersionPrefix` 0.1.0, `VersionSuffix`
+    alpha.1: the manager's informational version on the About page);
+    Cargo.toml workspace version 0.1.0-alpha.1 (sysd's Status and log);
+    installer/build.ps1 `Get-Version` (installer name
+    `Andruna-0.1.0-alpha.1-setup-<arches>.exe`, stops when the two
+    differ; numeric 0.1.0 in the version resource); installer/README.md.
 [^r12]: [docs/open-questions.md](../open-questions.md) #13.
-[^r13]: docs/user/en/reporting-problems.md links
-    `https://github.com/abaye123/andruna/issues`.
+[^r13]: Merge `ca1182a`: ui/src/Andruna.Manager.Core/Diagnostics/IssueReport.cs
+    (`https://github.com/abaye123/andruna/issues/new` with title, body and
+    label), .github/ISSUE_TEMPLATE/bug_report.yml and feature_request.yml;
+    docs/user/en/reporting-problems.md.
 [^r14]: [CLA.md](../../CLA.md) ("Status: draft"); [LICENSING.md](../../LICENSING.md).
 [^r15]: [docs/plan/phase1/README.md](../plan/phase1/README.md) "Status";
     [docs/plan/roadmap.md](../plan/roadmap.md) (phase 1 active).

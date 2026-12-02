@@ -12,6 +12,9 @@ Output in out/gles/<arch>/guest of the repository:
   gles_test
       crates/andruna-gles/tests/guest/gles_test.c, freestanding (no libc):
       the loader calls its main and the exit code names the failed check
+  gles1_test
+      crates/andruna-gles/tests/guest/gles1_test.c, freestanding: linked
+      only against libEGL.so and libGLESv1_CM.so, as an ES 1.x app is
   gles_window
       crates/andruna-gles/tests/guest/gles_window.c, freestanding: renders
       into the window a compositor hands to an app process (andruna-app)
@@ -82,6 +85,11 @@ def main():
                       "-Wl,--dynamic-linker=/system/bin/linker64", "-Wl,--allow-shlib-undefined",
                       tests / "gles_test.c", "-o", out / "gles_test", f"-L{out}",
                       "-lEGL", "-lGLESv2", "-landruna_window"])
+    # An ES 1.x program: libGLESv1_CM.so alone provides its GL functions.
+    run(base + inc + ["-fPIE", "-pie", "-nostdlib", "-Wl,--export-dynamic-symbol=main", "-Wl,--entry=main",
+                      "-Wl,--dynamic-linker=/system/bin/linker64", "-Wl,--allow-shlib-undefined",
+                      tests / "gles1_test.c", "-o", out / "gles1_test", f"-L{out}",
+                      "-lEGL", "-lGLESv1_CM"])
     # GL in an app process (andruna-app's tests/gl.rs), freestanding too.
     run(base + inc + ["-fPIE", "-pie", "-nostdlib", "-Wl,--export-dynamic-symbol=main", "-Wl,--entry=main",
                       "-Wl,--dynamic-linker=/system/bin/linker64", "-Wl,--allow-shlib-undefined",

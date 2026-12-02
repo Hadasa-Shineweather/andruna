@@ -1,0 +1,232 @@
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Andruna.Manager.Core.Diagnostics;
+
+/// <summary>What the user reports: a problem (label <c>bug</c>) or an idea (label <c>enhancement</c>).</summary>
+public enum IssueKind
+{
+    Bug,
+    Feature,
+}
+
+/// <summary>
+/// The personal data of this PC that a problem report must not carry: the
+/// user name, the machine name and the user profile's paths.
+/// </summary>
+public sealed record RedactionContext(string UserName, string MachineName, IReadOnlyList<string> ProfilePaths)
+{
+    /// <summary>The current user and PC.</summary>
+    public static RedactionContext Current()
+    {
+        var paths = new List<string>();
+        foreach (var p in new[]
+                 {
+                     Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                     Environment.GetEnvironmentVariable("USERPROFILE"),
+                 })
+        {
+            if (!string.IsNullOrEmpty(p) && !paths.Contains(p, StringComparer.OrdinalIgnoreCase))
+            {
+                paths.Add(p);
+            }
+        }
+
+        return new RedactionContext(Environment.UserName, Environment.MachineName, paths);
+    }
+}
+
+/// <summary>
+/// Removes personal data from report text: paths under the user profile
+/// (replaced by <c>%USERPROFILE%</c>), e-mail addresses, Windows account
+/// SIDs, the user name and the machine name (as whole words).
+/// </summary>
+public static partial class Redactor
+{
+    public const string ProfileToken = "%USERPROFILE%";
+    public const string UserToken = "<user>";
+    public const string MachineToken = "<pc>";
+    public const string EmailToken = "<email>";
+    public const string SidToken = "<sid>";
+
+    [GeneratedRegex(@"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}")]
+    private static partial Regex Email();
+
+    [GeneratedRegex(@"S-1-5-21(-\d+){1,4}")]
+    private static partial Regex Sid();
+
+    public static string Redact(string text, RedactionContext context)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return text;
+        }
+
+        // Longest first, so a nested profile path is replaced whole.
+        foreach (var path in context.ProfilePaths.Where(p => p.Length > 3).OrderByDescending(p => p.Length))
+        {
+            var trimmed = path.TrimEnd('\\', '/');
+            foreach (var form in new[] { trimmed, trimmed.Replace('\\', '/'), trimmed.Replace("\\", "\\\\", StringComparison.Ordinal) })
+            {
+                text = text.Replace(form, ProfileToken, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        text = Email().Replace(text, EmailToken);
+        text = Sid().Replace(text, SidToken);
+        text = ReplaceWord(text, context.UserName, UserToken);
+        text = ReplaceWord(text, context.MachineName, MachineToken);
+        return text;
+    }
+
+    /// <summary>
+    /// Replaces <paramref name="word"/> where it is not part of a longer word
+    /// (letters, digits, <c>_</c>), ignoring case. Names shorter than two
+    /// characters are left alone: they would match ordinary text.
+    /// </summary>
+    private static string ReplaceWord(string text, string word, string token)
+    {
+        if (string.IsNullOrWhiteSpace(word) || word.Length < 2)
+        {
+            return text;
+        }
+
+        var pattern = @"(?<![\p{L}\p{N}_])" + Regex.Escape(word) + @"(?![\p{L}\p{N}_])";
+        return Regex.Replace(text, pattern, token, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    }
+}
+
+/// <summary>The short log excerpt an issue carries.</summary>
+public static class LogExcerpt
+{
+    public const int MaxLines = 30;
+    public const int MaxLineLength = 300;
+
+    /// <summary>
+    /// The last <see cref="MaxLines"/> warnings and errors, and lines that
+    /// name <paramref name="package"/>, of <paramref name="lines"/> (oldest
+    /// first); each cut at <see cref="MaxLineLength"/> characters.
+    /// </summary>
+    public static string Select(IEnumerable<string> lines, string? package)
+    {
+        var picked = lines
+            .Where(l => l.Contains("level=warn", StringComparison.Ordinal)
+                        || l.Contains("level=error", StringComparison.Ordinal)
+                        || (!string.IsNullOrEmpty(package) && l.Contains(package, StringComparison.Ordinal)))
+            .TakeLast(MaxLines)
+            .Select(l => l.Length > MaxLineLength ? l[..MaxLineLength] + " ..." : l);
+        return string.Join("\n", picked);
+    }
+}
+
+/// <summary>What a new issue is prefilled with.</summary>
+public sealed record IssueContext(
+    IssueKind Kind,
+    string AndrunaVersion,
+    string WindowsVersion,
+    string Architecture,
+    string? Package = null,
+    string? CrashSummary = null,
+    string LogExcerpt = "");
+
+/// <summary>
+/// The link that opens a new GitHub issue with its title, body and label
+/// filled in. Nothing is sent: the browser opens the page and the user
+/// reviews, edits and submits it (signed in to GitHub there, or not at
+/// all). The text is redacted before it gets here.
+/// </summary>
+public static class IssueLink
+{
+    public const string NewIssueUrl = "https://github.com/abaye123/andruna/issues/new";
+
+    /// <summary>
+    /// The longest link opened. Browsers take longer ones, but GitHub
+    /// refuses very long query strings; 8000 characters is safe.
+    /// </summary>
+    public const int MaxUrlLength = 8000;
+
+    public static string Label(IssueKind kind) => kind == IssueKind.Bug ? "bug" : "enhancement";
+
+    public static string Title(IssueContext c) => c.Kind switch
+    {
+        IssueKind.Feature => "Feature request: ",
+        _ when !string.IsNullOrEmpty(c.Package) && !string.IsNullOrEmpty(c.CrashSummary) => $"Crash: {c.Package}",
+        _ when !string.IsNullOrEmpty(c.Package) => $"Problem with {c.Package}: ",
+        _ => "Problem: ",
+    };
+
+    /// <summary>The issue's body with <paramref name="excerpt"/> as its log excerpt.</summary>
+    public static string Body(IssueContext c, string excerpt)
+    {
+        var b = new StringBuilder();
+        if (c.Kind == IssueKind.Feature)
+        {
+            b.AppendLine("### What would you like Andruna to do?").AppendLine().AppendLine().AppendLine();
+            b.AppendLine("### Why (the app or task it is for)").AppendLine().AppendLine().AppendLine();
+        }
+        else
+        {
+            b.AppendLine("### What happened").AppendLine().AppendLine().AppendLine();
+            b.AppendLine("### Steps to reproduce").AppendLine().AppendLine("1. ").AppendLine();
+            b.AppendLine("### What you expected").AppendLine().AppendLine().AppendLine();
+            b.AppendLine("Please attach the problem report (.zip) that Andruna saved for you.").AppendLine();
+        }
+
+        b.AppendLine("### Environment").AppendLine();
+        b.AppendLine($"- Andruna: {c.AndrunaVersion}");
+        b.AppendLine($"- Windows: {c.WindowsVersion}");
+        b.AppendLine($"- Processor: {c.Architecture}");
+        if (!string.IsNullOrEmpty(c.Package))
+        {
+            b.AppendLine($"- App: {c.Package}");
+        }
+
+        if (!string.IsNullOrEmpty(c.CrashSummary))
+        {
+            b.AppendLine().AppendLine("### Crash").AppendLine().AppendLine("```").AppendLine(c.CrashSummary.Trim()).AppendLine("```");
+        }
+
+        if (!string.IsNullOrEmpty(excerpt) && c.Kind == IssueKind.Bug)
+        {
+            b.AppendLine().AppendLine("### Log excerpt").AppendLine().AppendLine("```").AppendLine(excerpt.TrimEnd()).AppendLine("```");
+        }
+
+        return b.ToString();
+    }
+
+    /// <summary>
+    /// The link, and the body it carries. The log excerpt loses its oldest
+    /// lines until the link fits <see cref="MaxUrlLength"/>; without room
+    /// for any of it, it is left out.
+    /// </summary>
+    public static (Uri Url, string Body) Build(IssueContext c)
+    {
+        var lines = c.LogExcerpt.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n', StringSplitOptions.RemoveEmptyEntries).ToList();
+        while (true)
+        {
+            var excerpt = string.Join("\n", lines);
+            var body = Body(c, excerpt);
+            var url = Url(Title(c), body, Label(c.Kind));
+            if (url.Length <= MaxUrlLength)
+            {
+                return (new Uri(url), body);
+            }
+
+            if (lines.Count == 0)
+            {
+                // Only an overlong crash summary (or package) can get here:
+                // shorten the summary, then leave it out.
+                var summary = c.CrashSummary ?? string.Empty;
+                c = summary.Length > 200
+                    ? c with { CrashSummary = summary[..(summary.Length / 2)] + " ..." }
+                    : c with { CrashSummary = null, Package = c.Package is { Length: > 200 } p ? p[..200] : c.Package };
+                continue;
+            }
+
+            lines.RemoveAt(0);
+        }
+    }
+
+    private static string Url(string title, string body, string label) =>
+        $"{NewIssueUrl}?title={Uri.EscapeDataString(title)}&body={Uri.EscapeDataString(body)}&labels={Uri.EscapeDataString(label)}";
+}

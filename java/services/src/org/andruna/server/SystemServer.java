@@ -52,6 +52,7 @@ public final class SystemServer {
         s.put(DevicePolicyManagerService.NAME, new DevicePolicyManagerService());
         s.put(AppWidgetService.NAME, new AppWidgetService());
         s.put(StatusBarService.NAME, new StatusBarService());
+        s.put(TrustService.NAME, new TrustService());
         s.put(MediaSessionService.NAME, new MediaSessionService(control));
         LocationManagerService location = new LocationManagerService(control);
         control.addPackageListener(location::forgetPackage);
@@ -85,6 +86,17 @@ public final class SystemServer {
         s.put(ActivityManagerService.NAME, am);
         // Volume change broadcasts (ADR 0115).
         audio.setBroadcaster(am::sendSystemBroadcast);
+        // The PC's Bluetooth radio through sysd (ADR 0135); without a radio
+        // no bluetooth_manager runs, as on a device without Bluetooth.
+        BluetoothRadio radio = new BluetoothRadio(control, packages);
+        if (radio.present()) {
+            BluetoothScanService scan = new BluetoothScanService(radio);
+            BluetoothGattClientService gatt = new BluetoothGattClientService(radio);
+            BluetoothManagerService bluetooth = new BluetoothManagerService(radio,
+                    new BluetoothAdapterService(radio, scan, gatt));
+            bluetooth.setBroadcaster(am::sendSystemBroadcast);
+            s.put(BluetoothManagerService.NAME, bluetooth);
+        }
         control.addPackageListener(am.intentSenders()::forgetPackage);
         location.setIntentSenders(am.intentSenders());
         control.addPackageListener(am.broadcasts()::forgetPackage);

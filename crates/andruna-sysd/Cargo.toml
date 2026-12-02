@@ -30,6 +30,9 @@ andruna-seqpacket = { path = "../andruna-seqpacket" }
 # Capture brokered for apps (ADR 0134): sysd opens the microphone and
 # serves the app's capture channel (andruna-media's `remote`).
 andruna-media = { path = "../andruna-media" }
+# The PC's Bluetooth radio for the system server's Bluetooth services
+# (ADR 0135).
+andruna-bluetooth = { path = "../andruna-bluetooth" }
 
 [dev-dependencies]
 andruna-pkg = { path = "../andruna-pkg", features = ["testkit"] }

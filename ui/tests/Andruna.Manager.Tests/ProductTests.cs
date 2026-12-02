@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using Andruna.Manager.Core.Diagnostics;
 using Andruna.Manager.Core.Events;
 using Andruna.Manager.Core.Platform;
 using Andruna.Manager.Core.Sysd;
@@ -660,6 +661,46 @@ public sealed class DiagnosticsViewModelTests : IDisposable
         var text = summary.ReadToEnd();
         Assert.Contains("lx:epoll_pwait2", text, StringComparison.Ordinal);
         Assert.Contains("CrashReasonAccessViolation", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ReportForAnIssue_IsRedacted_InTheZipAndTheLink()
+    {
+        var paths = new AndrunaPaths(_dir);
+        Directory.CreateDirectory(paths.Logs);
+        File.WriteAllLines(Path.Combine(paths.Logs, "sysd.log"), [
+            @"ts=1 level=info event=starting root=C:\Users\dana\AppData\Local\Andruna host=DESKTOP-7Q2",
+            @"ts=2 level=error event=app_crashed package=com.example.app user=dana mail=dana@example.com",
+            "ts=3 level=info event=quiet",
+        ]);
+        await using var sysd = FakeSysd.Running("com.example.app");
+        var redaction = new RedactionContext("dana", "DESKTOP-7Q2", [@"C:\Users\dana"]);
+        var vm = new DiagnosticsViewModel(new ServiceConnection(sysd.Client(), new FakeHost(true)), sysd.Client, paths, Strings, "en-US", "0.1.0-alpha.1", redaction);
+        await vm.LoadAsync();
+
+        var draft = await vm.PrepareReportAsync(IssueKind.Bug, "com.example.app", @"Example stopped: C:\Users\dana\x");
+        Assert.Contains("labels=bug", draft.IssueUrl.Query, StringComparison.Ordinal);
+        Assert.Contains("- Andruna: 0.1.0-alpha.1", draft.IssueBody, StringComparison.Ordinal);
+        Assert.Contains(@"Example stopped: %USERPROFILE%\x", draft.IssueBody, StringComparison.Ordinal);
+        Assert.Contains("event=app_crashed package=com.example.app user=<user> mail=<email>", draft.IssueBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("event=quiet", draft.IssueBody, StringComparison.Ordinal);
+
+        var zip = Path.Combine(vm.ReportsDirectory, "report.zip");
+        await vm.SaveReportAsync(zip, draft.Summary);
+        using var archive = ZipFile.OpenRead(zip);
+        using var log = new StreamReader(archive.GetEntry("logs/sysd.log")!.Open());
+        var text = log.ReadToEnd();
+        Assert.Contains(@"root=%USERPROFILE%\AppData\Local\Andruna host=<pc>", text, StringComparison.Ordinal);
+        foreach (var secret in new[] { "dana", "DESKTOP-7Q2", "example.com" })
+        {
+            Assert.DoesNotContain(secret, text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(secret, draft.IssueBody, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(secret, draft.Summary, StringComparison.OrdinalIgnoreCase);
+        }
+
+        var feature = await vm.PrepareReportAsync(IssueKind.Feature);
+        Assert.Contains("labels=enhancement", feature.IssueUrl.Query, StringComparison.Ordinal);
+        Assert.Equal(string.Empty, feature.Summary);
     }
 
     [Fact]

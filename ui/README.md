@@ -81,7 +81,14 @@ andruna-launch starts it with `--background` after it started an app.
   most-called first (03-components.md, "missing function counters"); the
   last 200 lines of `sysd.log` and `host.log`; "Open logs folder"; "Save
   problem report", a .zip with a summary (versions, crashes, counters) and
-  the logs, no app data.
+  the logs, no app data. "Report a problem" and "Suggest a feature" show
+  what will be shared, then save the report under
+  `diagnosticseports` (problems only), show it in Explorer and open the
+  browser at the repository's new-issue page with the title, body and
+  label (`bug` or `enhancement`) filled in; no sign-in, no upload
+  (`Core/Diagnostics/IssueReport.cs`). The user name, machine name,
+  profile paths, e-mail addresses and account SIDs are replaced in the
+  summary, the logs in the .zip and the issue text.
 - **Settings** (M-5, M-6): language (Windows, Hebrew, English), theme
   (Windows, light, dark), app windows (the default window size, phone
   portrait unless changed, and "Remember last size per app", ADR 0109), About with version, architecture, service state and
@@ -100,7 +107,7 @@ andruna-launch starts it with `--background` after it started an app.
 - **Crash dialog** (P-23): when an app process ends abnormally, a small
   window says which app stopped and why (the runtime's reason, or the exit
   code explained), with "Open again", "Report a problem" (Diagnostics for
-  that app) and "Close". It comes from sysd's dialog queue (below); only a
+  that app, opening the report for that crash) and "Close". It comes from sysd's dialog queue (below); only a
   sysd without the queue makes the manager show it for the AppCrashed event.
 - **System dialogs** (P-22, P-23,
   [ADR 0070](../docs/decisions/0070-system-dialogs-hosted-by-the-manager.md)):

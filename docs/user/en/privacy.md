@@ -7,7 +7,7 @@
   on.
 - **No connections of its own.** The Andruna app and the Andruna service do
   not connect to the internet: no update checks, no accounts, no
-  advertising. (This preview has no automatic updates and no Google
+  advertising. (This version has no automatic updates and no Google
   services.)
 - **Apps you install** may use the network if they declare Android's
   Internet permission. What they send is up to them and their developer's
