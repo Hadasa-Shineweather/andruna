@@ -113,6 +113,9 @@ set(ANDRUNA_FRAMEWORK_JNI
   "android_util_jar_StrictJarFile.cpp"    register_android_util_jar_StrictJarFile
   "android_animation_PropertyValuesHolder.cpp" register_android_animation_PropertyValuesHolder
   "com_android_internal_util_VirtualRefBasePtr.cpp" register_com_android_internal_util_VirtualRefBasePtr
+  # android.os.FileObserver on inotify (lx's), which editors and file
+  # managers use to follow their folders.
+  "android_util_FileObserver.cpp"         register_android_os_FileObserver
   # android.database: SQLite (aosp/modules/sqlite.cmake) and CursorWindow
   # (androidfw's, on ashmem and libbinder's Parcel).
   "android_database_CursorWindow.cpp"     register_android_database_CursorWindow
