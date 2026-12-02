@@ -79,6 +79,8 @@ public final class WindowSession extends UnsupportedIWindowSession
         final String packageName;
         /** The app's window (ViewRootImpl's W). */
         IWindow window;
+        /** The window type (WindowManager.LayoutParams.type). */
+        int type;
         CharSequence title;
         /** The surface id the window got last, or -1. */
         long surface = -1;
@@ -134,8 +136,9 @@ public final class WindowSession extends UnsupportedIWindowSession
      * The view hierarchy of every window of {@code packageName}, as
      * ViewDebug's DUMP command writes it (ViewRootImpl's executeCommand),
      * for the app sweep's scripts in a test instance. Each window's dump
-     * starts with a line {@code #window <title>}. Null when the package has
-     * no window.
+     * starts with a line {@code #window <left> <top> <main|child> <title>}
+     * (its frame's corner on the display). Null when the package has no
+     * window.
      */
     static String dumpViews(String packageName, long timeoutMs) {
         java.util.List<State> windows = new java.util.ArrayList<>();
@@ -151,26 +154,45 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
         StringBuilder out = new StringBuilder();
         for (State s : windows) {
-            out.append("#window ").append(s.title).append('\n');
+            // The window's frame on the display (the harness places it
+            // relative to the activity's window), and whether it is the
+            // activity's window.
+            Rect fr = s.frame != null ? s.frame : new Rect();
+            boolean main = s.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
+            out.append("#window ").append(fr.left).append(' ').append(fr.top).append(' ')
+                    .append(main ? "main" : "child").append(' ').append(s.title).append('\n');
+            // A file, not a pipe: the app's end must be a descriptor with a
+            // Windows handle behind it to cross Binder. The app writes it
+            // and closes it (executeCommand is one-way); the size settles.
+            java.io.File f = new java.io.File("/data/system/andruna-views-"
+                    + System.nanoTime() + ".txt");
             try {
-                android.os.ParcelFileDescriptor[] pipe =
-                        android.os.ParcelFileDescriptor.createPipe();
-                s.window.executeCommand("DUMP", "-1", pipe[1]);
-                pipe[1].close();
-                java.io.InputStream in =
-                        new android.os.ParcelFileDescriptor.AutoCloseInputStream(pipe[0]);
-                java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
-                byte[] buf = new byte[16384];
+                f.getParentFile().mkdirs();
+                android.os.ParcelFileDescriptor pfd = android.os.ParcelFileDescriptor.open(f,
+                        android.os.ParcelFileDescriptor.MODE_READ_WRITE
+                                | android.os.ParcelFileDescriptor.MODE_CREATE
+                                | android.os.ParcelFileDescriptor.MODE_TRUNCATE);
+                s.window.executeCommand("DUMP", "-1", pfd);
+                pfd.close();
                 long end = System.currentTimeMillis() + timeoutMs;
-                int n;
-                while (System.currentTimeMillis() < end && (n = in.read(buf)) >= 0) {
-                    bytes.write(buf, 0, n);
+                long last = -1;
+                long stableSince = System.currentTimeMillis();
+                while (System.currentTimeMillis() < end) {
+                    long len = f.length();
+                    if (len != last) {
+                        last = len;
+                        stableSince = System.currentTimeMillis();
+                    } else if (len > 0 && System.currentTimeMillis() - stableSince > 400) {
+                        break;
+                    }
+                    Thread.sleep(50);
                 }
-                in.close();
-                out.append(bytes.toString(java.nio.charset.StandardCharsets.UTF_8));
-            } catch (Exception e) {
+                out.append(new String(java.nio.file.Files.readAllBytes(f.toPath()),
+                        java.nio.charset.StandardCharsets.UTF_8));            } catch (Exception e) {
                 Slog.w(TAG, "cannot dump the views of " + s.title, e);
                 out.append("#error ").append(e).append('\n');
+            } finally {
+                f.delete();
             }
         }
         return out.toString();
@@ -234,6 +256,7 @@ public final class WindowSession extends UnsupportedIWindowSession
             InputChannel outInputChannel, WindowRelayoutResult result) {
         State s = new State(callingPackage());
         s.window = window;
+        s.type = attrs != null ? attrs.type : 0;
         s.title = attrs != null ? attrs.getTitle() : null;
         synchronized (mStates) {
             mStates.put(window.asBinder(), s);
