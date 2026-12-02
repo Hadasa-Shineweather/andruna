@@ -148,10 +148,59 @@ pub fn generation() -> u32 {
     GENERATION.load(Ordering::Acquire)
 }
 
+static VOLUME_GEN: AtomicU32 = AtomicU32::new(1);
+static VOLUME_WAIT: (Mutex<()>, std::sync::Condvar) = (Mutex::new(()), std::sync::Condvar::new());
+
+/// Called by the endpoint volume callback (and on endpoint changes, which
+/// change the volume that applies): wakes [`wait_volume`].
+pub(crate) fn volume_changed() {
+    VOLUME_GEN.fetch_add(1, Ordering::AcqRel);
+    let _g = VOLUME_WAIT.0.lock().unwrap_or_else(|e| e.into_inner());
+    VOLUME_WAIT.1.notify_all();
+}
+
+/// Waits until the default output's volume or mute changes after
+/// generation `seen` (`IAudioEndpointVolumeCallback`), up to `timeout`;
+/// returns the current generation. The first call registers the callback;
+/// after a default endpoint change it moves to the new endpoint.
+pub fn wait_volume(seen: u32, timeout: std::time::Duration) -> u32 {
+    thread_local! {
+        static WATCH: std::cell::RefCell<Option<wasapi::VolumeWatch>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    on_worker(|e| {
+        let key = wasapi::default_device(e, Flow::Render)
+            .and_then(|d| wasapi::device_id(&d))
+            .ok();
+        WATCH.with(|w| {
+            let mut w = w.borrow_mut();
+            if w.as_ref().map(|v| Some(v.key.as_str())) != Some(key.as_deref()) {
+                *w = None;
+                *w = wasapi::VolumeWatch::new(e).ok();
+            }
+        });
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let mut g = VOLUME_WAIT.0.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let now_gen = VOLUME_GEN.load(Ordering::Acquire);
+        let now = std::time::Instant::now();
+        if now_gen != seen || now >= deadline {
+            return now_gen;
+        }
+        g = VOLUME_WAIT
+            .1
+            .wait_timeout(g, deadline - now)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+}
+
 /// Called by the notification client: a new generation; every stream
 /// thread wakes to check its endpoint.
 pub(crate) fn changed() {
     GENERATION.fetch_add(1, Ordering::AcqRel);
+    volume_changed();
     let mut w = WAKERS.lock().unwrap_or_else(|e| e.into_inner());
     w.retain(|e| match e.upgrade() {
         Some(e) => {

@@ -50,6 +50,7 @@
 #include <vector>
 
 #include "andruna_audio.h"
+#include "native_player.h"
 
 extern "C" {
 
@@ -412,10 +413,13 @@ Obj* ownerOf(I self) {
 
 // ---- Object
 
+void realizePlayer(Obj* o);
+
 SLresult objRealize(SLObjectItf self, SLboolean async) {
     Obj* o = ownerOf(self);
     if (o->state == SL_OBJECT_STATE_REALIZED) return SL_RESULT_PRECONDITIONS_VIOLATED;
     o->state = SL_OBJECT_STATE_REALIZED;
+    if (o->kind == Kind::Player) realizePlayer(o);
     if (async && o->cb) {
         o->cb(self, o->cbCtx, 1 /* SL_OBJECT_EVENT_ASYNC_TERMINATION */, SL_RESULT_SUCCESS,
               SL_OBJECT_STATE_REALIZED, nullptr);
@@ -571,6 +575,11 @@ struct Player : Obj {
 
     uint64_t h = 0;
     andruna_audio_info info{};
+    // Registered with the audio service at Realize (ADR 0115), with the
+    // usage of the Android stream type set before (AndroidConfiguration).
+    andruna::NativePlayer* np = nullptr;
+    int32_t usage = 1;  // AUDIO_USAGE_MEDIA (STREAM_MUSIC)
+    int32_t contentType = 2;  // AUDIO_CONTENT_TYPE_MUSIC
 
     std::mutex mu;
     std::condition_variable cv;
@@ -627,7 +636,11 @@ struct Player : Obj {
             l = g * cosf(pan) * float(M_SQRT2);
             r = g * sinf(pan) * float(M_SQRT2);
         }
-        andruna_audio_set_volume(h, std::min(l, 1.0f), std::min(r, 1.0f));
+        if (np) {
+            np->setAppVolume(std::min(l, 1.0f), std::min(r, 1.0f));
+        } else {
+            andruna_audio_set_volume(h, std::min(l, 1.0f), std::min(r, 1.0f));
+        }
     }
 };
 
@@ -742,10 +755,12 @@ SLresult playSetState(SLPlayItf self, SLuint32 state) {
                 p->cursor = 0;
             }
             andruna_audio_start(p->h);
+            if (p->np) p->np->started();
             break;
         }
         case SL_PLAYSTATE_PAUSED:
             andruna_audio_pause(p->h);
+            if (p->np) p->np->paused();
             break;
         default:
             // Stopped: the queue is kept (Android keeps it), what was taken
@@ -757,6 +772,7 @@ SLresult playSetState(SLPlayItf self, SLuint32 state) {
                 p->cursor = 0;
                 p->atEnd = false;
             }
+            if (p->np) p->np->stopped();
             break;
     }
     p->playState = state;
@@ -932,8 +948,23 @@ SLresult volGetStereo(SLVolumeItf self, SLpermille* s) {
 const SLVolumeItf_ kVolume = {volSetLevel, volGetLevel,     volGetMax,   volSetMute,  volGetMute,
                               volEnableStereo, volIsStereo, volSetStereo, volGetStereo};
 
-SLresult cfgSet(SLAndroidConfigurationItf, const SLchar*, const void*, SLuint32) {
-    // Stream type, performance mode and the like: the stream is the same.
+SLresult cfgSet(SLAndroidConfigurationItf self, const SLchar* key, const void* value,
+                SLuint32 size) {
+    // The stream type (SL_ANDROID_KEY_STREAM_TYPE) gives the player's usage
+    // for the audio service's volumes and ducking; performance mode and the
+    // like leave the stream as it is.
+    if (key && value && size >= sizeof(SLint32) &&
+        strcmp(reinterpret_cast<const char*>(key), "androidPlaybackStreamType") == 0) {
+        Player* p = playerOf(self);
+        switch (*static_cast<const SLint32*>(value)) {
+            case 0: p->usage = 2; p->contentType = 1; break;   // VOICE: VOICE_COMMUNICATION
+            case 1: p->usage = 13; p->contentType = 4; break;  // SYSTEM: ASSISTANCE_SONIFICATION
+            case 2: p->usage = 6; p->contentType = 4; break;   // RING: NOTIFICATION_RINGTONE
+            case 4: p->usage = 4; p->contentType = 4; break;   // ALARM
+            case 5: p->usage = 5; p->contentType = 4; break;   // NOTIFICATION
+            default: p->usage = 1; p->contentType = 2; break;  // MEDIA
+        }
+    }
     return SL_RESULT_SUCCESS;
 }
 SLresult cfgGet(SLAndroidConfigurationItf, const SLchar*, SLuint32*, void*) {
@@ -1027,6 +1058,7 @@ Player::~Player() {
     }
     if (h) andruna_audio_stop_now(h);
     if (threadRunning) pthread_join(thread, nullptr);
+    delete np;
     if (h) andruna_audio_close(h);
 }
 
@@ -1175,6 +1207,16 @@ SLresult createPlayer(SLObjectItf* out, SLDataSource* src, SLDataSink* sink, SLu
     p->threadRunning = true;
     *out = reinterpret_cast<SLObjectItf>(&p->object);
     return SL_RESULT_SUCCESS;
+}
+
+// Registers a realized player with the audio service.
+void realizePlayer(Obj* o) {
+    Player* p = static_cast<Player*>(o);
+    p->np = new andruna::NativePlayer(p->fromFile ? andruna::NativePlayer::kTypeOpenSlUriFd
+                                                  : andruna::NativePlayer::kTypeOpenSlBufferQueue,
+                                      p->usage, p->contentType, p->h);
+    p->np->track();
+    p->applyVolume();
 }
 
 // ---- Engine

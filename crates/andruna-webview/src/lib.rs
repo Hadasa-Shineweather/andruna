@@ -53,7 +53,7 @@ pub mod proto;
 mod ui;
 pub mod url;
 
-pub use host::{Adopter, Config, Host, configure};
+pub use host::{Adopter, Config, Host, configure, set_occluders};
 
 /// The browser version of the installed WebView2 runtime (Evergreen), for
 /// the default user agent; `None` without a runtime.

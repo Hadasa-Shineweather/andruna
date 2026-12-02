@@ -127,19 +127,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (memory for long files, no streaming, no video, no network sources).
   Proper: MediaCodec and MediaExtractor on Media Foundation, MediaPlayer
   on them as on Android. (ADR 0114)
-- **Stream volumes and ducking** - the other streams' gains and ducking
-  reach Java players only (PlayerBase's multiplier); AAudio and OpenSL ES
-  players are not scaled or ducked. Ducking is a step to 0.2 without
-  Android's ramp. Windows' volume is read every 500 ms for the change
-  broadcasts instead of an endpoint volume callback. No delayed focus.
-  Proper: the native players registered with the service (as Android's
-  do through audioserver), a volume ramp, an `IAudioEndpointVolumeCallback`
-  forwarded to the service. (ADR 0115)
-- **No Ogg Vorbis or Opus** - Media Foundation has no Ogg handler for
-  processes without a package identity, even with the Web Media
-  Extensions installed, so Ogg sounds fail to load (honestly). Proper: a
-  permissive Vorbis and Opus decoder of Andruna's own, or package
-  identity. (ADR 0114)
+- **Audio focus details** - no delayed focus (AUDIOFOCUS_FLAG_DELAY_OK) and
+  no external focus policy; the duck ramp is 250 ms for every usage.
+  Proper: as apps need them. (ADR 0115)
+- **Surround Opus** - Ogg Opus with channel mapping family 1 (more than two
+  channels) fails as unsupported: the Opus crate does not export the
+  multistream decoder. Proper: the multistream decoder. (ADR 0126)
 - **Audio latency on 10 ms engines** - the low-latency path keeps one
   engine period in the endpoint buffer; with a 10 ms engine period the
   stream clock gives 19.8 ms from write to presentation, at the 20 ms
@@ -235,15 +228,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   its producer, HWUI's texture layer. (p3-surfaceview, ADR 0120)
 - **WebView z-order and placement** - a WebView is a child window of the
   task window above all composed content, outside the z order of the
-  window's surfaces and their child surfaces (ADR 0120): a dialog, popup or
-  SurfaceView of the same task that overlaps it is drawn below it, and a WebView in a dialog or
-  in a letterboxed (size-compatibility) window is placed in window
-  coordinates without the surface offset and content scale. Proper: the
+  window's surfaces and their child surfaces (ADR 0120). Mitigated: the
+  compositor sends the rectangles of the task's surfaces above its main
+  surface and the host cuts them out of main-window WebViews, so a dialog,
+  popup or SurfaceView over a WebView shows. Left: the cut is a surface's
+  whole rectangle (a dialog's transparent shadow margin shows the window
+  background, not the page), at most 8 rectangles, and a WebView in a
+  dialog, popup or letterboxed (size-compatibility) window is neither cut
+  nor placed with the surface offset and content scale. Proper: the
   compositor places each adopted window from the surface it belongs to
-  (offset, scale) and hides or clips it under later windows, or hosts the
-  WebView2 visual in the composition tree once a cross-process visual is
-  available. (p6-webview2, ADR 0116)
-- **WebView API gaps** - not backed by WebView2 yet: `postUrl` bodies
+  (offset, scale) and cuts it by the opaque part of what is above, or
+  hosts the WebView2 visual in the composition tree once a cross-process
+  visual is available. (p6-webview2, p6-webview-ime-zorder, ADR 0116)- **WebView API gaps** - not backed by WebView2 yet: `postUrl` bodies
   (loaded with GET), `shouldInterceptRequest` and `onLoadResource`, web
   message ports, saved state and `copyBackForwardList`, find in page,
   printing, `capturePicture`, `goBackOrForward` beyond single steps (sent
@@ -256,6 +252,20 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   WebView2 API (WebResourceRequested for interception, PostWebMessage,
   CallDevToolsProtocolMethod for find and state, ClearBrowsingData).
   (p6-webview2, ADR 0117)
+- **WebView files, keys and permissions** - files chosen for an
+  `<input type=file>` travel to the page as base64 in memory (large files
+  cost memory twice); keys from Android's input path reach the page through
+  the DevTools protocol (`Input.dispatchKeyEvent`; IME text through the
+  WebView's `InputConnection`, but the IME sees no surrounding text: the
+  page's field content is not reported back to it);
+  `onCreateWindow` is always told `isDialog` false; page permission
+  requests are denied without calling `onPermissionRequest` or
+  `onGeolocationPermissionsShowPrompt`; Alt+Left inside WebView2's own
+  window is turned into the back key but no test drives it (it needs real
+  keyboard input in the foreground). Proper: stream chosen files from a
+  file handle, an IME connection for the WebView view, the permission
+  callbacks once WebView device access exists. (p6-webview-followups,
+  ADR 0117)
 - **WebView user agent version** - the default user agent carries the
   installed WebView2's version, queried once per process. Proper: follow
   runtime updates (NewBrowserVersionAvailable). (p6-webview2, ADR 0117)

@@ -59,6 +59,7 @@ fn main() {
                 height: 300,
                 visible: true,
                 clip: None,
+                main: true,
             },
             settings: Settings {
                 javascript: true,

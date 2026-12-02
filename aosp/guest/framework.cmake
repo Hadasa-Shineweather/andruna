@@ -211,9 +211,17 @@ foreach(t aaudio OpenSLES)
   else()
     set(_src "${CMAKE_CURRENT_SOURCE_DIR}/media/opensles.cpp")
   endif()
-  add_library(${t} SHARED "${_src}")
-  target_include_directories(${t} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/media")
-  target_link_libraries(${t} PRIVATE aosp_android)
+  # native_player.cpp: the players register with the audio service over
+  # Binder (ADR 0115), with the binder stage's libbinder.
+  add_library(${t} SHARED "${_src}" "${CMAKE_CURRENT_SOURCE_DIR}/media/native_player.cpp")
+  target_include_directories(${t} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/media"
+    "${AOSP}/frameworks/native/libs/binder/include"
+    $<TARGET_PROPERTY:libandroid_runtime_jni,INTERFACE_INCLUDE_DIRECTORIES>)
+  target_compile_definitions(${t} PRIVATE ANDROID_UTILS_REF_BASE_DISABLE_IMPLICIT_CONSTRUCTION)
+  # libbinder is built without RTTI.
+  target_compile_options(${t} PRIVATE -fno-rtti)
+  target_link_libraries(${t} PRIVATE aosp_android system_root_binder system_root_utils
+    art_root_log)
   target_compile_options(${t} PRIVATE -fvisibility=hidden)
   set_target_properties(${t} PROPERTIES OUTPUT_NAME "lib${t}.so")
   guest_shared(${t} lib${t}.so)

@@ -5,9 +5,11 @@
 //! ToneGenerator, a 990 Hz WAV file on a SoundPool, a 1210 Hz tone on an
 //! OpenSL ES buffer queue player, a 1430 Hz WAV file on a MediaPlayer, an MP3
 //! asset on a SoundPool (and an Ogg asset, which plays or fails honestly), a
-//! 600 Hz alarm tone at the alarm stream's gain after a volume change
-//! broadcast (ADR 0115), and a 6 s 520 Hz media tone that is ducked while
-//! tests/audio-duck-app holds a transient focus that may duck, in
+//! an Ogg Vorbis asset on a MediaPlayer (ADR 0126), alarm tones on an
+//! AudioTrack and on AAudio at the alarm stream's gain after a volume
+//! change broadcast (ADR 0115), and 6 s media tones on an AudioTrack and on
+//! AAudio that are ducked with a ramp while tests/audio-duck-app holds a
+//! transient focus that may duck, in
 //! an AppContainer through andruna-media's WASAPI
 //! streams. The test captures the default output by loopback and checks
 //! each tone's frequency and length in order, and the app's reports:
@@ -167,6 +169,8 @@ fn the_app_plays_through_audio_track_aaudio_and_tone_generator() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\audio-duck-app\duck.apk");
     store.install(&[duck_apk]).expect("install the duck app");
     let mut duck_started = false;
+    let mut volume_step = false;
+    let mut master_before = None;
 
     let mut lb = Loopback::start().expect("loopback capture of the default output");
     let t = Instant::now();
@@ -178,6 +182,21 @@ fn the_app_plays_through_audio_track_aaudio_and_tone_generator() {
         lb.poll();
         let log = std::fs::read_to_string(&log_file).unwrap_or_default();
         seen = events(&log);
+        if !volume_step
+            && seen
+                .iter()
+                .any(|(e, _)| e == "waiting for the music volume")
+        {
+            // Windows' output volume by one media step (1/15) and back once
+            // the app reports the broadcast: the audio service hears it
+            // through IAudioEndpointVolumeCallback (ADR 0115).
+            if let Some((v, _)) = andruna_media::devices::master(None, None) {
+                master_before = Some(v);
+                let step = if v > 0.5 { -1.0 / 15.0 } else { 1.0 / 15.0 };
+                andruna_media::devices::master(Some(v + step), None);
+            }
+            volume_step = true;
+        }
         if !duck_started && seen.iter().any(|(e, _)| e == "long tone started") {
             // A second app takes a transient focus that may duck.
             std::thread::sleep(Duration::from_millis(1000));
@@ -195,6 +214,9 @@ fn the_app_plays_through_audio_track_aaudio_and_tone_generator() {
             "the app crashed:\n{log}"
         );
         std::thread::sleep(Duration::from_millis(50));
+    }
+    if let Some(v) = master_before {
+        andruna_media::devices::master(Some(v), None);
     }
     lb.record(Duration::from_millis(300));
     for (e, ms) in &seen {
@@ -310,11 +332,14 @@ fn the_app_plays_through_audio_track_aaudio_and_tone_generator() {
         "{sp}"
     );
     let ogg = find("ogg ");
+    // Decoded in the process (ADR 0126): 0.5 s.
     assert!(
-        ogg.starts_with("ogg prepared duration ")
-            || ogg.contains("no decoder for this format on this Windows"),
+        ogg.starts_with("ogg played duration 50") && ogg.ends_with("completed true"),
         "{ogg}"
     );
+    assert_eq!(find("aaudio alarm "), "aaudio alarm 0");
+    let mv = find("music volume broadcast ");
+    assert!(mv.starts_with("music volume broadcast true from "), "{mv}");
     assert_eq!(
         find("volume broadcast "),
         "volume broadcast true stream 4 value 4"
@@ -341,44 +366,80 @@ fn the_app_plays_through_audio_track_aaudio_and_tone_generator() {
         (len_ms - 400.0).abs() < 80.0,
         "the MP3 sound lasted {len_ms:.0} ms"
     );
-    // The alarm tone: amplitude 0.2 at the alarm stream's gain (4 of 7).
-    let a = (m + 1..stretches.len())
-        .find(|&a| stretches[a].0.is_some_and(|f| (f - 600.0).abs() < 6.0))
-        .expect("no 600 Hz alarm tone in the loopback capture");
-    let want = 0.2 * std::f32::consts::FRAC_1_SQRT_2 * 10f32.powf(-40.0 * (3.0 / 7.0) / 20.0);
-    let got = analysis::rms(&stretches[a].1);
-    println!("alarm tone rms {got:.4}, want {want:.4}");
+    // The Ogg Vorbis asset on the MediaPlayer: 500 ms of 1000 Hz.
+    let o = (m + 1..stretches.len())
+        .find(|&o| stretches[o].0.is_some_and(|f| (f - 1000.0).abs() < 10.0))
+        .expect("no 1000 Hz Ogg sound in the loopback capture");
+    let len_ms = stretches[o].2 as f64 * 1000.0 / f64::from(lb.rate);
     assert!(
-        (got / want - 1.0).abs() < 0.25,
-        "alarm rms {got}, want {want}"
+        (len_ms - 500.0).abs() < 80.0,
+        "the Ogg sound lasted {len_ms:.0} ms"
     );
-    // The ducked media tone: 100 ms windows of its stretch.
+    // The alarm tones: amplitude 0.2 at the alarm stream's gain (4 of 7),
+    // on an AudioTrack (600 Hz) and on AAudio (900 Hz, a native player).
+    let want = 0.2 * std::f32::consts::FRAC_1_SQRT_2 * 10f32.powf(-40.0 * (3.0 / 7.0) / 20.0);
+    let mut after = o;
+    for hz in [600.0, 900.0] {
+        let a = (after + 1..stretches.len())
+            .find(|&a| stretches[a].0.is_some_and(|f| (f - hz).abs() < hz * 0.01))
+            .unwrap_or_else(|| panic!("no {hz} Hz alarm tone in the loopback capture"));
+        let got = analysis::rms(&stretches[a].1);
+        println!("{hz} Hz alarm tone rms {got:.4}, want {want:.4}");
+        assert!(
+            (got / want - 1.0).abs() < 0.25,
+            "{hz} Hz alarm rms {got}, want {want}"
+        );
+        after = a;
+    }
+    // The ducked media tones (an AudioTrack at 520 Hz, AAudio at 760 Hz):
+    // each one's level in 100 ms windows of the long stretch.
     let (s0, s1) = *segs
         .iter()
-        .find(|(x, y)| {
-            analysis::frequency(&s[*x..*y], lb.rate).is_some_and(|f| (f - 520.0).abs() < 6.0)
-        })
-        .expect("no 520 Hz media tone in the loopback capture");
+        .rev()
+        .find(|(x, y)| (y - x) as u32 > lb.rate * 5)
+        .expect("no 6 s media tones in the loopback capture");
     let w = lb.rate as usize / 10;
-    let levels: Vec<f32> = s[s0..s1].chunks(w).map(analysis::rms).collect();
     let full = 0.05 * std::f32::consts::FRAC_1_SQRT_2;
-    let low = levels.iter().copied().fold(f32::MAX, f32::min);
-    println!(
-        "media tone levels: {:?}",
-        levels
+    for hz in [520.0, 760.0] {
+        let levels: Vec<f32> = s[s0..s1]
+            .chunks(w)
+            .filter(|c| c.len() == w)
+            .map(|c| analysis::tone_rms(c, lb.rate, hz))
+            .collect();
+        println!(
+            "{hz} Hz levels: {:?}",
+            levels
+                .iter()
+                .map(|l| (l * 1000.0).round() / 1000.0)
+                .collect::<Vec<_>>()
+        );
+        // The levels as measured (the mix may add a little to the tone's own,
+        // and the AAudio stream starts a moment later).
+        let top = levels.iter().copied().fold(0f32, f32::max);
+        let low = levels.iter().copied().fold(f32::MAX, f32::min);
+        let lowest = levels.iter().position(|&l| l == low).unwrap();
+        assert!(
+            top > 0.8 * full,
+            "{hz} Hz did not play at full level ({top})"
+        );
+        assert!(low < 0.3 * top, "{hz} Hz was not ducked (lowest {low})");
+        assert!(
+            levels[(lowest + 15).min(levels.len() - 1)] > 0.8 * top,
+            "{hz} Hz was not restored"
+        );
+        let full = top;
+        // A ramp (250 ms), not a step: windows between the levels on the
+        // way down.
+        let first_full = levels.iter().position(|&l| l > 0.85 * full).unwrap_or(0);
+        let between = levels[first_full..lowest]
             .iter()
-            .map(|l| (l * 1000.0).round() / 1000.0)
-            .collect::<Vec<_>>()
-    );
-    assert!(
-        levels[1] > 0.8 * full,
-        "the tone did not start at full level"
-    );
-    assert!(low < 0.35 * full, "the tone was not ducked (lowest {low})");
-    assert!(
-        levels[levels.len() - 2] > 0.8 * full,
-        "the tone was not restored"
-    );
+            .filter(|&&l| l < 0.85 * full && l > 0.3 * full)
+            .count();
+        assert!(
+            between >= 2,
+            "{hz} Hz ducked in a step ({between} windows between)"
+        );
+    }
 
     supervisor.shutdown();
     drop(_inputd);

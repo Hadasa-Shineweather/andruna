@@ -70,6 +70,10 @@
 //!   the compositor to make the app's top-level window `hwnd` a child
 //!   window of the task window (a WebView's window, ADR 0116)
 //! - child adopted (0x22, compositor to app): u32 request, u8 ok
+//! - occluders (0x23, compositor to app): u8 n (at most 8), n x (i32 left,
+//!   top, right, bottom): the rectangles, in the task window's client
+//!   pixels, of the task's surfaces drawn above its main surface; an app
+//!   clips its WebView windows by them (ADR 0116)
 
 use crate::input::{
     ImeEvent, InputEvent, KeyEvent, MotionEvent, MotionSample, PointerCoords, PointerProperties,
@@ -101,6 +105,9 @@ const KIND_CHILD_GEOMETRY: u16 = 0xA2;
 const KIND_REMOVE_CHILD: u16 = 0xA3;
 const KIND_CHILD_ADOPTED: u16 = 0x22;
 const KIND_ADOPT_CHILD: u16 = 0xA4;
+const KIND_OCCLUDERS: u16 = 0x23;
+/// The most occluder rectangles one message carries.
+pub const MAX_OCCLUDERS: usize = 8;
 
 /// The window configuration an app process gets with each change (a
 /// compact form of [`crate::config::WindowLayout`] until the framework's
@@ -235,6 +242,12 @@ pub enum SurfaceMessage {
     ChildAdopted {
         request: u32,
         ok: bool,
+    },
+    /// The task's surfaces above its main surface (ADR 0116): the first
+    /// `count` of `rects` (left, top, right, bottom in client pixels).
+    Occluders {
+        count: u8,
+        rects: [[i32; 4]; MAX_OCCLUDERS],
     },
 }
 
@@ -383,6 +396,7 @@ pub fn encode(msg: &Message) -> Vec<u8> {
                 SurfaceMessage::RemoveChild { .. } => KIND_REMOVE_CHILD,
                 SurfaceMessage::AdoptChild { .. } => KIND_ADOPT_CHILD,
                 SurfaceMessage::ChildAdopted { .. } => KIND_CHILD_ADOPTED,
+                SurfaceMessage::Occluders { .. } => KIND_OCCLUDERS,
             });
             0
         }
@@ -539,6 +553,15 @@ fn encode_surface(w: &mut W, m: &SurfaceMessage) {
         SurfaceMessage::ChildAdopted { request, ok } => {
             w.u32(request);
             w.u8(ok as u8);
+        }
+        SurfaceMessage::Occluders { count, rects } => {
+            let n = (count as usize).min(MAX_OCCLUDERS);
+            w.u8(n as u8);
+            for r in &rects[..n] {
+                for v in r {
+                    w.i32(*v);
+                }
+            }
         }
     }
 }
@@ -737,6 +760,22 @@ pub fn decode(buf: &[u8]) -> Result<Message, DecodeError> {
             request: r.u32()?,
             hwnd: r.u64()?,
         }),
+        KIND_OCCLUDERS => {
+            let n = r.u8()? as usize;
+            if n > MAX_OCCLUDERS {
+                return Err(DecodeError::TooMany);
+            }
+            let mut rects = [[0i32; 4]; MAX_OCCLUDERS];
+            for rect in rects.iter_mut().take(n) {
+                for v in rect.iter_mut() {
+                    *v = r.i32()?;
+                }
+            }
+            Message::Surface(SurfaceMessage::Occluders {
+                count: n as u8,
+                rects,
+            })
+        }
         KIND_CHILD_ADOPTED => Message::Surface(SurfaceMessage::ChildAdopted {
             request: r.u32()?,
             ok: match r.u8()? {
@@ -973,6 +1012,15 @@ mod tests {
             Message::Surface(SurfaceMessage::ChildAdopted {
                 request: 4,
                 ok: true,
+            }),
+            Message::Surface(SurfaceMessage::Occluders {
+                count: 2,
+                rects: {
+                    let mut r = [[0; 4]; MAX_OCCLUDERS];
+                    r[0] = [1, 2, 3, 4];
+                    r[1] = [-5, 6, 700, 800];
+                    r
+                },
             }),
         ];
         for m in msgs {

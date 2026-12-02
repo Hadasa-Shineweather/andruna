@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "andruna_audio.h"
+#include "native_player.h"
 
 extern "C" {
 
@@ -217,6 +218,9 @@ struct AAudioStreamStruct {
     pthread_t cbSelf{};
     std::atomic<bool> errorReported{false};
     int32_t bufferSize = 0;
+    // Output streams: registered with the audio service, which scales and
+    // ducks them (ADR 0115).
+    andruna::NativePlayer* player = nullptr;
 };
 
 namespace {
@@ -475,6 +479,11 @@ EXPORT aaudio_result_t AAudioStreamBuilder_openStream(AAudioStreamBuilder* b, AA
     // default; others may queue their whole capacity.
     int32_t buffer = low ? int32_t(s->info.burst_frames) : int32_t(s->info.capacity_frames);
     s->bufferSize = andruna_audio_set_buffer(s->h, uint32_t(buffer));
+    if (p.direction == AAUDIO_DIRECTION_OUTPUT) {
+        s->player = new andruna::NativePlayer(andruna::NativePlayer::kTypeAAudio, p.usage,
+                                              p.content, s->h);
+        s->player->track();
+    }
     *out = s;
     return AAUDIO_OK;
 }
@@ -493,6 +502,7 @@ EXPORT aaudio_result_t AAudioStream_release(AAudioStream* s) {
 EXPORT aaudio_result_t AAudioStream_close(AAudioStream* s) {
     if (!s) return AAUDIO_ERROR_NULL;
     stopCallbacks(s);
+    delete s->player;
     andruna_audio_close(s->h);
     delete s;
     return AAUDIO_OK;
@@ -513,6 +523,7 @@ EXPORT aaudio_result_t AAudioStream_requestStart(AAudioStream* s) {
         std::lock_guard<std::mutex> l(s->mu);
         s->state = AAUDIO_STREAM_STATE_STARTED;
     }
+    if (s->player) s->player->started();
     if (s->p.dataCb) {
         s->cbRun = true;
         if (pthread_create(&s->cbThread, nullptr, callbackMain, s) != 0) {
@@ -535,6 +546,7 @@ EXPORT aaudio_result_t AAudioStream_requestPause(AAudioStream* s) {
     }
     stopCallbacks(s);
     andruna_audio_pause(s->h);
+    if (s->player) s->player->paused();
     std::lock_guard<std::mutex> l(s->mu);
     s->state = AAUDIO_STREAM_STATE_PAUSED;
     return AAUDIO_OK;
@@ -570,6 +582,7 @@ EXPORT aaudio_result_t AAudioStream_requestStop(AAudioStream* s) {
         andruna_audio_stop_now(s->h);
         s->state = AAUDIO_STREAM_STATE_STOPPED;
     }
+    if (s->player) s->player->stopped();
     return AAUDIO_OK;
 }
 

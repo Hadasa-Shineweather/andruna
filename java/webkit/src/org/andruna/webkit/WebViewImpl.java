@@ -164,6 +164,7 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         put(s, "scale", (double) mContext.getResources().getDisplayMetrics().density);
         put(s, "zoom", mSettings.zoomEnabled());
         put(s, "debugging", Provider.sDebugging);
+        put(s, "multipleWindows", mSettings.supportMultipleWindows());
         return s;
     }
 
@@ -180,12 +181,22 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         put(b, "width", w);
         put(b, "height", h);
         put(b, "visible", visible);
+        put(b, "main", inMainWindow());
         if (clip != null) {
             JSONArray a = new JSONArray();
             a.put(clip.left).put(clip.top).put(clip.right).put(clip.bottom);
             put(b, "clip", a);
         }
         return b;
+    }
+
+    /** Whether the view is in its activity's main window (not a dialog or
+     *  popup window): the task's other surfaces are drawn above it. */
+    private boolean inMainWindow() {
+        ViewGroup.LayoutParams lp = mWebView.getRootView().getLayoutParams();
+        return !(lp instanceof android.view.WindowManager.LayoutParams)
+                || ((android.view.WindowManager.LayoutParams) lp).type
+                        == android.view.WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
     }
 
     /** Sends the view's frame when it changed. */
@@ -219,6 +230,9 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
     @Override
     public void init(Map<String, Object> javaScriptInterfaces, boolean privateBrowsing) {
         HostBridge.register(mId, this);
+        // Keys reach a focused WebView through Android's input path too.
+        mWebView.setFocusable(true);
+        mWebView.setFocusableInTouchMode(true);
         JSONObject c = command("create");
         put(c, "bounds", boundsJson(0, 0, 0, 0, false, null));
         put(c, "settings", settingsJson());
@@ -843,7 +857,23 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
 
     @Override
     public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
-        return null;
+        // The page decides what is editable; the IME gets plain text.
+        outAttrs.inputType = android.text.InputType.TYPE_CLASS_TEXT;
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN;
+        return new WebInput(mWebView, this);
+    }
+
+    @Override
+    public boolean onCheckIsTextEditor() {
+        return true;
+    }
+
+    /** A DevTools Input method with its parameters (the IME path). */
+    void input(String method, JSONObject params) {
+        JSONObject c = command("input");
+        put(c, "method", method);
+        put(c, "params", params.toString());
+        send(c);
     }
 
     @Override
@@ -916,9 +946,85 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
     @Override
     public void onScrollChanged(int l, int t, int oldl, int oldt) {}
 
+    /**
+     * A key Android's input path delivers to this focused WebView (the
+     * task window had Windows' keyboard focus): the page gets it as the
+     * browser's own key event. Keys typed while the WebView's own window
+     * has the focus go to WebView2 directly and never come here. System
+     * keys (back, menu, volume) stay with the app.
+     */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        return mPrivate.super_dispatchKeyEvent(event);
+        JSONObject k = domKey(event);
+        if (k == null || mDestroyed) return mPrivate.super_dispatchKeyEvent(event);
+        if (event.getAction() == KeyEvent.ACTION_MULTIPLE) return true;
+        JSONObject c = command("key");
+        put(c, "down", event.getAction() == KeyEvent.ACTION_DOWN);
+        for (java.util.Iterator<String> it = k.keys(); it.hasNext();) {
+            String n = it.next();
+            put(c, n, k.opt(n));
+        }
+        int m = 0;
+        if (event.isAltPressed()) m |= 1;
+        if (event.isCtrlPressed()) m |= 2;
+        if (event.isMetaPressed()) m |= 4;
+        if (event.isShiftPressed()) m |= 8;
+        put(c, "modifiers", m);
+        send(c);
+        return true;
+    }
+
+    /** DOM key, code, text and Windows key code of an Android key, or null
+     *  for a key the WebView does not take. */
+    static JSONObject domKey(KeyEvent e) {
+        int kc = e.getKeyCode();
+        String key;
+        String code = "";
+        String text = "";
+        int vk;
+        switch (kc) {
+            case KeyEvent.KEYCODE_DEL: key = "Backspace"; code = key; vk = 8; break;
+            case KeyEvent.KEYCODE_FORWARD_DEL: key = "Delete"; code = key; vk = 46; break;
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER: key = "Enter"; code = key; vk = 13; text = "\r"; break;
+            case KeyEvent.KEYCODE_TAB: key = "Tab"; code = key; vk = 9; break;
+            case KeyEvent.KEYCODE_ESCAPE: key = "Escape"; code = key; vk = 27; break;
+            case KeyEvent.KEYCODE_DPAD_LEFT: key = "ArrowLeft"; code = key; vk = 37; break;
+            case KeyEvent.KEYCODE_DPAD_UP: key = "ArrowUp"; code = key; vk = 38; break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: key = "ArrowRight"; code = key; vk = 39; break;
+            case KeyEvent.KEYCODE_DPAD_DOWN: key = "ArrowDown"; code = key; vk = 40; break;
+            case KeyEvent.KEYCODE_MOVE_HOME: key = "Home"; code = key; vk = 36; break;
+            case KeyEvent.KEYCODE_MOVE_END: key = "End"; code = key; vk = 35; break;
+            case KeyEvent.KEYCODE_PAGE_UP: key = "PageUp"; code = key; vk = 33; break;
+            case KeyEvent.KEYCODE_PAGE_DOWN: key = "PageDown"; code = key; vk = 34; break;
+            default: {
+                if (KeyEvent.isModifierKey(kc) || e.isSystem()) return null;
+                int uc = e.getUnicodeChar(e.getMetaState());
+                if (uc == 0 || (uc & android.view.KeyCharacterMap.COMBINING_ACCENT) != 0) return null;
+                text = new String(Character.toChars(uc));
+                key = text;
+                if (kc >= KeyEvent.KEYCODE_A && kc <= KeyEvent.KEYCODE_Z) {
+                    char l = (char) ('A' + kc - KeyEvent.KEYCODE_A);
+                    code = "Key" + l;
+                    vk = l;
+                } else if (kc >= KeyEvent.KEYCODE_0 && kc <= KeyEvent.KEYCODE_9) {
+                    code = "Digit" + (kc - KeyEvent.KEYCODE_0);
+                    vk = '0' + kc - KeyEvent.KEYCODE_0;
+                } else if (kc == KeyEvent.KEYCODE_SPACE) {
+                    code = "Space";
+                    vk = 32;
+                } else {
+                    vk = 0;
+                }
+                break;
+            }
+        }
+        JSONObject o = new JSONObject();
+        put(o, "key", key);
+        put(o, "code", code);
+        put(o, "text", text);
+        put(o, "windowsKey", vk);
+        return o;
     }
 
     @Override
@@ -1170,6 +1276,15 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
                             e.optString("mime"), e.optLong("length"));
                 }
                 break;
+            case "newWindow":
+                createWindow(e.optLong("token"), e.optBoolean("gesture"));
+                break;
+            case "closeWindow":
+                if (mChrome != null) mChrome.onCloseWindow(mWebView);
+                break;
+            case "backKey":
+                backKey();
+                break;
             case "processFailed":
                 mClient.onRenderProcessGone(mWebView, new RenderProcessGoneDetail() {
                     @Override
@@ -1301,6 +1416,10 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
     void callInterface(JSONObject e) {
         JSONObject result = new JSONObject();
         try {
+            if ("__andruna".equals(e.optString("object"))) {
+                internalCall(e);
+                return;
+            }
             Object obj = mInterfaces.get(e.optString("object"));
             JSONArray args = new JSONArray(e.optString("args", "[]"));
             Method target = null;
@@ -1351,5 +1470,166 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         put(c, "token", e.optLong("token"));
         put(c, "result", result.toString());
         HostBridge.send(c, null);
+    }
+
+    // --- new windows, the back key, the file chooser -----------------------------------
+
+    /** window.open with multiple windows: the app's onCreateWindow gives a
+     *  WebView (through WebViewTransport) or declines. */
+    private void createWindow(long token, boolean gesture) {
+        boolean handled = false;
+        if (mChrome != null) {
+            final WebView.WebViewTransport transport = mWebView.new WebViewTransport();
+            Handler h = new Handler(android.os.Looper.getMainLooper(), m -> {
+                answerNewWindow(token, transport.getWebView());
+                return true;
+            });
+            handled = mChrome.onCreateWindow(mWebView, false, gesture,
+                    Message.obtain(h, 0, transport));
+        }
+        if (!handled) answerNewWindow(token, null);
+    }
+
+    private void answerNewWindow(long token, WebView child) {
+        JSONObject c = HostBridge.op("newWindow");
+        put(c, "token", token);
+        if (child != null && child.getWebViewProvider() instanceof WebViewImpl) {
+            put(c, "view", ((WebViewImpl) child.getWebViewProvider()).mId);
+        }
+        HostBridge.send(c, null);
+    }
+
+    /** Alt+Left in the WebView's own window: Android's back key, through
+     *  the window's input pipeline as the task window sends it. */
+    private void backKey() {
+        android.view.ViewRootImpl root = mWebView.getViewRootImpl();
+        if (root == null) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+            root.dispatchInputEvent(new KeyEvent(now, now, action, KeyEvent.KEYCODE_BACK, 0, 0,
+                    android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+                    KeyEvent.FLAG_FROM_SYSTEM | KeyEvent.FLAG_VIRTUAL_HARD_KEY,
+                    android.view.InputDevice.SOURCE_KEYBOARD));
+        }
+    }
+
+    private static final class ChooserParams extends WebChromeClient.FileChooserParams {
+        private final String[] mAccept;
+        private final boolean mMultiple;
+        private final boolean mCapture;
+
+        ChooserParams(String accept, boolean multiple, boolean capture) {
+            List<String> a = new ArrayList<>();
+            for (String s : accept.split(",")) {
+                if (!s.trim().isEmpty()) a.add(s.trim());
+            }
+            mAccept = a.toArray(new String[0]);
+            mMultiple = multiple;
+            mCapture = capture;
+        }
+
+        @Override
+        public int getMode() {
+            return mMultiple ? MODE_OPEN_MULTIPLE : MODE_OPEN;
+        }
+
+        @Override
+        public String[] getAcceptTypes() {
+            return mAccept.length == 0 ? new String[] {""} : mAccept.clone();
+        }
+
+        @Override
+        public boolean isCaptureEnabled() {
+            return mCapture;
+        }
+
+        @Override
+        public CharSequence getTitle() {
+            return null;
+        }
+
+        @Override
+        public String getFilenameHint() {
+            return null;
+        }
+
+        @Override
+        public Intent createIntent() {
+            Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            String type = mAccept.length == 1 && mAccept[0].contains("/") ? mAccept[0] : "*/*";
+            i.setType(type);
+            if (mMultiple) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            return i;
+        }
+    }
+
+    /** Calls of the provider's own page scripts (object __andruna). */
+    private void internalCall(JSONObject e) {
+        long token = e.optLong("token");
+        if (!"chooseFile".equals(e.optString("method"))) {
+            replyJs(token, "{\"error\":\"unknown\"}");
+            return;
+        }
+        JSONArray args;
+        try {
+            args = new JSONArray(e.optString("args", "[]"));
+        } catch (JSONException x) {
+            args = new JSONArray();
+        }
+        ChooserParams params = new ChooserParams(args.optString(0, ""), args.optBoolean(1),
+                args.optString(2, "").length() > 0);
+        HostBridge.main().post(() -> {
+            boolean shown = false;
+            if (mChrome != null && !mDestroyed) {
+                shown = mChrome.onShowFileChooser(mWebView,
+                        uris -> HostBridge.javaBridge().post(() -> replyFiles(token, uris)),
+                        params);
+            }
+            if (!shown) replyFiles(token, null);
+        });
+    }
+
+    private void replyJs(long token, String result) {
+        JSONObject c = HostBridge.op("jsReply");
+        put(c, "token", token);
+        put(c, "result", result);
+        HostBridge.send(c, null);
+    }
+
+    /** The chosen files' names, types and bytes for the page. */
+    private void replyFiles(long token, Uri[] uris) {
+        JSONArray files = new JSONArray();
+        if (uris != null) {
+            for (Uri u : uris) {
+                if (u == null) continue;
+                try {
+                    String name = u.getLastPathSegment();
+                    if ("content".equals(u.getScheme())) {
+                        try (android.database.Cursor cur = mContext.getContentResolver().query(u,
+                                new String[] {android.provider.OpenableColumns.DISPLAY_NAME},
+                                null, null, null)) {
+                            if (cur != null && cur.moveToFirst() && !cur.isNull(0)) {
+                                name = cur.getString(0);
+                            }
+                        }
+                    }
+                    String mime = mContext.getContentResolver().getType(u);
+                    if (mime == null) mime = mimeOf(name == null ? "" : name);
+                    byte[] data = readAll(mContext.getContentResolver().openInputStream(u));
+                    JSONObject f = new JSONObject();
+                    put(f, "name", name == null ? "file" : name);
+                    put(f, "mime", mime);
+                    put(f, "data", android.util.Base64.encodeToString(data,
+                            android.util.Base64.NO_WRAP));
+                    files.put(f);
+                } catch (IOException | RuntimeException x) {
+                    Log.w(TAG, "chosen file not readable: " + u, x);
+                }
+            }
+        }
+        JSONObject r = new JSONObject();
+        put(r, "value", files);
+        replyJs(token, r.toString());
     }
 }
