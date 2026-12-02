@@ -112,6 +112,11 @@ jobs:
       - name: llvm-mingw
         run: cargo xtask toolchain
 
+      # CMake, Ninja and the cached JIT of the arm64 translator (ADR 0119).
+      - name: arm64 translator JIT
+        if: matrix.target == 'x86_64-pc-windows-gnullvm'
+        uses: ./.github/actions/xlate-jit
+
       - name: CMake and Ninja
         run: |
           if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { python -m pip install ninja }

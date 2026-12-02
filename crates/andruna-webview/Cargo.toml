@@ -1,0 +1,37 @@
+[package]
+name = "andruna-webview"
+description = "android.webkit.WebView on WebView2: the controller in the app process, its window parented into the task window."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+andruna-linker = { path = "../andruna-linker" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The WebView2 COM API (MIT), with Microsoft's WebView2 loader, linked
+# statically from the WebView2 SDK (BSD-3-Clause); ADR 0116.
+webview2-com = "0.39"
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_Xps",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[dev-dependencies]
+andruna-compositor = { path = "../andruna-compositor" }
+andruna-sysd = { path = "../andruna-sysd" }
+
+[lints]
+workspace = true

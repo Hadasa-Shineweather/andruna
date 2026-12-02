@@ -49,16 +49,6 @@ public final class Packages {
         return Build.SUPPORTED_64_BIT_ABIS.length > 0 ? Build.SUPPORTED_64_BIT_ABIS[0] : "x86_64";
     }
 
-    /**
-     * The ABIs whose native code an app may ship, most preferred first, as
-     * andruna-pkg chooses at install (ADR 0028): on x64 x86_64, then
-     * arm64-v8a (recorded for translation); on ARM64 arm64-v8a.
-     */
-    static String[] installableAbis() {
-        return "x86_64".equals(abi()) ? new String[] {"x86_64", "arm64-v8a"}
-                : new String[] {abi()};
-    }
-
     /** Cached primary ABIs ("" for a package without native code). */
     private final Map<String, String> mAbis = new HashMap<>();
 
@@ -78,38 +68,11 @@ public final class Packages {
         if (ai.splitSourceDirs != null) {
             Collections.addAll(apks, ai.splitSourceDirs);
         }
-        String found = "";
-        for (String abi : installableAbis()) {
-            for (String apk : apks) {
-                if (hasLibraries(apk, abi)) {
-                    found = abi;
-                    break;
-                }
-            }
-            if (!found.isEmpty()) {
-                break;
-            }
-        }
+        String primary = NativeAbi.primary(apks, abi(),
+                (apk, e) -> Slog.w(TAG, "cannot read " + apk, e));
+        String found = primary != null ? primary : "";
         mAbis.put(name, found);
         return found.isEmpty() ? null : found;
-    }
-
-    /** Whether {@code apk} has {@code lib/<abi>/*.so}. */
-    static boolean hasLibraries(String apk, String abi) {
-        String prefix = "lib/" + abi + "/";
-        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(apk)) {
-            java.util.Enumeration<? extends java.util.zip.ZipEntry> e = z.entries();
-            while (e.hasMoreElements()) {
-                String n = e.nextElement().getName();
-                if (n.startsWith(prefix) && n.endsWith(".so")
-                        && n.indexOf('/', prefix.length()) < 0) {
-                    return true;
-                }
-            }
-        } catch (java.io.IOException ex) {
-            Slog.w(TAG, "cannot read " + apk, ex);
-        }
-        return false;
     }
 
     /** The parsed package, or null when it is not known or not parsable. */
@@ -177,7 +140,7 @@ public final class Packages {
         ai.primaryCpuAbi = primary;
         ai.nativeLibraryRootDir = code + "/lib";
         ai.nativeLibraryDir = code + "/lib/"
-                + dalvik.system.VMRuntime.getInstructionSet(primary != null ? primary : abi());
+                + NativeAbi.instructionSet(primary != null ? primary : abi());
         ai.dataDir = "/data/user/" + USER + "/" + name;
         ai.credentialProtectedDataDir = ai.dataDir;
         ai.deviceProtectedDataDir = "/data/user_de/" + USER + "/" + name;
@@ -343,6 +306,11 @@ public final class Packages {
         return null;
     }
 
+    /** The names of the packages sysd announced (every installed one). */
+    public List<String> names() {
+        return mControl.packageNames();
+    }
+
     /** The service of {@code component}, with Andruna's paths, or null. */
     public android.content.pm.ServiceInfo serviceInfo(ComponentName component, int flags) {
         PackageParser.Package p = get(component.getPackageName());
@@ -412,5 +380,78 @@ public final class Packages {
             pi.processName = ai.processName;
         }
         return pi;
+    }
+
+    /**
+     * The services (or activities) whose intent filters match
+     * {@code intent}, among {@code intent}'s package or every package sysd
+     * announced, as PackageManager's queryIntentServices and
+     * queryIntentActivities answer; an explicit component is that
+     * component alone. {@code defaultOnly} adds CATEGORY_DEFAULT to the
+     * categories, as MATCH_DEFAULT_ONLY does. Sorted by filter priority.
+     */
+    public List<android.content.pm.ResolveInfo> query(Intent intent, String resolvedType,
+            int flags, boolean services, boolean defaultOnly) {
+        List<android.content.pm.ResolveInfo> out = new ArrayList<>();
+        ComponentName cn = intent.getComponent();
+        if (cn != null) {
+            android.content.pm.ResolveInfo ri = new android.content.pm.ResolveInfo();
+            if (services) {
+                ri.serviceInfo = serviceInfo(cn, flags);
+            } else {
+                ri.activityInfo = target(activityInfo(cn, flags));
+            }
+            if (ri.serviceInfo != null || ri.activityInfo != null) {
+                out.add(ri);
+            }
+            return out;
+        }
+        java.util.Set<String> categories = new java.util.HashSet<>();
+        if (intent.getCategories() != null) {
+            categories.addAll(intent.getCategories());
+        }
+        if (defaultOnly) {
+            categories.add(Intent.CATEGORY_DEFAULT);
+        }
+        String type = resolvedType != null ? resolvedType : intent.getType();
+        List<String> pkgs = intent.getPackage() != null
+                ? List.of(intent.getPackage()) : mControl.packageNames();
+        for (String pkg : pkgs) {
+            PackageParser.Package p = get(pkg);
+            if (p == null) {
+                continue;
+            }
+            List<? extends PackageParser.Component<? extends PackageParser.IntentInfo>> comps =
+                    services ? p.services : p.activities;
+            for (PackageParser.Component<? extends PackageParser.IntentInfo> c : comps) {
+                for (PackageParser.IntentInfo f : c.intents) {
+                    int match = f.match(intent.getAction(), type, intent.getScheme(),
+                            intent.getData(), categories, TAG);
+                    if (match < 0) {
+                        continue;
+                    }
+                    ComponentName name = new ComponentName(pkg, c.className);
+                    android.content.pm.ResolveInfo ri = new android.content.pm.ResolveInfo();
+                    if (services) {
+                        ri.serviceInfo = serviceInfo(name, flags);
+                    } else {
+                        ri.activityInfo = target(activityInfo(name, flags));
+                    }
+                    if (ri.serviceInfo == null && ri.activityInfo == null) {
+                        break;
+                    }
+                    ri.priority = f.getPriority();
+                    ri.match = match;
+                    ri.isDefault = f.hasCategory(Intent.CATEGORY_DEFAULT);
+                    if ((flags & android.content.pm.PackageManager.GET_RESOLVED_FILTER) != 0) {
+                        ri.filter = f;
+                    }
+                    out.add(ri);
+                    break;
+                }
+            }
+        }
+        out.sort((a, b) -> Integer.compare(b.priority, a.priority));
+        return out;
     }
 }

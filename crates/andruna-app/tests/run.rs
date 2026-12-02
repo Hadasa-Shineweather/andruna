@@ -372,7 +372,7 @@ fn framework_basics(mode: &str, extra: &[&str]) -> Option<Out> {
         "ApplicationSharedMemory",
         "Audio attributes of a legacy stream",
         "AudioTrack.getMinBufferSize",
-        "ToneGenerator without audio output",
+        "ToneGenerator",
     ] {
         assert!(
             o.stdout.contains(&format!("PASS {check}")),

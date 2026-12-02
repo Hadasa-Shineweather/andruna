@@ -12,7 +12,6 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
-import android.content.pm.FeatureInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfoList;
 import android.content.pm.SystemFeaturesCache;
@@ -82,6 +81,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      */
     private final Map<String, Intent> mPendingStarts = new HashMap<>();
     private AppServices mAppServices;
+    private volatile android.app.INotificationManager mNotifications;
 
     public ActivityManagerService(Control control, Packages packages,
             ActivityTaskManagerService atm, SettingsProvider settings) {
@@ -121,16 +121,16 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         });
         mCoverage = new Coverage(NAME, getClass(), IActivityManager.Stub.class);
         // The shared memory every app maps read-only in bindApplication: the
-        // system features cache (no features are declared yet) and the
+        // system features cache (SystemFeatures) and the
         // nonces of the property caches, as ActivityManagerService sets up.
         // The system server creates it once, as Android's SystemServer
         // does before the services start.
         ApplicationSharedMemory shm = ApplicationSharedMemory.create();
         ApplicationSharedMemory.setInstance(shm);
-        // Every SDK feature unavailable (no features are declared yet, as
+        // The SDK features the system declares (SystemFeatures, as
         // PackageManagerService.hasSystemFeature answers).
         shm.writeSystemFeaturesCache(
-                new SystemFeaturesCache(new ArrayMap<String, FeatureInfo>()).getSdkFeatureVersions());
+                new SystemFeaturesCache(SystemFeatures.declared()).getSdkFeatureVersions());
         try {
             mSharedMemoryFd = shm.getReadOnlyFileDescriptor();
         } catch (IOException e) {
@@ -242,6 +242,16 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     }
 
     // --- broadcasts (ADR 0104) --------------------------------------------------
+
+    /**
+     * Sends a broadcast from the system (uid 1000, package "android") to the
+     * receivers that match it, as Context.sendBroadcastAsUser does in
+     * Android's system server.
+     */
+    public void sendSystemBroadcast(Intent intent) {
+        mBroadcasts.send(intent, null, null, 0, null, null, null, false,
+                android.os.Process.SYSTEM_UID, "android");
+    }
 
     private Broadcasts.Proc procOf(IApplicationThread caller, String callerPackage, int uid) {
         synchronized (mProcs) {
@@ -398,7 +408,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                     CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO, null /* services */,
                     new Bundle() /* coreSettings */, Build.UNKNOWN /* buildSerial */,
                     null /* autofillOptions */, null /* contentCaptureOptions */,
-                    new long[0], new long[0], new long[0], false /* logChangeChecksToStatsD */,
+                    Compat.disabledFor(ai.targetSdkVersion), new long[0], new long[0],
+                    false /* logChangeChecksToStatsD */,
                     null /* serializedSystemFontMap */, mSharedMemoryFd,
                     SystemClock.elapsedRealtime(), SystemClock.uptimeMillis());
             // Launched right after the bind, as with
@@ -441,6 +452,74 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         if (mAppServices != null) {
             mAppServices.published(token, bindToken, service);
         }
+    }
+
+    @Override
+    public ComponentName startService(IApplicationThread caller, Intent service,
+            String resolvedType, boolean requireForeground, String callingPackage,
+            String callingFeatureId, int userId) throws RemoteException {
+        int uid = Binder.getCallingUid();
+        Callers.checkPackage(mControl, uid, callingPackage);
+        ComponentName cn = service == null ? null : service.getComponent();
+        if (cn == null) {
+            // Android requires explicit service intents since API 21.
+            throw new IllegalArgumentException("Service Intent must be explicit: " + service);
+        }
+        if (mAppServices == null || !cn.getPackageName().equals(callingPackage)) {
+            // Starting another package's service needs its process.
+            Missing.count(uid, NAME + ".startService.otherPackage");
+            return null;
+        }
+        return mAppServices.start(cn, service, uid);
+    }
+
+    @Override
+    public int stopService(IApplicationThread caller, Intent service, String resolvedType,
+            int userId) {
+        ComponentName cn = service == null ? null : service.getComponent();
+        if (cn == null || mAppServices == null) {
+            return 0;
+        }
+        return mAppServices.stop(cn, Binder.getCallingUid());
+    }
+
+    @Override
+    public boolean stopServiceToken(ComponentName className, IBinder token, int startId) {
+        return mAppServices != null && mAppServices.stopToken(className, token, startId);
+    }
+
+    @Override
+    public void setServiceForeground(ComponentName className, IBinder token, int id,
+            android.app.Notification notification, int flags, int foregroundServiceType) {
+        if (mAppServices == null || !mAppServices.isStarted(className, token)) {
+            return;
+        }
+        // The service's notification is posted as the app's own; there is
+        // no process priority to raise.
+        android.app.INotificationManager nm = mNotifications;
+        if (nm == null || id == 0) {
+            return;
+        }
+        String pkg = className.getPackageName();
+        try {
+            if (notification != null) {
+                nm.enqueueNotificationWithTag(pkg, pkg, null, id, notification, 0);
+            } else if ((flags & android.app.Service.STOP_FOREGROUND_REMOVE) != 0) {
+                nm.cancelNotificationWithTag(pkg, pkg, null, id, 0);
+            }
+        } catch (RemoteException e) {
+            Slog.w(TAG, "foreground notification of " + className, e);
+        }
+    }
+
+    @Override
+    public int getForegroundServiceType(ComponentName className, IBinder token) {
+        return 0;
+    }
+
+    /** The notification service, for foreground services' notifications. */
+    public void setNotifications(android.app.INotificationManager notifications) {
+        mNotifications = notifications;
     }
 
     @Override

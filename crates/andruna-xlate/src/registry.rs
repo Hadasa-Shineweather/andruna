@@ -1,0 +1,221 @@
+//! Process-wide state: where guest arm64 code lies, the live JITs (for
+//! cache invalidation), processor slots of the exclusive monitor, and the
+//! hooks the loader installs.
+
+use std::sync::{Mutex, OnceLock, RwLock};
+
+use crate::ffi;
+
+/// A guest arm64 code range `[start, end)`, with the module it belongs to.
+#[derive(Clone, Debug)]
+pub struct CodeRange {
+    pub start: u64,
+    pub end: u64,
+    pub name: String,
+}
+
+static CODE: RwLock<Vec<CodeRange>> = RwLock::new(Vec::new());
+
+/// Registers guest arm64 code; blocks already translated for that range
+/// (as host calls) are dropped.
+pub fn register_code(start: u64, end: u64, name: &str) {
+    {
+        let mut v = CODE.write().unwrap_or_else(|e| e.into_inner());
+        v.push(CodeRange {
+            start,
+            end,
+            name: name.to_string(),
+        });
+        v.sort_by_key(|r| r.start);
+    }
+    invalidate_all(start, end - start);
+}
+
+/// Unregisters guest code whose range starts at `start`.
+pub fn unregister_code(start: u64) {
+    let removed = {
+        let mut v = CODE.write().unwrap_or_else(|e| e.into_inner());
+        let i = v.iter().position(|r| r.start == start);
+        i.map(|i| v.remove(i))
+    };
+    if let Some(r) = removed {
+        invalidate_all(r.start, r.end - r.start);
+    }
+}
+
+/// The code range containing `addr`.
+pub fn code_at(addr: u64) -> Option<CodeRange> {
+    let v = CODE.read().unwrap_or_else(|e| e.into_inner());
+    let i = v.partition_point(|r| r.start <= addr);
+    (i > 0 && addr < v[i - 1].end).then(|| v[i - 1].clone())
+}
+
+pub fn is_code(addr: u64) -> bool {
+    let v = CODE.read().unwrap_or_else(|e| e.into_inner());
+    let i = v.partition_point(|r| r.start <= addr);
+    i > 0 && addr < v[i - 1].end
+}
+
+// ---- function entry points -------------------------------------------------
+
+static FUNCTIONS: RwLock<Vec<u64>> = RwLock::new(Vec::new());
+
+pub fn register_functions(starts: &[u64]) {
+    let mut v = FUNCTIONS.write().unwrap_or_else(|e| e.into_inner());
+    v.extend_from_slice(starts);
+    v.sort_unstable();
+    v.dedup();
+}
+
+pub fn unregister_functions(start: u64, end: u64) {
+    FUNCTIONS
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|a| !(start..end).contains(a));
+}
+
+/// True when `addr` is the entry point of a known guest function.
+pub fn is_function_start(addr: u64) -> bool {
+    FUNCTIONS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .binary_search(&addr)
+        .is_ok()
+}
+
+// ---- live JITs -----------------------------------------------------------
+
+struct JitPtr(*mut core::ffi::c_void, u64, u64);
+// SAFETY: dynarmic's InvalidateCacheRange, ClearCache and HaltExecution
+// may be called from any thread; the pointer is removed from the list
+// (under the lock) before the JIT is freed.
+unsafe impl Send for JitPtr {}
+
+static JITS: Mutex<Vec<JitPtr>> = Mutex::new(Vec::new());
+
+pub fn add_jit(j: *mut core::ffi::c_void) {
+    let (mut start, mut size) = (0u64, 0u64);
+    // SAFETY: a live JIT; writes the two words.
+    unsafe { ffi::xl_jit_code_range(j, &mut start, &mut size) };
+    JITS.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(JitPtr(j, start, start + size));
+    JIT_RANGES
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((start, start + size));
+}
+
+/// Host code regions of the JITs (read by the exception hook, which must
+/// not wait for the JIT list lock held around invalidations).
+static JIT_RANGES: RwLock<Vec<(u64, u64)>> = RwLock::new(Vec::new());
+
+/// True when `rip` lies in a JIT's generated code.
+pub fn in_jit_code(rip: u64) -> bool {
+    match JIT_RANGES.try_read() {
+        Ok(v) => v.iter().any(|&(s, e)| (s..e).contains(&rip)),
+        Err(_) => false,
+    }
+}
+
+/// Removes and frees a JIT.
+pub fn free_jit(j: *mut core::ffi::c_void) {
+    let mut v = JITS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = v.iter().find(|p| p.0 == j) {
+        let r = (p.1, p.2);
+        JIT_RANGES
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|x| *x != r);
+    }
+    v.retain(|p| p.0 != j);
+    // SAFETY: the JIT was created by xl_jit_new, is not running (its thread
+    // is ending) and is no longer reachable from the list.
+    unsafe { ffi::xl_jit_free(j) };
+}
+
+/// Drops translations of `[start, start + len)` in every JIT; `len` 0
+/// clears every cache.
+pub fn invalidate_all(start: u64, len: u64) {
+    let v = JITS.lock().unwrap_or_else(|e| e.into_inner());
+    for j in v.iter() {
+        // SAFETY: a live JIT (see JitPtr); both calls are thread-safe in
+        // dynarmic and take effect when the JIT next stops.
+        unsafe {
+            if len == 0 {
+                ffi::xl_jit_clear_cache(j.0);
+            } else {
+                ffi::xl_jit_invalidate(j.0, start, len);
+            }
+        }
+    }
+}
+
+// ---- processor slots -----------------------------------------------------
+
+/// Concurrent guest threads (exclusive monitor slots).
+pub const PROCESSORS: usize = 1024;
+
+static SLOTS: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+
+pub fn take_slot() -> Option<usize> {
+    let mut v = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+    if v.is_empty() {
+        v.resize(PROCESSORS, false);
+        // SAFETY: creates the monitor once, before the first JIT.
+        unsafe { ffi::xl_monitor_init(PROCESSORS as u64) };
+    }
+    let i = v.iter().position(|b| !b)?;
+    v[i] = true;
+    Some(i)
+}
+
+pub fn release_slot(i: usize) {
+    if let Some(b) = SLOTS.lock().unwrap_or_else(|e| e.into_inner()).get_mut(i) {
+        *b = false;
+    }
+}
+
+// ---- hooks ---------------------------------------------------------------
+
+/// Host (x64) symbols the loader resolved for the translator: functions
+/// it calls and functions it overrides.
+static HOST_SYMBOLS: RwLock<Vec<(String, u64)>> = RwLock::new(Vec::new());
+
+/// Records host symbols (later values replace earlier ones) and rebuilds
+/// the override table.
+pub fn set_host_symbols(symbols: &[(&str, u64)]) {
+    {
+        let mut v = HOST_SYMBOLS.write().unwrap_or_else(|e| e.into_inner());
+        for &(n, a) in symbols {
+            if a == 0 {
+                continue;
+            }
+            match v.iter_mut().find(|e| e.0 == n) {
+                Some(e) => e.1 = a,
+                None => v.push((n.to_string(), a)),
+            }
+        }
+    }
+    crate::overrides::rebuild();
+}
+
+pub fn host_symbol(name: &str) -> Option<u64> {
+    HOST_SYMBOLS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|e| e.0 == name)
+        .map(|e| e.1)
+}
+
+static THREAD_POINTER: OnceLock<fn() -> u64> = OnceLock::new();
+
+pub fn set_thread_pointer_fn(f: fn() -> u64) {
+    let _ = THREAD_POINTER.set(f);
+}
+
+/// The calling thread's x64 guest thread pointer (0 without a loader).
+pub fn thread_pointer() -> u64 {
+    THREAD_POINTER.get().map_or(0, |f| f())
+}

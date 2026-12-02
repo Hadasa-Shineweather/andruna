@@ -76,6 +76,10 @@ jobs:
           cargo xtask toolchain
           "$env:ANDRUNA_LLVM_MINGW\x86_64-w64-mingw32\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 
+      # CMake, Ninja and the cached JIT of the arm64 translator (ADR 0119).
+      - name: arm64 translator JIT
+        uses: ./.github/actions/xlate-jit
+
       - name: Guest farm outputs
         uses: actions/download-artifact@v4
         with:

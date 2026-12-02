@@ -14,16 +14,21 @@
 #                           ADR 0113)
 #   libframework-connectivity-jni.so
 #                           NetworkUtils' natives without netd
+#   libnetd_client.so       bionic's way to netd's DNS proxy, which lx
+#                           answers (netd_client_proxy.cpp)
 #   libstats_jni.so         StatsLog.writeImpl (framework-statsd): no
 #                           statsd, atoms are dropped
 #   libframework-connectivity-tiramisu-jni.so
 #                           TrafficStats' natives (Connectivity framework-t/jni,
 #                           fetched by aosp/framework/build.py), socket
 #                           tagging without netd
-#   libsoundpool.so         SoundPool's natives without audio output:
-#                           loads fail (jni/soundpool_none.cpp)
-#   libmedia_jni.so         MediaPlayer's natives without media playback:
-#                           setDataSource fails (jni/media_player_none.cpp)
+#   libsoundpool.so         SoundPool's natives on the host's decoders and
+#                           WASAPI output (jni/soundpool.cpp, ADR 0114)
+#   libmedia_jni.so         MediaPlayer's natives for audio files on the
+#                           host's decoders and output (jni/media_player.cpp)
+#   libaaudio.so            the NDK's AAudio on the host's WASAPI streams
+#   libOpenSLES.so          and its OpenSL ES (media/aaudio.cpp,
+#                           media/opensles.cpp, ADR 0114)
 
 set(ANDRUNA_ART_ROOT "" CACHE PATH "The ART root of the art stage (out/guest/<arch>/art-root)")
 if(NOT EXISTS "${ANDRUNA_ART_ROOT}/lib64/libnativehelper.so")
@@ -145,25 +150,6 @@ else()
   set(_fw_ndk_target)
 endif()
 
-# --- libOpenSLES.so: no audio output yet (ADR 0113) -------------------------
-# The NDK's OpenSL ES entry points and interface IDs (AOSP's standard IID
-# table); slCreateEngine fails as on a device whose audio output cannot be
-# opened, until audio plays through WASAPI (phase 6).
-set(_wl "${AOSP}/frameworks/wilhelm")
-add_library(opensles_so SHARED "${_wl}/src/OpenSLES_IID.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/jni/opensles_no_output.cpp")
-target_include_directories(opensles_so PRIVATE "${_wl}/include" "${_wl}/src"
-  "${AOSP}/libnativehelper/include_jni")
-# LI_API as wilhelm's Android.bp gives the libOpenSLES sources.
-target_compile_definitions(opensles_so PRIVATE ANDROID "LI_API=")
-target_link_libraries(opensles_so PRIVATE aosp_android)
-set_target_properties(opensles_so PROPERTIES OUTPUT_NAME libOpenSLES.so)
-guest_shared(opensles_so libOpenSLES.so)
-target_link_options(opensles_so PRIVATE -Wl,--no-undefined
-  "-Wl,--version-script,${_wl}/src/libOpenSLES.map.txt")
-list(APPEND _fw_ndk $<TARGET_FILE:opensles_so>)
-list(APPEND _fw_ndk_target opensles_so)
-
 # --- libjnigraphics.so: the NDK's bitmap functions (docs/decisions/0121) ------
 # AOSP's bitmap.cpp (AndroidBitmap_getInfo, lockPixels, unlockPixels,
 # getDataSpace, compress, getHardwareBuffer) on libhwui's ABitmap API, as on
@@ -223,6 +209,15 @@ set_target_properties(connectivity_jni PROPERTIES OUTPUT_NAME "libframework-conn
 guest_shared(connectivity_jni libframework-connectivity-jni.so)
 target_link_options(connectivity_jni PRIVATE -Wl,--no-undefined)
 
+# netd's client (libnetd_client.so, loaded by libc at start): name lookups
+# go to the DNS proxy lx answers at /dev/socket/dnsproxyd.
+add_library(netd_client SHARED "${CMAKE_CURRENT_SOURCE_DIR}/netd_client_proxy.cpp")
+target_link_libraries(netd_client PRIVATE aosp_android)
+target_compile_options(netd_client PRIVATE -fvisibility=hidden)
+set_target_properties(netd_client PROPERTIES OUTPUT_NAME "libnetd_client.so")
+guest_shared(netd_client libnetd_client.so)
+target_link_options(netd_client PRIVATE -Wl,--no-undefined)
+
 # StatsLog's natives (libstats_jni.so, loaded by framework-statsd's
 # android.util.StatsLog): no statsd, atoms are dropped.
 add_library(stats_jni SHARED "${CMAKE_CURRENT_SOURCE_DIR}/stats_jni_dropped.cpp")
@@ -234,24 +229,50 @@ set_target_properties(stats_jni PROPERTIES OUTPUT_NAME "libstats_jni.so")
 guest_shared(stats_jni libstats_jni.so)
 target_link_options(stats_jni PRIVATE -Wl,--no-undefined)
 
-# SoundPool's and MediaPlayer's natives on a device without audio output
-# (aosp/guest/jni/soundpool_none.cpp, media_player_none.cpp; phase 6 brings
-# the output).
+# SoundPool's and MediaPlayer's natives on the host's decoders and output
+# (ADR 0114; aosp/guest/jni/soundpool.cpp, media_player.cpp).
 foreach(t soundpool media_jni)
   if(t STREQUAL "soundpool")
-    set(_src "${CMAKE_CURRENT_SOURCE_DIR}/jni/soundpool_none.cpp")
+    set(_src "${CMAKE_CURRENT_SOURCE_DIR}/jni/soundpool.cpp")
   else()
-    set(_src "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_player_none.cpp")
+    set(_src "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_player.cpp")
   endif()
   add_library(${t}_none SHARED "${_src}")
   target_link_libraries(${t}_none PRIVATE aosp_android art_root_log art_root_nativehelper)
   target_include_directories(${t}_none PRIVATE
     "${AOSP}/libnativehelper/include_jni" "${AOSP}/libnativehelper/include"
     "${AOSP}/libnativehelper/include_platform_header_only"
+    "${CMAKE_CURRENT_SOURCE_DIR}/media"
     $<TARGET_PROPERTY:liblog,INTERFACE_INCLUDE_DIRECTORIES>)
   set_target_properties(${t}_none PROPERTIES OUTPUT_NAME "lib${t}.so")
   guest_shared(${t}_none lib${t}.so)
   target_link_options(${t}_none PRIVATE -Wl,--no-undefined)
+endforeach()
+
+# The NDK's audio libraries on the host's WASAPI streams (ADR 0114;
+# aosp/guest/media/andruna_audio.h). Their host functions are weak: the
+# libraries load without the host and report no audio service.
+foreach(t aaudio OpenSLES)
+  if(t STREQUAL "aaudio")
+    set(_src "${CMAKE_CURRENT_SOURCE_DIR}/media/aaudio.cpp")
+  else()
+    set(_src "${CMAKE_CURRENT_SOURCE_DIR}/media/opensles.cpp")
+  endif()
+  # native_player.cpp: the players register with the audio service over
+  # Binder (ADR 0115), with the binder stage's libbinder.
+  add_library(${t} SHARED "${_src}" "${CMAKE_CURRENT_SOURCE_DIR}/media/native_player.cpp")
+  target_include_directories(${t} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/media"
+    "${AOSP}/frameworks/native/libs/binder/include"
+    $<TARGET_PROPERTY:libandroid_runtime_jni,INTERFACE_INCLUDE_DIRECTORIES>)
+  target_compile_definitions(${t} PRIVATE ANDROID_UTILS_REF_BASE_DISABLE_IMPLICIT_CONSTRUCTION)
+  # libbinder is built without RTTI.
+  target_compile_options(${t} PRIVATE -fno-rtti)
+  target_link_libraries(${t} PRIVATE aosp_android system_root_binder system_root_utils
+    art_root_log)
+  target_compile_options(${t} PRIVATE -fvisibility=hidden)
+  set_target_properties(${t} PROPERTIES OUTPUT_NAME "lib${t}.so")
+  guest_shared(${t} lib${t}.so)
+  target_link_options(${t} PRIVATE -Wl,--no-undefined)
 endforeach()
 
 add_executable(andruna_app_process "${CMAKE_CURRENT_SOURCE_DIR}/andruna_app_process.cpp")
@@ -279,7 +300,8 @@ add_custom_target(framework_install ALL
     $<TARGET_FILE:androidfw_so> $<TARGET_FILE:android_runtime_so>
     $<TARGET_FILE:andruna_app_process> $<TARGET_FILE:connectivity_t_jni>
     $<TARGET_FILE:stats_jni> $<TARGET_FILE:connectivity_jni> $<TARGET_FILE:soundpool_none>
-    $<TARGET_FILE:media_jni_none> ${_fw_ndk} "${FW_OUT}"
+    $<TARGET_FILE:media_jni_none> $<TARGET_FILE:aaudio> $<TARGET_FILE:OpenSLES>
+    $<TARGET_FILE:netd_client> ${_fw_ndk} "${FW_OUT}"
   DEPENDS androidfw_so android_runtime_so andruna_app_process connectivity_t_jni stats_jni
-    connectivity_jni soundpool_none media_jni_none ${_fw_ndk_target}
+    connectivity_jni soundpool_none media_jni_none aaudio OpenSLES netd_client ${_fw_ndk_target}
   VERBATIM)

@@ -93,6 +93,10 @@ jobs:
           cargo xtask toolchain
           if ($LASTEXITCODE -ne 0) { throw "toolchain failed" }
 
+      # CMake, Ninja and the cached JIT of the arm64 translator (ADR 0119).
+      - name: arm64 translator JIT
+        uses: ./.github/actions/xlate-jit
+
       # In dependency order: the boot image goes into the ART root's
       # javalib/x86_64.
       - name: ART root (farm)

@@ -711,12 +711,21 @@ pub fn execute(plan: Plan) -> Result<std::convert::Infallible, String> {
     // `__andruna_gles_resolve` for the guest GLES stubs, before the linker
     // binds any guest library.
     andruna_gles::register();
+    // HostBridge's natives for libandruna_webview.so (ADR 0116).
+    andruna_webview::register();
     // `__andruna_display_events_open` for the framework's
     // DisplayEventReceiver (ADR 0087).
     display::register();
     // `__andruna_child_surface` and the others for the view natives'
     // child surfaces (ADR 0120).
     surfaces::register();
+    // The audio host functions (`andruna_audio_*`, ADR 0114), and the name
+    // of the app's entry in the Windows volume mixer (sysd passes it).
+    andruna_media::register();
+    if let Ok(name) = std::env::var("ANDRUNA_AUDIO_SESSION_NAME") {
+        let icon = std::env::var("ANDRUNA_AUDIO_SESSION_ICON").ok();
+        andruna_media::set_session_name(&name, icon.as_deref());
+    }
     let _ = andruna_lx::fs::set_cwd("/data/local/tmp");
     let config = andruna_linker::Config {
         search: plan.search,
@@ -772,6 +781,27 @@ pub fn connect_compositor(handles: &str) -> Result<(), String> {
         Ok(s as std::sync::Arc<dyn andruna_gles::window::WindowTarget>)
     })));
     Ok(())
+}
+
+/// The app's WebViews (ADR 0116): their WebView2 profile in the
+/// package's data directory, their windows adopted into the task window
+/// through the compositor connection (top-level windows without one).
+pub fn configure_webview(data_dir: &Path) {
+    let adopter = COMPOSITOR.get().map(|_| {
+        Box::new(|hwnd: isize| {
+            COMPOSITOR
+                .get()
+                .is_some_and(|c| c.adopt_child(hwnd, std::time::Duration::from_secs(5)))
+        }) as andruna_webview::Adopter
+    });
+    // The task's surfaces above the main one clip the WebView windows.
+    if let Some(c) = COMPOSITOR.get() {
+        c.set_occluder_handler(Box::new(andruna_webview::set_occluders));
+    }
+    andruna_webview::configure(andruna_webview::Config {
+        user_data: data_dir.join("webview2"),
+        adopter,
+    });
 }
 
 /// The directory of the running executable.

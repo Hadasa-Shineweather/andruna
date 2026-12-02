@@ -20,13 +20,18 @@ andruna-compositor = { path = "../andruna-compositor", features = ["gles"] }
 andruna-gles = { path = "../andruna-gles" }
 andruna-ipc = { path = "../andruna-ipc" }
 andruna-linker = { path = "../andruna-linker" }
+# Audio output and input for the guest (ADR 0114).
+andruna-media = { path = "../andruna-media" }
 andruna-lx = { path = "../andruna-lx" }
+andruna-webview = { path = "../andruna-webview" }
 
 [dev-dependencies]
 # A Binder broker for the framework tests (sysd runs it in production).
 andruna-binder = { path = "../andruna-binder" }
 # The app's end of an InputChannel pipe (the framework input test).
 andruna-seqpacket = { path = "../andruna-seqpacket" }
+# Whether arm64 translation is in the build (tests/xlate_art.rs).
+andruna-xlate = { path = "../andruna-xlate" }
 
 [lints]
 workspace = true

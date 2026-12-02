@@ -182,6 +182,28 @@ impl Linker {
         self.config.machine == EM_NATIVE
     }
 
+    /// Objects of `machine` run through the arm64 translator (an arm64
+    /// object in an x64 process, ADR 0118).
+    pub fn is_translated(&self, machine: u16) -> bool {
+        cfg!(target_arch = "x86_64")
+            && machine == EM_AARCH64
+            && self.runs_code()
+            && andruna_xlate::available()
+    }
+
+    /// The machine an object with ELF header `head` must have: the
+    /// process's, or arm64 where the translator runs arm64 objects.
+    fn machine_of(&self, head: &[u8]) -> u16 {
+        let m = head
+            .get(18..20)
+            .map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+        if self.is_translated(m) {
+            m
+        } else {
+            self.config.machine
+        }
+    }
+
     pub fn get(&self, id: ObjectId) -> Option<&Object> {
         self.objects.get(id).and_then(|o| o.as_ref())
     }
@@ -502,9 +524,20 @@ impl Linker {
         head: &[u8],
         src: &mut dyn SegmentSource,
     ) -> Result<ObjectId> {
-        let eh = parse_ehdr(head, self.config.machine, name)?;
+        let eh = parse_ehdr(head, self.machine_of(head), name)?;
         let h = parse_phdrs(head, &eh, PAGE, name)?;
-        let image = Image::map(&h, src, name)?;
+        let image = if self.is_translated(eh.e_machine) {
+            // Translated code is never executed by the host: its pages are
+            // mapped without execute permission, so that x64 code calling
+            // into it faults and is redirected into the translator.
+            let mut hx = h.clone();
+            for p in hx.phdrs.iter_mut().filter(|p| p.p_type == PT_LOAD) {
+                p.p_flags &= !PF_X;
+            }
+            Image::map(&hx, src, name)?
+        } else {
+            Image::map(&h, src, name)?
+        };
         self.stats.bytes_read += h.load_file_end;
         let id = self.objects.len();
         let r = self.finish_object(id, name, path, origin, h, image);
@@ -824,6 +857,11 @@ impl Linker {
         // Dependencies first.
         for &id in new.iter().rev() {
             if !self.obj(id).linked {
+                // Translated code is registered before relocation: IFUNC
+                // resolvers run during it.
+                if self.is_translated(self.obj(id).machine) {
+                    self.register_translated(id);
+                }
                 self.relocate(id)?;
                 self.protect_and_register(id)?;
             }
@@ -835,12 +873,47 @@ impl Linker {
     fn protect_and_register(&mut self, id: ObjectId) -> Result<()> {
         let o = self.obj(id);
         o.image.protect(&o.headers)?;
-        if self.config.unwind_tables && self.runs_code() {
+        if self.config.unwind_tables && self.runs_code() && !self.is_translated(o.machine) {
             let _ = crate::unwind::register(o);
         }
         crate::debug::register(o);
         self.obj_mut(id).linked = true;
         Ok(())
+    }
+
+    /// The executable ranges of a translated object.
+    fn translated_code(&self, id: ObjectId) -> Vec<(u64, u64)> {
+        let o = self.obj(id);
+        o.headers
+            .loads()
+            .filter(|p| p.p_flags & PF_X != 0)
+            .map(|p| (o.addr(p.p_vaddr), o.addr(p.p_vaddr) + p.p_memsz))
+            .collect()
+    }
+
+    /// Hands a translated object to the translator, with the host symbols
+    /// it calls or overrides (resolved here, under the linker's lock, so
+    /// that the translator never calls back into the linker).
+    fn register_translated(&self, id: ObjectId) {
+        let scope = self.global_scope();
+        let names = andruna_xlate::host_symbol_names();
+        let syms: Vec<(&str, u64)> = names
+            .iter()
+            .filter_map(|n| self.dlsym_in(&scope, n, None, true).map(|a| (*n, a)))
+            .collect();
+        andruna_xlate::set_host_symbols(&syms);
+        andruna_xlate::set_thread_pointer_fn(tls::current);
+        let o = self.obj(id);
+        let build_id = crate::debug::object_build_id(o).unwrap_or_default();
+        let code = self.translated_code(id);
+        let _ = andruna_xlate::register_module(
+            &o.name,
+            &build_id,
+            o.image.base,
+            o.image.base + o.image.size,
+            &code,
+        );
+        andruna_xlate::register_functions(&function_starts(o));
     }
 
     fn register_tls(&mut self, id: ObjectId) -> Result<()> {
@@ -936,11 +1009,13 @@ impl Linker {
 
     /// The runtime value of a definition (IFUNCs resolved).
     fn value(&self, d: &Def) -> u64 {
-        if d.sym.kind() == STT_GNU_IFUNC && d.obj.is_some() {
+        if d.sym.kind() == STT_GNU_IFUNC
+            && let Some(o) = d.obj
+        {
             if !self.runs_code() {
                 return d.addr;
             }
-            return self.call_resolver(d.addr);
+            return self.call_resolver(d.addr, self.obj(o).machine);
         }
         if d.sym.kind() == STT_TLS {
             return d.sym.st_value;
@@ -948,12 +1023,19 @@ impl Linker {
         d.addr
     }
 
-    fn call_resolver(&self, f: u64) -> u64 {
+    fn call_resolver(&self, f: u64, machine: u16) -> u64 {
         // SAFETY: an IFUNC resolver of a loaded, relocated object, called
-        // with the convention of its architecture.
+        // with the convention of its architecture (a translated resolver
+        // through the translator's entry, with the System V arguments
+        // mapped to AAPCS64).
         let r: ResolverFn = unsafe { core::mem::transmute(f) };
-        let arg = [24u64, self.hwcap, self.hwcap2];
-        r(self.hwcap | IFUNC_ARG_HWCAP, arg.as_ptr())
+        let (hwcap, hwcap2) = if self.is_translated(machine) {
+            (andruna_xlate::HWCAP, andruna_xlate::HWCAP2)
+        } else {
+            (self.hwcap, self.hwcap2)
+        };
+        let arg = [24u64, hwcap, hwcap2];
+        r(hwcap | IFUNC_ARG_HWCAP, arg.as_ptr())
     }
 
     /// `dlsym` lookup in a scope; host symbols are not visible to dlsym
@@ -1089,8 +1171,9 @@ impl Linker {
             self.apply(id, r, &scope, &mut cache, &mut irelative)?;
         }
         if self.runs_code() {
+            let machine = self.obj(id).machine;
             for (w, f) in irelative {
-                let v = self.call_resolver(f);
+                let v = self.call_resolver(f, machine);
                 // SAFETY: an IRELATIVE target in the object's writable data.
                 unsafe { (w as *mut u64).write_unaligned(v) };
             }
@@ -1266,6 +1349,9 @@ impl Linker {
 
     fn tlsdesc(&mut self, id: ObjectId, si: u32, def: Option<Def>, a: u64) -> Result<(u64, u64)> {
         let machine = self.obj(id).machine;
+        if self.is_translated(machine) {
+            return self.tlsdesc_translated(id, si, def, a);
+        }
         let run = self.runs_code();
         if si != 0 && def.is_none() {
             let f = if run {
@@ -1294,6 +1380,37 @@ impl Linker {
         let p = arg.as_ptr() as u64;
         self.tlsdesc_args.entry(id).or_default().push(arg);
         Ok((f, p))
+    }
+
+    /// TLSDESC of a translated object: the translator's resolvers. The
+    /// guest's TPIDR_EL0 is the x64 thread pointer, so the offsets are the
+    /// x64 layout's.
+    fn tlsdesc_translated(
+        &mut self,
+        id: ObjectId,
+        si: u32,
+        def: Option<Def>,
+        a: u64,
+    ) -> Result<(u64, u64)> {
+        let (fstatic, fdynamic, fweak) = andruna_xlate::tlsdesc_resolvers()
+            .ok_or_else(|| Error::new("arm64 translation is not available"))?;
+        if si != 0 && def.is_none() {
+            return Ok((fweak, a));
+        }
+        let (m, v) = self.tls_target(id, si, def)?;
+        let t = self.obj(m).tls.expect("TLS target");
+        if let Some(off) = t.tp_offset {
+            return Ok((fstatic, (off as u64).wrapping_add(v).wrapping_add(a)));
+        }
+        let b = self
+            .bridge
+            .as_ref()
+            .ok_or_else(|| Error::new("dynamic TLS needs bionic"))?;
+        let generation = b.tls_generation(t.module)?;
+        let arg = Box::new([generation, t.module as u64, v.wrapping_add(a)]);
+        let p = arg.as_ptr() as u64;
+        self.tlsdesc_args.entry(id).or_default().push(arg);
+        Ok((fdynamic, p))
     }
 
     // ---------------------------------------------------------------
@@ -1393,6 +1510,10 @@ impl Linker {
     }
 
     fn drop_object(&mut self, id: ObjectId) {
+        if self.get(id).is_some_and(|o| self.is_translated(o.machine)) {
+            let code = self.translated_code(id);
+            andruna_xlate::unregister_module(self.obj(id).image.base, &code);
+        }
         if let Some(mut o) = self.objects[id].take() {
             self.global.retain(|&g| g != id);
             for n in &mut self.namespaces {
@@ -1462,6 +1583,52 @@ impl RelKind {
     fn needs_symbol(self) -> bool {
         !matches!(self, RelKind::None | RelKind::Relative | RelKind::IRelative)
     }
+}
+
+/// The function entry points of an object: its defined `STT_FUNC` dynamic
+/// symbols and the starts of the functions in `.eh_frame_hdr`'s table (kept
+/// in stripped libraries, which have no other record of static functions).
+fn function_starts(o: &Object) -> Vec<u64> {
+    let mut v = Vec::new();
+    for i in 1..o.nsyms {
+        if let Ok(s) = o.sym(i)
+            && s.is_defined()
+            && s.kind() == STT_FUNC
+        {
+            v.push(o.addr(s.st_value));
+        }
+    }
+    if let Some(p) = o.headers.find(PT_GNU_EH_FRAME)
+        && let Ok(hdr) = o.bytes(p.p_vaddr, p.p_memsz)
+    {
+        let base = o.addr(p.p_vaddr);
+        v.extend(eh_frame_hdr_starts(hdr, base));
+    }
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+/// The initial locations of `.eh_frame_hdr`'s binary search table, for
+/// the encoding linkers write (`eh_frame_ptr` 4 bytes, `fde_count` udata4,
+/// table datarel sdata4); other encodings give nothing.
+fn eh_frame_hdr_starts(hdr: &[u8], base: u64) -> Vec<u64> {
+    const UDATA4: u8 = 0x03;
+    const DATAREL_SDATA4: u8 = 0x3b;
+    if hdr.len() < 12 || hdr[0] != 1 || hdr[2] != UDATA4 || hdr[3] != DATAREL_SDATA4 {
+        return Vec::new();
+    }
+    if !matches!(hdr[1] & 0x0f, 0x03 | 0x0b) {
+        return Vec::new();
+    }
+    let count = u32::from_le_bytes(hdr[8..12].try_into().expect("4 bytes")) as usize;
+    let table = &hdr[12..];
+    (0..count.min(table.len() / 8))
+        .map(|i| {
+            let loc = i32::from_le_bytes(table[i * 8..i * 8 + 4].try_into().expect("4 bytes"));
+            base.wrapping_add_signed(i64::from(loc))
+        })
+        .collect()
 }
 
 fn read_table<T: Copy>(o: &Object, a: u64, sz: u64) -> Result<Vec<T>> {

@@ -1,0 +1,24 @@
+[package]
+name = "andruna-xlate"
+description = "Runs arm64 Android native code in an x64 process: dynarmic JIT, host-call boundary, entries from x64."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+build = "build.rs"
+links = "andruna_xlate_jit"
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    "Win32_System_Memory",
+    "Win32_System_Performance",
+    "Win32_System_Threading",
+]
+
+[lints]
+workspace = true

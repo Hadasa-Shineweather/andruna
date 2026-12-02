@@ -30,8 +30,7 @@ libraries" and "NativeActivity games run".
 - **Public libraries:** libc, libm, libdl, liblog, libandroid, libEGL,
   libGLESv1_CM, libGLESv2, libGLESv3, libnativewindow, libnativehelper,
   libbinder_ndk, libicu, libicuuc, libicui18n, libz, libstdc++ and
-  libOpenSLES (no audio output: `slCreateEngine` fails as on a device
-  whose output cannot be opened).
+  libOpenSLES and libaaudio (through WASAPI, ADR 0114).
 - **NativeActivity:** libandroid_runtime registers NativeActivity and
   InputQueue; libandroid.so is the NDK's (native activity, input queue and
   events, looper, assets, configuration, trace; no sensors yet).
@@ -142,10 +141,9 @@ each app before its libraries matter, none of it native code:
   arm64-v8a, `lib/arm64`), but they fail to load with the linker's
   machine error until translation (andruna-xlat) lands; no native bridge
   is reported to ART.
-- Public libraries not shipped: libaaudio, libmediandk, libjnigraphics,
+- Public libraries not shipped: libmediandk, libjnigraphics,
   libvulkan, libsync, libamidi, libcamera2ndk, libneuralnetworks (an app
   that needs one fails to load with "library not found").
-  libOpenSLES.so has no audio engine.
 - libandroid: AChoreographer, ASurfaceControl, ASurfaceTexture,
   AStorageManager, AObb, AThermal, APerformanceHint, ASharedMemory, AFont,
   AActivityManager and APermissionManager are absent; the NDK sensor

@@ -48,6 +48,11 @@ QUERIES = {
      "isSdkSandboxActivityIntent"):
         ("false", "the SDK sandbox (AdServices module) is not built: no intent starts a "
                   "sandbox activity"),
+    # FileUtils.convertToModernFd, which MediaPlayer.setDataSource(fd) calls
+    # for every descriptor (ADR 0114).
+    ("android.provider.MediaStore", "getOriginalMediaFormatFileDescriptor"):
+        ("null", "the media provider (MediaProvider module) is not built: no descriptor "
+                 "has an original-format copy, the descriptor is used as it is"),
 }
 
 IMPORT = re.compile(r"^\s*import\s+([\w.]+)\s*;", re.M)

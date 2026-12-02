@@ -185,12 +185,56 @@ pub enum Reply {
         text: String,
         duration_ms: u32,
     },
+    /// One part of a view hierarchy dump (base64; none for a package
+    /// without windows): `views <seq> <index> <count> <base64|->`.
+    Views {
+        seq: u64,
+        index: u32,
+        count: u32,
+        data: Option<Vec<u8>>,
+    },
     /// A pending intent starts `activity` (a full class name) of `package`,
     /// whose process is not running (ADR 0104).
     Start {
         package: String,
         activity: String,
     },
+    /// The services forgot `package` (`package-reset`): what each kind
+    /// held, as `kind=count` words.
+    PackageReset {
+        package: String,
+        dropped: String,
+    },
+}
+
+/// Standard base64 (with padding) as bytes.
+fn unbase64(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let b = s.trim_end_matches('=').as_bytes();
+    let mut out = Vec::with_capacity(b.len() * 3 / 4);
+    for chunk in b.chunks(4) {
+        let mut n = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            n |= val(c)? << (18 - 6 * i);
+        }
+        let bytes = n.to_be_bytes();
+        match chunk.len() {
+            4 => out.extend_from_slice(&bytes[1..4]),
+            3 => out.extend_from_slice(&bytes[1..3]),
+            2 => out.push(bytes[1]),
+            _ => return None,
+        }
+    }
+    Some(out)
 }
 
 /// Bytes of a hex word (lower or upper case); `-` is empty.
@@ -409,6 +453,11 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
         "drawn" => Reply::Drawn {
             package: w.next()?.to_string(),
         },
+        "package-reset" => {
+            let package = w.next()?.to_string();
+            let dropped = w.collect::<Vec<_>>().join(" ");
+            return Some(Reply::PackageReset { package, dropped });
+        }
         "surface" => {
             let token = w.next()?.parse().ok()?;
             let package = w.next()?.to_string();
@@ -463,6 +512,22 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             package: w.next()?.to_string(),
             id: w.next()?.parse().ok()?,
         }),
+        "views" => {
+            let seq = w.next()?.parse().ok()?;
+            let index = w.next()?.parse().ok()?;
+            let count = w.next()?.parse().ok()?;
+            let b64 = w.next()?;
+            Reply::Views {
+                seq,
+                index,
+                count,
+                data: if b64 == "-" {
+                    None
+                } else {
+                    Some(unbase64(b64)?)
+                },
+            }
+        }
         "input-channel" => Reply::InputChannel {
             token: w.next()?.parse().ok()?,
             package: w.next()?.to_string(),
@@ -557,6 +622,13 @@ pub fn package_line(package: &str, uid: u32, granted: &[String]) -> String {
         perms.join(",")
     };
     format!("package {package} {uid} {perms}\n")
+}
+
+/// The control line telling the services to forget a package whose data
+/// was cleared (`cleared`) or which was uninstalled (`removed`).
+pub fn package_reset_line(package: &str, removed: bool) -> String {
+    let how = if removed { "removed" } else { "cleared" };
+    format!("package-reset {package} {how}\n")
 }
 
 /// The control line announcing a launch.
@@ -703,6 +775,10 @@ struct State {
     drawn: HashMap<String, Instant>,
     /// Configuration deliveries per package: (relaunch, changes).
     configured: HashMap<String, Vec<(bool, u32)>>,
+    /// View dumps being received, by request: the parts so far.
+    views: HashMap<u64, Vec<Option<Vec<u8>>>>,
+    /// The last `package-reset` answer per package.
+    reset: HashMap<String, String>,
 }
 
 /// sysd's end of one system server process.
@@ -775,6 +851,39 @@ impl SystemServer {
         r
     }
 
+    /// The view hierarchy of `package`'s windows (ViewDebug's DUMP), for
+    /// the app sweep's scripts of a test instance.
+    pub fn dump_views(&self, package: &str, timeout: Duration) -> Result<Vec<u8>, String> {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.send(&format!("dump-views {seq} {package}\n"))
+            .map_err(|e| e.to_string())?;
+        let end = Instant::now() + timeout;
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(parts) = s.views.get(&seq)
+                && !parts.is_empty()
+                && parts.iter().all(Option::is_some)
+            {
+                let parts = s.views.remove(&seq).unwrap_or_default();
+                let all: Vec<u8> = parts.into_iter().flatten().flatten().collect();
+                if all.is_empty() {
+                    return Err(format!("{package} has no window"));
+                }
+                return Ok(all);
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                s.views.remove(&seq);
+                return Err("the system server did not answer".into());
+            }
+            s = self
+                .changed
+                .wait_timeout(s, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
     /// Who handles the system server's requests (without one, they are
     /// answered as failed).
     pub fn set_request_handler(&self, h: Option<RequestHandler>) {
@@ -821,6 +930,20 @@ impl SystemServer {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         match r {
             Reply::InputChannel { .. } | Reply::Window(_) => unreachable!("handled above"),
+            Reply::Views {
+                seq,
+                index,
+                count,
+                data,
+            } => {
+                let parts = s.views.entry(seq).or_default();
+                if parts.len() < count as usize {
+                    parts.resize(count as usize, None);
+                }
+                if let Some(p) = parts.get_mut(index as usize) {
+                    *p = Some(data.unwrap_or_default());
+                }
+            }
             Reply::Drawn { package } => {
                 if let std::collections::hash_map::Entry::Vacant(e) = s.drawn.entry(package) {
                     crate::info!("window_drawn", package = e.key());
@@ -917,6 +1040,10 @@ impl SystemServer {
                     h(&package, &activity);
                 }
                 return;
+            }
+            Reply::PackageReset { package, dropped } => {
+                crate::info!("package_reset", package = package, dropped = dropped);
+                s.reset.insert(package, dropped);
             }
             Reply::Broker(Ok(())) => crate::info!("broker_connected"),
             Reply::Broker(Err(reason)) => crate::warn!("broker_failed", reason = reason),
@@ -1066,6 +1193,38 @@ impl SystemServer {
     /// Describes a package (its uid and granted permissions).
     pub fn announce(&self, package: &str, uid: u32, granted: &[String]) -> io::Result<()> {
         self.send(&package_line(package, uid, granted))
+    }
+
+    /// Tells the services to forget `package`: its data was cleared, or it
+    /// was removed (`removed`).
+    pub fn reset_package(&self, package: &str, removed: bool) -> io::Result<()> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset
+            .remove(package);
+        self.send(&package_reset_line(package, removed))
+    }
+
+    /// Waits for the system server's answer to [`Self::reset_package`]:
+    /// what it dropped, as `kind=count` words.
+    pub fn wait_package_reset(&self, package: &str, timeout: Duration) -> Option<String> {
+        let end = Instant::now() + timeout;
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(d) = s.reset.get(package) {
+                return Some(d.clone());
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() || s.closed {
+                return None;
+            }
+            s = self
+                .changed
+                .wait_timeout(s, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
     }
 
     /// Names the broker channel's end in the system server's process.
@@ -1404,6 +1563,28 @@ mod tests {
             "package com.example.app 10001 android.permission.INTERNET\n"
         );
         assert_eq!(package_line("a.b", 1, &[]), "package a.b 1 -\n");
+        assert_eq!(
+            package_reset_line("a.b", false),
+            "package-reset a.b cleared\n"
+        );
+        assert_eq!(
+            package_reset_line("a.b", true),
+            "package-reset a.b removed\n"
+        );
+        assert_eq!(
+            parse_reply("@andruna package-reset a.b alarms=1 notifications=2"),
+            Some(Reply::PackageReset {
+                package: "a.b".into(),
+                dropped: "alarms=1 notifications=2".into()
+            })
+        );
+        assert_eq!(
+            parse_reply("@andruna package-reset a.b"),
+            Some(Reply::PackageReset {
+                package: "a.b".into(),
+                dropped: String::new()
+            })
+        );
         let w = WindowInfo {
             surface: 5,
             left: 0,

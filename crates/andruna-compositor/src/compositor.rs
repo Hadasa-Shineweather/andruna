@@ -181,6 +181,9 @@ enum Cmd {
     SetActivity(WindowId, ActivitySpec),
     SetAppProcess(WindowId, usize),
     SetTitle(WindowId, String),
+    /// A synthetic touch (test automation): action 0 down, 1 move, 2 up,
+    /// at the app's window coordinates in pixels.
+    InjectTouch(WindowId, u8, f32, f32),
     FirstFrame(WindowId),
     SetImeCaret(WindowId, Rect),
     FinishComposition(WindowId),
@@ -394,6 +397,20 @@ impl Compositor {
         self.send(Cmd::SetCaptionColor(w, rgb))
     }
 
+    /// One synthetic touch for `w`'s app (sysd's test automation): it goes
+    /// through the window's touch tracking and InputChannel as Windows'
+    /// touch input does, without the window having to be in front.
+    /// `action` is 0 down, 1 move, 2 up; `x`, `y` are the app's window
+    /// coordinates in pixels.
+    pub fn inject_touch(&self, w: WindowId, action: u8, x: f32, y: f32) -> io::Result<()> {
+        if action > 2 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "action is 0, 1 or 2",
+            ));
+        }
+        self.send(Cmd::InjectTouch(w, action, x, y))
+    }
     pub fn set_title(&self, w: WindowId, title: &str) -> io::Result<()> {
         self.send(Cmd::SetTitle(w, title.to_owned()))
     }
@@ -585,6 +602,10 @@ struct Win {
     /// keeps open while the app runs), as given with its first surface or
     /// input channel; `None`: this process (tests, in-process producers).
     app_process: Option<usize>,
+    /// Whether the app has child windows in this window (WebViews, ADR
+    /// 0116), and the occluder rectangles last sent to it.
+    adopted: bool,
+    occluders_sent: Vec<[i32; 4]>,
     /// The window's display event connections (ADR 0087).
     display_events: Vec<Arc<DisplayEventConnection>>,
     caption: Option<Caption>,
@@ -783,6 +804,7 @@ fn command(c: Cmd) {
                     }
                     let _ = s.gfx.commit();
                 }
+                send_occluders(win, false);
             });
         }
         Cmd::RemoveSurface(w, sid) => {
@@ -887,6 +909,32 @@ fn command(c: Cmd) {
                 win::style_frame(h, dark, c);
                 relayout(h);
             }
+        }
+        Cmd::InjectTouch(w, action, x, y) => {
+            with_window(w, |s, win| {
+                let frame = PointerFrame {
+                    time_ns: clock::uptime_ns(),
+                    pointers: vec![PointerSample {
+                        id: SYNTHETIC_TOUCH_ID,
+                        x,
+                        y,
+                        in_contact: action != 2,
+                        in_range: action != 2,
+                        ..Default::default()
+                    }],
+                };
+                // A tap focuses the window it lands on, as clicking a window
+                // does: the app gets window focus (and its IME connection)
+                // although Windows' focus stays where the user has it.
+                if !win.has_focus && action == 0 {
+                    deliver(s, win, InputEvent::Focus { has_focus: true });
+                }
+                let meta = win.keys.meta_state(win::locks());
+                let events = win.touch.process(&[frame], meta);
+                for e in events {
+                    deliver(s, win, e);
+                }
+            });
         }
         Cmd::SetTitle(w, t) => {
             if let Some(h) = with_window(w, |_, win| {
@@ -1133,7 +1181,65 @@ fn new_surface(
     });
     restack(w)?;
     s.gfx.commit()?;
+    send_occluders(w, false);
     Ok(id)
+}
+
+/// The rectangles, in client pixels, of the window's surfaces drawn above
+/// its main surface (its lowest one): surfaces of further windows
+/// (dialogs, popups) and child surfaces on top of their parent (ADR 0120).
+/// An app's WebView windows are child windows above all composed content,
+/// so the app clips them by these (ADR 0116).
+fn occluders(w: &Win) -> Vec<[i32; 4]> {
+    let Some(main) = w
+        .surfaces
+        .iter()
+        .filter(|v| v.child.is_none())
+        .min_by_key(|v| v.z)
+        .map(|v| (v.id, v.z))
+    else {
+        return Vec::new();
+    };
+    let (ox, oy) = w.layout.map_or((0, 0), |l| (l.content.left, l.content.top));
+    let scale = w.layout.map_or(1.0, |l| l.scale);
+    w.surfaces
+        .iter()
+        .filter(|v| match v.child {
+            None => v.id != main.0 && v.z > main.1,
+            Some(c) => c.visible && c.sub_z >= 0,
+        })
+        .map(|v| {
+            let (x, y) = v.visual.position();
+            let (cw, ch) = (v.size.0 as f32 * scale, v.size.1 as f32 * scale);
+            let l = ox + (x as f32 * scale) as i32;
+            let t = oy + (y as f32 * scale) as i32;
+            [l, t, l + cw as i32, t + ch as i32]
+        })
+        .take(crate::wire::MAX_OCCLUDERS)
+        .collect()
+}
+
+/// Sends the window's app its occluders when they changed (`force`:
+/// always), if it has WebView windows.
+fn send_occluders(w: &mut Win, force: bool) {
+    if !w.adopted {
+        return;
+    }
+    let now = occluders(w);
+    if !force && now == w.occluders_sent {
+        return;
+    }
+    let mut rects = [[0i32; 4]; crate::wire::MAX_OCCLUDERS];
+    rects[..now.len()].copy_from_slice(&now);
+    if let Some(p) = w.publisher.as_ref()
+        && p.send_surface(SurfaceMessage::Occluders {
+            count: now.len() as u8,
+            rects,
+        })
+        .is_ok()
+    {
+        w.occluders_sent = now;
+    }
 }
 
 /// Puts the window's surfaces in their visual order: by z order, each
@@ -1183,6 +1289,7 @@ fn remove_surface(s: &State, win: &mut Win, sid: SurfaceId) {
     win.surfaces.retain(|v| !gone.contains(&v.id));
     win.presented.retain(|v| !gone.contains(v));
     let _ = restack(win);
+    send_occluders(win, false);
     let _ = s.gfx.commit();
     if let Some(p) = win.publisher.as_ref() {
         for g in gone {
@@ -1270,6 +1377,7 @@ fn place_child(s: &State, w: &mut Win, g: ChildGeometry) {
         let _ = restack(w);
     }
     let _ = s.gfx.commit();
+    send_occluders(w, false);
 }
 
 fn with_window<R>(id: WindowId, f: impl FnOnce(&State, &mut Win) -> R) -> Option<R> {
@@ -1440,6 +1548,8 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
                 presented: Vec::new(),
                 app_process: None,
                 display_events: Vec::new(),
+                adopted: false,
+                occluders_sent: Vec::new(),
                 caption: None,
                 _icons: icons,
             },
@@ -1769,6 +1879,17 @@ fn drain_channel(s: &mut State, w: &mut Win) {
                     close_app_handle(w.app_process, handle as usize);
                 }
             }
+            SurfaceMessage::AdoptChild { request, hwnd } => {
+                let ok = adopt_child(w, hwnd as isize);
+                if let Some(p) = w.publisher.as_ref() {
+                    let _ = p.send_surface(SurfaceMessage::ChildAdopted { request, ok });
+                }
+                if ok {
+                    w.adopted = true;
+                    w.occluders_sent.clear();
+                    send_occluders(w, true);
+                }
+            }
             // Other surface messages go to the app, not from it.
             _ => {}
         }
@@ -1809,6 +1930,21 @@ fn open_display_events(s: &State, w: &mut Win) -> io::Result<u64> {
     w.display_events.retain(|c| !c.is_closed());
     w.display_events.push(conn);
     Ok(value as u64)
+}
+
+/// Makes a top-level window of the window's app a child window of the
+/// task window (ADR 0116).
+fn adopt_child(w: &Win, child: isize) -> bool {
+    let pid = w
+        .app_process
+        .map_or_else(std::process::id, crate::sys::win::process_id);
+    match crate::sys::win::adopt_child(w.hwnd, child, pid) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("andruna-compositor: window {child:#x} not adopted: {e}");
+            false
+        }
+    }
 }
 
 /// Closes a handle duplicated into the app that could not be handed over.
@@ -1882,6 +2018,9 @@ fn presented(
     );
 }
 
+/// The pointer id of synthetic touches (no Windows pointer has it).
+const SYNTHETIC_TOUCH_ID: u32 = 0xFFFF_0001;
+
 fn current_process() -> *mut core::ffi::c_void {
     // The pseudo handle of this process (GetCurrentProcess).
     -1isize as *mut core::ffi::c_void
@@ -1897,6 +2036,13 @@ fn new_input_channel(window: WindowId) -> io::Result<andruna_seqpacket::SeqPacke
     });
     let p = crate::input_channel::InputChannelPublisher::new(disp, Some(waker))?;
     with_window(window, |_, win| {
+        let mut p = p;
+        // The window may have taken the focus before the app had its
+        // channel (the task window is shown, then the activity attaches):
+        // the app is told now, or it never starts its input connection.
+        if win.has_focus && win.focus == crate::child_input::Target::Main {
+            let _ = p.publish(&InputEvent::Focus { has_focus: true }, clock::uptime_ns());
+        }
         win.input_channel = Some(Box::new(p));
     })
     .ok_or_else(|| io::Error::other("no such window"))?;
@@ -2223,6 +2369,10 @@ fn handle_message(m: Msg) -> Option<isize> {
         }
         wm::WM_SETFOCUS | wm::WM_KILLFOCUS => {
             let focus = m.msg == wm::WM_SETFOCUS;
+            // Focus that moves to a child window of the task window (an
+            // app's WebView, ADR 0116) stays within the app's window: its
+            // keys go to the child, the window keeps its focus.
+            let to_child = !focus && win::is_descendant(m.hwnd, m.wparam as isize);
             with_state(|s| {
                 if let Some(mut w) = s.wins.remove(&m.hwnd.0) {
                     if !focus {
@@ -2231,14 +2381,19 @@ fn handle_message(m: Msg) -> Option<isize> {
                             deliver(s, &mut w, InputEvent::Key(k));
                         }
                     }
-                    deliver(s, &mut w, InputEvent::Focus { has_focus: focus });
+                    if !to_child {
+                        deliver(s, &mut w, InputEvent::Focus { has_focus: focus });
+                    }
                     s.wins.insert(m.hwnd.0, w);
                 }
             });
             None
         }
-        wm::WM_POINTERDOWN
-        | wm::WM_POINTERUP
+        wm::WM_POINTERDOWN => {
+            win::focus_from_children(m.hwnd);
+            pointer_message(m)
+        }
+        wm::WM_POINTERUP
         | wm::WM_POINTERUPDATE
         | wm::WM_POINTERENTER
         | wm::WM_POINTERLEAVE

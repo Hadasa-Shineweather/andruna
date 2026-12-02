@@ -63,9 +63,9 @@ libraries in the APK, and the class loader's path names
 - libz.so and libstdc++.so (bionic's) are built as shared objects in the
   art stage: three of the five apps of the native sweep need libstdc++.so
   and RetroArch needs libz.so. libEGL, libGLESv1_CM, libGLESv2 and
-  libGLESv3 are andruna-gles' guest libraries; libOpenSLES.so reports no
-  audio output (ADR 0113).
-- Public libraries Andruna does not ship yet (libaaudio, libmediandk,
+  libGLESv3 are andruna-gles' guest libraries; libOpenSLES.so and
+  libaaudio.so play through WASAPI (ADR 0114).
+- Public libraries Andruna does not ship yet (libmediandk,
   libvulkan, libjnigraphics, libsync, libcamera2ndk, libneuralnetworks,
   libamidi) are not found: the app gets Android's own failure for a
   missing library, never a stand-in.

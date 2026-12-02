@@ -457,6 +457,11 @@ jobs:
       - name: llvm-mingw
         run: cargo xtask toolchain
 
+      # CMake, Ninja and the cached JIT of the arm64 translator (ADR 0119).
+      - name: arm64 translator JIT
+        if: matrix.target == 'x86_64-pc-windows-gnullvm'
+        uses: ./.github/actions/xlate-jit
+
       # sysroot/usr/lib, aosp (libbase_test and its libraries) and tests
       # (bionic_tests and its libraries) of out/guest/<arch>.
       - name: Guest farm outputs

@@ -56,7 +56,7 @@ stays open.
 | UninstallPackage | 0x0008 | `str` package, `bool` keep data | Uninstalled (0x8008); a running app is stopped first |
 | ListPackageInfo | 0x0009 | `str` locale | PackageInfos (0x8009): `u32` count, PackageInfo each, sorted by package |
 | StartActivity | 0x000A | `str` package, `str` activity | Started (0x8003), as StartPackage |
-| ClearPackageData | 0x000B | `str` package, `bool` cache only | DataCleared (0x800B): `u64` bytes deleted. Cache only: the contents of `cache` and `code_cache` (credential and device protected) and the external cache; the app may run. Otherwise the app is stopped and its data directory emptied, its keystore keys and URI grants deleted |
+| ClearPackageData | 0x000B | `str` package, `bool` cache only | DataCleared (0x800B): `u64` bytes deleted. Cache only: the contents of `cache` and `code_cache` (credential and device protected) and the external cache; the app may run. Otherwise the app is stopped and its data directory emptied, its keystore keys and URI grants deleted, and the system server drops its notifications, alarms, jobs, shortcuts, pending intents and receivers (as on uninstall) |
 | WaitEvents | 0x0010 | `u64` epoch, `u64` after, `u32` timeout ms | Events (0x8010): `u64` epoch, `u64` next, `bool` missed, `u32` count, events |
 | GetMissingFunctions | 0x0011 | `str` package | MissingFunctions (0x8011): `u64` updated ms, `u32` count, (`str` name, `u64` calls) each, most-called first |
 | ReportMissingFunctions | 0x0012 | `u32` count, (`str` name, `u64` calls) each | Reported (0x8012) |
@@ -65,6 +65,8 @@ stays open.
 | FinishDialog | 0x0022 | `u64` id, `u16` choice | DialogFinished (0x8022) |
 | RequestDialog | 0x0023 | `str` package, dialog body, `u32` timeout ms | DialogResult (0x8023): `u16` choice, `u64` request to shown, us (0: not reported); for a file picker PickResult (0x8024): `u64` request to shown, us, `u32` count, (`str` uri, `str` display name, `str` MIME type, `u64` size) each |
 | FinishPicker | 0x0024 | `u64` id, `strs` paths | DialogFinished (0x8022) |
+| InjectTouch | 0x0030 | `str` package, `u8` action (0 down, 1 move, 2 up), `i32` x, `i32` y (the app's window pixels); test instances only | Injected (0x8030) |
+| DumpViews | 0x0031 | `str` package; test instances only | Views (0x8031): `bytes` the view hierarchy (ViewDebug DUMP, UTF-8) |
 | (any) | | | Error (0x80FF): `u16` code, `str` message |
 
 `strs` is a `u32` count followed by that many strings. A locale is a tag

@@ -77,6 +77,10 @@ public final class WindowSession extends UnsupportedIWindowSession
     /** What the session knows of each added window (by its IWindow). */
     private static final class State {
         final String packageName;
+        /** The app's window (ViewRootImpl's W). */
+        IWindow window;
+        /** The window type (WindowManager.LayoutParams.type). */
+        int type;
         CharSequence title;
         /** The surface id the window got last, or -1. */
         long surface = -1;
@@ -109,7 +113,8 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
     }
 
-    private final Map<IBinder, State> mStates = new HashMap<>();
+    /** Every session's windows (one session per app process), by IWindow. */
+    private static final Map<IBinder, State> mStates = new HashMap<>();
 
     WindowSession(Control.DisplaySpec display, Control control, TaskWindows windows) {
         mDisplay = display;
@@ -137,6 +142,71 @@ public final class WindowSession extends UnsupportedIWindowSession
         return s == null || s.packageName == null ? null : mWindows.get(s.packageName);
     }
 
+    /**
+     * The view hierarchy of every window of {@code packageName}, as
+     * ViewDebug's DUMP command writes it (ViewRootImpl's executeCommand),
+     * for the app sweep's scripts in a test instance. Each window's dump
+     * starts with a line {@code #window <left> <top> <main|child> <title>}
+     * (its frame's corner on the display). Null when the package has no
+     * window.
+     */
+    static String dumpViews(String packageName, long timeoutMs) {
+        java.util.List<State> windows = new java.util.ArrayList<>();
+        synchronized (mStates) {
+            for (State s : mStates.values()) {
+                if (packageName.equals(s.packageName) && s.window != null) {
+                    windows.add(s);
+                }
+            }
+        }
+        if (windows.isEmpty()) {
+            return null;
+        }
+        StringBuilder out = new StringBuilder();
+        for (State s : windows) {
+            // The window's frame on the display (the harness places it
+            // relative to the activity's window), and whether it is the
+            // activity's window.
+            Rect fr = s.frame != null ? s.frame : new Rect();
+            boolean main = s.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
+            out.append("#window ").append(fr.left).append(' ').append(fr.top).append(' ')
+                    .append(main ? "main" : "child").append(' ').append(s.title).append('\n');
+            // A file, not a pipe: the app's end must be a descriptor with a
+            // Windows handle behind it to cross Binder. The app writes it
+            // and closes it (executeCommand is one-way); the size settles.
+            java.io.File f = new java.io.File("/data/system/andruna-views-"
+                    + System.nanoTime() + ".txt");
+            try {
+                f.getParentFile().mkdirs();
+                android.os.ParcelFileDescriptor pfd = android.os.ParcelFileDescriptor.open(f,
+                        android.os.ParcelFileDescriptor.MODE_READ_WRITE
+                                | android.os.ParcelFileDescriptor.MODE_CREATE
+                                | android.os.ParcelFileDescriptor.MODE_TRUNCATE);
+                s.window.executeCommand("DUMP", "-1", pfd);
+                pfd.close();
+                long end = System.currentTimeMillis() + timeoutMs;
+                long last = -1;
+                long stableSince = System.currentTimeMillis();
+                while (System.currentTimeMillis() < end) {
+                    long len = f.length();
+                    if (len != last) {
+                        last = len;
+                        stableSince = System.currentTimeMillis();
+                    } else if (len > 0 && System.currentTimeMillis() - stableSince > 400) {
+                        break;
+                    }
+                    Thread.sleep(50);
+                }
+                out.append(new String(java.nio.file.Files.readAllBytes(f.toPath()),
+                        java.nio.charset.StandardCharsets.UTF_8));            } catch (Exception e) {
+                Slog.w(TAG, "cannot dump the views of " + s.title, e);
+                out.append("#error ").append(e).append('\n');
+            } finally {
+                f.delete();
+            }
+        }
+        return out.toString();
+    }
     private Rect displayRect() {
         return new Rect(0, 0, mDisplay.width, mDisplay.height);
     }
@@ -195,9 +265,20 @@ public final class WindowSession extends UnsupportedIWindowSession
             int viewVisibility, int layerStackId, int userId, int requestedVisibleTypes,
             InputChannel outInputChannel, WindowRelayoutResult result) {
         State s = new State(callingPackage());
+        s.window = window;
+        s.type = attrs != null ? attrs.type : 0;
         s.title = attrs != null ? attrs.getTitle() : null;
         synchronized (mStates) {
             mStates.put(window.asBinder(), s);
+        }
+        // The window goes with its process, as WindowState's death
+        // recipient removes it: the states are shared by all sessions.
+        IBinder token = window.asBinder();
+        try {
+            token.linkToDeath(() -> remove(token), 0);
+        } catch (RemoteException e) {
+            remove(token);
+            return WindowManagerGlobal.ADD_APP_EXITING;
         }
         TaskWindows.Window w = taskWindow(s);
         if (outInputChannel != null) {
@@ -340,11 +421,14 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
         TaskWindows.Window w = taskWindow(s);
         fill(outRelayoutResult, w);
-        // The first window shown (the activity's) draws into the task
-        // window's main surface; the others (dialogs, popups) get surfaces
-        // of their own in the same task window (ADR 0108).
+        // The activity's window draws into the task window's main surface;
+        // the others (dialogs, popups) get surfaces of their own in the
+        // same task window (ADR 0108). By type, as the input channels are
+        // given: a dialog shown in onCreate is laid out before the
+        // activity's window and must not take its surface.
+        boolean base = s != null && s.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
         if (w != null && s != null && (s.child >= 0 || (viewVisibility == View.VISIBLE
-                && !mWindows.claimSurface(w.packageName, window.asBinder(), this)))) {
+                && (!base || !mWindows.claimSurface(w.packageName, window.asBinder(), this))))) {
             return relayoutChild(s, w, attrs, requestedWidth, requestedHeight, viewVisibility,
                     outRelayoutResult, outSurface);
         }
@@ -414,6 +498,15 @@ public final class WindowSession extends UnsupportedIWindowSession
             return 0;
         }
         s.frame = frame;
+        // Insets are the system bars over the window: the task window's
+        // caption bar gives a window below it (a centered dialog) none. As
+        // given, a floating DecorView moved its content down by the
+        // caption's height, drew it there and took touches 48 px above it.
+        int captionId = InsetsSource.createId(null, 0, WindowInsets.Type.captionBar());
+        InsetsSource caption = insets.peekSource(captionId);
+        if (caption != null && !Rect.intersects(caption.getFrame(), frame)) {
+            insets.removeSource(captionId);
+        }
         Slog.i(TAG, "child window " + s.title + " requested " + requestedWidth + "x"
                 + requestedHeight + " frame " + frame + " insets " + attrs.surfaceInsets);
         // The surface holds the window's surface insets around its frame
