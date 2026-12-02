@@ -140,6 +140,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private final Coverage mCoverage;
     private final Control mControl;
     private Pickers mPickers;
+    private PermissionRequests mPermissionRequests;
     private Packages mPackages;
 
     public ActivityTaskManagerService(Control control) {
@@ -177,6 +178,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         mPickers = pickers;
     }
 
+    /** Answers requestPermissions with sysd's permission dialog (ADR 0134). */
+    void setPermissionRequests(PermissionRequests requests) {
+        mPermissionRequests = requests;
+    }
+
     @Override
     public int startActivity(IApplicationThread caller, String callingPackage,
             String callingFeatureId, Intent intent, String resolvedType, IBinder resultTo,
@@ -184,6 +190,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             Bundle options) {
         if (mPickers != null && Pickers.action(intent) != 0) {
             return mPickers.start(callingPackage, intent, resolvedType, resultTo, resultWho,
+                    requestCode);
+        }
+        if (mPermissionRequests != null && PermissionRequests.matches(intent)) {
+            return mPermissionRequests.start(callingPackage, intent, resultTo, resultWho,
                     requestCode);
         }
         int uid = Binder.getCallingUid();

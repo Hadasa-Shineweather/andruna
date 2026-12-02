@@ -48,6 +48,8 @@ public final class BrokerCodec {
     public static final int DOC_PERSISTED = 0x0317;
     /** A keystore request (andruna-keystore's wire format) for the caller (ADR 0091). */
     public static final int KEYSTORE = 0x0320;
+    /** {@code requestPermissions}: the permissions to ask the user for (ADR 0134). */
+    public static final int PERM_REQUEST = 0x0330;
     public static final int DONE = 0x0381;
     public static final int CLIP = 0x0382;
     public static final int HAS = 0x0384;
@@ -56,6 +58,8 @@ public final class BrokerCodec {
     public static final int GRANTS = 0x0387;
     /** The keystore's response bytes. */
     public static final int KEYSTORE_REPLY = 0x0388;
+    /** Whether each requested permission is granted. */
+    public static final int PERM_RESULTS = 0x0389;
     public static final int ERROR = 0x03FF;
     public static final int CLIP_CHANGED = 0x03C0;
 
@@ -179,6 +183,9 @@ public final class BrokerCodec {
         public String errorMessage;
         // A keystore request or response (KEYSTORE, KEYSTORE_REPLY).
         public byte[] data;
+        // PERM_REQUEST and PERM_RESULTS.
+        public List<String> permissions;
+        public boolean[] results;
         // Notices.
         public List<Caller> callers;
     }
@@ -297,6 +304,13 @@ public final class BrokerCodec {
             case DOC_PERSIST -> w.caller(m.caller).str(m.uri).bool(m.flag);
             case KEYSTORE -> w.caller(m.caller).bytes(m.data);
             case KEYSTORE_REPLY -> w.bytes(m.data);
+            case PERM_REQUEST -> w.caller(m.caller).strs(m.permissions);
+            case PERM_RESULTS -> {
+                w.u32(m.results.length);
+                for (boolean b : m.results) {
+                    w.bool(b);
+                }
+            }
             case DONE -> { }
             case CLIP -> {
                 if (m.clip == null) {
@@ -504,6 +518,17 @@ public final class BrokerCodec {
                 m.data = r.bytes();
             }
             case KEYSTORE_REPLY -> m.data = r.bytes();
+            case PERM_REQUEST -> {
+                m.caller = r.caller();
+                m.permissions = r.strs();
+            }
+            case PERM_RESULTS -> {
+                int n = r.count(1);
+                m.results = new boolean[n];
+                for (int i = 0; i < n; i++) {
+                    m.results[i] = r.bool();
+                }
+            }
             case DONE -> { }
             case CLIP -> m.clip = r.bool() ? r.clip() : null;
             case HAS -> {

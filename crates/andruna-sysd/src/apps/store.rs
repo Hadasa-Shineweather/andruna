@@ -99,6 +99,40 @@ pub trait PackageStore: Send + Sync {
         let _ = pkg;
         Presentation::default()
     }
+
+    /// The package's runtime permissions (ADR 0134); `None` for a package
+    /// without them (a hand-installed record holds what it lists). The
+    /// default: none.
+    fn runtime(&self, package: &str) -> Option<RuntimeInfo> {
+        let _ = package;
+        None
+    }
+
+    /// Changes the package's runtime permission state; `f` returns
+    /// whether it changed anything. The default: unsupported.
+    fn update_runtime(
+        &self,
+        package: &str,
+        f: &mut dyn FnMut(&mut RuntimeState) -> bool,
+    ) -> io::Result<()> {
+        let _ = (package, f);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this package store has no runtime permissions",
+        ))
+    }
+}
+
+pub use andruna_pkg::permissions::RuntimeState;
+
+/// A package's runtime permission facts (ADR 0134).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeInfo {
+    /// Every permission its manifest requests.
+    pub requested: Vec<String>,
+    /// Whether it gets runtime permissions only from the user (API 23+).
+    pub asks_at_runtime: bool,
+    pub state: RuntimeState,
 }
 
 /// The minimal record reader (see the module documentation).
@@ -373,7 +407,7 @@ pub fn from_database(r: &andruna_pkg::db::PackageRecord) -> io::Result<Installed
         salt,
         launch: Launchable::Framework,
         mode: "jit".into(),
-        permissions: r.permissions.clone(),
+        permissions: andruna_pkg::permissions::granted(r),
         uid: Some(r.uid),
     })
 }
@@ -388,6 +422,26 @@ impl PackageStore for DatabaseStore {
             Some(r) => from_database(&r).map(Some),
             None => self.records.get(package),
         }
+    }
+
+    fn runtime(&self, package: &str) -> Option<RuntimeInfo> {
+        let r = self.db.get(package)?;
+        Some(RuntimeInfo {
+            asks_at_runtime: andruna_pkg::permissions::asks_at_runtime(&r),
+            requested: r.permissions,
+            state: r.runtime,
+        })
+    }
+
+    fn update_runtime(
+        &self,
+        package: &str,
+        f: &mut dyn FnMut(&mut RuntimeState) -> bool,
+    ) -> io::Result<()> {
+        self.db
+            .update_runtime(package, f)
+            .map(|_| ())
+            .map_err(|e| io::Error::other(e.to_string()))
     }
 
     fn presentation(&self, pkg: &InstalledPackage) -> Presentation {

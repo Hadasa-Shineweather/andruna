@@ -41,6 +41,7 @@ pub mod keystore;
 pub mod l10n;
 pub mod log;
 pub mod packages;
+pub mod permissions;
 pub mod pkg;
 pub mod power;
 pub mod protection;

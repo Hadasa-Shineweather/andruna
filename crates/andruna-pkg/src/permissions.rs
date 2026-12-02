@@ -1,0 +1,208 @@
+//! Runtime permissions (ADR 0134): the dangerous permissions an app
+//! targeting API 23 or later holds only after the user allows them, as on
+//! Android.
+//!
+//! [`RUNTIME`] lists the permissions Andruna asks the user for; a
+//! permission group joins by adding its rows (the microphone now,
+//! location next). Every other permission an app requests is granted at
+//! install, as before. An app targeting an API level below 23 holds its
+//! runtime permissions from install, as on Android; sysd still asks the
+//! user before the first use of what it brokers (the microphone), and
+//! keeps that answer in the same [`RuntimeState`].
+//!
+//! The state lives in the package record ([`RuntimeState`]): granted
+//! permissions, granted "only this time" (until the app's process ends;
+//! sysd clears them), and how many times the user denied each permission
+//! (twice means "don't ask again", as since Android 11).
+
+use serde::{Deserialize, Serialize};
+
+use crate::db::PackageRecord;
+
+/// The first API level with runtime permissions (Android 6.0).
+pub const RUNTIME_PERMISSIONS_SDK: u32 = 23;
+
+/// Denials after which a request is answered without asking (Android
+/// 11's "don't ask again" after the second denial).
+pub const DENIALS_BEFORE_FIXED: u32 = 2;
+
+/// A runtime permission: its group (one question to the user for the
+/// group's permissions) and whether the user may allow it "only this
+/// time" (the microphone, the camera and location).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RuntimePermission {
+    pub name: &'static str,
+    pub group: &'static str,
+    pub one_time: bool,
+}
+
+/// The runtime permissions Andruna asks for.
+pub const RUNTIME: &[RuntimePermission] = &[RuntimePermission {
+    name: "android.permission.RECORD_AUDIO",
+    group: "android.permission-group.MICROPHONE",
+    one_time: true,
+}];
+
+/// The runtime permission named `name`, if it is one.
+pub fn runtime(name: &str) -> Option<&'static RuntimePermission> {
+    RUNTIME.iter().find(|p| p.name == name)
+}
+
+/// The user's answers for a package's runtime permissions.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeState {
+    /// Allowed (for an app below API 23: allowed at its first use).
+    #[serde(default)]
+    pub granted: Vec<String>,
+    /// Allowed only this time: until the app's process ends.
+    #[serde(default)]
+    pub once: Vec<String>,
+    /// Denials by permission.
+    #[serde(default)]
+    pub denials: Vec<(String, u32)>,
+}
+
+impl RuntimeState {
+    pub fn is_granted(&self, name: &str) -> bool {
+        self.granted.iter().any(|p| p == name) || self.once.iter().any(|p| p == name)
+    }
+
+    pub fn denials(&self, name: &str) -> u32 {
+        self.denials
+            .iter()
+            .find(|(p, _)| p == name)
+            .map_or(0, |(_, n)| *n)
+    }
+
+    /// Whether a request is answered "denied" without asking.
+    pub fn is_fixed(&self, name: &str) -> bool {
+        self.denials(name) >= DENIALS_BEFORE_FIXED
+    }
+
+    /// Allows `name` (only this time when `once`); clears its denials.
+    pub fn grant(&mut self, name: &str, once: bool) {
+        self.revoke(name);
+        self.denials.retain(|(p, _)| p != name);
+        let list = if once { &mut self.once } else { &mut self.granted };
+        list.push(name.to_string());
+    }
+
+    /// Removes a grant (both kinds); denials stay.
+    pub fn revoke(&mut self, name: &str) {
+        self.granted.retain(|p| p != name);
+        self.once.retain(|p| p != name);
+    }
+
+    /// The user denied `name`: no grant, one more denial.
+    pub fn deny(&mut self, name: &str) {
+        self.revoke(name);
+        match self.denials.iter_mut().find(|(p, _)| p == name) {
+            Some((_, n)) => *n = n.saturating_add(1),
+            None => self.denials.push((name.to_string(), 1)),
+        }
+    }
+
+    /// Drops the "only this time" grants; whether any was dropped.
+    pub fn end_once(&mut self) -> bool {
+        let had = !self.once.is_empty();
+        self.once.clear();
+        had
+    }
+
+    /// Keeps only the state of permissions in `requested` (an update that
+    /// no longer requests a permission loses its grant, as on Android).
+    pub fn retain_requested(&mut self, requested: &[String]) {
+        let keep = |p: &String| requested.contains(p);
+        self.granted.retain(keep);
+        self.once.retain(keep);
+        self.denials.retain(|(p, _)| requested.contains(p));
+    }
+}
+
+/// Whether the app gets runtime permissions only from the user (it
+/// targets API 23 or later).
+pub fn asks_at_runtime(rec: &PackageRecord) -> bool {
+    rec.target_sdk >= RUNTIME_PERMISSIONS_SDK
+}
+
+/// Whether the package holds `name`: it requests it, and for a runtime
+/// permission of an app targeting API 23 or later, the user allowed it.
+pub fn holds(rec: &PackageRecord, name: &str) -> bool {
+    if !rec.permissions.iter().any(|p| p == name) {
+        return false;
+    }
+    if runtime(name).is_none() || !asks_at_runtime(rec) {
+        return true;
+    }
+    rec.runtime.is_granted(name)
+}
+
+/// The permissions the package holds (see [`holds`]), in request order.
+pub fn granted(rec: &PackageRecord) -> Vec<String> {
+    rec.permissions
+        .iter()
+        .filter(|p| holds(rec, p))
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIC: &str = "android.permission.RECORD_AUDIO";
+    const NET: &str = "android.permission.INTERNET";
+
+    fn rec(target_sdk: u32, perms: &[&str]) -> PackageRecord {
+        let mut r = crate::db::tests::rec("org.example.a", 10_000);
+        r.target_sdk = target_sdk;
+        r.permissions = perms.iter().map(|s| s.to_string()).collect();
+        r
+    }
+
+    #[test]
+    fn runtime_permissions_wait_for_the_user_from_api_23() {
+        let mut r = rec(34, &[NET, MIC]);
+        assert_eq!(granted(&r), vec![NET]);
+        assert!(!holds(&r, MIC));
+        r.runtime.grant(MIC, false);
+        assert_eq!(granted(&r), vec![NET, MIC]);
+        // Not requested: never held.
+        let mut other = rec(34, &[NET]);
+        other.runtime.grant(MIC, false);
+        assert!(!holds(&other, MIC));
+    }
+
+    #[test]
+    fn legacy_apps_hold_them_from_install() {
+        let r = rec(22, &[NET, MIC]);
+        assert_eq!(granted(&r), vec![NET, MIC]);
+    }
+
+    #[test]
+    fn once_denials_and_fixed() {
+        let mut s = RuntimeState::default();
+        s.grant(MIC, true);
+        assert!(s.is_granted(MIC));
+        assert!(s.end_once());
+        assert!(!s.is_granted(MIC));
+        assert!(!s.end_once());
+        s.deny(MIC);
+        assert!(!s.is_fixed(MIC));
+        s.deny(MIC);
+        assert!(s.is_fixed(MIC));
+        s.grant(MIC, false);
+        assert_eq!(s.denials(MIC), 0);
+        assert!(s.is_granted(MIC));
+        s.retain_requested(&[NET.to_string()]);
+        assert_eq!(s, RuntimeState::default());
+    }
+
+    #[test]
+    fn a_record_without_runtime_state_reads() {
+        let mut v = serde_json::to_value(rec(34, &[MIC])).unwrap();
+        v.as_object_mut().unwrap().remove("runtime");
+        let r: PackageRecord = serde_json::from_value(v).unwrap();
+        assert_eq!(r.runtime, RuntimeState::default());
+    }
+}

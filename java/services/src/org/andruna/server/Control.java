@@ -428,6 +428,24 @@ public final class Control {
         return mPackages.get(name);
     }
 
+    /**
+     * Adds permissions sysd just granted to {@code name} (ADR 0134); sysd's
+     * next package line says the same.
+     */
+    public synchronized void addGranted(String name, List<String> permissions) {
+        Pkg p = mPackages.get(name);
+        if (p == null || permissions.isEmpty()) {
+            return;
+        }
+        List<String> granted = new ArrayList<>(p.granted);
+        for (String s : permissions) {
+            if (!granted.contains(s)) {
+                granted.add(s);
+            }
+        }
+        mPackages.put(name, new Pkg(name, p.uid, granted));
+    }
+
     /** The names of the packages sysd announced. */
     public synchronized List<String> packageNames() {
         return new ArrayList<>(mPackages.keySet());

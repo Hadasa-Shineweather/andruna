@@ -28,6 +28,7 @@ pub mod error;
 pub mod hooks;
 pub mod icon;
 pub mod manifest;
+pub mod permissions;
 pub mod sig;
 pub mod store;
 pub mod sys;

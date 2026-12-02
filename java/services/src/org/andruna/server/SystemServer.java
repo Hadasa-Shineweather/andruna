@@ -65,6 +65,7 @@ public final class SystemServer {
         AudioService audio = new AudioService();
         s.put(AudioService.NAME, audio);
         atm.setPickers(new Pickers(control, atm));
+        atm.setPermissionRequests(new PermissionRequests(control, atm));
         atm.setPackages(packages);
         s.put(ActivityTaskManagerService.NAME, atm);
         ActivityManagerService am =

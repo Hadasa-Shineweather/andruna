@@ -197,6 +197,11 @@ impl Supervisor {
             layout.root.join("documents"),
             dialogs.clone(),
         ));
+        // "Only this time" grants do not outlive a process; sysd's own end
+        // ended them all (ADR 0134).
+        for name in store.names() {
+            crate::permissions::end_once(&*store, &name);
+        }
         Ok(Self {
             config,
             layout,
@@ -928,10 +933,68 @@ impl Supervisor {
 
     /// The services of the broker channel to the system server.
     pub fn broker(self: &Arc<Self>) -> Arc<Broker> {
+        let me = Arc::downgrade(self);
         Arc::new(
             Broker::new(self.clipboard().clone(), self.documents.clone())
-                .with_keystore(self.keystore.clone()),
+                .with_keystore(self.keystore.clone())
+                .with_permissions(Box::new(move |package, asked| {
+                    me.upgrade()
+                        .map(|s| s.request_permissions(package, asked))
+                        .unwrap_or_else(|| vec![false; asked.len()])
+                })),
         )
+    }
+
+    /// Answers an app's `requestPermissions` (ADR 0134): asks the user
+    /// what needs asking, stores the answers and tells the system server
+    /// the package's new permissions.
+    pub fn request_permissions(&self, package: &str, asked: &[String]) -> Vec<bool> {
+        let r = crate::permissions::request(
+            &*self.store,
+            &self.dialogs,
+            package,
+            asked,
+            crate::permissions::DIALOG_TIMEOUT,
+        );
+        info!(
+            "permissions_requested",
+            package = package,
+            asked = asked.join(","),
+            results = format!("{:?}", r.results)
+        );
+        if r.changed {
+            self.announce_package(package);
+        }
+        r.results
+    }
+
+    /// Whether `package` may use what permission `name` guards, for a use
+    /// sysd brokers (the microphone, ADR 0134).
+    pub fn may_use(&self, package: &str, name: &str) -> bool {
+        let u = crate::permissions::may_use(
+            &*self.store,
+            &self.dialogs,
+            package,
+            name,
+            crate::permissions::DIALOG_TIMEOUT,
+        );
+        if u.changed {
+            self.announce_package(package);
+        }
+        u.allowed
+    }
+
+    /// Tells the running system server `package`'s current permissions.
+    fn announce_package(&self, package: &str) {
+        let Some(server) = self.system_server() else {
+            return;
+        };
+        if let Ok(Some(p)) = self.store.get(package)
+            && let Some(uid) = p.uid
+            && let Err(e) = server.announce(&p.name, uid, &p.permissions)
+        {
+            warn!("announce_failed", package = package, error = e);
+        }
     }
 
     /// The package whose host process has this process id.
@@ -1296,6 +1359,11 @@ impl Supervisor {
             hosts.contains_key(&r.package)
         };
         let shutting_down = self.stopping.load(Ordering::SeqCst);
+        // "Only this time" ends with the process (ADR 0134).
+        if !replaced && crate::permissions::end_once(&*self.store, &r.package) {
+            info!("permissions_once_ended", package = r.package);
+            self.announce_package(&r.package);
+        }
         // The app's window goes with it.
         self.windows.close_package(&r.package, Some(r.pid));
         info!(

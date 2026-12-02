@@ -189,6 +189,22 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             41,
             Message::Reply(Reply::Keystore(vec![0x83, 2, 0, 0, 0])),
         ),
+        (
+            "call.permission_request",
+            42,
+            Message::Call(Call::PermissionRequest {
+                caller: c.clone(),
+                permissions: vec![
+                    "android.permission.RECORD_AUDIO".into(),
+                    "android.permission.INTERNET".into(),
+                ],
+            }),
+        ),
+        (
+            "reply.permission_results",
+            43,
+            Message::Reply(Reply::PermissionResults(vec![true, false])),
+        ),
         ("reply.done", 17, Message::Reply(Reply::Done)),
         ("reply.clip", 18, Message::Reply(Reply::Clip(Some(clip())))),
         ("reply.clip_none", 19, Message::Reply(Reply::Clip(None))),
