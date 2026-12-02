@@ -344,6 +344,8 @@ pub enum Request {
     },
     /// Removes such a channel.
     ChildInputRemove { package: String, id: u64 },
+    /// Takes such a channel out of input while its window is hidden.
+    ChildInputHide { package: String, id: u64 },
 }
 
 /// Handles [`Request`]s; called on the system server's output thread, so
@@ -553,6 +555,10 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             })
         }
         "child-input-remove" => Reply::Window(Request::ChildInputRemove {
+            package: w.next()?.to_string(),
+            id: w.next()?.parse().ok()?,
+        }),
+        "child-input-hide" => Reply::Window(Request::ChildInputHide {
             package: w.next()?.to_string(),
             id: w.next()?.parse().ok()?,
         }),
@@ -1557,6 +1563,13 @@ mod tests {
         assert_eq!(
             parse_reply("@andruna child-input-remove com.example.app 2"),
             Some(Reply::Window(Request::ChildInputRemove {
+                package: "com.example.app".into(),
+                id: 2,
+            }))
+        );
+        assert_eq!(
+            parse_reply("@andruna child-input-hide com.example.app 2"),
+            Some(Reply::Window(Request::ChildInputHide {
                 package: "com.example.app".into(),
                 id: 2,
             }))

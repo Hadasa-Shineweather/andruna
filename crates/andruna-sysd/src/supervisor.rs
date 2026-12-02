@@ -817,6 +817,11 @@ impl Supervisor {
                             let _ = sup.windows.remove_child_input(w, id);
                         }
                     }
+                    framework::Request::ChildInputHide { package, id } => {
+                        if let Some(w) = sup.windows.window_of(&package) {
+                            let _ = sup.windows.unplace_child_input(w, id);
+                        }
+                    }
                     framework::Request::SurfaceRemove { package, surface } => {
                         if let Some(w) = sup.windows.window_of(&package)
                             && let Err(e) = sup.windows.remove_child_surface(

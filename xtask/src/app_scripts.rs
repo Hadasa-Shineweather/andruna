@@ -213,12 +213,14 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
                 Key(VK_TAB.0, VK_TAB.1),
                 Key(VK_TAB.0, VK_TAB.1),
                 Expect(Focused("id/edit"), 1000),
+                Snapshot,
                 Ctrl(VK_A.0, VK_A.1),
                 Type("2"),
-                // The converted values follow (1 EUR = 1.190 USD at the
-                // app's built-in rates).
+                // The converted values follow (the rates are the app's
+                // download of the day; the pictures show the list change).
                 Expect(Text("2"), 3000),
-                Expect(Text("2.380"), 3000),
+                Wait(1000),
+                ExpectChanged,
             ],
         ),
         "omegacentauri.mobi.simplestopwatch" => (
@@ -309,6 +311,56 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
                 Expect(TextContains("12 02"), 1000),
             ],
         ),
+        "net.gsantner.markor" => (
+            "create a file, type and save it",
+            &[
+                // The intro, then the changelog dialog.
+                TapIf(Id("id/next")),
+                Wait(500),
+                TapIf(Id("id/next")),
+                Wait(500),
+                TapIf(Id("id/next")),
+                Wait(500),
+                TapIf(Id("id/next")),
+                Wait(500),
+                TapIf(Id("id/done")),
+                Wait(3000),
+                TapIf(Text("OK")),
+                Wait(1500),
+                Tap(Id("id/fab_add_new_item")),
+                Tap(Id("id/new_file_dialog__name")),
+                Type("2026"),
+                Tap(Text("OK")),
+                Wait(2500),
+                // The editor of the new file.
+                Tap(Id("id/document__fragment__edit__highlighting_editor")),
+                Type("12 02"),
+                Expect(TextContains("12 02"), 3000),
+                Ctrl(VK_S.0, VK_S.1),
+                Wait(1000),
+                Key(VK_ESCAPE.0, VK_ESCAPE.1),
+                Wait(2000),
+                // The file in the notebook's list.
+                Expect(Text("2026.md"), 5000),
+            ],
+        ),
+        "org.isoron.uhabits" => (
+            "create a habit",
+            &[
+                TapIf(Id("id/skip")),
+                Wait(4000),
+                Expect(Text("You have no active habits"), 3000),
+                Tap(Id("id/actionCreateHabit")),
+                Tap(Text("Yes or No")),
+                Tap(Id("id/nameInput")),
+                Type("2026"),
+                Tap(Id("id/buttonSave")),
+                // The habit in the list.
+                ExpectGone(Id("id/nameInput"), 5000),
+                Expect(Text("2026"), 5000),
+                ExpectGone(Text("You have no active habits"), 1000),
+            ],
+        ),
         "com.rama.teyin" => (
             "open a folder",
             &[
@@ -329,7 +381,9 @@ mod tests {
 
     /// The apps with scripts: the first sweep's and some of the wide
     /// sweep's (ADR 0125).
-    const SCRIPTED: [&str; 18] = [
+    const SCRIPTED: [&str; 20] = [
+        "net.gsantner.markor",
+        "org.isoron.uhabits",
         "org.billthefarmer.diary",
         "se.constructions.andraw",
         "org.quicksc0p3r.simplecounter",
