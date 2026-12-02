@@ -190,15 +190,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   its producer, HWUI's texture layer. (p3-surfaceview, ADR 0120)
 - **WebView z-order and placement** - a WebView is a child window of the
   task window above all composed content, outside the z order of the
-  window's surfaces and their child surfaces (ADR 0120): a dialog, popup or
-  SurfaceView of the same task that overlaps it is drawn below it, and a WebView in a dialog or
-  in a letterboxed (size-compatibility) window is placed in window
-  coordinates without the surface offset and content scale. Proper: the
+  window's surfaces and their child surfaces (ADR 0120). Mitigated: the
+  compositor sends the rectangles of the task's surfaces above its main
+  surface and the host cuts them out of main-window WebViews, so a dialog,
+  popup or SurfaceView over a WebView shows. Left: the cut is a surface's
+  whole rectangle (a dialog's transparent shadow margin shows the window
+  background, not the page), at most 8 rectangles, and a WebView in a
+  dialog, popup or letterboxed (size-compatibility) window is neither cut
+  nor placed with the surface offset and content scale. Proper: the
   compositor places each adopted window from the surface it belongs to
-  (offset, scale) and hides or clips it under later windows, or hosts the
-  WebView2 visual in the composition tree once a cross-process visual is
-  available. (p6-webview2, ADR 0116)
-- **WebView API gaps** - not backed by WebView2 yet: `postUrl` bodies
+  (offset, scale) and cuts it by the opaque part of what is above, or
+  hosts the WebView2 visual in the composition tree once a cross-process
+  visual is available. (p6-webview2, p6-webview-ime-zorder, ADR 0116)- **WebView API gaps** - not backed by WebView2 yet: `postUrl` bodies
   (loaded with GET), `shouldInterceptRequest` and `onLoadResource`, web
   message ports, saved state and `copyBackForwardList`, find in page,
   printing, `capturePicture`, `goBackOrForward` beyond single steps (sent
@@ -214,7 +217,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **WebView files, keys and permissions** - files chosen for an
   `<input type=file>` travel to the page as base64 in memory (large files
   cost memory twice); keys from Android's input path reach the page through
-  the DevTools protocol (`Input.dispatchKeyEvent`, no IME composition);
+  the DevTools protocol (`Input.dispatchKeyEvent`; IME text through the
+  WebView's `InputConnection`, but the IME sees no surrounding text: the
+  page's field content is not reported back to it);
   `onCreateWindow` is always told `isDialog` false; page permission
   requests are denied without calling `onPermissionRequest` or
   `onGeolocationPermissionsShowPrompt`; Alt+Left inside WebView2's own

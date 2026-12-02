@@ -23,6 +23,15 @@ pub struct Bounds {
     /// right, bottom]`); `None`: all of it.
     #[serde(default)]
     pub clip: Option<[i32; 4]>,
+    /// The view is in its activity's main window (not a dialog or popup),
+    /// below the task's other surfaces: it is clipped by their occluder
+    /// rectangles (ADR 0116).
+    #[serde(default = "yes")]
+    pub main: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// What `WebSettings` maps to.
@@ -175,6 +184,15 @@ pub enum Command {
         #[serde(default)]
         modifiers: i32,
     },
+    /// Text input from the WebView's `InputConnection` (the app's IME
+    /// path): a DevTools `Input` domain method (`Input.insertText`,
+    /// `Input.imeSetComposition`) with its JSON parameters. Other domains
+    /// are refused.
+    Input {
+        id: u32,
+        method: String,
+        params: String,
+    },
     /// The answer to a `newWindow` event: the view the new window shows
     /// in (`None`: no window, `window.open` returns null).
     NewWindow {
@@ -201,6 +219,9 @@ pub enum Command {
     },
     /// The browser's version (answered at once, not by the UI thread).
     Version,
+    /// Places every view again (the task's occluders changed); sent by
+    /// the host itself.
+    Reclip,
 }
 
 /// Parses a command.
@@ -262,7 +283,8 @@ mod tests {
                     width: 30,
                     height: 40,
                     visible: true,
-                    clip: None
+                    clip: None,
+                    main: true,
                 },
                 settings: Settings {
                     javascript: true,

@@ -181,12 +181,22 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         put(b, "width", w);
         put(b, "height", h);
         put(b, "visible", visible);
+        put(b, "main", inMainWindow());
         if (clip != null) {
             JSONArray a = new JSONArray();
             a.put(clip.left).put(clip.top).put(clip.right).put(clip.bottom);
             put(b, "clip", a);
         }
         return b;
+    }
+
+    /** Whether the view is in its activity's main window (not a dialog or
+     *  popup window): the task's other surfaces are drawn above it. */
+    private boolean inMainWindow() {
+        ViewGroup.LayoutParams lp = mWebView.getRootView().getLayoutParams();
+        return !(lp instanceof android.view.WindowManager.LayoutParams)
+                || ((android.view.WindowManager.LayoutParams) lp).type
+                        == android.view.WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
     }
 
     /** Sends the view's frame when it changed. */
@@ -847,7 +857,23 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
 
     @Override
     public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
-        return null;
+        // The page decides what is editable; the IME gets plain text.
+        outAttrs.inputType = android.text.InputType.TYPE_CLASS_TEXT;
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN;
+        return new WebInput(mWebView, this);
+    }
+
+    @Override
+    public boolean onCheckIsTextEditor() {
+        return true;
+    }
+
+    /** A DevTools Input method with its parameters (the IME path). */
+    void input(String method, JSONObject params) {
+        JSONObject c = command("input");
+        put(c, "method", method);
+        put(c, "params", params.toString());
+        send(c);
     }
 
     @Override
