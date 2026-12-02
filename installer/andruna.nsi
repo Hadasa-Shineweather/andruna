@@ -2,7 +2,8 @@
 ;
 ; Built by installer/build.ps1, which stages the files and writes a defines
 ; file passed as /DDEFINES=<path>, with:
-;   VERSION        product version, a.b.c
+;   VERSION        product version, a.b.c or a.b.c-suffix (0.1.0-alpha.1)
+;   VERSION_NUMERIC its a.b.c part, for the version resource
 ;   OUTFILE        path of the installer to write
 ;   ICON           path of the .ico for installer and uninstaller
 ;   STAGE_X64      folder with the x64 files (optional)
@@ -62,7 +63,10 @@ ShowInstDetails nevershow
 ShowUninstDetails nevershow
 BrandingText " "
 
-VIProductVersion "${VERSION}.0"
+!ifndef VERSION_NUMERIC
+  !define VERSION_NUMERIC "${VERSION}"
+!endif
+VIProductVersion "${VERSION_NUMERIC}.0"
 VIAddVersionKey /LANG=0 "ProductName" "${PRODUCT}"
 VIAddVersionKey /LANG=0 "FileDescription" "${PRODUCT} Setup"
 VIAddVersionKey /LANG=0 "FileVersion" "${VERSION}"

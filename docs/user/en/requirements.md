@@ -7,9 +7,11 @@
 | Windows | Windows 11 (build 22000 or later). Windows 10 is not supported; the installer stops with a message on older Windows. |
 | Processor | 64-bit: x64 (Intel or AMD) or ARM64. One installer contains both; it installs the build for your processor. |
 | Account | A normal user account. No administrator rights are needed; Andruna is installed for your user only. |
-| Disk space | About 245 MB for the installer download, and about 615 MB once installed (x64: 614 MB, ARM64: about 600 MB), most of it Android's runtime and framework prepared for your PC during the install. Each app needs room for its package and its compiled code, often two to three times the size of the APK. We suggest at least 1 GB free. |
+| Disk space | About 245 MB for the installer download, and about 615 MB once installed (x64: 614 MB, ARM64: about 600 MB), most of it Android's runtime and framework prepared for your PC during the install (measured on the first release candidate; this version adds web pages and native code and is somewhat larger). Each app needs room for its package and its compiled code, often two to three times the size of the APK. We suggest at least 1 GB free. |
 | Memory | At least 8 GB of RAM; 16 GB recommended if you want to run several apps next to other programs. Measured on an x64 PC with apps in their windows: Andruna's service with Android's system services used about 180 MB of private memory, and each app with its window about 170 to 200 MB more (Notally, 2048), so one open app came to about 350 to 375 MB. Apps with large pictures or games use more; graphics memory is not included. |
 | Graphics | A graphics processor with Direct3D 11. Android apps draw through Direct3D 11 into their windows. |
+| Web pages in apps | Microsoft Edge WebView2 Runtime, which is part of Windows 11. |
+| Microphone | Optional. Apps record only after you allow it, in Andruna and in Windows' privacy settings. |
 | Internet | Andruna itself does not need a connection. Apps you install may. |
 | Languages | English and Hebrew. Andruna follows the Windows display language, or the language you choose in Settings. |
 

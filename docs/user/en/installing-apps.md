@@ -2,7 +2,7 @@
 
 [עברית](../he/installing-apps.md) | [User guide](README.md)
 
-> In this preview an installed app does not open yet. See
+> Most apps without Google services open; see
 > [What works and what does not yet](status.md).
 
 ## Files Andruna installs

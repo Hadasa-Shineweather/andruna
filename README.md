@@ -9,14 +9,14 @@ Android's own runtime (ART) and framework, built from the Android Open Source
 Project. Everything between them and Windows is Andruna's own code, written in
 Rust.
 
-> **Status: first public preview in preparation (0.1.0).** The installer,
-> the package manager, per-app AppContainer isolation and the Andruna app
-> work on Windows 11 x64 and ARM64: you can install Android apps and open
-> them, each in its own window (13 of 14 tested F-Droid apps work on x64).
-> Apps play sound. There are no Google services, no WebView, no microphone,
-> and app native code does not run yet. See
+> **Status: first public alpha in preparation (0.1.0-alpha.1).** Android
+> apps install and open in their own windows on Windows 11 x64 and ARM64,
+> each in its own AppContainer, with sound, the microphone (after you
+> allow it), web pages through WebView2 and native code (64-bit ARM code
+> translated on x64 PCs). There are no Google services, camera, location
+> or Bluetooth yet. See
 > [what works and what does not yet](docs/user/en/status.md) and the
-> [preview checklist](docs/release/preview-checklist.md).
+> [release checklist](docs/release/preview-checklist.md).
 
 ## Using Andruna
 
@@ -50,7 +50,7 @@ isolation, where data lives, reporting a problem, privacy.
 | [Google services](docs/spec/07-google-services.md) | The three tiers |
 | [Build, test and CI](docs/spec/08-build-test-ci.md) | Toolchain, test layers, CI |
 | [Roadmap](docs/plan/roadmap.md) | Phases and exit criteria |
-| [Preview checklist](docs/release/preview-checklist.md) | What must be true before the first preview, with evidence |
+| [Release checklist](docs/release/preview-checklist.md) | What must be true before the first public release, with evidence |
 | [Spikes](docs/plan/spikes.md) | Prototypes that settle the hard questions first |
 | [Decisions](docs/decisions/) | Architecture decision records |
 | [Open questions](docs/open-questions.md) | What is still undecided |

@@ -4,13 +4,13 @@
 
 ## Install
 
-1. Download `Andruna-0.1.0-setup-arm64-x64.exe` from the release page. The
+1. Download `Andruna-0.1.0-alpha.1-setup-arm64-x64.exe` from the release page. The
    same file is for x64 and ARM64 PCs.
 2. Optional but recommended: compare the file's SHA-256 with the one on
    the release page. In PowerShell:
-   `Get-FileHash .\Andruna-0.1.0-setup-arm64-x64.exe`
+   `Get-FileHash .\Andruna-0.1.0-alpha.1-setup-arm64-x64.exe`
 3. Run the file. Windows may show "Windows protected your PC" or name an
-   unknown publisher: the preview is signed with the project's own
+   unknown publisher: Andruna is signed with the project's own
    certificate, which Windows does not recognize yet. If the SHA-256
    matched, choose "More info" and then "Run anyway".
 4. The installer asks for no administrator rights. It installs into
@@ -31,7 +31,7 @@ For administrators: `/S` installs silently.
 
 Run the newer installer. It closes Andruna and the apps running in it,
 replaces the program files and keeps your installed apps and their data.
-This preview does not update itself.
+This version does not update itself.
 
 ## Uninstall
 

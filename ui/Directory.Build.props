@@ -5,7 +5,10 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <Version>0.1.0</Version>
+    <!-- The product version: the installer, the About page and
+         sysd (Cargo.toml) use the same one. -->
+    <VersionPrefix>0.1.0</VersionPrefix>
+    <VersionSuffix>alpha.1</VersionSuffix>
     <Company>Andruna</Company>
     <Product>Andruna</Product>
     <Copyright>Andruna contributors</Copyright>

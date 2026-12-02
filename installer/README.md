@@ -21,7 +21,10 @@ powershell -ExecutionPolicy Bypass -File installer\build.ps1 -NoFramework # the 
 ```
 
 Output: `out\installer\Andruna-<version>-setup-<arches>.exe`. The version
-is the `Version` in `ui\Directory.Build.props`.
+is `VersionPrefix` and `VersionSuffix` in `ui\Directory.Build.props`
+(`0.1.0` and `alpha.1` make `0.1.0-alpha.1`), which must equal the
+workspace version in `Cargo.toml` (sysd reports that one); the build
+stops when they differ. The version resource takes the numeric part.
 
 NSIS 3.11 is downloaded once into `.cache\nsis-3.11` and checked against its
 SHA-256, or taken from `ANDRUNA_NSIS` (a folder with `makensis.exe`).

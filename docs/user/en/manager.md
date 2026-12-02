@@ -36,7 +36,7 @@ does not answer, the pages say so instead of showing an empty list.
   size" when Andruna remembered where you left it.
 - **Diagnostics** opens the Diagnostics page for this app.
 - **Uninstall**, with "Keep the app's data".
-- **Graphics processor** shows "Not available yet in this preview".
+- **Graphics processor** shows "Not available yet".
 
 ## Diagnostics
 
@@ -64,14 +64,14 @@ does not answer, the pages say so instead of showing an empty list.
 
 - **Crash dialog.** When an app stops unexpectedly, a small window says
   which app stopped and why, with **Open again**, **Report a problem**
-  (opens Diagnostics for that app) and **Close**.
-- **Permission requests.** When an app asks for a sensitive permission,
-  Andruna asks you in its own window: "While using the app", "Only this
-  time" or "Don't allow" for camera, microphone and location; "Allow" or
-  "Don't allow" for others. Since apps do not run yet in this preview, you
-  will not see this window yet.
-- **Notifications** of Android apps will appear as Windows notifications
-  from "Andruna", with the app's name. Not yet in this preview.
+  (prepares a problem report for that crash, see
+  [Reporting a problem](reporting-problems.md)) and **Close**.
+- **Permission requests.** When an app asks to use the microphone, Andruna
+  asks you in its own window: "While using the app", "Only this time" or
+  "Don't allow". Location will be asked for the same way when it comes;
+  other permissions are granted at install.
+- **Notifications** of Android apps appear as Windows notifications from
+  "Andruna", with the app's name.
 
 The Andruna app may keep running without a window while the service runs,
 to show these windows and notifications. It exits when the service stops.
