@@ -274,6 +274,7 @@ public final class Control {
     private final Map<Long, Launch> mLaunches = new HashMap<>();
     private final Map<String, Pkg> mPackages = new HashMap<>();
     private BluetoothSpec mBluetooth;
+    private List<String> mFeatures = new ArrayList<>();
     private DisplaySpec mDisplay;
     private boolean mHello;
     private final Map<String, DisplaySpec> mTaskDisplays = new HashMap<>();
@@ -426,7 +427,15 @@ public final class Control {
                     }
                     mPower = new PowerSpec(w[1].equals("ac"),
                             w[2].equals("-") ? -1 : Integer.parseInt(w[2]), w[3].equals("saver"));
-                    return true;                case "bluetooth": {
+                    return true;                case "features": {
+                    if (w.length != 2) {
+                        return false;
+                    }
+                    mFeatures = w[1].equals("-") ? new ArrayList<>()
+                            : new ArrayList<>(Arrays.asList(w[1].split(",")));
+                    return true;
+                }
+                case "bluetooth": {
                     if (w.length != 4) {
                         return false;
                     }
@@ -523,6 +532,11 @@ public final class Control {
     /** Takes the launch of {@code seq} (each matches one attach). */
     public synchronized Launch takeLaunch(long seq) {
         return mLaunches.remove(seq);
+    }
+
+    /** The PC's hardware features as sysd measured them at start (ADR 0138). */
+    public synchronized List<String> features() {
+        return new ArrayList<>(mFeatures);
     }
 
     /** The PC's Bluetooth radio as sysd reported it at start (ADR 0135). */

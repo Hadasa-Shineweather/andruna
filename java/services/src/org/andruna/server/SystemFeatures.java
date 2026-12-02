@@ -23,7 +23,11 @@ import android.util.ArrayMap;
  *       (docs/decisions/0136). {@code android.hardware.location.gps} is
  *       not declared: the features are read once per process, and a GNSS
  *       device is rare on a PC (the {@code gps} provider exists when
- *       Windows reports one).
+ *       Windows reports one); sysd's {@code features} line adds it when
+ *       Windows reports a GNSS device at the system server's start.
+ *   <li>sysd's {@code features} line (docs/decisions/0138): touchscreen
+ *       and multitouch by the touch points, else faketouch; the
+ *       microphone; GNSS; {@code android.hardware.type.pc}.
  * </ul>
  */
 final class SystemFeatures {
@@ -48,6 +52,15 @@ final class SystemFeatures {
         Control.WifiSpec w = c != null ? c.wifi() : null;
         if (w != null && !w.link.equals("absent")) {
             names.add(PackageManager.FEATURE_WIFI);
+        }
+        // Touch (or faketouch), the microphone, GNSS, type.pc: what sysd
+        // measured on this PC (ADR 0138).
+        if (c != null) {
+            for (String f : c.features()) {
+                if (!names.contains(f)) {
+                    names.add(f);
+                }
+            }
         }
         Control.BluetoothSpec b = c != null ? c.bluetooth() : null;
         if (b != null && b.present()) {
