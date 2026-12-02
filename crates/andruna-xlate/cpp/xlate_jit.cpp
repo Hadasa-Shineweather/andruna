@@ -45,6 +45,8 @@ struct XlCallbacks {
     void (*icache_invalidate)(void* ctx, uint64_t vaddr);
     /// The guest's counter (CNTPCT_EL0).
     uint64_t (*counter)(void* ctx);
+    /// A block starting at `pc` was translated.
+    void (*block_translated)(void* ctx, uint64_t pc);
 };
 
 struct XlConfig {
@@ -174,6 +176,8 @@ public:
             cb.icache_invalidate(cb.ctx, ~0ull);
         }
     }
+
+    void BlockTranslated(std::uint64_t pc) override { cb.block_translated(cb.ctx, pc); }
 
     void AddTicks(std::uint64_t) override {}
     std::uint64_t GetTicksRemaining() override { return ~0ull; }
@@ -361,6 +365,11 @@ void xl_jit_set_reg(void* p, uint32_t i, uint64_t v) {
     } else {
         jit.SetRegister(i, v);
     }
+}
+
+/// Translates the block at `pc` without running it.
+void xl_jit_precompile(void* p, uint64_t pc) {
+    static_cast<XlJit*>(p)->jit->Precompile(pc);
 }
 
 /// The JIT's host code region.

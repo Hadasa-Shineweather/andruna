@@ -282,7 +282,7 @@ index ed49315..10ecd91 100644
  protected:
      const A64::UserConfig conf;
 diff --git a/src/dynarmic/backend/x64/a64_interface.cpp b/src/dynarmic/backend/x64/a64_interface.cpp
-index 7c0fa8d..248ee97 100644
+index 7c0fa8d..4292331 100644
 --- a/src/dynarmic/backend/x64/a64_interface.cpp
 +++ b/src/dynarmic/backend/x64/a64_interface.cpp
 @@ -7,7 +7,6 @@
@@ -302,10 +302,16 @@ index 7c0fa8d..248ee97 100644
          invalid_cache_ranges.add(range);
          HaltExecution(HaltReason::CacheInvalidation);
      }
-@@ -238,6 +237,11 @@ public:
+@@ -238,6 +237,17 @@ public:
          return Common::DisassembleX64(block_of_code.GetCodeBegin(), size);
      }
  
++    void Precompile(u64 pc) {
++        ASSERT(!is_executing);
++        jit_state.pc = pc;
++        (void)GetCurrentBlock();
++    }
++
 +    void GetCodeRange(std::uintptr_t& start, std::size_t& size) const {
 +        start = reinterpret_cast<std::uintptr_t>(block_of_code.getCode());
 +        size = block_of_code.GetTotalCodeSize();
@@ -314,7 +320,21 @@ index 7c0fa8d..248ee97 100644
  private:
      static CodePtr GetCurrentBlockThunk(void* thisptr) {
          Jit::Impl* this_ = static_cast<Jit::Impl*>(thisptr);
-@@ -321,7 +325,7 @@ private:
+@@ -287,7 +297,12 @@ private:
+             Optimization::A64MergeInterpretBlocksPass(ir_block, conf.callbacks);
+         }
+         Optimization::VerificationPass(ir_block);
+-        return emitter.Emit(ir_block).entrypoint;
++        const CodePtr entrypoint = emitter.Emit(ir_block).entrypoint;
++        const A64::LocationDescriptor location{current_location};
++        if (!location.SingleStepping()) {
++            conf.callbacks->BlockTranslated(location.PC());
++        }
++        return entrypoint;
+     }
+ 
+     void PerformRequestedCacheInvalidation(HaltReason hr) {
+@@ -321,7 +336,7 @@ private:
      Optimization::PolyfillOptions polyfill_options;
  
      bool invalidate_entire_cache = false;
@@ -323,10 +343,14 @@ index 7c0fa8d..248ee97 100644
      std::mutex invalidation_mutex;
  };
  
-@@ -446,4 +450,8 @@ std::vector<std::string> Jit::Disassemble() const {
+@@ -446,4 +461,12 @@ std::vector<std::string> Jit::Disassemble() const {
      return impl->Disassemble();
  }
  
++void Jit::Precompile(std::uint64_t pc) {
++    impl->Precompile(pc);
++}
++
 +void Jit::GetCodeRange(std::uintptr_t& start, std::size_t& size) const {
 +    impl->GetCodeRange(start, size);
 +}
@@ -420,19 +444,37 @@ index 4dd7f67..d8499dc 100644
  
  }  // namespace Dynarmic::Common
 diff --git a/src/dynarmic/interface/A64/a64.h b/src/dynarmic/interface/A64/a64.h
-index a150da8..b2657a8 100644
+index a150da8..e048b74 100644
 --- a/src/dynarmic/interface/A64/a64.h
 +++ b/src/dynarmic/interface/A64/a64.h
-@@ -128,6 +128,9 @@ public:
+@@ -128,6 +128,13 @@ public:
       */
      std::vector<std::string> Disassemble() const;
  
++    /// Translates the block at `pc` (with the current FPCR) without running
++    /// it, so that a later Run finds it translated.
++    void Precompile(std::uint64_t pc);
++
 +    /// The host code region of this JIT (generated code and its helpers).
 +    void GetCodeRange(std::uintptr_t& start, std::size_t& size) const;
 +
  private:
      struct Impl;
      std::unique_ptr<Impl> impl;
+diff --git a/src/dynarmic/interface/A64/config.h b/src/dynarmic/interface/A64/config.h
+index c8ed623..6f5eb73 100644
+--- a/src/dynarmic/interface/A64/config.h
++++ b/src/dynarmic/interface/A64/config.h
+@@ -126,6 +126,9 @@ struct UserCallbacks {
+     virtual void InstructionCacheOperationRaised(InstructionCacheOperation /*op*/, VAddr /*value*/) {}
+     virtual void InstructionSynchronizationBarrierRaised() {}
+ 
++    /// A block starting at `pc` was translated.
++    virtual void BlockTranslated(VAddr /*pc*/) {}
++
+     // Timing-related callbacks
+     // ticks ticks have passed
+     virtual void AddTicks(std::uint64_t ticks) = 0;
 diff --git a/src/dynarmic/ir/basic_block.cpp b/src/dynarmic/ir/basic_block.cpp
 index cc7eb48..aa8a689 100644
 --- a/src/dynarmic/ir/basic_block.cpp

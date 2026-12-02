@@ -1,7 +1,10 @@
 package org.andruna.audio;
 
 import android.app.Activity;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
@@ -43,7 +46,18 @@ import java.util.concurrent.TimeUnit;
  *   <li>a 1210 Hz tone on an OpenSL ES buffer queue player (libaudiotest.so),
  *       reporting its buffer callbacks and position;</li>
  *   <li>a 1430 Hz WAV file on a MediaPlayer, reporting its duration and
- *       completion.</li>
+ *       completion;</li>
+ *   <li>an MP3 asset (1650 Hz) on a SoundPool and an Ogg Vorbis asset
+ *       (1000 Hz) on a MediaPlayer;</li>
+ *   <li>the alarm stream at 4 of 7: a VOLUME_CHANGED_ACTION broadcast, then
+ *       a 600 Hz alarm tone at amplitude 0.2 on an AudioTrack and a 900 Hz
+ *       one on AAudio, which play at that stream's gain;</li>
+ *   <li>a 6 s 520 Hz media tone on an AudioTrack and a 760 Hz one on AAudio
+ *       while it holds focus, during which the test starts
+ *       tests/audio-duck-app (a transient focus request that may duck): both
+ *       are ducked, then restored;</li>
+ *   <li>a VOLUME_CHANGED_ACTION broadcast for the media stream when the
+ *       test changes Windows' output volume.</li>
  * </ol>
  *
  * Each event is logged as a warning ("audio-app: ..."), which sysd's log
@@ -60,6 +74,9 @@ public class MainActivity extends Activity {
 
     /** Plays `hz` for `ms` on AAudio; returns a summary line. */
     static native String aaudioTone(int hz, int ms);
+
+    /** Plays `hz` for `ms` on AAudio with `usage` at `amplitude`; 0 or an error. */
+    static native int aaudioPlay(int hz, int ms, int usage, float amplitude);
 
     /** Plays `hz` for `ms` on an OpenSL ES buffer queue player. */
     static native String openslTone(int hz, int ms);
@@ -267,7 +284,151 @@ public class MainActivity extends Activity {
         } catch (IOException | InterruptedException e) {
             report("mediaplayer failed " + e);
         }
+        sleep(400);
+
+        // 8. Compressed assets.
+        try {
+            SoundPool pool = new SoundPool.Builder().setMaxStreams(1).setAudioAttributes(media)
+                    .build();
+            CountDownLatch loaded = new CountDownLatch(1);
+            int[] status = {-1};
+            pool.setOnLoadCompleteListener((p, id, st) -> {
+                status[0] = st;
+                loaded.countDown();
+            });
+            int id = pool.load(getAssets().openFd("tone1650.mp3"), 1);
+            boolean done = loaded.await(5, TimeUnit.SECONDS);
+            int stream = pool.play(id, 1f, 1f, 1, 0, 1f);
+            report("mp3 soundpool loaded " + done + " status " + status[0] + " stream " + stream);
+            sleep(700);
+            pool.release();
+        } catch (IOException | InterruptedException e) {
+            report("mp3 soundpool failed " + e);
+        }
+        sleep(300);
+        MediaPlayer ogg = new MediaPlayer();
+        try {
+            android.content.res.AssetFileDescriptor afd = getAssets().openFd("tone.ogg");
+            ogg.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+            ogg.prepare();
+            CountDownLatch oggDone = new CountDownLatch(1);
+            ogg.setOnCompletionListener(m -> oggDone.countDown());
+            ogg.start();
+            boolean finished = false;
+            try {
+                finished = oggDone.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            report("ogg played duration " + ogg.getDuration() + " completed " + finished);
+        } catch (IOException e) {
+            report("ogg failed IOException " + e.getMessage());
+        }
+        ogg.release();
+        sleep(300);
+
+        // 9. The alarm stream's volume: a broadcast (the hidden but widely
+        // used VOLUME_CHANGED_ACTION, by its name as apps register it), then
+        // its gain.
+        CountDownLatch changed = new CountDownLatch(1);
+        int[] seen = {-1, -1, -1};
+        BroadcastReceiver r = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent i) {
+                int s = i.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1);
+                if (s == AudioManager.STREAM_ALARM) {
+                    seen[0] = s;
+                    seen[1] = i.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", -1);
+                    seen[2] = i.getIntExtra("android.media.EXTRA_PREV_VOLUME_STREAM_VALUE", -1);
+                    changed.countDown();
+                }
+            }
+        };
+        registerReceiver(r, new IntentFilter("android.media.VOLUME_CHANGED_ACTION"),
+                Context.RECEIVER_EXPORTED);
+        int before = am.getStreamVolume(AudioManager.STREAM_ALARM);
+        am.setStreamVolume(AudioManager.STREAM_ALARM, before == 4 ? 5 : 4, 0);
+        am.setStreamVolume(AudioManager.STREAM_ALARM, 4, 0);
+        boolean got = false;
+        try {
+            got = changed.await(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        report("volume broadcast " + got + " stream " + seen[0] + " value "
+                + am.getStreamVolume(AudioManager.STREAM_ALARM));
+        unregisterReceiver(r);
+        AudioAttributes alarm = new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build();
+        int aframes = RATE * 400 / 1000;
+        short[] apcm = sine(600, aframes, 2, 0.2f);
+        AudioTrack at = new AudioTrack.Builder().setAudioAttributes(alarm).setAudioFormat(fmt)
+                .setBufferSizeInBytes(4 * min).setTransferMode(AudioTrack.MODE_STREAM).build();
+        sleep(300);  // the volume multiplier arrives one-way
+        at.play();
+        at.write(apcm, 0, apcm.length);
+        at.stop();
+        sleep(600);
+        at.release();
+        report("alarm tone played");
+        sleep(400);
+        // The same on AAudio: a native player, scaled by the service too.
+        report("aaudio alarm " + aaudioPlay(900, 400, AudioAttributes.USAGE_ALARM, 0.2f));
+        sleep(400);
+
+        // 10. Ducking: a long media tone while another app takes focus.
+        int lframes = RATE * 6;
+        short[] lpcm = sine(520, lframes, 2, 0.05f);
+        AudioTrack lt = new AudioTrack.Builder().setAudioAttributes(media).setAudioFormat(fmt)
+                .setBufferSizeInBytes(4 * min).setTransferMode(AudioTrack.MODE_STREAM).build();
+        am.requestAudioFocus(request);
+        // An AAudio media stream of the same app at 760 Hz alongside.
+        Thread native760 = new Thread(() ->
+                aaudioPlay(760, 6000, AudioAttributes.USAGE_MEDIA, 0.05f), "aaudio-long");
+        lt.play();
+        native760.start();
+        report("long tone started");
+        lt.write(lpcm, 0, lpcm.length);
+        try {
+            native760.join();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        lt.stop();
+        sleep(400);
+        lt.release();
+        report("long tone done");
+
         report("abandon " + am.abandonAudioFocusRequest(request));
+
+        // 11. The media volume changed in Windows (the test changes the
+        // output's volume by one step): a VOLUME_CHANGED_ACTION broadcast.
+        CountDownLatch music = new CountDownLatch(1);
+        int[] mv = {-1, -1};
+        BroadcastReceiver mr = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent i) {
+                if (i.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
+                        == AudioManager.STREAM_MUSIC) {
+                    mv[0] = i.getIntExtra("android.media.EXTRA_PREV_VOLUME_STREAM_VALUE", -1);
+                    mv[1] = i.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", -1);
+                    music.countDown();
+                }
+            }
+        };
+        registerReceiver(mr, new IntentFilter("android.media.VOLUME_CHANGED_ACTION"),
+                Context.RECEIVER_EXPORTED);
+        report("waiting for the music volume");
+        boolean heard = false;
+        try {
+            heard = music.await(15, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        unregisterReceiver(mr);
+        report("music volume broadcast " + heard + " from " + mv[0] + " to " + mv[1]);
         report("done");
     }
 }

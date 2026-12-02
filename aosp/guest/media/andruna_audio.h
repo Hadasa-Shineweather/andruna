@@ -16,7 +16,8 @@
 extern "C" {
 #endif
 
-// andruna_audio_config.direction
+// andruna_audio_config.direction. Input is refused (-EACCES) until
+// RECORD_AUDIO is enforced (ADR 0114).
 #define ANDRUNA_AUDIO_OUTPUT 0u
 #define ANDRUNA_AUDIO_INPUT 1u
 
@@ -163,6 +164,11 @@ ANDRUNA_AUDIO_WEAK int32_t andruna_audio_decode(const void* data, uint64_t bytes
                                                 uint64_t max_frames,
                                                 struct andruna_audio_pcm* out);
 ANDRUNA_AUDIO_WEAK void andruna_audio_pcm_free(uint64_t token);
+
+// Waits until the default output's volume or mute changes after
+// generation `seen` (Windows' endpoint volume notification), up to the
+// time-out; returns the current generation. `seen` 0 returns it at once.
+ANDRUNA_AUDIO_WEAK uint32_t andruna_audio_volume_wait(uint32_t seen, int64_t timeout_ns);
 
 static inline int andruna_audio_available(void) {
     return andruna_audio_open != 0 && andruna_audio_devices != 0;

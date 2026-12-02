@@ -1,6 +1,7 @@
 # 0117 - WebView defaults visible to apps
 
-**Status:** proposed, 2026-12-02
+**Status:** proposed, 2026-12-02; amended 2026-12-02 (new windows, file
+inputs, keys, permissions)
 
 ## Context
 WebView2 and Android's WebView differ in defaults that apps and pages can
@@ -19,10 +20,25 @@ behavior an app sees where the two differ.
   scale, so pages lay out as on a device with the window's density.
 - **Settings defaults are Android's**: JavaScript off, file access off
   from target SDK 30, zoom controls off, no multiple windows. A page that
-  opens a new window loads in the same WebView.
+  opens a new window loads in the same WebView; with
+  `setSupportMultipleWindows(true)` it goes to
+  `WebChromeClient.onCreateWindow`, whose WebView (through
+  `WebViewTransport`) shows it, and `window.close` reaches
+  `onCloseWindow`.
+- **File inputs** go to `WebChromeClient.onShowFileChooser` (accept types,
+  single or multiple); the files it returns (any `Uri` the app can open)
+  become the input's files. Without an override nothing is chosen, as on
+  Android.
+- **Keys** typed while the WebView's own window has Windows' keyboard
+  focus go to WebView2 directly. Keys that reach the focused WebView
+  through Android's input path (the task window had the focus) are passed
+  to the page as the browser's own key events. Alt+Left, Android's back
+  key in a task window, goes to the app's window as `KEYCODE_BACK` in
+  both cases.
 - **Permissions requested by pages** (camera, microphone, location,
-  notifications) are denied, as Android does without
-  `WebChromeClient.onPermissionRequest`.
+  notifications) are denied without asking the app: Andruna gives no
+  WebView device access yet, so a grant could not be honest. Pages see
+  Android's denials (`NotAllowedError`, `PERMISSION_DENIED`).
 - **Downloads** are not saved by WebView2: they go to the app's
   `DownloadListener`, as on Android.
 - **No browser keys or status bar**: WebView2's accelerator keys (find,

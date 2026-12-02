@@ -88,12 +88,26 @@ Measured on this machine (`crates/andruna-webview/tests/appcontainer.rs`):
 - A WebView is above all of its window's composed content and outside
   the z model of surfaces and child surfaces (ADR 0120): those live in the
   task window's DirectComposition tree, a WebView's window is a Windows
-  child window above that tree. A dialog, popup or SurfaceView of the same
-  task that overlaps it is drawn below it (quality debt). Joining the z
-  model needs the WebView's pixels in the composition tree, which a
-  DirectComposition visual of another process cannot give. Letterboxed windows (size compatibility scaling) place it without
-  the content offset and scale (quality debt).
-- Pages see an `https` origin for app files, so `file://` links written
+  child window above that tree. **Mitigation (amended 2026-12-02):** the
+  compositor sends an app with WebView windows the rectangles of the
+  task's surfaces drawn above its main surface (further windows such as
+  dialogs and popups, child surfaces on top of their parent), as
+  `Occluders` on the window channel whenever they change; the host cuts
+  them out of every WebView window of the activity's main window
+  (`SetWindowRgn`), so a dialog over a WebView shows. The cut is the
+  surface's whole rectangle, including a dialog's transparent shadow
+  margin, where the window's background shows instead of the page; a
+  WebView in a dialog or popup is not cut (quality debt). Joining the z
+  model fully needs the WebView's pixels in the composition tree, which a
+  DirectComposition visual of another process cannot give.
+- **Text input.** Keys typed into WebView2's own window go to it
+  directly. Keys and IME text that reach the focused WebView through
+  Android's input path (the task window holds the keyboard focus) go to
+  the page through the DevTools `Input` domain: keys as key events, the
+  WebView's `InputConnection` (commitText, setComposingText,
+  finishComposingText) as inserted text and the page's IME composition, so
+  the page gets proper composition and input events (Hebrew and other
+  layouts through Android's key character map, committed text from IMEs).- Pages see an `https` origin for app files, so `file://` links written
   in a page are blocked by WebView2; relative links work.
 - New dependency `webview2-com` (and `webview2-com-sys`,
   `webview2-com-macros`, `thiserror`); the gles farm stage builds

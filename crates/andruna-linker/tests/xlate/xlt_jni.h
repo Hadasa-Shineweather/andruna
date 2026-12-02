@@ -39,6 +39,7 @@ enum {
     JNI_GET_STATIC_METHOD_ID = 113,
     JNI_CALL_STATIC_INT_METHOD = 129,
     JNI_CALL_STATIC_INT_METHOD_V = 130,
+    JNI_CALL_STATIC_DOUBLE_METHOD = 138,
     JNI_NEW_STRING_UTF = 167,
     JNI_GET_STRING_UTF_CHARS = 169,
     JNI_RELEASE_STRING_UTF_CHARS = 170,
@@ -51,6 +52,7 @@ enum {
 typedef jclass (*FindClassFn)(JNIEnv*, const char*);
 typedef jmethodID (*GetStaticMethodIDFn)(JNIEnv*, jclass, const char*, const char*);
 typedef jint (*CallStaticIntMethodFn)(JNIEnv*, jclass, jmethodID, ...);
+typedef double (*CallStaticDoubleMethodFn)(JNIEnv*, jclass, jmethodID, ...);
 typedef jint (*CallStaticIntMethodVFn)(JNIEnv*, jclass, jmethodID, va_list);
 typedef jstring (*NewStringUTFFn)(JNIEnv*, const char*);
 typedef const char* (*GetStringUTFCharsFn)(JNIEnv*, jstring, void*);

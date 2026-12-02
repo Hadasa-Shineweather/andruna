@@ -1,18 +1,19 @@
 # Andruna 0.1.0 preview: release notes (draft)
 
-**Draft.** Not released. Contents are from main at `2498431`
-(2026-12-02); the installer numbers are from the signed release-candidate
-build of the same commit (see the [checklist](preview-checklist.md)).
+**Draft.** Not released. Contents are from main at `f06f524`
+(2026-12-02); the installer numbers are from the first signed release
+candidate, built from `2498431` without sound, and will be measured again
+for the next candidate (see the [checklist](preview-checklist.md)).
 
 The first public preview of Andruna, which runs Android apps on Windows 11
 as ordinary Windows programs: each app in its own window and in its own
 isolated container.
 
 **What to expect.** Many simple Android apps without native code open and
-work. In our tests, 13 of 14 open-source apps from F-Droid open their
-window, run and take mouse, touch and keyboard input. Apps that need
-Google services, sound, a camera, web pages inside the app or native code
-do not work yet. This is a preview: expect problems, and please report
+work, and apps can play sound. In our tests, 13 of 14 open-source apps
+from F-Droid open their window, run and take mouse, touch and keyboard
+input. Apps that need Google services, a camera, a microphone, web pages
+inside the app or native code do not work yet. This is a preview: expect problems, and please report
 them.
 
 ## Download
@@ -38,6 +39,11 @@ run it.
   `TextureView` content work inside the window.
 - **Input.** Mouse, touch, keyboard and text, including Hebrew with the
   Windows keyboard layout.
+- **Sound.** Android's audio APIs (AudioTrack, AAudio, OpenSL ES,
+  SoundPool, ToneGenerator, and MediaPlayer for audio files) play through
+  Windows. Each app has its own entry in the Windows volume mixer; an
+  app's media volume is the PC's volume, and media apps pause each other
+  as on a phone.
 - **Android services apps use.** Notifications (as Windows notifications)
   and toasts, alarms and scheduled work while Andruna runs, internet
   access (including HTTPS) for apps with the Internet permission, the
@@ -59,7 +65,8 @@ run it.
   only if it has Android's Internet permission, and never reaches other
   programs on your PC through it.
 - **The Andruna app.** Library, app page (with window size, clear cache
-  and clear data), Diagnostics (crashes, missing functions, logs, problem
+  and clear data, which also removes the app's notifications, alarms,
+  scheduled work and shortcuts), Diagnostics (crashes, missing functions, logs, problem
   report, how app keys are protected) and Settings, in English and Hebrew
   (right to left), light and dark.
 - **Problem reports.** A `.zip` with a summary and the logs, no app data.
@@ -78,7 +85,9 @@ through every screen of these apps.
 
 - No Google services.
 - Apps with native code install but their native code does not run.
-- No sound: apps are told there is no audio device.
+  Translation of 64-bit ARM code on x64 PCs is in place (several times
+  slower than native code); apps will use it once their native code runs.
+- No microphone; Android's media player plays audio files only, no video.
 - No web views inside apps, no camera, location, sensors or Bluetooth.
 - Alarms do not wake a sleeping PC and are lost when Andruna's service
   stops.
@@ -93,7 +102,7 @@ The full list: [What works and what does not yet](../user/en/status.md).
 - ARM64: CI only (`windows-11-arm`). Not tested on a physical ARM64 PC.
   The app tests above ran on x64 only.
 
-Release-candidate build (x64, this PC): installer 243.4 MiB; preparing
+First release-candidate build (`2498431`, x64, this PC): installer 243.4 MiB; preparing
 Android's runtime and framework at install 19.4 s (boot image 4.6 s,
 framework extension 14.9 s, on a loaded machine); installed size 614 MB
 (x64), about 600 MB (ARM64, CI). Installing a small app with compilation:
@@ -101,10 +110,10 @@ about 1 to 3 s; the first app to open after Android's services start took
 about 7 s to its first frame, a second app about 4 s (the machine was
 busy with builds; on an idle machine later apps took 1 to 2 s).
 
-Memory: Andruna's service uses about 45 MB of private memory while it
-runs. With Android's system services and one app without a window, about
-390 MB were measured; apps with windows were not measured yet. We suggest
-8 GB of RAM at least and 16 GB for several apps. See
+Memory (x64, apps in their windows): Andruna's service with Android's
+system services about 180 MB of private memory, each app with its window
+about 170 to 200 MB more (Notally, 2048). We suggest 8 GB of RAM at least
+and 16 GB for several apps. See
 [System requirements](../user/en/requirements.md).
 
 ## Known issues
@@ -136,5 +145,7 @@ on farm outputs"; ADR 0085, 0086, 0095, 0096, 0100, 0101, 0105, 0106,
 0108, 0109, 0110, 0111, 0120; docs/plan/phase4/e2e.md "The framework in
 the installer"; installer numbers: preview-checklist.md R1 and R5
 footnotes (release-candidate build of 2498431); memory:
-docs/plan/phase4/memory.md. Audio: p6-audio-wasapi not merged; WebView:
-p6-webview2 not merged (at the time of writing). -->
+docs/plan/phase4/memory.md "Apps with a window". Sound: ADR 0114, 0115
+(merge 57b4f03); translation: ADR 0118, 0119 (merge d5c83a6); clear data:
+merge 4bfa0b8; GLSurfaceView: merge f06f524. WebView: p6-webview2 not
+merged (at the time of writing). -->

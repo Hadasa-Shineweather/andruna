@@ -109,6 +109,12 @@ final class HostBridge {
         return o;
     }
 
+    /** The thread JavaScript interface methods and file reads run on. */
+    static Handler javaBridge() {
+        start();
+        return sJavaBridge;
+    }
+
     static Handler main() {
         start();
         return sMain;

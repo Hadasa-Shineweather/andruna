@@ -8,8 +8,8 @@ and no virtual machine.
 
 > **This is the first preview (version 0.1.0).** You can install Andruna,
 > install Android apps into it and open them, each in its own window.
-> Many simple apps work; apps that need Google services, sound, web pages
-> inside the app or native code do not yet. Read
+> Many simple apps work, with sound; apps that need Google services, web
+> pages inside the app, a microphone or native code do not yet. Read
 > [What works and what does not yet](status.md) before you install.
 
 <!-- Source for the preview status: status.md (its sources);

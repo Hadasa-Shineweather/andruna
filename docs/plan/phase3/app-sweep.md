@@ -604,9 +604,11 @@ The run:
 - Start to first frame (from StartPackage): median 1.7 s, from 1.0 to
   5.1 s. The first app's figure includes the system server's start.
 - FOSDEM Companion visibly changed after the typing.
-- The harness now copies WebView2Loader.dll beside andruna-app (the
+- The harness copied WebView2Loader.dll beside andruna-app for this run (the
   gnullvm andruna-app imports it since the WebView2 merge; without it
-  the system server ended with STATUS_DLL_NOT_FOUND at every start).
+  the system server ended with STATUS_DLL_NOT_FOUND at every start);
+  main's WebView2 loader fix (c3123db) now loads the DLL on first use and
+  stages it, and replaces this branch's copy step.
 - The run before the merge of main 18fa831 (branch at c29dd41) had the
   same results except Diary (no WebView) and Flowit (survived).
 - Metro's crash is reported as "ended by signal 9". The app's own crash
