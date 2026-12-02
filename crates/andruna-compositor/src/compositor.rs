@@ -1633,6 +1633,10 @@ fn handle_message(m: Msg) -> Option<isize> {
         }
         wm::WM_SETFOCUS | wm::WM_KILLFOCUS => {
             let focus = m.msg == wm::WM_SETFOCUS;
+            // Focus that moves to a child window of the task window (an
+            // app's WebView, ADR 0116) stays within the app's window: its
+            // keys go to the child, the window keeps its focus.
+            let to_child = !focus && win::is_descendant(m.hwnd, m.wparam as isize);
             with_state(|s| {
                 if let Some(mut w) = s.wins.remove(&m.hwnd.0) {
                     if !focus {
@@ -1641,14 +1645,19 @@ fn handle_message(m: Msg) -> Option<isize> {
                             deliver(s, &mut w, InputEvent::Key(k));
                         }
                     }
-                    deliver(s, &mut w, InputEvent::Focus { has_focus: focus });
+                    if !to_child {
+                        deliver(s, &mut w, InputEvent::Focus { has_focus: focus });
+                    }
                     s.wins.insert(m.hwnd.0, w);
                 }
             });
             None
         }
-        wm::WM_POINTERDOWN
-        | wm::WM_POINTERUP
+        wm::WM_POINTERDOWN => {
+            win::focus_from_children(m.hwnd);
+            pointer_message(m)
+        }
+        wm::WM_POINTERUP
         | wm::WM_POINTERUPDATE
         | wm::WM_POINTERENTER
         | wm::WM_POINTERLEAVE

@@ -330,6 +330,8 @@ pub const STAGES: &[Stage] = &[
             "crates/andruna-gles/guest",
             "crates/andruna-gles/tests/guest",
             "crates/andruna-gles/tools/build_guest.py",
+            // libandruna_webview.so (ADR 0116), built with the stubs.
+            "crates/andruna-webview/guest",
         ],
         recipe: 1,
         outputs: &[Out::Elf("out/gles/{arch}/guest")],

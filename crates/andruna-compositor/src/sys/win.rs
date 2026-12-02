@@ -712,3 +712,22 @@ pub fn adopt_child(parent: Hwnd, child: isize, pid: u32) -> io::Result<()> {
     }
     Ok(())
 }
+
+/// Whether `h` is a child window (at any depth) of `parent`.
+pub fn is_descendant(parent: Hwnd, h: isize) -> bool {
+    // SAFETY: a query with two window handles; no pointers.
+    h != 0 && unsafe { IsChild(parent.raw(), HWND(h as *mut c_void)) }.as_bool()
+}
+
+/// Takes the keyboard focus back from a child window (an app's WebView,
+/// ADR 0116) when the user clicks the task window's own content.
+pub fn focus_from_children(h: Hwnd) {
+    // SAFETY: focus queries and a focus change of this thread's window;
+    // the child shares this thread's input state.
+    unsafe {
+        let f = windows::Win32::UI::Input::KeyboardAndMouse::GetFocus();
+        if !f.is_invalid() && f != h.raw() && IsChild(h.raw(), f).as_bool() {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(h.raw()));
+        }
+    }
+}

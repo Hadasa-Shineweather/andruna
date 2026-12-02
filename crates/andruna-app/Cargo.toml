@@ -21,6 +21,7 @@ andruna-gles = { path = "../andruna-gles" }
 andruna-ipc = { path = "../andruna-ipc" }
 andruna-linker = { path = "../andruna-linker" }
 andruna-lx = { path = "../andruna-lx" }
+andruna-webview = { path = "../andruna-webview" }
 
 [dev-dependencies]
 # A Binder broker for the framework tests (sysd runs it in production).

@@ -1,0 +1,41 @@
+WebViewFactory: a WebView provider built into the system image.
+
+Under ANDRUNA the WebView provider is not a package: it is
+/system/framework/andruna-webkit.jar, whose org.andruna.webkit.Provider
+puts each WebView on a WebView2 view (docs/decisions/0116). getProviderClass
+loads it with a class loader whose native library directory holds its JNI
+library. On a device without that jar nothing changes.
+--- a/core/java/android/webkit/WebViewFactory.java
++++ b/core/java/android/webkit/WebViewFactory.java
+@@ -528,8 +528,31 @@ public final class WebViewFactory {
+         }
+     }
+ 
++    // A WebView provider built into the system image instead of a WebView
++    // package (ANDRUNA, docs/decisions/0116): its jar, its native library
++    // directory and its class. Devices without the jar are unaffected.
++    private static final String BUILT_IN_PROVIDER_JAR = "/system/framework/andruna-webkit.jar";
++    private static final String BUILT_IN_PROVIDER_LIBS = "/system/lib64/andruna";
++    private static final String BUILT_IN_PROVIDER_CLASS = "org.andruna.webkit.Provider";
++
++    @SuppressWarnings("unchecked")
++    private static Class<WebViewFactoryProvider> getBuiltInProviderClass() {
++        if (!new java.io.File(BUILT_IN_PROVIDER_JAR).isFile()) return null;
++        ClassLoader loader = new dalvik.system.PathClassLoader(BUILT_IN_PROVIDER_JAR,
++                BUILT_IN_PROVIDER_LIBS, WebViewFactory.class.getClassLoader());
++        try {
++            return (Class<WebViewFactoryProvider>) Class.forName(BUILT_IN_PROVIDER_CLASS, true,
++                    loader);
++        } catch (ClassNotFoundException e) {
++            Log.e(LOGTAG, "error loading the built-in provider", e);
++            throw new AndroidRuntimeException(e);
++        }
++    }
++
+     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
+     private static Class<WebViewFactoryProvider> getProviderClass() {
++        Class<WebViewFactoryProvider> builtIn = getBuiltInProviderClass();
++        if (builtIn != null) return builtIn;
+         Context webViewContext = null;
+         Application initialApplication = AppGlobals.getInitialApplication();
+ 
