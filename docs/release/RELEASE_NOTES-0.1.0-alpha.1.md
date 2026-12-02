@@ -1,6 +1,6 @@
 # Andruna 0.1.0-alpha.1: release notes (draft)
 
-**Draft.** Not released. Contents are from main at `c334066`
+**Draft.** Not released. Contents are from main at `f9d6be7`
 (2026-12-02); the installer numbers are from the signed release candidate
 built from that commit (see the [checklist](preview-checklist.md)).
 
@@ -144,16 +144,17 @@ The full list: [What works and what does not yet](../user/en/status.md).
 - ARM64: CI only (`windows-11-arm`). Not tested on a physical ARM64 PC.
   The app tests above ran on x64 only.
 
-Release candidate (signed, built from `c334066`; x64 numbers from this
-PC, a loaded laptop): installer 258.7 MiB (271 MB); preparing Android's
-runtime and framework at install 9.3 s (boot image 2.1 s, framework
-extension 7.2 s); installed size 669.7 MiB (702 MB) on x64, ARM64 not
+Release candidate (signed, built from `f9d6be7`; x64 numbers from this
+PC, a loaded laptop): installer 258.2 MiB (271 MB); preparing Android's
+runtime and framework at install 9.4 s (boot image 2.0 s, framework
+extension 7.4 s); installed size 668.3 MiB (701 MB) on x64, ARM64 not
 measured. Installing an F-Droid app with compilation took 0.4 to 2.2 s.
-The first app after Android's services start reached its first frame in
-2.8 s, the others in 0.9 to 1.7 s; five apps were used end to end, and
+From the candidate's files with a private data folder, the first app
+after Android's services start reached its first frame in 2.2 s, four
+more in 1.2 to 1.4 s. On the build just before it (the same files except
+a time limit in sysd's location code), five apps were used end to end and
 four apps with native code (two of them translated from 64-bit ARM) and
-TIC-80 opened, all from the release candidate's files with a private data
-folder.
+TIC-80 opened.
 
 Memory (x64, the first release candidate, apps in their windows):
 Andruna's service with Android's system services about 180 MB of private
