@@ -139,7 +139,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                ROOT / "crates" / "andruna-sysd" / "tests" / "golden" / "v1-notify.txt"),
               ("org.andruna.server.AlarmQueueTest",
                ["org/andruna/server/AlarmQueue.java", "org/andruna/server/ExactAlarms.java"],
-               None)]
+               None),
+              ("org.andruna.server.NativeAbiTest", ["org/andruna/server/NativeAbi.java"], None)]
 
 
 def host_tests(out):
