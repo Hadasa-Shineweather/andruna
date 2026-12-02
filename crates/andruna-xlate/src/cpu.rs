@@ -1,0 +1,449 @@
+//! The guest CPU of a thread: one dynarmic JIT, a guest stack, and the run
+//! loop that turns the JIT's stops into host calls, intrinsics and signals.
+//!
+//! Calls in both directions nest on one thread: guest code calls a host
+//! function, which calls back into guest code (a `qsort` comparator, a
+//! JNI method calling Java calling native code again). Each entry saves
+//! the register file of the level below and restores it on return.
+
+use core::ffi::c_void;
+use std::cell::Cell;
+
+use windows::Win32::System::Memory::{
+    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_PROTECTION_FLAGS, PAGE_READWRITE,
+    VirtualAlloc, VirtualFree, VirtualProtect,
+};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+
+use crate::asm::{self, HostFrame};
+use crate::ffi::{self, XlCallRegs, XlEvent, XlState};
+use crate::{intrinsics, registry, signal};
+
+/// Words of the guest stack passed to a host call beyond x6 and x7
+/// (arguments 9 and later of calls without a known signature).
+const HOST_STACK_WORDS: usize = 14;
+/// Padding above the initial guest stack pointer, so stack argument reads
+/// of the outermost frame stay inside the mapping.
+const STACK_TOP_PAD: u64 = 512;
+const GUARD: u64 = 64 * 1024;
+
+/// The results of a guest function: x0, x1, v0, v1.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct GuestRet {
+    pub x0: u64,
+    pub x1: u64,
+    pub v0: [u64; 2],
+    pub v1: [u64; 2],
+}
+
+pub struct Cpu {
+    pub(crate) jit: *mut c_void,
+    tpidr: Box<u64>,
+    tpidrro: Box<u64>,
+    stack_alloc: u64,
+    stack_top: u64,
+    slot: usize,
+    pub(crate) depth: u32,
+    /// The guest frame of the host call in progress (setjmp needs the
+    /// caller's callee-saved registers).
+    pub(crate) last_event: XlEvent,
+}
+
+thread_local! {
+    static CPU: CpuSlot = const { CpuSlot(Cell::new(core::ptr::null_mut())) };
+}
+
+struct CpuSlot(Cell<*mut Cpu>);
+
+impl Drop for CpuSlot {
+    fn drop(&mut self) {
+        let p = self.0.replace(core::ptr::null_mut());
+        if !p.is_null() {
+            // SAFETY: created by Box::into_raw in `current`, owned by this
+            // thread's slot only.
+            drop(unsafe { Box::from_raw(p) });
+        }
+    }
+}
+
+/// Whether precise faults are on (`ANDRUNA_XLATE_PRECISE=1`).
+fn precise_faults() -> bool {
+    static P: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *P.get_or_init(|| std::env::var("ANDRUNA_XLATE_PRECISE").is_ok_and(|v| v == "1"))
+}
+
+fn counter_frequency() -> u64 {
+    static F: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *F.get_or_init(|| {
+        let mut f = 0i64;
+        // SAFETY: writes the frequency into `f`.
+        let _ = unsafe { QueryPerformanceFrequency(&mut f) };
+        f.max(1) as u64
+    })
+}
+
+/// The calling thread's CPU, created on first use.
+pub fn current() -> &'static mut Cpu {
+    CPU.with(|s| {
+        let mut p = s.0.get();
+        if p.is_null() {
+            p = Box::into_raw(Cpu::new());
+            s.0.set(p);
+        }
+        // SAFETY: the CPU lives until the thread's slot is dropped; it is
+        // only used from this thread. Nested entries take it again, but
+        // the outer level does not touch it while the inner one runs.
+        unsafe { &mut *p }
+    })
+}
+
+impl Cpu {
+    fn new() -> Box<Cpu> {
+        let slot = registry::take_slot().expect("andruna-xlate: too many guest threads");
+        let size = stack_size();
+        let total = size + GUARD;
+        // SAFETY: a fresh private mapping, freed in Drop.
+        let base = unsafe {
+            VirtualAlloc(
+                None,
+                total as usize,
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_READWRITE,
+            )
+        };
+        assert!(
+            !base.is_null(),
+            "andruna-xlate: no memory for a guest stack"
+        );
+        let mut old = PAGE_PROTECTION_FLAGS(0);
+        // SAFETY: the guard at the bottom of the mapping above.
+        let _ = unsafe { VirtualProtect(base, GUARD as usize, PAGE_NOACCESS, &mut old) };
+        let mut cpu = Box::new(Cpu {
+            jit: core::ptr::null_mut(),
+            tpidr: Box::new(0),
+            tpidrro: Box::new(0),
+            stack_alloc: base as u64,
+            stack_top: base as u64 + total - STACK_TOP_PAD,
+            slot,
+            depth: 0,
+            last_event: XlEvent::default(),
+        });
+        let cb = ffi::XlCallbacks {
+            ctx: (&mut *cpu as *mut Cpu).cast(),
+            is_code: cb_is_code,
+            read: cb_read,
+            write: cb_write,
+            cmpxchg: cb_cmpxchg,
+            icache_invalidate: cb_icache,
+            counter: cb_counter,
+        };
+        let cfg = ffi::XlConfig {
+            processor_id: slot as u64,
+            cntfrq: counter_frequency() as u32,
+            code_cache_mb: code_cache_mb(),
+            tpidr_el0: &mut *cpu.tpidr,
+            tpidrro_el0: &*cpu.tpidrro,
+            precise_faults: u32::from(precise_faults()),
+            pad: 0,
+        };
+        // SAFETY: valid configuration and callbacks; the callback context
+        // (the boxed CPU) outlives the JIT, which Drop frees first.
+        cpu.jit = unsafe { ffi::xl_jit_new(&cfg, &cb) };
+        registry::add_jit(cpu.jit);
+        cpu
+    }
+
+    pub fn state(&self) -> XlState {
+        let mut s = XlState::default();
+        // SAFETY: a live JIT, not running.
+        unsafe { ffi::xl_jit_get_state(self.jit, &mut s) };
+        s
+    }
+
+    pub fn set_state(&mut self, s: &XlState) {
+        // SAFETY: a live JIT, not running.
+        unsafe { ffi::xl_jit_set_state(self.jit, s) };
+    }
+
+    pub fn reg(&self, i: u32) -> u64 {
+        // SAFETY: a live JIT; 31 is SP.
+        unsafe { ffi::xl_jit_get_reg(self.jit, i) }
+    }
+
+    pub fn set_reg(&mut self, i: u32, v: u64) {
+        // SAFETY: as above.
+        unsafe { ffi::xl_jit_set_reg(self.jit, i, v) }
+    }
+
+    pub fn pc(&self) -> u64 {
+        // SAFETY: a live JIT.
+        unsafe { ffi::xl_jit_get_pc(self.jit) }
+    }
+
+    pub fn call_regs(&self) -> XlCallRegs {
+        let mut c = XlCallRegs::default();
+        // SAFETY: a live JIT, not running.
+        unsafe { ffi::xl_jit_get_call(self.jit, &mut c) };
+        c
+    }
+
+    /// Returns from a host call: x0, x1, v0, v1 and the PC.
+    pub fn set_return(&mut self, r: &GuestRet, pc: u64) {
+        // SAFETY: a live JIT; the vectors are two words each.
+        unsafe { ffi::xl_jit_set_return(self.jit, r.x0, r.x1, r.v0.as_ptr(), r.v1.as_ptr(), pc) };
+    }
+
+    /// Calls the guest function at `target` with integer arguments `x`,
+    /// vector arguments `v` and stack arguments `stack`, and runs it to its
+    /// return.
+    pub fn call(
+        &mut self,
+        target: u64,
+        x: &[u64; 8],
+        v: &[[u64; 2]; 8],
+        stack: &[u64],
+    ) -> GuestRet {
+        let saved = (self.depth > 0).then(|| self.state());
+        let mut st = saved.unwrap_or_default();
+        let mut sp = match &saved {
+            // Below the interrupted guest frame (no red zone in AAPCS64,
+            // but signal frames may sit there).
+            Some(s) => s.sp.saturating_sub(128),
+            None => self.stack_top,
+        };
+        sp -= (stack.len() as u64 * 8 + 15) & !15;
+        sp &= !15;
+        for (i, w) in stack.iter().enumerate() {
+            // SAFETY: `sp` lies inside this thread's guest stack, below the
+            // live frames; the words fit (reserved above).
+            unsafe { ((sp + i as u64 * 8) as *mut u64).write(*w) };
+        }
+        assert!(
+            sp > self.stack_alloc + GUARD,
+            "andruna-xlate: guest stack exhausted by nested calls"
+        );
+        st.x[..8].copy_from_slice(x);
+        st.x[30] = intrinsics::return_address();
+        st.sp = sp;
+        st.pc = target;
+        for (i, r) in v.iter().enumerate() {
+            st.v[2 * i] = r[0];
+            st.v[2 * i + 1] = r[1];
+        }
+        if saved.is_none() {
+            st.fpcr = 0;
+            st.pstate = 0;
+        }
+        *self.tpidr = registry::thread_pointer();
+        self.set_state(&st);
+        self.depth += 1;
+        self.run();
+        self.depth -= 1;
+        let c = self.call_regs();
+        let ret = GuestRet {
+            x0: c.x[0],
+            x1: c.x[1],
+            v0: [c.v[0], c.v[1]],
+            v1: [c.v[2], c.v[3]],
+        };
+        if let Some(s) = saved {
+            self.set_state(&s);
+        }
+        ret
+    }
+
+    /// Runs until the guest returns to `intrinsics::return_address()`.
+    fn run(&mut self) {
+        loop {
+            let mut ev = XlEvent::default();
+            // SAFETY: a live JIT owned by this thread, not running.
+            let r = unsafe { ffi::xl_jit_run(self.jit, &mut ev) };
+            self.last_event = ev;
+            if r & ffi::HALT_FAULT != 0 {
+                signal::guest_fault(self, ev.fault_addr, ev.fault_write == 1);
+                continue;
+            }
+            if r & ffi::HALT_EXCEPTION != 0 {
+                signal::guest_exception(self, ev.exception_pc, ev.exception);
+                continue;
+            }
+            if r & ffi::HALT_SVC != 0 {
+                let site = self.pc().wrapping_sub(4);
+                if ev.svc == ffi::SVC_HOST_CALL {
+                    if site == intrinsics::return_address() {
+                        return;
+                    }
+                    if let Some(f) = intrinsics::at(site) {
+                        let c = self.call_regs();
+                        f(self, &c);
+                        continue;
+                    }
+                    self.host_call(site);
+                } else {
+                    crate::syscall::raw_svc(self, ev.svc);
+                }
+            }
+        }
+    }
+
+    /// Calls the host function `f` with the generic argument mapping:
+    /// x0-x5 to rdi..r9, x6, x7 and the guest's stack words to the stack,
+    /// v0-v7 to xmm0-xmm7; results from rax, rdx, xmm0, xmm1.
+    fn host_call(&mut self, f: u64) {
+        let c = self.call_regs();
+        if crate::overrides::run(self, f, &c) {
+            return;
+        }
+        let ret = self.call_host_with(f, &c);
+        self.set_return(&ret, c.lr);
+    }
+
+    /// The generic host call of `f` with the guest call registers `c`.
+    pub fn call_host_with(&mut self, f: u64, c: &XlCallRegs) -> GuestRet {
+        let mut words = [0u64; 2 + HOST_STACK_WORDS];
+        words[0] = c.x[6];
+        words[1] = c.x[7];
+        for (i, w) in words[2..].iter_mut().enumerate() {
+            let mut b = [0u8; 8];
+            if asm::load(c.sp + i as u64 * 8, &mut b) {
+                *w = u64::from_ne_bytes(b);
+            }
+        }
+        let mut xmm = [[0u64; 2]; 8];
+        for (i, r) in xmm.iter_mut().enumerate() {
+            *r = [c.v[2 * i], c.v[2 * i + 1]];
+        }
+        let mut hf = HostFrame {
+            func: f,
+            gpr: [c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5]],
+            nstack: words.len() as u64,
+            stack: words.as_ptr() as u64,
+            xmm,
+            ..HostFrame::default()
+        };
+        // SAFETY: guest code called `f`, which is not guest code: a host
+        // function with the System V convention, given the arguments of the
+        // guest call.
+        unsafe { asm::call_host(&mut hf) };
+        GuestRet {
+            x0: hf.rax,
+            x1: hf.rdx,
+            v0: hf.xmm0,
+            v1: hf.xmm1,
+        }
+    }
+}
+
+/// Calls host function `f` with System V integer arguments.
+pub fn call_host_ints(f: u64, args: &[u64]) -> u64 {
+    let mut hf = HostFrame {
+        func: f,
+        ..HostFrame::default()
+    };
+    for (i, a) in args.iter().take(6).enumerate() {
+        hf.gpr[i] = *a;
+    }
+    let extra: Vec<u64> = args.iter().skip(6).copied().collect();
+    hf.nstack = extra.len() as u64;
+    hf.stack = extra.as_ptr() as u64;
+    // SAFETY: the caller passes a host function taking these integer
+    // arguments.
+    unsafe { asm::call_host(&mut hf) };
+    hf.rax
+}
+
+impl Drop for Cpu {
+    fn drop(&mut self) {
+        registry::free_jit(self.jit);
+        // SAFETY: the guest stack mapping of this CPU, no longer used.
+        let _ = unsafe { VirtualFree(self.stack_alloc as *mut c_void, 0, MEM_RELEASE) };
+        registry::release_slot(self.slot);
+    }
+}
+
+/// The guest stack size: `ANDRUNA_XLATE_STACK_KB`, else the host thread's
+/// stack size (at least 1 MiB, at most 64 MiB).
+fn stack_size() -> u64 {
+    if let Some(kb) = std::env::var("ANDRUNA_XLATE_STACK_KB")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        return (kb * 1024).next_multiple_of(65536);
+    }
+    let (base, limit) = teb_stack();
+    base.saturating_sub(limit)
+        .clamp(1 << 20, 64 << 20)
+        .next_multiple_of(65536)
+}
+
+/// The TEB's stack base and the reservation's bottom.
+fn teb_stack() -> (u64, u64) {
+    let teb: u64;
+    // SAFETY: reads the TEB self pointer (gs:[0x30]) of this thread.
+    unsafe { core::arch::asm!("mov {}, gs:[0x30]", out(reg) teb, options(nostack, readonly)) };
+    // SAFETY: StackBase is at +8; DeallocationStack at +0x1478 in the
+    // x64 TEB of the calling thread.
+    unsafe {
+        (
+            ((teb + 8) as *const u64).read(),
+            ((teb + 0x1478) as *const u64).read(),
+        )
+    }
+}
+
+fn code_cache_mb() -> u32 {
+    std::env::var("ANDRUNA_XLATE_CODE_CACHE_MB")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(64)
+}
+
+// ---- callbacks from the JIT ----------------------------------------------
+
+unsafe extern "C" fn cb_is_code(_: *mut c_void, va: u64) -> bool {
+    registry::is_code(va)
+}
+
+unsafe extern "C" fn cb_read(_: *mut c_void, va: u64, out: *mut c_void, size: u32) -> bool {
+    // SAFETY: the JIT passes a buffer of `size` bytes.
+    let b = unsafe { core::slice::from_raw_parts_mut(out.cast::<u8>(), size as usize) };
+    asm::load(va, b)
+}
+
+unsafe extern "C" fn cb_write(_: *mut c_void, va: u64, input: *const c_void, size: u32) -> bool {
+    // SAFETY: the JIT passes a buffer of `size` bytes.
+    let b = unsafe { core::slice::from_raw_parts(input.cast::<u8>(), size as usize) };
+    asm::store(va, b)
+}
+
+unsafe extern "C" fn cb_cmpxchg(
+    _: *mut c_void,
+    va: u64,
+    expected: *const c_void,
+    desired: *const c_void,
+    size: u32,
+) -> i32 {
+    // SAFETY: the JIT passes two buffers of `size` bytes.
+    let (e, d) = unsafe {
+        (
+            core::slice::from_raw_parts(expected.cast::<u8>(), size as usize),
+            core::slice::from_raw_parts(desired.cast::<u8>(), size as usize),
+        )
+    };
+    asm::cmpxchg(va, e, d)
+}
+
+unsafe extern "C" fn cb_icache(_: *mut c_void, va: u64) {
+    if va == u64::MAX {
+        registry::invalidate_all(0, 0);
+    } else {
+        registry::invalidate_all(va & !63, 64);
+    }
+}
+
+unsafe extern "C" fn cb_counter(_: *mut c_void) -> u64 {
+    let mut c = 0i64;
+    // SAFETY: writes the counter into `c`.
+    let _ = unsafe { QueryPerformanceCounter(&mut c) };
+    c as u64
+}

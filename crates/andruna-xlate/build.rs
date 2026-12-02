@@ -1,0 +1,298 @@
+//! Builds the JIT library (dynarmic and `cpp/xlate_jit.cpp`) for x64
+//! Windows targets and links it (ADR 0118).
+//!
+//! dynarmic is fetched at the pinned commit, patched with
+//! `dynarmic/*.patch`, and built with CMake, Ninja and llvm-mingw's clang.
+//! The result is kept in a cache shared by every worktree of the
+//! repository (`out/xlate/<key>` of the main checkout, or
+//! `ANDRUNA_XLATE_CACHE`), keyed by the commit, the patches, the C++
+//! sources and the compiler, so it is built once per change, not once per
+//! target directory. Other targets build nothing: the crate is empty there.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant, SystemTime};
+
+/// The dynarmic repository and commit (0BSD; see THIRD_PARTY_NOTICES).
+const DYNARMIC_URL: &str = "https://github.com/lioncash/dynarmic.git";
+const DYNARMIC_COMMIT: &str = "a41c380246d3d9f9874f0f792d234dc0cc17c180";
+
+/// The static libraries of a build, in link order.
+const LIBS: &[(&str, &str)] = &[
+    ("", "andruna_xlate_jit"),
+    ("dynarmic/src/dynarmic", "dynarmic"),
+    ("dynarmic/externals/mcl/src", "mcl"),
+    ("dynarmic/externals/fmt", "fmt"),
+    ("dynarmic/externals/zydis", "Zydis"),
+    ("dynarmic/externals/zydis/zycore", "Zycore"),
+];
+
+fn main() {
+    let manifest = PathBuf::from(env("CARGO_MANIFEST_DIR"));
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=cpp");
+    println!("cargo:rerun-if-changed=dynarmic");
+    for v in [
+        "ANDRUNA_XLATE_CACHE",
+        "ANDRUNA_LLVM_MINGW",
+        "ANDRUNA_XLATE_JOBS",
+        "ANDRUNA_XLATE_SKIP",
+    ] {
+        println!("cargo:rerun-if-env-changed={v}");
+    }
+    println!("cargo::rustc-check-cfg=cfg(xlate_jit)");
+    let arch = env("CARGO_CFG_TARGET_ARCH");
+    let os = env("CARGO_CFG_TARGET_OS");
+    // Only the gnullvm targets (the shipped builds): the JIT library is
+    // built with llvm-mingw and its C++ runtime.
+    if arch != "x86_64" || os != "windows" || env("CARGO_CFG_TARGET_ENV") != "gnu" {
+        return;
+    }
+    if std::env::var_os("ANDRUNA_XLATE_SKIP").is_some() {
+        println!("cargo:warning=andruna-xlate: ANDRUNA_XLATE_SKIP set, arm64 translation disabled");
+        return;
+    }
+
+    let mingw = PathBuf::from(
+        std::env::var("ANDRUNA_LLVM_MINGW").unwrap_or_else(|_| r"C:\tools\llvm-mingw".into()),
+    );
+    let bin = mingw.join("bin");
+    let cxx = bin.join("x86_64-w64-mingw32-clang++.exe");
+    let cc = bin.join("x86_64-w64-mingw32-clang.exe");
+    let cmake = find_tool("cmake", &[r"C:\Program Files\CMake\bin\cmake.exe"]);
+    let compiler_version = Command::new(&cxx)
+        .arg("--version")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_else(|e| panic!("andruna-xlate: cannot run {}: {e}", cxx.display()));
+
+    // The cache key.
+    let mut key = Fnv::new();
+    key.add(DYNARMIC_URL.as_bytes());
+    key.add(DYNARMIC_COMMIT.as_bytes());
+    key.add(compiler_version.as_bytes());
+    let patches = sorted_files(&manifest.join("dynarmic"), "patch");
+    for p in &patches {
+        key.add(&fs::read(p).expect("read patch"));
+    }
+    for f in sorted_files(&manifest.join("cpp"), "") {
+        key.add(f.file_name().unwrap().to_string_lossy().as_bytes());
+        key.add(&fs::read(&f).expect("read cpp source"));
+    }
+    let key = format!("{:016x}", key.0);
+
+    let root = cache_root(&manifest);
+    let dir = root.join(&key);
+    let done = dir.join("done");
+    if !done.exists() {
+        fs::create_dir_all(&root).expect("create xlate cache");
+        let _lock = Lock::take(&root.join(format!("{key}.lock")), &done);
+        if !done.exists() {
+            build(
+                &dir,
+                &patches,
+                &manifest.join("cpp"),
+                &cmake,
+                &cc,
+                &cxx,
+                &bin,
+            );
+            fs::write(&done, b"ok").expect("write done marker");
+        }
+    }
+
+    let build_dir = dir.join("build");
+    for (sub, name) in LIBS {
+        println!(
+            "cargo:rustc-link-search=native={}",
+            build_dir.join(sub).display()
+        );
+        println!("cargo:rustc-link-lib=static={name}");
+    }
+    // The C++ runtime of llvm-mingw (libc++ with libc++abi), statically.
+    println!(
+        "cargo:rustc-link-search=native={}",
+        mingw.join("x86_64-w64-mingw32").join("lib").display()
+    );
+    println!("cargo:rustc-link-lib=static=c++");
+    println!("cargo:rustc-cfg=xlate_jit");
+}
+
+fn build(
+    dir: &Path,
+    patches: &[PathBuf],
+    cpp: &Path,
+    cmake: &Path,
+    cc: &Path,
+    cxx: &Path,
+    bin: &Path,
+) {
+    let src = dir.join("dynarmic-src");
+    if src.exists() {
+        let _ = fs::remove_dir_all(&src);
+    }
+    fs::create_dir_all(&src).expect("create source dir");
+    let git = |args: &[&str]| {
+        let st = Command::new("git")
+            .args(["-c", "core.autocrlf=false"])
+            .args(args)
+            .current_dir(&src)
+            .status()
+            .expect("andruna-xlate: git");
+        assert!(st.success(), "andruna-xlate: git {args:?} failed");
+    };
+    git(&["init", "-q"]);
+    git(&["fetch", "-q", "--depth", "1", DYNARMIC_URL, DYNARMIC_COMMIT]);
+    git(&["checkout", "-q", "FETCH_HEAD"]);
+    for p in patches {
+        git(&["apply", "--whitespace=nowarn", &p.display().to_string()]);
+    }
+
+    let build = dir.join("build");
+    let jobs = std::env::var("ANDRUNA_XLATE_JOBS").unwrap_or_else(|_| "2".into());
+    let path = format!(
+        "{};{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let st = Command::new(cmake)
+        .env("PATH", &path)
+        .arg("-S")
+        .arg(cpp)
+        .arg("-B")
+        .arg(&build)
+        .args(["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"])
+        .arg("-DCMAKE_POLICY_VERSION_MINIMUM=3.5")
+        .arg(format!("-DCMAKE_C_COMPILER={}", slash(cc)))
+        .arg(format!("-DCMAKE_CXX_COMPILER={}", slash(cxx)))
+        // fmt 10's compile-time format checks do not compile with current
+        // clang; the checks are diagnostics only.
+        .arg("-DCMAKE_CXX_FLAGS=-DFMT_CONSTEVAL=")
+        .arg(format!("-DDYNARMIC_SOURCE_DIR={}", slash(&src)))
+        .status()
+        .expect("andruna-xlate: cmake (install CMake and Ninja)");
+    assert!(st.success(), "andruna-xlate: cmake configure failed");
+    let st = Command::new(cmake)
+        .env("PATH", &path)
+        .arg("--build")
+        .arg(&build)
+        .args(["--target", "andruna_xlate_jit", "dynarmic", "-j", &jobs])
+        .status()
+        .expect("andruna-xlate: cmake --build");
+    assert!(st.success(), "andruna-xlate: JIT library build failed");
+}
+
+fn slash(p: &Path) -> String {
+    p.display().to_string().replace('\\', "/")
+}
+
+fn env(k: &str) -> String {
+    std::env::var(k).unwrap_or_default()
+}
+
+fn find_tool(name: &str, fallbacks: &[&str]) -> PathBuf {
+    if let Some(paths) = std::env::var_os("PATH") {
+        for d in std::env::split_paths(&paths) {
+            let p = d.join(format!("{name}.exe"));
+            if p.is_file() {
+                return p;
+            }
+        }
+    }
+    fallbacks
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
+/// `ANDRUNA_XLATE_CACHE`, else `out/xlate` of the main checkout (shared by
+/// its worktrees), else `out/xlate` of this workspace.
+fn cache_root(manifest: &Path) -> PathBuf {
+    if let Ok(p) = std::env::var("ANDRUNA_XLATE_CACHE") {
+        return PathBuf::from(p);
+    }
+    let common = Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .current_dir(manifest)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
+    if let Some(c) = common
+        && let Some(main) = c.parent()
+    {
+        return main.join("out").join("xlate");
+    }
+    manifest.join("..").join("..").join("out").join("xlate")
+}
+
+fn sorted_files(dir: &Path, ext: &str) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = fs::read_dir(dir)
+        .map(|r| r.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    v.retain(|p| p.is_file() && (ext.is_empty() || p.extension().is_some_and(|e| e == ext)));
+    v.sort();
+    v
+}
+
+struct Fnv(u64);
+
+impl Fnv {
+    fn new() -> Self {
+        Fnv(0xcbf2_9ce4_8422_2325)
+    }
+    fn add(&mut self, b: &[u8]) {
+        for &x in b.iter().chain(&[0xffu8]) {
+            self.0 ^= u64::from(x);
+            self.0 = self.0.wrapping_mul(0x100_0000_01b3);
+        }
+    }
+}
+
+/// A lock file: one build per key at a time across worktrees.
+struct Lock(PathBuf);
+
+impl Lock {
+    fn take(path: &Path, done: &Path) -> Lock {
+        let start = Instant::now();
+        loop {
+            if fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .is_ok()
+            {
+                return Lock(path.to_path_buf());
+            }
+            if done.exists() {
+                return Lock(PathBuf::new());
+            }
+            // A lock older than two hours is left over from a killed build.
+            let stale = fs::metadata(path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| SystemTime::now().duration_since(t).ok())
+                .is_some_and(|age| age > Duration::from_secs(7200));
+            if stale {
+                let _ = fs::remove_file(path);
+                continue;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(3 * 3600),
+                "andruna-xlate: waited too long for {}",
+                path.display()
+            );
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+}
