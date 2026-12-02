@@ -2,7 +2,7 @@
 
 What must be true before Andruna 0.1.0-alpha.1 is published as the first
 public alpha (roadmap phase 4, with what phases 5 and 6 brought). Each row
-has its status on main as of 2026-12-02 (main at `f9d6be7`) and a footnote
+has its status on main as of 2026-12-02 (main at `c88952d`) and a footnote
 with the evidence. The
 maintainer closes each phase and decides the release.
 
@@ -47,14 +47,25 @@ of the earlier summary (`2b48840`, `213432d`, `9f0040d`, `fe077da`,
   with personal data redacted, and issue forms in the repository
   (`ca1182a`); version 0.1.0-alpha.1 (R11).
 
-**The alpha's release candidate** is built from main `f9d6be7`. A first
-build from `c334066` was withdrawn: CI's rust (x64) job hung there, because
-sysd's location code waited on Windows' `RequestAccessAsync` and
-position requests without a time limit (it could hang sysd for users
-too); `f9d6be7` adds the limit (Rust only, no guest stage change), and its
-CI rust (x64) job passed. The candidate is signed, every binary checked
-(R1), its x64 payload smoke-tested with a private root (R5), and its
-numbers are in the release notes (R9). The user docs describe `f9d6be7`.
+- **Since `f9d6be7`:** background processes without console windows,
+  app data directories prepared and re-secured by sysd, the framework's
+  boot image extension inside the boot image view (`04a64c0`); the
+  compatibility scanner (`5c14232`); system features from the PC (ADR
+  0138); system services apps ask for by name, 17 of 18 answering
+  (`media_metrics` absent; ADR 0139); every public SDK class on the boot
+  class path except 197 documented absences, `org.apache.http.legacy`,
+  honest PdfRenderer and RTP failures, managed heap 256m/192m (`c88952d`,
+  ADR 0140).
+
+**The alpha's release candidate** is built from the final main `c88952d`
+once its guest farm run (46940084633) is green: signed, every binary
+checked (R1), its x64 payload smoke-tested with a private root and
+installed over an existing install (R5), its numbers in the release notes
+(R9). The `f9d6be7` candidate is superseded (console windows, the upgrade
+of app data directories, the unmapped extension; `04a64c0`). Known issues
+added for this main: about 1.1 to 1.4 GB of commit charge per app process
+(working set 200 to 500 MB; quality debt "Commit charge of the managed
+heap"), no PDF rendering, no `media_metrics`.
 
 ## Phase 2: headless framework and system server
 
@@ -95,15 +106,15 @@ numbers are in the release notes (R9). The user docs describe `f9d6be7`.
 
 | # | Item | Status | Evidence |
 | --- | --- | --- | --- |
-| R1 | Installer built from main at the release commit, both architectures, signed and timestamped; signer and timestamp verified | Done for the alpha's candidate from `f9d6be7`: `Andruna-0.1.0-alpha.1-setup-arm64-x64.exe`, 258.2 MiB, SHA-256 `74698B0F...4B17E3BD67`; 505 binaries checked, none unsigned. The `c334066` build is withdrawn | [^r1] |
+| R1 | Installer built from main at the release commit, both architectures, signed and timestamped; signer and timestamp verified | Pending: the candidate from `c88952d`, after its farm run. Superseded: `f9d6be7` (258.2 MiB, SHA-256 `74698B0F...4B17E3BD67`) | [^r1] |
 | R2 | Signing certificate Windows trusts (today a self-signed certificate: SmartScreen warns) | Decision | [^r2] |
 | R3 | SHA-256 of the installer published with the release | Not done (the user docs ask users to compare it) | [^r3] |
 | R4 | Symbol archives of the release build kept (not published in the installer) | Written for the alpha's candidate (x64 122.8 MiB, ARM64 119.0 MiB); to be kept with the release | [^r4] |
-| R5 | End-to-end test green on the release installer, x64 and ARM64 | Partial: the `f9d6be7` candidate's x64 payload with a private root opens Editor, Notally, 2048, Diary and Currency to their first frame, and `location_app` passes on `f9d6be7`; the larger runs (10 apps, 5 used end to end, 5 native apps) were on the withdrawn `c334066` build, which differs only in sysd's location time limit. The Installer workflow (end-to-end install on x64 and ARM64) is green for `c334066`; the NSIS installer was not run on this PC; ARM64 not run here | [^r5] |
+| R5 | End-to-end test green on the release installer, x64 and ARM64 | Pending for `c88952d`: x64 payload smoke test with a private root and an install over an existing one; superseded results for `f9d6be7` in the footnote | [^r5] |
 | R6 | Isolation stated honestly to users (04-security.md) | Done: user docs, Permissions and isolation, Privacy (network access and app keys) | [^r6] |
 | R7 | User docs in English and Hebrew, matching the product | Done for main at `f9d6be7` (location, Bluetooth, the map's OpenStreetMap connection in Privacy), without screenshots | [^r7] |
 | R8 | Screenshots in the user docs (01-product.md asks for them) | Not done | [^r8] |
-| R9 | Release notes | Draft with the candidate's numbers: [RELEASE_NOTES-0.1.0-alpha.1.md](RELEASE_NOTES-0.1.0-alpha.1.md) and [Hebrew](RELEASE_NOTES-0.1.0-alpha.1.he.md); the SHA-256 line is filled in at release | |
+| R9 | Release notes | Draft for `c88952d`: [RELEASE_NOTES-0.1.0-alpha.1.md](RELEASE_NOTES-0.1.0-alpha.1.md) and [Hebrew](RELEASE_NOTES-0.1.0-alpha.1.he.md); installer size and numbers to fill in from the candidate, the SHA-256 line at release | |
 | R10 | Third-party notices complete for everything in the installer (ART, ANGLE, ICU, the system root, .NET, Windows App SDK) | To verify against the staged files | [^r10] |
 | R11 | Version 0.1.0-alpha.1 in the product (installer name, About page, sysd) | Done | [^r11] |
 | R12 | Product name check (trademarks, domains) | Decision (open question 13) | [^r12] |
@@ -114,7 +125,7 @@ numbers are in the release notes (R9). The user docs describe `f9d6be7`.
 
 ## Open questions for the maintainer
 
-1. Release the candidate built from `f9d6be7` (R1)?
+1. Release the candidate built from `c88952d` (R1), once it is built and checked?
 2. Signing certificate for the public installer (R2).
 3. Issue tracker (R13): public issues on the repository, with the bug and
    enhancement labels the forms use.

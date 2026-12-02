@@ -2,7 +2,7 @@
 
 [עברית](../he/status.md) | [User guide](README.md)
 
-State of version 0.1.0-alpha.1, 2 December 2026 (main at `f9d6be7`). This
+State of version 0.1.0-alpha.1, 2 December 2026 (main at `c88952d`). This
 page is derived from the project's plan documents; each line names its
 source in a hidden comment. When a plan document changes, this page is
 updated with it.
@@ -172,6 +172,12 @@ ui/README.md "App page". Install progress: pkg.md. Updates: roadmap phase
 - **Tested machines.** x64 was tested on a development PC and on CI
   machines; ARM64 only on CI machines, not on a physical ARM64 PC. The
   app tests above ran on x64.
+- **Memory commit.** Each app process commits about 1.1 to 1.4 GB of
+  virtual memory while it uses 200 to 500 MB, so a PC with little RAM and
+  a small page file runs fewer apps at once
+  ([System requirements](requirements.md)).
+- **No PDF rendering inside apps** (`PdfRenderer`), and no
+  `media_metrics` service.
 - This guide has no screenshots yet.
 
 <!-- Start times: app-sweep.md "Wide sweep: 49 apps" (median 1.7 s, 1.0 to
