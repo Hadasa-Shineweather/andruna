@@ -60,6 +60,8 @@ const BY_NAME: &[(&str, Handler)] = &[
     ("signal", crate::signal::signal_override),
     ("bsd_signal", crate::signal::signal_override),
     ("syscall", crate::syscall::syscall_override),
+    ("dlsym", dlsym),
+    ("dlvsym", dlvsym),
     ("vsnprintf", crate::vararg::vsnprintf),
     ("vsprintf", crate::vararg::vsprintf),
     ("vfprintf", crate::vararg::vfprintf),
@@ -83,6 +85,8 @@ const BY_NAME: &[(&str, Handler)] = &[
 
 /// Host functions the translator calls itself.
 const CALLED: &[&str] = &[
+    "__loader_dlsym",
+    "__loader_dlvsym",
     "sigprocmask",
     "__tls_get_addr",
     "__errno",
@@ -137,6 +141,23 @@ fn forward(cpu: &mut Cpu, name: &str, c: &XlCallRegs) -> GuestRet {
 fn forward_ret(cpu: &mut Cpu, name: &str, c: &XlCallRegs) {
     let r = forward(cpu, name, c);
     cpu.set_return(&r, c.lr);
+}
+
+// ---- dlsym: the guest caller ----------------------------------------------
+//
+// bionic's `dlsym` passes its own return address as the caller, which for
+// a guest call is the translator's host-call trampoline. The loader needs
+// the guest caller (namespaces, RTLD_NEXT, and raw guest addresses instead
+// of entry stubs for guest callers).
+
+fn dlsym(cpu: &mut Cpu, c: &XlCallRegs) {
+    let r = crate::cpu::call_host_ints(host("__loader_dlsym"), &[c.x[0], c.x[1], c.lr]);
+    ret(cpu, c, r);
+}
+
+fn dlvsym(cpu: &mut Cpu, c: &XlCallRegs) {
+    let r = crate::cpu::call_host_ints(host("__loader_dlvsym"), &[c.x[0], c.x[1], c.x[2], c.lr]);
+    ret(cpu, c, r);
 }
 
 // ---- setjmp / longjmp ------------------------------------------------------

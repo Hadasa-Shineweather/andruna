@@ -20,6 +20,7 @@ dependencies = [
  "andruna-linker",
  "andruna-lx",
  "andruna-seqpacket",
+ "andruna-xlate",
 ]
 
 [[package]]

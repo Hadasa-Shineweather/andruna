@@ -120,3 +120,14 @@ fn loads_from_process_memory() {
     let v = Box::new(0x1122_3344_5566_7788u64);
     assert_eq!(call(ld, &[&*v as *const u64 as u64]), 0x1122_3344_5566_7788);
 }
+
+#[test]
+fn entry_stub_calls_guest_code_without_the_fault() {
+    let add = guest(&[0x8b010000, RET]);
+    let stub = andruna_xlate::entry_stub(add);
+    assert_ne!(stub, add);
+    assert_eq!(andruna_xlate::entry_stub(add), stub, "one stub per target");
+    // SAFETY: an entry stub with the System V convention.
+    let f: extern "sysv64" fn(u64, u64) -> u64 = unsafe { core::mem::transmute(stub as usize) };
+    assert_eq!(f(40, 2), 42);
+}

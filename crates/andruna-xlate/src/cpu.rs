@@ -303,7 +303,7 @@ impl Cpu {
     /// v0-v7 to xmm0-xmm7; results from rax, rdx, xmm0, xmm1.
     fn host_call(&mut self, f: u64) {
         let c = self.call_regs();
-        if crate::overrides::run(self, f, &c) {
+        if crate::overrides::run(self, f, &c) || crate::jni::run(self, f, &c) {
             return;
         }
         let ret = self.call_host_with(f, &c);

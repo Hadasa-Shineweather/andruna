@@ -78,15 +78,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   apps targeting API 34+ counts as granted when sysd granted it at
   install; there is no "Alarms and reminders" switch. Proper: a per-app
   switch in the manager. (ADR 0105)
-- **arm64 translation gaps** - JNI `Call*MethodV`/`NewObjectV` with an
-  arm64 `va_list` are passed unconverted; host functions with struct
+- **arm64 translation gaps** - host functions with struct
   arguments by value or HFA results, and calls with more than six integer
   and eight vector arguments interleaved on the stack, use the generic
   mapping; guest JIT code is seen only after `__clear_cache` (no
   `mprotect`/`mmap` tracking of PROT_EXEC); C++ exceptions and `longjmp`
   across x64 frames are not supported; arm64 `ucontext` registers are
   those of the block start unless `ANDRUNA_XLATE_PRECISE=1`. Proper:
-  method shorties from ART for V calls, a signature table for the rest,
+  a signature table for these functions,
   PROT_EXEC tracking, precise faults by default. (ADR 0118, p5-arm64-xlate)
 
 ## Performance
@@ -101,9 +100,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   runs; no optimisation done yet.
 - **arm64 translation speed** - JIT only (dynarmic): about 6x native x64
   time on the compute benchmark (hash 2x, insertion sort 5x, Mandelbrot
-  10x); every x64 call into arm64 code costs an exception dispatch. Proper:
-  ahead-of-time translation in the background from the cached entry lists,
-  entry stubs for `dlsym`/`RegisterNatives` results. (ADR 0118)
+  10x); a JNI call into arm64 code costs about 300 ns, other x64 calls
+  into it (callbacks) an exception dispatch (2.7 us). Proper: ahead-of-time
+  translation in the background from the cached entry lists; stubs for
+  callbacks passed to host functions. (ADR 0118)
 
 ## Product
 

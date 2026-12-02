@@ -6,7 +6,7 @@
 Many apps ship native libraries only for arm64-v8a. On an x64 PC they must
 run without an arm64 build of Android's system libraries: the process is
 an x64 process running x64 ART and x64 bionic (ADR 0013), and the spec
-(03-components, "andruna-xlat") asks that system libraries are never
+(03-components, "andruna-xlate") asks that system libraries are never
 translated, that a JIT (dynarmic, 0BSD) covers code not translated ahead
 of time, and that translations are cached and shared.
 
@@ -38,13 +38,21 @@ of time, and that translations are cached and shared.
   the `printf` family: variadic calls are read as an AAPCS64 `va_list` and
   passed to the host's `v` function with an x86_64 `va_list` built from
   the format string; `va_list` functions are converted the same way.
+  JNI's `NewObjectV`, `Call<Type>MethodV` and the nonvirtual and static
+  variants (which every C++ `env->Call...Method(...)` reaches) are
+  recognized by their place in the `JNIEnv` table and called as their `A`
+  variants with a `jvalue` array, typed by reflection once per method ID.
+  `dlsym` from guest code passes the guest caller.
 - **Entries from x64.** x64 code calling guest code (initializers,
   `JNI_OnLoad`, native methods, callbacks such as `qsort` comparators,
   thread start routines, IFUNC resolvers) faults on the non-executable
   page. The loader's first vectored exception handler asks the translator
   first, which redirects the thread to an entry stub with the System V
   arguments untouched; the guest function runs in the JIT and returns
-  through a reserved address. Calls nest in both directions.
+  through a reserved address. Calls nest in both directions. Callers that
+  get a guest function from `dlsym` (from x64 code) or from
+  `RegisterNatives` (from guest code) get an entry stub instead, which
+  enters the same way without the fault.
 - **Signals.** A fault in a guest load or store stops the JIT. With a guest
   handler, a kernel-style frame (arm64 `siginfo`, `ucontext` with the
   general and FP/SIMD registers) is built on the guest stack and the
@@ -72,11 +80,11 @@ of time, and that translations are cached and shared.
 ## Consequences
 - An arm64-only library loads and runs in an x64 app process with no
   change to ART or bionic; the boundary needs no generated thunks.
-- Calls into guest code from x64 cost an exception dispatch each (a few
-  microseconds). Hot JNI native methods and callbacks need entry stubs
-  (by `dlsym` and `RegisterNatives`) later.
-- Not covered yet: JNI `Call*MethodV`/`NewObjectV` with an arm64
-  `va_list` (needs the method's signature), struct-by-value and
+- A JNI call from Java into translated code costs about 300 ns through an
+  entry stub (2.7 us through the execute fault, which other function
+  pointers, such as callbacks passed to libc, still take); measured on ART
+  in `crates/andruna-app/tests/xlate_art.rs`.
+- Not covered yet: struct-by-value and
   HFA-returning host functions, functions with more than six integer and
   eight vector arguments mixed on the stack, guest JITs (code written at
   run time is translated only after `__clear_cache`), C++ exceptions

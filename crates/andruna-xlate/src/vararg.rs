@@ -12,7 +12,7 @@ use crate::ffi::XlCallRegs;
 use crate::overrides::host;
 
 /// An AAPCS64 `va_list` being read.
-struct ArmList {
+pub(crate) struct ArmList {
     stack: u64,
     gr_top: u64,
     vr_top: u64,
@@ -21,7 +21,7 @@ struct ArmList {
 }
 
 impl ArmList {
-    fn read(p: u64) -> ArmList {
+    pub(crate) fn read(p: u64) -> ArmList {
         // SAFETY: the guest passes a pointer to its va_list (32 bytes).
         let w = unsafe { (p as *const [u64; 4]).read_unaligned() };
         ArmList {
@@ -33,7 +33,7 @@ impl ArmList {
         }
     }
 
-    fn next_int(&mut self) -> u64 {
+    pub(crate) fn next_int(&mut self) -> u64 {
         let a = if self.gr_offs < 0 {
             let a = self.gr_top.wrapping_add_signed(i64::from(self.gr_offs));
             self.gr_offs += 8;
@@ -47,7 +47,7 @@ impl ArmList {
         unsafe { (a as *const u64).read_unaligned() }
     }
 
-    fn next_double(&mut self) -> u64 {
+    pub(crate) fn next_double(&mut self) -> u64 {
         let a = if self.vr_offs < 0 {
             let a = self.vr_top.wrapping_add_signed(i64::from(self.vr_offs));
             self.vr_offs += 16;

@@ -27,6 +27,8 @@ andruna-lx = { path = "../andruna-lx" }
 andruna-binder = { path = "../andruna-binder" }
 # The app's end of an InputChannel pipe (the framework input test).
 andruna-seqpacket = { path = "../andruna-seqpacket" }
+# Whether arm64 translation is in the build (tests/xlate_art.rs).
+andruna-xlate = { path = "../andruna-xlate" }
 
 [lints]
 workspace = true

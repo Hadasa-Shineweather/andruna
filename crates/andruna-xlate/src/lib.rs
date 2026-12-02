@@ -35,11 +35,15 @@ mod ffi;
 #[cfg(xlate_jit)]
 mod intrinsics;
 #[cfg(xlate_jit)]
+mod jni;
+#[cfg(xlate_jit)]
 mod overrides;
 #[cfg(xlate_jit)]
 mod registry;
 #[cfg(xlate_jit)]
 mod signal;
+#[cfg(xlate_jit)]
+mod stubs;
 #[cfg(xlate_jit)]
 mod syscall;
 #[cfg(xlate_jit)]
@@ -153,6 +157,20 @@ pub fn register_code(start: u64, end: u64, name: &str) {
     registry::register_code(start, end, name);
     #[cfg(not(xlate_jit))]
     let _ = (start, end, name);
+}
+
+/// An x64-callable entry for guest function `target`: a stub that enters
+/// the translator without the execute fault. `target` itself when it is
+/// not guest code.
+pub fn entry_stub(target: u64) -> u64 {
+    #[cfg(xlate_jit)]
+    {
+        stubs::entry_stub(target)
+    }
+    #[cfg(not(xlate_jit))]
+    {
+        target
+    }
 }
 
 /// True when `addr` lies in guest arm64 code.
