@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest something Andruna should do, or an app it should run.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the suggestion. **Diagnostics > Suggest a feature** in the Andruna app opens this form with your Andruna and Windows versions filled in.
+
+        Before you write, check [What works and what does not yet](https://github.com/abaye123/andruna/blob/main/docs/user/en/status.md): many missing features are already planned.
+  - type: textarea
+    id: what
+    attributes:
+      label: What would you like Andruna to do?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: The app or task it is for, and how you work around it today.
+  - type: input
+    id: version
+    attributes:
+      label: Andruna version
+      description: Settings > About in the Andruna app.
+      placeholder: 0.1.0-alpha.1

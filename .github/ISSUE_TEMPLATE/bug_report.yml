@@ -1,0 +1,47 @@
+name: Problem report
+description: Something does not work in Andruna or in an Android app running on it.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a problem. The quickest way is **Diagnostics > Report a problem** in the Andruna app (or **Report a problem** on a crash dialog): it fills in this form and saves a problem report (.zip) you can attach here. Personal data (your user name, PC name, e-mail addresses, profile folders) is removed from it.
+
+        Issues are public. Do not paste passwords, keys or app data.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you saw, and the app involved (name and package, for example `org.example.app`).
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Tap ...
+        3. ...
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+  - type: input
+    id: version
+    attributes:
+      label: Andruna version
+      description: Settings > About in the Andruna app.
+      placeholder: 0.1.0-alpha.1
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version and processor
+      placeholder: Windows 11 24H2 (26100), x64
+  - type: textarea
+    id: report
+    attributes:
+      label: Problem report and logs
+      description: Drag the problem report (.zip) here, or paste a short log excerpt.

@@ -85,7 +85,8 @@ internal sealed class CrashWindow : Window
         reportButton.Click += (_, _) =>
         {
             session?.Finish(DialogChoice.CrashReport);
-            App.Instance?.Show(new LaunchRequest("diagnostics", report.Package));
+            // The diagnostics page opens the report for this crash.
+            App.Instance?.Show(new LaunchRequest("diagnostics", report.Package) { CrashSummary = $"{report.Title}\n{report.Reason}" });
             Close();
         };
         var close = new Button { Content = Loc.Get("CrashClose") };
