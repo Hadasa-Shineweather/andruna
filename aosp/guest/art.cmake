@@ -137,6 +137,13 @@ target_link_libraries(ssl_so PRIVATE crypto_so)
 art_so(javacrypto_so libjavacrypto.so libjavacrypto)
 target_link_libraries(javacrypto_so PRIVATE ssl_so crypto_so log_so)
 
+# libz.so: zlib as Android ships it to apps, one of the public libraries of
+# their linker namespaces (ADR 0112), with zlib's symbol versions. The
+# runtime's own libraries keep their static copies, as Soong links them.
+art_so(z_so libz.so libz)
+target_link_options(z_so PRIVATE
+  "-Wl,--version-script,${AOSP}/external/zlib/libz.map.txt" -Wl,--undefined-version)
+
 # Everything the stage produces, in one directory (what andruna-app mounts
 # as the ART module's library directory).
 set(ART_OUT "${CMAKE_BINARY_DIR}/out")
@@ -150,8 +157,9 @@ add_custom_target(art_install ALL
     $<TARGET_FILE:androidio_so> $<TARGET_FILE:javacore_so>
     $<TARGET_FILE:openjdkjvm_so> $<TARGET_FILE:openjdk_so> $<TARGET_FILE:unwindstack_so>
     $<TARGET_FILE:crypto_so> $<TARGET_FILE:ssl_so> $<TARGET_FILE:javacrypto_so>
+    $<TARGET_FILE:z_so>
     "${ART_OUT}"
   DEPENDS log_so base_so nativehelper_so sigchain_so art_so dalvikvm dex2oat
     icuuc_so icui18n_so icu_so icu_jni_so expat_so androidio_so javacore_so
-    openjdkjvm_so openjdk_so unwindstack_so crypto_so ssl_so javacrypto_so
+    openjdkjvm_so openjdk_so unwindstack_so crypto_so ssl_so javacrypto_so z_so
   VERBATIM)
