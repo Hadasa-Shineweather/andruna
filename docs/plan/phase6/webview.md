@@ -50,6 +50,32 @@ window, the Java provider) and
 Machine: Intel Core Ultra 7 258V, Windows 11 build 26300, WebView2
 runtime 158.0.4370.45, debug builds.
 
+**Passing run** (farm run 46779482529 of this branch for gles, hwui,
+input, framework-java and boot-image; debug builds): every step of
+`webview_activity.rs` passes, start to the first page finished 2762 ms;
+the screenshot shows the header and, below it, the page (the asset's
+style, the interface's answer), and after the window grew by 200 x 150 px
+the page fills the larger window. The input step (a real click and keys)
+needs the task window in the foreground: on this shared desktop it
+reported itself skipped, so typing into a page is not verified by a test
+yet. Keys posted to WebView2's window without the foreground do not reach
+the page.
+
+Staging note: `stage-dev` installed the framework natives stage of
+another branch's run with the same key, whose ART root copy of
+framework.jar lacks patch 0008 (the framework stage stages the jars of
+its own framework-java dependency, which its key does not cover); the
+passing run used `out/framework/*.jar` of this branch's framework-java
+stage copied into the ART root.
+
+**Diary** (`cargo xtask app-sweep --app org.billthefarmer.diary --stage
+interact`, release builds): before, onCreate failed in
+`WebViewFactory.getProvider` (no WebView); now every step is reached
+(onResume 5374 ms, first frame, survived, typed), and the app's WebView2
+environment runs with its profile in
+`data\org.billthefarmer.diary\webview2`. The sweep takes no screenshot,
+so Diary's Markdown view itself was not checked by eye.
+
 The end-to-end test, first run on main's framework at 34da382 with the
 patched framework.jar built locally: every callback arrived in order
 (started, title, console `page ready 2 @14`, `greet WebView 2` on the
