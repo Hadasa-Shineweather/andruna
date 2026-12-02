@@ -202,10 +202,6 @@ they ship.
 - Khronos EGL and OpenGL ES headers, libui, libgui, nativewindow and
   nativebase headers - platform/frameworks/native - Apache-2.0 (Khronos
   headers: Apache-2.0 or MIT, file headers) - NOTICE
-- OpenSL ES headers and interface ID table (libOpenSLES.so) -
-  platform/frameworks/wilhelm - Apache-2.0; the Khronos headers and
-  OpenSLES_IID.cpp under the Khronos MIT-style license in their file
-  headers - include/SLES/NOTICE, file headers
 - libutils (RefBase, String8, Looper, Threads), libvndksupport -
   platform/system/core - Apache-2.0 - libutils/NOTICE, file headers
 - Android framework (framework.jar, framework-location.jar,

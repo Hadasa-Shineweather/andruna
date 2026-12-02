@@ -39,15 +39,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Sensors** - the NDK sensor manager reports no sensors until phase 6
   reads the PC's (the Java SensorManager is unchanged). (p5-native-libs,
   ADR 0113)
-- **Missing public libraries** - libjnigraphics, libmediandk, libaaudio,
+- **frameworks/wilhelm still fetched** - the framework stage still lists
+  frameworks/wilhelm (aosp/aosp.lock, xtask/src/farm.rs), which only the
+  dropped OpenSL ES stub used; libOpenSLES.so is now media/opensles.cpp
+  (ADR 0114) and nothing from wilhelm ships. Proper: drop the project from
+  both with the next change to the framework stage's key (removing it
+  alone rebuilds the stage on the farm). (p5-native-libs)
+- **Missing public libraries** - libjnigraphics, libmediandk,
   libvulkan, libsync and libamidi are not shipped; an app that needs one
-  fails to load with "library not found". libOpenSLES.so loads but has no
-  audio engine (slCreateEngine fails). Proper: libjnigraphics on libhwui
+  fails to load with "library not found". Proper: libjnigraphics on libhwui
   (hwui stage: AOSP's bitmap.cpp links against libhwui's ABitmap API as
   is; collecting it means adding it to build_guest.py's HWUI_LIBRARIES,
   which is in the sysroot stage's key and rebuilds every stage, so it waits
-  for the next change there); libOpenSLES and libaaudio on WASAPI and libmediandk on
-  Media Foundation (phase 6). libstdc++.so needs libc++.so.1 (the guest
+  for the next change there); libmediandk on Media Foundation (phase 6). libstdc++.so needs libc++.so.1 (the guest
   link default); bionic's needs only libc. (p5-native-libs, ADR 0112,
   ADR 0113)
 - **Keystore operations of a dead app** - the system server's keystore
