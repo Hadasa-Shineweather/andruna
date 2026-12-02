@@ -217,19 +217,46 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
 mod tests {
     use super::*;
 
+    /// The apps of the first sweep, which have scripts (the wide sweep's
+    /// apps, ADR 0125, do not yet). Diary has none yet, and AnDraw's task
+    /// needs a picked image (see above).
+    const SCRIPTED: [&str; 12] = [
+        "org.billthefarmer.editor",
+        "com.omgodse.notally",
+        "org.woheller69.arity",
+        "com.bytehamster.flowitgame",
+        "org.secuso.privacyfriendly2048",
+        "org.catrobat.paintroid",
+        "de.szalkowski.activitylauncher",
+        "com.github.muellerma.coffee",
+        "be.digitalia.fosdem",
+        "org.billthefarmer.currency",
+        "omegacentauri.mobi.simplestopwatch",
+        "com.rama.teyin",
+    ];
+
     #[test]
-    fn every_app_with_a_launcher_has_a_script() {
+    fn the_first_sweep_apps_have_scripts_of_listed_apps() {
         let m = crate::app_sweep::Manifest::load(
             &crate::util::repo_root().join(crate::app_sweep::APPS_FILE),
         )
         .unwrap();
+        for p in SCRIPTED {
+            assert!(
+                m.apps.iter().any(|a| a.package == p),
+                "{p} is not in the list"
+            );
+            assert!(script(p).is_some(), "{p} has no script");
+        }
+        // No script for an app that is not in the list.
         for a in &m.apps {
-            if a.package == "org.billthefarmer.diary" || a.package == "se.constructions.andraw" {
-                // Diary: no WebView yet, the app does not start. AnDraw:
-                // its task needs a picked image (see above).
-                continue;
+            if script(&a.package).is_some() {
+                assert!(
+                    SCRIPTED.contains(&a.package.as_str()),
+                    "{} is not in SCRIPTED",
+                    a.package
+                );
             }
-            assert!(script(&a.package).is_some(), "{} has no script", a.package);
         }
     }
 }
