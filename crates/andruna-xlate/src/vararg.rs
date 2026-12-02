@@ -21,6 +21,18 @@ pub(crate) struct ArmList {
 }
 
 impl ArmList {
+    /// The variadic arguments of a call whose first `named` integer
+    /// arguments are named: what `va_start` in the callee would give.
+    pub(crate) fn from_regs(c: &XlCallRegs, named: usize) -> ArmList {
+        ArmList {
+            stack: c.sp,
+            gr_top: c.x.as_ptr() as u64 + 64,
+            vr_top: c.v.as_ptr() as u64 + 128,
+            gr_offs: -(((8 - named.min(8)) * 8) as i32),
+            vr_offs: -128,
+        }
+    }
+
     pub(crate) fn read(p: u64) -> ArmList {
         // SAFETY: the guest passes a pointer to its va_list (32 bytes).
         let w = unsafe { (p as *const [u64; 4]).read_unaligned() };

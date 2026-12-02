@@ -39,12 +39,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Sensors** - the NDK sensor manager reports no sensors until phase 6
   reads the PC's (the Java SensorManager is unchanged). (p5-native-libs,
   ADR 0113)
-- **frameworks/wilhelm still fetched** - the framework stage still lists
-  frameworks/wilhelm (aosp/aosp.lock, xtask/src/farm.rs), which only the
-  dropped OpenSL ES stub used; libOpenSLES.so is now media/opensles.cpp
-  (ADR 0114) and nothing from wilhelm ships. Proper: drop the project from
-  both with the next change to the framework stage's key (removing it
-  alone rebuilds the stage on the farm). (p5-native-libs)
 - **Missing public libraries** - libjnigraphics, libmediandk,
   libvulkan, libsync and libamidi are not shipped; an app that needs one
   fails to load with "library not found". Proper: libjnigraphics on libhwui
@@ -54,6 +48,29 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   for the next change there); libmediandk on Media Foundation (phase 6). libstdc++.so needs libc++.so.1 (the guest
   link default); bionic's needs only libc. (p5-native-libs, ADR 0112,
   ADR 0113)
+- **Started services and activity stacks** - an app may start, stop and
+  `stopSelf` only its own services in its running process, and
+  `startActivities` starts only its own activities: the top one is
+  launched, the lower ones are created on the way back, and of the flags
+  only `FLAG_ACTIVITY_CLEAR_TASK` on the first intent is honored.
+  Proper: one activity and service model for all packages, which starts
+  processes for services and keeps real tasks with their flags (launch
+  modes, `CLEAR_TOP`, `REORDER_TO_FRONT`). (p3-app-scripts, ADR 0122)
+
+- **Synthetic input for test instances** - the app sweep's `InjectTouch`
+  and `DumpViews` requests are answered only by a sysd started with
+  `--root`, and `DumpViews` lists the views of ViewDebug's dump, read
+  through a file in `/data/system`. Proper: an instrumentation-grade test
+  channel (accessibility tree or UiAutomation) with its own permission,
+  shared by the sweep and the end-to-end tests. (p3-app-scripts)
+- **Trusted roots and compat overrides** - apps get Windows' trusted roots
+  as written when sysd started its first app (a root added later reaches
+  apps after sysd restarts); CA certificates added inside Android
+  (KeyChain) and per-app compatibility change overrides (`platform_compat`)
+  are not supported. Proper: refresh the store when Windows' root store
+  changes (a registry or store change notification); implement KeyChain's
+  user store and `platform_compat`. (ADR 0127)
+
 - **Keystore operations of a dead app** - the system server's keystore
   service aborts an app's unfinished operation when its operation object
   is garbage collected (after the app's process dies and Binder drops the
@@ -190,9 +207,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   install; there is no "Alarms and reminders" switch. Proper: a per-app
   switch in the manager. (ADR 0105)
 - **arm64 translation gaps** - host functions with struct
-  arguments by value or HFA results, and calls with more than six integer
-  and eight vector arguments interleaved on the stack, use the generic
-  mapping; guest JIT code is seen only after `__clear_cache` (no
+  arguments by value or HFA results, and non-JNI, non-printf calls with
+  more than six integer and eight vector arguments interleaved on the
+  stack, use the generic mapping (none found in the NDK's system
+  interfaces); guest JIT code is seen only after `__clear_cache` (no
   `mprotect`/`mmap` tracking of PROT_EXEC); C++ exceptions and `longjmp`
   across x64 frames are not supported; arm64 `ucontext` registers are
   those of the block start unless `ANDRUNA_XLATE_PRECISE=1`. Proper:
@@ -282,10 +300,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   runs; no optimisation done yet.
 - **arm64 translation speed** - JIT only (dynarmic): about 6x native x64
   time on the compute benchmark (hash 2x, insertion sort 5x, Mandelbrot
-  10x); a JNI call into arm64 code costs about 300 ns, other x64 calls
-  into it (callbacks) an exception dispatch (2.7 us). Proper: ahead-of-time
-  translation in the background from the cached entry lists; stubs for
-  callbacks passed to host functions. (ADR 0118)
+  10x); a JNI call into arm64 code costs about 300 ns, a callback whose
+  address is not a known function start an exception dispatch (2.7 us).
+  Blocks are translated ahead from the cache in the background, but the
+  translation is redone each run (dynarmic's code cannot be saved).
+  Proper: saved ahead-of-time code (an own translator), in the spec's
+  background worker process. (ADR 0118 and its amendment)
 
 ## Product
 
@@ -305,6 +325,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   runs is overwritten by the next move of its window. (ADR 0109)
 - **Letterbox input** - pointer input over the backdrop of a letterboxed
   window (ADR 0110) is not filtered out; not tested.
+- **Absent device features** (ADR 0125) - `location` reports location
+  off with no providers until Windows' location service is connected;
+  `appwidget` has no widget host; `search` indexes no searchable
+  activities; `launcherapps` keeps change listeners but never calls them;
+  wake locks of `power` do not keep Windows from sleeping (ADR 0123
+  replaces the power and thermal services).
 
 ## Tests and CI
 

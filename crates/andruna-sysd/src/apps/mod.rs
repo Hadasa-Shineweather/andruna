@@ -718,7 +718,11 @@ fn spawn_output(
                         .unwrap_or_else(|e| e.into_inner())
                         .push(text);
                 }
-                if logged < MAX_LOGGED_LINES {
+                // View dumps of the test automation are data, not log lines.
+                let bulk = text.starts_with("@andruna views ");
+                if bulk {
+                    // Not logged.
+                } else if logged < MAX_LOGGED_LINES {
                     logged += 1;
                     info!(
                         "app_output",
