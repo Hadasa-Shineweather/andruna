@@ -1,0 +1,1508 @@
+//! The WebView2 thread: one environment per process, one controller per
+//! `android.webkit.WebView`, each in a host window of its own.
+//!
+//! Everything here runs on one single-threaded apartment thread with a
+//! message loop, as WebView2 requires. Commands arrive through
+//! [`crate::host::Host::send`] and a wake-up message; WebView2's events
+//! become events for the Java side. Nothing on this thread waits for the
+//! Java side: answers (resources, JavaScript interface results) come back
+//! as commands and complete a deferral.
+//!
+//! A host window starts as a hidden popup of this process. The adopter
+//! (sysd's compositor, over the window channel) makes it a child of the
+//! app's task window, where the view's frame puts it; the adoption runs
+//! on a helper thread while this thread keeps pumping messages, because
+//! reparenting sends messages to this thread's window.
+//!
+//! This module is the FFI wrapper of the crate: every `unsafe` block is a
+//! COM or Win32 call with arguments that live across the call.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Condvar, Mutex};
+
+use serde_json::{Value, json};
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::*;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, IStream};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+};
+use windows::Win32::UI::Shell::SHCreateMemStream;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
+
+use crate::host::Shared;
+use crate::proto::{self, Bounds, Command, Settings};
+use crate::url;
+
+const WM_WAKE: u32 = WM_APP + 1;
+const WM_ADOPTED: u32 = WM_APP + 2;
+const CLASS: PCWSTR = w!("Andruna.WebView");
+const WAKE_CLASS: PCWSTR = w!("Andruna.WebView.Wake");
+/// The hidden view that holds the cookie manager before any WebView exists.
+const COOKIE_VIEW: u32 = u32::MAX;
+
+fn log(args: std::fmt::Arguments<'_>) {
+    eprintln!("[andruna-webview] {args}");
+}
+
+/// Posts the wake-up message to the UI thread's message window.
+pub(crate) fn wake(hwnd: isize) {
+    if hwnd != 0 {
+        // SAFETY: posting to a window handle; a stale handle fails.
+        let _ = unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), WM_WAKE, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+#[derive(PartialEq)]
+enum EnvState {
+    None,
+    Creating,
+    Ready,
+    Failed(String),
+}
+
+struct View {
+    hwnd: HWND,
+    controller: Option<ICoreWebView2Controller>,
+    webview: Option<ICoreWebView2>,
+    bounds: Bounds,
+    settings: Settings,
+    ask_override: bool,
+    /// The next navigation was started by the app (loadUrl and the like):
+    /// not offered to `shouldOverrideUrlLoading`.
+    own_next: bool,
+    /// Documents of `loadDataWithBaseURL`, by browser URL.
+    docs: HashMap<String, (String, Vec<u8>)>,
+    /// Script ids of JavaScript interfaces, by object name.
+    interfaces: HashMap<String, Option<String>>,
+    /// Commands waiting for the controller.
+    queued: Vec<(Command, Vec<u8>)>,
+}
+
+struct Ui {
+    shared: Arc<Shared>,
+    env: Option<ICoreWebView2Environment>,
+    env_state: EnvState,
+    language: Option<String>,
+    /// Commands waiting for the environment.
+    waiting: Vec<(Command, Vec<u8>)>,
+    views: HashMap<u32, View>,
+    /// Intercepted requests the Java side answers, by token.
+    requests: HashMap<
+        u64,
+        (
+            ICoreWebView2WebResourceRequestedEventArgs,
+            ICoreWebView2Deferral,
+        ),
+    >,
+    /// Cookie commands waiting for a cookie manager.
+    cookie_waiting: Vec<Command>,
+    next_token: u64,
+}
+
+thread_local! {
+    static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with the UI state; `None` when it is in use (re-entered from
+/// a WebView2 callback) or gone.
+fn with_ui<T>(f: impl FnOnce(&mut Ui) -> T) -> Option<T> {
+    UI.with(|u| match u.try_borrow_mut() {
+        Ok(mut g) => g.as_mut().map(f),
+        Err(_) => {
+            log(format_args!("UI state re-entered; call dropped"));
+            None
+        }
+    })
+}
+
+fn emit(event: &str, fields: Value) {
+    with_ui(|ui| ui.shared.emit(proto::event(event, fields)));
+}
+
+fn hs(s: &str) -> HSTRING {
+    HSTRING::from(s)
+}
+
+/// Takes a WebView2 string (CoTaskMem) and frees it.
+fn take_pwstr(p: PWSTR) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    // SAFETY: WebView2 returned a NUL-terminated string allocated with
+    // CoTaskMemAlloc; it is read once and freed.
+    unsafe {
+        let s = p.to_string().unwrap_or_default();
+        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+        s
+    }
+}
+
+macro_rules! get_str {
+    ($obj:expr, $method:ident) => {{
+        let mut p = PWSTR::null();
+        // SAFETY: an out pointer for a WebView2 string.
+        #[allow(unused_unsafe)]
+        let _ = unsafe { $obj.$method(&mut p) };
+        take_pwstr(p)
+    }};
+}
+
+extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_WAKE => {
+            drain();
+            LRESULT(0)
+        }
+        WM_ADOPTED => {
+            adopted(wp.0 as u32, lp.0 != 0);
+            LRESULT(0)
+        }
+        // A host window gets focus from a click: give it to the WebView.
+        WM_SETFOCUS => {
+            let c = with_ui(|ui| {
+                ui.views
+                    .values()
+                    .find(|v| v.hwnd == h)
+                    .and_then(|v| v.controller.clone())
+            })
+            .flatten();
+            if let Some(c) = c {
+                // SAFETY: a COM call on this thread.
+                let _ = unsafe { c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+            }
+            LRESULT(0)
+        }
+        // SAFETY: forwarding the message as received.
+        _ => unsafe { DefWindowProcW(h, msg, wp, lp) },
+    }
+}
+
+fn register_classes() -> windows::core::Result<()> {
+    // SAFETY: class registration with static strings and this module's
+    // window procedure; registering twice fails harmlessly.
+    unsafe {
+        let inst = GetModuleHandleW(None)?;
+        for class in [CLASS, WAKE_CLASS] {
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(wndproc),
+                hInstance: inst.into(),
+                lpszClassName: class,
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                ..Default::default()
+            };
+            RegisterClassW(&wc);
+        }
+    }
+    Ok(())
+}
+
+/// The UI thread's body.
+pub(crate) fn run(shared: Arc<Shared>, started: Arc<(Mutex<bool>, Condvar)>) {
+    let signal = || {
+        let (m, c) = &*started;
+        *m.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        c.notify_all();
+    };
+    // SAFETY: thread setup calls without pointers.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok();
+        // Pixels as the compositor and the app count them.
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    if let Err(e) = register_classes() {
+        log(format_args!("window classes: {e}"));
+        signal();
+        return;
+    }
+    // SAFETY: a message-only window of the class registered above.
+    let wake = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            WAKE_CLASS,
+            w!(""),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            None,
+            None,
+        )
+    };
+    let wake = match wake {
+        Ok(h) => h,
+        Err(e) => {
+            log(format_args!("message window: {e}"));
+            signal();
+            return;
+        }
+    };
+    UI.with(|u| {
+        *u.borrow_mut() = Some(Ui {
+            shared: shared.clone(),
+            env: None,
+            env_state: EnvState::None,
+            language: None,
+            waiting: Vec::new(),
+            views: HashMap::new(),
+            requests: HashMap::new(),
+            cookie_waiting: Vec::new(),
+            next_token: 1,
+        })
+    });
+    shared.wake.store(wake.0 as isize, Ordering::Release);
+    signal();
+    // Commands queued before the window existed.
+    drain();
+    let mut msg = MSG::default();
+    // SAFETY: the standard message loop.
+    unsafe {
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+fn drain() {
+    let cmds = with_ui(|ui| ui.shared.take_commands()).unwrap_or_default();
+    for (c, data) in cmds {
+        command(c, data);
+    }
+}
+
+/// Runs one command (or queues it until what it needs exists).
+fn command(c: Command, data: Vec<u8>) {
+    match c {
+        Command::Version => {}
+        Command::Create {
+            id,
+            bounds,
+            settings,
+            language,
+        } => create(id, bounds, settings, language, data),
+        Command::Resource {
+            token,
+            status,
+            mime,
+        } => answer_request(token, status, &mime, &data, false),
+        Command::JsReply { token, result } => {
+            answer_request(token, 200, "application/json", result.as_bytes(), true)
+        }
+        Command::CookieSet { .. } | Command::CookieGet { .. } | Command::CookieRemove { .. } => {
+            cookie(c)
+        }
+        Command::Destroy { id } => destroy(id),
+        other => {
+            let Some(id) = view_of(&other) else { return };
+            // Commands for a view whose controller is not ready wait.
+            let ready = with_ui(|ui| match ui.views.get_mut(&id) {
+                Some(v) if v.webview.is_some() => Some(true),
+                Some(v) => {
+                    v.queued.push((other.clone(), data.clone()));
+                    Some(false)
+                }
+                None => None,
+            })
+            .flatten();
+            match ready {
+                Some(true) => view_command(id, other, data),
+                Some(false) => {}
+                None => log(format_args!("command for unknown view {id}")),
+            }
+        }
+    }
+}
+
+fn view_of(c: &Command) -> Option<u32> {
+    Some(match c {
+        Command::Bounds { id, .. }
+        | Command::Settings { id, .. }
+        | Command::Load { id, .. }
+        | Command::LoadData { id, .. }
+        | Command::Navigate { id, .. }
+        | Command::Eval { id, .. }
+        | Command::Back { id }
+        | Command::Forward { id }
+        | Command::Reload { id }
+        | Command::Stop { id }
+        | Command::Override { id, .. }
+        | Command::AddInterface { id, .. }
+        | Command::RemoveInterface { id, .. }
+        | Command::Focus { id }
+        | Command::Create { id, .. }
+        | Command::Destroy { id } => *id,
+        _ => return None,
+    })
+}
+
+// --- environment and views ---------------------------------------------------------
+
+fn ensure_environment() {
+    let start = with_ui(|ui| {
+        if ui.env_state == EnvState::None {
+            ui.env_state = EnvState::Creating;
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(false);
+    if !start {
+        return;
+    }
+    let Some(cfg) = crate::host::config() else {
+        environment_ready(
+            None,
+            "the WebView host is not configured (no user data folder)".into(),
+        );
+        return;
+    };
+    let options = CoreWebView2EnvironmentOptions::default();
+    let language = with_ui(|ui| ui.language.clone()).flatten();
+    if let Some(l) = language {
+        // SAFETY: setter of the options object made above.
+        unsafe { options.set_language(l) };
+    }
+    let folder = hs(&cfg.user_data.display().to_string());
+    let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(|hr, env| {
+        match (hr, env) {
+            (Ok(()), Some(e)) => environment_ready(Some(e), String::new()),
+            (r, _) => environment_ready(None, format!("{r:?}")),
+        }
+        Ok(())
+    }));
+    let options: ICoreWebView2EnvironmentOptions = options.into();
+    // SAFETY: all arguments live across the call; the handler is a COM
+    // object WebView2 keeps.
+    let r = unsafe {
+        CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, &options, &handler)
+    };
+    if let Err(e) = r {
+        environment_ready(None, format!("WebView2 runtime unavailable: {e}"));
+    }
+}
+
+fn environment_ready(env: Option<ICoreWebView2Environment>, error: String) {
+    let waiting = with_ui(|ui| {
+        ui.env_state = if env.is_some() {
+            EnvState::Ready
+        } else {
+            log(format_args!("environment: {error}"));
+            EnvState::Failed(error.clone())
+        };
+        ui.env = env;
+        std::mem::take(&mut ui.waiting)
+    })
+    .unwrap_or_default();
+    for (c, d) in waiting {
+        command(c, d);
+    }
+}
+
+fn create(id: u32, bounds: Bounds, settings: Settings, language: Option<String>, data: Vec<u8>) {
+    let state = with_ui(|ui| {
+        if ui.language.is_none() {
+            ui.language = language.clone();
+        }
+        match &ui.env_state {
+            EnvState::Ready => Ok(true),
+            EnvState::Failed(e) => Err(e.clone()),
+            _ => {
+                ui.waiting.push((
+                    Command::Create {
+                        id,
+                        bounds,
+                        settings: settings.clone(),
+                        language: language.clone(),
+                    },
+                    data.clone(),
+                ));
+                Ok(false)
+            }
+        }
+    });
+    match state {
+        Some(Ok(true)) => {}
+        Some(Ok(false)) => {
+            ensure_environment();
+            return;
+        }
+        Some(Err(e)) => {
+            emit("created", json!({"id": id, "ok": false, "error": e}));
+            return;
+        }
+        None => return,
+    }
+    // SAFETY: a hidden popup of the class registered by this thread.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_NOPARENTNOTIFY | WS_EX_TOOLWINDOW,
+            CLASS,
+            w!("Andruna WebView"),
+            WS_POPUP | WS_CLIPCHILDREN,
+            bounds.x,
+            bounds.y,
+            bounds.width.max(1),
+            bounds.height.max(1),
+            None,
+            None,
+            None,
+            None,
+        )
+    };
+    let hwnd = match hwnd {
+        Ok(h) => h,
+        Err(e) => {
+            emit(
+                "created",
+                json!({"id": id, "ok": false, "error": e.to_string()}),
+            );
+            return;
+        }
+    };
+    with_ui(|ui| {
+        ui.views.insert(
+            id,
+            View {
+                hwnd,
+                controller: None,
+                webview: None,
+                bounds,
+                settings,
+                ask_override: false,
+                own_next: false,
+                docs: HashMap::new(),
+                interfaces: HashMap::new(),
+                queued: Vec::new(),
+            },
+        )
+    });
+    let adopt = id != COOKIE_VIEW && crate::host::config().is_some_and(|c| c.adopter.is_some());
+    if !adopt {
+        adopted(id, false);
+        return;
+    }
+    // The compositor reparents the window and sends it messages: wait for
+    // its answer on another thread while this one pumps.
+    let raw = hwnd.0 as isize;
+    let wake_hwnd = with_ui(|ui| ui.shared.wake.load(Ordering::Acquire)).unwrap_or(0);
+    let spawned = std::thread::Builder::new()
+        .name("andruna-webview-adopt".into())
+        .spawn(move || {
+            let ok = crate::host::config()
+                .and_then(|c| c.adopter.as_ref())
+                .is_some_and(|a| a(raw));
+            // SAFETY: posting to this module's message window.
+            let _ = unsafe {
+                PostMessageW(
+                    Some(HWND(wake_hwnd as *mut _)),
+                    WM_ADOPTED,
+                    WPARAM(id as usize),
+                    LPARAM(ok as isize),
+                )
+            };
+        });
+    if spawned.is_err() {
+        adopted(id, false);
+    }
+}
+
+/// The host window is placed (a child of the task window when `child`):
+/// creates the controller in it.
+fn adopted(id: u32, child: bool) {
+    let Some((hwnd, bounds)) =
+        with_ui(|ui| ui.views.get(&id).map(|v| (v.hwnd, v.bounds))).flatten()
+    else {
+        return;
+    };
+    if child {
+        // SAFETY: style change of this thread's own window.
+        unsafe {
+            let st = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            let st = (st & !WS_POPUP.0) | WS_CHILD.0 | WS_CLIPSIBLINGS.0;
+            SetWindowLongW(hwnd, GWL_STYLE, st as i32);
+        }
+    } else if id != COOKIE_VIEW && crate::host::config().is_some_and(|c| c.adopter.is_some()) {
+        log(format_args!(
+            "view {id}: the task window did not take its window"
+        ));
+    }
+    place(hwnd, None, &bounds);
+    let env = with_ui(|ui| ui.env.clone()).flatten();
+    let Some(env) = env else {
+        emit(
+            "created",
+            json!({"id": id, "ok": false, "error": "no environment"}),
+        );
+        return;
+    };
+    let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |hr, c| {
+        match (hr, c) {
+            (Ok(()), Some(c)) => controller_ready(id, c),
+            (r, _) => emit(
+                "created",
+                json!({"id": id, "ok": false, "error": format!("{r:?}")}),
+            ),
+        }
+        Ok(())
+    }));
+    // SAFETY: a COM call on this thread with a live window and handler.
+    if let Err(e) = unsafe { env.CreateCoreWebView2Controller(hwnd, &handler) } {
+        emit(
+            "created",
+            json!({"id": id, "ok": false, "error": e.to_string()}),
+        );
+    }
+}
+
+/// Moves and shows or hides a host window and its controller.
+fn place(hwnd: HWND, controller: Option<&ICoreWebView2Controller>, b: &Bounds) {
+    let (w, h) = (b.width.max(0), b.height.max(0));
+    let show = b.visible && w > 0 && h > 0;
+    // SAFETY: Win32 calls on this thread's own window; the region is
+    // handed to the window (SetWindowRgn owns it).
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOP),
+            b.x,
+            b.y,
+            w.max(1),
+            h.max(1),
+            SWP_NOACTIVATE | if show { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW },
+        );
+        match b.clip {
+            Some([l, t, r, bo]) if show => {
+                let rgn = CreateRectRgn(l, t, r, bo);
+                SetWindowRgn(hwnd, Some(rgn), true);
+            }
+            _ => {
+                SetWindowRgn(hwnd, None, true);
+            }
+        }
+        if let Some(c) = controller {
+            let _ = c.SetBounds(RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            });
+            let _ = c.SetIsVisible(show);
+        }
+    }
+}
+
+fn apply_settings(c: &ICoreWebView2Controller, wv: &ICoreWebView2, s: &Settings) {
+    // SAFETY: COM calls on this thread; interfaces from the controller.
+    unsafe {
+        if let Ok(st) = wv.Settings() {
+            let _ = st.SetIsScriptEnabled(s.javascript);
+            let _ = st.SetIsZoomControlEnabled(s.zoom);
+            let _ = st.SetAreDevToolsEnabled(s.debugging);
+            let _ = st.SetIsStatusBarEnabled(false);
+            let _ = st.SetAreDefaultScriptDialogsEnabled(true);
+            if let Some(ua) = &s.user_agent
+                && let Ok(st2) = st.cast::<ICoreWebView2Settings2>()
+            {
+                let _ = st2.SetUserAgent(&hs(ua));
+            }
+            if let Ok(st3) = st.cast::<ICoreWebView2Settings3>() {
+                // An app's WebView has no browser shortcuts (find, print,
+                // reload keys).
+                let _ = st3.SetAreBrowserAcceleratorKeysEnabled(false);
+            }
+        }
+        if let Ok(c3) = c.cast::<ICoreWebView2Controller3>() {
+            let _ = c3.SetShouldDetectMonitorScaleChanges(false);
+            if s.scale > 0.0 {
+                let _ = c3.SetRasterizationScale(s.scale);
+            }
+        }
+    }
+}
+
+fn controller_ready(id: u32, c: ICoreWebView2Controller) {
+    // SAFETY: a COM getter on this thread.
+    let wv = match unsafe { c.CoreWebView2() } {
+        Ok(w) => w,
+        Err(e) => {
+            emit(
+                "created",
+                json!({"id": id, "ok": false, "error": e.to_string()}),
+            );
+            return;
+        }
+    };
+    let found = with_ui(|ui| {
+        ui.views.get_mut(&id).map(|v| {
+            v.controller = Some(c.clone());
+            v.webview = Some(wv.clone());
+            (
+                v.hwnd,
+                v.bounds,
+                v.settings.clone(),
+                std::mem::take(&mut v.queued),
+            )
+        })
+    })
+    .flatten();
+    let Some((hwnd, bounds, settings, queued)) = found else {
+        // Destroyed while the controller was created.
+        // SAFETY: a COM call on this thread.
+        let _ = unsafe { c.Close() };
+        return;
+    };
+    apply_settings(&c, &wv, &settings);
+    place(hwnd, Some(&c), &bounds);
+    if let Err(e) = add_handlers(id, &wv) {
+        log(format_args!("view {id}: event handlers: {e}"));
+    }
+    emit("created", json!({"id": id, "ok": true}));
+    with_ui(|ui| {
+        let ready: Vec<Command> = std::mem::take(&mut ui.cookie_waiting);
+        ready
+    })
+    .unwrap_or_default()
+    .into_iter()
+    .for_each(cookie);
+    for (q, d) in queued {
+        view_command(id, q, d);
+    }
+}
+
+fn destroy(id: u32) {
+    let v = with_ui(|ui| ui.views.remove(&id)).flatten();
+    if let Some(v) = v {
+        // SAFETY: COM and Win32 calls on this thread's own objects.
+        unsafe {
+            if let Some(c) = v.controller {
+                let _ = c.Close();
+            }
+            let _ = DestroyWindow(v.hwnd);
+        }
+    }
+}
+
+fn interface_script(name: &str, methods: &[String]) -> String {
+    let n = serde_json::to_string(name).unwrap_or_default();
+    let m = serde_json::to_string(methods).unwrap_or_default();
+    let b = serde_json::to_string(url::BRIDGE_ORIGIN).unwrap_or_default();
+    format!(
+        "(function(){{var n={n},ms={m},b={b},o={{}};\
+         ms.forEach(function(m){{o[m]=function(){{\
+         var x=new XMLHttpRequest();\
+         x.open('POST',b+'/'+encodeURIComponent(n)+'/'+encodeURIComponent(m),false);\
+         x.setRequestHeader('Content-Type','text/plain');\
+         x.send(JSON.stringify(Array.prototype.slice.call(arguments)));\
+         var r=JSON.parse(x.responseText);\
+         if(r.error!==undefined)throw new Error(r.error);\
+         return r.value;}};}});\
+         try{{Object.defineProperty(window,n,{{value:o,configurable:true,writable:true}});}}\
+         catch(e){{window[n]=o;}}}})();"
+    )
+}
+
+fn view_command(id: u32, c: Command, data: Vec<u8>) {
+    let Some((hwnd, controller, wv)) = with_ui(|ui| {
+        ui.views
+            .get(&id)
+            .and_then(|v| Some((v.hwnd, v.controller.clone()?, v.webview.clone()?)))
+    })
+    .flatten() else {
+        return;
+    };
+    // SAFETY: (the whole match) COM calls on this thread with arguments that
+    // live across each call.
+    unsafe {
+        match c {
+            Command::Bounds { bounds, .. } => {
+                with_ui(|ui| {
+                    if let Some(v) = ui.views.get_mut(&id) {
+                        v.bounds = bounds;
+                    }
+                });
+                place(hwnd, Some(&controller), &bounds);
+            }
+            Command::Settings { settings, .. } => {
+                apply_settings(&controller, &wv, &settings);
+                with_ui(|ui| {
+                    if let Some(v) = ui.views.get_mut(&id) {
+                        v.settings = settings;
+                    }
+                });
+            }
+            Command::Load {
+                url: u, headers, ..
+            } => {
+                set_own(id);
+                let target = url::to_browser(&u);
+                if headers.is_empty() {
+                    if let Err(e) = wv.Navigate(&hs(&target)) {
+                        navigation_failed(id, &u, &e.to_string());
+                    }
+                } else {
+                    load_with_headers(id, &wv, &u, &target, &headers);
+                }
+            }
+            Command::Navigate { url: u, .. } => {
+                set_own(id);
+                let _ = wv.Navigate(&hs(&url::to_browser(&u)));
+            }
+            Command::LoadData { base_url, mime, .. } => {
+                let base =
+                    base_url.filter(|b| !b.is_empty() && !b.eq_ignore_ascii_case("about:blank"));
+                set_own(id);
+                match base {
+                    None => {
+                        let text = String::from_utf8_lossy(&data);
+                        if mime.starts_with("text/html") {
+                            let _ = wv.NavigateToString(&hs(&text));
+                        } else {
+                            let _ = wv.Navigate(&hs(&format!(
+                                "data:{mime};charset=utf-8,{}",
+                                percent_encode(&data)
+                            )));
+                        }
+                    }
+                    Some(b) => {
+                        let target = url::to_browser(&b);
+                        let key = target.split('#').next().unwrap_or("").to_string();
+                        if !key.starts_with(url::FILE_ORIGIN) {
+                            let _ = wv.AddWebResourceRequestedFilter(
+                                &hs(&key),
+                                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                            );
+                        }
+                        with_ui(|ui| {
+                            if let Some(v) = ui.views.get_mut(&id) {
+                                v.docs.insert(key, (mime, data));
+                            }
+                        });
+                        let _ = wv.Navigate(&hs(&target));
+                    }
+                }
+            }
+            Command::Eval { token, script, .. } => {
+                let h = ExecuteScriptCompletedHandler::create(Box::new(move |hr, result| {
+                    let r = if hr.is_ok() { result } else { "null".into() };
+                    emit("evalResult", json!({"token": token, "result": r}));
+                    Ok(())
+                }));
+                if wv.ExecuteScript(&hs(&script), &h).is_err() {
+                    emit("evalResult", json!({"token": token, "result": "null"}));
+                }
+            }
+            Command::Back { .. } => {
+                let _ = wv.GoBack();
+            }
+            Command::Forward { .. } => {
+                let _ = wv.GoForward();
+            }
+            Command::Reload { .. } => {
+                let _ = wv.Reload();
+            }
+            Command::Stop { .. } => {
+                let _ = wv.Stop();
+            }
+            Command::Override { ask, .. } => {
+                with_ui(|ui| {
+                    if let Some(v) = ui.views.get_mut(&id) {
+                        v.ask_override = ask;
+                    }
+                });
+            }
+            Command::AddInterface { name, methods, .. } => {
+                let script = interface_script(&name, &methods);
+                with_ui(|ui| {
+                    if let Some(v) = ui.views.get_mut(&id) {
+                        v.interfaces.insert(name.clone(), None);
+                    }
+                });
+                let n = name.clone();
+                let h = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+                    move |hr, sid| {
+                        if hr.is_ok() {
+                            with_ui(|ui| {
+                                if let Some(v) = ui.views.get_mut(&id)
+                                    && let Some(slot) = v.interfaces.get_mut(&n)
+                                {
+                                    *slot = Some(sid);
+                                }
+                            });
+                        }
+                        Ok(())
+                    },
+                ));
+                let _ = wv.AddScriptToExecuteOnDocumentCreated(&hs(&script), &h);
+            }
+            Command::RemoveInterface { name, .. } => {
+                let sid = with_ui(|ui| {
+                    ui.views
+                        .get_mut(&id)
+                        .and_then(|v| v.interfaces.remove(&name))
+                        .flatten()
+                })
+                .flatten();
+                if let Some(sid) = sid {
+                    let _ = wv.RemoveScriptToExecuteOnDocumentCreated(&hs(&sid));
+                }
+            }
+            Command::Focus { .. } => {
+                let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn load_with_headers(
+    id: u32,
+    wv: &ICoreWebView2,
+    app_url: &str,
+    target: &str,
+    headers: &[(String, String)],
+) {
+    let env = with_ui(|ui| ui.env.clone()).flatten();
+    let mut text = String::new();
+    for (k, v) in headers {
+        // A header line cannot carry line breaks.
+        if k.contains(['\r', '\n', ':']) || v.contains(['\r', '\n']) {
+            continue;
+        }
+        text.push_str(&format!("{k}: {v}\r\n"));
+    }
+    // SAFETY: COM calls on this thread with arguments that live across
+    // each call.
+    let r = unsafe {
+        (|| -> windows::core::Result<()> {
+            let env2: ICoreWebView2Environment2 = env
+                .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?
+                .cast()?;
+            let req = env2.CreateWebResourceRequest(&hs(target), w!("GET"), None, &hs(&text))?;
+            wv.cast::<ICoreWebView2_2>()?
+                .NavigateWithWebResourceRequest(&req)
+        })()
+    };
+    if r.is_err() {
+        // SAFETY: as above.
+        if let Err(e) = unsafe { wv.Navigate(&hs(target)) } {
+            navigation_failed(id, app_url, &e.to_string());
+        }
+    }
+}
+
+fn navigation_failed(id: u32, app_url: &str, why: &str) {
+    emit(
+        "error",
+        json!({"id": id, "url": app_url, "code": -12, "description": why}),
+    );
+}
+
+fn set_own(id: u32) {
+    with_ui(|ui| {
+        if let Some(v) = ui.views.get_mut(&id) {
+            v.own_next = true;
+        }
+    });
+}
+
+fn percent_encode(b: &[u8]) -> String {
+    let mut s = String::with_capacity(b.len());
+    for &c in b {
+        if c.is_ascii_alphanumeric() || b"-_.~".contains(&c) {
+            s.push(c as char);
+        } else {
+            s.push_str(&format!("%{c:02X}"));
+        }
+    }
+    s
+}
+
+// --- WebView2 events --------------------------------------------------------------
+
+fn uri_of_nav_start(a: &ICoreWebView2NavigationStartingEventArgs) -> String {
+    get_str!(a, Uri)
+}
+
+fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
+    let mut token = Default::default();
+    // SAFETY: (the whole function) event registrations on this thread; the
+    // handlers are COM objects WebView2 keeps until the view closes.
+    unsafe {
+        wv.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, a| {
+                if let Some(a) = a {
+                    navigation_starting(id, &a);
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        wv.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(move |s, a| {
+                if let (Some(s), Some(a)) = (s, a) {
+                    navigation_completed(id, &s, &a);
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        wv.add_DocumentTitleChanged(
+            &DocumentTitleChangedEventHandler::create(Box::new(move |s, _| {
+                if let Some(s) = s {
+                    let t = get_str!(s, DocumentTitle);
+                    emit("title", json!({"id": id, "title": t}));
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        wv.add_HistoryChanged(
+            &HistoryChangedEventHandler::create(Box::new(move |s, _| {
+                if let Some(s) = s {
+                    let (mut b, mut f) = (BOOL::default(), BOOL::default());
+                    let _ = s.CanGoBack(&mut b);
+                    let _ = s.CanGoForward(&mut f);
+                    let src = url::to_app(&get_str!(s, Source));
+                    emit(
+                        "history",
+                        json!({"id": id, "url": src, "back": b.as_bool(), "forward": f.as_bool()}),
+                    );
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        wv.AddWebResourceRequestedFilter(
+            &hs(&format!("{}/*", url::FILE_ORIGIN)),
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        )?;
+        wv.AddWebResourceRequestedFilter(
+            &hs(&format!("{}/*", url::BRIDGE_ORIGIN)),
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        )?;
+        wv.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |_, a| {
+                if let Some(a) = a {
+                    resource_requested(id, a);
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        wv.add_NewWindowRequested(
+            &NewWindowRequestedEventHandler::create(Box::new(move |s, a| {
+                // No multiple windows: the page opens in this view, as an
+                // Android WebView without onCreateWindow does.
+                if let (Some(s), Some(a)) = (s, a) {
+                    let u = get_str!(a, Uri);
+                    let _ = a.SetHandled(true);
+                    let _ = s.Navigate(&hs(&u));
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        wv.add_PermissionRequested(
+            &PermissionRequestedEventHandler::create(Box::new(move |_, a| {
+                // Android denies a page's permission requests unless the
+                // app grants them (WebChromeClient.onPermissionRequest).
+                if let Some(a) = a {
+                    let _ = a.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        wv.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |_, a| {
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                if let Some(a) = a {
+                    let _ = a.ProcessFailedKind(&mut kind);
+                }
+                emit("processFailed", json!({"id": id, "kind": kind.0}));
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        if let Ok(wv4) = wv.cast::<ICoreWebView2_4>() {
+            wv4.add_DownloadStarting(
+                &DownloadStartingEventHandler::create(Box::new(move |_, a| {
+                    if let Some(a) = a {
+                        // Downloads go to the app's DownloadListener.
+                        let _ = a.SetCancel(true);
+                        if let Ok(op) = a.DownloadOperation() {
+                            let u = get_str!(op, Uri);
+                            let mime = get_str!(op, MimeType);
+                            let mut len = 0i64;
+                            let _ = op.TotalBytesToReceive(&mut len);
+                            emit(
+                                "download",
+                                json!({"id": id, "url": u, "mime": mime, "length": len}),
+                            );
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
+        console_messages(id, wv)?;
+    }
+    Ok(())
+}
+
+fn navigation_starting(id: u32, a: &ICoreWebView2NavigationStartingEventArgs) {
+    let browser_url = uri_of_nav_start(a);
+    let app_url = url::to_app(&browser_url);
+    let mut redirect = BOOL::default();
+    let mut gesture = BOOL::default();
+    // SAFETY: getters on the event's arguments.
+    let kind = unsafe {
+        let _ = a.IsRedirected(&mut redirect);
+        let _ = a.IsUserInitiated(&mut gesture);
+        a.cast::<ICoreWebView2NavigationStartingEventArgs3>()
+            .ok()
+            .and_then(|a3| {
+                let mut k = COREWEBVIEW2_NAVIGATION_KIND::default();
+                a3.NavigationKind(&mut k).ok().map(|_| k)
+            })
+            .unwrap_or(COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT)
+    };
+    let ask = with_ui(|ui| {
+        let v = ui.views.get_mut(&id)?;
+        let own = std::mem::take(&mut v.own_next) && !redirect.as_bool();
+        Some(
+            v.ask_override
+                && !own
+                && kind == COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT
+                && !browser_url.starts_with("about:")
+                && !browser_url.starts_with("data:"),
+        )
+    })
+    .flatten()
+    .unwrap_or(false);
+    if ask {
+        // Offered to shouldOverrideUrlLoading: the Java side answers with
+        // `navigate` when the WebView should load it after all.
+        // SAFETY: a setter on the event's arguments.
+        let _ = unsafe { a.SetCancel(true) };
+        emit(
+            "override",
+            json!({"id": id, "url": app_url, "redirect": redirect.as_bool(),
+                   "gesture": gesture.as_bool()}),
+        );
+        return;
+    }
+    emit("pageStarted", json!({"id": id, "url": app_url}));
+}
+
+fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationCompletedEventArgs) {
+    let mut ok = BOOL::default();
+    let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+    // SAFETY: getters on the event's arguments.
+    unsafe {
+        let _ = a.IsSuccess(&mut ok);
+        let _ = a.WebErrorStatus(&mut status);
+    }
+    let app_url = url::to_app(&get_str!(s, Source));
+    let mut http = 0i32;
+    if let Ok(a2) = a.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
+        // SAFETY: as above.
+        let _ = unsafe { a2.HttpStatusCode(&mut http) };
+    }
+    if http >= 400 {
+        // An HTTP error is a loaded page (onReceivedHttpError).
+        emit(
+            "httpError",
+            json!({"id": id, "url": app_url, "status": http}),
+        );
+    } else if !ok.as_bool() {
+        if status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+            // Canceled for shouldOverrideUrlLoading or by stopLoading.
+            return;
+        }
+        emit(
+            "error",
+            json!({"id": id, "url": app_url, "code": proto::android_error(status.0),
+                   "description": format!("net error {}", status.0)}),
+        );
+    }
+    emit("pageFinished", json!({"id": id, "url": app_url}));
+}
+
+fn read_stream(s: &IStream) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 16384];
+    loop {
+        let mut n = 0u32;
+        // SAFETY: reading into a buffer of the given size.
+        let r = unsafe { s.Read(buf.as_mut_ptr().cast(), buf.len() as u32, Some(&mut n)) };
+        if r.is_err() || n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n as usize]);
+        if out.len() > 64 << 20 {
+            break;
+        }
+    }
+    out
+}
+
+fn resource_requested(id: u32, a: ICoreWebView2WebResourceRequestedEventArgs) {
+    // SAFETY: getters on the event's arguments.
+    let Ok(req) = (unsafe { a.Request() }) else {
+        return;
+    };
+    let uri = get_str!(req, Uri);
+    let key = uri.split('#').next().unwrap_or("").to_string();
+    // A loadDataWithBaseURL document.
+    let doc = with_ui(|ui| ui.views.get(&id).and_then(|v| v.docs.get(&key).cloned())).flatten();
+    if let Some((mime, body)) = doc {
+        respond(&a, 200, &mime, &body, false);
+        return;
+    }
+    let event = if let Some((object, method)) = url::bridge_call(&uri) {
+        // SAFETY: a getter on the request.
+        let body = unsafe { req.Content() }
+            .ok()
+            .map(|s| read_stream(&s))
+            .unwrap_or_default();
+        Some((
+            "jsCall",
+            json!({"id": id, "object": object, "method": method,
+                   "args": String::from_utf8_lossy(&body)}),
+        ))
+    } else {
+        url::file_path(&uri).map(|path| {
+            (
+                "resource",
+                json!({"id": id, "url": url::to_app(&uri), "path": path}),
+            )
+        })
+    };
+    let Some((name, mut fields)) = event else {
+        return;
+    };
+    // SAFETY: taking the event's deferral; completed by the answer.
+    let Ok(deferral) = (unsafe { a.GetDeferral() }) else {
+        return;
+    };
+    let token = with_ui(|ui| {
+        let t = ui.next_token;
+        ui.next_token += 1;
+        ui.requests.insert(t, (a, deferral));
+        t
+    });
+    if let Some(t) = token {
+        fields["token"] = json!(t);
+        emit(name, fields);
+    }
+}
+
+fn respond(
+    a: &ICoreWebView2WebResourceRequestedEventArgs,
+    status: u16,
+    mime: &str,
+    body: &[u8],
+    no_store: bool,
+) {
+    let env = with_ui(|ui| ui.env.clone()).flatten();
+    let Some(env) = env else { return };
+    let reason = match status {
+        200 => "OK",
+        404 => "Not Found",
+        _ => "Error",
+    };
+    let mut headers = format!("Content-Type: {mime}\r\nAccess-Control-Allow-Origin: *");
+    if no_store {
+        headers.push_str("\r\nCache-Control: no-store");
+    }
+    // SAFETY: COM calls on this thread; the stream copies `body`.
+    unsafe {
+        let stream = SHCreateMemStream(Some(body));
+        if let Ok(r) = env.CreateWebResourceResponse(
+            stream.as_ref(),
+            status as i32,
+            &hs(reason),
+            &hs(&headers),
+        ) {
+            let _ = a.SetResponse(&r);
+        }
+    }
+}
+
+fn answer_request(token: u64, status: u16, mime: &str, body: &[u8], no_store: bool) {
+    let r = with_ui(|ui| ui.requests.remove(&token)).flatten();
+    if let Some((a, d)) = r {
+        respond(&a, status, mime, body, no_store);
+        // SAFETY: completing the deferral taken for this request.
+        let _ = unsafe { d.Complete() };
+    }
+}
+
+fn console_messages(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
+    let mut token = Default::default();
+    // SAFETY: DevTools protocol registrations on this thread.
+    unsafe {
+        let r = wv.GetDevToolsProtocolEventReceiver(w!("Runtime.consoleAPICalled"))?;
+        r.add_DevToolsProtocolEventReceived(
+            &DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, a| {
+                if let Some(a) = a {
+                    let j = get_str!(a, ParameterObjectAsJson);
+                    if let Some(m) = console_api_called(&j) {
+                        emit("console", with_id(m, id));
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        let r = wv.GetDevToolsProtocolEventReceiver(w!("Runtime.exceptionThrown"))?;
+        r.add_DevToolsProtocolEventReceived(
+            &DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, a| {
+                if let Some(a) = a {
+                    let j = get_str!(a, ParameterObjectAsJson);
+                    if let Some(m) = exception_thrown(&j) {
+                        emit("console", with_id(m, id));
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        wv.CallDevToolsProtocolMethod(
+            w!("Runtime.enable"),
+            w!("{}"),
+            &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(()))),
+        )?;
+    }
+    Ok(())
+}
+
+fn with_id(mut v: Value, id: u32) -> Value {
+    v["id"] = json!(id);
+    v
+}
+
+/// A console message from `Runtime.consoleAPICalled`: level (Android's
+/// `ConsoleMessage.MessageLevel` name), message, source and line.
+pub(crate) fn console_api_called(params: &str) -> Option<Value> {
+    let p: Value = serde_json::from_str(params).ok()?;
+    let level = match p["type"].as_str().unwrap_or("log") {
+        "warning" => "WARNING",
+        "error" | "assert" => "ERROR",
+        "debug" => "DEBUG",
+        _ => "LOG",
+    };
+    let parts: Vec<String> = p["args"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|x| match &x["value"] {
+                    Value::String(s) => s.clone(),
+                    Value::Null => x["description"]
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| x["type"].as_str().unwrap_or("").to_string()),
+                    v => v.to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let frame = &p["stackTrace"]["callFrames"][0];
+    Some(json!({
+        "level": level,
+        "message": parts.join(" "),
+        "source": url::to_app(frame["url"].as_str().unwrap_or("")),
+        "line": frame["lineNumber"].as_i64().map_or(0, |l| l + 1),
+    }))
+}
+
+/// An uncaught exception from `Runtime.exceptionThrown`, as Android
+/// reports it ("Uncaught TypeError: ...").
+pub(crate) fn exception_thrown(params: &str) -> Option<Value> {
+    let p: Value = serde_json::from_str(params).ok()?;
+    let d = &p["exceptionDetails"];
+    let text = d["text"].as_str().unwrap_or("Uncaught");
+    let desc = d["exception"]["description"]
+        .as_str()
+        .and_then(|s| s.lines().next())
+        .unwrap_or("");
+    let message = if desc.is_empty() {
+        text.to_string()
+    } else {
+        format!("{text} {desc}")
+    };
+    Some(json!({
+        "level": "ERROR",
+        "message": message,
+        "source": url::to_app(d["url"].as_str().unwrap_or("")),
+        "line": d["lineNumber"].as_i64().map_or(0, |l| l + 1),
+    }))
+}
+
+// --- cookies ----------------------------------------------------------------------
+
+fn cookie_manager() -> Option<ICoreWebView2CookieManager> {
+    let wv = with_ui(|ui| ui.views.values().find_map(|v| v.webview.clone())).flatten()?;
+    // SAFETY: COM calls on this thread.
+    unsafe { wv.cast::<ICoreWebView2_2>().ok()?.CookieManager().ok() }
+}
+
+fn cookie(c: Command) {
+    let Some(m) = cookie_manager() else {
+        // No view yet: a hidden one holds the cookie manager.
+        let first = with_ui(|ui| {
+            ui.cookie_waiting.push(c);
+            !ui.views.contains_key(&COOKIE_VIEW)
+        })
+        .unwrap_or(false);
+        if first {
+            command(
+                Command::Create {
+                    id: COOKIE_VIEW,
+                    bounds: Bounds::default(),
+                    settings: Settings::default(),
+                    language: None,
+                },
+                Vec::new(),
+            );
+        }
+        return;
+    };
+    // SAFETY: (the whole match) COM calls on this thread with arguments that
+    // live across each call.
+    unsafe {
+        match c {
+            Command::CookieSet {
+                token,
+                url: u,
+                value,
+            } => {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0.0, |d| d.as_secs_f64());
+                let ok = match url::parse_cookie(&u, &value, now) {
+                    Some(k) => (|| -> windows::core::Result<()> {
+                        let ck = m.CreateCookie(
+                            &hs(&k.name),
+                            &hs(&k.value),
+                            &hs(&k.domain),
+                            &hs(&k.path),
+                        )?;
+                        if let Some(e) = k.expires {
+                            ck.SetExpires(e)?;
+                        }
+                        ck.SetIsSecure(k.secure)?;
+                        ck.SetIsHttpOnly(k.http_only)?;
+                        m.AddOrUpdateCookie(&ck)
+                    })()
+                    .is_ok(),
+                    None => false,
+                };
+                emit("cookieDone", json!({"token": token, "ok": ok}));
+            }
+            Command::CookieGet { token, url: u } => {
+                let h = GetCookiesCompletedHandler::create(Box::new(move |_, list| {
+                    let mut parts = Vec::new();
+                    if let Some(l) = list {
+                        let mut n = 0u32;
+                        let _ = l.Count(&mut n);
+                        for i in 0..n {
+                            if let Ok(c) = l.GetValueAtIndex(i) {
+                                parts.push(format!("{}={}", get_str!(c, Name), get_str!(c, Value)));
+                            }
+                        }
+                    }
+                    let value = (!parts.is_empty()).then(|| parts.join("; "));
+                    emit(
+                        "cookieDone",
+                        json!({"token": token, "ok": true, "value": value}),
+                    );
+                    Ok(())
+                }));
+                if m.GetCookies(&hs(&u), &h).is_err() {
+                    emit("cookieDone", json!({"token": token, "ok": false}));
+                }
+            }
+            Command::CookieRemove {
+                token,
+                session_only,
+            } => {
+                if !session_only {
+                    let ok = m.DeleteAllCookies().is_ok();
+                    emit("cookieDone", json!({"token": token, "ok": ok}));
+                    return;
+                }
+                let mm = m.clone();
+                let h = GetCookiesCompletedHandler::create(Box::new(move |_, list| {
+                    if let Some(l) = list {
+                        let mut n = 0u32;
+                        let _ = l.Count(&mut n);
+                        for i in 0..n {
+                            if let Ok(c) = l.GetValueAtIndex(i) {
+                                let mut s = BOOL::default();
+                                let _ = c.IsSession(&mut s);
+                                if s.as_bool() {
+                                    let _ = mm.DeleteCookie(&c);
+                                }
+                            }
+                        }
+                    }
+                    emit("cookieDone", json!({"token": token, "ok": true}));
+                    Ok(())
+                }));
+                if m.GetCookies(PCWSTR::null(), &h).is_err() {
+                    emit("cookieDone", json!({"token": token, "ok": false}));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn console_messages_from_devtools() {
+        let m = console_api_called(
+            r#"{"type":"warning","args":[{"type":"string","value":"a"},{"type":"number","value":3},
+               {"type":"object","description":"Object"}],
+               "stackTrace":{"callFrames":[{"url":"https://file.andruna.invalid/android_asset/x.js","lineNumber":4}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(m["level"], "WARNING");
+        assert_eq!(m["message"], "a 3 Object");
+        assert_eq!(m["source"], "file:///android_asset/x.js");
+        assert_eq!(m["line"], 5);
+        let e = exception_thrown(
+            r#"{"exceptionDetails":{"text":"Uncaught","lineNumber":0,"url":"https://e.com/",
+               "exception":{"description":"ReferenceError: x is not defined\n    at <anonymous>:1:1"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(e["message"], "Uncaught ReferenceError: x is not defined");
+        assert_eq!(e["level"], "ERROR");
+        assert_eq!(e["line"], 1);
+    }
+
+    #[test]
+    fn interface_script_names_its_object() {
+        let s = interface_script("Android", &["show".into(), "get\"x".into()]);
+        assert!(s.contains("var n=\"Android\""));
+        assert!(s.contains("\"get\\\"x\""));
+        assert!(s.contains(url::BRIDGE_ORIGIN));
+    }
+}

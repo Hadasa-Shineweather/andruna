@@ -1,0 +1,43 @@
+# 0117 - WebView defaults visible to apps
+
+**Status:** proposed, 2026-12-02
+
+## Context
+WebView2 and Android's WebView differ in defaults that apps and pages can
+observe. ADR 0116 puts every WebView on WebView2; this ADR records which
+behavior an app sees where the two differ.
+
+## Decision
+- **User agent.** Android WebView's form with the installed WebView2's
+  version: `Mozilla/5.0 (Linux; Android <release>; <model> Build/<id>; wv)
+  AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/<version>
+  Mobile Safari/537.36` (`WebSettings.getDefaultUserAgent`,
+  `getUserAgentString`). Sites serve the pages they serve to Android
+  WebViews, which apps expect; `setUserAgentString` replaces it.
+- **CSS pixels are the app's dp**: the WebView2 view's rasterization scale
+  is the window's density (`DisplayMetrics.density`), not the monitor's
+  scale, so pages lay out as on a device with the window's density.
+- **Settings defaults are Android's**: JavaScript off, file access off
+  from target SDK 30, zoom controls off, no multiple windows. A page that
+  opens a new window loads in the same WebView.
+- **Permissions requested by pages** (camera, microphone, location,
+  notifications) are denied, as Android does without
+  `WebChromeClient.onPermissionRequest`.
+- **Downloads** are not saved by WebView2: they go to the app's
+  `DownloadListener`, as on Android.
+- **No browser keys or status bar**: WebView2's accelerator keys (find,
+  print, reload) and status bar are off; developer tools only with
+  `WebView.setWebContentsDebuggingEnabled(true)`.
+- **Console messages** reach `WebChromeClient.onConsoleMessage`; without a
+  client they are logged under the tag `chromium`, as Android logs them.
+  Uncaught exceptions are console errors ("Uncaught ...").
+- **HTTP errors** of the main document reach `onReceivedHttpError` and the
+  page still finishes; network errors reach `onReceivedError` with
+  Android's `ERROR_*` codes, then `onPageFinished`.
+
+## Consequences
+- What an app observes matches Android's WebView for these points; where
+  WebView2 offers no counterpart (DOM storage and database switches, text
+  zoom, form data, saved state, find in page, `postUrl` bodies, web message
+  ports, `shouldInterceptRequest` for network URLs) the setting is kept and
+  reported back, and the gap is listed in docs/plan/quality-debt.md.
