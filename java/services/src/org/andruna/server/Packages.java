@@ -141,12 +141,19 @@ public final class Packages {
         ai.nativeLibraryRootDir = code + "/lib";
         ai.nativeLibraryDir = code + "/lib/"
                 + NativeAbi.instructionSet(primary != null ? primary : abi());
+        ai.sharedLibraryFiles = sharedLibraryFiles(get(name), ai.targetSdkVersion);
         ai.dataDir = "/data/user/" + USER + "/" + name;
         ai.credentialProtectedDataDir = ai.dataDir;
         ai.deviceProtectedDataDir = "/data/user_de/" + USER + "/" + name;
         if (ai.processName == null) {
             ai.processName = name;
         }
+    }
+
+    /** The shared library jars on the app's class path ({@link SharedLibraries}). */
+    static String[] sharedLibraryFiles(PackageParser.Package p, int targetSdk) {
+        return p == null ? SharedLibraries.files(null, null, targetSdk)
+                : SharedLibraries.files(p.usesLibraries, p.usesOptionalLibraries, targetSdk);
     }
 
     public ApplicationInfo applicationInfo(String name, int flags) {

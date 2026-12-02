@@ -1,0 +1,44 @@
+# Public API classes that are deliberately not on Andruna's boot class path,
+# read by api_check.py (the framework build fails on any other missing
+# public class). One entry per line: a class (binary or dotted name; an
+# entry covers its nested classes) or a package followed by `.*`, then the
+# reason. Every entry is also a quality-debt item
+# (docs/plan/quality-debt.md, "Public API classes not built").
+
+# framework-adservices, framework-sdksandbox, framework-ondevicepersonalization:
+# the ad services, SDK sandbox and on-device personalization modules are
+# large, need their own services and storage, and apps guard their use
+# (AdServicesState, SdkExtensions levels).
+android.adservices.* not built (AdServices module)
+android.adservices.adid.* not built (AdServices module)
+android.adservices.adselection.* not built (AdServices module)
+android.adservices.appsetid.* not built (AdServices module)
+android.adservices.common.* not built (AdServices module)
+android.adservices.customaudience.* not built (AdServices module)
+android.adservices.exceptions.* not built (AdServices module)
+android.adservices.measurement.* not built (AdServices module)
+android.adservices.ondevicepersonalization.* not built (OnDevicePersonalization module)
+android.adservices.signals.* not built (AdServices module)
+android.adservices.topics.* not built (AdServices module)
+android.app.sdksandbox.* not built (SDK sandbox module)
+android.app.sdksandbox.sdkprovider.* not built (SDK sandbox module)
+
+# android.net.http (HttpEngine): Cronet, a native network stack of its own
+# that is not built for the guest.
+android.net.http.BidirectionalStream not built (Cronet)
+android.net.http.CallbackException not built (Cronet)
+android.net.http.ConnectionMigrationOptions not built (Cronet)
+android.net.http.DnsOptions not built (Cronet)
+android.net.http.HeaderBlock not built (Cronet)
+android.net.http.HttpEngine not built (Cronet)
+android.net.http.HttpException not built (Cronet)
+android.net.http.InlineExecutionProhibitedException not built (Cronet)
+android.net.http.NetworkException not built (Cronet)
+android.net.http.Proxy not built (Cronet)
+android.net.http.ProxyOptions not built (Cronet)
+android.net.http.QuicException not built (Cronet)
+android.net.http.QuicOptions not built (Cronet)
+android.net.http.UploadDataProvider not built (Cronet)
+android.net.http.UploadDataSink not built (Cronet)
+android.net.http.UrlRequest not built (Cronet)
+android.net.http.UrlResponseInfo not built (Cronet)

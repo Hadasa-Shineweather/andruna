@@ -1306,6 +1306,7 @@ pub fn stage_dev(o: &StageOptions) -> Result<()> {
                 "framework-telecom.jar",
                 "framework-connectivity-t.jar",
                 "framework-res.apk",
+                "org.apache.http.legacy.jar",
             ];
             if staged.contains(&n.as_str()) {
                 sync_file(&e.path(), &root.join("framework").join(&n))?;

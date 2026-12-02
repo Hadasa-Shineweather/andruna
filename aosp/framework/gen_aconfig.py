@@ -7,7 +7,7 @@ when no release configuration sets it: disabled. Andruna has no flag
 configuration yet; the native side (aosp/tools/aconfig_cc.py) makes the same
 choice, so Java and native code agree.
 
-Usage: gen_aconfig.py <out_dir> <file.aconfig>...
+Usage: gen_aconfig.py <out_dir> <file.aconfig | @list file>...
 """
 
 import os
@@ -144,8 +144,17 @@ def main(argv):
     if len(argv) < 3:
         raise SystemExit(__doc__)
     out_dir = argv[1]
+    paths = []
+    for a in argv[2:]:
+        # @<file>: one declaration file per line (a command line on Windows
+        # holds at most 32767 characters).
+        if a.startswith("@"):
+            with open(a[1:], encoding="utf-8") as f:
+                paths += [ln.strip() for ln in f if ln.strip()]
+        else:
+            paths.append(a)
     by_pkg = {}
-    for path in argv[2:]:
+    for path in paths:
         package, flags = parse(path)
         if package is None:
             continue

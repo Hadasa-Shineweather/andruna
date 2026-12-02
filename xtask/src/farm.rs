@@ -401,7 +401,7 @@ pub const STAGES: &[Stage] = &[
     },
     Stage {
         name: "framework-java",
-        about: "framework.jar, framework-location.jar, framework-telecom.jar, framework-res.apk, their classes and the framework test dex (out/framework, out/framework-tests)",
+        about: "framework.jar, framework-location.jar, framework-telecom.jar, framework-res.apk, org.apache.http.legacy.jar, their classes and the framework test dex (out/framework, out/framework-tests)",
         arch_independent: true,
         wave: 2,
         deps: &[Dep::Fixed("java", "any"), Dep::Fixed("host", "x64")],
@@ -434,7 +434,10 @@ pub const STAGES: &[Stage] = &[
             Out::File("out/framework/framework-classes.jar"),
             Out::File("out/framework/framework-location-classes.jar"),
             Out::File("out/framework/framework-telecom-classes.jar"),
+            Out::File("out/framework/org.apache.http.legacy.jar"),
+            Out::File("out/framework/org.apache.http.legacy-classes.jar"),
             Out::File("out/framework/report.json"),
+            Out::File("out/framework/api-check.json"),
             Out::Tree("out/framework/boot-module"),
             // TrafficStats' JNI sources for the framework stage.
             Out::Tree("out/framework/deps/packages/modules/Connectivity/framework-t/jni"),

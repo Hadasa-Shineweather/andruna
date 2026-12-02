@@ -9,6 +9,25 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
+- **Public API classes not built** - the framework build fails when a
+  public SDK class is missing from the boot class path
+  (`aosp/framework/api_check.py`), except the classes listed in
+  `aosp/framework/api-absent.txt`: the AdServices, SDK sandbox and
+  on-device personalization modules and Cronet's `android.net.http`
+  (HttpEngine). Modules compiled with all their public classes but
+  without their service (role, appsearch, health connect, device lock,
+  profiling, NFC, UWB, ranging, VCN) answer null from `getSystemService`.
+  The check covers classes only; public members that the repair step
+  removed are not checked. Proper: build those modules (Cronet's natives
+  included) and check members against the API signature files too.
+  org.apache.http.legacy is the only shared library: it goes into
+  `ApplicationInfo.sharedLibraryFiles` (no `SharedLibraryInfo`, no
+  `getSharedLibraries` answer), and andruna-pkg's dexopt class loader
+  context does not name it, so ART does not use the app's odex for such an
+  app. Proper: shared libraries as Android's package manager keeps them
+  (SharedLibraryInfo, the platform's library list) and the matching class
+  loader context. (fix-framework-public-classes)
+
 - **Typed order of keys and committed text** - committed text is
   acknowledged by a `getTextBeforeCursor` probe on the editor's
   connection. An editor that does not answer holds the key events typed
