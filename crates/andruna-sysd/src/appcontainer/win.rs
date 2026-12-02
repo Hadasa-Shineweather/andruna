@@ -37,7 +37,8 @@ use windows::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, OpenProcessToken,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+    PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
     PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, ResumeThread,
     STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute,
 };
@@ -422,7 +423,15 @@ pub struct Spawn<'a> {
     pub handle_env: Option<&'a str>,
     pub current_dir: Option<&'a Path>,
     pub suspended: bool,
+    /// A less privileged AppContainer (LPAC): the process opts out of the
+    /// access Windows gives every AppContainer through ALL APPLICATION
+    /// PACKAGES; it keeps what its own SID and capabilities are granted.
+    pub less_privileged: bool,
 }
+
+/// `PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT`, the value of the
+/// `PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY` attribute.
+const ALL_APPLICATION_PACKAGES_OPT_OUT: u32 = 1;
 
 /// Serializes process creation in sysd. Inheritable handle duplicates exist
 /// only while it is held, so a process another thread creates with handle
@@ -526,7 +535,11 @@ pub fn spawn(s: &Spawn<'_>) -> io::Result<Spawned> {
     let app = wide(s.application.as_os_str());
     let mut cmd = wide(OsStr::new(s.command_line));
     let cwd = s.current_dir.map(|d| wide(d.as_os_str()));
-    let count = 2 + u32::from(!list.is_empty()) + u32::from(!jobs.is_empty());
+    let opt_out = ALL_APPLICATION_PACKAGES_OPT_OUT;
+    let count = 2
+        + u32::from(!list.is_empty())
+        + u32::from(!jobs.is_empty())
+        + u32::from(s.less_privileged);
     let mut size = 0usize;
     // SAFETY: the first call only reports the size the list needs.
     let _ = unsafe { InitializeProcThreadAttributeList(None, count, None, &mut size) };
@@ -537,7 +550,7 @@ pub fn spawn(s: &Spawn<'_>) -> io::Result<Spawned> {
         InitializeProcThreadAttributeList(Some(attrs), count, None, &mut size).map_err(to_io)?
     };
     // SAFETY: every buffer the attribute list points to (`list`, `sc` and
-    // the capabilities it points to, `jobs`) and the strings passed to
+    // the capabilities it points to, `jobs`, `opt_out`) and the strings passed to
     // CreateProcessW live until after the call; the list is deleted on
     // every path; returned handles are owned right after.
     let r = unsafe {
@@ -564,6 +577,18 @@ pub fn spawn(s: &Spawn<'_>) -> io::Result<Spawned> {
                 None,
             )
             .map_err(to_io)?;
+            if s.less_privileged {
+                UpdateProcThreadAttribute(
+                    attrs,
+                    0,
+                    PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY as usize,
+                    Some((&opt_out as *const u32).cast()),
+                    std::mem::size_of::<u32>(),
+                    None,
+                    None,
+                )
+                .map_err(to_io)?;
+            }
             if !jobs.is_empty() {
                 UpdateProcThreadAttribute(
                     attrs,

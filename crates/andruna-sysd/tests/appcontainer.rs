@@ -93,6 +93,7 @@ fn run(pkg: &Pkg, exe: &Path, args: &[String], caps: &[Capability]) -> Output {
         handle_env: None,
         current_dir: Some(&pkg.data()),
         suspended: false,
+        less_privileged: None,
     })
     .unwrap();
     drop((out_w, err_w));
@@ -208,6 +209,7 @@ fn peer_identity_comes_from_the_token() {
         handle_env: None,
         current_dir: None,
         suspended: true,
+        less_privileged: None,
     })
     .unwrap();
     assert_eq!(p.inherited().len(), 1);
@@ -237,6 +239,7 @@ fn launch_failure_is_reported() {
         handle_env: None,
         current_dir: None,
         suspended: false,
+        less_privileged: None,
     })
     .unwrap_err();
     assert!(e.to_string().contains("missing.exe"), "{e}");
@@ -482,6 +485,7 @@ fn lx_modes_inside_the_container() {
         handle_env: None,
         current_dir: Some(&pkg.data()),
         suspended: false,
+        less_privileged: None,
     })
     .unwrap();
     drop(out_w);

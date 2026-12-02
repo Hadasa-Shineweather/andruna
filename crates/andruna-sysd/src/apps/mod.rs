@@ -440,6 +440,7 @@ pub fn start_host(
         handle_env: Some(CHANNEL_ENV),
         current_dir: Some(&data),
         suspended: true,
+        less_privileged: None,
     })
     .map_err(launch_error)?;
     // Only the child holds these ends now, so reads see its end.

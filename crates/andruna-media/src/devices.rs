@@ -295,7 +295,9 @@ pub fn capture_master() -> Option<(f32, bool)> {
 pub fn session(set: Option<(f32, bool)>) -> Option<(f32, bool)> {
     on_worker(move |e| {
         let d = wasapi::default_device(e, Flow::Render).ok()?;
-        wasapi::session_volume(&d, set).ok()
+        wasapi::session_volume(&d, set)
+            .map_err(|err| crate::log(false, format_args!("session volume: {err}")))
+            .ok()
     })
     .flatten()
 }
