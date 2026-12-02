@@ -1,8 +1,8 @@
 //! Audio output through the real guest (ADR 0114): the test APK
 //! (tests/audio-app) plays a 440 Hz tone on a streaming AudioTrack, an
 //! 880 Hz tone on a static AudioTrack, a 660 Hz tone on a low-latency
-//! AAudio stream with a data callback (its native library) and DTMF 5 on a
-//! ToneGenerator, in an AppContainer through andruna-media's WASAPI
+//! AAudio stream with a data callback (its native library), DTMF 5 on a
+//! ToneGenerator and a 990 Hz WAV file on a SoundPool, in an AppContainer through andruna-media's WASAPI
 //! streams. The test captures the default output by loopback and checks
 //! each tone's frequency and length in order, and the app's reports:
 //! AudioManager's output facts and devices, positions, and the latency
@@ -203,6 +203,12 @@ fn the_app_plays_through_audio_track_aaudio_and_tone_generator() {
     assert!(aa.contains("start AAUDIO_OK"), "{aa}");
     assert!(aa.contains("performance 12"), "{aa}");
     assert!(find("tone ").ends_with("true"));
+    let sp = find("soundpool ");
+    assert!(
+        sp.starts_with("soundpool loaded true status 0 stream "),
+        "{sp}"
+    );
+    assert!(!sp.ends_with("stream 0"), "{sp}");
 
     // The tones that reached Windows' mix, in order.
     let s = lb.samples();
@@ -246,7 +252,17 @@ fn the_app_plays_through_audio_track_aaudio_and_tone_generator() {
         analysis::tone_ratio(&stretches[i].1, lb.rate, 770.0) > 0.2
             && analysis::tone_ratio(&stretches[i].1, lb.rate, 1336.0) > 0.2
     });
-    assert!(dtmf.is_some(), "no DTMF 5 in the loopback capture");
+    let dtmf = dtmf.expect("no DTMF 5 in the loopback capture");
+    // The SoundPool sound: 400 ms of 990 Hz, decoded and resampled from
+    // 22050 Hz.
+    let i = (dtmf + 1..stretches.len())
+        .find(|&i| stretches[i].0.is_some_and(|f| (f - 990.0).abs() < 10.0))
+        .expect("no 990 Hz SoundPool sound in the loopback capture");
+    let len_ms = stretches[i].2 as f64 * 1000.0 / f64::from(lb.rate);
+    assert!(
+        (len_ms - 400.0).abs() < 60.0,
+        "the SoundPool sound lasted {len_ms:.0} ms"
+    );
 
     supervisor.shutdown();
     drop(_inputd);

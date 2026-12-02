@@ -15,7 +15,9 @@
 //! - input: shared mode capture on the default capture endpoint (Windows'
 //!   microphone privacy settings decide whether it opens);
 //! - loopback capture of the default render endpoint, for tests and
-//!   measurements ([`analysis`]).
+//!   measurements ([`analysis`]);
+//! - compressed sounds decoded to PCM with Media Foundation ([`decode`]),
+//!   for SoundPool and MediaPlayer.
 //!
 //! Each stream has its own render or capture thread (MMCSS "Pro Audio")
 //! and a ring buffer between it and the guest's writer or reader
@@ -45,6 +47,7 @@ macro_rules! gfn {
 }
 
 pub mod analysis;
+pub mod decode;
 pub mod devices;
 pub mod format;
 pub mod host;

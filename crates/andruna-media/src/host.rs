@@ -82,7 +82,22 @@ pub struct AudioDevice {
     pub name: [u8; 128],
 }
 
+/// `struct andruna_audio_pcm`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct AudioPcm {
+    pub size: u32,
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub reserved: u32,
+    pub frames: u64,
+    pub data: *const i16,
+    pub token: u64,
+}
+
 const _: () = {
+    assert!(size_of::<AudioPcm>() == 40);
+    assert!(std::mem::offset_of!(AudioPcm, data) == 24);
     assert!(size_of::<AudioConfig>() == 28);
     assert!(size_of::<AudioInfo>() == 36);
     assert!(size_of::<AudioStatus>() == 64);
@@ -483,6 +498,66 @@ gfn! {
     }
 }
 
+static PCM: Mutex<Option<HashMap<u64, Vec<i16>>>> = Mutex::new(None);
+
+gfn! {
+    /// `int32_t andruna_audio_decode(const void* data, uint64_t bytes,
+    /// uint64_t max_frames, struct andruna_audio_pcm* out)`: decodes a whole
+    /// sound file to interleaved 16-bit PCM. `out->data` stays valid until
+    /// `andruna_audio_pcm_free(out->token)`.
+    ///
+    /// # Safety
+    ///
+    /// `data` holds `bytes` bytes; `out` is valid for the struct.
+    pub unsafe fn audio_decode(data: *const u8, bytes: u64, max_frames: u64, out: *mut AudioPcm) -> i32 {
+        guard(errno::EIO, || {
+            if data.is_null() || out.is_null() || bytes == 0 {
+                return errno::EINVAL;
+            }
+            // SAFETY: the caller passes `bytes` readable bytes.
+            let src = unsafe { std::slice::from_raw_parts(data, bytes as usize) }.to_vec();
+            match crate::decode::decode(src, max_frames) {
+                Ok(p) => {
+                    let token = NEXT.fetch_add(1, Ordering::Relaxed);
+                    let v = AudioPcm {
+                        size: size_of::<AudioPcm>() as u32,
+                        sample_rate: p.rate,
+                        channels: p.channels,
+                        reserved: 0,
+                        frames: (p.samples.len() / p.channels as usize) as u64,
+                        data: p.samples.as_ptr(),
+                        token,
+                    };
+                    // The Vec's buffer does not move when the Vec does.
+                    PCM.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get_or_insert_with(HashMap::new)
+                        .insert(token, p.samples);
+                    // SAFETY: the caller passes a valid out pointer.
+                    unsafe { *out = v };
+                    0
+                }
+                Err(e) => e,
+            }
+        })
+    }
+}
+
+gfn! {
+    /// `void andruna_audio_pcm_free(uint64_t token)`.
+    ///
+    /// # Safety
+    ///
+    /// None beyond the guest convention.
+    pub unsafe fn audio_pcm_free(token: u64) {
+        guard((), || {
+            if let Some(m) = PCM.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                m.remove(&token);
+            }
+        })
+    }
+}
+
 /// The host symbols this crate gives guest code.
 pub fn symbols() -> Vec<(&'static str, u64)> {
     vec![
@@ -502,5 +577,7 @@ pub fn symbols() -> Vec<(&'static str, u64)> {
         ("andruna_audio_devices", audio_devices as usize as u64),
         ("andruna_audio_generation", audio_generation as usize as u64),
         ("andruna_audio_volume", audio_volume as usize as u64),
+        ("andruna_audio_decode", audio_decode as usize as u64),
+        ("andruna_audio_pcm_free", audio_pcm_free as usize as u64),
     ]
 }

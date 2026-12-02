@@ -9,10 +9,19 @@ import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTimestamp;
 import android.media.AudioTrack;
+import android.media.SoundPool;
 import android.media.ToneGenerator;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Audio output through the platform's APIs (ADR 0114). On start it reports
@@ -27,7 +36,9 @@ import android.util.Log;
  *   <li>a 660 Hz tone on a low-latency AAudio stream with a data callback
  *       (libaudiotest.so), reporting its burst, buffer, xruns and the
  *       latency its timestamps give;</li>
- *   <li>DTMF 5 on a ToneGenerator.</li>
+ *   <li>DTMF 5 on a ToneGenerator;</li>
+ *   <li>a 990 Hz tone from a WAV file (written to the cache directory) on a
+ *       SoundPool, reporting its load status.</li>
  * </ol>
  *
  * Each event is logged as a warning ("audio-app: ..."), which sysd's log
@@ -65,6 +76,25 @@ public class MainActivity extends Activity {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    /** A 16-bit mono WAV file of `ms` of `hz` at 22050 Hz. */
+    static File wav(File dir, int hz, int ms) throws IOException {
+        int rate = 22050;
+        int frames = rate * ms / 1000;
+        ByteBuffer b = ByteBuffer.allocate(44 + 2 * frames).order(ByteOrder.LITTLE_ENDIAN);
+        b.put("RIFF".getBytes()).putInt(36 + 2 * frames).put("WAVEfmt ".getBytes())
+                .putInt(16).putShort((short) 1).putShort((short) 1).putInt(rate)
+                .putInt(2 * rate).putShort((short) 2).putShort((short) 16)
+                .put("data".getBytes()).putInt(2 * frames);
+        for (int n = 0; n < frames; n++) {
+            b.putShort((short) Math.round(Math.sin(2 * Math.PI * hz * n / rate) * 0.05 * 32767));
+        }
+        File f = new File(dir, "tone.wav");
+        try (FileOutputStream o = new FileOutputStream(f)) {
+            o.write(b.array());
+        }
+        return f;
     }
 
     @Override
@@ -180,6 +210,28 @@ public class MainActivity extends Activity {
         sleep(500);
         g.release();
         report("tone " + started);
+        sleep(400);
+
+        // 5. SoundPool.
+        try {
+            File f = wav(getCacheDir(), 990, 400);
+            SoundPool pool = new SoundPool.Builder().setMaxStreams(2).setAudioAttributes(media)
+                    .build();
+            CountDownLatch loaded = new CountDownLatch(1);
+            int[] status = {-1};
+            pool.setOnLoadCompleteListener((p, id, st) -> {
+                status[0] = st;
+                loaded.countDown();
+            });
+            int id = pool.load(f.getPath(), 1);
+            boolean done = loaded.await(5, TimeUnit.SECONDS);
+            int stream = pool.play(id, 1f, 1f, 1, 0, 1f);
+            report("soundpool loaded " + done + " status " + status[0] + " stream " + stream);
+            sleep(700);
+            pool.release();
+        } catch (IOException | InterruptedException e) {
+            report("soundpool failed " + e);
+        }
         report("abandon " + am.abandonAudioFocusRequest(request));
         report("done");
     }

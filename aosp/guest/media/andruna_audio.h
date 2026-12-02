@@ -102,7 +102,20 @@ struct andruna_audio_device {
     char name[128];            // UTF-8
 };
 
+// A decoded sound: interleaved 16-bit PCM owned by the host until
+// andruna_audio_pcm_free(token).
+struct andruna_audio_pcm {
+    uint32_t size;
+    uint32_t sample_rate;
+    uint32_t channels;
+    uint32_t reserved;
+    uint64_t frames;
+    const int16_t* data;
+    uint64_t token;
+};
+
 #if defined(__cplusplus) && __cplusplus >= 201103L
+static_assert(sizeof(struct andruna_audio_pcm) == 40, "andruna_audio_pcm");
 static_assert(sizeof(struct andruna_audio_config) == 28, "andruna_audio_config");
 static_assert(sizeof(struct andruna_audio_info) == 36, "andruna_audio_info");
 static_assert(sizeof(struct andruna_audio_status) == 64, "andruna_audio_status");
@@ -142,6 +155,14 @@ ANDRUNA_AUDIO_WEAK uint32_t andruna_audio_generation(void);
 ANDRUNA_AUDIO_WEAK int32_t andruna_audio_volume(int32_t which, int32_t set_permille,
                                                 int32_t set_mute, int32_t* permille,
                                                 int32_t* mute);
+
+// Decodes a whole sound file (WAV, MP3, AAC, FLAC; Ogg Vorbis and Opus
+// where Windows has the decoder) with Media Foundation. -EINVAL: no decoder
+// takes the data. max_frames 0: no limit.
+ANDRUNA_AUDIO_WEAK int32_t andruna_audio_decode(const void* data, uint64_t bytes,
+                                                uint64_t max_frames,
+                                                struct andruna_audio_pcm* out);
+ANDRUNA_AUDIO_WEAK void andruna_audio_pcm_free(uint64_t token);
 
 static inline int andruna_audio_available(void) {
     return andruna_audio_open != 0 && andruna_audio_devices != 0;
