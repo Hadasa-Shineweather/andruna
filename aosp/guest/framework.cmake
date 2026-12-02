@@ -20,8 +20,8 @@
 #                           tagging without netd
 #   libsoundpool.so         SoundPool's natives on the host's decoders and
 #                           WASAPI output (jni/soundpool.cpp, ADR 0114)
-#   libmedia_jni.so         MediaPlayer's natives without media playback:
-#                           setDataSource fails (jni/media_player_none.cpp)
+#   libmedia_jni.so         MediaPlayer's natives for audio files on the
+#                           host's decoders and output (jni/media_player.cpp)
 #   libaaudio.so            the NDK's AAudio on the host's WASAPI streams
 #   libOpenSLES.so          and its OpenSL ES (media/aaudio.cpp,
 #                           media/opensles.cpp, ADR 0114)
@@ -132,13 +132,13 @@ set_target_properties(stats_jni PROPERTIES OUTPUT_NAME "libstats_jni.so")
 guest_shared(stats_jni libstats_jni.so)
 target_link_options(stats_jni PRIVATE -Wl,--no-undefined)
 
-# SoundPool's natives on the host's decoders and output (ADR 0114) and
-# MediaPlayer's (aosp/guest/jni/soundpool.cpp, media_player_none.cpp).
+# SoundPool's and MediaPlayer's natives on the host's decoders and output
+# (ADR 0114; aosp/guest/jni/soundpool.cpp, media_player.cpp).
 foreach(t soundpool media_jni)
   if(t STREQUAL "soundpool")
     set(_src "${CMAKE_CURRENT_SOURCE_DIR}/jni/soundpool.cpp")
   else()
-    set(_src "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_player_none.cpp")
+    set(_src "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_player.cpp")
   endif()
   add_library(${t}_none SHARED "${_src}")
   target_link_libraries(${t}_none PRIVATE aosp_android art_root_log art_root_nativehelper)

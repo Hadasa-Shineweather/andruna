@@ -6,13 +6,16 @@
 //! andruna-audio tone [--hz 440] [--ms 600] [--rate 0] [--amp 0.1] [--low-latency] [--check]
 //! andruna-audio latency [--rounds 10] [--rate 0] [--normal]
 //! andruna-audio volume
+//! andruna-audio record [--ms 10000]
 //! ```
 //!
 //! `tone --check` captures the default output by loopback while playing
 //! and prints the frequency and level that reached the mix. `latency`
 //! writes clicks the way a callback-driven low-latency client does (one
 //! period whenever one period of room opens) and measures, by loopback,
-//! the time from the write to the click in Windows' mix.
+//! the time from the write to the click in Windows' mix. `record` captures
+//! the default output by loopback and lists the sounds it heard (start,
+//! length, frequency), for checking what an app plays.
 
 use std::time::{Duration, Instant};
 
@@ -46,6 +49,7 @@ fn main() {
         }
         Some("tone") => tone(&args),
         Some("latency") => latency(&args),
+        Some("record") => record(&args),
         Some("volume") => {
             println!("master {:?}", devices::master(None, None));
             println!("session {:?}", devices::session(None));
@@ -59,6 +63,32 @@ fn main() {
         }
     };
     std::process::exit(code);
+}
+
+fn record(args: &[String]) -> i32 {
+    let ms: u64 = arg(args, "--ms", 10_000);
+    let mut lb = match Loopback::start() {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("loopback: error {e}");
+            return 1;
+        }
+    };
+    lb.record(Duration::from_millis(ms));
+    let s = lb.samples();
+    let segs = analysis::segments(s, lb.rate, 0.002, 30);
+    println!("{} sounds in {} ms", segs.len(), ms);
+    for (a, b) in segs {
+        let part = &s[a..b];
+        println!(
+            "at {:>8.3} s for {:>6.1} ms: {:?} Hz, rms {:.4}",
+            a as f64 / f64::from(lb.rate),
+            (b - a) as f64 * 1000.0 / f64::from(lb.rate),
+            analysis::frequency(part, lb.rate).map(|f| f.round()),
+            analysis::rms(part)
+        );
+    }
+    0
 }
 
 fn tone(args: &[String]) -> i32 {

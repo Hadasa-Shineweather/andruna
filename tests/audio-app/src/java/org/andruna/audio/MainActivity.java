@@ -9,6 +9,7 @@ import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTimestamp;
 import android.media.AudioTrack;
+import android.media.MediaPlayer;
 import android.media.SoundPool;
 import android.media.ToneGenerator;
 import android.os.Bundle;
@@ -40,7 +41,9 @@ import java.util.concurrent.TimeUnit;
  *   <li>a 990 Hz tone from a WAV file (written to the cache directory) on a
  *       SoundPool, reporting its load status;</li>
  *   <li>a 1210 Hz tone on an OpenSL ES buffer queue player (libaudiotest.so),
- *       reporting its buffer callbacks and position.</li>
+ *       reporting its buffer callbacks and position;</li>
+ *   <li>a 1430 Hz WAV file on a MediaPlayer, reporting its duration and
+ *       completion.</li>
  * </ol>
  *
  * Each event is logged as a warning ("audio-app: ..."), which sysd's log
@@ -85,6 +88,10 @@ public class MainActivity extends Activity {
 
     /** A 16-bit mono WAV file of `ms` of `hz` at 22050 Hz. */
     static File wav(File dir, int hz, int ms) throws IOException {
+        return wav(dir, "tone.wav", hz, ms);
+    }
+
+    static File wav(File dir, String name, int hz, int ms) throws IOException {
         int rate = 22050;
         int frames = rate * ms / 1000;
         ByteBuffer b = ByteBuffer.allocate(44 + 2 * frames).order(ByteOrder.LITTLE_ENDIAN);
@@ -95,7 +102,7 @@ public class MainActivity extends Activity {
         for (int n = 0; n < frames; n++) {
             b.putShort((short) Math.round(Math.sin(2 * Math.PI * hz * n / rate) * 0.05 * 32767));
         }
-        File f = new File(dir, "tone.wav");
+        File f = new File(dir, name);
         try (FileOutputStream o = new FileOutputStream(f)) {
             o.write(b.array());
         }
@@ -241,6 +248,25 @@ public class MainActivity extends Activity {
 
         // 6. OpenSL ES.
         report("opensl " + openslTone(1210, 600));
+        sleep(400);
+
+        // 7. MediaPlayer.
+        try {
+            File f = wav(getCacheDir(), "media.wav", 1430, 500);
+            MediaPlayer mp = new MediaPlayer();
+            mp.setAudioAttributes(media);
+            mp.setDataSource(f.getPath());
+            mp.prepare();
+            CountDownLatch completed = new CountDownLatch(1);
+            mp.setOnCompletionListener(m -> completed.countDown());
+            mp.start();
+            boolean done = completed.await(5, TimeUnit.SECONDS);
+            report("mediaplayer duration " + mp.getDuration() + " completed " + done
+                    + " playing " + mp.isPlaying());
+            mp.release();
+        } catch (IOException | InterruptedException e) {
+            report("mediaplayer failed " + e);
+        }
         report("abandon " + am.abandonAudioFocusRequest(request));
         report("done");
     }
