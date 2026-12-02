@@ -202,5 +202,14 @@ check) as an interim step.
   (`lpac_capture_measurement`, run with `--ignored`). The audio service
   does not check the token of a process without a package identity.
 
-So option 3 does not hold, and option 1 is in place (ADR 0134). LPAC
-stays a launch option, off by default (`DEFAULT_LESS_PRIVILEGED`).
+- **Nothing else broke.** With `ANDRUNA_LPAC=1` (and only the four
+  capabilities above) the framework apps of `window`, `window_activity`
+  (D3D through ANGLE), `webview_activity` (WebView2), `keystore_app`,
+  `java_network` and `audio_app` pass: the runtime files sysd grants to
+  `andrunaRuntime`, the package's own directories, fonts, system DLLs,
+  COM and D3D needed nothing more.
+
+So option 3 does not hold for capture, and option 1 is in place (ADR
+0134). LPAC stays a launch option, off by default
+(`DEFAULT_LESS_PRIVILEGED`); turning it on as general hardening (less of
+the system is reachable from an app) is a separate decision.
