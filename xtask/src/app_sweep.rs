@@ -2026,7 +2026,6 @@ mod imp {
         "libhwui.so",
         "libandruna_overlay.so",
         "libandruna_view.so",
-        "libandroid.so",
         "libgui.so",
         "libui.so",
         "libnativewindow.so",
