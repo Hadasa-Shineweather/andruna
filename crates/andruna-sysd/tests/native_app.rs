@@ -267,6 +267,7 @@ fn run_case(
         "native-app: wake lock released",
         "native-app: wifi lock held true",
         "native-app: wifi lock released true",
+        "native-app: bluetooth default adapter null manager true adapter null feature false le false",
         "native-app: checks done",
         "native-activity: asset hello from the assets (22 bytes)",
         "native-activity: onStart",
