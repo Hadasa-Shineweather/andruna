@@ -2,7 +2,7 @@
 
 What must be true before Andruna 0.1.0 is published as the first public
 preview (roadmap phase 4). Each row has its status on main as of
-2026-12-02 (main at `2498431`) and a footnote with the evidence. The
+2026-12-02 (main at `f06f524`) and a footnote with the evidence. The
 maintainer closes each phase and decides the release.
 
 Status words: **Done** (evidence on main), **Partial** (some of the
@@ -30,12 +30,18 @@ The release candidate: the signed two-architecture installer built from
 signed and timestamped; its x64 payload, laid out as installed with a
 private data root, opens Editor and 2048 from F-Droid to their first frame
 (R5). The user docs and release notes describe what a user sees now (R7,
-R9). The docs describe `2498431`: no audio output, no WebView. After the
-build, main gained audio on WASAPI (`57b4f03`, ADR 0114, 0115), arm64
-app libraries on x64 (`d5c83a6`, ADR 0118, 0119) and clear-data
-follow-ups (`4bfa0b8`); a release from a newer commit needs a new build
-and the docs' sound and native-code lines updated. WebView
-(`p6-webview2`) is not merged.
+R9).
+
+After that build, main gained sound through WASAPI (`57b4f03`, ADR 0114,
+0115; no microphone, MediaPlayer for audio files only), translation of
+arm64 libraries on x64 (`d5c83a6`, ADR 0118, 0119; not yet reachable from
+an installed app, whose native libraries are not loaded), clear data and
+uninstall dropping the app's notifications, alarms, jobs and shortcuts
+(`4bfa0b8`) and GLUtils for GLSurfaceView apps (`f06f524`). The user docs
+and release notes describe `f06f524`; the installer numbers are still
+those of the first candidate, which has none of these. Windowed memory is
+measured (R16). The next candidate (RC2) waits for WebView, app native
+libraries, power and Wi-Fi on main.
 
 ## Phase 2: headless framework and system server
 
@@ -76,7 +82,7 @@ and the docs' sound and native-code lines updated. WebView
 
 | # | Item | Status | Evidence |
 | --- | --- | --- | --- |
-| R1 | Installer built from main at the release commit, both architectures, signed and timestamped; signer and timestamp verified | Done for the release candidate `2498431` (243.4 MiB); final release commit to be decided | [^r1] |
+| R1 | Installer built from main at the release commit, both architectures, signed and timestamped; signer and timestamp verified | Done for the first release candidate `2498431` (243.4 MiB); RC2 to be built when WebView, native libraries, power and Wi-Fi are on main | [^r1] |
 | R2 | Signing certificate Windows trusts (today a self-signed certificate: SmartScreen warns) | Decision | [^r2] |
 | R3 | SHA-256 of the installer published with the release | Not done (the user docs ask users to compare it) | [^r3] |
 | R4 | Symbol archives of the release build kept (not published in the installer) | Written for the release candidate (x64 113.1 MiB, ARM64 114.0 MiB); to be kept with the release | [^r4] |
@@ -91,18 +97,16 @@ and the docs' sound and native-code lines updated. WebView
 | R13 | An issue tracker for problem reports (the user docs link to the repository's GitHub issues) | Decision: enable issues, or change the link | [^r13] |
 | R14 | Outside contributions: the CLA is a draft | Decision before accepting contributions (not needed for the release itself) | [^r14] |
 | R15 | Phase 1 closed by the maintainer (evidence on x64 and ARM64; Linux comparison of the lx suite open) | Done: phases 1 and 2 closed by the maintainer on 2026-12-01 (docs/plan/roadmap.md) | [^r15] |
-| R16 | Memory requirement measured | Done for the headless path, one app, x64: sysd, servicemanager and andruna_inputd idle about 43 MiB private working set; with the system server and one app (no window) about 387 MiB private working set and 1 GB commit; each further app about 173 MiB (estimated). Proposed: minimum 8 GB, recommended 16 GB. To measure again with an app that draws a window | [^r16] |
+| R16 | Memory requirement measured | Done on x64 with apps in their windows: sysd (with the compositor), servicemanager and andruna_inputd about 49 MiB private working set, the system server 127 MiB, Notally 170 MiB and 2048 201 MiB with their windows; one app 345 to 377 MiB in all, commit about 0.9 GB. Two apps at once and ARM64 not measured. Proposed: minimum 8 GB, recommended 16 GB | [^r16] |
 
 ## Open questions for the maintainer
 
-1. Ship the preview with apps in windows as described in the user docs
-   (13 of 14 sweep apps on x64), or wait for audio output
-   (`p6-audio-wasapi`) or WebView (`p6-webview2`)?
+1. Which commit is the release: RC2 after WebView (`p6-webview2`), app
+   native libraries, power and Wi-Fi are on main, as planned?
 2. Signing certificate for the public installer (R2).
-3. System requirements: measured on the headless path (R16,
+3. System requirements: measured with apps in their windows (R16,
    [memory.md](../plan/phase4/memory.md)). Proposed minimum 8 GB and
-   recommended 16 GB of RAM, and at least 1 GB of free disk. Apps with
-   windows are not measured yet. Also: once an app was opened, sysd and
+   recommended 16 GB of RAM, and at least 1 GB of free disk. Also: once an app was opened, sysd and
    the system server keep running until sign-out (the system server is a
    host process sysd does not stop with the last app); the requirements
    page says so. Decide whether the system server should stop when the
@@ -297,7 +301,10 @@ and the docs' sound and native-code lines updated. WebView
 [^r14]: [CLA.md](../../CLA.md) ("Status: draft"); [LICENSING.md](../../LICENSING.md).
 [^r15]: [docs/plan/phase1/README.md](../plan/phase1/README.md) "Status";
     [docs/plan/roadmap.md](../plan/roadmap.md) (phase 1 active).
-[^r16]: [docs/plan/phase4/memory.md](../plan/phase4/memory.md) (the
-    headless test with `ANDRUNA_MEMORY_HOLD_SECS`, sampled from outside;
-    the app shows no window, so graphics memory is not in it);
+[^r16]: [docs/plan/phase4/memory.md](../plan/phase4/memory.md) "Apps
+    with a window" (2026-12-02: the release-candidate payload of `2498431`
+    with a private root, `cargo xtask app-sweep --stage window --survive
+    45` on Notally and 2048, sampled from outside; graphics memory is not
+    in the private working set). Earlier: the headless test with
+    `ANDRUNA_MEMORY_HOLD_SECS`;
     docs/user/en/requirements.md.
