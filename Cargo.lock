@@ -49,6 +49,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "andruna-compat"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "andruna-pkg",
+ "serde_json",
+]
+
+[[package]]
 name = "andruna-compositor"
 version = "0.1.0-alpha.1"
 dependencies = [

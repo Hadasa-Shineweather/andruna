@@ -1683,6 +1683,23 @@ mod imp {
     }
 }
 
+/// Fetches the pinned APKs of apps.toml and native-apps.toml into
+/// `cache` (verified copies are kept); their paths.
+#[cfg(windows)]
+pub fn fetch_pinned(root: &Path, cache: &Path) -> Result<Vec<PathBuf>> {
+    std::fs::create_dir_all(cache)?;
+    let mut out = Vec::new();
+    for f in [APPS_FILE, NATIVE_APPS_FILE] {
+        let text = std::fs::read_to_string(root.join(f)).context(|| f.to_string())?;
+        let m = Manifest::parse(&text)?;
+        for app in &m.apps {
+            let (p, _) = imp::fetch(app, &m.mirrors, cache)?;
+            out.push(p);
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(windows)]
 mod imp {
     use super::*;
@@ -2941,7 +2958,7 @@ mod imp {
 
     /// Downloads the APK into the cache unless a verified copy is there.
     /// Returns its path and where it came from.
-    fn fetch(app: &App, mirrors: &[String], cache: &Path) -> Result<(PathBuf, String)> {
+    pub(super) fn fetch(app: &App, mirrors: &[String], cache: &Path) -> Result<(PathBuf, String)> {
         let dst = cache.join(&app.file);
         if dst.is_file() && util::sha256_file(&dst)? == app.sha256 {
             return Ok((dst, "cached, SHA-256 verified".into()));
