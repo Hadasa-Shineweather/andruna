@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SurfacesActivity with a GLSurfaceView column as well (ADR 0120). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.window.gl">
+    <application android:label="GL" android:hasCode="true">
+        <activity android:name="org.andruna.window.SurfacesActivity" android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+            <meta-data android:name="org.andruna.window.gl" android:value="true" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

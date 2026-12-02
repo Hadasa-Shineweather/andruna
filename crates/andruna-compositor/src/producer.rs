@@ -31,6 +31,18 @@
 //!    ── Detach {surface} ──────────────────►  RemoteSurface::is_open false
 //! ```
 //!
+//! Child surfaces (ADR 0120): the app asks for a surface below or above
+//! one of its surfaces (a `SurfaceView`'s), places it and removes it:
+//!
+//! ```text
+//!    ◄── CreateChild {request, parent, w, h}  Connection::create_child
+//!    ── Attach {surface, ..} ──────────────►
+//!    ── ChildCreated {request, surface} ───►  returns the id
+//!    ◄── ChildGeometry {surface, x, y, ..}    Connection::place_child
+//!    ◄── RemoveChild {surface}                Connection::remove_child
+//!    ── Detach {surface} ──────────────────►
+//! ```
+//!
 //! The compositor can also send the window's `InputChannel`
 //! (`Compositor::offer_input_channel`, ADR 0053): `InputChannel {handle}`,
 //! taken with [`Connection::take_input_channel`]; key, motion and focus
@@ -60,7 +72,7 @@ use std::time::{Duration, Instant};
 use crate::channel::{ChannelError, ChannelHandles, InputChannel};
 use crate::input::InputEvent;
 use crate::sys::shm::Handle;
-use crate::wire::{Message, SurfaceMessage, WireConfiguration};
+use crate::wire::{ChildGeometry, Message, SurfaceMessage, WireConfiguration};
 
 /// Decides whether an input event was handled (the finished reply).
 pub type InputHandler = Box<dyn FnMut(&InputEvent) -> bool + Send>;
@@ -78,6 +90,8 @@ struct State {
     /// Display event connections the compositor answered, by request
     /// (`None`: refused), until taken.
     display_events: HashMap<u32, Option<std::os::windows::io::OwnedHandle>>,
+    /// Child surfaces the compositor answered, by request (0: refused).
+    children: HashMap<u32, u64>,
     next_request: u32,
     /// The channel failed (corrupted or closed); nothing more arrives.
     broken: bool,
@@ -178,9 +192,16 @@ impl Inner {
                 });
                 self.lock().display_events.insert(request, h);
             }
+            Message::Surface(SurfaceMessage::ChildCreated { request, surface }) => {
+                self.lock().children.insert(request, surface);
+            }
             // Sent by apps, not to them.
             Message::Surface(
-                SurfaceMessage::Presented { .. } | SurfaceMessage::OpenDisplayEvents { .. },
+                SurfaceMessage::Presented { .. }
+                | SurfaceMessage::OpenDisplayEvents { .. }
+                | SurfaceMessage::CreateChild { .. }
+                | SurfaceMessage::ChildGeometry(_)
+                | SurfaceMessage::RemoveChild { .. },
             )
             | Message::Finished { .. } => {}
             Message::Event { seq, event } => {
@@ -230,6 +251,7 @@ impl Connection {
                 input: None,
                 input_channel: None,
                 display_events: HashMap::new(),
+                children: HashMap::new(),
                 next_request: 1,
                 broken: false,
             }),
@@ -373,12 +395,7 @@ impl Connection {
         &self,
         timeout: Duration,
     ) -> Option<std::os::windows::io::OwnedHandle> {
-        let request = {
-            let mut st = self.inner.lock();
-            let r = st.next_request;
-            st.next_request = st.next_request.wrapping_add(1).max(1);
-            r
-        };
+        let request = self.request();
         self.inner
             .send(&Message::Surface(SurfaceMessage::OpenDisplayEvents {
                 request,
@@ -401,6 +418,79 @@ impl Connection {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
+    }
+
+    fn request(&self) -> u32 {
+        let mut st = self.inner.lock();
+        let r = st.next_request;
+        st.next_request = st.next_request.wrapping_add(1).max(1);
+        r
+    }
+
+    /// A child surface of `parent` (one of this window's surfaces) with a
+    /// buffer of `width`x`height` (ADR 0120): asks the compositor and waits
+    /// up to `timeout` for its id. The surface is attached (take it with
+    /// [`Connection::surface`]) and hidden until placed with
+    /// [`Connection::place_child`]. `opaque`: its alpha is ignored. `None`
+    /// when the compositor refused (`parent` is not this window's) or did
+    /// not answer.
+    pub fn create_child(
+        &self,
+        parent: u64,
+        width: u32,
+        height: u32,
+        opaque: bool,
+        timeout: Duration,
+    ) -> Option<u64> {
+        let request = self.request();
+        self.inner
+            .send(&Message::Surface(SurfaceMessage::CreateChild {
+                request,
+                parent,
+                width: width.max(1),
+                height: height.max(1),
+                opaque,
+            }))
+            .ok()?;
+        let end = Instant::now() + timeout;
+        let mut st = self.inner.lock();
+        loop {
+            if let Some(id) = st.children.remove(&request) {
+                return (id != 0).then_some(id);
+            }
+            let left = end.checked_duration_since(Instant::now())?;
+            if st.broken {
+                return None;
+            }
+            st = self
+                .inner
+                .changed
+                .wait_timeout(st, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    /// Places a child surface. A new buffer size applies to the surface
+    /// in this process at once (its producer's next frame has it), and to
+    /// the compositor's backing when the message arrives.
+    pub fn place_child(&self, g: ChildGeometry) -> Result<(), ChannelError> {
+        if let Some(s) = self.inner.lock().surfaces.get(&g.surface) {
+            let want = (g.width.max(1), g.height.max(1));
+            let mut size = s.size.lock().unwrap_or_else(|e| e.into_inner());
+            if *size != want {
+                *size = want;
+                s.resizes.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        self.inner
+            .send(&Message::Surface(SurfaceMessage::ChildGeometry(g)))
+    }
+
+    /// Removes a child surface; the compositor detaches it.
+    pub fn remove_child(&self, surface: u64) -> Result<(), ChannelError> {
+        self.inner
+            .send(&Message::Surface(SurfaceMessage::RemoveChild { surface }))
     }
 
     /// False once the channel failed (the compositor went away or the

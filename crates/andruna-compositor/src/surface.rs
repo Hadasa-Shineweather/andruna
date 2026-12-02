@@ -200,4 +200,14 @@ impl NativeSurface {
     pub fn clear(&self, rgba: [f32; 4]) -> Result<(), SurfaceError> {
         Ok(self.chain.clear(rgba)?)
     }
+
+    /// Fills a rectangle (left, top, right, bottom, top-down pixels) of
+    /// the back buffer with a premultiplied RGBA color.
+    pub fn clear_rect(
+        &self,
+        rgba: [f32; 4],
+        rect: (i32, i32, i32, i32),
+    ) -> Result<(), SurfaceError> {
+        Ok(self.chain.clear_rect(rgba, rect)?)
+    }
 }
