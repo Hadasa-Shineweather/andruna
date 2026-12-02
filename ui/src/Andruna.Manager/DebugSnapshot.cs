@@ -15,6 +15,12 @@ namespace Andruna.Manager;
 /// file a few seconds after it opens and the app exits. Used to take
 /// screenshots of the pages on a machine whose screen cannot be captured
 /// (for example a locked session). Not compiled into Release builds.
+///
+/// <para>ANDRUNA_MANAGER_SNAPSHOT_DIR names a folder the main window watches
+/// while it runs: for each <c>&lt;name&gt;.request</c> file put there, it
+/// renders <c>&lt;name&gt;.png</c> (with an open dialog) and deletes the
+/// request. End-to-end checks drive the manager through UI Automation and
+/// take their screenshots this way.</para>
 /// </summary>
 internal static class DebugSnapshot
 {
@@ -27,9 +33,44 @@ internal static class DebugSnapshot
         }
 
         await Task.Delay(TimeSpan.FromSeconds(5));
+        await WriteAsync(root, path);
+        Application.Current.Exit();
+    }
 
+    /// <summary>ANDRUNA_MANAGER_SNAPSHOT_DIR: snapshots on request while the window is open.</summary>
+    public static async void WatchIfRequested(FrameworkElement root)
+    {
+        var dir = Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_SNAPSHOT_DIR");
+        if (string.IsNullOrEmpty(dir))
+        {
+            return;
+        }
+
+        Directory.CreateDirectory(dir);
+        // Until the process ends.
+        while (true)
+        {
+            await Task.Delay(300);
+            foreach (var request in Directory.GetFiles(dir, "*.request"))
+            {
+                try
+                {
+                    await WriteAsync(root, Path.ChangeExtension(request, ".png"));
+                }
+                catch (Exception e)
+                {
+                    await File.WriteAllTextAsync(Path.ChangeExtension(request, ".error"), e.ToString());
+                }
+
+                File.Delete(request);
+            }
+        }
+    }
+
+    private static async Task WriteAsync(FrameworkElement root, string path)
+    {
         // Mica is composed by the system and is not part of the rendered content.
-        if (root is Microsoft.UI.Xaml.Controls.Panel panel)
+        if (root is Microsoft.UI.Xaml.Controls.Panel panel && panel.Background is not SolidColorBrush)
         {
             panel.Background = new SolidColorBrush(root.ActualTheme == ElementTheme.Dark
                 ? Windows.UI.Color.FromArgb(0xFF, 0x20, 0x20, 0x20)
@@ -73,8 +114,6 @@ internal static class DebugSnapshot
             await stream.ReadAsync(bytes.AsBuffer(), (uint)stream.Size, InputStreamOptions.None);
             await File.WriteAllBytesAsync(path, bytes);
         }
-
-        Application.Current.Exit();
     }
 
     private static async Task<(int Width, int Height, byte[] Pixels)> RenderAsync(UIElement element)

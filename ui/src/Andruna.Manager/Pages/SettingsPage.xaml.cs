@@ -1,3 +1,4 @@
+using Andruna.Manager.Core.Settings;
 using Andruna.Manager.Core.ViewModels;
 using Andruna.Manager.Localization;
 using Microsoft.UI.Xaml;
@@ -19,7 +20,8 @@ public sealed partial class SettingsPage : Page
             App.StartupSettings.Language,
             App.Identity,
             App.Service,
-            Loc.Strings);
+            Loc.Strings,
+            new WindowSizeStore(App.Paths.System));
         Vm.ThemeChanged += (_, theme) => App.MainWindow?.ApplyTheme(theme);
         InitializeComponent();
 

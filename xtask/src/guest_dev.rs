@@ -1187,8 +1187,18 @@ fn services(arch: &str, verbose: bool) -> Result<bool> {
 // ---------------------------------------------------------------------------
 // stage-dev
 
-/// The farm stages the headless, window and app-sweep tests use.
-const TEST_STAGES: &[&str] = &["art", "boot-image", "input", "framework", "hwui", "gles"];
+/// The farm stages the headless, window and app-sweep tests use (ANGLE:
+/// with the guest GLES libraries staged, app processes need an EGL
+/// display; the sysd tests copy it beside andruna-app).
+const TEST_STAGES: &[&str] = &[
+    "art",
+    "boot-image",
+    "input",
+    "framework",
+    "hwui",
+    "gles",
+    "angle",
+];
 
 pub fn stage_dev(o: &StageOptions) -> Result<()> {
     let wt = util::repo_root();
@@ -1264,8 +1274,17 @@ pub fn stage_dev(o: &StageOptions) -> Result<()> {
     }
     // The framework-java jars into the ART root (the framework stage
     // stages the farm's).
+    // When the framework stage itself is local, it was not fetched, and a
+    // fetched art stage may have replaced the ART root without its
+    // `framework` directory: the framework-java jars go back too.
     let root = art_root(&wt, arch);
-    if local.iter().any(|l| l == "framework-java") && root.join("framework").is_dir() {
+    let framework_local = local.iter().any(|l| l == "framework");
+    if framework_local {
+        fs::create_dir_all(root.join("framework"))?;
+    }
+    if (local.iter().any(|l| l == "framework-java") || framework_local)
+        && root.join("framework").is_dir()
+    {
         for e in fs::read_dir(wt.join("out/framework"))?.flatten() {
             let n = e.file_name().to_string_lossy().to_string();
             let staged = [
@@ -1273,6 +1292,7 @@ pub fn stage_dev(o: &StageOptions) -> Result<()> {
                 "framework-location.jar",
                 "framework-telecom.jar",
                 "framework-connectivity-t.jar",
+                "framework-res.apk",
             ];
             if staged.contains(&n.as_str()) {
                 sync_file(&e.path(), &root.join("framework").join(&n))?;
@@ -1288,6 +1308,11 @@ pub fn stage_dev(o: &StageOptions) -> Result<()> {
     // 4. The framework boot image extension.
     let ext_dir = root.join("framework").join(farm::isa(arch));
     let ext = ext_dir.join("boot-framework.art");
+    // The extension's directory stays (the framework stage does not bring
+    // it): andruna-app in an AppContainer cannot create it in the ART root.
+    if root.join("framework").is_dir() {
+        fs::create_dir_all(&ext_dir)?;
+    }
     let newest_jar = fs::read_dir(root.join("framework"))
         .into_iter()
         .flatten()
@@ -1303,7 +1328,7 @@ pub fn stage_dev(o: &StageOptions) -> Result<()> {
     if o.boot_ext && !ext.is_file() {
         let app = app_exe(&wt).ok_or_else(|| {
             Error::msg(
-                "--boot-ext needs andruna-app.exe (ANDRUNA_APP_EXE, or cargo build --release \
+                "--boot-ext needs andruna-app.exe (ANDRUNA_APP_EXE, or cargo build --release --target <arch>-pc-windows-gnullvm \
                  -p andruna-app)",
             )
         })?;
@@ -1375,10 +1400,18 @@ fn app_exe(wt: &Path) -> Option<PathBuf> {
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| wt.join("target"));
-    ["release", "debug"]
-        .iter()
-        .map(|p| target.join(p).join("andruna-app.exe"))
-        .find(|p| p.is_file())
+    // The gnullvm build first (the product's toolchain), then the host
+    // default target.
+    let gnullvm = target.join(crate::build_cmd::Arch::host().rust_target());
+    [
+        gnullvm.join("release"),
+        target.join("release"),
+        gnullvm.join("debug"),
+        target.join("debug"),
+    ]
+    .iter()
+    .map(|p| p.join("andruna-app.exe"))
+    .find(|p| p.is_file())
 }
 
 #[cfg(test)]

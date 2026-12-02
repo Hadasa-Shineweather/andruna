@@ -3,9 +3,8 @@
 Decisions: [ADR 0091](../../decisions/0091-android-keystore-backed-by-the-tpm.md)
 (keystore), [ADR 0092](../../decisions/0092-app-data-at-rest-no-directory-encryption.md)
 (app data). This track implements the Windows side, sysd's service, the
-protocol the system server uses and Diagnostics; app files are not encrypted (ADR 0092). The
-Java keystore service waits for the system server (ADR 0051, branch
-`p2-headless-activity`, not on main).
+protocol the system server uses, the system server's keystore service and
+Diagnostics; app files are not encrypted (ADR 0092).
 
 ## What runs where
 
@@ -31,8 +30,27 @@ AndroidKeyStore provider --Binder--> keystore service     --broker--> andruna-ke
 | App data stays unencrypted; what the user's processes can read; the ACL cannot exclude the user | `andruna-sysd::appcontainer` (unchanged) | `tests/appcontainer.rs` `data_at_rest_and_what_the_user_can_still_read` |
 | Diagnostics: keystore backend, app data encryption | `andruna-sysd::protection`, manager Diagnostics page | `protection` unit test, `DiagnosticsViewModelTests.ShowsWhatProtectsAppKeysAndData` |
 | I/O cost of the encryption options that were not adopted | `bench/data-at-rest` | numbers in ADR 0092 |
+| The system server's `android.system.keystore2` service (below) | `java/services` `KeystoreService`, `KeystoreWire` | `crates/andruna-sysd/tests/keystore_app.rs` (two real apps, software provider); `KeystoreWireTest` against `crates/andruna-keystore/tests/golden/v1-wire.txt` (written by `tests/golden_wire.rs`); `call.keystore` / `reply.keystore` in the broker golden |
+| The AndroidKeyStore provider in every framework process, as the zygote's preload installs it (`ZygoteInit.warmUpJcaProviders`) | `aosp/guest/andruna_app_process.cpp` | `keystore_app.rs` (`KeyStore.getInstance("AndroidKeyStore")` in the app) |
 
-## What the Java service needs (not on main yet)
+### End to end
+
+`tests/keystore-app` is built as two packages. In
+`org.andruna.keystore.a` the framework's AndroidKeyStore provider, unchanged,
+generates an AES-256-GCM key, encrypts with AAD and decrypts (the IV the key
+chose, 12 bytes; a changed ciphertext fails with `AEADBadTagException`),
+generates an EC P-256 key and signs with SHA-256 (the signature verifies with
+the certificate's public key; a wrong message does not), lists `[aes, ec]`
+and deletes `aes`. `org.andruna.keystore.b` then lists its own aliases (`[]`)
+and cannot load `ec`. A third start of `a` deletes its keys. The test runs
+sysd with `ANDRUNA_KEYSTORE=software` so it leaves nothing in the machine's
+TPM; the TPM path below the broker is the one `tests/tpm.rs` covers.
+
+`javax.crypto` needs libcore's http URL handler (`JceSecurity` builds an
+http URL), which comes from okhttp.jar on the boot class path (ADR 0111);
+every line above is asserted.
+
+## The system server's service
 
 The service registers `android.system.keystore2.IKeystoreService/default`
 in servicemanager (the framework's `KeyStore2` looks it up there) and
@@ -66,10 +84,17 @@ UINT, UINT_REP to the `int`-valued union fields (`algorithm`, `blockMode`,
 `paddingMode`, `digest`, `ecCurve`, `origin`, `keyPurpose`,
 `hardwareAuthenticatorType`, `securityLevel` or `integer`); ULONG,
 ULONG_REP to `longInteger`; DATE to `dateTime`; BOOL to `boolValue`;
-BYTES and BIGNUM to `blob`. The operation object should call Abort when
-it is garbage collected without finish, and the service should drop a
-package's open operations when its process dies (sysd limits each
-package to 32).
+BYTES and BIGNUM to `blob`; going back, an `int` is put in the union field
+of its tag (`ALGORITHM` in `algorithm`, `PURPOSE` in `keyPurpose`, and so
+on) and other tags in `integer`. A BOOL parameter whose value is false is
+left out (KeyMint has no false booleans).
+
+An operation object answers only the uid that created it and sends its
+later calls as that app. It sends Abort when the system server collects it
+unfinished, which happens after the app drops its proxy or its process
+dies (Binder then releases the reference); an error from UpdateAad or
+Update ends it, as in KeyMint. sysd limits each package to 32 open
+operations.
 
 Also needed, outside the service: `PackageManager.FEATURE_HARDWARE_KEYSTORE`
 only when the backend is the TPM (the system features cache; ADR 0075
@@ -78,8 +103,9 @@ in sysd (`pkg::uninstall` clears the namespace).
 
 ## Not done
 
-- The Java service above, and an end-to-end test from an app through
-  the AndroidKeyStore provider once an Activity runs (phase 2 exit).
+- `PackageManager.FEATURE_HARDWARE_KEYSTORE` (above).
+- An app process's open operations are aborted when the system server's
+  garbage collector runs, not as soon as the process dies.
 - ECDH (`AGREE_KEY`), wrapped-key import, grants, 3DES, P-224 and
   Curve25519.
 - User authentication bound keys (Windows Hello, phase 6).

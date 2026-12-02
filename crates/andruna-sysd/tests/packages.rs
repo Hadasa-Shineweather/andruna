@@ -316,3 +316,78 @@ fn refusals_map_to_error_codes() {
         .unwrap();
     assert_eq!(r, Response::Uninstalled);
 }
+
+#[test]
+fn clear_cache_and_clear_data() {
+    let f = Fixture::new("clear");
+    let key = TestKey::generate(KeyKind::P256, "sysd clear");
+    let mut c = f.client();
+    let pkg = "org.example.clear";
+    let p = f.apk("clear.apk", &ApkSpec::new(pkg), &key);
+    assert!(matches!(
+        c.request(&Request::InstallPackage { paths: vec![p] })
+            .unwrap(),
+        Response::Installed(_)
+    ));
+    // What an app leaves in its data directory (the guest's `/`).
+    let data = f.ctx.store.data_dir(pkg);
+    let app = data.join(r"data\user\0").join(pkg);
+    let write = |rel: &str, len: usize| {
+        let p = app.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, vec![7u8; len]).unwrap();
+    };
+    write(r"cache\a.tmp", 1000);
+    write(r"cache\deep\b.tmp", 24);
+    write(r"code_cache\c.bin", 100);
+    write(r"files\keep.txt", 5);
+    write(r"shared_prefs\prefs.xml", 7);
+    let de_cache = data.join(r"data\user_de\0").join(pkg).join("cache");
+    fs::create_dir_all(&de_cache).unwrap();
+    fs::write(de_cache.join("d.tmp"), [1u8; 10]).unwrap();
+
+    let clear = |c: &mut Client, cache_only: bool| {
+        c.request(&Request::ClearPackageData {
+            package: pkg.into(),
+            cache_only,
+        })
+        .unwrap()
+    };
+    // The cache: its contents go, the directories and the rest stay.
+    assert_eq!(
+        clear(&mut c, true),
+        Response::DataCleared { freed_bytes: 1134 }
+    );
+    assert!(app.join("cache").is_dir());
+    assert_eq!(fs::read_dir(app.join("cache")).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(app.join("code_cache")).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&de_cache).unwrap().count(), 0);
+    assert!(app.join(r"files\keep.txt").is_file());
+    assert_eq!(
+        clear(&mut c, true),
+        Response::DataCleared { freed_bytes: 0 }
+    );
+
+    // Everything: the data directory is emptied, not removed.
+    assert_eq!(
+        clear(&mut c, false),
+        Response::DataCleared { freed_bytes: 12 }
+    );
+    assert!(data.is_dir());
+    assert_eq!(fs::read_dir(&data).unwrap().count(), 0);
+
+    let other = |c: &mut Client, package: &str| {
+        code(
+            c.request(&Request::ClearPackageData {
+                package: package.into(),
+                cache_only: false,
+            })
+            .unwrap(),
+        )
+    };
+    assert_eq!(other(&mut c, "org.example.none"), ErrorCode::NotInstalled);
+    assert_eq!(
+        other(&mut c, "not a package"),
+        ErrorCode::InvalidPackageName
+    );
+}

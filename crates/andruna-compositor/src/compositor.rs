@@ -32,11 +32,11 @@ use crate::input::kcm::{self, Mods};
 use crate::input::keys::{self, KeyTracker, SCAN_PAUSE, system_back};
 use crate::input::pointer::{PointerFrame, PointerKind, PointerSample, PointerTracker};
 use crate::input::{ImeEvent, InputEvent};
-use crate::sys::gfx::{Caption, Gfx, Image, Rgb, SurfaceVisual, WindowTree};
+use crate::sys::gfx::{Caption, Gfx, Image, Layer, Rgb, SurfaceVisual, WindowTree};
 use crate::sys::shm::EventWatch;
 use crate::sys::win::{self, Hwnd, Msg};
 use crate::sys::{capture, ime, pointer, shell, vsync};
-use crate::wire::{SurfaceMessage, WireConfiguration};
+use crate::wire::{ChildGeometry, SurfaceMessage, WireConfiguration};
 
 pub use crate::sys::vsync::TargetId;
 
@@ -67,6 +67,13 @@ pub struct WindowSpec {
     pub splash: Option<Splash>,
     /// Client size in pixels instead of the default size (tests).
     pub client_size: Option<Size>,
+    /// The size the window opens at when it has no `placement` (ADR
+    /// 0109); an activity that requests an orientation turns it.
+    pub size_preset: config::SizePreset,
+    /// Where the user left the app's window last time (ADR 0109): the
+    /// window opens there, on the monitor at that position, its size in
+    /// DIP at that monitor's scale, kept inside the work area.
+    pub placement: Option<config::Placement>,
     /// Show without taking focus.
     pub no_activate: bool,
     /// The AppUserModelID (`Andruna.App.<package>`, ADR 0034): the taskbar
@@ -109,6 +116,13 @@ pub enum Event {
         layout: isize,
         kcm: String,
     },
+    /// The user moved or resized the window (a drag, Snap, or any move
+    /// the compositor did not make itself); not sent while the window is
+    /// minimized or maximized (ADR 0109).
+    Placement {
+        window: WindowId,
+        placement: config::Placement,
+    },
     /// The user asked to close the window (Android decides what happens).
     CloseRequested {
         window: WindowId,
@@ -150,6 +164,7 @@ enum Cmd {
         z: i32,
         rect: Rect,
         process: usize,
+        translucent: bool,
         reply: Sender<io::Result<SurfaceId>>,
     },
     MoveSurface(WindowId, SurfaceId, i32, i32),
@@ -176,6 +191,18 @@ enum Cmd {
         reply: Sender<io::Result<()>>,
     },
     CreateInputChannel(WindowId, Sender<io::Result<andruna_seqpacket::SeqPacket>>),
+    CreateChildInput(
+        WindowId,
+        Sender<io::Result<(u64, andruna_seqpacket::SeqPacket)>>,
+    ),
+    BindChildInput {
+        window: WindowId,
+        id: u64,
+        surface: Option<SurfaceId>,
+        frame: Rect,
+        flags: crate::child_input::ChildFlags,
+    },
+    RemoveChildInput(WindowId, u64),
     SetClientSize(WindowId, Size),
     Maximize(WindowId, bool),
     Close(WindowId),
@@ -269,19 +296,22 @@ impl Compositor {
     /// one step, for a producer in another process: the surface is added
     /// and handed to `process` (a process handle with
     /// `PROCESS_DUP_HANDLE`) on the window's channel; no copy of its
-    /// handle stays with the caller.
+    /// handle stays with the caller. A `translucent` surface's producer
+    /// presents premultiplied alpha; otherwise alpha is ignored.
     pub fn add_app_surface(
         &self,
         window: WindowId,
         z: i32,
         rect: Rect,
         process: usize,
+        translucent: bool,
     ) -> io::Result<SurfaceId> {
         self.call(|reply| Cmd::AddAppSurface {
             window,
             z,
             rect,
             process,
+            translucent,
             reply,
         })?
     }
@@ -409,6 +439,41 @@ impl Compositor {
         self.call(|reply| Cmd::CreateInputChannel(window, reply))?
     }
 
+    /// An `InputChannel` for a further window of the task window (a dialog,
+    /// a popup; ADR 0108), and its id; it gets input once bound
+    /// ([`Compositor::bind_child_input`]).
+    pub fn create_child_input(
+        &self,
+        window: WindowId,
+    ) -> io::Result<(u64, andruna_seqpacket::SeqPacket)> {
+        self.call(|reply| Cmd::CreateChildInput(window, reply))?
+    }
+
+    /// Places a further window's channel: its frame in the task window's
+    /// pixels, the surface it draws into (its z order) and its flags
+    /// (`crate::child_input`).
+    pub fn bind_child_input(
+        &self,
+        window: WindowId,
+        id: u64,
+        surface: Option<SurfaceId>,
+        frame: Rect,
+        flags: crate::child_input::ChildFlags,
+    ) -> io::Result<()> {
+        self.send(Cmd::BindChildInput {
+            window,
+            id,
+            surface,
+            frame,
+            flags,
+        })
+    }
+
+    /// Removes a further window's channel.
+    pub fn remove_child_input(&self, window: WindowId, id: u64) -> io::Result<()> {
+        self.send(Cmd::RemoveChildInput(window, id))
+    }
+
     /// Delivers the window's input through a channel instead of
     /// [`Event::Input`]. The channel also carries the window's
     /// configuration and the surface handshake ([`crate::producer`]): the
@@ -461,18 +526,31 @@ impl Drop for Compositor {
     }
 }
 
+/// Where a window's size came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sizing {
+    /// The size preset: follows the activity's orientation and
+    /// resizability when they become known.
+    Preset,
+    /// The caller's size, the saved placement, or the user's: kept.
+    Kept,
+}
+
 struct Win {
     id: WindowId,
     hwnd: Hwnd,
     spec: WindowSpec,
     fixed_dp: Option<Size>,
+    sizing: Sizing,
+    /// The last placement seen (reported when the user changes it).
+    placement: Option<config::Placement>,
     tree: WindowTree,
     layout: Option<WindowLayout>,
     dpi: u32,
     monitor: isize,
     origin: (i32, i32),
-    /// Id, z order, visual, and the buffer size the window wants.
-    surfaces: Vec<(SurfaceId, i32, SurfaceVisual, (u32, u32))>,
+    /// The window's surfaces, in the order they were added.
+    surfaces: Vec<Surf>,
     mouse: PointerTracker,
     touch: PointerTracker,
     pen: PointerTracker,
@@ -492,6 +570,15 @@ struct Win {
     input_channel: Option<Box<crate::input_channel::InputChannelPublisher>>,
     /// Wakes the compositor thread when the app sends on the channel.
     watch: Option<EventWatch>,
+    /// The InputChannels of the task's further windows (ADR 0108).
+    children: Vec<ChildChannel>,
+    next_child: u64,
+    /// Where the current pointer gesture goes.
+    gesture: crate::child_input::Target,
+    /// Whether the Windows window has the keyboard focus, and which of
+    /// the task's windows gets it.
+    has_focus: bool,
+    focus: crate::child_input::Target,
     /// Surfaces whose producer presented at least once.
     presented: Vec<SurfaceId>,
     /// The app process (a handle with `PROCESS_DUP_HANDLE` that sysd
@@ -522,6 +609,47 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     /// Minimum client sizes, readable while the state is borrowed.
     static MIN_SIZE: RefCell<HashMap<isize, Size>> = RefCell::new(HashMap::new());
+    /// Nonzero while the compositor itself moves or sizes a window: those
+    /// changes are not the user's placement.
+    static PROGRAMMATIC: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// True inside the user's move or size loop (reported once at its end).
+    static IN_SIZE_MOVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f`, a move or resize the compositor makes itself.
+fn programmatic<R>(f: impl FnOnce() -> R) -> R {
+    PROGRAMMATIC.with(|p| p.set(p.get() + 1));
+    let r = f();
+    PROGRAMMATIC.with(|p| p.set(p.get() - 1));
+    r
+}
+
+/// Records the window's placement; reports it when the user changed it
+/// (ADR 0109). Minimized and maximized windows keep their last one.
+fn track_placement(h: Hwnd) {
+    if IN_SIZE_MOVE.with(|c| c.get()) || win::is_minimized(h) || win::is_maximized(h) {
+        return;
+    }
+    let size = win::client_size(h);
+    if size.width <= 0 || size.height <= 0 {
+        return;
+    }
+    let p = config::placement_of(win::window_rect(h), size, win::dpi(h));
+    let user = PROGRAMMATIC.with(|c| c.get()) == 0;
+    with_state(|s| {
+        if let Some(w) = s.wins.get_mut(&h.0)
+            && w.placement != Some(p)
+        {
+            w.placement = Some(p);
+            if user {
+                w.sizing = Sizing::Kept;
+                let _ = s.events.send(Event::Placement {
+                    window: w.id,
+                    placement: p,
+                });
+            }
+        }
+    });
 }
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
@@ -608,15 +736,15 @@ fn command(c: Cmd) {
             reply,
         } => {
             let r = with_state(|s| {
-                let id = add_surface(s, window, z, rect)?;
+                let id = add_surface(s, window, z, rect, false)?;
                 let w = s.ids.get(&window).and_then(|h| s.wins.get(h));
                 let w = w.ok_or_else(|| io::Error::other("no such window"))?;
-                let v = w.surfaces.iter().find(|v| v.0 == id);
+                let v = w.surfaces.iter().find(|v| v.id == id);
                 let v = v.ok_or_else(|| io::Error::other("no such surface"))?;
                 let handle = crate::surface::SurfaceHandle {
-                    handle: v.2.handle().duplicate_into(None)?,
-                    width: v.3.0,
-                    height: v.3.1,
+                    handle: v.visual.handle().duplicate_into(None)?,
+                    width: v.size.0,
+                    height: v.size.1,
                 };
                 Ok((id, handle))
             })
@@ -628,9 +756,10 @@ fn command(c: Cmd) {
             z,
             rect,
             process,
+            translucent,
             reply,
         } => {
-            let r = with_state(|s| add_surface(s, window, z, rect))
+            let r = with_state(|s| add_surface(s, window, z, rect, !translucent))
                 .unwrap_or_else(|| Err(io::Error::other("compositor busy")))
                 .and_then(|id| {
                     let offered = with_window(window, |_, w| offer_surface(w, id, Some(process)))
@@ -644,23 +773,20 @@ fn command(c: Cmd) {
         }
         Cmd::MoveSurface(w, sid, x, y) => {
             with_window(w, |s, win| {
-                if let Some(v) = win.surfaces.iter().find(|v| v.0 == sid) {
-                    let _ = v.2.set_position(x, y);
+                if let Some(v) = win.surfaces.iter().find(|v| v.id == sid) {
+                    let _ = v.visual.set_position(x, y);
+                    // Its child surfaces move with it (ADR 0120).
+                    for c in &win.surfaces {
+                        if let Some(p) = c.child.filter(|p| p.parent == sid) {
+                            let _ = c.visual.set_position(x + p.x, y + p.y);
+                        }
+                    }
                     let _ = s.gfx.commit();
                 }
             });
         }
         Cmd::RemoveSurface(w, sid) => {
-            with_window(w, |s, win| {
-                win.surfaces.retain(|v| v.0 != sid);
-                win.presented.retain(|v| *v != sid);
-                let list: Vec<&SurfaceVisual> = win.surfaces.iter().map(|x| &x.2).collect();
-                let _ = win.tree.set_surfaces(&list);
-                let _ = s.gfx.commit();
-                if let Some(p) = win.publisher.as_ref() {
-                    let _ = p.send_surface(SurfaceMessage::Detach { surface: sid.0 });
-                }
-            });
+            with_window(w, |s, win| remove_surface(s, win, sid));
         }
         Cmd::OfferSurface {
             window,
@@ -674,13 +800,13 @@ fn command(c: Cmd) {
         }
         Cmd::ResizeSurface(w, sid, width, height) => {
             with_window(w, |_, win| {
-                if let Some(v) = win.surfaces.iter_mut().find(|v| v.0 == sid) {
-                    v.3 = (width.max(1), height.max(1));
+                if let Some(v) = win.surfaces.iter_mut().find(|v| v.id == sid) {
+                    v.size = (width.max(1), height.max(1));
                     if let Some(p) = win.publisher.as_ref() {
                         let _ = p.send_surface(SurfaceMessage::Resize {
                             surface: sid.0,
-                            width: v.3.0,
-                            height: v.3.1,
+                            width: v.size.0,
+                            height: v.size.1,
                         });
                     }
                 }
@@ -688,8 +814,10 @@ fn command(c: Cmd) {
         }
         Cmd::SetSurfaceOrientation(w, sid, flip) => {
             with_window(w, |s, win| {
-                if let Some(v) = win.surfaces.iter().find(|v| v.0 == sid)
-                    && v.2.set_orientation(flip.map(clamp_rows)).unwrap_or(false)
+                if let Some(v) = win.surfaces.iter().find(|v| v.id == sid)
+                    && v.visual
+                        .set_orientation(flip.map(clamp_rows))
+                        .unwrap_or(false)
                 {
                     let _ = s.gfx.commit();
                 }
@@ -703,37 +831,50 @@ fn command(c: Cmd) {
                 if win.spec.activity == activity {
                     return None;
                 }
-                let was_resizeable = win.spec.activity.resizeable;
                 let mon = win::monitor_of(win.hwnd);
-                win.fixed_dp = (!activity.resizeable)
-                    .then(|| config::fixed_content_dp(&activity, mon.work.size(), win.dpi));
+                win.fixed_dp = (!activity.resizeable).then(|| {
+                    config::fixed_content_dp(
+                        &activity,
+                        mon.work.size(),
+                        win.dpi,
+                        win.spec.size_preset,
+                    )
+                });
                 win.spec.activity = activity;
                 Some((
                     win.hwnd,
-                    was_resizeable,
                     win.fixed_dp,
                     win.dpi,
                     mon.work.size(),
+                    win.sizing,
+                    win.spec.size_preset,
                 ))
             })
             .flatten();
-            if let Some((h, was_resizeable, fixed_dp, dpi, work)) = changed {
-                win::set_resizable(h, activity.resizeable);
-                let min = config::min_client_size(&activity, fixed_dp, dpi);
+            if let Some((h, fixed_dp, dpi, work, sizing, preset)) = changed {
+                // Every window stays resizable (ADR 0110).
+                let min = config::min_client_size(&activity, dpi);
                 MIN_SIZE.with(|m| m.borrow_mut().insert(h.0, min));
-                if was_resizeable != activity.resizeable || !activity.resizeable {
-                    let size = config::initial_client_size(&activity, fixed_dp, work, dpi);
-                    win::set_client_size(h, size);
-                } else {
-                    let now = win::client_size(h);
-                    if now.width < min.width || now.height < min.height {
-                        win::set_client_size(
-                            h,
-                            Size::new(now.width.max(min.width), now.height.max(min.height)),
-                        );
+                programmatic(|| {
+                    if sizing == Sizing::Preset && !win::is_maximized(h) {
+                        // Still the preset's size: it follows the activity
+                        // (a landscape game opens landscape, a fixed app
+                        // at its content size).
+                        let size =
+                            config::initial_client_size(&activity, fixed_dp, work, dpi, preset);
+                        win::set_client_size(h, size);
+                        win::center_on_monitor(h);
+                    } else {
+                        let now = win::client_size(h);
+                        if now.width < min.width || now.height < min.height {
+                            win::set_client_size(
+                                h,
+                                Size::new(now.width.max(min.width), now.height.max(min.height)),
+                            );
+                        }
                     }
-                }
-                relayout(h);
+                    relayout(h);
+                });
             }
         }
         Cmd::SetCaptionColor(w, c) => {
@@ -844,20 +985,56 @@ fn command(c: Cmd) {
         Cmd::CreateInputChannel(window, reply) => {
             let _ = reply.send(new_input_channel(window));
         }
+        Cmd::CreateChildInput(window, reply) => {
+            let _ = reply.send(new_child_input(window));
+        }
+        Cmd::BindChildInput {
+            window,
+            id,
+            surface,
+            frame,
+            flags,
+        } => {
+            with_window(window, |s, w| {
+                let z = surface
+                    .and_then(|sid| w.surfaces.iter().find(|v| v.id == sid).map(|v| v.z))
+                    .unwrap_or(1);
+                if let Some(c) = w.children.iter_mut().find(|c| c.id == id) {
+                    c.placement = Some(crate::child_input::Placement { frame, z, flags });
+                }
+                refocus(s, w);
+            });
+        }
+        Cmd::RemoveChildInput(window, id) => {
+            with_window(window, |s, w| {
+                w.children.retain(|c| c.id != id);
+                if w.gesture == crate::child_input::Target::Child(id) {
+                    w.gesture = crate::child_input::Target::Main;
+                }
+                refocus(s, w);
+            });
+        }
         Cmd::SetClientSize(w, size) => {
-            if let Some(h) = with_window(w, |_, win| win.hwnd) {
-                win::set_client_size(h, size);
-                relayout(h);
+            if let Some(h) = with_window(w, |_, win| {
+                win.sizing = Sizing::Kept;
+                win.hwnd
+            }) {
+                programmatic(|| {
+                    win::set_client_size(h, size);
+                    relayout(h);
+                });
             }
         }
         Cmd::Maximize(w, m) => {
             if let Some(h) = with_window(w, |_, win| win.hwnd) {
-                if m {
-                    win::maximize(h);
-                } else {
-                    win::restore(h);
-                }
-                relayout(h);
+                programmatic(|| {
+                    if m {
+                        win::maximize(h);
+                    } else {
+                        win::restore(h);
+                    }
+                    relayout(h);
+                });
             }
         }
         Cmd::Close(w) => {
@@ -887,20 +1064,212 @@ fn command(c: Cmd) {
 }
 
 /// Adds a surface visual to a window's tree.
-fn add_surface(s: &mut State, window: WindowId, z: i32, rect: Rect) -> io::Result<SurfaceId> {
-    let w = s.ids.get(&window).and_then(|h| s.wins.get_mut(h));
-    let w = w.ok_or_else(|| io::Error::other("no such window"))?;
-    let v = s.gfx.create_surface()?;
+/// A surface of a task window.
+struct Surf {
+    id: SurfaceId,
+    /// The z order among the window's surfaces (a child has its
+    /// parent's).
+    z: i32,
+    visual: SurfaceVisual,
+    /// The buffer size the window wants.
+    size: (u32, u32),
+    /// Set for a child surface (ADR 0120).
+    child: Option<ChildPlace>,
+}
+
+/// Where a child surface is, relative to its parent (ADR 0120).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ChildPlace {
+    parent: SurfaceId,
+    /// The order among the parent's children; below the parent when
+    /// negative.
+    sub_z: i32,
+    /// The offset from the parent's position.
+    x: i32,
+    y: i32,
+    visible: bool,
+}
+
+fn add_surface(
+    s: &mut State,
+    window: WindowId,
+    z: i32,
+    rect: Rect,
+    opaque: bool,
+) -> io::Result<SurfaceId> {
+    let h = *s
+        .ids
+        .get(&window)
+        .ok_or_else(|| io::Error::other("no such window"))?;
+    let mut w = s
+        .wins
+        .remove(&h)
+        .ok_or_else(|| io::Error::other("no such window"))?;
+    let r = new_surface(s, &mut w, z, rect, opaque, None);
+    s.wins.insert(h, w);
+    r
+}
+
+fn new_surface(
+    s: &mut State,
+    w: &mut Win,
+    z: i32,
+    rect: Rect,
+    opaque: bool,
+    child: Option<ChildPlace>,
+) -> io::Result<SurfaceId> {
+    let v = s.gfx.create_surface(opaque)?;
     v.set_position(rect.left, rect.top)?;
     let id = SurfaceId(s.next_id);
     s.next_id += 1;
     let size = (rect.width().max(1) as u32, rect.height().max(1) as u32);
-    w.surfaces.push((id, z, v, size));
-    w.surfaces.sort_by_key(|x| x.1);
-    let list: Vec<&SurfaceVisual> = w.surfaces.iter().map(|x| &x.2).collect();
-    w.tree.set_surfaces(&list)?;
+    v.set_size(size)?;
+    w.surfaces.push(Surf {
+        id,
+        z,
+        visual: v,
+        size,
+        child,
+    });
+    restack(w)?;
     s.gfx.commit()?;
     Ok(id)
+}
+
+/// Puts the window's surfaces in their visual order: by z order, each
+/// with its backing at the bottom, then its child surfaces below it, the
+/// surface itself, its child surfaces above it (ADR 0120).
+fn restack(w: &Win) -> io::Result<()> {
+    let mut tops: Vec<&Surf> = w.surfaces.iter().filter(|v| v.child.is_none()).collect();
+    tops.sort_by_key(|v| v.z);
+    let mut layers = Vec::with_capacity(w.surfaces.len() * 2);
+    for t in tops {
+        let mut kids: Vec<(&Surf, i32)> = w
+            .surfaces
+            .iter()
+            .filter_map(|v| {
+                v.child
+                    .filter(|c| c.parent == t.id && c.visible)
+                    .map(|c| (v, c.sub_z))
+            })
+            .collect();
+        kids.sort_by_key(|k| k.1);
+        layers.push(Layer::Backing(&t.visual));
+        for (k, _) in kids.iter().filter(|k| k.1 < 0) {
+            layers.push(Layer::Backing(&k.visual));
+            layers.push(Layer::Content(&k.visual));
+        }
+        layers.push(Layer::Content(&t.visual));
+        for (k, _) in kids.iter().filter(|k| k.1 >= 0) {
+            layers.push(Layer::Backing(&k.visual));
+            layers.push(Layer::Content(&k.visual));
+        }
+    }
+    w.tree.set_surfaces(&layers)
+}
+
+/// Removes a surface and its child surfaces; their producers get
+/// [`SurfaceMessage::Detach`].
+fn remove_surface(s: &State, win: &mut Win, sid: SurfaceId) {
+    let gone: Vec<SurfaceId> = win
+        .surfaces
+        .iter()
+        .filter(|v| v.id == sid || v.child.is_some_and(|c| c.parent == sid))
+        .map(|v| v.id)
+        .collect();
+    if gone.is_empty() {
+        return;
+    }
+    win.surfaces.retain(|v| !gone.contains(&v.id));
+    win.presented.retain(|v| !gone.contains(v));
+    let _ = restack(win);
+    let _ = s.gfx.commit();
+    if let Some(p) = win.publisher.as_ref() {
+        for g in gone {
+            let _ = p.send_surface(SurfaceMessage::Detach { surface: g.0 });
+        }
+    }
+}
+
+/// A child surface of `parent` for the window's app (ADR 0120): added
+/// hidden, at the parent's z order, and offered to the app; its id or 0.
+fn create_child(
+    s: &mut State,
+    w: &mut Win,
+    parent: u64,
+    width: u32,
+    height: u32,
+    opaque: bool,
+) -> u64 {
+    // Only a surface of this window that is not itself a child.
+    let Some((pid, z, (px, py))) = w
+        .surfaces
+        .iter()
+        .find(|v| v.id.0 == parent && v.child.is_none())
+        .map(|v| (v.id, v.z, v.visual.position()))
+    else {
+        return 0;
+    };
+    let place = ChildPlace {
+        parent: pid,
+        sub_z: 0,
+        x: 0,
+        y: 0,
+        visible: false,
+    };
+    let rect = Rect::new(px, py, px + width.max(1) as i32, py + height.max(1) as i32);
+    let Ok(id) = new_surface(s, w, z, rect, opaque, Some(place)) else {
+        return 0;
+    };
+    if offer_surface(w, id, w.app_process).is_err() {
+        remove_surface(s, w, id);
+        return 0;
+    }
+    id.0
+}
+
+/// Places a child surface of the window (ADR 0120).
+fn place_child(s: &State, w: &mut Win, g: ChildGeometry) {
+    let Some(i) = w
+        .surfaces
+        .iter()
+        .position(|v| v.id.0 == g.surface && v.child.is_some())
+    else {
+        return;
+    };
+    let Some(old) = w.surfaces[i].child else {
+        return;
+    };
+    let Some((px, py)) = w
+        .surfaces
+        .iter()
+        .find(|v| v.id == old.parent)
+        .map(|v| v.visual.position())
+    else {
+        return;
+    };
+    let place = ChildPlace {
+        sub_z: g.sub_z,
+        x: g.x,
+        y: g.y,
+        visible: g.visible && g.alpha > 0.0,
+        ..old
+    };
+    let size = (g.width.clamp(1, 16384), g.height.clamp(1, 16384));
+    let crop = g.crop.map(|(l, t, r, b)| Rect::new(l, t, r, b));
+    let scale = (g.scale_x.clamp(-1e4, 1e4), g.scale_y.clamp(-1e4, 1e4));
+    {
+        let v = &mut w.surfaces[i];
+        v.child = Some(place);
+        v.size = size;
+        let _ = v.visual.set_position(px + g.x, py + g.y);
+        let _ = v.visual.set_geometry(scale, crop, size);
+        let _ = s.gfx.set_surface_opacity(&v.visual, g.alpha);
+    }
+    if (old.sub_z, old.visible) != (place.sub_z, place.visible) {
+        let _ = restack(w);
+    }
+    let _ = s.gfx.commit();
 }
 
 fn with_window<R>(id: WindowId, f: impl FnOnce(&State, &mut Win) -> R) -> Option<R> {
@@ -946,15 +1315,33 @@ fn screenshot(h: Hwnd) -> io::Result<Image> {
 }
 
 fn create_window(spec: WindowSpec) -> io::Result<WindowId> {
-    // Size from the primary work area at the system DPI; the window is
+    programmatic(|| create_window_inner(spec))
+}
+
+fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
+    // Size from the work area of the monitor the window opens on (the
+    // saved placement's, or the default one) at its DPI; the window is
     // re-laid out on its real monitor right after creation.
     let probe = win::create_window(&spec.title, Size::new(100, 100), 96)?;
-    let dpi = win::dpi(probe);
-    let monitor = win::monitor_of(probe);
-    let fixed_dp = (!spec.activity.resizeable)
-        .then(|| config::fixed_content_dp(&spec.activity, monitor.work.size(), dpi));
+    let saved = spec.placement.filter(|_| spec.client_size.is_none());
+    let (dpi, monitor) = match saved {
+        Some(p) => {
+            let m = win::monitor_at(p.left + p.width_dip / 2, p.top + CAPTION_HEIGHT_DIP / 2);
+            (win::monitor_dpi(m.handle), m)
+        }
+        None => (win::dpi(probe), win::monitor_of(probe)),
+    };
+    let fixed_dp = (!spec.activity.resizeable).then(|| {
+        config::fixed_content_dp(&spec.activity, monitor.work.size(), dpi, spec.size_preset)
+    });
     let client = spec.client_size.unwrap_or_else(|| {
-        config::initial_client_size(&spec.activity, fixed_dp, monitor.work.size(), dpi)
+        config::initial_client_size(
+            &spec.activity,
+            fixed_dp,
+            monitor.work.size(),
+            dpi,
+            spec.size_preset,
+        )
     });
     let hwnd = probe;
     let night = with_state(|s| s.traits.night).unwrap_or(false);
@@ -966,17 +1353,28 @@ fn create_window(spec: WindowSpec) -> io::Result<WindowId> {
         },
         spec.caption_color,
     );
-    if !spec.activity.resizeable {
-        win::set_resizable(hwnd, false);
+    let min = config::min_client_size(&spec.activity, dpi);
+    MIN_SIZE.with(|m| m.borrow_mut().insert(hwnd.0, min));
+    match saved {
+        Some(p) => {
+            let frame = Size::new(2 * win::frame_x(dpi), win::frame_y(dpi));
+            let outer = config::restore_placement(&p, dpi, monitor.work, frame, min);
+            // The first move may cross to a monitor of another scale, and
+            // Windows then rescales the window: the second one sets the
+            // size at the window's final DPI.
+            win::set_window_rect(hwnd, outer);
+            win::set_window_rect(hwnd, outer);
+        }
+        None => {
+            win::set_client_size(hwnd, client);
+            win::center_on_monitor(hwnd);
+        }
     }
-    MIN_SIZE.with(|m| {
-        m.borrow_mut().insert(
-            hwnd.0,
-            config::min_client_size(&spec.activity, fixed_dp, dpi),
-        )
-    });
-    win::set_client_size(hwnd, client);
-    win::center_on_monitor(hwnd);
+    let sizing = if spec.client_size.is_some() || saved.is_some() {
+        Sizing::Kept
+    } else {
+        Sizing::Preset
+    };
     // Before the window is shown, so the taskbar button appears in the
     // app's group with its icon.
     if let Some(id) = &spec.app_user_model_id
@@ -1012,6 +1410,8 @@ fn create_window(spec: WindowSpec) -> io::Result<WindowId> {
                 hwnd,
                 spec: spec.clone(),
                 fixed_dp,
+                sizing,
+                placement: None,
                 tree,
                 layout: None,
                 dpi,
@@ -1032,6 +1432,11 @@ fn create_window(spec: WindowSpec) -> io::Result<WindowId> {
                 publisher: None,
                 input_channel: None,
                 watch: None,
+                children: Vec::new(),
+                next_child: 1,
+                gesture: crate::child_input::Target::Main,
+                has_focus: false,
+                focus: crate::child_input::Target::Main,
                 presented: Vec::new(),
                 app_process: None,
                 display_events: Vec::new(),
@@ -1134,10 +1539,8 @@ fn relayout(h: Hwnd) {
                 c.set_display(target, period);
             }
             MIN_SIZE.with(|ms| {
-                ms.borrow_mut().insert(
-                    h.0,
-                    config::min_client_size(&w.spec.activity, w.fixed_dp, dpi),
-                )
+                ms.borrow_mut()
+                    .insert(h.0, config::min_client_size(&w.spec.activity, dpi))
             });
             let _ = s.events.send(Event::Display {
                 window: w.id,
@@ -1244,15 +1647,18 @@ fn offer_surface(win: &mut Win, sid: SurfaceId, process: Option<usize>) -> io::R
     let v = win
         .surfaces
         .iter()
-        .find(|v| v.0 == sid)
+        .find(|v| v.id == sid)
         .ok_or_else(|| io::Error::other("no such surface"))?;
-    let value = v.2.handle().duplicate_into(process)?;
+    let value = v.visual.handle().duplicate_into(process)?;
+    // Every producer presents premultiplied alpha; an opaque surface's
+    // backing makes it look as if alpha were ignored (ADR 0120).
     let msg = SurfaceMessage::Attach {
         surface: sid.0,
         handle: value as u64,
-        width: v.3.0,
-        height: v.3.1,
-        z: v.1,
+        width: v.size.0,
+        height: v.size.1,
+        z: v.z,
+        translucent: true,
     };
     if let Err(e) = p.send_surface(msg) {
         // Not handed over: close the copy where it is.
@@ -1280,10 +1686,21 @@ fn drain_channels() {
 }
 
 /// Reads finished replies and surface messages from the window's app.
-fn drain_channel(s: &State, w: &mut Win) {
+fn drain_channel(s: &mut State, w: &mut Win) {
     let now = clock::uptime_ns();
     if let Some(c) = w.input_channel.as_mut() {
         for reply in c.take_replies() {
+            emit(
+                s,
+                Event::InputReply {
+                    window: w.id,
+                    reply,
+                },
+            );
+        }
+    }
+    for c in w.children.iter_mut() {
+        for reply in c.publisher.take_replies() {
             emit(
                 s,
                 Event::InputReply {
@@ -1310,6 +1727,30 @@ fn drain_channel(s: &State, w: &mut Win) {
                 height,
                 bottom_up,
             } => presented(s, w, SurfaceId(surface), width, height, bottom_up),
+            SurfaceMessage::CreateChild {
+                request,
+                parent,
+                width,
+                height,
+                opaque,
+            } => {
+                let surface = create_child(s, w, parent, width, height, opaque);
+                if let Some(p) = w.publisher.as_ref() {
+                    let _ = p.send_surface(SurfaceMessage::ChildCreated { request, surface });
+                }
+            }
+            SurfaceMessage::ChildGeometry(g) => place_child(s, w, g),
+            SurfaceMessage::RemoveChild { surface } => {
+                // Only child surfaces: the window service owns the others.
+                if let Some(id) = w
+                    .surfaces
+                    .iter()
+                    .find(|v| v.id.0 == surface && v.child.is_some())
+                    .map(|v| v.id)
+                {
+                    remove_surface(s, w, id);
+                }
+            }
             SurfaceMessage::OpenDisplayEvents { request } => {
                 let handle = open_display_events(s, w).unwrap_or(0);
                 if let Some(p) = w.publisher.as_ref()
@@ -1375,12 +1816,15 @@ fn close_app_handle(process: Option<usize>, value: usize) {
 /// first frame of the window ends the splash.
 fn presented(s: &State, w: &mut Win, sid: SurfaceId, width: u32, height: u32, bottom_up: bool) {
     // Only this window's surfaces: the app cannot reach others.
-    let Some(v) = w.surfaces.iter().find(|v| v.0 == sid) else {
+    let Some(v) = w.surfaces.iter().find(|v| v.id == sid) else {
         return;
     };
-    let mut commit =
-        v.2.set_orientation(bottom_up.then_some(clamp_rows(height)))
-            .unwrap_or(false);
+    let mut commit = v
+        .visual
+        .set_orientation(bottom_up.then_some(clamp_rows(height)))
+        .unwrap_or(false);
+    // The backing covers what is shown.
+    commit |= v.visual.set_size((width, height)).unwrap_or(false);
     let first = !w.presented.contains(&sid);
     if first {
         w.presented.push(sid);
@@ -1427,8 +1871,127 @@ fn new_input_channel(window: WindowId) -> io::Result<andruna_seqpacket::SeqPacke
     Ok(app)
 }
 
-/// Delivers an input event to the window's app.
+/// A further window's channel (ADR 0108).
+struct ChildChannel {
+    id: u64,
+    publisher: Box<crate::input_channel::InputChannelPublisher>,
+    /// Unplaced channels get no input.
+    placement: Option<crate::child_input::Placement>,
+}
+
+/// A new `InputChannel` for a further window of the task window.
+fn new_child_input(window: WindowId) -> io::Result<(u64, andruna_seqpacket::SeqPacket)> {
+    let (disp, app) = andruna_seqpacket::SeqPacket::pair()?;
+    let thread = win::current_thread_id();
+    let waker: Box<dyn Fn() + Send + Sync> = Box::new(move || {
+        win::post_thread(thread, WM_APP_CHANNEL);
+    });
+    let p = crate::input_channel::InputChannelPublisher::new(disp, Some(waker))?;
+    let id = with_window(window, |_, w| {
+        let id = w.next_child;
+        w.next_child += 1;
+        w.children.push(ChildChannel {
+            id,
+            publisher: Box::new(p),
+            placement: None,
+        });
+        id
+    })
+    .ok_or_else(|| io::Error::other("no such window"))?;
+    Ok((id, app))
+}
+
+fn placements(w: &Win) -> Vec<(u64, crate::child_input::Placement)> {
+    w.children
+        .iter()
+        .filter_map(|c| c.placement.map(|p| (c.id, p)))
+        .collect()
+}
+
+/// Publishes to a further window's channel; a full or closed channel
+/// drops the event, as for the main channel.
+fn publish_child(w: &mut Win, id: u64, event: &InputEvent) {
+    if let Some(c) = w.children.iter_mut().find(|c| c.id == id) {
+        let _ = c.publisher.publish(event, clock::uptime_ns());
+    }
+}
+
+/// Moves the focus to the topmost focusable window when it changed (a
+/// dialog shown or gone), telling the old and the new one.
+fn refocus(s: &State, w: &mut Win) {
+    use crate::child_input::Target;
+    let target = crate::child_input::key_target(&placements(w));
+    if target == w.focus {
+        return;
+    }
+    let old = std::mem::replace(&mut w.focus, target);
+    if !w.has_focus {
+        return;
+    }
+    for (t, has_focus) in [(old, false), (target, true)] {
+        match t {
+            Target::Main => deliver_main(s, w, InputEvent::Focus { has_focus }),
+            Target::Child(id) => publish_child(w, id, &InputEvent::Focus { has_focus }),
+        }
+    }
+}
+
+/// Delivers an input event to the task's window it is for (ADR 0108):
+/// pointer gestures to the window under the pointer, keys and focus to
+/// the focused one; the main window's events go on as before.
 fn deliver(s: &State, w: &mut Win, event: InputEvent) {
+    use crate::child_input::{self as ci, Target};
+    match &event {
+        InputEvent::Motion(m) if !w.children.is_empty() => {
+            if ci::starts_gesture(m) {
+                let placed = placements(w);
+                if let Some((x, y)) = ci::position(m) {
+                    let (target, outside) = ci::pick(&placed, x, y);
+                    for id in outside {
+                        if let Some((_, p)) = placed.iter().find(|(i, _)| *i == id) {
+                            let o = ci::outside(m, p.frame.left as f32, p.frame.top as f32);
+                            publish_child(w, id, &InputEvent::Motion(o));
+                        }
+                    }
+                    w.gesture = target;
+                }
+            }
+            let target = w.gesture;
+            if ci::ends_gesture(m) {
+                w.gesture = Target::Main;
+            }
+            if let Target::Child(id) = target {
+                let frame = placements(w)
+                    .into_iter()
+                    .find(|(i, _)| *i == id)
+                    .map(|(_, p)| p.frame);
+                if let Some(f) = frame {
+                    let t = ci::translated(m, f.left as f32, f.top as f32);
+                    publish_child(w, id, &InputEvent::Motion(t));
+                }
+                return;
+            }
+        }
+        InputEvent::Key(_) => {
+            if let Target::Child(id) = w.focus {
+                publish_child(w, id, &event);
+                return;
+            }
+        }
+        InputEvent::Focus { has_focus } => {
+            w.has_focus = *has_focus;
+            if let Target::Child(id) = w.focus {
+                publish_child(w, id, &event);
+                return;
+            }
+        }
+        _ => {}
+    }
+    deliver_main(s, w, event);
+}
+
+/// Delivers an input event to the window's app (its main window).
+fn deliver_main(s: &State, w: &mut Win, event: InputEvent) {
     let now = clock::uptime_ns();
     if let Some(c) = w.input_channel.as_mut() {
         if matches!(event, InputEvent::Ime(_)) {
@@ -1451,7 +2014,9 @@ fn deliver(s: &State, w: &mut Win, event: InputEvent) {
     }
     if let Some(p) = w.publisher.as_mut() {
         if p.publish(event, now).is_ok() {
-            drain_channel(s, w);
+            // Read what the app sent so far on the next turn of the loop
+            // (child surface requests need the state mutably).
+            win::post_thread(win::current_thread_id(), WM_APP_CHANNEL);
             return;
         }
         // A full or broken channel drops the event, as Android's
@@ -1539,8 +2104,22 @@ fn handle_message(m: Msg) -> Option<isize> {
             relayout(m.hwnd);
             Some(0)
         }
-        wm::WM_WINDOWPOSCHANGED | wm::WM_SIZE | WM_APP_RELAYOUT => {
+        wm::WM_WINDOWPOSCHANGED => {
             relayout(m.hwnd);
+            track_placement(m.hwnd);
+            None
+        }
+        wm::WM_SIZE | WM_APP_RELAYOUT => {
+            relayout(m.hwnd);
+            None
+        }
+        wm::WM_ENTERSIZEMOVE => {
+            IN_SIZE_MOVE.with(|c| c.set(true));
+            None
+        }
+        wm::WM_EXITSIZEMOVE => {
+            IN_SIZE_MOVE.with(|c| c.set(false));
+            track_placement(m.hwnd);
             None
         }
         wm::WM_PAINT => {
@@ -1565,7 +2144,7 @@ fn handle_message(m: Msg) -> Option<isize> {
                     }
                     if let Some(p) = w.publisher.as_ref() {
                         for v in &w.surfaces {
-                            let _ = p.send_surface(SurfaceMessage::Detach { surface: v.0.0 });
+                            let _ = p.send_surface(SurfaceMessage::Detach { surface: v.id.0 });
                         }
                     }
                     emit(s, Event::Destroyed { window: w.id });

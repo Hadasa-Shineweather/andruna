@@ -64,8 +64,18 @@ andruna-launch starts it with `--background` after it started an app.
   says how to pin it; Windows allows only the user to pin), permissions
   (InspectPackage on the installed APKs in `app\<package>\`), app size,
   data size (`data\<package>\` on disk), install date, Diagnostics, and
-  Uninstall with "keep the app's data". Clear data, window size and GPU
-  preference say "not available yet": sysd has no request for them.
+  Uninstall with "keep the app's data", and the window size (ADR 0109):
+  "Use default" or a preset, and "Reset saved size", written to
+  `system\window-settings.txt` and `system\window-sizes\<package>.txt`,
+  which sysd reads when it opens the app's window. Clear cache and Clear
+  data (after a confirmation) send ClearPackageData: sysd empties the
+  app's cache directories, or stops the app and empties its whole data
+  directory, deletes its keystore keys and URI grants; the page shows what
+  was freed and measures the data again. An older sysd makes both say
+  "not available yet". GPU preference says "not available yet". The
+  permissions list leaves out what the app declares for itself (its own
+  package's permissions and AndroidX's
+  `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`), as Android's installer does.
 - **Diagnostics** (M-3): service state; the app crashes sysd remembers
   (explained in plain language); the missing functions each app called,
   most-called first (03-components.md, "missing function counters"); the
@@ -73,7 +83,8 @@ andruna-launch starts it with `--background` after it started an app.
   problem report", a .zip with a summary (versions, crashes, counters) and
   the logs, no app data.
 - **Settings** (M-5, M-6): language (Windows, Hebrew, English), theme
-  (Windows, light, dark), About with version, architecture, service state and
+  (Windows, light, dark), app windows (the default window size, phone
+  portrait unless changed, and "Remember last size per app", ADR 0109), About with version, architecture, service state and
   third-party notices. While the page is shown the service state is asked
   every second without starting sysd, so a stopped, restarted or failing
   sysd shows at once; the probing stops when the page is left. A language
@@ -172,10 +183,20 @@ session):
   `ANDRUNA_MANAGER_SNAPSHOT_DIALOG=<file.png>` do the same for a crash
   dialog and a permission dialog. Mica and the caption buttons are drawn by the system and are not
   in the image.
+- `ANDRUNA_MANAGER_SNAPSHOT_DIR=<folder>`: while the window is open, each
+  `<name>.request` file put in the folder is rendered to `<name>.png`
+  (with an open dialog) and deleted. End-to-end checks drive the manager
+  through UI Automation (invoke, select, scroll patterns: no input is
+  injected) and take their screenshots this way.
 - `ANDRUNA_MANAGER_INSTANCE`, `ANDRUNA_MANAGER_ROOT` and
   `ANDRUNA_MANAGER_SETTINGS` point the manager at a development sysd
   instance (`andruna-sysd --instance <name> --root <dir>`), data tree and
-  settings file, so the user's Andruna is not touched. A Release build
+  settings file, so the user's Andruna is not touched. What the manager
+  starts follows them: sysd when it does not answer, andruna-launch (Open)
+  and the Start menu shortcuts get `--instance` and `--root`, shortcuts go
+  to `<root>\start-menu`, and the single-instance key and running mutex
+  include the instance, so a development manager neither hands its command
+  line to the user's manager nor is mistaken for it. A Release build
   made with `-p:AndrunaDevOverrides=true` reads them too (measurements of
   an optimized build; never shipped).
 - `ANDRUNA_SCREENSHOTS=<folder> dotnet test ui/tests/Andruna.Manager.Tests

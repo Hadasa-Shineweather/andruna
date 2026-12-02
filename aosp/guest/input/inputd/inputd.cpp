@@ -30,6 +30,8 @@
  *     Android's service gives when no Android input method is installed
  *     (ERROR_NO_IME: text comes from the Windows input method through the
  *     compositor, not from an input method process)
+ *   getImeTrackerService(): null, no IME request tracker (the framework
+ *     then drops its ImeTracker events, as it allows)
  * Every other method gets EX_UNSUPPORTED_OPERATION and is counted.
  *
  * IME text: with --ime-fd, the descriptor (a socket connected to sysd,
@@ -437,6 +439,13 @@ protected:
             case TRANSACTION_startInputOrWindowGainedFocus:
                 startInput(data);
                 reply->writeNoException();
+                return OK;
+            case TRANSACTION_getImeTrackerService:
+                // No IME request tracker: null, which the framework's
+                // IInputMethodManagerGlobalInvoker takes as "do not track"
+                // (each ImeTracker event is then dropped on the client).
+                reply->writeNoException();
+                reply->writeStrongBinder(nullptr);
                 return OK;
             default:
                 return unsupported(reply, "input_method", code);

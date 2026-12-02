@@ -5,7 +5,8 @@ use std::io;
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::Direct3D11::{
-    ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11Texture2D,
+    ID3D11Device, ID3D11DeviceContext, ID3D11DeviceContext1, ID3D11RenderTargetView,
+    ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::{
@@ -115,6 +116,30 @@ impl SwapChain {
                 .map_err(to_io)?;
             let rtv = rtv.ok_or_else(|| io::Error::other("no render target view"))?;
             self.context.ClearRenderTargetView(&rtv, &rgba);
+        }
+        Ok(())
+    }
+
+    /// Fills a rectangle (left, top, right, bottom) of the back buffer
+    /// with a premultiplied RGBA color.
+    pub fn clear_rect(&self, rgba: [f32; 4], rect: (i32, i32, i32, i32)) -> io::Result<()> {
+        let tex = self.back_buffer()?;
+        let ctx: ID3D11DeviceContext1 = self.context.cast().map_err(to_io)?;
+        // SAFETY: COM calls with valid arguments; the view is used only
+        // here.
+        unsafe {
+            let mut rtv: Option<ID3D11RenderTargetView> = None;
+            self.device
+                .CreateRenderTargetView(&tex, None, Some(&mut rtv))
+                .map_err(to_io)?;
+            let rtv = rtv.ok_or_else(|| io::Error::other("no render target view"))?;
+            let r = windows::Win32::Foundation::RECT {
+                left: rect.0,
+                top: rect.1,
+                right: rect.2,
+                bottom: rect.3,
+            };
+            ctx.ClearView(&rtv, &rgba, Some(&[r]));
         }
         Ok(())
     }

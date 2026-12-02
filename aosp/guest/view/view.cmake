@@ -6,15 +6,40 @@
 #                       SurfaceSession and android.graphics.BLASTBufferQueue
 #                       over sysd's compositor surfaces (andruna_view.cpp);
 #                       libandroid_runtime registers them before the graphics
-#                       natives (aosp/guest/graphics/graphics_jni_loader.cpp)
+#                       natives (aosp/guest/graphics/graphics_jni_loader.cpp);
+#                       and the natives of android.opengl and
+#                       com.google.android.gles_jni (the framework's JNI
+#                       sources, opengl_register.cpp), linking andruna-gles'
+#                       guest EGL and GLES libraries (docs/decisions/0120)
 #
 # libandroid.so, the NDK's libandroid, is built with the framework's natives
 # (aosp/guest/framework.cmake, ADR 0113); its window conversions call
 # andruna_view_surface_window and andruna_view_surface_object.
 
-add_library(andruna_view_so SHARED "${CMAKE_CURRENT_LIST_DIR}/andruna_view.cpp")
+add_library(andruna_view_so SHARED "${CMAKE_CURRENT_LIST_DIR}/andruna_view.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/opengl_register.cpp" "${CMAKE_CURRENT_LIST_DIR}/opengl_es1.cpp")
+aosp_sources(andruna_view_so "${AOSP}/frameworks/base/core/jni"
+  android_opengl_EGL14.cpp android_opengl_EGL15.cpp android_opengl_EGLExt.cpp
+  android_opengl_GLES10.cpp android_opengl_GLES10Ext.cpp android_opengl_GLES11.cpp
+  android_opengl_GLES11Ext.cpp android_opengl_GLES20.cpp android_opengl_GLES30.cpp
+  android_opengl_GLES31.cpp android_opengl_GLES31Ext.cpp android_opengl_GLES32.cpp
+  com_google_android_gles_jni_EGLImpl.cpp com_google_android_gles_jni_GLImpl.cpp)
+# libnativehelper's platform functions (jniThrowException, the NIO buffer
+# helpers) looked up in libnativehelper.so when first called, as libhwui
+# does.
+target_sources(andruna_view_so PRIVATE "${AOSP}/libnativehelper/libnativehelper_lazy.c")
 libgui_target(andruna_view_so)
-target_compile_options(andruna_view_so PRIVATE -fvisibility=hidden)
+target_compile_options(andruna_view_so PRIVATE -fvisibility=hidden -Wno-unused-parameter
+  -Wno-unused-variable -Wno-unused-function -Wno-sign-compare)
+target_compile_definitions(andruna_view_so PRIVATE GL_GLEXT_PROTOTYPES EGL_EGLEXT_PROTOTYPES)
+target_include_directories(andruna_view_so PRIVATE "${CMAKE_CURRENT_LIST_DIR}"
+  "${AOSP}/frameworks/base/core/jni/include"
+  "${AOSP}/frameworks/native/opengl/include"
+  "${AOSP}/frameworks/native/opengl/libs/EGL/include"
+  "${AOSP}/libnativehelper/include" "${AOSP}/libnativehelper/include_platform"
+  "${AOSP}/libnativehelper/include_platform_header_only")
 target_link_libraries(andruna_view_so PRIVATE graphics_gui_so graphics_ui_so graphics_gui_aidl
-  binder_so graphics_core -ldl)
+  binder_so graphics_core -ldl "${ANDRUNA_GLES_DIR}/libEGL.so"
+  "${ANDRUNA_GLES_DIR}/libGLESv1_CM.so" "${ANDRUNA_GLES_DIR}/libGLESv2.so"
+  "${ANDRUNA_GLES_DIR}/libGLESv3.so")
 graphics_shared(andruna_view_so libandruna_view.so)

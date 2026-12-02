@@ -20,6 +20,10 @@
 #                           TrafficStats' natives (Connectivity framework-t/jni,
 #                           fetched by aosp/framework/build.py), socket
 #                           tagging without netd
+#   libsoundpool.so         SoundPool's natives without audio output:
+#                           loads fail (jni/soundpool_none.cpp)
+#   libmedia_jni.so         MediaPlayer's natives without media playback:
+#                           setDataSource fails (jni/media_player_none.cpp)
 
 set(ANDRUNA_ART_ROOT "" CACHE PATH "The ART root of the art stage (out/guest/<arch>/art-root)")
 if(NOT EXISTS "${ANDRUNA_ART_ROOT}/lib64/libnativehelper.so")
@@ -194,6 +198,26 @@ set_target_properties(stats_jni PROPERTIES OUTPUT_NAME "libstats_jni.so")
 guest_shared(stats_jni libstats_jni.so)
 target_link_options(stats_jni PRIVATE -Wl,--no-undefined)
 
+# SoundPool's and MediaPlayer's natives on a device without audio output
+# (aosp/guest/jni/soundpool_none.cpp, media_player_none.cpp; phase 6 brings
+# the output).
+foreach(t soundpool media_jni)
+  if(t STREQUAL "soundpool")
+    set(_src "${CMAKE_CURRENT_SOURCE_DIR}/jni/soundpool_none.cpp")
+  else()
+    set(_src "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_player_none.cpp")
+  endif()
+  add_library(${t}_none SHARED "${_src}")
+  target_link_libraries(${t}_none PRIVATE aosp_android art_root_log art_root_nativehelper)
+  target_include_directories(${t}_none PRIVATE
+    "${AOSP}/libnativehelper/include_jni" "${AOSP}/libnativehelper/include"
+    "${AOSP}/libnativehelper/include_platform_header_only"
+    $<TARGET_PROPERTY:liblog,INTERFACE_INCLUDE_DIRECTORIES>)
+  set_target_properties(${t}_none PROPERTIES OUTPUT_NAME "lib${t}.so")
+  guest_shared(${t}_none lib${t}.so)
+  target_link_options(${t}_none PRIVATE -Wl,--no-undefined)
+endforeach()
+
 add_executable(andruna_app_process "${CMAKE_CURRENT_SOURCE_DIR}/andruna_app_process.cpp")
 # Only the headers of the static libraries: their code is in the .so files.
 foreach(lib libandroid_runtime_jni libutils_framework)
@@ -218,7 +242,8 @@ add_custom_target(framework_install ALL
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different
     $<TARGET_FILE:androidfw_so> $<TARGET_FILE:android_runtime_so>
     $<TARGET_FILE:andruna_app_process> $<TARGET_FILE:connectivity_t_jni>
-    $<TARGET_FILE:stats_jni> $<TARGET_FILE:connectivity_jni> ${_fw_ndk} "${FW_OUT}"
+    $<TARGET_FILE:stats_jni> $<TARGET_FILE:connectivity_jni> $<TARGET_FILE:soundpool_none>
+    $<TARGET_FILE:media_jni_none> ${_fw_ndk} "${FW_OUT}"
   DEPENDS androidfw_so android_runtime_so andruna_app_process connectivity_t_jni stats_jni
-    connectivity_jni ${_fw_ndk_target}
+    connectivity_jni soundpool_none media_jni_none ${_fw_ndk_target}
   VERBATIM)

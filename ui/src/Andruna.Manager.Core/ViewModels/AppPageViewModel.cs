@@ -1,6 +1,7 @@
 using Andruna.Manager.Core.Localization;
 using Andruna.Manager.Core.Mvvm;
 using Andruna.Manager.Core.Platform;
+using Andruna.Manager.Core.Settings;
 using Andruna.Manager.Core.Sysd;
 
 namespace Andruna.Manager.Core.ViewModels;
@@ -8,9 +9,11 @@ namespace Andruna.Manager.Core.ViewModels;
 /// <summary>
 /// The page of one installed app (M-2): what sysd reports for the package
 /// (label, icon, version, size), its data size on disk, the permissions its
-/// APK requests (read by sysd), and the actions Open, Pin to Start and
-/// Uninstall. Clearing data needs a sysd request that does not exist yet and
-/// is shown as not available.
+/// APK requests (read by sysd), the size its window opens at (ADR 0109), and
+/// the actions Open, Pin to Start, Clear cache, Clear data and Uninstall.
+/// Clearing goes through sysd (ClearPackageData), which stops the app before
+/// it clears all of its data; an older sysd without the request makes both
+/// buttons say "not available".
 /// </summary>
 public sealed class AppPageViewModel : ObservableObject
 {
@@ -26,6 +29,9 @@ public sealed class AppPageViewModel : ObservableObject
     private string _dataSizeText = string.Empty;
     private bool _uninstalled;
     private bool _uninstallAvailable = true;
+    private bool _clearAvailable = true;
+    private bool _clearing;
+    private readonly WindowSizeStore _windows;
 
     public AppPageViewModel(string packageName, ServiceConnection service, IStrings strings, AppPageServices services)
     {
@@ -34,6 +40,7 @@ public sealed class AppPageViewModel : ObservableObject
         _strings = strings;
         _services = services;
         _permissionsNote = strings.Get("AppPermissionsLoading");
+        _windows = new WindowSizeStore(services.Paths.System);
     }
 
     public string PackageName { get; }
@@ -105,8 +112,11 @@ public sealed class AppPageViewModel : ObservableObject
 
     public bool CanUninstall => IsInstalled && _uninstallAvailable;
 
-    /// <summary>No sysd request clears an app's data yet.</summary>
-    public bool CanClearData => false;
+    /// <summary>Clear cache and Clear data: installed, a sysd that has the request, no clearing under way.</summary>
+    public bool CanClearData => IsInstalled && _clearAvailable && !_clearing;
+
+    /// <summary>The note under the clear buttons when sysd cannot clear (an older version).</summary>
+    public bool ClearUnavailable => !_clearAvailable;
 
     public IReadOnlyList<PermissionItem> PermissionList
     {
@@ -207,6 +217,47 @@ public sealed class AppPageViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// Clears the app's cache, or all of its data (sysd stops the app first;
+    /// its files, settings, sign-ins and keystore keys are deleted), then
+    /// measures the data size again.
+    /// </summary>
+    public async Task ClearAsync(bool cacheOnly)
+    {
+        _clearing = true;
+        OnPropertyChanged(nameof(CanClearData));
+        try
+        {
+            var r = await _service.Client.ClearPackageDataAsync(PackageName, cacheOnly);
+            if (r.IsOk)
+            {
+                var freed = PackageList.FormatSize(r.Value);
+                Notice = cacheOnly
+                    ? new UserMessage(_strings.Get("AppCacheClearedTitle"), _strings.Format("AppCacheClearedMessage", Title, freed))
+                    : new UserMessage(_strings.Get("AppDataClearedTitle"), _strings.Format("AppDataClearedMessage", Title, freed));
+            }
+            else if (r.IsUnsupported)
+            {
+                _clearAvailable = false;
+                OnPropertyChanged(nameof(ClearUnavailable));
+                Notice = new UserMessage(_strings.Get("AppClearUnavailableTitle"), _strings.Get("AppClearUnavailableMessage"));
+            }
+            else
+            {
+                Notice = new UserMessage(
+                    _strings.Get(cacheOnly ? "AppClearCacheFailedTitle" : "AppClearDataFailedTitle"),
+                    r.ErrorCode is { } code ? ServiceMessages.ForError(code, _strings) : ServiceMessages.ForResult(r, _service.Host.IsInstalled, _strings).Message);
+            }
+
+            DataSizeText = PackageList.FormatSize(await Task.Run(() => AndrunaPaths.DirectorySize(_services.Paths.DataDir(PackageName))));
+        }
+        finally
+        {
+            _clearing = false;
+            OnPropertyChanged(nameof(CanClearData));
+        }
+    }
+
     /// <summary>Removes the app; its data is kept when <paramref name="keepData"/>.</summary>
     public async Task UninstallAsync(bool keepData)
     {
@@ -231,6 +282,58 @@ public sealed class AppPageViewModel : ObservableObject
         RaiseHeader();
     }
 
+    /// <summary>
+    /// The app's window size: 0 is the default from Settings, then Phone
+    /// portrait, Phone landscape, Tablet portrait, Tablet landscape, Large. A
+    /// change also forgets the size sysd saved for the app, so the next window
+    /// opens at the new choice.
+    /// </summary>
+    public int WindowSizeIndex
+    {
+        get => _windows.Load().For(PackageName) is { } p ? (int)p + 1 : 0;
+        set
+        {
+            if (value < 0 || value > (int)WindowSizePreset.Large + 1 || value == WindowSizeIndex)
+            {
+                return;
+            }
+
+            Try(() => _windows.SetApp(PackageName, value == 0 ? null : (WindowSizePreset)(value - 1)));
+            OnPropertyChanged();
+            RaiseSavedSize();
+        }
+    }
+
+    /// <summary>sysd saved where the user last left the app's window, and the next one opens there.</summary>
+    public bool HasSavedWindowSize => _windows.HasSaved(PackageName);
+
+    public string SavedWindowSizeText => _strings.Get(HasSavedWindowSize ? "AppWindowSizeSaved" : "AppWindowSizeNotSaved");
+
+    /// <summary>Forgets the saved size: the next window opens at the app's preset.</summary>
+    public void ResetWindowSize()
+    {
+        Try(() => _windows.ResetSaved(PackageName));
+        RaiseSavedSize();
+    }
+
+    private void Try(Action change)
+    {
+        try
+        {
+            change();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Notice = new UserMessage(_strings.Get("AppWindowSizeFailedTitle"), e.Message);
+        }
+    }
+
+    private void RaiseSavedSize()
+    {
+        OnPropertyChanged(nameof(HasSavedWindowSize));
+        OnPropertyChanged(nameof(SavedWindowSizeText));
+    }
+
     private async Task LoadPermissionsAsync()
     {
         var apks = _services.Paths.InstalledApks(PackageName);
@@ -243,7 +346,7 @@ public sealed class AppPageViewModel : ObservableObject
         var r = await _service.Client.InspectPackageAsync(apks, _services.Locale);
         if (r.IsOk)
         {
-            PermissionList = Permissions.Describe(r.Value!.Permissions, _strings);
+            PermissionList = Permissions.Describe(r.Value!.Permissions, _strings, PackageName);
             PermissionsNote = PermissionList.Count == 0 ? _strings.Get("AppPermissionsNone") : string.Empty;
         }
         else
@@ -257,7 +360,8 @@ public sealed class AppPageViewModel : ObservableObject
         foreach (var name in new[]
                  {
                      nameof(Title), nameof(VersionText), nameof(SizeText), nameof(InstalledText), nameof(IconPath), nameof(HasIcon),
-                     nameof(IsInstalled), nameof(CanOpen), nameof(CanPin), nameof(CanUninstall),
+                     nameof(IsInstalled), nameof(CanOpen), nameof(CanPin), nameof(CanUninstall), nameof(CanClearData),
+                     nameof(WindowSizeIndex), nameof(HasSavedWindowSize), nameof(SavedWindowSizeText),
                  })
         {
             OnPropertyChanged(name);

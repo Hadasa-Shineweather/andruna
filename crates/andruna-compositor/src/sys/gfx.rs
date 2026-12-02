@@ -7,7 +7,8 @@
 //! root
 //!  ├─ content   offset and scale of the app's area (letterbox, size compat)
 //!  │   └─ one visual per Android surface, in z order, each showing a
-//!  │      composition surface the app process presents to
+//!  │      composition surface the app process presents to; below an
+//!  │      opaque surface and its children, its backing (ADR 0120)
 //!  ├─ splash    the app icon on the app's background until the first frame
 //!  └─ caption   back button and title, drawn with Direct2D
 //! ```
@@ -85,6 +86,8 @@ pub struct Gfx {
     dcomp: IDCompositionDesktopDevice,
     dwrite: IDWriteFactory,
     pub warp: bool,
+    /// The content of opaque surfaces' backings.
+    black: std::cell::OnceCell<IDCompositionSurface>,
 }
 
 impl Gfx {
@@ -109,6 +112,7 @@ impl Gfx {
                 dcomp,
                 dwrite,
                 warp,
+                black: std::cell::OnceCell::new(),
             })
         }
     }
@@ -408,30 +412,6 @@ impl Gfx {
             }
         }
     }
-
-    /// A new surface visual with a composition surface handle a producer
-    /// (the app process) presents to.
-    pub fn create_surface(&self) -> io::Result<SurfaceVisual> {
-        // SAFETY: COM and kernel calls with valid arguments; the handle is
-        // owned by the returned value.
-        unsafe {
-            let h: HANDLE = DCompositionCreateSurfaceHandle(
-                (COMPOSITIONOBJECT_READ | COMPOSITIONOBJECT_WRITE) as u32,
-                None,
-            )
-            .map_err(to_io)?;
-            let handle = Handle::from_raw(h.0 as usize);
-            let content: IUnknown = self.dcomp.CreateSurfaceFromHandle(h).map_err(to_io)?;
-            let visual = self.dcomp.CreateVisual().map_err(to_io)?;
-            visual.SetContent(&content).map_err(to_io)?;
-            Ok(SurfaceVisual {
-                visual,
-                handle,
-                _content: content,
-                place: std::cell::Cell::new((0, 0, None)),
-            })
-        }
-    }
 }
 
 /// A Direct3D 11 device on the default adapter (WARP if none); the bool
@@ -526,15 +506,20 @@ impl WindowTree {
     }
 
     /// Re-adds the surface visuals in z order (bottom first).
-    pub fn set_surfaces(&self, surfaces: &[&SurfaceVisual]) -> io::Result<()> {
+    pub fn set_surfaces(&self, layers: &[Layer]) -> io::Result<()> {
         // SAFETY: COM calls with valid visuals.
         unsafe {
             self.content.RemoveAllVisuals().map_err(to_io)?;
-            for s in surfaces {
+            for l in layers {
+                let v = match l {
+                    Layer::Backing(s) => match &s.backing {
+                        Some(b) => b,
+                        None => continue,
+                    },
+                    Layer::Content(s) => &s.visual,
+                };
                 // On top of the ones added before.
-                self.content
-                    .AddVisual(&s.visual, false, None)
-                    .map_err(to_io)?;
+                self.content.AddVisual(v, false, None).map_err(to_io)?;
             }
         }
         Ok(())
@@ -545,32 +530,113 @@ impl WindowTree {
     }
 }
 
+/// One entry of a window's surface stack ([`WindowTree::set_surfaces`]).
+#[derive(Clone, Copy)]
+pub enum Layer<'a> {
+    /// An opaque surface's backing (ADR 0120): opaque black where the
+    /// surface's buffer is shown. Producers present premultiplied alpha;
+    /// over black that shows exactly what ignoring alpha shows, and a
+    /// child surface stacked between the backing and the surface shows
+    /// through the surface's transparent pixels (a `SurfaceView`'s hole).
+    Backing(&'a SurfaceVisual),
+    Content(&'a SurfaceVisual),
+}
+
+/// Where a surface's buffer is shown, in app pixels of the content area.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    x: i32,
+    y: i32,
+    /// For bottom-up content, the buffer height it is flipped over.
+    flip: Option<u32>,
+    /// Buffer pixels to app pixels.
+    scale: (f32, f32),
+    /// The part of the buffer shown (top-down buffer pixels).
+    crop: Option<Rect>,
+    /// The buffer size (what the backing covers).
+    size: (u32, u32),
+}
+
 /// A visual showing a composition surface.
 pub struct SurfaceVisual {
     visual: IDCompositionVisual2,
     handle: Handle,
     _content: IUnknown,
-    /// Position (app pixels) and, for bottom-up content, the buffer
-    /// height it is flipped over.
-    place: std::cell::Cell<(i32, i32, Option<u32>)>,
+    clip: IDCompositionRectangleClip,
+    /// The opaque backing of an opaque surface (ADR 0120).
+    backing: Option<IDCompositionVisual2>,
+    /// The surface's opacity, made at the first opacity below 1.
+    effect: std::cell::RefCell<Option<IDCompositionEffectGroup>>,
+    place: std::cell::Cell<Place>,
 }
 
-/// The transform that places a surface at (`x`, `y`) and, for bottom-up
-/// content of `flip` rows (OpenGL row order), shows it upright: row 0 of
-/// the buffer lands at `y + flip - 1`.
-pub fn surface_transform(x: i32, y: i32, flip: Option<u32>) -> Matrix3x2 {
+/// The transform that places a surface at (`x`, `y`), scaled by `scale`
+/// and, for bottom-up content of `flip` rows (OpenGL row order), shown
+/// upright: row 0 of the buffer lands at the bottom.
+pub fn surface_transform(x: i32, y: i32, flip: Option<u32>, scale: (f32, f32)) -> Matrix3x2 {
+    let (sx, sy) = scale;
     match flip {
-        None => Matrix3x2::translation(x as f32, y as f32),
-        Some(h) => Matrix3x2 {
-            M11: 1.0,
+        None => Matrix3x2 {
+            M11: sx,
             M12: 0.0,
             M21: 0.0,
-            M22: -1.0,
+            M22: sy,
             M31: x as f32,
-            M32: (y as i64 + h as i64) as f32,
+            M32: y as f32,
+        },
+        Some(h) => Matrix3x2 {
+            M11: sx,
+            M12: 0.0,
+            M21: 0.0,
+            M22: -sy,
+            M31: x as f32,
+            M32: y as f32 + sy * h as f32,
         },
     }
 }
+
+/// The clip of a surface's visual, in its buffer's own coordinates
+/// (DirectComposition transforms a clip with the visual): the crop, given
+/// top-down, flipped over the buffer height for bottom-up content.
+pub fn surface_clip(crop: Option<Rect>, flip: Option<u32>) -> (f32, f32, f32, f32) {
+    match crop {
+        None => (-1e6, -1e6, 1e6, 1e6),
+        Some(c) => match flip {
+            None => (c.left as f32, c.top as f32, c.right as f32, c.bottom as f32),
+            Some(h) => (
+                c.left as f32,
+                h as f32 - c.bottom as f32,
+                c.right as f32,
+                h as f32 - c.top as f32,
+            ),
+        },
+    }
+}
+
+/// Where the backing goes: the shown part of the buffer in app pixels
+/// (left, top, width, height).
+fn backing_rect(p: &Place) -> (f32, f32, f32, f32) {
+    let (w, h) = (p.size.0 as i32, p.size.1 as i32);
+    let full = Rect::new(0, 0, w, h);
+    let c = p.crop.map_or(full, |c| {
+        Rect::new(
+            c.left.clamp(0, w),
+            c.top.clamp(0, h),
+            c.right.clamp(0, w),
+            c.bottom.clamp(0, h),
+        )
+    });
+    let (sx, sy) = p.scale;
+    (
+        p.x as f32 + sx * c.left as f32,
+        p.y as f32 + sy * c.top as f32,
+        (sx * c.width().max(0) as f32).max(0.0),
+        (sy * c.height().max(0) as f32).max(0.0),
+    )
+}
+
+/// The backing's content: a small opaque black square, stretched.
+const BACKING_PX: u32 = 8;
 
 impl SurfaceVisual {
     /// The composition surface handle (to duplicate into the producer).
@@ -579,41 +645,195 @@ impl SurfaceVisual {
     }
 
     fn apply(&self) -> io::Result<()> {
-        let (x, y, flip) = self.place.get();
+        let p = self.place.get();
+        let (l, t, r, b) = surface_clip(p.crop, p.flip);
         // The position is part of the transform (the offsets stay 0), so
         // the flip never depends on the order DirectComposition applies
         // offsets and transforms in.
-        // SAFETY: a COM call with a plain matrix.
+        // SAFETY: COM calls with plain values.
         unsafe {
             self.visual
-                .SetTransform2(&surface_transform(x, y, flip))
-                .map_err(to_io)
+                .SetTransform2(&surface_transform(p.x, p.y, p.flip, p.scale))
+                .map_err(to_io)?;
+            self.clip.SetLeft2(l).map_err(to_io)?;
+            self.clip.SetTop2(t).map_err(to_io)?;
+            self.clip.SetRight2(r).map_err(to_io)?;
+            self.clip.SetBottom2(b).map_err(to_io)?;
+            if let Some(v) = &self.backing {
+                let (x, y, w, h) = backing_rect(&p);
+                let k = BACKING_PX as f32;
+                v.SetTransform2(&Matrix3x2 {
+                    M11: w / k,
+                    M12: 0.0,
+                    M21: 0.0,
+                    M22: h / k,
+                    M31: x,
+                    M32: y,
+                })
+                .map_err(to_io)?;
+            }
         }
+        Ok(())
+    }
+
+    fn update(&self, f: impl FnOnce(&mut Place)) -> io::Result<bool> {
+        let old = self.place.get();
+        let mut p = old;
+        f(&mut p);
+        if p == old {
+            return Ok(false);
+        }
+        self.place.set(p);
+        self.apply()?;
+        Ok(true)
     }
 
     /// Position in app pixels inside the content area.
     pub fn set_position(&self, x: i32, y: i32) -> io::Result<()> {
-        let (_, _, flip) = self.place.get();
-        self.place.set((x, y, flip));
-        self.apply()
+        self.update(|p| (p.x, p.y) = (x, y)).map(|_| ())
+    }
+
+    /// The position (app pixels inside the content area).
+    pub fn position(&self) -> (i32, i32) {
+        let p = self.place.get();
+        (p.x, p.y)
     }
 
     /// How the producer's buffers are stored: `Some(height)` for bottom-up
     /// content of that many rows (GL producers), `None` for top-down
     /// content (CPU, video). Returns whether anything changed.
     pub fn set_orientation(&self, flip: Option<u32>) -> io::Result<bool> {
-        let (x, y, old) = self.place.get();
-        if old == flip {
-            return Ok(false);
-        }
-        self.place.set((x, y, flip));
-        self.apply()?;
-        Ok(true)
+        self.update(|p| p.flip = flip)
     }
 
     /// The current flip (see [`SurfaceVisual::set_orientation`]).
     pub fn orientation(&self) -> Option<u32> {
-        self.place.get().2
+        self.place.get().flip
+    }
+
+    /// Buffer pixels to app pixels, the part of the buffer shown and the
+    /// buffer size (a child surface, ADR 0120). Returns whether anything
+    /// changed.
+    pub fn set_geometry(
+        &self,
+        scale: (f32, f32),
+        crop: Option<Rect>,
+        size: (u32, u32),
+    ) -> io::Result<bool> {
+        self.update(|p| {
+            p.scale = scale;
+            p.crop = crop;
+            p.size = size;
+        })
+    }
+
+    /// The buffer size the backing covers. Returns whether it changed.
+    pub fn set_size(&self, size: (u32, u32)) -> io::Result<bool> {
+        self.update(|p| p.size = size)
+    }
+
+    pub fn has_backing(&self) -> bool {
+        self.backing.is_some()
+    }
+}
+
+impl Gfx {
+    /// A new surface visual with a composition surface handle a producer
+    /// (the app process) presents to. An `opaque` surface gets a backing
+    /// ([`Layer::Backing`]).
+    pub fn create_surface(&self, opaque: bool) -> io::Result<SurfaceVisual> {
+        // SAFETY: COM and kernel calls with valid arguments; the handle is
+        // owned by the returned value.
+        unsafe {
+            let h: HANDLE = DCompositionCreateSurfaceHandle(
+                (COMPOSITIONOBJECT_READ | COMPOSITIONOBJECT_WRITE) as u32,
+                None,
+            )
+            .map_err(to_io)?;
+            let handle = Handle::from_raw(h.0 as usize);
+            let content: IUnknown = self.dcomp.CreateSurfaceFromHandle(h).map_err(to_io)?;
+            let visual = self.dcomp.CreateVisual().map_err(to_io)?;
+            visual.SetContent(&content).map_err(to_io)?;
+            let clip = self.dcomp.CreateRectangleClip().map_err(to_io)?;
+            visual.SetClip(&clip).map_err(to_io)?;
+            let backing = if opaque {
+                let b = self.dcomp.CreateVisual().map_err(to_io)?;
+                b.SetContent(&self.black()?).map_err(to_io)?;
+                b.SetBitmapInterpolationMode(
+                    DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                )
+                .map_err(to_io)?;
+                b.SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD)
+                    .map_err(to_io)?;
+                Some(b)
+            } else {
+                None
+            };
+            let s = SurfaceVisual {
+                visual,
+                handle,
+                _content: content,
+                clip,
+                backing,
+                effect: std::cell::RefCell::new(None),
+                place: std::cell::Cell::new(Place {
+                    x: 0,
+                    y: 0,
+                    flip: None,
+                    scale: (1.0, 1.0),
+                    crop: None,
+                    size: (0, 0),
+                }),
+            };
+            s.apply()?;
+            Ok(s)
+        }
+    }
+
+    /// The backings' content, made once.
+    fn black(&self) -> io::Result<IDCompositionSurface> {
+        if let Some(b) = self.black.get() {
+            return Ok(b.clone());
+        }
+        let s = self.surface(Size::new(BACKING_PX as i32, BACKING_PX as i32))?;
+        self.draw(&s, |dc| {
+            // SAFETY: a drawing call inside BeginDraw/EndDraw.
+            unsafe {
+                dc.Clear(Some(&D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 1.0,
+                }))
+            };
+            Ok(())
+        })?;
+        let _ = self.black.set(s.clone());
+        Ok(s)
+    }
+
+    /// The opacity of a surface (and its backing, which is part of it).
+    pub fn set_surface_opacity(&self, s: &SurfaceVisual, alpha: f32) -> io::Result<()> {
+        let alpha = alpha.clamp(0.0, 1.0);
+        let mut e = s.effect.borrow_mut();
+        if e.is_none() && alpha >= 1.0 {
+            return Ok(());
+        }
+        // SAFETY: COM calls with valid arguments.
+        unsafe {
+            if e.is_none() {
+                let g = self.dcomp.CreateEffectGroup().map_err(to_io)?;
+                s.visual.SetEffect(&g).map_err(to_io)?;
+                if let Some(b) = &s.backing {
+                    b.SetEffect(&g).map_err(to_io)?;
+                }
+                *e = Some(g);
+            }
+            if let Some(g) = e.as_ref() {
+                g.SetOpacity2(alpha).map_err(to_io)?;
+            }
+        }
+        Ok(())
     }
 }
 

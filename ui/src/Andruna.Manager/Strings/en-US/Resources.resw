@@ -117,6 +117,51 @@
   <data name="AppSectionWindowDescription" xml:space="preserve">
     <value>The size of the window when the app opens</value>
   </data>
+  <data name="AppWindowSizeSaved" xml:space="preserve">
+    <value>Opens at the size and place you last left it</value>
+  </data>
+  <data name="AppWindowSizeNotSaved" xml:space="preserve">
+    <value>No saved size: opens at the size chosen here</value>
+  </data>
+  <data name="AppWindowSizeReset" xml:space="preserve">
+    <value>Reset saved size</value>
+  </data>
+  <data name="AppWindowSizeFailedTitle" xml:space="preserve">
+    <value>The window size could not be saved</value>
+  </data>
+  <data name="WindowSizeUseDefault" xml:space="preserve">
+    <value>Use default</value>
+  </data>
+  <data name="WindowSizePhonePortrait" xml:space="preserve">
+    <value>Phone, portrait</value>
+  </data>
+  <data name="WindowSizePhoneLandscape" xml:space="preserve">
+    <value>Phone, landscape</value>
+  </data>
+  <data name="WindowSizeTabletPortrait" xml:space="preserve">
+    <value>Tablet, portrait</value>
+  </data>
+  <data name="WindowSizeTabletLandscape" xml:space="preserve">
+    <value>Tablet, landscape</value>
+  </data>
+  <data name="WindowSizeLarge" xml:space="preserve">
+    <value>Large</value>
+  </data>
+  <data name="SettingsWindowHeader" xml:space="preserve">
+    <value>App windows</value>
+  </data>
+  <data name="SettingsWindowSizeTitle" xml:space="preserve">
+    <value>Default window size</value>
+  </data>
+  <data name="SettingsWindowSizeDescription" xml:space="preserve">
+    <value>The size an app's window opens at. Apps that need a fixed size or orientation keep it inside the window.</value>
+  </data>
+  <data name="SettingsRememberWindowTitle" xml:space="preserve">
+    <value>Remember last size per app</value>
+  </data>
+  <data name="SettingsRememberWindowDescription" xml:space="preserve">
+    <value>Each app opens at the size and place you last left its window</value>
+  </data>
   <data name="AppSectionGpu" xml:space="preserve">
     <value>Graphics processor</value>
   </data>
@@ -754,5 +799,62 @@
   <data name="PickerTypeAll" xml:space="preserve">
     <value>All files</value>
     <comment>File type filter</comment>
+  </data>
+  <data name="AppClearDataConfirmTitle" xml:space="preserve">
+    <value>Clear the data of {0}?</value>
+  </data>
+  <data name="AppClearDataConfirmMessage" xml:space="preserve">
+    <value>The app will be closed, and its files, settings, accounts and saved keys will be deleted from this PC. It will start as if it were newly installed. This can't be undone.</value>
+  </data>
+  <data name="AppCacheClearedTitle" xml:space="preserve">
+    <value>Cache cleared</value>
+  </data>
+  <data name="AppCacheClearedMessage" xml:space="preserve">
+    <value>{1} of temporary files of {0} were deleted.</value>
+  </data>
+  <data name="AppDataClearedTitle" xml:space="preserve">
+    <value>Data cleared</value>
+  </data>
+  <data name="AppDataClearedMessage" xml:space="preserve">
+    <value>The data of {0} was deleted ({1}). The app will start as if newly installed.</value>
+  </data>
+  <data name="AppClearCacheFailedTitle" xml:space="preserve">
+    <value>The cache wasn't cleared</value>
+  </data>
+  <data name="AppClearDataFailedTitle" xml:space="preserve">
+    <value>The data wasn't cleared</value>
+  </data>
+  <data name="AppClearUnavailableTitle" xml:space="preserve">
+    <value>Clearing data isn't available yet</value>
+  </data>
+  <data name="AppClearUnavailableMessage" xml:space="preserve">
+    <value>This version of the Andruna service can't clear an app's data yet. Nothing was deleted.</value>
+  </data>
+  <data name="Perm_SCHEDULE_EXACT_ALARM" xml:space="preserve">
+    <value>Set alarms and reminders for an exact time</value>
+  </data>
+  <data name="Perm_USE_EXACT_ALARM" xml:space="preserve">
+    <value>Set alarms and reminders for an exact time</value>
+  </data>
+  <data name="Perm_MANAGE_EXTERNAL_STORAGE" xml:space="preserve">
+    <value>Read and change all files in shared storage</value>
+  </data>
+  <data name="Perm_ACCESS_MEDIA_LOCATION" xml:space="preserve">
+    <value>Read the locations saved in your photos</value>
+  </data>
+  <data name="Perm_READ_CALENDAR" xml:space="preserve">
+    <value>Read your calendar</value>
+  </data>
+  <data name="Perm_WRITE_CALENDAR" xml:space="preserve">
+    <value>Add or change calendar events</value>
+  </data>
+  <data name="Perm_WRITE_SETTINGS" xml:space="preserve">
+    <value>Change system settings</value>
+  </data>
+  <data name="Perm_QUERY_ALL_PACKAGES" xml:space="preserve">
+    <value>See which other apps are installed</value>
+  </data>
+  <data name="Perm_INSTALL_SHORTCUT" xml:space="preserve">
+    <value>Add shortcuts</value>
   </data>
 </root>

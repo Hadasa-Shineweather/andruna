@@ -29,13 +29,14 @@
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </StackPanel>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                    <Button Style="{StaticResource AccentButtonStyle}" IsEnabled="{x:Bind Vm.CanOpen, Mode=OneWay}" Click="OnOpenClick">
+                    <Button Style="{StaticResource AccentButtonStyle}" IsEnabled="{x:Bind Vm.CanOpen, Mode=OneWay}" Click="OnOpenClick"
+                            AutomationProperties.Name="{l:Str Key=AppOpenButton}">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon Glyph="&#xE8A7;" FontSize="14" />
                             <TextBlock Text="{l:Str Key=AppOpenButton}" />
                         </StackPanel>
                     </Button>
-                    <Button IsEnabled="{x:Bind Vm.CanPin, Mode=OneWay}" Click="OnPinClick">
+                    <Button IsEnabled="{x:Bind Vm.CanPin, Mode=OneWay}" Click="OnPinClick" AutomationProperties.Name="{l:Str Key=AppPinButton}">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon Glyph="&#xE718;" FontSize="14" />
                             <TextBlock Text="{l:Str Key=AppPinButton}" />
@@ -50,7 +51,7 @@
                      Severity="Warning"
                      Title="{x:Bind Vm.Problem.Title, Mode=OneWay, FallbackValue=''}"
                      Message="{x:Bind Vm.Problem.Message, Mode=OneWay, FallbackValue=''}" />
-            <InfoBar Margin="0,12,0,0"
+            <InfoBar x:Name="NoticeBar" Margin="0,12,0,0"
                      IsOpen="{x:Bind Vm.HasNotice, Mode=OneWay}"
                      IsClosable="True"
                      Severity="Informational"
@@ -114,9 +115,13 @@
                             </StackPanel>
                         </StackPanel>
                     </StackPanel>
-                    <StackPanel Grid.Column="2" Spacing="4" VerticalAlignment="Center">
-                        <Button Content="{l:Str Key=AppClearData}" IsEnabled="{x:Bind Vm.CanClearData}" HorizontalAlignment="Stretch" />
+                    <StackPanel Grid.Column="2" Spacing="8" VerticalAlignment="Center">
+                        <Button Content="{l:Str Key=AppClearCache}" IsEnabled="{x:Bind Vm.CanClearData, Mode=OneWay}"
+                                HorizontalAlignment="Stretch" Click="OnClearCacheClick" />
+                        <Button Content="{l:Str Key=AppClearData}" IsEnabled="{x:Bind Vm.CanClearData, Mode=OneWay}"
+                                HorizontalAlignment="Stretch" Click="OnClearDataClick" />
                         <TextBlock Text="{l:Str Key=AppNotAvailableYet}" Style="{StaticResource CaptionTextBlockStyle}"
+                                   Visibility="{x:Bind local:Ui.Visible(Vm.ClearUnavailable), Mode=OneWay}"
                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                     </StackPanel>
                 </Grid>
@@ -132,9 +137,25 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <FontIcon Glyph="&#xE740;" FontSize="20" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="1" Text="{l:Str Key=AppSectionWindowDescription}" TextWrapping="Wrap" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="2" Text="{l:Str Key=AppNotAvailableYet}" VerticalAlignment="Center"
-                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="{l:Str Key=AppSectionWindowDescription}" TextWrapping="Wrap" />
+                            <TextBlock Text="{x:Bind Vm.SavedWindowSizeText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2" Spacing="8" VerticalAlignment="Center">
+                            <ComboBox MinWidth="200" HorizontalAlignment="Stretch"
+                                      SelectedIndex="{x:Bind Vm.WindowSizeIndex, Mode=TwoWay}"
+                                      AutomationProperties.Name="{l:Str Key=AppSectionWindow}">
+                                <ComboBoxItem Content="{l:Str Key=WindowSizeUseDefault}" />
+                                <ComboBoxItem Content="{l:Str Key=WindowSizePhonePortrait}" />
+                                <ComboBoxItem Content="{l:Str Key=WindowSizePhoneLandscape}" />
+                                <ComboBoxItem Content="{l:Str Key=WindowSizeTabletPortrait}" />
+                                <ComboBoxItem Content="{l:Str Key=WindowSizeTabletLandscape}" />
+                                <ComboBoxItem Content="{l:Str Key=WindowSizeLarge}" />
+                            </ComboBox>
+                            <Button Content="{l:Str Key=AppWindowSizeReset}" HorizontalAlignment="Stretch"
+                                    IsEnabled="{x:Bind Vm.HasSavedWindowSize, Mode=OneWay}" Click="OnResetWindowSizeClick" />
+                        </StackPanel>
                     </Grid>
                 </Border>
                 <Border Style="{StaticResource CardStyle}">

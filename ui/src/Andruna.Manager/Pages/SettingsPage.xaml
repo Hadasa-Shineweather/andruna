@@ -68,6 +68,52 @@
                 </Grid>
             </Border>
 
+            <TextBlock Text="{l:Str Key=SettingsWindowHeader}" Style="{StaticResource SectionHeaderStyle}" />
+            <StackPanel Spacing="4">
+                <Border Style="{StaticResource CardStyle}">
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE740;" FontSize="20" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="{l:Str Key=SettingsWindowSizeTitle}" />
+                            <TextBlock Text="{l:Str Key=SettingsWindowSizeDescription}" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ComboBox Grid.Column="2" MinWidth="200" VerticalAlignment="Center"
+                                  SelectedIndex="{x:Bind Vm.WindowSizeIndex, Mode=TwoWay}"
+                                  AutomationProperties.Name="{l:Str Key=SettingsWindowSizeTitle}">
+                            <ComboBoxItem Content="{l:Str Key=WindowSizePhonePortrait}" />
+                            <ComboBoxItem Content="{l:Str Key=WindowSizePhoneLandscape}" />
+                            <ComboBoxItem Content="{l:Str Key=WindowSizeTabletPortrait}" />
+                            <ComboBoxItem Content="{l:Str Key=WindowSizeTabletLandscape}" />
+                            <ComboBoxItem Content="{l:Str Key=WindowSizeLarge}" />
+                        </ComboBox>
+                    </Grid>
+                </Border>
+                <Border Style="{StaticResource CardStyle}">
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE81C;" FontSize="20" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="{l:Str Key=SettingsRememberWindowTitle}" />
+                            <TextBlock Text="{l:Str Key=SettingsRememberWindowDescription}" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch Grid.Column="2" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent=""
+                                      IsOn="{x:Bind Vm.RememberWindowSize, Mode=TwoWay}"
+                                      AutomationProperties.Name="{l:Str Key=SettingsRememberWindowTitle}" />
+                    </Grid>
+                </Border>
+            </StackPanel>
+
             <TextBlock Text="{l:Str Key=SettingsAboutHeader}" Style="{StaticResource SectionHeaderStyle}" />
             <Border Style="{StaticResource CardStyle}">
                 <Grid ColumnSpacing="16">

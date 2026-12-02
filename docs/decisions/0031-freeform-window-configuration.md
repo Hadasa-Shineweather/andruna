@@ -3,6 +3,11 @@
 **Status:** accepted, 2026-11-28
 maintainer delegated the decision and reviews it)
 
+Amended by [ADR 0109](0109-default-window-size-and-remembered-placement.md)
+(the size a new window opens at, remembered placements) and
+[ADR 0110](0110-every-window-resizable.md) (every window keeps its resize
+border; orientation-locked apps are letterboxed).
+
 ## Context
 Each Android task is one Windows window (D-1 to D-4, D-7, D-10 to D-12).
 What the app sees of that window - its `Configuration`, its insets, the

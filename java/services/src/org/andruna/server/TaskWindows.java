@@ -14,10 +14,16 @@ import java.util.Map;
  * window &lt;package&gt; &lt;pid&gt; &lt;surface&gt; &lt;left&gt; &lt;top&gt; &lt;width&gt; &lt;height&gt; &lt;density&gt; &lt;caption&gt;
  * window-closed &lt;package&gt; &lt;pid&gt;
  * input-channel &lt;token&gt; &lt;fd|-&gt;
+ * surface &lt;token&gt; &lt;id|-&gt;
+ * child-input &lt;token&gt; &lt;id&gt; &lt;fd&gt; | &lt;token&gt; -
  * </pre>
  *
  * A package without a window line has no task window: the window service
- * keeps its windows headless.
+ * keeps its windows headless. A {@code window} line for a package that has
+ * one already is a change of its frame (the user resized or moved the task
+ * window, or it moved to another monitor): the window that draws into the
+ * surface gets {@code IWindow.resized} from the session that gave it the
+ * surface ({@link Resizer}), as WindowManagerService reports a new frame.
  */
 public final class TaskWindows {
     private static final String TAG = "AndrunaTaskWindows";
@@ -82,9 +88,13 @@ public final class TaskWindows {
                     if (win.width <= 0 || win.height <= 0 || win.density <= 0) {
                         return false;
                     }
-                    mWindows.put(win.packageName, win);
+                    Window old = mWindows.put(win.packageName, win);
                     Slog.i(TAG, "task window: " + win);
                     notifyAll();
+                    if (old != null && old.surface == win.surface && old.pid == win.pid
+                            && !sameFrame(old, win)) {
+                        resized(win);
+                    }
                     return true;
                 }
                 case "window-closed": {
@@ -95,6 +105,46 @@ public final class TaskWindows {
                     if (old != null && old.pid == Integer.parseInt(w[2])) {
                         mWindows.remove(w[1]);
                     }
+                    notifyAll();
+                    return true;
+                }
+                case "surface": {
+                    if (w.length != 3) {
+                        return false;
+                    }
+                    long token = Long.parseLong(w[1]);
+                    long id = w[2].equals("-") ? -1 : Long.parseLong(w[2]);
+                    String pkg = mSurfacePackages.remove(token);
+                    if (mAbandonedSurfaces.remove(token)) {
+                        // The request timed out: nobody draws into it.
+                        if (id >= 0 && pkg != null) {
+                            removeSurface(pkg, id);
+                        }
+                        return true;
+                    }
+                    mSurfaceReplies.put(token, id);
+                    notifyAll();
+                    return true;
+                }
+                case "child-input": {
+                    if (w.length != 3 && w.length != 4) {
+                        return false;
+                    }
+                    long token = Long.parseLong(w[1]);
+                    long[] channel = w.length == 4
+                            ? new long[] {Long.parseLong(w[2]), Long.parseLong(w[3])} : null;
+                    String pkg = mChildInputPackages.remove(token);
+                    if (mAbandonedChildInputs.remove(token)) {
+                        // The request timed out: nobody takes the channel.
+                        if (channel != null) {
+                            closeQuietly(channel[1]);
+                            if (pkg != null) {
+                                removeChildInput(pkg, channel[0]);
+                            }
+                        }
+                        return true;
+                    }
+                    mChildInputReplies.put(token, channel != null ? channel : new long[0]);
                     notifyAll();
                     return true;
                 }
@@ -121,25 +171,60 @@ public final class TaskWindows {
         }
     }
 
-    /** The window (IWindow binder) that draws into each package's surface. */
-    private final Map<String, android.os.IBinder> mSurfaceOwners = new HashMap<>();
+    private static boolean sameFrame(Window a, Window b) {
+        return a.left == b.left && a.top == b.top && a.width == b.width
+                && a.height == b.height && a.density == b.density && a.caption == b.caption;
+    }
+
+    /** Reports a task window's new frame to the window that draws into it. */
+    public interface Resizer {
+        void resized(android.os.IBinder window, Window w);
+    }
+
+    /** The window (IWindow binder) that draws into a package's surface. */
+    private static final class Owner {
+        final android.os.IBinder window;
+        final Resizer resizer;
+
+        Owner(android.os.IBinder window, Resizer resizer) {
+            this.window = window;
+            this.resizer = resizer;
+        }
+    }
+
+    private final Map<String, Owner> mSurfaceOwners = new HashMap<>();
 
     /**
      * Gives the package's surface to {@code window} if no other window has
-     * it; true when {@code window} has it.
+     * it; true when {@code window} has it. {@code resizer} reports the task
+     * window's later frames to it.
      */
-    public synchronized boolean claimSurface(String packageName, android.os.IBinder window) {
-        android.os.IBinder owner = mSurfaceOwners.get(packageName);
-        if (owner != null && owner != window && owner.isBinderAlive()) {
+    public synchronized boolean claimSurface(String packageName, android.os.IBinder window,
+            Resizer resizer) {
+        Owner owner = mSurfaceOwners.get(packageName);
+        if (owner != null && owner.window != window && owner.window.isBinderAlive()) {
             return false;
         }
-        mSurfaceOwners.put(packageName, window);
+        mSurfaceOwners.put(packageName, new Owner(window, resizer));
         return true;
     }
 
     /** The window was removed: its surface is free again. */
     public synchronized void releaseSurface(android.os.IBinder window) {
-        mSurfaceOwners.values().removeIf(b -> b == window);
+        mSurfaceOwners.values().removeIf(o -> o.window == window);
+    }
+
+    /** Called with this object locked; the report is a oneway call. */
+    private void resized(Window w) {
+        Owner owner = mSurfaceOwners.get(w.packageName);
+        if (owner == null || !owner.window.isBinderAlive()) {
+            return;
+        }
+        try {
+            owner.resizer.resized(owner.window, w);
+        } catch (RuntimeException e) {
+            Slog.w(TAG, "resize not reported to " + w.packageName, e);
+        }
     }
 
     /** The task window of {@code packageName}, or null (headless). */
@@ -180,6 +265,131 @@ public final class TaskWindows {
             handle = mInputReplies.remove(token);
         }
         return handle;
+    }
+
+    private final Map<Long, long[]> mChildInputReplies = new HashMap<>();
+    private final Map<Long, String> mChildInputPackages = new HashMap<>();
+    private final java.util.Set<Long> mAbandonedChildInputs = new java.util.HashSet<>();
+
+    /**
+     * Asks sysd for an InputChannel for another window of {@code
+     * packageName} (ADR 0108) and waits up to {@code timeoutMs}: the
+     * channel's id and the value of the pipe handle sysd duplicated into
+     * this process ({@link InputChannels#fromHandle}), or null.
+     */
+    public long[] requestChildInput(String packageName, long timeoutMs) {
+        long token;
+        synchronized (this) {
+            token = mNextToken++;
+            mChildInputPackages.put(token, packageName);
+        }
+        Control.reply("child-input " + token + " " + packageName);
+        long end = System.currentTimeMillis() + timeoutMs;
+        synchronized (this) {
+            while (!mChildInputReplies.containsKey(token)) {
+                long left = end - System.currentTimeMillis();
+                if (left <= 0) {
+                    Slog.w(TAG, "no child input channel for " + packageName + " in "
+                            + timeoutMs + " ms");
+                    mAbandonedChildInputs.add(token);
+                    return null;
+                }
+                try {
+                    wait(left);
+                } catch (InterruptedException e) {
+                    mAbandonedChildInputs.add(token);
+                    return null;
+                }
+            }
+            long[] r = mChildInputReplies.remove(token);
+            return r.length == 2 ? r : null;
+        }
+    }
+
+    /** Input flags of {@link #bindChildInput} (child_input.rs). */
+    public static final int CHILD_TOUCH_MODAL = 1;
+    public static final int CHILD_FOCUSABLE = 2;
+    public static final int CHILD_WATCH_OUTSIDE = 4;
+
+    /**
+     * Places a channel from {@link #requestChildInput}: its window's
+     * {@code frame} relative to the task window, the surface it draws into
+     * and its input flags.
+     */
+    public void bindChildInput(String packageName, long id, long surface,
+            android.graphics.Rect frame, int flags) {
+        Control.reply("child-input-bind " + packageName + " " + id + " " + surface + " "
+                + frame.left + " " + frame.top + " " + frame.width() + " " + frame.height()
+                + " " + Integer.toHexString(flags));
+    }
+
+    /** Removes a channel from {@link #requestChildInput}. */
+    public void removeChildInput(String packageName, long id) {
+        Control.reply("child-input-remove " + packageName + " " + id);
+    }
+
+    private final Map<Long, Long> mSurfaceReplies = new HashMap<>();
+    private final Map<Long, String> mSurfacePackages = new HashMap<>();
+    private final java.util.Set<Long> mAbandonedSurfaces = new java.util.HashSet<>();
+    private final Map<String, Integer> mNextZ = new HashMap<>();
+
+    /**
+     * The z order of a new window of {@code packageName} above its others
+     * (ADR 0108): windows shown later are above, as Android stacks the
+     * dialogs and popups of a task by when they were added.
+     */
+    public synchronized int nextZ(String packageName) {
+        int z = mNextZ.getOrDefault(packageName, 1);
+        mNextZ.put(packageName, z + 1);
+        return z;
+    }
+
+    /**
+     * Asks sysd for a surface for another window of {@code packageName} in
+     * its task window (ADR 0108), at z order {@code z} and {@code frame}
+     * relative to the task window's frame; {@code translucent} when the
+     * window's pixel format has alpha (what is below shows through). Waits
+     * up to {@code timeoutMs}. The surface's id, or -1.
+     */
+    public long requestSurface(String packageName, int z, boolean translucent,
+            android.graphics.Rect frame, long timeoutMs) {
+        long token;
+        synchronized (this) {
+            token = mNextToken++;
+            mSurfacePackages.put(token, packageName);
+        }
+        Control.reply("surface " + token + " " + packageName + " " + z + " "
+                + (translucent ? "translucent" : "opaque") + " " + frame.left + " " + frame.top
+                + " " + frame.width() + " " + frame.height());
+        long end = System.currentTimeMillis() + timeoutMs;
+        synchronized (this) {
+            while (!mSurfaceReplies.containsKey(token)) {
+                long left = end - System.currentTimeMillis();
+                if (left <= 0) {
+                    Slog.w(TAG, "no surface for " + packageName + " in " + timeoutMs + " ms");
+                    mAbandonedSurfaces.add(token);
+                    return -1;
+                }
+                try {
+                    wait(left);
+                } catch (InterruptedException e) {
+                    mAbandonedSurfaces.add(token);
+                    return -1;
+                }
+            }
+            return mSurfaceReplies.remove(token);
+        }
+    }
+
+    /** Moves or resizes a surface from {@link #requestSurface}. */
+    public void layoutSurface(String packageName, long id, android.graphics.Rect frame) {
+        Control.reply("surface-layout " + packageName + " " + id + " " + frame.left + " "
+                + frame.top + " " + frame.width() + " " + frame.height());
+    }
+
+    /** Removes a surface from {@link #requestSurface}. */
+    public void removeSurface(String packageName, long id) {
+        Control.reply("surface-remove " + packageName + " " + id);
     }
 
     /** Closes a handle sysd passed that nobody takes (opened, then closed). */

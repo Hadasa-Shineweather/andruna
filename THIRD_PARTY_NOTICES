@@ -49,7 +49,7 @@ libnativehelper.so, libsigchain.so, libart.so, dalvikvm, dex2oat,
 libicuuc.so, libicui18n.so, libicu.so, libicu_jni.so, libexpat.so,
 libandroidio.so, libjavacore.so, libopenjdkjvm.so, libopenjdk.so,
 libjavacrypto.so, libcrypto.so, libssl.so, libz.so, libstdc++.so, the boot class path jars
-core-oj.jar, core-libart.jar, core-icu4j.jar, conscrypt.jar and
+core-oj.jar, core-libart.jar, core-icu4j.jar, conscrypt.jar, okhttp.jar and
 bouncycastle.jar, ICU's data file and the time zone data (tzdata\). Each
 license file named is in the fetched project (third_party/aosp/<path>);
 their full texts follow at the end of this file, under "License texts of
@@ -105,6 +105,8 @@ the runtime".
 - Conscrypt (conscrypt.jar, libjavacrypto) - platform/external/conscrypt -
   Apache-2.0 - LICENSE, NOTICE (with the Apache-2.0 portions from Netty and
   Apache Harmony, licenses/)
+- OkHttp and Okio (okhttp.jar, the repackaged com.android.okhttp sources) -
+  platform/external/okhttp - Apache-2.0 - LICENSE, MODULE_LICENSE_APACHE2
 - Bouncy Castle (bouncycastle.jar, the repackaged bcprov sources) -
   platform/external/bouncycastle - MIT (Bouncy Castle License) - NOTICE
 - flatbuffers-java (compiled into conscrypt.jar as
