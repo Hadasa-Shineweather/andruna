@@ -45,6 +45,11 @@ public final class SystemServer {
         s.put(ConnectivityService.NAME, new ConnectivityService(control));
         s.put(ShortcutService.NAME, new ShortcutService(packages));
         s.put(DevicePolicyManagerService.NAME, new DevicePolicyManagerService());
+        s.put(AppWidgetService.NAME, new AppWidgetService());
+        s.put(LocationManagerService.NAME, new LocationManagerService());
+        s.put(SearchManagerService.NAME, new SearchManagerService());
+        s.put(WallpaperManagerService.NAME, new WallpaperManagerService());
+        s.put(LauncherAppsService.NAME, new LauncherAppsService(control, packages));
         s.put(DisplayManagerService.NAME, new DisplayManagerService(control));
         s.put(WindowManagerService.NAME, new WindowManagerService(display, control));
         s.put(InputMethodManagerService.NAME, new InputMethodManagerService());
