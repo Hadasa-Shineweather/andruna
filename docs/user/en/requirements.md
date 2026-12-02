@@ -7,7 +7,7 @@
 | Windows | Windows 11 (build 22000 or later). Windows 10 is not supported; the installer stops with a message on older Windows. |
 | Processor | 64-bit: x64 (Intel or AMD) or ARM64. One installer contains both; it installs the build for your processor. |
 | Account | A normal user account. No administrator rights are needed; Andruna is installed for your user only. |
-| Disk space | About 271 MB for the installer download, and about 700 MB once installed (x64: 702 MB; ARM64 similar, not measured), most of it Android's runtime and framework prepared for your PC during the install. Each app needs room for its package and its compiled code, often two to three times the size of the APK. We suggest at least 1 GB free. |
+| Disk space | About 271 MB for the installer download, and about 700 MB once installed (x64: 701 MB; ARM64 similar, not measured), most of it Android's runtime and framework prepared for your PC during the install. Each app needs room for its package and its compiled code, often two to three times the size of the APK. We suggest at least 1 GB free. |
 | Memory | At least 8 GB of RAM; 16 GB recommended if you want to run several apps next to other programs. Measured on an x64 PC with apps in their windows: Andruna's service with Android's system services used about 180 MB of private memory, and each app with its window about 170 to 200 MB more (Notally, 2048), so one open app came to about 350 to 375 MB. Apps with large pictures or games use more; graphics memory is not included. |
 | Graphics | A graphics processor with Direct3D 11. Android apps draw through Direct3D 11 into their windows. |
 | Web pages in apps | Microsoft Edge WebView2 Runtime, which is part of Windows 11. |
@@ -25,9 +25,9 @@ that apps set do not go off.
 NeedsWindows11). Processor: installer/README.md ("Refuses to run ... when it
 has no build for the PC's processor"), docs/spec/00-overview.md non-goals (no
 32-bit). Per user: installer/README.md (RequestExecutionLevel user).
-Sizes: the signed release candidate of 0.1.0-alpha.1 from c334066
-(installer 258.7 MiB = 271 MB; x64 installed with both images 669.7 MiB
-= 702 MB, measured from the staged payload after andruna-sysd
+Sizes: the signed release candidate of 0.1.0-alpha.1 from f9d6be7
+(installer 258.2 MiB = 271 MB; x64 installed with both images 668.3 MiB
+= 701 MB, measured from the staged payload after andruna-sysd
 --prepare-runtime; ARM64 not measured; preview-checklist.md R1, R5); app example: Binary Eye 7.2 MiB
 APK, 12.6 MiB odex (e2e.md "Times"). 1 GB is a suggestion, not a
 measurement.
