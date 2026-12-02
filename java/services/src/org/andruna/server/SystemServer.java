@@ -52,7 +52,8 @@ public final class SystemServer {
         s.put(ClipboardService.NAME, new ClipboardService(control));
         s.put(KeystoreService.NAME, new KeystoreService(control));
         s.put(UriGrantsManagerService.NAME, new UriGrantsManagerService(control));
-        s.put(AudioService.NAME, new AudioService());
+        AudioService audio = new AudioService();
+        s.put(AudioService.NAME, audio);
         s.put(AppWidgetService.NAME, new AppWidgetService());
         atm.setPickers(new Pickers(control, atm));
         atm.setPackages(packages);
@@ -67,6 +68,8 @@ public final class SystemServer {
         am.addProvider(new BrokerProvider(BrokerCodec.DOCUMENTS_AUTHORITY, control));
         am.addProvider(new BrokerProvider(BrokerCodec.CLIPBOARD_AUTHORITY, control));
         s.put(ActivityManagerService.NAME, am);
+        // Volume change broadcasts (ADR 0115).
+        audio.setBroadcaster(am::sendSystemBroadcast);
         control.addPackageListener(am.intentSenders()::forgetPackage);
         control.addPackageListener(am.broadcasts()::forgetPackage);
         NotificationManagerService nms =

@@ -367,7 +367,9 @@ function Resolve-AngleDir([string] $A) {
 }
 
 # andruna-gles's guest stub libraries (ADR 0048), ELF for the guest.
-$GlesStubs = @('libEGL.so', 'libGLESv1_CM.so', 'libGLESv2.so', 'libGLESv3.so', 'libandruna_window.so')
+$GlesStubs = @('libEGL.so', 'libGLESv1_CM.so', 'libGLESv2.so', 'libGLESv3.so', 'libandruna_window.so',
+    # HostBridge's natives of the WebView provider (ADR 0116).
+    'libandruna_webview.so')
 
 function Get-GlesProblem([string] $Dir, [string] $A) {
     foreach ($s in $GlesStubs) {
@@ -708,6 +710,14 @@ foreach ($a in $Arch) {
             # services and the graphics libraries are added here.
             Copy-Item $servicesJar (Join-Path $stage 'art\framework')
             Write-Host "  andruna-services.jar: $servicesJar"
+            # The WebView provider (ADR 0116): without it apps get no WebView.
+            $webkitJar = if ($env:ANDRUNA_WEBKIT_JAR) { $env:ANDRUNA_WEBKIT_JAR } else { Join-Path $Repo 'out\webkit\andruna-webkit.jar' }
+            if (Test-Path $webkitJar) {
+                Copy-Item $webkitJar (Join-Path $stage 'art\framework')
+                Write-Host "  andruna-webkit.jar: $webkitJar"
+            } else {
+                Write-Warning "No andruna-webkit.jar at $webkitJar (python java/webkit/build.py): apps get no WebView."
+            }
             Copy-Graphics $hwuiDirs[$a] $stage $symDir $llvmMingw
             Write-Host "  framework ($a): $(Format-MiB (Get-DirSize (Join-Path $stage 'art\framework'))) of jars staged"
         }

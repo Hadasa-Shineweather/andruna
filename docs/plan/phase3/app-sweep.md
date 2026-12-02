@@ -578,7 +578,7 @@ defaults are ADR 0122):
 
 ### Currency and FOSDEM (2026-12-02, branch `p3-usable-currency-fosdem`)
 
-Both were three Andruna bugs, none in the harness (ADR 0126):
+Both were three Andruna bugs, none in the harness (ADR 0127):
 - **Currency's tap target.** The view dump was right: the app's content
   was laid out under the action bar (`id/content` at y=0), so the amount
   field's center was the action bar's "Add" (it opens the currency

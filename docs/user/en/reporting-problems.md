@@ -3,7 +3,8 @@
 [עברית](../he/reporting-problems.md) | [User guide](README.md)
 
 Before you report, check [What works and what does not yet](status.md):
-in this preview, apps that do not open are expected.
+apps that need Google services, web pages inside the app, a microphone
+or native code are expected not to work in this preview.
 
 ## 1. Save a problem report
 

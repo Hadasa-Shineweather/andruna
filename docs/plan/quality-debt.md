@@ -15,7 +15,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (KeyChain) and per-app compatibility change overrides (`platform_compat`)
   are not supported. Proper: refresh the store when Windows' root store
   changes (a registry or store change notification); implement KeyChain's
-  user store and `platform_compat`. (ADR 0126)
+  user store and `platform_compat`. (ADR 0127)
 
 - **Keystore operations of a dead app** - the system server's keystore
   service aborts an app's unfinished operation when its operation object
@@ -68,13 +68,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Wide colour** - HWUI's wide colour type is fixed to RGBA8888 under
   ANDRUNA instead of asking the display. Proper: report the monitor's real
   capabilities (HDR, P3) through the compositor. (frameworks/base patch 0007)
-- **No audio input** - AudioRecord, AAudio and OpenSL ES input still
-  answer as a device without input (ADR 0106), although andruna-media's
-  capture streams work. A process in an AppContainer without the
-  `microphone` capability can open WASAPI capture (ADR 0114), so the
-  container alone may not guard the microphone. Proper: RECORD_AUDIO
-  brokered or enforced as 04-security.md says, with Windows' microphone
-  consent, then the Android side on the capture streams. (ADR 0114)
+- **No audio input; capture not guarded by the container** - AudioRecord,
+  AAudio and OpenSL ES input answer as a device without input (ADR 0106)
+  and the host functions refuse capture to guest code. Measured: a process
+  in a package's AppContainer, without any capability, captures other
+  programs' sound by loopback and opens the microphone, so an app's
+  native code calling Windows itself is not stopped. Proper: the
+  maintainer's choice among ADR 0114's options (capture brokered by sysd
+  with the RECORD_AUDIO check, a package identity per app, LPAC), then
+  the Android side on it. (ADR 0114)
 - **Audio output gaps** - not implemented on the WASAPI output (ADR 0114):
   AudioTrack playback rate and parameters other than the track's own,
   volume shapers, aux effects and `AudioEffect`, offload, direct and
@@ -88,11 +90,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (memory for long files, no streaming, no video, no network sources).
   Proper: MediaCodec and MediaExtractor on Media Foundation, MediaPlayer
   on them as on Android. (ADR 0114)
-- **Stream volumes** - only the media stream maps to Windows (the output's
-  master volume); the other streams' indexes are kept and not applied, and
-  no VOLUME_CHANGED_ACTION is sent when Windows' volume changes. Audio
-  focus has no automatic ducking and no delayed focus. Proper: per-usage
-  gains in the app processes, volume change notifications. (ADR 0115)
+- **Audio focus details** - no delayed focus (AUDIOFOCUS_FLAG_DELAY_OK) and
+  no external focus policy; the duck ramp is 250 ms for every usage.
+  Proper: as apps need them. (ADR 0115)
+- **Surround Opus** - Ogg Opus with channel mapping family 1 (more than two
+  channels) fails as unsupported: the Opus crate does not export the
+  multistream decoder. Proper: the multistream decoder. (ADR 0126)
 - **Audio latency on 10 ms engines** - the low-latency path keeps one
   engine period in the endpoint buffer; with a 10 ms engine period the
   stream clock gives 19.8 ms from write to presentation, at the 20 ms
@@ -181,15 +184,58 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `setOnFrameAvailableListener` works (TextureView needs it); frame rate
   hints (`onSetFrameRate`) reach nothing. Proper: forward frame rate hints
   to the compositor's display mode choice. (p3-textureview, ADR 0120)
+- **TextureView** - android.graphics.SurfaceTexture's natives are not
+  built (an app using a TextureView throws UnsatisfiedLinkError);
+  `eglCreateWindowSurface` on a SurfaceTexture fails. Proper: the
+  SurfaceTexture JNI on libgui's BufferQueue and GLConsumer, a Surface over
+  its producer, HWUI's texture layer. (p3-surfaceview, ADR 0120)
+- **WebView z-order and placement** - a WebView is a child window of the
+  task window above all composed content, outside the z order of the
+  window's surfaces and their child surfaces (ADR 0120): a dialog, popup or
+  SurfaceView of the same task that overlaps it is drawn below it, and a WebView in a dialog or
+  in a letterboxed (size-compatibility) window is placed in window
+  coordinates without the surface offset and content scale. Proper: the
+  compositor places each adopted window from the surface it belongs to
+  (offset, scale) and hides or clips it under later windows, or hosts the
+  WebView2 visual in the composition tree once a cross-process visual is
+  available. (p6-webview2, ADR 0116)
+- **WebView API gaps** - not backed by WebView2 yet: `postUrl` bodies
+  (loaded with GET), `shouldInterceptRequest` and `onLoadResource`, web
+  message ports, saved state and `copyBackForwardList`, find in page,
+  printing, `capturePicture`, `goBackOrForward` beyond single steps (sent
+  as repeated back or forward), DOM storage and database switches, text
+  zoom, `clearCache` and `clearHistory` (no-ops), `onPermissionRequest`
+  (requests are denied), HTTP authentication and SSL error callbacks
+  (WebView2 shows its own), objects returned from JavaScript interface
+  methods (null), `file://` links written in pages (blocked: app files
+  load from an https origin). Proper: implement each on the matching
+  WebView2 API (WebResourceRequested for interception, PostWebMessage,
+  CallDevToolsProtocolMethod for find and state, ClearBrowsingData).
+  (p6-webview2, ADR 0117)
+- **WebView files, keys and permissions** - files chosen for an
+  `<input type=file>` travel to the page as base64 in memory (large files
+  cost memory twice); keys from Android's input path reach the page through
+  the DevTools protocol (`Input.dispatchKeyEvent`, no IME composition);
+  `onCreateWindow` is always told `isDialog` false; page permission
+  requests are denied without calling `onPermissionRequest` or
+  `onGeolocationPermissionsShowPrompt`; Alt+Left inside WebView2's own
+  window is turned into the back key but no test drives it (it needs real
+  keyboard input in the foreground). Proper: stream chosen files from a
+  file handle, an IME connection for the WebView view, the permission
+  callbacks once WebView device access exists. (p6-webview-followups,
+  ADR 0117)
+- **WebView user agent version** - the default user agent carries the
+  installed WebView2's version, queried once per process. Proper: follow
+  runtime updates (NewBrowserVersionAvailable). (p6-webview2, ADR 0117)
 
 ## Performance
 
 - **Binder without spinning** - p50 about 21 us against the 20 us target;
   adaptive spinning is the default to meet it. Proper: fewer cross-process
   wake-ups (shared-memory futex-like wait, priority hints). (ADR 0102)
-- **Memory per app** - about 173 MiB private working set for a headless
-  app; target is 60 MB beyond the app's own use. Not measured with a
-  window yet. (docs/plan/phase4/memory.md)
+- **Memory per app** - about 170 to 200 MiB private working set for an
+  app with its window (Notally, 2048), 173 MiB headless; target is 60 MB
+  beyond the app's own use. (docs/plan/phase4/memory.md)
 - **App start** - 1.4 to 3 s to onResume or first frame in development
   runs; no optimisation done yet.
 - **arm64 translation speed** - JIT only (dynarmic): about 6x native x64

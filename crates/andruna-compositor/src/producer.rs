@@ -92,6 +92,8 @@ struct State {
     display_events: HashMap<u32, Option<std::os::windows::io::OwnedHandle>>,
     /// Child surfaces the compositor answered, by request (0: refused).
     children: HashMap<u32, u64>,
+    /// Answers to [`Connection::adopt_child`], by request.
+    adopted: HashMap<u32, bool>,
     next_request: u32,
     /// The channel failed (corrupted or closed); nothing more arrives.
     broken: bool,
@@ -195,13 +197,17 @@ impl Inner {
             Message::Surface(SurfaceMessage::ChildCreated { request, surface }) => {
                 self.lock().children.insert(request, surface);
             }
+            Message::Surface(SurfaceMessage::ChildAdopted { request, ok }) => {
+                self.lock().adopted.insert(request, ok);
+            }
             // Sent by apps, not to them.
             Message::Surface(
                 SurfaceMessage::Presented { .. }
                 | SurfaceMessage::OpenDisplayEvents { .. }
                 | SurfaceMessage::CreateChild { .. }
                 | SurfaceMessage::ChildGeometry(_)
-                | SurfaceMessage::RemoveChild { .. },
+                | SurfaceMessage::RemoveChild { .. }
+                | SurfaceMessage::AdoptChild { .. },
             )
             | Message::Finished { .. } => {}
             Message::Event { seq, event } => {
@@ -252,6 +258,7 @@ impl Connection {
                 input_channel: None,
                 display_events: HashMap::new(),
                 children: HashMap::new(),
+                adopted: HashMap::new(),
                 next_request: 1,
                 broken: false,
             }),
@@ -493,6 +500,48 @@ impl Connection {
             .send(&Message::Surface(SurfaceMessage::RemoveChild { surface }))
     }
 
+    /// Asks the compositor to make `hwnd`, a top-level window of this
+    /// process, a child window of the task window (ADR 0116), and waits up
+    /// to `timeout` for the answer. The compositor reparents the window
+    /// and so sends it messages: the window's thread must keep pumping
+    /// messages while another thread waits here.
+    pub fn adopt_child(&self, hwnd: isize, timeout: Duration) -> bool {
+        let request = {
+            let mut st = self.inner.lock();
+            let r = st.next_request;
+            st.next_request = st.next_request.wrapping_add(1).max(1);
+            r
+        };
+        if self
+            .inner
+            .send(&Message::Surface(SurfaceMessage::AdoptChild {
+                request,
+                hwnd: hwnd as u64,
+            }))
+            .is_err()
+        {
+            return false;
+        }
+        let end = Instant::now() + timeout;
+        let mut st = self.inner.lock();
+        loop {
+            if let Some(ok) = st.adopted.remove(&request) {
+                return ok;
+            }
+            let Some(left) = end.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            if st.broken {
+                return false;
+            }
+            st = self
+                .inner
+                .changed
+                .wait_timeout(st, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
     /// False once the channel failed (the compositor went away or the
     /// section is corrupted).
     pub fn is_alive(&self) -> bool {

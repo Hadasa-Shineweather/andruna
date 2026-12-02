@@ -6,6 +6,9 @@ Output in out/gles/<arch>/guest of the repository:
   libEGL.so libGLESv1_CM.so libGLESv2.so libGLESv3.so libandruna_window.so
   libandruna_gralloc.so
       the stub libraries (crates/andruna-gles/guest/lib*.c), freestanding
+  libandruna_webview.so
+      the natives of org.andruna.webkit.HostBridge
+      (crates/andruna-webview/guest/libandruna_webview.c, ADR 0116), freestanding
   gles_test
       crates/andruna-gles/tests/guest/gles_test.c, freestanding (no libc):
       the loader calls its main and the exit code names the failed check
@@ -68,6 +71,11 @@ def main():
     for lib in STUBS:
         run(base + ["-shared", "-nostdlib", f"-Wl,-soname,lib{lib}.so", "-Wl,-z,max-page-size=16384",
                     CRATE / "guest" / f"lib{lib}.c", "-o", out / f"lib{lib}.so"])
+    # andruna-webview's JNI forwarders, built and staged as these stubs are.
+    run(base + ["-shared", "-nostdlib", "-Wl,-soname,libandruna_webview.so", "-Wl,-z,max-page-size=16384",
+                "-Wl,--allow-shlib-undefined",
+                ROOT / "crates" / "andruna-webview" / "guest" / "libandruna_webview.c",
+                "-o", out / "libandruna_webview.so"])
     tests = CRATE / "tests" / "guest"
     inc = ["-I", ANGLE / "include", "-DGL_GLES_PROTOTYPES=1"]
     run(base + inc + ["-fPIE", "-pie", "-nostdlib", "-Wl,--export-dynamic-symbol=main", "-Wl,--entry=main",

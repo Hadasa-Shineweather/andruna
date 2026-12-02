@@ -51,6 +51,7 @@ pub mod decode;
 pub mod devices;
 pub mod format;
 pub mod host;
+pub mod oggdec;
 pub mod ring;
 pub mod stream;
 mod wasapi;
@@ -71,6 +72,7 @@ pub mod errno {
     pub const ENODEV: i32 = -19;
     pub const EINVAL: i32 = -22;
     pub const ENOSYS: i32 = -38;
+    pub const EOPNOTSUPP: i32 = -95;
     pub const ETIMEDOUT: i32 = -110;
 }
 

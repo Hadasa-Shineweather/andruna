@@ -115,7 +115,7 @@ pub struct Supervisor {
     /// Packages whose running process has the framework entry: their task
     /// windows are told to the window service (ADR 0085).
     framework_apps: Mutex<std::collections::HashSet<String>>,
-    /// The CA store apps trust (`system\cacerts`, ADR 0126), written from
+    /// The CA store apps trust (`system\cacerts`, ADR 0127), written from
     /// Windows' roots before the first app starts; None when that failed.
     cacerts: std::sync::OnceLock<Option<PathBuf>>,
     /// sysd's own startup; starts wait for it
@@ -1087,7 +1087,7 @@ impl Supervisor {
 
     /// Starts an app with the framework entry: the system server first,
     /// then the launch announcement, then the app's process (ADR 0051).
-    /// The CA store for apps, written on first use (ADR 0126).
+    /// The CA store for apps, written on first use (ADR 0127).
     fn cacerts(&self) -> Option<PathBuf> {
         self.cacerts
             .get_or_init(|| {

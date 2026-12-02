@@ -684,3 +684,132 @@ pub fn is_theme_change(lparam: isize) -> bool {
     let s = unsafe { PCWSTR(lparam as *const u16).to_string() }.unwrap_or_default();
     s == "ImmersiveColorSet"
 }
+
+/// The process id of a process handle value of this process.
+pub fn process_id(process: usize) -> u32 {
+    // SAFETY: a query of a process handle this process holds.
+    unsafe {
+        windows::Win32::System::Threading::GetProcessId(windows::Win32::Foundation::HANDLE(
+            process as *mut c_void,
+        ))
+    }
+}
+
+/// Makes `child`, a top-level window of process `pid`, a child window of
+/// `parent` (a WebView's window in its task window, ADR 0116). The app
+/// cannot do this itself: its AppContainer process may not create or
+/// attach windows under a window of a higher integrity level, while sysd
+/// may. Refused when the window is not a top-level window of `pid`, or
+/// when its thread does not answer within a second (reparenting sends it
+/// messages, and this thread must not hang on a stuck app).
+pub fn adopt_child(parent: Hwnd, child: isize, pid: u32) -> io::Result<()> {
+    let c = HWND(child as *mut c_void);
+    // SAFETY: window queries and changes with a handle the app named;
+    // every call fails harmlessly on a stale or foreign handle, which the
+    // checks before the change rule out.
+    unsafe {
+        if !IsWindow(Some(c)).as_bool() {
+            return Err(io::Error::other("not a window"));
+        }
+        let mut owner = 0u32;
+        GetWindowThreadProcessId(c, Some(&mut owner));
+        if owner != pid || pid == 0 {
+            return Err(io::Error::other(format!(
+                "the window belongs to process {owner}, not the app's ({pid})"
+            )));
+        }
+        if GetAncestor(c, GA_PARENT) != GetDesktopWindow() {
+            return Err(io::Error::other("not a top-level window"));
+        }
+        let mut r = 0usize;
+        if SendMessageTimeoutW(
+            c,
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            1000,
+            Some(&mut r),
+        )
+        .0 == 0
+        {
+            return Err(io::Error::other("the window's thread does not answer"));
+        }
+        let style = GetWindowLongW(c, GWL_STYLE) as u32;
+        let style = (style & !WS_POPUP.0) | WS_CHILD.0 | WS_CLIPSIBLINGS.0;
+        SetWindowLongW(c, GWL_STYLE, style as i32);
+        SetParent(c, Some(parent.raw())).map_err(to_io)?;
+    }
+    Ok(())
+}
+
+/// Whether `h` is a child window (at any depth) of `parent`.
+pub fn is_descendant(parent: Hwnd, h: isize) -> bool {
+    // SAFETY: a query with two window handles; no pointers.
+    h != 0 && unsafe { IsChild(parent.raw(), HWND(h as *mut c_void)) }.as_bool()
+}
+
+/// Takes the keyboard focus back from a child window (an app's WebView,
+/// ADR 0116) when the user clicks the task window's own content.
+pub fn focus_from_children(h: Hwnd) {
+    // SAFETY: focus queries and a focus change of this thread's window;
+    // the child shares this thread's input state.
+    unsafe {
+        let f = windows::Win32::UI::Input::KeyboardAndMouse::GetFocus();
+        if !f.is_invalid() && f != h.raw() && IsChild(h.raw(), f).as_bool() {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(h.raw()));
+        }
+    }
+}
+
+/// The first child window (at any depth) of `parent` whose class name is
+/// `class` (tests: the window of an app's WebView).
+pub fn find_descendant(parent: Hwnd, class: &str) -> Option<isize> {
+    struct Find {
+        class: Vec<u16>,
+        found: isize,
+    }
+    extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
+        // SAFETY: `lp` is the `Find` of the enumeration below, alive for
+        // its duration; the buffer is as large as the length passed.
+        unsafe {
+            let f = &mut *(lp.0 as *mut Find);
+            let mut buf = [0u16; 256];
+            let n = GetClassNameW(h, &mut buf) as usize;
+            if buf[..n] == f.class[..] {
+                f.found = h.0 as isize;
+                return BOOL(0);
+            }
+        }
+        BOOL(1)
+    }
+    let mut f = Find {
+        class: class.encode_utf16().collect(),
+        found: 0,
+    };
+    // SAFETY: the callback only uses `f`, which outlives the call.
+    unsafe {
+        let _ = EnumChildWindows(
+            Some(parent.raw()),
+            Some(each),
+            LPARAM(&mut f as *mut Find as isize),
+        );
+    }
+    (f.found != 0).then_some(f.found)
+}
+
+/// The window with the keyboard focus in the thread that owns `h`, when
+/// it has one (tests: where an app's WebView takes keys).
+pub fn thread_focus(h: Hwnd) -> Option<isize> {
+    // SAFETY: queries with a window handle and an initialized struct of
+    // the size given.
+    unsafe {
+        let tid = GetWindowThreadProcessId(h.raw(), None);
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        GetGUIThreadInfo(tid, &mut info).ok()?;
+        (!info.hwndFocus.is_invalid()).then_some(info.hwndFocus.0 as isize)
+    }
+}

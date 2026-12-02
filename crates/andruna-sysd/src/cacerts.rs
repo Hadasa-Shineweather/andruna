@@ -1,7 +1,7 @@
 //! The certificate authorities apps trust: Windows' trusted root store
 //! (the user's `ROOT` store, which includes the machine's), written as
 //! Android's system CA store and mounted into every app at
-//! `/system/etc/security/cacerts` (ADR 0126). Conscrypt's
+//! `/system/etc/security/cacerts` (ADR 0127). Conscrypt's
 //! TrustedCertificateStore reads it as on Android: one file per
 //! certificate, named `<hash>.<n>`, where `<hash>` is OpenSSL's
 //! `X509_NAME_hash_old` of the subject (the first four bytes of the MD5 of

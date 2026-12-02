@@ -1,8 +1,11 @@
-//! Compressed audio to PCM with Media Foundation's decoders (SoundPool's
-//! and MediaPlayer's sounds, ADR 0114): WAV, MP3, AAC (ADTS and MP4),
-//! FLAC, and Ogg Vorbis or Opus where Windows has the decoder (the Web
-//! Media Extensions, which Windows 11 ships). The whole file is decoded to
-//! interleaved 16-bit PCM at its own rate and channel count.
+//! Compressed audio to PCM (SoundPool's and MediaPlayer's sounds, ADR
+//! 0114): WAV, MP3, AAC (ADTS and MP4) and FLAC with Media Foundation's
+//! decoders; Ogg Vorbis and Ogg Opus in the process ([`crate::oggdec`], ADR
+//! 0126), since Media Foundation has no Ogg handler for processes without
+//! a package identity. The whole file is decoded to interleaved 16-bit PCM
+//! at its own rate and channel count. A recognized format without a
+//! decoder fails with `EOPNOTSUPP`, data of no known format with
+//! `EINVAL`.
 //!
 //! Decoding runs on a multithreaded-apartment thread of its own per call
 //! (guest threads never call COM).
@@ -55,6 +58,9 @@ pub fn sniff(b: &[u8]) -> Option<&'static str> {
 /// Decodes `data` (a whole file), stopping after `max_frames` frames (0:
 /// no limit). Errors: `EINVAL` for data no decoder takes, `EIO` otherwise.
 pub fn decode(data: Vec<u8>, max_frames: u64) -> Result<Pcm, i32> {
+    if data.starts_with(b"OggS") {
+        return crate::oggdec::decode(&data, max_frames);
+    }
     std::thread::Builder::new()
         .name("andruna-audio-decode".into())
         .spawn(move || {
@@ -75,9 +81,16 @@ pub fn decode(data: Vec<u8>, max_frames: u64) -> Result<Pcm, i32> {
 
 fn run(data: &[u8], max_frames: u64) -> Result<Pcm, i32> {
     let mime = sniff(data);
+    // A format recognized by its first bytes that no decoder of this
+    // Windows takes (Ogg without the Web Media Extensions, for example):
+    // EOPNOTSUPP; data that is not a known format: EINVAL.
     let fail = |e: windows::core::Error| {
         crate::log(false, format_args!("decode ({mime:?}): {e}"));
-        errno::EINVAL
+        if mime.is_some() {
+            errno::EOPNOTSUPP
+        } else {
+            errno::EINVAL
+        }
     };
     // SAFETY: COM and Media Foundation calls on this MTA thread with valid
     // arguments; the sample buffers are read between Lock and Unlock only.

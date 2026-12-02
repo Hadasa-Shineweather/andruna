@@ -7,7 +7,9 @@ use windows::Win32::Devices::FunctionDiscovery::{
     PKEY_Device_EnumeratorName, PKEY_Device_FriendlyName,
 };
 use windows::Win32::Foundation::{CloseHandle, HANDLE, PROPERTYKEY, WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::Endpoints::{
+    IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
+};
 use windows::Win32::Media::Audio::{
     AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
@@ -639,6 +641,56 @@ pub fn watch(e: &IMMDeviceEnumerator) -> Result<IMMNotificationClient> {
     // keeps registered for the process's lifetime.
     unsafe { e.RegisterEndpointNotificationCallback(&n)? };
     Ok(n)
+}
+
+/// Endpoint volume notifications, forwarded to
+/// [`crate::devices::volume_changed`].
+#[implement(IAudioEndpointVolumeCallback)]
+struct VolumeNotifier;
+
+impl IAudioEndpointVolumeCallback_Impl for VolumeNotifier_Impl {
+    fn OnNotify(
+        &self,
+        _data: *mut windows::Win32::Media::Audio::AUDIO_VOLUME_NOTIFICATION_DATA,
+    ) -> Result<()> {
+        crate::devices::volume_changed();
+        Ok(())
+    }
+}
+
+/// The default output's volume interface with a change notification
+/// registered on it; unregistered on drop.
+pub struct VolumeWatch {
+    pub key: String,
+    volume: IAudioEndpointVolume,
+    callback: IAudioEndpointVolumeCallback,
+}
+
+impl VolumeWatch {
+    pub fn new(e: &IMMDeviceEnumerator) -> Result<VolumeWatch> {
+        let d = default_device(e, Flow::Render)?;
+        let key = device_id(&d)?;
+        let callback: IAudioEndpointVolumeCallback = VolumeNotifier.into();
+        // SAFETY: COM activation on a live device, then a registration with a
+        // live callback object that the watch keeps until it unregisters.
+        let volume: IAudioEndpointVolume = unsafe {
+            let v: IAudioEndpointVolume = d.Activate(CLSCTX_ALL, None)?;
+            v.RegisterControlChangeNotify(&callback)?;
+            v
+        };
+        Ok(VolumeWatch {
+            key,
+            volume,
+            callback,
+        })
+    }
+}
+
+impl Drop for VolumeWatch {
+    fn drop(&mut self) {
+        // SAFETY: unregisters the callback registered in `new`.
+        let _ = unsafe { self.volume.UnregisterControlChangeNotify(&self.callback) };
+    }
 }
 
 /// True when `e` is the error of an endpoint that went away.

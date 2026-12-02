@@ -193,13 +193,11 @@ fn resize_and_check(
         .map(|v| v.len())
         .unwrap_or(0);
     let img = supervisor.windows().screenshot(window).expect("screenshot");
-    let (nw, nh) = (img.height * 3 / 4, img.width * 3 / 4);
+    let (ask_w, ask_h) = (img.height * 3 / 4, img.width * 3 / 4);
     let t_resize = Instant::now();
-    supervisor
-        .windows()
-        .compositor()
-        .expect("compositor")
-        .set_client_size(window, Size::new(nw as i32, nh as i32))
+    let compositor = supervisor.windows().compositor().expect("compositor");
+    compositor
+        .set_client_size(window, Size::new(ask_w as i32, ask_h as i32))
         .expect("resize");
     let configured = server
         .wait_configured(package, seen, Duration::from_secs(60))
@@ -209,6 +207,24 @@ fn resize_and_check(
     assert_eq!(
         relaunched, relaunch,
         "{package}: relaunch, changes {changes:#x}"
+    );
+    // The size the window took: the one asked for, or larger where that is
+    // below the window's minimum (220 dp and the caption: 252 px high at
+    // 100 % on a CI runner's display).
+    let bounds = compositor
+        .layout(window)
+        .expect("layout")
+        .expect("the window has a layout")
+        .config
+        .window
+        .bounds
+        .size();
+    let (nw, nh) = (bounds.width as u32, bounds.height as u32);
+    assert!(
+        nw >= ask_w && nh >= ask_h && (nw, nh) != (img.width, img.height),
+        "{package}: asked for {ask_w}x{ask_h} from {}x{}, the window took {nw}x{nh}",
+        img.width,
+        img.height
     );
     let end = Instant::now() + Duration::from_secs(60);
     let resized = loop {

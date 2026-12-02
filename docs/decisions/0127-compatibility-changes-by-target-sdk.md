@@ -1,4 +1,4 @@
-# 0126 - Compatibility changes by target SDK, name lookups and trusted roots for apps
+# 0127 - Compatibility changes by target SDK, name lookups and trusted roots for apps
 
 **Status:** proposed, 2026-12-02
 
