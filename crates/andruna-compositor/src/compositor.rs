@@ -111,6 +111,16 @@ pub enum Event {
         event: InputEvent,
         delivered_ns: i64,
     },
+    /// Committed text for the focused editor's input connection (the
+    /// input services): `id` comes back through
+    /// [`Compositor::ime_committed`] once the editor took it, and key
+    /// events typed after it wait until then, so both arrive in the order
+    /// they were typed.
+    ImeCommit {
+        window: WindowId,
+        id: u32,
+        text: String,
+    },
     /// The keyboard layout changed: Android key character map overlay.
     KeyboardLayout {
         layout: isize,
@@ -214,6 +224,7 @@ enum Cmd {
     Layout(WindowId, Sender<Option<WindowLayout>>),
     Native(WindowId, Sender<Option<isize>>),
     Focus(WindowId, Sender<bool>),
+    ImeCommitted(u32),
     Quit,
 }
 
@@ -492,6 +503,12 @@ impl Compositor {
         self.send(Cmd::RemoveChildInput(window, id))
     }
 
+    /// The editor took committed text `id` ([`Event::ImeCommit`]): the key
+    /// events typed after it go on.
+    pub fn ime_committed(&self, id: u32) -> io::Result<()> {
+        self.send(Cmd::ImeCommitted(id))
+    }
+
     /// Takes a further window's channel out of input while the window is
     /// hidden: it gets no touches, keys or focus until it is placed again
     /// ([`Compositor::bind_child_input`]).
@@ -603,6 +620,12 @@ struct Win {
     /// The InputChannels of the task's further windows (ADR 0108).
     children: Vec<ChildChannel>,
     next_child: u64,
+    /// Key events and committed texts in the order they were typed, while
+    /// a committed text is on its way to the editor or waits for earlier
+    /// key events to be finished (see [`pump_typed`]).
+    typed: std::collections::VecDeque<Typed>,
+    /// The committed text the editor has not taken yet, and when it went.
+    commit_wait: Option<(u32, i64)>,
     /// Where the current pointer gesture goes.
     gesture: crate::child_input::Target,
     /// Whether the Windows window has the keyboard focus, and which of
@@ -638,6 +661,9 @@ struct State {
     /// Display event connections of every window, started with the first.
     display_events: std::cell::OnceCell<DisplayEventServer>,
 }
+
+/// The id of the last committed text sent ([`Event::ImeCommit`]).
+static LAST_COMMIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
@@ -1075,6 +1101,24 @@ fn command(c: Cmd) {
                     w.gesture = crate::child_input::Target::Main;
                 }
                 refocus(s, w);
+            });
+        }
+        Cmd::ImeCommitted(id) => {
+            with_state(|s| {
+                let keys: Vec<isize> = s
+                    .wins
+                    .iter()
+                    .filter(|(_, w)| w.commit_wait.is_some_and(|(c, _)| c == id))
+                    .map(|(k, _)| *k)
+                    .collect();
+                for k in keys {
+                    if let Some(mut w) = s.wins.remove(&k) {
+                        w.commit_wait = None;
+                        win::kill_timer(w.hwnd, COMMIT_TIMER);
+                        pump_typed(s, &mut w);
+                        s.wins.insert(k, w);
+                    }
+                }
             });
         }
         Cmd::RemoveChildInput(window, id) => {
@@ -1567,6 +1611,8 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
                 watch: None,
                 children: Vec::new(),
                 next_child: 1,
+                typed: std::collections::VecDeque::new(),
+                commit_wait: None,
                 gesture: crate::child_input::Target::Main,
                 has_focus: false,
                 focus: crate::child_input::Target::Main,
@@ -1838,6 +1884,9 @@ fn drain_channel(s: &mut State, w: &mut Win) {
     }
     if closed {
         reopen_earlier_channel(w);
+    }
+    if !w.typed.is_empty() {
+        pump_typed(s, w);
     }
     for c in w.children.iter_mut() {
         for reply in c.publisher.take_replies() {
@@ -2165,10 +2214,102 @@ fn refocus(s: &State, w: &mut Win) {
     }
 }
 
+/// What the user typed, in order: a key event or a committed text.
+enum Typed {
+    Key(InputEvent),
+    Commit(String),
+}
+
+/// How long a committed text may wait for the editor's answer before the
+/// key events after it go on regardless (an editor that does not answer).
+const COMMIT_WAIT_NS: i64 = 1_000_000_000;
+const COMMIT_TIMER: usize = 2;
+
+/// The channel key events go to now: its key events not yet finished.
+fn key_channel_pending(w: &Win) -> usize {
+    match w.focus {
+        crate::child_input::Target::Child(id) => w
+            .children
+            .iter()
+            .find(|c| c.id == id)
+            .map_or(0, |c| c.publisher.pending_keys()),
+        crate::child_input::Target::Main => {
+            w.input_channel.as_ref().map_or(0, |c| c.pending_keys())
+        }
+    }
+}
+
+/// Sends what was typed in order. Key events go to the focused window's
+/// channel and committed texts to the editor's input connection, two
+/// paths with their own delays: a committed text waits until the key
+/// events before it are finished, and key events after it wait until the
+/// editor took it ([`Event::ImeCommit`], [`Compositor::ime_committed`]).
+fn pump_typed(s: &State, w: &mut Win) {
+    let now = clock::uptime_ns();
+    if let Some((_, since)) = w.commit_wait
+        && now - since > COMMIT_WAIT_NS
+    {
+        w.commit_wait = None;
+    }
+    while w.commit_wait.is_none() {
+        match w.typed.front() {
+            Some(Typed::Key(_)) => {
+                if let Some(Typed::Key(e)) = w.typed.pop_front() {
+                    deliver_now(s, w, e);
+                }
+            }
+            Some(Typed::Commit(_)) => {
+                if key_channel_pending(w) > 0 {
+                    // Finished replies call this again.
+                    return;
+                }
+                if let Some(Typed::Commit(text)) = w.typed.pop_front() {
+                    let id = LAST_COMMIT
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                        .wrapping_add(1);
+                    w.commit_wait = Some((id, now));
+                    win::set_timer(
+                        w.hwnd,
+                        COMMIT_TIMER,
+                        (COMMIT_WAIT_NS / 1_000_000) as u32 + 50,
+                    );
+                    emit(
+                        s,
+                        Event::ImeCommit {
+                            window: w.id,
+                            id,
+                            text,
+                        },
+                    );
+                }
+            }
+            None => return,
+        }
+    }
+}
+
 /// Delivers an input event to the task's window it is for (ADR 0108):
 /// pointer gestures to the window under the pointer, keys and focus to
 /// the focused one; the main window's events go on as before.
 fn deliver(s: &State, w: &mut Win, event: InputEvent) {
+    match &event {
+        InputEvent::Ime(ImeEvent::Commit { text }) => {
+            w.typed.push_back(Typed::Commit(text.clone()));
+            pump_typed(s, w);
+            return;
+        }
+        InputEvent::Key(_) if !w.typed.is_empty() || w.commit_wait.is_some() => {
+            w.typed.push_back(Typed::Key(event));
+            pump_typed(s, w);
+            return;
+        }
+        _ => {}
+    }
+    deliver_now(s, w, event);
+}
+
+/// [`deliver`] without the typing order.
+fn deliver_now(s: &State, w: &mut Win, event: InputEvent) {
     use crate::child_input::{self as ci, Target};
     match &event {
         InputEvent::Motion(m) if !w.children.is_empty() => {
@@ -2381,6 +2522,18 @@ fn handle_message(m: Msg) -> Option<isize> {
             });
             MIN_SIZE.with(|s| s.borrow_mut().remove(&m.hwnd.0));
             None
+        }
+        wm::WM_TIMER if m.wparam == COMMIT_TIMER => {
+            // A committed text the editor did not answer: the key events
+            // after it go on.
+            win::kill_timer(m.hwnd, COMMIT_TIMER);
+            with_state(|s| {
+                if let Some(mut w) = s.wins.remove(&m.hwnd.0) {
+                    pump_typed(s, &mut w);
+                    s.wins.insert(m.hwnd.0, w);
+                }
+            });
+            Some(0)
         }
         wm::WM_TIMER if m.wparam == SPLASH_TIMER => {
             win::kill_timer(m.hwnd, SPLASH_TIMER);

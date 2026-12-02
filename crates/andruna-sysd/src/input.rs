@@ -44,6 +44,9 @@ pub const INPUTD_WAIT: Duration = Duration::from_secs(30);
 /// overlay changed (sysd's own kind; the compositor's kinds are below
 /// 0x40).
 pub const KIND_LAYOUT_CHANGED: u16 = 0x40;
+/// The message kind andruna_inputd sends back once the editor took a
+/// committed text (header only; the text's id in the sequence field).
+pub const KIND_COMMIT_ACK: u16 = 0x41;
 
 /// The guest paths andruna_inputd is given.
 const DEVICES: &str = "/data/system/input/devices.txt";
@@ -104,10 +107,18 @@ impl InputSetup {
     }
 }
 
+/// Takes the id of a committed text the editor took.
+type AckHandler = Box<dyn Fn(u32) + std::marker::Send + Sync>;
+
 /// The running andruna_inputd and its IME channel.
 pub struct InputServices {
     child: Mutex<Child>,
-    ime: SeqPacket,
+    ime: std::sync::Arc<SeqPacket>,
+    /// andruna_inputd acknowledges committed text once the editor took it
+    /// (`INPUTD_READY ... acks=1`, message kind 0x41).
+    acks: bool,
+    /// Where acknowledged committed texts go (the compositor).
+    on_ack: std::sync::Arc<Mutex<Option<AckHandler>>>,
     overlay: PathBuf,
     /// The overlay andruna_inputd has now.
     current: Mutex<String>,
@@ -250,9 +261,36 @@ impl InputServices {
             ready = ready,
             ms = format!("{:.1}", t.elapsed().as_secs_f64() * 1000.0)
         );
+        let acks = ready.split(' ').any(|w| w == "acks=1");
+        let ime = std::sync::Arc::new(ime);
+        let on_ack: std::sync::Arc<Mutex<Option<AckHandler>>> = Default::default();
+        if acks {
+            // Acknowledgements of committed text: header only, kind 0x41,
+            // the commit's id in the header's sequence field.
+            let rx = ime.clone();
+            let handler = on_ack.clone();
+            std::thread::Builder::new()
+                .name("inputd-acks".into())
+                .spawn(move || {
+                    while let Ok(m) = rx.recv(None) {
+                        if m.len() >= HEADER_LEN
+                            && u16::from_le_bytes([m[4], m[5]]) == KIND_COMMIT_ACK
+                        {
+                            let id = u32::from_le_bytes([m[8], m[9], m[10], m[11]]);
+                            if let Some(h) =
+                                handler.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+                            {
+                                h(id);
+                            }
+                        }
+                    }
+                })?;
+        }
         Ok(Self {
             child: Mutex::new(child),
             ime,
+            acks,
+            on_ack,
             overlay,
             current: Mutex::new(setup.overlay.clone()),
         })
@@ -282,6 +320,31 @@ impl InputServices {
         self.ime
             .send(msg, Send::NonBlock)
             .map_err(|e| io::Error::other(e.to_string()))
+    }
+
+    /// Committed text `id` for the focused editor; `on_taken` runs once
+    /// the editor took it (at once when andruna_inputd does not
+    /// acknowledge).
+    pub fn send_commit(&self, id: u32, text: String) -> io::Result<()> {
+        let r = self.send(&wire::encode(&Message::Event {
+            seq: if self.acks { id } else { 0 },
+            event: InputEvent::Ime(ImeEvent::Commit { text }),
+        }));
+        if (!self.acks || r.is_err())
+            && let Some(h) = self
+                .on_ack
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+        {
+            h(id);
+        }
+        r
+    }
+
+    /// Where the acknowledgements of committed text go.
+    pub fn set_commit_handler(&self, h: Box<dyn Fn(u32) + std::marker::Send + Sync>) {
+        *self.on_ack.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
     }
 
     /// IME text for the focused editor.

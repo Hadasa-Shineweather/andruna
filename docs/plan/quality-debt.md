@@ -9,6 +9,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
+- **Typed order of keys and committed text** - committed text is
+  acknowledged by a `getTextBeforeCursor` probe on the editor's
+  connection. An editor that does not answer holds the key events typed
+  after the text for up to 1 s, and compositions (`setComposingText`)
+  are not ordered with keys. Proper: one ordered input path for keys and
+  text, as Android's input method sends keys through the same connection
+  it commits on, or an acknowledged path for compositions too.
+  (fix-input-ordering, docs/plan/phase3/input-framework.md)
+
 - **Class loader namespaces** - libnativeloader's host variant with
   Andruna's namespaces (`nativeloader_andruna.cpp`): the class loader's
   `uses-native-library` libraries (sonameList) are not linked, the public

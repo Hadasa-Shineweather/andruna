@@ -90,6 +90,8 @@ pub struct InputChannelPublisher {
     /// Sequence numbers sent and not finished, oldest first: (seq, event
     /// id, publish time).
     pending: VecDeque<(u32, i32, i64)>,
+    /// The sequence numbers of the pending key events.
+    pending_keys: VecDeque<u32>,
     reader: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -145,6 +147,7 @@ impl InputChannelPublisher {
             next_seq: 1,
             next_event_id: 1,
             pending: VecDeque::new(),
+            pending_keys: VecDeque::new(),
             reader: Some(reader),
         })
     }
@@ -183,6 +186,7 @@ impl InputChannelPublisher {
             InputEvent::Key(k) => {
                 let seq = self.seq();
                 self.send(&inputmsg::key_message(seq, id, k), seq, id, now_ns)?;
+                self.pending_keys.push_back(seq);
             }
             InputEvent::Motion(e) => {
                 let n = e.samples.len().max(1) as u32;
@@ -248,6 +252,7 @@ impl InputChannelPublisher {
                         continue;
                     };
                     let (_, _, sent) = self.pending.remove(i).unwrap_or_default();
+                    self.pending_keys.retain(|k| *k != seq);
                     out.push(Reply::Finished {
                         seq,
                         handled,
@@ -279,6 +284,11 @@ impl InputChannelPublisher {
     /// Events sent and not finished.
     pub fn pending(&self) -> usize {
         self.pending.len()
+    }
+
+    /// Key events sent and not finished.
+    pub fn pending_keys(&self) -> usize {
+        self.pending_keys.len()
     }
 
     /// When the oldest unfinished event was published (for the

@@ -265,6 +265,43 @@ belonged to the user. IME composition needs an IME (Japanese, for example)
 installed. Resizing is p3-window-features': the test for it is written and
 marked ignored.
 
+## Keys and committed text in typed order (branch `fix-input-ordering`)
+
+**The bug.** Key events and committed text take two paths:
+- keys go through the window's InputChannel;
+- committed text (Windows input methods, the emoji panel, a character
+  without a key) goes from sysd to andruna_inputd and then to the
+  editor's input connection.
+
+Typed fast, these crossed. With a Hebrew layout, "Andruna note" typed as
+Latin letters (committed) between Shift+A and space (keys) arrived as
+"A ndrunanote".
+
+**The fix.** The compositor keeps what was typed in one queue per window,
+key events and committed texts in order:
+- **A committed text waits for earlier keys.** It waits until the focused
+  window's key events before it are finished (their `FINISHED` replies).
+  Then it goes out as `Event::ImeCommit` with an id.
+- **andruna_inputd acknowledges it.** After `commitText` it calls
+  `getTextBeforeCursor(header, 0, 0, future)` on the same connection.
+  The connection runs its calls in order on the editor's thread, so the
+  future completes once the editor took the text. andruna_inputd then
+  sends a header-only message of kind 0x41 with the id back on the IME
+  descriptor. Its ready line says `acks=1`.
+- **sysd forwards the acknowledgement.** It hands it to the compositor
+  (`Compositor::ime_committed`).
+- **Key events typed after a committed text wait for its
+  acknowledgement.**
+- **Fallbacks.**
+  - With an andruna_inputd that does not acknowledge, or without input
+    services, sysd acknowledges at once.
+  - An editor that does not answer releases the keys after 1 s.
+
+**Tested.** `window_interaction` posts x, a committed ב and y three
+times without pauses, and checks the field: "xבyxבyxבy".
+- Without the ordering, the same test fails with "xyxyxyבבב".
+- `input_services` still passes, including the window's commit.
+
 ## Not done in this round
 
 - **`EditorInfo`** is skipped (the connection is found from the end of

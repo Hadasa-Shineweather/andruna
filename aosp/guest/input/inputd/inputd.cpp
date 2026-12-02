@@ -44,6 +44,15 @@
  *                else 1: after it)
  *   Commit    -> commitText(header, text, 1)
  *   Finish    -> finishComposingText(header)
+ * A Commit whose header sequence is not 0 is acknowledged: after
+ * commitText, getTextBeforeCursor(header, 0, 0, future) goes to the same
+ * connection, which runs its calls in order on the editor's thread; when
+ * the future completes (the editor took the text), a header-only message
+ * of kind 0x41 with the same sequence goes back on the descriptor. The
+ * compositor holds the key events typed after the text until then, so
+ * keys and committed text reach the editor in the order they were typed.
+ * Without a connection the acknowledgement goes at once. The ready line
+ * says "acks=1".
  * The header's session id is 0: RemoteInputConnectionImpl starts at 0 and
  * moves on only through invalidateInput on a bound input method session,
  * which this service never hands out (the framework then falls back to
@@ -96,6 +105,44 @@ namespace {
 const char16_t* const kInputManager = u"android.hardware.input.IInputManager";
 const char16_t* const kImm = u"com.android.internal.view.IInputMethodManager";
 const char16_t* const kRic = u"com.android.internal.inputmethod.IRemoteInputConnection";
+const char16_t* const kFuture = u"com.android.internal.infra.IAndroidFuture";
+// The IME descriptor, for acknowledgements of committed text.
+int gImeFd = -1;
+
+// A header-only message of kind 0x41 with sequence `seq` (the compositor's
+// wire format: u32 length, u16 kind, u16 version, u32 seq).
+void sendCommitAck(uint32_t seq) {
+    if (gImeFd < 0 || seq == 0) return;
+    uint8_t m[12] = {12, 0, 0, 0, 0x41, 0, 1, 0, 0, 0, 0, 0};
+    m[8] = seq & 0xFF;
+    m[9] = (seq >> 8) & 0xFF;
+    m[10] = (seq >> 16) & 0xFF;
+    m[11] = (seq >> 24) & 0xFF;
+    send(gImeFd, m, sizeof(m), MSG_DONTWAIT);
+}
+
+// The AndroidFuture of a probe call: its complete() (one-way, the first
+// call transaction) says the editor ran everything sent before the probe.
+class CommitAck : public BBinder {
+public:
+    explicit CommitAck(uint32_t seq) : mSeq(seq) {}
+    const String16& getInterfaceDescriptor() const override { return mDescriptor; }
+
+protected:
+    status_t onTransact(uint32_t code, const Parcel& data, Parcel* reply,
+                        uint32_t flags) override {
+        if (code == IBinder::FIRST_CALL_TRANSACTION) {
+            if (!mDone.exchange(true)) sendCommitAck(mSeq);
+            return OK;
+        }
+        return BBinder::onTransact(code, data, reply, flags);
+    }
+
+private:
+    const uint32_t mSeq;
+    std::atomic<bool> mDone{false};
+    String16 mDescriptor{kFuture};
+};
 
 struct Range {
     int32_t axis, source;
@@ -543,6 +590,34 @@ void imeCall(uint32_t code, const std::string* text, int32_t newCursorPosition =
     if (s != OK) fprintf(stderr, "andruna_inputd: IME call %u failed: %d\n", code, s);
 }
 
+// getTextBeforeCursor(header, 0, 0, future) after a commit: its future
+// completes once the editor's thread ran the commit (see the file comment).
+void probeCommit(uint32_t seq) {
+    if (seq == 0) return;
+    sp<IBinder> conn;
+    {
+        std::lock_guard<std::mutex> g(gImeLock);
+        conn = gConnection;
+    }
+    if (conn == nullptr) {
+        sendCommitAck(seq);
+        return;
+    }
+    Parcel data, reply;
+    writeHeader(&data);
+    data.writeInt32(0);  // length
+    data.writeInt32(0);  // flags
+    data.writeInt32(1);  // AndroidFuture, non-null
+    data.writeBool(false);  // not done: the completion comes through the binder
+    data.writeStrongBinder(sp<CommitAck>::make(seq));
+    status_t st = conn->transact(remote_input_connection::TRANSACTION_getTextBeforeCursor, data,
+                                 &reply, IBinder::FLAG_ONEWAY);
+    if (st != OK) {
+        fprintf(stderr, "andruna_inputd: commit probe failed: %d\n", st);
+        sendCommitAck(seq);
+    }
+}
+
 uint32_t rd32(const uint8_t* p) {
     return p[0] | (p[1] << 8) | (p[2] << 16) | (static_cast<uint32_t>(p[3]) << 24);
 }
@@ -583,6 +658,7 @@ void imeLoop(int fd) {
                 break;
             case 2:
                 imeCall(TRANSACTION_commitText, &text);
+                probeCommit(rd32(b + 8));
                 break;
             case 3:
                 imeCall(TRANSACTION_finishComposingText, nullptr);
@@ -618,9 +694,10 @@ int main(int argc, char** argv) {
         fprintf(stderr, "andruna_inputd: addService failed\n");
         return 1;
     }
-    printf("INPUTD_READY devices=%zu\n", gDevices.size());
+    printf("INPUTD_READY devices=%zu acks=1\n", gDevices.size());
     fflush(stdout);
     if (imeFd >= 0) {
+        gImeFd = imeFd;
         std::thread(imeLoop, imeFd).detach();
     }
     IPCThreadState::self()->joinThreadPool();

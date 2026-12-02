@@ -897,6 +897,40 @@ impl WindowManager {
                 }
                 self.close(window);
             }
+            Event::ImeCommit { window, id, text } => {
+                // Committed text: the compositor holds the key events typed
+                // after it until the editor took it (andruna_inputd's
+                // acknowledgement), so both arrive in the typed order.
+                let comp = self
+                    .compositor
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let release = move |id: u32| {
+                    if let Some(c) = &comp {
+                        let _ = c.ime_committed(id);
+                    }
+                };
+                let known = self.state().tasks.contains_key(&window);
+                match self.input_services() {
+                    Some(s) if known => {
+                        s.set_commit_handler(Box::new(release));
+                        if let Err(e) = s.send_commit(id, text) {
+                            warn!("ime_text_lost", window = window.0, error = e);
+                        }
+                    }
+                    _ => {
+                        if known {
+                            warn!(
+                                "ime_text_lost",
+                                window = window.0,
+                                error = "no input services"
+                            );
+                        }
+                        release(id);
+                    }
+                }
+            }
             Event::Input {
                 window,
                 event: andruna_compositor::input::InputEvent::Ime(ime),

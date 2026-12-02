@@ -551,6 +551,24 @@ fn mouse_touch_keyboard_and_paste_reach_the_activity() {
         (text_of(l)? == want).then_some(())
     });
     println!("keyboard: a committed character (WM_CHAR) arrived as text");
+    // Keys and committed characters interleaved without pauses: they take
+    // two paths (the window's channel, the editor's input connection) and
+    // still arrive in the order they were typed.
+    let before = reports_text(reports);
+    for _ in 0..3 {
+        key(hwnd, 0x58, 0x2D); // X: x
+        inject::post(hwnd, WM_CHAR, 0x05D1, 1).unwrap(); // ב
+        key(hwnd, 0x59, 0x15); // Y: y
+    }
+    let want = format!("{before}xבyxבyxבy");
+    let got = reports.wait("interleaved typing", Duration::from_secs(10), |l| {
+        text_of(l).filter(|t| t.chars().count() >= want.chars().count())
+    });
+    assert_eq!(
+        got, want,
+        "keys and committed characters in the typed order"
+    );
+    println!("keyboard: keys and committed characters arrived in the typed order");
     eprintln!(
         "keyboard: IME composition needs an IME (for example Japanese) installed and active; not driven by this test"
     );
