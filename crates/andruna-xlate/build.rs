@@ -11,12 +11,17 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
 /// The dynarmic repository and commit (0BSD; see THIRD_PARTY_NOTICES).
 const DYNARMIC_URL: &str = "https://github.com/lioncash/dynarmic.git";
 const DYNARMIC_COMMIT: &str = "a41c380246d3d9f9874f0f792d234dc0cc17c180";
+/// The commit's tree object: checked after the fetch, so the sources are
+/// exactly the pinned ones.
+const DYNARMIC_TREE: &str = "ae26cd080b5d5345edbb0dcbb81d00e155882f67";
+/// How long the fetch may take before the build gives up.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The static libraries of a build, in link order.
 const LIBS: &[(&str, &str)] = &[
@@ -38,6 +43,7 @@ fn main() {
         "ANDRUNA_LLVM_MINGW",
         "ANDRUNA_XLATE_JOBS",
         "ANDRUNA_XLATE_SKIP",
+        "ANDRUNA_XLATE_SRC",
     ] {
         println!("cargo:rerun-if-env-changed={v}");
     }
@@ -152,24 +158,92 @@ fn build(
         let _ = fs::remove_dir_all(&src);
     }
     fs::create_dir_all(&src).expect("create source dir");
-    let git = |args: &[&str]| {
-        let st = Command::new("git")
+    let git = |args: &[&str], timeout: Duration| -> String {
+        let mut child = Command::new("git")
             .args(["-c", "core.autocrlf=false"])
             .args(args)
             .current_dir(&src)
-            .status()
-            .expect("andruna-xlate: git");
-        assert!(st.success(), "andruna-xlate: git {args:?} failed");
+            .stdout(Stdio::piped())
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap_or_else(|e| fail(&format!("cannot run git: {e}")));
+        let start = Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(st)) => {
+                    let mut out = String::new();
+                    if let Some(mut o) = child.stdout.take() {
+                        let _ = std::io::Read::read_to_string(&mut o, &mut out);
+                    }
+                    if !st.success() {
+                        fail(&format!("git {} failed ({st})", args.join(" ")));
+                    }
+                    return out.trim().to_string();
+                }
+                Ok(None) if start.elapsed() > timeout => {
+                    let _ = child.kill();
+                    fail(&format!(
+                        "git {} did not finish in {} s",
+                        args.join(" "),
+                        timeout.as_secs()
+                    ));
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+                Err(e) => fail(&format!("git: {e}")),
+            }
+        }
     };
-    git(&["init", "-q"]);
-    git(&["fetch", "-q", "--depth", "1", DYNARMIC_URL, DYNARMIC_COMMIT]);
-    git(&["checkout", "-q", "FETCH_HEAD"]);
+    let short = Duration::from_secs(60);
+    git(&["init", "-q"], short);
+    match std::env::var("ANDRUNA_XLATE_SRC") {
+        // A local clone (offline builds): the pinned commit is taken from it.
+        Ok(local) => {
+            git(&["fetch", "-q", &local, DYNARMIC_COMMIT], short);
+        }
+        Err(_) => {
+            git(
+                &[
+                    "-c",
+                    "http.lowSpeedLimit=1000",
+                    "-c",
+                    "http.lowSpeedTime=60",
+                    "fetch",
+                    "-q",
+                    "--depth",
+                    "1",
+                    DYNARMIC_URL,
+                    DYNARMIC_COMMIT,
+                ],
+                FETCH_TIMEOUT,
+            );
+        }
+    }
+    git(&["checkout", "-q", "FETCH_HEAD"], short);
+    let commit = git(&["rev-parse", "HEAD"], short);
+    let tree = git(&["rev-parse", "HEAD^{tree}"], short);
+    if commit != DYNARMIC_COMMIT || tree != DYNARMIC_TREE {
+        fail(&format!(
+            "dynarmic is commit {commit} tree {tree}, expected commit {DYNARMIC_COMMIT} tree {DYNARMIC_TREE}"
+        ));
+    }
     for p in patches {
-        git(&["apply", "--whitespace=nowarn", &p.display().to_string()]);
+        git(
+            &["apply", "--whitespace=nowarn", &p.display().to_string()],
+            short,
+        );
     }
 
     let build = dir.join("build");
-    let jobs = std::env::var("ANDRUNA_XLATE_JOBS").unwrap_or_else(|_| "2".into());
+    // Two jobs on shared development machines; every CPU on CI runners.
+    let jobs = std::env::var("ANDRUNA_XLATE_JOBS").unwrap_or_else(|_| {
+        if std::env::var_os("CI").is_some() {
+            std::thread::available_parallelism()
+                .map_or(2, |n| n.get())
+                .to_string()
+        } else {
+            "2".into()
+        }
+    });
     let path = format!(
         "{};{}",
         bin.display(),
@@ -191,16 +265,31 @@ fn build(
         .arg("-DCMAKE_CXX_FLAGS=-DFMT_CONSTEVAL=")
         .arg(format!("-DDYNARMIC_SOURCE_DIR={}", slash(&src)))
         .status()
-        .expect("andruna-xlate: cmake (install CMake and Ninja)");
-    assert!(st.success(), "andruna-xlate: cmake configure failed");
+        .unwrap_or_else(|e| fail(&format!("cannot run CMake ({}): {e}", cmake.display())));
+    if !st.success() {
+        fail("CMake configure failed");
+    }
     let st = Command::new(cmake)
         .env("PATH", &path)
         .arg("--build")
         .arg(&build)
         .args(["--target", "andruna_xlate_jit", "dynarmic", "-j", &jobs])
         .status()
-        .expect("andruna-xlate: cmake --build");
-    assert!(st.success(), "andruna-xlate: JIT library build failed");
+        .unwrap_or_else(|e| fail(&format!("cannot run CMake: {e}")));
+    if !st.success() {
+        fail("the JIT library build failed");
+    }
+}
+
+/// Stops the build with what to do about it.
+fn fail(what: &str) -> ! {
+    panic!(
+        "andruna-xlate: {what}.\n\
+         The arm64 translator's JIT (dynarmic {DYNARMIC_COMMIT} from {DYNARMIC_URL}) is \
+         fetched and built on the first build; it needs network access, git, CMake and \
+         Ninja (ADR 0119). Offline: set ANDRUNA_XLATE_SRC to a local clone that has \
+         that commit, or ANDRUNA_XLATE_SKIP=1 to build without arm64 translation."
+    )
 }
 
 fn slash(p: &Path) -> String {

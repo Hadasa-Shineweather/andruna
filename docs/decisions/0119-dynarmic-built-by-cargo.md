@@ -12,7 +12,10 @@ last commit, 2024-03-03, still builds the A64 frontend and x64 backend).
 
 ## Decision
 - `crates/andruna-xlate/build.rs` fetches dynarmic at a pinned commit
-  (`git fetch --depth 1` of the commit), applies
+  (`git fetch --depth 1` of the commit, at most 5 minutes; the commit and
+  its tree hash are checked after the checkout; `ANDRUNA_XLATE_SRC` names a
+  local clone for offline builds; a failed fetch stops the build with what
+  to do, including `ANDRUNA_XLATE_SKIP=1`), applies
   `crates/andruna-xlate/dynarmic/*.patch` and builds the A64 frontend with
   the x64 backend and the C interface `cpp/xlate_jit.cpp`, with CMake,
   Ninja and llvm-mingw's clang (`-j2` by default, `ANDRUNA_XLATE_JOBS`).
@@ -28,6 +31,9 @@ last commit, 2024-03-03, still builds the A64 frontend and x64 backend).
   of the main checkout (shared by its worktrees, like ADR 0103), keyed by
   the commit, the patches, the C++ sources and the compiler version; a
   lock file serializes builds of one key. `ANDRUNA_XLATE_CACHE` moves it.
+  CI keeps that directory in the Actions cache, keyed on build.rs (the
+  pin), the patches, the C interface and the toolchain, and builds with
+  every CPU of the runner.
 - Only x86_64 gnullvm targets build it. Other targets (MSVC, arm64) get
   the crate's API with translation unavailable; `ANDRUNA_XLATE_SKIP`
   forces that.
