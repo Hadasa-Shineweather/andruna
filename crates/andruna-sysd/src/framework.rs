@@ -15,6 +15,7 @@
 //! power <ac|battery|unknown> <percent|-> <saver|normal>   the PC's power state (ADR 0123)
 //! wifi <absent|disconnected|connected> <ipv4|->     the PC's Wi-Fi adapter (ADR 0124)
 //! bluetooth <absent|off|on> <le|-> <classic|->       the PC's Bluetooth radio (ADR 0135)
+//! features <name,...>                                 the PC's hardware features (ADR 0138)
 //! package <name> <uid> <permission,...|->             a package and its granted permissions
 //! launch <seq> <package> <uid> <activity|->           before the app's process starts
 //! broker <handle>                                     the broker channel's end (ADR 0073, ADR 0089)
@@ -960,6 +961,9 @@ impl SystemServer {
         let bt = andruna_bluetooth::adapter().ok().flatten();
         crate::info!("bluetooth", state = bluetooth_line(bt.as_ref()).trim_end());
         s.send(&bluetooth_line(bt.as_ref()))?;
+        let hw = crate::features::detect();
+        crate::info!("features", list = crate::features::line(&hw).trim_end());
+        s.send(&crate::features::line(&hw))?;
         Ok(s)
     }
 
@@ -1529,8 +1533,8 @@ mod tests {
     use super::*;
 
     /// The lines the system server gets at its start: andruna-system,
-    /// display, network, power, wifi, bluetooth.
-    const START_LINES: usize = 6;
+    /// display, network, power, wifi, bluetooth, features.
+    const START_LINES: usize = 7;
     use std::sync::Arc;
 
     #[test]
