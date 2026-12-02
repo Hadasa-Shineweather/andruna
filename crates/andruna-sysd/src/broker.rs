@@ -149,7 +149,10 @@ impl Broker {
 
     /// Answers one call.
     pub fn call(&self, call: Call, peer: &Peer) -> Reply {
-        if let Err(r) = package_ok(Self::caller(&call)) {
+        // The system server asks for the radio for itself too (the
+        // adapter's state, one scan for all apps): its caller is `android`.
+        let system = matches!(&call, Call::Bluetooth { caller, .. } if caller.package == "android");
+        if !system && let Err(r) = package_ok(Self::caller(&call)) {
             return r;
         }
         let handle = |r: Result<(File, u64), Reply>| match r {

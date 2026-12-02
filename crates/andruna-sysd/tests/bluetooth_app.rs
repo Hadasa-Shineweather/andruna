@@ -247,7 +247,9 @@ fn the_app_uses_the_pcs_bluetooth_after_asking() {
     // The PC's name; the address hidden as Android hides it.
     assert_eq!(find(&seen, "name "), "name true address 02:00:00:00:00:00");
     assert_eq!(
-        num(find(&seen, "bonded "), "bonded"),
+        seen.iter()
+            .find_map(|e| e.strip_prefix("bonded ")?.parse::<i64>().ok())
+            .expect("the bonded devices after the grant"),
         paired.len() as i64,
         "Windows' paired devices"
     );

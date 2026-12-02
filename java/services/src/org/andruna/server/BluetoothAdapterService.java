@@ -59,12 +59,30 @@ public final class BluetoothAdapterService extends UnsupportedIBluetooth {
         return super.onTransact(code, data, reply, flags);
     }
 
+    /** How long a list of paired devices is reused (Windows takes seconds). */
+    private static final long BONDED_TTL_MS = 5_000;
+    private List<BluetoothWire.Bonded> mBonded;
+    private long mBondedAt;
+
     /** The devices paired with Windows (empty when sysd cannot say). */
     private List<BluetoothWire.Bonded> bonded() {
+        synchronized (this) {
+            if (mBonded != null
+                    && android.os.SystemClock.elapsedRealtime() - mBondedAt < BONDED_TTL_MS) {
+                return mBonded;
+            }
+        }
         int uid = Binder.getCallingUid();
         BluetoothWire.Response r = mRadio.ask(uid, mRadio.packageOf(uid),
                 BluetoothWire.OP_BONDED, BluetoothWire.bonded());
-        return r.status == 0 && r.bonded != null ? r.bonded : Collections.emptyList();
+        if (r.status != 0 || r.bonded == null) {
+            return Collections.emptyList();
+        }
+        synchronized (this) {
+            mBonded = r.bonded;
+            mBondedAt = android.os.SystemClock.elapsedRealtime();
+        }
+        return r.bonded;
     }
 
     private BluetoothWire.Bonded bondedOf(BluetoothDevice device) {
