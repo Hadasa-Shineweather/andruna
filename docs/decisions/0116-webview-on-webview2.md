@@ -85,9 +85,13 @@ Measured on this machine (`crates/andruna-webview/tests/appcontainer.rs`):
   blocks on the app, and adoption is refused when the app's window does
   not answer within a second; sysd's thread does not wait for app threads
   otherwise.
-- A WebView is above all of its window's composed content: a dialog or
-  popup of the same task that overlaps it is drawn below it (quality
-  debt). Letterboxed windows (size compatibility scaling) place it without
+- A WebView is above all of its window's composed content and outside
+  the z model of surfaces and child surfaces (ADR 0120): those live in the
+  task window's DirectComposition tree, a WebView's window is a Windows
+  child window above that tree. A dialog, popup or SurfaceView of the same
+  task that overlaps it is drawn below it (quality debt). Joining the z
+  model needs the WebView's pixels in the composition tree, which a
+  DirectComposition visual of another process cannot give. Letterboxed windows (size compatibility scaling) place it without
   the content offset and scale (quality debt).
 - Pages see an `https` origin for app files, so `file://` links written
   in a page are blocked by WebView2; relative links work.
