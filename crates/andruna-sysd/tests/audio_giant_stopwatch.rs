@@ -1,8 +1,8 @@
 //! Giant Stopwatch's tones through the production path (ADR 0114): the app
 //! sweep's `omegacentauri.mobi.simplestopwatch` 1.31 (MIT) in its task
 //! window. The app builds static AudioTracks (2000 Hz, 22050 Hz mono) in
-//! onResume. Volume Down (posted to the task window, as the keyboard stack
-//! would deliver it) sets a 3 s start delay, Volume Up starts the
+//! onResume. With the window's focus posted (WM_SETFOCUS), Volume Down
+//! (posted to the task window, as the keyboard stack would deliver it) sets a 3 s start delay, Volume Up starts the
 //! stopwatch: after the countdown the app plays its 600 ms start tone
 //! (`stop(); reloadStaticData(); play()`). The test captures the default
 //! output by loopback and checks the tone's frequency and length.
@@ -32,6 +32,7 @@ const APK: &str = "omegacentauri.mobi.simplestopwatch_31.apk";
 const SHA256: &str = "a3634375d4455dc6dbb8f5347970f7e0362d52bc3da1a92d4f4ecf7f13a18e1f";
 const WM_KEYDOWN: u32 = 0x100;
 const WM_KEYUP: u32 = 0x101;
+const WM_SETFOCUS: u32 = 0x0007;
 const VK_VOLUME_DOWN: usize = 0xAE;
 const VK_VOLUME_UP: usize = 0xAF;
 
@@ -177,7 +178,15 @@ fn giant_stopwatch_plays_its_start_tone() {
         .first_frame(window, Duration::from_secs(60))
         .expect("the first frame");
     let hwnd = win::Hwnd(supervisor.windows().native_window(window).expect("hwnd"));
-    std::thread::sleep(Duration::from_millis(1500));
+    // Android gives keys to the focused window only: WM_SETFOCUS, the
+    // message Windows sends a window that gains the keyboard focus, posted
+    // a few times (one that arrives while the window is still being set up
+    // can be followed by its initial unfocused state). No other window is
+    // touched and the foreground does not change.
+    for _ in 0..6 {
+        inject::post(hwnd, WM_SETFOCUS, 0, 0).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+    }
 
     let mut lb = Loopback::start().expect("loopback capture of the default output");
     lb.record(Duration::from_millis(300));
