@@ -377,7 +377,7 @@ fn run_case(
     // The JNI library's part.
     assert!(done, "{}: missing events; seen {seen:#?}", case.apk);
     // The app's partial wake lock kept the PC awake while it was held
-    // (ADR 0114): sysd set the execution state, then cleared it.
+    // (ADR 0121): sysd set the execution state, then cleared it.
     let log = std::fs::read_to_string(log_file).unwrap_or_default();
     let awake: Vec<&str> = log
         .lines()

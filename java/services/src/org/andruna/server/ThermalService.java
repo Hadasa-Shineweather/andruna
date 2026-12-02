@@ -13,7 +13,7 @@ import android.os.Temperature;
 import org.andruna.server.gen.UnsupportedIThermalService;
 
 /**
- * {@code thermalservice} (ADR 0114): Android's answers without a thermal HAL,
+ * {@code thermalservice} (ADR 0121): Android's answers without a thermal HAL,
  * which PowerManager needs to exist. Andruna reads no PC temperatures: the
  * status is THERMAL_STATUS_NONE (what ThermalManagerService reports without
  * a HAL), there are no temperatures and no cooling devices, and the headroom

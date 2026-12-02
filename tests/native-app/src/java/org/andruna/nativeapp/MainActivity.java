@@ -57,7 +57,7 @@ public class MainActivity extends Activity {
         // Loading it again is the same library: JNI_OnLoad does not run again.
         System.loadLibrary("nativetest");
         event("onload again " + Native.onLoadCount());
-        // The power service (ADR 0114): a partial wake lock keeps the PC
+        // The power service (ADR 0121): a partial wake lock keeps the PC
         // awake while held.
         android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
         event("power interactive " + pm.isInteractive() + " partial supported "
