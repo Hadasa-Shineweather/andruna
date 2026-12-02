@@ -718,6 +718,70 @@ gfn! {
     }
 }
 
+/// How many times each display was initialized and not terminated yet.
+/// Android's libEGL counts `eglInitialize` and `eglTerminate` per display
+/// (`egl_display_t`): a library that terminates the display it shares with
+/// others (GLSurfaceView's EglHelper on pause, with HWUI drawing the same
+/// process's windows) only drops its count. ANGLE terminates at once, so
+/// the count is kept here and ANGLE's display is terminated with the last.
+static INIT_COUNTS: Mutex<Option<HashMap<usize, u32>>> = Mutex::new(None);
+
+gfn! {
+    unsafe fn initialize(dpy: usize, major: usize, minor: usize) -> u32 {
+        crate::guard(EGL_FALSE, || {
+            let Some(init) = angle_fn!("eglInitialize", fn(usize, usize, usize) -> u32) else {
+                return EGL_FALSE;
+            };
+            // SAFETY: ANGLE's eglInitialize with the guest's arguments (its
+            // version pointers may be null).
+            let ok = unsafe { init(dpy, major, minor) };
+            if ok == EGL_TRUE {
+                *INIT_COUNTS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get_or_insert_with(HashMap::new)
+                    .entry(dpy)
+                    .or_insert(0) += 1;
+            }
+            ok
+        })
+    }
+}
+
+gfn! {
+    unsafe fn terminate(dpy: usize) -> u32 {
+        crate::guard(EGL_FALSE, || {
+            {
+                let mut g = INIT_COUNTS.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(n) = g.as_mut().and_then(|m| m.get_mut(&dpy))
+                    && *n > 1
+                {
+                    *n -= 1;
+                    return EGL_TRUE;
+                }
+                if let Some(m) = g.as_mut() {
+                    m.remove(&dpy);
+                }
+            }
+            let Some(term) = angle_fn!("eglTerminate", fn(usize) -> u32) else {
+                return EGL_FALSE;
+            };
+            // SAFETY: ANGLE's eglTerminate on the guest's display.
+            unsafe { term(dpy) }
+        })
+    }
+}
+
+/// The display's count of initializations not terminated yet.
+pub fn init_count(dpy: usize) -> u32 {
+    INIT_COUNTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(&dpy).copied())
+        .unwrap_or(0)
+}
+
 gfn! {
     unsafe fn get_error() -> i32 {
         crate::guard(EGL_SUCCESS, || {
@@ -1058,6 +1122,8 @@ pub fn intercepts() -> Vec<(&'static str, usize)> {
         ("eglSwapInterval", swap_interval as usize),
         ("eglGetProcAddress", get_proc_address as usize),
         ("eglGetError", get_error as usize),
+        ("eglInitialize", initialize as usize),
+        ("eglTerminate", terminate as usize),
         ("eglQueryString", query_string as usize),
         // Platform-only, C++ linkage in Android's libEGL (eglApi.cpp).
         ("_Z13eglBeginFramePvS_", begin_frame as usize),
