@@ -134,22 +134,28 @@ impl Platform {
         let classes = dex::index(&dexes);
         let mut natives = HashMap::new();
         let mut all_exports = HashSet::new();
+        // Directories of libraries, or single library files.
+        let mut files = Vec::new();
         for d in native_dirs {
-            let Ok(rd) = std::fs::read_dir(d) else {
+            if d.is_file() {
+                files.push(d.clone());
+            } else if let Ok(rd) = std::fs::read_dir(d) {
+                files.extend(rd.flatten().map(|e| e.path()));
+            }
+        }
+        for path in files {
+            let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
                 continue;
             };
-            for e in rd.flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                if !name.contains(".so") {
-                    continue;
-                }
-                let Ok(b) = std::fs::read(e.path()) else {
-                    continue;
-                };
-                if let Some(lib) = elf::parse(&b) {
-                    all_exports.extend(lib.defined.iter().cloned());
-                    natives.insert(name, lib.defined);
-                }
+            if !name.contains(".so") {
+                continue;
+            }
+            let Ok(b) = std::fs::read(&path) else {
+                continue;
+            };
+            if let Some(lib) = elf::parse(&b) {
+                all_exports.extend(lib.defined.iter().cloned());
+                natives.insert(name, lib.defined);
             }
         }
         let mut service_names = BTreeMap::new();

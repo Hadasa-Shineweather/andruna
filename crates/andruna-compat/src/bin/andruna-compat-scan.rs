@@ -106,7 +106,7 @@ fn main() {
         let mut value = || args.next().unwrap_or_else(|| usage());
         match a.as_str() {
             "--art-root" => art_root = Some(PathBuf::from(value())),
-            "--native-dir" => native_dirs.push(PathBuf::from(value())),
+            "--native-dir" | "--native-lib" => native_dirs.push(PathBuf::from(value())),
             "--services-src" => services.extend(registered_services(Path::new(&value()))),
             "--feature" => {
                 features.insert(value());

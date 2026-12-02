@@ -44,7 +44,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/guest-farm.yml
     with:
-      stages: art,binder,input,gles,framework
+      stages: art,binder,input,hwui,gles,framework
       arches: x64
 
   scan:
@@ -103,6 +103,14 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: guest-input-x64
+          path: .
+      # The graphics libraries an install adds to the system root
+      # (libnativewindow's ANativeWindow_*, libgui, libui, libhwui); xtask
+      # reads them from hwui/out (app_sweep::GRAPHICS_LIBS).
+      - name: HWUI (farm)
+        uses: actions/download-artifact@v4
+        with:
+          name: guest-hwui-x64
           path: .
       - name: GLES (farm)
         uses: actions/download-artifact@v4
