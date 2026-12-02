@@ -530,7 +530,8 @@ sweep is run 4; 2048 and FOSDEM were rerun after their last changes.
 | AnDraw | - | no script | - | it draws only over an image picked through the document picker, which the harness does not drive |
 | Diary | - | - | - | no WebView |
 
-**Fixed on this branch** (each was found by a script):
+**Fixed on this branch** (each was found by a script; the app-visible
+defaults are ADR 0122):
 - **Started services.** `startService`, `stopService`, `stopSelf`
   (`stopServiceToken`) and the foreground notification
   (`setServiceForeground`) work for the app's own services: the service
