@@ -305,14 +305,8 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
                 Tap(Id("id/action_save")),
                 // The note is in the list below the editor.
                 Expect(Id("id/text_view_title"), 5000),
-                Expect(
-                    Text(
-                        "12 02
-
-",
-                    ),
-                    1000,
-                ),
+                Expect(Id("id/text_view_description"), 1000),
+                Expect(TextContains("12 02"), 1000),
             ],
         ),
         "com.rama.teyin" => (
