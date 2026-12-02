@@ -177,7 +177,9 @@ that phases 2 and 3 are not closed.
     and app page against the installed sysd); branch `p4-manager-real-apps`
     (`crates/andruna-sysd/tests/app_data.rs`, `tests/packages.rs`
     `clear_cache_and_clear_data`, the manager driven through UI Automation
-    against a private sysd instance); data protection status:
+    against a private sysd instance); branch `p4-clear-data-followups`
+    (`crates/andruna-sysd/tests/package_reset.rs`; `tests/manager-e2e`,
+    also a CI step); data protection status:
     [docs/plan/phase4/keystore.md](../plan/phase4/keystore.md) "Done".
 [^p4-5]: Merge `2a85b1e`; ui/README.md "Notifications" (ADR 0033);
     [ADR 0096](../decisions/0096-notification-service.md) (the service,

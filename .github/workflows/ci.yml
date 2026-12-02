@@ -250,6 +250,24 @@ jobs:
       - name: Test
         run: dotnet test ui/tests/Andruna.Manager.Tests -nologo
 
+      # The manager end to end against a private sysd, driven through UI
+      # Automation (tests/manager-e2e/README.md); no guest here, so the app
+      # is not opened.
+      - name: Manager end to end
+        run: |
+          dotnet build ui/src/Andruna.Manager -r win-x64 -nologo -v q
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests/manager-e2e/run.ps1 -BinDir target/x86_64-pc-windows-gnullvm/release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: manager-e2e
+          path: |
+            out/manager-e2e/shots/*.png
+            out/manager-e2e/root/logs
+          if-no-files-found: ignore
+
       - uses: actions/upload-artifact@v4
         with:
           name: installer-unsigned

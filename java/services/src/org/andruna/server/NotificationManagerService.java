@@ -281,6 +281,26 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         }
     }
 
+    /**
+     * {@code package-reset}: the package's notifications are removed from
+     * Windows, its channels and groups forgotten (Android's
+     * NotificationManagerService.clearData).
+     */
+    public Map<String, Integer> forgetPackage(String pkg) {
+        AppState app;
+        synchronized (this) {
+            app = mApps.remove(pkg);
+        }
+        if (app == null) {
+            return Map.of();
+        }
+        for (StatusBarNotification s : app.active.values()) {
+            Control.reply(NotificationCodec.unnotifyLine(pkg, s.getId(),
+                    s.getTag() != null ? s.getTag() : ""));
+        }
+        return Map.of("notifications", app.active.size(), "channels", app.channels.size());
+    }
+
     @Override
     public void cancelAllNotifications(String pkg, int userId) {
         Callers.checkPackage(mControl, Binder.getCallingUid(), pkg);
