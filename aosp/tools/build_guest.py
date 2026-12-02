@@ -34,7 +34,7 @@ Steps (all output in out/guest/<arch>/ of the repository):
   hwui          Skia, libhwui.so and their guest tests, collected in
                 hwui/out (aosp/guest/hwui.cmake; not in the default step
                 list)
-  framework     libandroidfw.so, libandroid_runtime.so, libandroid.so and
+  framework     libandroidfw.so, libandroid_runtime.so and
                 andruna_app_process (aosp/guest/framework.cmake) into the
                 ART root's lib64 and bin, with the binder stage's libutils,
                 libcutils and libbinder, and the framework's jars and
@@ -506,7 +506,7 @@ def hwui_args(arch):
 # with the binder stage's libraries they need.
 HWUI_PROGRAMS = ("skia_scene", "hwui_scene", "hwui_load")
 HWUI_LIBRARIES = ("libui.so", "libnativewindow.so", "libgui.so", "libnativedisplay.so",
-                  "libhwui.so", "libandruna_view.so", "libandruna_overlay.so",
+                  "libhwui.so", "libandruna_view.so", "libandroid.so", "libandruna_overlay.so",
                   "libandroidfw.so", "liblog.so", "libbase.so", "libcutils.so", "libutils.so",
                   "libvndksupport.so", "libapexsupport.so", "libbinder.so", "libbinder_ndk.so")
 
