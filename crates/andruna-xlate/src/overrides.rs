@@ -19,7 +19,7 @@
 //!   (vararg.rs).
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::RwLock;
 
 use crate::cpu::{Cpu, GuestRet};
 use crate::ffi::XlCallRegs;
@@ -69,27 +69,58 @@ const BY_NAME: &[(&str, Handler)] = &[
     ("__vsnprintf_chk", crate::vararg::vsnprintf_chk),
     ("__vsprintf_chk", crate::vararg::vsprintf_chk),
     ("__android_log_vprint", crate::vararg::android_log_vprint),
+    ("printf", crate::vararg::printf),
+    ("fprintf", crate::vararg::fprintf),
+    ("sprintf", crate::vararg::sprintf),
+    ("snprintf", crate::vararg::snprintf),
+    ("dprintf", crate::vararg::dprintf),
+    ("asprintf", crate::vararg::asprintf),
+    ("syslog", crate::vararg::syslog),
+    ("__snprintf_chk", crate::vararg::snprintf_chk),
+    ("__sprintf_chk", crate::vararg::sprintf_chk),
+    ("__android_log_print", crate::vararg::android_log_print),
 ];
 
-struct Table {
-    by_addr: HashMap<u64, (Handler, &'static str)>,
+/// Host functions the translator calls itself.
+const CALLED: &[&str] = &[
+    "sigprocmask",
+    "__tls_get_addr",
+    "__errno",
+    "raise",
+    "vsyslog",
+];
+
+/// Every host symbol the loader should resolve for the translator.
+pub fn needed_names() -> Vec<&'static str> {
+    BY_NAME
+        .iter()
+        .map(|e| e.0)
+        .chain(CALLED.iter().copied())
+        .collect()
 }
 
-fn table() -> Option<&'static Table> {
-    static T: OnceLock<Option<Table>> = OnceLock::new();
-    T.get_or_init(|| {
-        // Needs the loader's symbol lookup; without it (tests that call
-        // their own host functions) there are no overrides.
-        registry::host_symbol("malloc")?;
-        let mut by_addr = HashMap::new();
-        for (name, h) in BY_NAME {
-            if let Some(a) = registry::host_symbol(name) {
-                by_addr.insert(a, (*h, *name));
-            }
+type Table = HashMap<u64, (Handler, &'static str)>;
+
+static TABLE: RwLock<Option<Table>> = RwLock::new(None);
+
+/// Rebuilds the table from the host symbols the loader resolved.
+pub fn rebuild() {
+    let mut t = HashMap::new();
+    for (name, h) in BY_NAME {
+        if let Some(a) = registry::host_symbol(name) {
+            t.insert(a, (*h, *name));
         }
-        Some(Table { by_addr })
-    })
-    .as_ref()
+    }
+    *TABLE.write().unwrap_or_else(|e| e.into_inner()) = Some(t);
+}
+
+fn lookup(f: u64) -> Option<(Handler, &'static str)> {
+    TABLE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()?
+        .get(&f)
+        .copied()
 }
 
 /// The real host function `name`.
@@ -179,18 +210,7 @@ fn longjmp(cpu: &mut Cpu, c: &XlCallRegs) {
 
 // ---- getauxval -------------------------------------------------------------
 
-/// The guest CPU's `AT_HWCAP`: FP, ASIMD, AES, PMULL, SHA1, SHA2, CRC32,
-/// ATOMICS, ASIMDRDM (what the JIT implements).
-pub const HWCAP: u64 = (1 << 0)
-    | (1 << 1)
-    | (1 << 3)
-    | (1 << 4)
-    | (1 << 5)
-    | (1 << 6)
-    | (1 << 7)
-    | (1 << 8)
-    | (1 << 12);
-pub const HWCAP2: u64 = 0;
+use crate::{HWCAP, HWCAP2};
 
 fn getauxval(cpu: &mut Cpu, c: &XlCallRegs) {
     match c.x[0] {
@@ -253,8 +273,7 @@ thread_local! {
 
 /// Runs the override for host address `f`, recording its name.
 pub fn run(cpu: &mut Cpu, f: u64, c: &XlCallRegs) -> bool {
-    let Some(t) = table() else { return false };
-    let Some(&(h, name)) = t.by_addr.get(&f) else {
+    let Some((h, name)) = lookup(f) else {
         return false;
     };
     let prev = CURRENT.with(|n| n.replace(Some(name)));

@@ -57,7 +57,9 @@ struct XlConfig {
     /// (slower: guest registers are not kept in host registers across
     /// instructions).
     uint32_t precise_faults;
-    uint32_t pad;
+    /// NaN results need not be the architecture's exact NaNs (faster
+    /// floating point; dynarmic's Unsafe_InaccurateNaN).
+    uint32_t inexact_nans;
 };
 
 /// What a halt left behind for the Rust side.
@@ -233,6 +235,10 @@ void* xl_jit_new(const XlConfig* cfg, const XlCallbacks* cb) {
     conf.hook_hint_instructions = false;
     conf.define_unpredictable_behaviour = true;
     conf.check_halt_on_memory_access = cfg->precise_faults != 0;
+    if (cfg->inexact_nans) {
+        conf.unsafe_optimizations = true;
+        conf.optimizations = conf.optimizations | Dynarmic::OptimizationFlag::Unsafe_InaccurateNaN;
+    }
     j->jit = std::make_unique<Dynarmic::A64::Jit>(conf);
     j->callbacks->jit = j->jit.get();
     return j;

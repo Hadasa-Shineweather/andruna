@@ -15,18 +15,7 @@ use crate::asm::{self, EntryFrame};
 use crate::cpu::{self, GuestRet};
 use crate::registry;
 
-/// What the caller of [`handle_exception`] does next.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Disposition {
-    /// Continue at the (changed) context.
-    Continue,
-    /// Let the system search the frame-based handlers (a fault in the
-    /// JIT's code, which its own handler resolves). Other vectored
-    /// handling, such as Linux signal delivery, must not take it.
-    Search,
-    /// Not the translator's.
-    NotMine,
-}
+use crate::Disposition;
 
 const ACCESS_VIOLATION: u32 = 0xC000_0005;
 

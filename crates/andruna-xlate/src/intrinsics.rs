@@ -32,6 +32,7 @@ fn page() -> &'static Page {
             ("__xlate_tlsdesc_static", tlsdesc_static),
             ("__xlate_tlsdesc_dynamic", tlsdesc_dynamic),
             ("__xlate_tlsdesc_undefined_weak", tlsdesc_undefined_weak),
+            ("__xlate_sigreturn", crate::signal::sigreturn),
         ];
         assert!(handlers.len() as u64 * SLOT <= 4096);
         Page {

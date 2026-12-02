@@ -124,11 +124,6 @@ fn host_call3(f: u64, a: u64, b: u64, c: u64) -> u64 {
     cpu::call_host_ints(f, &[a, b, c])
 }
 
-/// The guest register file of a fault being delivered on this thread.
-struct Delivery {
-    state: XlState,
-}
-
 /// The x64 handler installed for signals with a guest handler: calls the
 /// guest handler through the JIT.
 extern "sysv64" fn relay(sig: i32, info: *const u8, _uc: *mut u8) {
@@ -141,7 +136,7 @@ extern "sysv64" fn relay(sig: i32, info: *const u8, _uc: *mut u8) {
             // generic layout on arm64).
             unsafe { core::ptr::copy_nonoverlapping(info, si.as_mut_ptr(), 128) };
         }
-        deliver(cpu, sig, &a, &si, None);
+        deliver_nested(cpu, sig, &a, &si);
     });
     if r.is_err() {
         std::process::abort();
@@ -150,52 +145,62 @@ extern "sysv64" fn relay(sig: i32, info: *const u8, _uc: *mut u8) {
 
 /// Runs the guest handler `a` for `sig`. With `d`, the handler sees and
 /// may change the interrupted guest registers, which are returned.
-fn deliver(
-    cpu: &mut Cpu,
-    sig: i32,
-    a: &SigAction,
-    si: &[u8; 128],
-    d: Option<Delivery>,
-) -> Option<XlState> {
+/// Runs the guest handler `a` for an asynchronous signal (from the host):
+/// a nested call, without an interrupted guest context.
+fn deliver_nested(cpu: &mut Cpu, sig: i32, a: &SigAction, si: &[u8; 128]) {
+    reset_if_oneshot(sig, a);
+    let sp = (cpu.free_sp().saturating_sub(256 + FRAME as u64)) & !15;
+    let mut frame = vec![0u8; FRAME];
+    frame[..128].copy_from_slice(si);
+    // SAFETY: the area below the current guest stack pointer belongs to the
+    // guest stack (AAPCS64 code keeps nothing there).
+    unsafe { core::ptr::copy_nonoverlapping(frame.as_ptr(), sp as *mut u8, FRAME) };
+    let mut x = [0u64; 8];
+    x[0] = sig as u64;
+    x[1] = sp;
+    x[2] = sp + 128;
+    let _ = cpu.call(a.handler, &x, &[[0; 2]; 8], &[]);
+}
+
+/// Sets up the guest handler `a` for a synchronous signal of the code the
+/// run loop stopped in (`state`), as the kernel does: a frame with the
+/// siginfo and the ucontext below the interrupted stack pointer, the
+/// handler's arguments, and a return to `__xlate_sigreturn`, which
+/// resumes from the (possibly changed) ucontext. A handler that leaves
+/// with longjmp simply abandons the frame.
+fn deliver_in_loop(cpu: &mut Cpu, sig: i32, a: &SigAction, si: &[u8; 128], state: XlState) {
+    reset_if_oneshot(sig, a);
+    let mut frame = vec![0u8; FRAME];
+    frame[..128].copy_from_slice(si);
+    write_mcontext(&mut frame[128..], &state, fault_addr(si));
+    let sp = (state.sp.saturating_sub(256 + FRAME as u64)) & !15;
+    // SAFETY: as in deliver_nested, below the interrupted stack pointer.
+    unsafe { core::ptr::copy_nonoverlapping(frame.as_ptr(), sp as *mut u8, FRAME) };
+    let mut s = state;
+    s.x[0] = sig as u64;
+    s.x[1] = sp;
+    s.x[2] = sp + 128;
+    s.x[30] = intrinsics::address("__xlate_sigreturn").expect("intrinsic");
+    s.sp = sp;
+    s.pc = a.handler;
+    cpu.set_state(&s);
+}
+
+/// The return of a handler set up by `deliver_in_loop` (SP is back at the
+/// frame): resume from the frame's ucontext.
+pub fn sigreturn(cpu: &mut Cpu, c: &XlCallRegs) {
+    let mut uc = vec![0u8; UC_SIZE];
+    // SAFETY: the frame written by deliver_in_loop at the handler's SP.
+    unsafe { core::ptr::copy_nonoverlapping((c.sp + 128) as *const u8, uc.as_mut_ptr(), UC_SIZE) };
+    let mut s = cpu.state();
+    read_mcontext(&uc, &mut s);
+    cpu.set_state(&s);
+}
+
+fn reset_if_oneshot(sig: i32, a: &SigAction) {
     if a.flags & SA_RESETHAND != 0 {
         GUEST.lock().unwrap_or_else(|e| e.into_inner())[sig as usize] = None;
     }
-    // The frame: siginfo, then the ucontext (16-aligned), below the guest
-    // stack pointer of the interrupted code.
-    let base_sp = match &d {
-        Some(d) => d.state.sp,
-        None => cpu.reg(31),
-    };
-    let mut frame = vec![0u8; 128 + UC_SIZE];
-    frame[..128].copy_from_slice(si);
-    let uc = &mut frame[128..];
-    if let Some(d) = &d {
-        write_mcontext(uc, &d.state, fault_addr(si));
-    }
-    let sp = (base_sp.saturating_sub(256 + frame.len() as u64)) & !15;
-    // SAFETY: the area below the interrupted guest stack pointer belongs
-    // to the guest stack (AAPCS64 code keeps nothing there).
-    unsafe { core::ptr::copy_nonoverlapping(frame.as_ptr(), sp as *mut u8, frame.len()) };
-    let (info_p, uc_p) = (sp, sp + 128);
-    let mut x = [0u64; 8];
-    x[0] = sig as u64;
-    x[1] = info_p;
-    x[2] = uc_p;
-    if let Some(d) = &d {
-        // Nested entry from the run loop: make the interrupted state the
-        // saved one, with SP below the frame.
-        let mut s = d.state;
-        s.sp = sp;
-        cpu.set_state(&s);
-    }
-    let _ = cpu.call(a.handler, &x, &[[0; 2]; 8], &[]);
-    let d = d?;
-    let mut uc = vec![0u8; UC_SIZE];
-    // SAFETY: the frame written above, possibly changed by the handler.
-    unsafe { core::ptr::copy_nonoverlapping((uc_p) as *const u8, uc.as_mut_ptr(), UC_SIZE) };
-    let mut s = d.state;
-    read_mcontext(&uc, &mut s);
-    Some(s)
 }
 
 fn fault_addr(si: &[u8; 128]) -> u64 {
@@ -209,6 +214,8 @@ fn fault_addr(si: &[u8; 128]) -> u64 {
 const MC: usize = 176;
 const RESERVED: usize = MC + 8 + 31 * 8 + 24 + 8;
 const UC_SIZE: usize = RESERVED + 4096;
+/// A signal frame: siginfo, then the ucontext.
+const FRAME: usize = 128 + UC_SIZE;
 const FPSIMD_MAGIC: u32 = 0x4650_8001;
 
 fn put64(b: &mut [u8], off: usize, v: u64) {
@@ -264,9 +271,7 @@ pub fn guest_fault(cpu: &mut Cpu, addr: u64, write: bool) {
         let code: i32 = if is_mapped(addr) { 2 } else { 1 };
         si[8..12].copy_from_slice(&code.to_ne_bytes());
         si[16..24].copy_from_slice(&addr.to_ne_bytes());
-        if let Some(s) = deliver(cpu, SIGSEGV, &a, &si, Some(Delivery { state })) {
-            cpu.set_state(&s);
-        }
+        deliver_in_loop(cpu, SIGSEGV, &a, &si, state);
         return;
     }
     report(
@@ -303,9 +308,7 @@ pub fn guest_exception(cpu: &mut Cpu, pc: u64, exception: u32) {
         let mut si = [0u8; 128];
         si[0..4].copy_from_slice(&sig.to_ne_bytes());
         si[16..24].copy_from_slice(&pc.to_ne_bytes());
-        if let Some(s) = deliver(cpu, sig, &a, &si, Some(Delivery { state })) {
-            cpu.set_state(&s);
-        }
+        deliver_in_loop(cpu, sig, &a, &si, state);
         return;
     }
     let insn = if registry::is_code(pc) {

@@ -144,7 +144,9 @@ impl Cpu {
             tpidr_el0: &mut *cpu.tpidr,
             tpidrro_el0: &*cpu.tpidrro,
             precise_faults: u32::from(precise_faults()),
-            pad: 0,
+            inexact_nans: u32::from(
+                std::env::var("ANDRUNA_XLATE_INEXACT_NANS").is_ok_and(|v| v == "1"),
+            ),
         };
         // SAFETY: valid configuration and callbacks; the callback context
         // (the boxed CPU) outlives the JIT, which Drop frees first.
@@ -178,6 +180,16 @@ impl Cpu {
     pub fn pc(&self) -> u64 {
         // SAFETY: a live JIT.
         unsafe { ffi::xl_jit_get_pc(self.jit) }
+    }
+
+    /// Where guest stack space is free below: the current guest stack
+    /// pointer inside guest code, else the top of the guest stack.
+    pub fn free_sp(&self) -> u64 {
+        if self.depth > 0 {
+            self.reg(31)
+        } else {
+            self.stack_top
+        }
     }
 
     pub fn call_regs(&self) -> XlCallRegs {

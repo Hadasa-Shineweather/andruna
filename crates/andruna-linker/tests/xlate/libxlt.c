@@ -1,0 +1,375 @@
+/*
+ * The arm64 translation test library (crates/andruna-linker/tests/xlate.rs).
+ * Built twice from this file: for arm64 (run through andruna-xlate) and
+ * for x86_64 (run natively). xlt_host loads one of them and calls the
+ * functions below; both runs must print the same lines.
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <pthread.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
+#include "xlt_jni.h"
+
+int __android_log_print(int prio, const char* tag, const char* fmt, ...);
+
+/* ---- integers, qsort with a callback, bsearch ---- */
+
+static uint32_t lcg(uint32_t* s) {
+    *s = *s * 1664525u + 1013904223u;
+    return *s >> 8;
+}
+
+static int cmp_int(const void* a, const void* b) {
+    int x = *(const int*)a, y = *(const int*)b;
+    return (x > y) - (x < y);
+}
+
+void xlt_qsort(void) {
+    int v[257];
+    uint32_t s = 12345;
+    for (int i = 0; i < 257; i++) v[i] = (int)(lcg(&s) % 100000) - 50000;
+    qsort(v, 257, sizeof(int), cmp_int);
+    uint64_t h = 1469598103934665603ull;
+    for (int i = 0; i < 257; i++) h = (h ^ (uint32_t)v[i]) * 1099511628211ull;
+    int key = v[100];
+    int* found = bsearch(&key, v, 257, sizeof(int), cmp_int);
+    printf("qsort first=%d last=%d hash=%016llx found=%d\n", v[0], v[256], (unsigned long long)h,
+           found ? *found == key : -1);
+}
+
+/* ---- printf with many arguments (registers and stack) ---- */
+
+void xlt_printf(void) {
+    printf("ints %d %d %d %d %d %d %d %d %d %d\n", 1, -2, 3, -4, 5, -6, 7, -8, 9, -10);
+    printf("doubles %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f\n", 0.5, 1.5, 2.5, 3.5,
+           4.5, 5.5, 6.5, 7.5, 8.5, 9.5);
+    printf("mixed %d %.2f %s %c %lld %u %x %.1e %ld %g\n", 42, 3.14159, "str", 'q',
+           -1234567890123ll, 4000000000u, 0xbeef, 6.02e23, -77l, 1e-5);
+    char buf[64];
+    int n = snprintf(buf, sizeof buf, "%08.3f|%-5d|%5s|", -2.5, 17, "ab");
+    printf("snprintf %d [%s]\n", n, buf);
+}
+
+/* ---- va_list passed to the host (vsnprintf) ---- */
+
+static void myprint(const char* fmt, ...) {
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    printf("vsnprintf %d [%s]\n", n, buf);
+}
+
+void xlt_varargs(void) {
+    myprint("%d %s %.3f %lld %c", 42, "str", 3.25, 1ll << 40, 'z');
+    myprint("%d %d %d %d %d %d %d %d %d %d %d %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f",
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5);
+    myprint("%*d|%-*.*f|", 6, 33, 9, 2, 2.71828);
+}
+
+/* ---- floating point: libm (host) and the library's own arithmetic ---- */
+
+static double poly(double x) {
+    double r = 0;
+    for (int i = 0; i < 12; i++) r = r * x + 1.0 / (i + 1);
+    return r;
+}
+
+void xlt_math(void) {
+    for (int i = 1; i <= 6; i++) {
+        double x = i * 0.37;
+        printf("libm %.17g %.17g %.17g %.17g\n", sin(x), exp(x), sqrt(x) + pow(x, 1.5), atan2(x, 1 - x));
+    }
+    float f = 1.0f;
+    double d = 0.0;
+    for (int i = 1; i < 1000; i++) {
+        f = f * 1.0001f + 1.0f / (float)i;
+        d += poly(i * 0.001) / (double)(i * i);
+    }
+    printf("arith %.9g %.17g %lld %d %.17g\n", f, d, (long long)(d * 1e12), (int)(f * 3.7f),
+           fma(1.1, 2.2, 3.3));
+    printf("conv %d %u %lld %.17g %.9g\n", (int)-3.99, (unsigned)3.99e9, (long long)-1e18,
+           (double)(1ll << 62), (float)0.1);
+}
+
+/* ---- NEON (arm64) and its scalar meaning (x86_64) ---- */
+
+void xlt_neon(void) {
+    uint32_t a[16], b[16], out[16];
+    float fa[16], fb[16], fo[16];
+    uint32_t s = 7;
+    for (int i = 0; i < 16; i++) {
+        a[i] = lcg(&s);
+        b[i] = lcg(&s);
+        fa[i] = (float)(a[i] % 1000) / 7.0f;
+        fb[i] = (float)(b[i] % 1000) / 3.0f;
+    }
+#if defined(__aarch64__)
+    for (int i = 0; i < 16; i += 4) {
+        uint32x4_t va = vld1q_u32(a + i), vb = vld1q_u32(b + i);
+        uint32x4_t r = vaddq_u32(vmulq_u32(va, vb), veorq_u32(vshlq_n_u32(va, 3), vshrq_n_u32(vb, 5)));
+        r = vmaxq_u32(r, vrev64q_u32(r));
+        vst1q_u32(out + i, r);
+        float32x4_t fx = vld1q_f32(fa + i), fy = vld1q_f32(fb + i);
+        float32x4_t fr = vaddq_f32(vmulq_f32(fx, fy), vsqrtq_f32(vabsq_f32(vsubq_f32(fx, fy))));
+        fr = vminq_f32(fr, vdupq_n_f32(5000.0f));
+        vst1q_f32(fo + i, fr);
+    }
+    uint32x4_t acc = vdupq_n_u32(0);
+    for (int i = 0; i < 16; i += 4) acc = vaddq_u32(acc, vld1q_u32(out + i));
+    uint32_t total = vaddvq_u32(acc);
+#else
+    for (int i = 0; i < 16; i += 4) {
+        uint32_t r[4];
+        for (int j = 0; j < 4; j++) {
+            uint32_t x = a[i + j], y = b[i + j];
+            r[j] = x * y + ((x << 3) ^ (y >> 5));
+        }
+        uint32_t rv[4] = {r[1], r[0], r[3], r[2]};
+        for (int j = 0; j < 4; j++) out[i + j] = r[j] > rv[j] ? r[j] : rv[j];
+        for (int j = 0; j < 4; j++) {
+            float x = fa[i + j], y = fb[i + j];
+            float v = x * y + sqrtf(fabsf(x - y));
+            fo[i + j] = v < 5000.0f ? v : 5000.0f;
+        }
+    }
+    uint32_t total = 0;
+    for (int i = 0; i < 16; i++) total += out[i];
+#endif
+    double fsum = 0;
+    for (int i = 0; i < 16; i++) fsum += fo[i];
+    printf("neon %08x %08x %08x %.6f %.6f\n", out[0], out[15], total, fo[3], fsum);
+}
+
+/* ---- threads, atomics, thread-local storage ---- */
+
+static atomic_long counter;
+static __thread long tls_value;
+
+static void* worker(void* arg) {
+    long id = (long)arg;
+    tls_value = id * 1000;
+    long local = 0;
+    for (int i = 0; i < 20000; i++) {
+        atomic_fetch_add_explicit(&counter, 1, memory_order_relaxed);
+        local += i % (id + 2);
+        tls_value++;
+    }
+    return (void*)(local + tls_value);
+}
+
+void xlt_threads(void) {
+    pthread_t t[4];
+    atomic_store(&counter, 0);
+    tls_value = -1;
+    for (long i = 0; i < 4; i++) pthread_create(&t[i], NULL, worker, (void*)i);
+    long sum = 0;
+    for (int i = 0; i < 4; i++) {
+        void* r;
+        pthread_join(t[i], &r);
+        sum += (long)r;
+    }
+    printf("threads counter=%ld sum=%ld main_tls=%ld\n", atomic_load(&counter), sum, tls_value);
+}
+
+/* ---- setjmp / longjmp ---- */
+
+static jmp_buf jb;
+static int depth_reached;
+
+static void dive(int n) {
+    volatile char pad[64];
+    pad[0] = (char)n;
+    depth_reached = n + pad[0] - n;
+    if (n == 5) longjmp(jb, n * 10);
+    dive(n + 1);
+}
+
+void xlt_setjmp(void) {
+    volatile int rounds = 0;
+    int r = setjmp(jb);
+    rounds++;
+    if (r == 0) dive(0);
+    printf("setjmp r=%d rounds=%d depth=%d\n", r, rounds, depth_reached);
+}
+
+/* ---- errno, struct stat, open flags ---- */
+
+void xlt_files(void) {
+    errno = 0;
+    int fd = open("/nonexistent-dir/x", O_RDONLY);
+    printf("open missing fd=%d errno=%d\n", fd, errno);
+    struct stat st;
+    memset(&st, 0, sizeof st);
+    int r = stat("/", &st);
+    printf("stat / r=%d dir=%d reg=%d\n", r, S_ISDIR(st.st_mode) ? 1 : 0, S_ISREG(st.st_mode) ? 1 : 0);
+    fd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int fl = fd >= 0 ? fcntl(fd, F_GETFL) : -1;
+    printf("open dir ok=%d directory_flag=%d\n", fd >= 0, fl >= 0 && (fl & O_DIRECTORY) ? 1 : 0);
+    struct stat fst;
+    memset(&fst, 0, sizeof fst);
+    r = fd >= 0 ? fstat(fd, &fst) : -1;
+    printf("fstat r=%d same_ino=%d\n", r, r == 0 && fst.st_ino == st.st_ino);
+    if (fd >= 0) close(fd);
+    errno = 0;
+    fd = open("/", O_RDONLY | O_NOFOLLOW | O_DIRECTORY);
+    printf("nofollow dir ok=%d\n", fd >= 0);
+    if (fd >= 0) close(fd);
+}
+
+/* ---- a fault handled by the library's own SIGSEGV handler ---- */
+
+static sigjmp_buf fault_jb;
+static void* fault_addr;
+static int fault_sig;
+
+static void on_segv(int sig, siginfo_t* si, void* uc) {
+    (void)uc;
+    fault_sig = sig;
+    fault_addr = si->si_addr;
+    siglongjmp(fault_jb, 1);
+}
+
+void xlt_signal(void) {
+    struct sigaction sa, old;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = on_segv;
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &sa, &old);
+    if (sigsetjmp(fault_jb, 1) == 0) {
+        *(volatile int*)(uintptr_t)0x10 = 1;
+        printf("signal: no fault\n");
+    } else {
+        printf("signal: caught %d at %p\n", fault_sig, fault_addr);
+    }
+    sigaction(SIGSEGV, &old, NULL);
+}
+
+/* ---- host function pointers with many arguments ---- */
+
+typedef double (*many_fn)(int, int, int, int, int, int, int, int, int, int, double, double, double,
+                          double, double, double, double, double, double, double);
+
+void xlt_many(many_fn host) {
+    double r = host(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5);
+    printf("many host=%.3f\n", r);
+}
+
+/* Called by the host with the same arguments. */
+double xlt_many_guest(int a, int b, int c, int d, int e, int f, int g, int h, int i, int j, double k,
+                      double l, double m, double n, double o, double p, double q, double r, double s,
+                      double t) {
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + 10 * j + k +
+           2 * l + 3 * m + 4 * n + 5 * o + 6 * p + 7 * q + 8 * r + 9 * s + 10 * t;
+}
+
+void xlt_log(void) {
+    __android_log_print(4, "xlt", "log %d %s %.2f", 7, "ok", 0.25);
+}
+
+/* ---- JNI ---- */
+
+static jint native_add(JNIEnv* env, jclass cls, jint a, jint b) {
+    jmethodID mid = JNI_FN(env, JNI_GET_STATIC_METHOD_ID, GetStaticMethodIDFn)(env, cls, "scale", "(II)I");
+    jint scaled = JNI_FN(env, JNI_CALL_STATIC_INT_METHOD, CallStaticIntMethodFn)(env, cls, mid, a + b, 3);
+    return scaled + 1;
+}
+
+static jstring native_greet(JNIEnv* env, jclass cls, jstring name) {
+    (void)cls;
+    const char* s = JNI_FN(env, JNI_GET_STRING_UTF_CHARS, GetStringUTFCharsFn)(env, name, NULL);
+    char buf[128];
+    snprintf(buf, sizeof buf, "hello %s (%zu)", s, strlen(s));
+    JNI_FN(env, JNI_RELEASE_STRING_UTF_CHARS, ReleaseStringUTFCharsFn)(env, name, s);
+    return JNI_FN(env, JNI_NEW_STRING_UTF, NewStringUTFFn)(env, buf);
+}
+
+jint JNI_OnLoad(JavaVM* vm, void* reserved) {
+    (void)reserved;
+    JNIEnv* env = NULL;
+    if (((GetEnvFn)(*vm)->fns[VM_GET_ENV])(vm, (void**)&env, JNI_VERSION_1_6) != 0) return -1;
+    jclass cls = JNI_FN(env, JNI_FIND_CLASS, FindClassFn)(env, "org/andruna/Xlt");
+    static const JNINativeMethod methods[] = {
+        {"add", "(II)I", (void*)native_add},
+        {"greet", "(Ljava/lang/String;)Ljava/lang/String;", (void*)native_greet},
+    };
+    if (JNI_FN(env, JNI_REGISTER_NATIVES, RegisterNativesFn)(env, cls, methods, 2) != 0) return -1;
+    return JNI_VERSION_1_6;
+}
+
+/* JNI by name (found with dlsym, as the VM finds unregistered natives). */
+jint Java_org_andruna_Xlt_twice(JNIEnv* env, jclass cls, jint v) {
+    (void)env;
+    (void)cls;
+    return v * 2;
+}
+
+/* ---- the compute benchmark ---- */
+
+/* parts: bit 0 hash, bit 1 sort, bit 2 Mandelbrot. */
+long xlt_bench_parts(int rounds, int parts) {
+    uint64_t h = 0;
+    for (int r = 0; r < rounds; r++) {
+        uint32_t s = (uint32_t)r + 1;
+        if (parts & 1) {
+        /* Integer: a hash over a buffer. */
+        uint8_t buf[4096];
+        for (int i = 0; i < 4096; i++) buf[i] = (uint8_t)lcg(&s);
+        uint64_t x = 0xcbf29ce484222325ull;
+        for (int i = 0; i < 4096; i++) x = (x ^ buf[i]) * 0x100000001b3ull;
+        h ^= x;
+        }
+        if (parts & 2) {
+        /* Insertion sort. */
+        int v[256];
+        for (int i = 0; i < 256; i++) v[i] = (int)lcg(&s);
+        for (int i = 1; i < 256; i++) {
+            int k = v[i], j = i - 1;
+            while (j >= 0 && v[j] > k) {
+                v[j + 1] = v[j];
+                j--;
+            }
+            v[j + 1] = k;
+        }
+        h += (uint64_t)v[128];
+        }
+        if (parts & 4) {
+        /* Floating point: a Mandelbrot row. */
+        int it_total = 0;
+        for (int px = 0; px < 64; px++) {
+            double cr = -2.0 + px * (3.0 / 64), ci = -1.0 + (r % 64) * (2.0 / 64);
+            double zr = 0, zi = 0;
+            int it = 0;
+            while (it < 200 && zr * zr + zi * zi < 4.0) {
+                double t = zr * zr - zi * zi + cr;
+                zi = 2 * zr * zi + ci;
+                zr = t;
+                it++;
+            }
+            it_total += it;
+        }
+        h = h * 31 + (uint64_t)it_total;
+        }
+    }
+    return (long)(h & 0x7fffffffffffffffull);
+}
+
+long xlt_bench(int rounds) {
+    return xlt_bench_parts(rounds, 7);
+}

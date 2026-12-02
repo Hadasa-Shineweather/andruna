@@ -78,6 +78,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   apps targeting API 34+ counts as granted when sysd granted it at
   install; there is no "Alarms and reminders" switch. Proper: a per-app
   switch in the manager. (ADR 0105)
+- **arm64 translation gaps** - JNI `Call*MethodV`/`NewObjectV` with an
+  arm64 `va_list` are passed unconverted; host functions with struct
+  arguments by value or HFA results, and calls with more than six integer
+  and eight vector arguments interleaved on the stack, use the generic
+  mapping; guest JIT code is seen only after `__clear_cache` (no
+  `mprotect`/`mmap` tracking of PROT_EXEC); C++ exceptions and `longjmp`
+  across x64 frames are not supported; arm64 `ucontext` registers are
+  those of the block start unless `ANDRUNA_XLATE_PRECISE=1`. Proper:
+  method shorties from ART for V calls, a signature table for the rest,
+  PROT_EXEC tracking, precise faults by default. (ADR 0118, p5-arm64-xlate)
 
 ## Performance
 
@@ -89,6 +99,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   window yet. (docs/plan/phase4/memory.md)
 - **App start** - 1.4 to 3 s to onResume or first frame in development
   runs; no optimisation done yet.
+- **arm64 translation speed** - JIT only (dynarmic): about 6x native x64
+  time on the compute benchmark (hash 2x, insertion sort 5x, Mandelbrot
+  10x); every x64 call into arm64 code costs an exception dispatch. Proper:
+  ahead-of-time translation in the background from the cached entry lists,
+  entry stubs for `dlsym`/`RegisterNatives` results. (ADR 0118)
 
 ## Product
 
@@ -101,6 +116,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   memory and are lost when the system server restarts.
 
 ## Tests and CI
+
+- **arm64 translation test objects** - `crates/andruna-linker/tests/xlate`
+  is compiled by the test itself with llvm-mingw's clang against the farm's
+  x64 and arm64 sysroots. Proper: a farm stage that builds both and a CI
+  job that runs the test. (p5-arm64-xlate)
+- **JIT library rebuilds** - any change to `cpp/xlate_jit.cpp` changes the
+  cache key and rebuilds all of dynarmic (several minutes at -j2). Proper:
+  key dynarmic and the C interface separately. (ADR 0119)
 
 - **Timing test tolerance** - `display_events` uses the slow-adapter bound
   on CI runners. Proper: a hardware runner for timing tests.

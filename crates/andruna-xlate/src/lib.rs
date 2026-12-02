@@ -18,8 +18,9 @@
 //! - Per library build id, entry points are kept on disk for
 //!   ahead-of-time translation (`cache.rs`).
 //!
-//! The crate does nothing on other targets (arm64 Windows runs arm64 code
-//! natively), and nothing when built with `ANDRUNA_XLATE_SKIP`.
+//! On targets without the JIT (arm64 Windows runs arm64 code natively;
+//! MSVC builds; builds with `ANDRUNA_XLATE_SKIP`) the same API exists and
+//! [`available`] is false.
 
 #[cfg(xlate_jit)]
 mod asm;
@@ -46,28 +47,72 @@ mod vararg;
 
 #[cfg(xlate_jit)]
 pub use cpu::GuestRet;
-#[cfg(xlate_jit)]
-pub use entry::{Disposition, call, handle_exception};
-#[cfg(xlate_jit)]
-pub use overrides::{HWCAP, HWCAP2};
-#[cfg(xlate_jit)]
-pub use registry::Hooks;
 
-/// True when this build can run arm64 code.
-pub const fn available() -> bool {
-    cfg!(xlate_jit)
+/// What the caller of [`handle_exception`] does next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Disposition {
+    /// Continue at the (changed) context.
+    Continue,
+    /// Let the system search the frame-based handlers (a fault in the
+    /// JIT's code, which its own handler resolves). Other vectored
+    /// handling, such as Linux signal delivery, must not take it.
+    Search,
+    /// Not the translator's.
+    NotMine,
 }
 
-/// Installs the loader's hooks (host symbol lookup, thread pointer).
-#[cfg(xlate_jit)]
-pub fn set_hooks(h: Hooks) {
-    registry::set_hooks(h);
+/// The guest CPU's `AT_HWCAP` (FP, ASIMD, AES, PMULL, SHA1, SHA2, CRC32,
+/// ATOMICS, ASIMDRDM: what the JIT implements) and `AT_HWCAP2`.
+pub const HWCAP: u64 = (1 << 0)
+    | (1 << 1)
+    | (1 << 3)
+    | (1 << 4)
+    | (1 << 5)
+    | (1 << 6)
+    | (1 << 7)
+    | (1 << 8)
+    | (1 << 12);
+pub const HWCAP2: u64 = 0;
+
+/// True when this build can run arm64 code (and `ANDRUNA_XLATE` is not
+/// `0`).
+pub fn available() -> bool {
+    cfg!(xlate_jit) && std::env::var("ANDRUNA_XLATE").map_or(true, |v| v != "0")
+}
+
+/// Host symbols the translator calls or overrides: the loader passes
+/// their addresses with [`set_host_symbols`].
+pub fn host_symbol_names() -> Vec<&'static str> {
+    #[cfg(xlate_jit)]
+    {
+        overrides::needed_names()
+    }
+    #[cfg(not(xlate_jit))]
+    {
+        Vec::new()
+    }
+}
+
+/// The addresses of host symbols (see [`host_symbol_names`]).
+pub fn set_host_symbols(symbols: &[(&str, u64)]) {
+    #[cfg(xlate_jit)]
+    registry::set_host_symbols(symbols);
+    #[cfg(not(xlate_jit))]
+    let _ = symbols;
+}
+
+/// The function that returns the calling thread's x64 guest thread
+/// pointer (the guest's TPIDR_EL0).
+pub fn set_thread_pointer_fn(f: fn() -> u64) {
+    #[cfg(xlate_jit)]
+    registry::set_thread_pointer_fn(f);
+    #[cfg(not(xlate_jit))]
+    let _ = f;
 }
 
 /// Registers a loaded guest library: its executable ranges (which become
 /// guest code) and its build id (the cache key). Returns the entry points
 /// known from earlier runs.
-#[cfg(xlate_jit)]
 pub fn register_module(
     name: &str,
     build_id: &str,
@@ -75,71 +120,130 @@ pub fn register_module(
     end: u64,
     code: &[(u64, u64)],
 ) -> Vec<u64> {
-    for &(s, e) in code {
-        registry::register_code(s, e, name);
+    #[cfg(xlate_jit)]
+    {
+        for &(s, e) in code {
+            registry::register_code(s, e, name);
+        }
+        cache::module_loaded(start, end, build_id)
     }
-    cache::module_loaded(start, end, build_id)
+    #[cfg(not(xlate_jit))]
+    {
+        let _ = (name, build_id, start, end, code);
+        Vec::new()
+    }
 }
 
 /// Unregisters a guest library being unmapped.
-#[cfg(xlate_jit)]
 pub fn unregister_module(start: u64, code: &[(u64, u64)]) {
-    for &(s, _) in code {
-        registry::unregister_code(s);
+    #[cfg(xlate_jit)]
+    {
+        for &(s, _) in code {
+            registry::unregister_code(s);
+        }
+        cache::module_unloaded(start);
     }
-    cache::module_unloaded(start);
+    #[cfg(not(xlate_jit))]
+    let _ = (start, code);
 }
 
 /// Marks `[start, end)` as guest code (code a guest JIT generated).
-#[cfg(xlate_jit)]
 pub fn register_code(start: u64, end: u64, name: &str) {
+    #[cfg(xlate_jit)]
     registry::register_code(start, end, name);
+    #[cfg(not(xlate_jit))]
+    let _ = (start, end, name);
 }
 
 /// True when `addr` lies in guest arm64 code.
-#[cfg(xlate_jit)]
 pub fn is_guest_code(addr: u64) -> bool {
-    registry::is_code(addr)
+    #[cfg(xlate_jit)]
+    {
+        registry::is_code(addr)
+    }
+    #[cfg(not(xlate_jit))]
+    {
+        let _ = addr;
+        false
+    }
 }
 
 /// The arm64 TLS descriptor resolvers for the loader: static TLS,
-/// dynamic TLS, and undefined weak symbols.
+/// dynamic TLS (argument: the loader's `[generation, module, offset]`
+/// block) and undefined weak symbols.
+pub fn tlsdesc_resolvers() -> Option<(u64, u64, u64)> {
+    #[cfg(xlate_jit)]
+    {
+        let a = |n| intrinsics::address(n).expect("intrinsic");
+        Some((
+            a("__xlate_tlsdesc_static"),
+            a("__xlate_tlsdesc_dynamic"),
+            a("__xlate_tlsdesc_undefined_weak"),
+        ))
+    }
+    #[cfg(not(xlate_jit))]
+    {
+        None
+    }
+}
+
+/// Classifies and, where it is the translator's, handles an exception.
+/// The loader's first vectored handler calls it before anything else.
+///
+/// # Safety
+///
+/// `ep` is the exception information Windows passed to a vectored
+/// exception handler, and the call is made from that handler.
+pub unsafe fn handle_exception(
+    ep: *mut windows::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS,
+) -> Disposition {
+    #[cfg(xlate_jit)]
+    {
+        // SAFETY: forwarded from the caller.
+        unsafe { entry::handle_exception(ep) }
+    }
+    #[cfg(not(xlate_jit))]
+    {
+        let _ = ep;
+        Disposition::NotMine
+    }
+}
+
+/// Calls guest function `target` with integer arguments `x` and vector
+/// arguments `v` on this thread.
 #[cfg(xlate_jit)]
-pub fn tlsdesc_resolvers() -> (u64, u64, u64) {
-    let a = |n| intrinsics::address(n).expect("intrinsic");
-    (
-        a("__xlate_tlsdesc_static"),
-        a("__xlate_tlsdesc_dynamic"),
-        a("__xlate_tlsdesc_undefined_weak"),
-    )
+pub fn call(target: u64, x: &[u64; 8], v: &[[u64; 2]; 8]) -> GuestRet {
+    entry::call(target, x, v)
 }
 
 /// Installs a first vectored exception handler that runs
 /// [`handle_exception`], for processes without the loader's handler
 /// (tests, tools).
-#[cfg(xlate_jit)]
 pub fn install_handler() {
-    use std::sync::Once;
-    use windows::Win32::System::Diagnostics::Debug::{
-        AddVectoredExceptionHandler, EXCEPTION_POINTERS,
-    };
-    static ONCE: Once = Once::new();
-    unsafe extern "system" fn veh(ep: *mut EXCEPTION_POINTERS) -> i32 {
-        // SAFETY: called by the system with valid records.
-        match unsafe { handle_exception(ep) } {
-            Disposition::Continue => -1,
-            _ => 0,
+    #[cfg(xlate_jit)]
+    {
+        use std::sync::Once;
+        use windows::Win32::System::Diagnostics::Debug::{
+            AddVectoredExceptionHandler, EXCEPTION_POINTERS,
+        };
+        static ONCE: Once = Once::new();
+        unsafe extern "system" fn veh(ep: *mut EXCEPTION_POINTERS) -> i32 {
+            // SAFETY: called by the system with valid records.
+            match unsafe { handle_exception(ep) } {
+                Disposition::Continue => -1,
+                _ => 0,
+            }
         }
+        ONCE.call_once(|| {
+            // SAFETY: a valid handler that is never removed.
+            let h = unsafe { AddVectoredExceptionHandler(1, Some(veh)) };
+            assert!(!h.is_null());
+        });
     }
-    ONCE.call_once(|| {
-        // SAFETY: a valid handler that is never removed.
-        let h = unsafe { AddVectoredExceptionHandler(1, Some(veh)) };
-        assert!(!h.is_null());
-    });
 }
 
 /// Saves the translation cache's records (at process exit).
-#[cfg(xlate_jit)]
 pub fn flush_cache() {
+    #[cfg(xlate_jit)]
     cache::flush();
 }

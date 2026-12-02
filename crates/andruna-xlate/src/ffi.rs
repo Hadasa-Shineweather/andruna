@@ -32,7 +32,7 @@ pub struct XlConfig {
     pub tpidr_el0: *mut u64,
     pub tpidrro_el0: *const u64,
     pub precise_faults: u32,
-    pub pad: u32,
+    pub inexact_nans: u32,
 }
 
 #[repr(C)]

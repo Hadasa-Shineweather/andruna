@@ -1,0 +1,88 @@
+# 0118 - arm64 native code on x64: the translator's architecture
+
+**Status:** proposed, 2026-12-02
+
+## Context
+Many apps ship native libraries only for arm64-v8a. On an x64 PC they must
+run without an arm64 build of Android's system libraries: the process is
+an x64 process running x64 ART and x64 bionic (ADR 0013), and the spec
+(03-components, "andruna-xlat") asks that system libraries are never
+translated, that a JIT (dynarmic, 0BSD) covers code not translated ahead
+of time, and that translations are cached and shared.
+
+## Decision
+- **One address space, one process.** An arm64 ELF object is loaded by
+  andruna-linker like any other (relocations, symbol lookup, TLS,
+  `dlopen`/`dlsym`) and marked as translated. Its segments are mapped
+  without execute permission. Guest addresses are host addresses: the JIT
+  (dynarmic A64 frontend, x64 backend, crate `andruna-xlate`) accesses
+  memory directly (fastmem at base 0); one JIT per thread, with its own
+  guest stack (the host thread's stack size, at least 1 MiB).
+- **Host calls.** Any jump from guest code to an address outside guest code
+  is a call to a host (x64, System V) function. This covers imports bound
+  to x64 libraries, the JNI function tables, function pointers obtained
+  from the host and `dlsym`. The arguments are mapped generically: x0-x5
+  to rdi..r9; x6, x7 and the guest's stack words to the stack; v0-v7 to
+  xmm0-xmm7 (al = 8 for variadic callees); results from rax, rdx, xmm0,
+  xmm1. This is exact for integers, pointers and floating point up to six
+  integer and eight vector register arguments, and for further stack
+  arguments when they are 8-byte words that follow the register ones.
+  No signatures are needed for nearly all of bionic, liblog, libandroid,
+  EGL/GLES, JNI and libjnigraphics.
+- **Overrides** for interfaces that differ between the architectures, by
+  host function address (so function pointers are covered too):
+  `setjmp` family (guest registers), `getauxval` (guest HWCAP), `struct
+  stat` (layout), open flags (`O_DIRECTORY`, `O_NOFOLLOW`, `O_DIRECT`,
+  `O_LARGEFILE`), `struct epoll_event` (packed on x86_64), `sigaction` and
+  `signal` (guest handlers), `syscall` and `svc #0` (arm64 numbers), and
+  the `printf` family: variadic calls are read as an AAPCS64 `va_list` and
+  passed to the host's `v` function with an x86_64 `va_list` built from
+  the format string; `va_list` functions are converted the same way.
+- **Entries from x64.** x64 code calling guest code (initializers,
+  `JNI_OnLoad`, native methods, callbacks such as `qsort` comparators,
+  thread start routines, IFUNC resolvers) faults on the non-executable
+  page. The loader's first vectored exception handler asks the translator
+  first, which redirects the thread to an entry stub with the System V
+  arguments untouched; the guest function runs in the JIT and returns
+  through a reserved address. Calls nest in both directions.
+- **Signals.** A fault in a guest load or store stops the JIT. With a guest
+  handler, a kernel-style frame (arm64 `siginfo`, `ucontext` with the
+  general and FP/SIMD registers) is built on the guest stack and the
+  handler runs; returning resumes from the `ucontext`, `siglongjmp`
+  abandons the frame. Without one the guest location is reported and the
+  fault is repeated in host code, so the process ends as for any fault.
+  `brk` and unsupported instructions become SIGTRAP and SIGILL. Signals
+  from the host reach guest handlers through an x64 relay. Registers in
+  the `ucontext` are exact at the faulting instruction with
+  `ANDRUNA_XLATE_PRECISE=1` (no measurable cost in the benchmark; may
+  become the default), otherwise those of the start of the block.
+- **TLS.** The guest's TPIDR_EL0 is the x64 thread pointer, so arm64 code
+  uses the x64 TLS layout: the translator provides the TLSDESC resolvers
+  (static, dynamic through `__tls_get_addr`, undefined weak).
+- **Cache.** Per library build id, under `%LOCALAPPDATA%\Andruna\cache\
+  xlate\<build-id>` (shared by every app of the user), the entry points
+  x64 code called are kept. dynarmic's translations cannot be saved (its
+  code refers to the live JIT), so the cache today holds the input of the
+  next step: **ahead-of-time translation in the background** (functions
+  from symbols, `.eh_frame` and these entries, translated to optimized
+  code and saved under the same key), which this ADR does not implement.
+- Translation is used only where the JIT is built (x64 gnullvm builds);
+  `ANDRUNA_XLATE=0` turns it off. On WoA arm64 code runs natively.
+
+## Consequences
+- An arm64-only library loads and runs in an x64 app process with no
+  change to ART or bionic; the boundary needs no generated thunks.
+- Calls into guest code from x64 cost an exception dispatch each (a few
+  microseconds). Hot JNI native methods and callbacks need entry stubs
+  (by `dlsym` and `RegisterNatives`) later.
+- Not covered yet: JNI `Call*MethodV`/`NewObjectV` with an arm64
+  `va_list` (needs the method's signature), struct-by-value and
+  HFA-returning host functions, functions with more than six integer and
+  eight vector arguments mixed on the stack, guest JITs (code written at
+  run time is translated only after `__clear_cache`), C++ exceptions
+  across x64 frames, `longjmp` across host frames.
+- Measured (compute benchmark of `crates/andruna-linker/tests/xlate.rs`,
+  20000 rounds, release, the maintainer's shared laptop): native x86_64
+  0.44 s, translated 2.5 s (5.7x); per part: hash 2.0x, insertion sort
+  4.9x, Mandelbrot (scalar double) 9.9x. Precise faults and inexact NaNs
+  are within the noise of these runs.

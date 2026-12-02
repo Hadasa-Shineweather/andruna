@@ -151,29 +151,44 @@ pub fn release_slot(i: usize) {
 
 // ---- hooks ---------------------------------------------------------------
 
-/// Hooks the loader installs.
-pub struct Hooks {
-    /// The address of a host (x64) symbol, for overrides that call the
-    /// real function and for host functions the translator itself needs.
-    pub host_symbol: fn(&str) -> Option<u64>,
-    /// The x64 guest thread pointer of the calling thread.
-    pub thread_pointer: fn() -> u64,
-}
+/// Host (x64) symbols the loader resolved for the translator: functions
+/// it calls and functions it overrides.
+static HOST_SYMBOLS: RwLock<Vec<(String, u64)>> = RwLock::new(Vec::new());
 
-static HOOKS: OnceLock<Hooks> = OnceLock::new();
-
-/// Installs the hooks (once; later calls are ignored).
-pub fn set_hooks(h: Hooks) {
-    let _ = HOOKS.set(h);
+/// Records host symbols (later values replace earlier ones) and rebuilds
+/// the override table.
+pub fn set_host_symbols(symbols: &[(&str, u64)]) {
+    {
+        let mut v = HOST_SYMBOLS.write().unwrap_or_else(|e| e.into_inner());
+        for &(n, a) in symbols {
+            if a == 0 {
+                continue;
+            }
+            match v.iter_mut().find(|e| e.0 == n) {
+                Some(e) => e.1 = a,
+                None => v.push((n.to_string(), a)),
+            }
+        }
+    }
+    crate::overrides::rebuild();
 }
 
 pub fn host_symbol(name: &str) -> Option<u64> {
-    HOOKS.get().and_then(|h| (h.host_symbol)(name))
+    HOST_SYMBOLS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|e| e.0 == name)
+        .map(|e| e.1)
 }
 
+static THREAD_POINTER: OnceLock<fn() -> u64> = OnceLock::new();
+
+pub fn set_thread_pointer_fn(f: fn() -> u64) {
+    let _ = THREAD_POINTER.set(f);
+}
+
+/// The calling thread's x64 guest thread pointer (0 without a loader).
 pub fn thread_pointer() -> u64 {
-    match HOOKS.get() {
-        Some(h) => (h.thread_pointer)(),
-        None => 0,
-    }
+    THREAD_POINTER.get().map_or(0, |f| f())
 }

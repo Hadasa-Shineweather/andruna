@@ -211,3 +211,59 @@ pub fn vsprintf_chk(cpu: &mut Cpu, c: &XlCallRegs) {
 pub fn android_log_vprint(cpu: &mut Cpu, c: &XlCallRegs) {
     call_v(cpu, c, "__android_log_vprint", 2, 3);
 }
+
+// ---- the variadic printf family: the guest's arguments as a list ----------
+
+/// Calls host `vname` (the `va_list` variant of a variadic function) for a
+/// guest call whose format string is argument `fmt_arg`: the variadic
+/// arguments are read from the guest's registers and stack as an AAPCS64
+/// `va_list` would and converted.
+fn call_fmt(cpu: &mut Cpu, c: &XlCallRegs, vname: &str, fmt_arg: usize) {
+    let named = fmt_arg + 1;
+    let gr = c.x;
+    let vr = c.v;
+    let gr_offs = -(((8 - named) * 8) as i32);
+    let vr_offs = -128i32;
+    let list: [u64; 4] = [
+        c.sp,
+        gr.as_ptr() as u64 + 64,
+        vr.as_ptr() as u64 + 128,
+        u64::from(gr_offs as u32) | (u64::from(vr_offs as u32) << 32),
+    ];
+    let mut l = convert(c.x[fmt_arg], list.as_ptr() as u64);
+    let mut cc = *c;
+    cc.x[named] = l.as_arg();
+    let r = cpu.call_host_with(host(vname), &cc);
+    cpu.set_return(&r, c.lr);
+}
+
+pub fn printf(cpu: &mut Cpu, c: &XlCallRegs) {
+    call_fmt(cpu, c, "vprintf", 0);
+}
+pub fn fprintf(cpu: &mut Cpu, c: &XlCallRegs) {
+    call_fmt(cpu, c, "vfprintf", 1);
+}
+pub fn sprintf(cpu: &mut Cpu, c: &XlCallRegs) {
+    call_fmt(cpu, c, "vsprintf", 1);
+}
+pub fn snprintf(cpu: &mut Cpu, c: &XlCallRegs) {
+    call_fmt(cpu, c, "vsnprintf", 2);
+}
+pub fn dprintf(cpu: &mut Cpu, c: &XlCallRegs) {
+    call_fmt(cpu, c, "vdprintf", 1);
+}
+pub fn asprintf(cpu: &mut Cpu, c: &XlCallRegs) {
+    call_fmt(cpu, c, "vasprintf", 1);
+}
+pub fn syslog(cpu: &mut Cpu, c: &XlCallRegs) {
+    call_fmt(cpu, c, "vsyslog", 1);
+}
+pub fn snprintf_chk(cpu: &mut Cpu, c: &XlCallRegs) {
+    call_fmt(cpu, c, "__vsnprintf_chk", 4);
+}
+pub fn sprintf_chk(cpu: &mut Cpu, c: &XlCallRegs) {
+    call_fmt(cpu, c, "__vsprintf_chk", 3);
+}
+pub fn android_log_print(cpu: &mut Cpu, c: &XlCallRegs) {
+    call_fmt(cpu, c, "__android_log_vprint", 2);
+}

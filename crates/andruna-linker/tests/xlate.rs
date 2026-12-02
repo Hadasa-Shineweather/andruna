@@ -1,0 +1,276 @@
+//! arm64 code in an x64 process (andruna-xlate, ADR 0118): the test library
+//! `tests/xlate/libxlt.c` is built for arm64 and for x86_64, the x64 host
+//! program `tests/xlate/xlt_host.c` loads each in `andruna-elf`, and both
+//! runs must print the same lines. Covered: integers, qsort and bsearch
+//! callbacks, printf with stack arguments, vsnprintf with a `va_list`,
+//! libm and the library's own floating point, NEON, threads with atomics
+//! and TLS, setjmp/longjmp, errno, `struct stat` and open flags, a SIGSEGV
+//! caught by the library's handler, host function pointers both ways with
+//! stack arguments, JNI_OnLoad, RegisterNatives and native methods called
+//! from x64.
+//!
+//! Needs the x64 guest build (sysroot and ART root) and the arm64 sysroot
+//! (`cargo xtask fetch-guest --arch arm64 --stage sysroot`); skipped
+//! without them unless `ANDRUNA_REQUIRE_GUEST=1`.
+
+#![cfg(target_arch = "x86_64")]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn guest_root() -> PathBuf {
+    if let Ok(d) = std::env::var("ANDRUNA_GUEST_ROOT") {
+        return PathBuf::from(d);
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out/guest")
+}
+
+fn llvm_mingw() -> PathBuf {
+    PathBuf::from(
+        std::env::var("ANDRUNA_LLVM_MINGW").unwrap_or_else(|_| r"C:\tools\llvm-mingw".into()),
+    )
+}
+
+fn require() -> bool {
+    std::env::var_os("ANDRUNA_REQUIRE_GUEST").is_some()
+}
+
+struct Built {
+    host: PathBuf,
+    arm64: PathBuf,
+    x64: PathBuf,
+    lib_path: String,
+}
+
+fn clang(args: &[String]) {
+    let out = Command::new(llvm_mingw().join("bin").join("clang.exe"))
+        .args(args)
+        .output()
+        .expect("run clang");
+    assert!(
+        out.status.success(),
+        "clang {}\n{}",
+        args.join(" "),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn build() -> Option<Built> {
+    if !andruna_xlate::available() {
+        eprintln!("skipped: arm64 translation is not in this build");
+        return None;
+    }
+    let g = guest_root();
+    let x64 = g.join("x64");
+    let arm = g.join("arm64");
+    for p in [
+        x64.join("sysroot/usr/lib/libc.so"),
+        x64.join("art-root/lib64/liblog.so"),
+        arm.join("sysroot/usr/lib/libc.so"),
+    ] {
+        if !p.is_file() {
+            assert!(
+                !require(),
+                "{} is missing (cargo xtask fetch-guest)",
+                p.display()
+            );
+            eprintln!("skipped: {} is missing", p.display());
+            return None;
+        }
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/xlate");
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("xlate");
+    std::fs::create_dir_all(out.join("arm64")).unwrap();
+    std::fs::create_dir_all(out.join("x64")).unwrap();
+    let s = |p: &Path| p.display().to_string();
+    let rt_x64 = std::fs::read_dir(llvm_mingw().join("lib/clang"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path().join("lib/linux/libclang_rt.builtins-x86_64.a"))
+        .find(|p| p.is_file())
+        .expect("x86_64 builtins");
+    let lib = |arch: &str, sysroot: &Path, builtins: &Path, dest: &Path| {
+        let (triple, extra): (&str, &[&str]) = if arch == "arm64" {
+            (
+                "aarch64-linux-android29",
+                &["-mno-outline-atomics", "-Wl,-z,max-page-size=16384"],
+            )
+        } else {
+            ("x86_64-linux-android29", &[])
+        };
+        let l = sysroot.join("usr/lib");
+        let mut a: Vec<String> = vec![
+            format!("--target={triple}"),
+            format!("--sysroot={}", s(sysroot)),
+            "-O2".into(),
+            "-g".into(),
+            "-fPIC".into(),
+            "-shared".into(),
+            "-ffp-contract=off".into(),
+            "-fuse-ld=lld".into(),
+            "-nostdlib".into(),
+            "-Wl,--build-id=sha1".into(),
+            "-Wl,-z,now".into(),
+            "-Wl,-soname,libxlt.so".into(),
+            format!("-I{}", s(&src)),
+        ];
+        a.extend(extra.iter().map(|x| x.to_string()));
+        a.extend([
+            s(&l.join("crtbegin_so.o")),
+            s(&src.join("libxlt.c")),
+            format!("-L{}", s(&l)),
+            "-lc".into(),
+            "-lm".into(),
+            "-ldl".into(),
+            s(builtins),
+            s(&l.join("crtend_so.o")),
+            "-o".into(),
+            s(dest),
+        ]);
+        clang(&a);
+    };
+    let arm_so = out.join("arm64/libxlt.so");
+    let x64_so = out.join("x64/libxlt.so");
+    lib(
+        "arm64",
+        &arm.join("sysroot"),
+        &arm.join("builtins/libclang_rt.builtins.a"),
+        &arm_so,
+    );
+    lib("x64", &x64.join("sysroot"), &rt_x64, &x64_so);
+    let l = x64.join("sysroot/usr/lib");
+    let host = out.join("xlt_host");
+    clang(&[
+        "--target=x86_64-linux-android29".into(),
+        format!("--sysroot={}", s(&x64.join("sysroot"))),
+        "-O2".into(),
+        "-g".into(),
+        "-fPIE".into(),
+        "-pie".into(),
+        "-fuse-ld=lld".into(),
+        "-nostdlib".into(),
+        "-Wl,--dynamic-linker=/system/bin/linker64".into(),
+        format!("-I{}", s(&src)),
+        s(&l.join("crtbegin_dynamic.o")),
+        s(&src.join("xlt_host.c")),
+        format!("-L{}", s(&l)),
+        format!("-L{}", s(&x64.join("art-root/lib64"))),
+        "-lc".into(),
+        "-lm".into(),
+        "-ldl".into(),
+        "-llog".into(),
+        s(&rt_x64),
+        s(&l.join("crtend_android.o")),
+        "-o".into(),
+        s(&host),
+    ]);
+    let lib_path = [
+        x64.join("sysroot/usr/lib"),
+        x64.join("libcxx-install/lib"),
+        x64.join("art-root/lib64"),
+    ]
+    .iter()
+    .map(|p| s(p))
+    .collect::<Vec<_>>()
+    .join(";");
+    Some(Built {
+        host,
+        arm64: arm_so,
+        x64: x64_so,
+        lib_path,
+    })
+}
+
+fn run(b: &Built, lib: &Path, args: &[&str], env: &[(&str, &str)]) -> (i32, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_andruna-elf"))
+        .arg("run")
+        .arg(&b.host)
+        .arg(lib)
+        .args(args)
+        .env("ANDRUNA_LIB_PATH", &b.lib_path)
+        .env("ANDRUNA_LOG_PRIORITY", "I")
+        .env(
+            "ANDRUNA_XLATE_CACHE_DIR",
+            PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("xlate-cache"),
+        )
+        .envs(env.iter().copied())
+        .output()
+        .expect("spawn andruna-elf");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn arm64_library_matches_x86_64_build() {
+    let Some(b) = build() else { return };
+    let (cx, ox, ex) = run(&b, &b.x64, &[], &[]);
+    assert_eq!(cx, 0, "x86_64 run failed:\n{ox}\n{ex}");
+    let (ca, oa, ea) = run(&b, &b.arm64, &[], &[]);
+    println!("--- arm64 (translated) ---\n{oa}");
+    assert_eq!(ca, 0, "arm64 run failed:\n{oa}\n{ea}");
+    assert!(oa.contains("signal: caught 11 at 0x10"), "{oa}");
+    assert!(oa.contains("add(4,5) -> 28"), "{oa}");
+    assert!(oa.trim_end().ends_with("done"), "{oa}");
+    let (lx, la): (Vec<&str>, Vec<&str>) = (ox.lines().collect(), oa.lines().collect());
+    for (i, (x, a)) in lx.iter().zip(la.iter()).enumerate() {
+        assert_eq!(x, a, "line {i} differs\nx86_64:\n{ox}\narm64:\n{oa}");
+    }
+    assert_eq!(lx.len(), la.len(), "x86_64:\n{ox}\narm64:\n{oa}");
+    assert!(
+        ea.contains("log 7 ok 0.25"),
+        "liblog through the host: {ea}"
+    );
+}
+
+#[test]
+fn arm64_library_runs_with_precise_faults() {
+    let Some(b) = build() else { return };
+    let (c, o, e) = run(&b, &b.arm64, &[], &[("ANDRUNA_XLATE_PRECISE", "1")]);
+    assert_eq!(c, 0, "{o}\n{e}");
+    assert!(o.contains("signal: caught 11 at 0x10"), "{o}");
+}
+
+/// The compute benchmark, translated against native: prints the ratio
+/// (`cargo test -p andruna-linker --release --test xlate -- --ignored
+/// --nocapture`).
+#[test]
+#[ignore]
+fn benchmark_translated_against_native() {
+    let Some(b) = build() else { return };
+    let rounds = std::env::var("XLT_ROUNDS").unwrap_or_else(|_| "2000".into());
+    let secs = |lib: &Path, parts: &str, env: &[(&str, &str)]| -> (f64, String) {
+        let (c, o, e) = run(&b, lib, &["bench", &rounds, parts], env);
+        assert_eq!(
+            c, 0,
+            "{o}
+{e}"
+        );
+        let line = o
+            .lines()
+            .find(|l| l.starts_with("bench"))
+            .expect("bench line")
+            .to_string();
+        let t: f64 = line.rsplit('=').next().unwrap().parse().unwrap();
+        (t, line)
+    };
+    let (n, ln) = secs(&b.x64, "7", &[]);
+    let (t, lt) = secs(&b.arm64, "7", &[]);
+    let (p, lp) = secs(&b.arm64, "7", &[("ANDRUNA_XLATE_PRECISE", "1")]);
+    let (q, lq) = secs(&b.arm64, "7", &[("ANDRUNA_XLATE_INEXACT_NANS", "1")]);
+    println!("native x86_64:            {ln}");
+    println!("translated arm64:         {lt} ({:.2}x native time)", t / n);
+    println!("translated, precise:      {lp} ({:.2}x native time)", p / n);
+    println!("translated, inexact NaNs: {lq} ({:.2}x native time)", q / n);
+    for (part, name) in [("1", "hash"), ("2", "insertion sort"), ("4", "Mandelbrot")] {
+        let (n, _) = secs(&b.x64, part, &[]);
+        let (t, _) = secs(&b.arm64, part, &[]);
+        println!(
+            "  {name}: native {n:.4} s, translated {t:.4} s ({:.2}x)",
+            t / n
+        );
+    }
+    assert_eq!(ln.split(' ').nth(1), lt.split(' ').nth(1), "same result");
+}
