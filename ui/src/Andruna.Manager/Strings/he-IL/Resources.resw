@@ -16,7 +16,7 @@
     <value>Andruna</value>
   </data>
   <data name="TitleBarPreview" xml:space="preserve">
-    <value>תצוגה מקדימה</value>
+    <value>אלפא</value>
   </data>
   <data name="NavLibrary" xml:space="preserve">
     <value>ספרייה</value>
@@ -73,7 +73,7 @@
     <value>התקנת אפליקציות עדיין אינה זמינה</value>
   </data>
   <data name="InstallUnavailableMessage" xml:space="preserve">
-    <value>גרסת התצוגה המקדימה הזו של Andruna עדיין לא יכולה להתקין אפליקציות. שום דבר לא הותקן, והקובץ "{0}" לא שונה.</value>
+    <value>הגרסה הזו של Andruna עדיין לא יכולה להתקין אפליקציות. שום דבר לא הותקן, והקובץ "{0}" לא שונה.</value>
   </data>
   <data name="InstallPickerFileTypes" xml:space="preserve">
     <value>חבילות של אפליקציות Android</value>
@@ -184,7 +184,7 @@
     <value>הסרה</value>
   </data>
   <data name="AppNotAvailableYet" xml:space="preserve">
-    <value>עדיין לא זמין בתצוגה המקדימה</value>
+    <value>עדיין לא זמין</value>
   </data>
   <data name="SettingsTitle" xml:space="preserve">
     <value>הגדרות</value>

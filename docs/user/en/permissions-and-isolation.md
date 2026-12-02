@@ -18,9 +18,8 @@ In plain terms:
 - If something goes wrong when Andruna sets up the sandbox, the app does
   not start. Andruna never falls back to running an app without it.
 
-When an app should open one of your files, Windows' own file dialog will
-open, outside the app's box, and the app gets only the file you chose.
-(The file dialog is ready; apps do not run yet in this preview.)
+When an app should open one of your files, Windows' own file dialog
+opens, outside the app's box, and the app gets only the file you chose.
 
 ## Permissions
 
@@ -30,10 +29,13 @@ install dialog and on the app's page.
 - **Internet.** An app that declares the Internet permission may use the
   internet and your local network, as on a phone. An app without it has
   no network access at all. Details: [Privacy](privacy.md#what-network-access-apps-get).
-- **Camera, microphone, location.** Andruna will ask you in a dialog when
-  an app wants them, and Windows' own privacy settings for Andruna apply as
-  well: both must allow it. These devices are not available in this
-  preview.
+- **Microphone.** Andruna asks you in a dialog the first time an app
+  wants it, and Windows' own privacy settings for Andruna apply as well:
+  both must allow it. Andruna's service opens the microphone for the app;
+  the app itself gets no access to the device.
+- **Camera, location.** Not available yet. Andruna will ask for them the
+  same way when they come.
+- **Other permissions** are granted when the app is installed.
 
 ## What isolation does not cover
 

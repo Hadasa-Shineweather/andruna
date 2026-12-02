@@ -16,7 +16,7 @@
     <value>Andruna</value>
   </data>
   <data name="TitleBarPreview" xml:space="preserve">
-    <value>Preview</value>
+    <value>Alpha</value>
   </data>
   <data name="NavLibrary" xml:space="preserve">
     <value>Library</value>
@@ -73,7 +73,7 @@
     <value>Installing apps isn't available yet</value>
   </data>
   <data name="InstallUnavailableMessage" xml:space="preserve">
-    <value>This preview of Andruna can't install apps yet. Nothing was installed and "{0}" wasn't changed.</value>
+    <value>This version of Andruna can't install apps yet. Nothing was installed and "{0}" wasn't changed.</value>
   </data>
   <data name="InstallPickerFileTypes" xml:space="preserve">
     <value>Android app packages</value>
@@ -184,7 +184,7 @@
     <value>Uninstall</value>
   </data>
   <data name="AppNotAvailableYet" xml:space="preserve">
-    <value>Not available yet in this preview</value>
+    <value>Not available yet</value>
   </data>
   <data name="SettingsTitle" xml:space="preserve">
     <value>Settings</value>
