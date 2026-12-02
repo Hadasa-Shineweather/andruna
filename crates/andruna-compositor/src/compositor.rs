@@ -1320,6 +1320,12 @@ fn drain_channel(s: &State, w: &mut Win) {
                     close_app_handle(w.app_process, handle as usize);
                 }
             }
+            SurfaceMessage::AdoptChild { request, hwnd } => {
+                let ok = adopt_child(w, hwnd as isize);
+                if let Some(p) = w.publisher.as_ref() {
+                    let _ = p.send_surface(SurfaceMessage::ChildAdopted { request, ok });
+                }
+            }
             // Other surface messages go to the app, not from it.
             _ => {}
         }
@@ -1360,6 +1366,21 @@ fn open_display_events(s: &State, w: &mut Win) -> io::Result<u64> {
     w.display_events.retain(|c| !c.is_closed());
     w.display_events.push(conn);
     Ok(value as u64)
+}
+
+/// Makes a top-level window of the window's app a child window of the
+/// task window (ADR 0116).
+fn adopt_child(w: &Win, child: isize) -> bool {
+    let pid = w
+        .app_process
+        .map_or_else(std::process::id, crate::sys::win::process_id);
+    match crate::sys::win::adopt_child(w.hwnd, child, pid) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("andruna-compositor: window {child:#x} not adopted: {e}");
+            false
+        }
+    }
 }
 
 /// Closes a handle duplicated into the app that could not be handed over.

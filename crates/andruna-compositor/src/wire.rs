@@ -55,6 +55,14 @@
 //!   (the app's end of a display event channel, a sequenced-packet pipe
 //!   already duplicated into the app process and owned by it; 0 when the
 //!   compositor could not make one)
+//! - adopt child (0xA1, app to compositor): u32 request, u64 hwnd: asks
+//!   the compositor to make the app's top-level window `hwnd` a child
+//!   window of the task window (a WebView's window, ADR 0116)
+//! - child adopted (0x21, compositor to app): u32 request, u8 ok
+//! - adopt child (0xA1, app to compositor): u32 request, u64 hwnd: asks
+//!   to make the app's top-level window hwnd a child window of the task
+//!   window (a WebView's window, ADR 0116)
+//! - child adopted (0x21, compositor to app): u32 request, u8 ok
 
 use crate::input::{
     ImeEvent, InputEvent, KeyEvent, MotionEvent, MotionSample, PointerCoords, PointerProperties,
@@ -80,6 +88,8 @@ const KIND_INPUT_CHANNEL: u16 = 9;
 const KIND_PRESENTED: u16 = 0x82;
 const KIND_DISPLAY_EVENTS: u16 = 0x20;
 const KIND_OPEN_DISPLAY_EVENTS: u16 = 0xA0;
+const KIND_CHILD_ADOPTED: u16 = 0x21;
+const KIND_ADOPT_CHILD: u16 = 0xA1;
 
 /// The window configuration an app process gets with each change (a
 /// compact form of [`crate::config::WindowLayout`] until the framework's
@@ -149,6 +159,18 @@ pub enum SurfaceMessage {
     DisplayEvents {
         request: u32,
         handle: u64,
+    },
+    /// The app asks for its top-level window hwnd to become a child
+    /// window of the task window (ADR 0116); `request` comes back in the
+    /// answer.
+    AdoptChild {
+        request: u32,
+        hwnd: u64,
+    },
+    /// The answer: whether hwnd is a child of the task window now.
+    ChildAdopted {
+        request: u32,
+        ok: bool,
     },
 }
 
@@ -284,6 +306,8 @@ pub fn encode(msg: &Message) -> Vec<u8> {
                 SurfaceMessage::Presented { .. } => KIND_PRESENTED,
                 SurfaceMessage::OpenDisplayEvents { .. } => KIND_OPEN_DISPLAY_EVENTS,
                 SurfaceMessage::DisplayEvents { .. } => KIND_DISPLAY_EVENTS,
+                SurfaceMessage::AdoptChild { .. } => KIND_ADOPT_CHILD,
+                SurfaceMessage::ChildAdopted { .. } => KIND_CHILD_ADOPTED,
             });
             0
         }
@@ -391,6 +415,14 @@ fn encode_surface(w: &mut W, m: &SurfaceMessage) {
         SurfaceMessage::DisplayEvents { request, handle } => {
             w.u32(request);
             w.u64(handle);
+        }
+        SurfaceMessage::AdoptChild { request, hwnd } => {
+            w.u32(request);
+            w.u64(hwnd);
+        }
+        SurfaceMessage::ChildAdopted { request, ok } => {
+            w.u32(request);
+            w.u8(ok as u8);
         }
     }
 }
@@ -544,6 +576,18 @@ pub fn decode(buf: &[u8]) -> Result<Message, DecodeError> {
         KIND_DISPLAY_EVENTS => Message::Surface(SurfaceMessage::DisplayEvents {
             request: r.u32()?,
             handle: r.u64()?,
+        }),
+        KIND_ADOPT_CHILD => Message::Surface(SurfaceMessage::AdoptChild {
+            request: r.u32()?,
+            hwnd: r.u64()?,
+        }),
+        KIND_CHILD_ADOPTED => Message::Surface(SurfaceMessage::ChildAdopted {
+            request: r.u32()?,
+            ok: match r.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(DecodeError::BadValue),
+            },
         }),
         k => return Err(DecodeError::UnknownKind(k)),
     };
@@ -726,6 +770,14 @@ mod tests {
             Message::Surface(SurfaceMessage::DisplayEvents {
                 request: 3,
                 handle: 0x9abc,
+            }),
+            Message::Surface(SurfaceMessage::AdoptChild {
+                request: 4,
+                hwnd: 0x1234_5678,
+            }),
+            Message::Surface(SurfaceMessage::ChildAdopted {
+                request: 4,
+                ok: true,
             }),
         ];
         for m in msgs {

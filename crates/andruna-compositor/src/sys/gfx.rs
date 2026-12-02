@@ -139,7 +139,9 @@ impl Gfx {
         unsafe {
             let target = self
                 .dcomp
-                .CreateTargetForHwnd(hwnd.raw(), true)
+                // Not topmost: child windows of the task window (an app's
+                // WebViews, ADR 0116) show above the composed content.
+                .CreateTargetForHwnd(hwnd.raw(), false)
                 .map_err(to_io)?;
             let root = self.dcomp.CreateVisual().map_err(to_io)?;
             let content = self.dcomp.CreateVisual().map_err(to_io)?;

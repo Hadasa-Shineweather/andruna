@@ -654,3 +654,61 @@ pub fn is_theme_change(lparam: isize) -> bool {
     let s = unsafe { PCWSTR(lparam as *const u16).to_string() }.unwrap_or_default();
     s == "ImmersiveColorSet"
 }
+
+/// The process id of a process handle value of this process.
+pub fn process_id(process: usize) -> u32 {
+    // SAFETY: a query of a process handle this process holds.
+    unsafe {
+        windows::Win32::System::Threading::GetProcessId(windows::Win32::Foundation::HANDLE(
+            process as *mut c_void,
+        ))
+    }
+}
+
+/// Makes `child`, a top-level window of process `pid`, a child window of
+/// `parent` (a WebView's window in its task window, ADR 0116). The app
+/// cannot do this itself: its AppContainer process may not create or
+/// attach windows under a window of a higher integrity level, while sysd
+/// may. Refused when the window is not a top-level window of `pid`, or
+/// when its thread does not answer within a second (reparenting sends it
+/// messages, and this thread must not hang on a stuck app).
+pub fn adopt_child(parent: Hwnd, child: isize, pid: u32) -> io::Result<()> {
+    let c = HWND(child as *mut c_void);
+    // SAFETY: window queries and changes with a handle the app named;
+    // every call fails harmlessly on a stale or foreign handle, which the
+    // checks before the change rule out.
+    unsafe {
+        if !IsWindow(Some(c)).as_bool() {
+            return Err(io::Error::other("not a window"));
+        }
+        let mut owner = 0u32;
+        GetWindowThreadProcessId(c, Some(&mut owner));
+        if owner != pid || pid == 0 {
+            return Err(io::Error::other(format!(
+                "the window belongs to process {owner}, not the app's ({pid})"
+            )));
+        }
+        if GetAncestor(c, GA_PARENT) != GetDesktopWindow() {
+            return Err(io::Error::other("not a top-level window"));
+        }
+        let mut r = 0usize;
+        if SendMessageTimeoutW(
+            c,
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            1000,
+            Some(&mut r),
+        )
+        .0 == 0
+        {
+            return Err(io::Error::other("the window's thread does not answer"));
+        }
+        let style = GetWindowLongW(c, GWL_STYLE) as u32;
+        let style = (style & !WS_POPUP.0) | WS_CHILD.0 | WS_CLIPSIBLINGS.0;
+        SetWindowLongW(c, GWL_STYLE, style as i32);
+        SetParent(c, Some(parent.raw())).map_err(to_io)?;
+    }
+    Ok(())
+}
