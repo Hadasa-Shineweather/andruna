@@ -4,6 +4,7 @@ import android.os.Parcel;
 import android.os.RemoteException;
 import android.view.inputmethod.InputMethodInfo;
 
+import com.android.internal.inputmethod.IImeTracker;
 import com.android.internal.inputmethod.IInputMethodClient;
 import com.android.internal.inputmethod.IRemoteInputConnection;
 import com.android.internal.inputmethod.InputMethodInfoSafeList;
@@ -21,7 +22,9 @@ import java.util.Collections;
  *
  * <p>Implemented: addClient, getInputMethodList, getEnabledInputMethodList,
  * getCurrentInputMethodInfoAsUser, startInputOrWindowGainedFocus (nothing
- * to bind). Other methods: Android's unsupported path.
+ * to bind), getImeTrackerService (null: no IME request tracker, which the
+ * framework's IInputMethodManagerGlobalInvoker takes as "do not track").
+ * Other methods: Android's unsupported path.
  */
 public final class InputMethodManagerService extends UnsupportedIInputMethodManager {
     public static final String NAME = "input_method";
@@ -62,6 +65,11 @@ public final class InputMethodManagerService extends UnsupportedIInputMethodMana
 
     @Override
     public InputMethodInfo getCurrentInputMethodInfoAsUser(int userId) {
+        return null;
+    }
+
+    @Override
+    public IImeTracker getImeTrackerService() {
         return null;
     }
 

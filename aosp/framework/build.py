@@ -66,8 +66,8 @@ BOOT_JARS = [S1 / "java" / f"{j}.jar" for j in ("core-oj", "core-libart", "core-
 # Conscrypt's platform API, Bouncy Castle): the framework compiles against
 # their classes, as Soong's framework-minus-apex does against the ART
 # module's conscrypt and bouncycastle stubs, and never packages them.
-PROVIDER_CLASSES = [S1 / "java" / "classes" / f"{j}-classes.jar" for j in ("bouncycastle", "conscrypt")]
-PROVIDER_JARS = [S1 / "java" / f"{j}.jar" for j in ("bouncycastle", "conscrypt")]
+PROVIDER_CLASSES = [S1 / "java" / "classes" / f"{j}-classes.jar" for j in ("bouncycastle", "conscrypt", "okhttp")]
+PROVIDER_JARS = [S1 / "java" / f"{j}.jar" for j in ("bouncycastle", "conscrypt", "okhttp")]
 BUILD_TOOLS = S1 / "tools" / "build-tools-37" / "android-37.0"
 D8_JAR = BUILD_TOOLS / "lib" / "d8.jar"
 AAPT2 = Path(os.environ.get("ANDRUNA_AAPT2", BUILD_TOOLS / "aapt2.exe"))

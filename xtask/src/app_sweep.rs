@@ -1316,13 +1316,6 @@ pub fn record_start(
             );
         }
     }
-    if stage >= Stage::Interact {
-        r.set(
-            "interacted",
-            Status::NotReached,
-            "the harness has no input scripts yet",
-        );
-    }
 }
 
 /// Options of `cargo xtask app-sweep`.
@@ -1430,8 +1423,14 @@ mod imp {
 
     use crate::util;
 
-    /// The sysd instance the sweep runs (its own pipe and mutex).
-    const INSTANCE: &str = "app-sweep";
+    /// The sysd instance the sweep runs (its own pipe and mutex): one per
+    /// data root, so sweeps of other worktrees do not meet.
+    fn instance(root: &Path) -> String {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        root.hash(&mut h);
+        format!("app-sweep-{:08x}", h.finish() as u32)
+    }
     /// The system server's package in sysd's log (ADR 0051).
     const SYSTEM_PACKAGE: &str = "android";
 
@@ -1445,14 +1444,15 @@ mod imp {
     impl Sysd {
         fn start(runtime: &Path, root: &Path) -> Result<Self> {
             let exe = runtime.join("andruna-sysd.exe");
-            let endpoint = Endpoint::for_current_user(INSTANCE)?;
+            let instance = instance(root);
+            let endpoint = Endpoint::for_current_user(&instance)?;
             if Client::connect(&endpoint, Duration::from_millis(200)).is_ok() {
                 return Err(Error::msg(format!(
-                    "a sysd already serves the `{INSTANCE}` instance; end it first (a stale andruna-sysd process)"
+                    "a sysd already serves the `{instance}` instance; end it first (a stale andruna-sysd process)"
                 )));
             }
             let child = Command::new(&exe)
-                .args(["--instance", INSTANCE, "--root"])
+                .args(["--instance", instance.as_str(), "--root"])
                 .arg(root)
                 .args(["--idle-timeout-ms", "3600000"])
                 // The apps' lifecycle records (andruna-linker writes the
@@ -1778,6 +1778,9 @@ mod imp {
         // seen and the survival time passed (or the time limit).
         let deadline = t0 + o.timeout.max(o.survive);
         let mut obs;
+        // The interaction (stage interact): when it was done (ms since the
+        // epoch) and what it did, or why it could not be done.
+        let mut interaction: Option<(i64, std::result::Result<String, String>)> = None;
         loop {
             obs = Observation::from_lines(&app.package, &sysd.logs());
             obs.t0_ms = t0_ms;
@@ -1789,8 +1792,19 @@ mod imp {
             let seen = match o.stage {
                 Stage::Install | Stage::Start => true,
                 Stage::Resume => obs.resumed_any().is_some(),
-                Stage::Window | Stage::Interact => obs.first_frame.is_some(),
+                Stage::Window => obs.first_frame.is_some(),
+                Stage::Interact => obs.first_frame.is_some() && interaction.is_some(),
             };
+            // 1.5 s after the first frame, the input of the smoke run.
+            if o.stage == Stage::Interact
+                && interaction.is_none()
+                && !ended
+                && let Some(ff) = obs.first_frame.as_ref().and_then(LogLine::time_ms)
+                && now_ms() >= ff + 1500
+            {
+                let at = now_ms();
+                interaction = Some((at, input_smoke(sysd.child.id())));
+            }
             if ended || (seen && t0.elapsed() >= o.survive) || Instant::now() >= deadline {
                 break;
             }
@@ -1808,6 +1822,9 @@ mod imp {
             o.survive,
             o.stage,
         );
+        if o.stage >= Stage::Interact {
+            record_interaction(r, &obs, interaction.as_ref());
+        }
 
         // The system server's lines while this app ran (its view of the
         // launch, missing methods, the crash report); an exit of the system
@@ -1875,6 +1892,323 @@ mod imp {
         }
     }
 
+    fn now_ms() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    }
+
+    /// The visible top-level window of sysd's process with the largest
+    /// client area: the app's task window (one app runs at a time).
+    fn task_window(sysd_pid: u32) -> Option<windows::Win32::Foundation::HWND> {
+        use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetClientRect, GetWindowThreadProcessId, IsWindowVisible,
+        };
+        use windows::core::BOOL;
+        struct Find {
+            pid: u32,
+            best: Option<(HWND, i64)>,
+        }
+        unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+            // SAFETY: `l` is the `Find` passed to EnumWindows below, alive
+            // for the call.
+            let f = unsafe { &mut *(l.0 as *mut Find) };
+            let mut pid = 0u32;
+            // SAFETY: `h` is a window handle EnumWindows gave; the out
+            // pointers are valid locals.
+            unsafe {
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                if pid == f.pid && IsWindowVisible(h).as_bool() {
+                    let mut r = RECT::default();
+                    if GetClientRect(h, &mut r).is_ok() {
+                        let area = i64::from(r.right - r.left) * i64::from(r.bottom - r.top);
+                        if area > 0 && f.best.is_none_or(|(_, a)| area > a) {
+                            f.best = Some((h, area));
+                        }
+                    }
+                }
+            }
+            BOOL(1)
+        }
+        let mut f = Find {
+            pid: sysd_pid,
+            best: None,
+        };
+        // SAFETY: the callback only reads and writes `f`, which outlives the
+        // call.
+        let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut f as *mut Find as isize)) };
+        f.best.map(|(h, _)| h)
+    }
+
+    /// The task window's client area as pixels (PrintWindow with the
+    /// window's full content, which includes its swap chain), or None when
+    /// Windows gives nothing (all black: the content is not captured).
+    fn window_pixels(sysd_pid: u32) -> Option<Vec<u8>> {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::Graphics::Gdi::{
+            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC,
+            DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject,
+        };
+        use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+        use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+        const PW_CLIENTONLY: u32 = 1;
+        const PW_RENDERFULLCONTENT: u32 = 2;
+        let h = task_window(sysd_pid)?;
+        let mut r = RECT::default();
+        // SAFETY: GDI calls on a live window with locals as out parameters;
+        // every object made here is released before returning.
+        unsafe {
+            GetClientRect(h, &mut r).ok()?;
+            let (w, ht) = (r.right - r.left, r.bottom - r.top);
+            if w <= 0 || ht <= 0 {
+                return None;
+            }
+            let wdc = GetDC(Some(h));
+            let mdc = CreateCompatibleDC(Some(wdc));
+            let bmp = CreateCompatibleBitmap(wdc, w, ht);
+            let old = SelectObject(mdc, bmp.into());
+            let ok = PrintWindow(
+                h,
+                mdc,
+                PRINT_WINDOW_FLAGS(PW_CLIENTONLY | PW_RENDERFULLCONTENT),
+            )
+            .as_bool();
+            let mut info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -ht,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut px = vec![0u8; (w * ht * 4) as usize];
+            let lines = GetDIBits(
+                mdc,
+                bmp,
+                0,
+                ht as u32,
+                Some(px.as_mut_ptr().cast()),
+                &mut info,
+                DIB_RGB_COLORS,
+            );
+            SelectObject(mdc, old);
+            let _ = DeleteObject(bmp.into());
+            let _ = DeleteDC(mdc);
+            ReleaseDC(Some(h), wdc);
+            if !ok || lines == 0 || px.chunks(4).all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0) {
+                return None;
+            }
+            Some(px)
+        }
+    }
+
+    /// The smoke input of the interact stage, through Windows' input stack
+    /// to the task window: a tap in the middle of the window with a
+    /// synthetic touch screen (only when Windows puts the task window under
+    /// that point; the harness never touches another window), then the
+    /// text "andruna" as the characters a keyboard produces (`WM_CHAR`,
+    /// which the window turns into text input). Returns what was done.
+    fn input_smoke(sysd_pid: u32) -> std::result::Result<String, String> {
+        use windows::Win32::Foundation::{LPARAM, POINT, RECT, WPARAM};
+        use windows::Win32::Graphics::Gdi::ClientToScreen;
+        use windows::Win32::UI::Controls::{
+            CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, POINTER_FEEDBACK_NONE,
+            POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
+        };
+        use windows::Win32::UI::Input::Pointer::*;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GA_ROOT, GetAncestor, GetClientRect, PT_TOUCH, PostMessageW, SetForegroundWindow,
+            TOUCH_MASK_CONTACTAREA, TOUCH_MASK_PRESSURE, WindowFromPoint,
+        };
+        const WM_CHAR: u32 = 0x102;
+        let Some(h) = task_window(sysd_pid) else {
+            return Err("no visible task window of sysd".into());
+        };
+        let mut r = RECT::default();
+        // SAFETY: `h` is a live window of sysd; `r` is a valid local.
+        unsafe { GetClientRect(h, &mut r) }.map_err(|e| e.to_string())?;
+        let mut pt = POINT {
+            x: (r.right - r.left) / 2,
+            y: (r.bottom - r.top) / 2,
+        };
+        let mut done = vec![];
+        let before = window_pixels(sysd_pid);
+        // SAFETY: `pt` is a valid local; `h` a live window.
+        let under = unsafe {
+            let _ = ClientToScreen(h, &mut pt);
+            // Windows lets the process that sent the last input event bring
+            // a window to the front: F24 (bound to nothing) down and up.
+            {
+                use windows::Win32::UI::Input::KeyboardAndMouse::{
+                    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_F24,
+                };
+                let key = |flags| INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: VK_F24,
+                            dwFlags: flags,
+                            ..Default::default()
+                        },
+                    },
+                };
+                let _ = SendInput(
+                    &[key(Default::default()), key(KEYEVENTF_KEYUP)],
+                    size_of::<INPUT>() as i32,
+                );
+            }
+            let _ = SetForegroundWindow(h);
+            std::thread::sleep(Duration::from_millis(300));
+            GetAncestor(WindowFromPoint(pt), GA_ROOT)
+        };
+        if under == h {
+            // SAFETY: no pointers; the device is destroyed below.
+            match unsafe { CreateSyntheticPointerDevice(PT_TOUCH, 1, POINTER_FEEDBACK_NONE) } {
+                Err(e) => done.push(format!("no tap (synthetic touch unavailable: {e})")),
+                Ok(dev) => {
+                    let frame = |flags: POINTER_FLAGS, at: POINT| {
+                        let touch = POINTER_TOUCH_INFO {
+                            pointerInfo: POINTER_INFO {
+                                pointerType: PT_TOUCH,
+                                pointerId: 1,
+                                pointerFlags: flags,
+                                ptPixelLocation: at,
+                                ..Default::default()
+                            },
+                            touchMask: TOUCH_MASK_CONTACTAREA | TOUCH_MASK_PRESSURE,
+                            rcContact: RECT {
+                                left: at.x - 4,
+                                top: at.y - 4,
+                                right: at.x + 4,
+                                bottom: at.y + 4,
+                            },
+                            pressure: 512,
+                            ..Default::default()
+                        };
+                        let info = POINTER_TYPE_INFO {
+                            r#type: PT_TOUCH,
+                            Anonymous: POINTER_TYPE_INFO_0 { touchInfo: touch },
+                        };
+                        // SAFETY: a live device and one initialized entry.
+                        unsafe { InjectSyntheticPointerInput(dev, &[info]) }
+                    };
+                    let down = POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+                    let moving =
+                        POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+                    // A tap in the middle, then a stroke across the lower
+                    // middle (what a drawing app draws, a list scrolls).
+                    let w = r.right - r.left;
+                    let y = (r.bottom - r.top) / 8;
+                    let at = |dx: i32| POINT {
+                        x: pt.x + dx,
+                        y: pt.y + y,
+                    };
+                    let tapped = frame(down, pt)
+                        .and_then(|_| {
+                            std::thread::sleep(Duration::from_millis(80));
+                            frame(POINTER_FLAG_UP, pt)
+                        })
+                        .and_then(|_| {
+                            std::thread::sleep(Duration::from_millis(600));
+                            frame(down, at(-w / 5))?;
+                            for i in 1..=10 {
+                                std::thread::sleep(Duration::from_millis(16));
+                                frame(moving, at(-w / 5 + i * w / 25))?;
+                            }
+                            frame(POINTER_FLAG_UP, at(w / 5))
+                        });
+                    // SAFETY: created above, destroyed once.
+                    unsafe { DestroySyntheticPointerDevice(dev) };
+                    match tapped {
+                        Ok(()) => done.push(format!(
+                            "tapped the window's middle and drew a stroke below it ({}x{} client)",
+                            r.right - r.left,
+                            r.bottom - r.top
+                        )),
+                        Err(e) => done.push(format!("no tap (injection refused: {e})")),
+                    }
+                }
+            }
+        } else {
+            done.push("no tap (the task window is not under its middle: not in front)".into());
+        }
+        std::thread::sleep(Duration::from_millis(800));
+        let text = "andruna";
+        for c in text.chars() {
+            // SAFETY: posting to a window of another process of this user;
+            // plain values.
+            unsafe { PostMessageW(Some(h), WM_CHAR, WPARAM(c as usize), LPARAM(1)) }
+                .map_err(|e| e.to_string())?;
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        done.push(format!("typed \"{text}\""));
+        std::thread::sleep(Duration::from_millis(1500));
+        let after = window_pixels(sysd_pid);
+        done.push(match (before, after) {
+            (Some(b), Some(a)) if a != b => {
+                let changed = a
+                    .chunks(4)
+                    .zip(b.chunks(4))
+                    .filter(|(x, y)| x[..3] != y[..3])
+                    .count();
+                format!(
+                    "the window's content changed ({changed} of {} pixels)",
+                    a.len() / 4
+                )
+            }
+            (Some(_), Some(_)) => "the window's content did not change".into(),
+            _ => "the window's content could not be captured".into(),
+        });
+        Ok(done.join(", "))
+    }
+    /// The interacted step: the input was delivered and the app is still
+    /// alive; whether it drew again after the input is in the detail
+    /// (sysd's task_frames).
+    fn record_interaction(
+        r: &mut AppResult,
+        o: &Observation,
+        i: Option<&(i64, std::result::Result<String, String>)>,
+    ) {
+        match i {
+            None => {
+                if r.step("interacted").is_none() || r.reached("first_frame") {
+                    r.set(
+                        "interacted",
+                        Status::NotReached,
+                        "the app ended or drew no frame before the input",
+                    );
+                }
+            }
+            Some((_, Err(e))) => r.set("interacted", Status::Failed, e.clone()),
+            Some((at, Ok(what))) => {
+                let ended = o.exited.is_some() || o.crashed.is_some() || o.java_crash.is_some();
+                let _ = at;
+                let detail = format!(
+                    "{what}; {}",
+                    if ended {
+                        "the app ended after the input"
+                    } else {
+                        "the app is still running"
+                    }
+                );
+                let status = if ended {
+                    Status::Failed
+                } else {
+                    Status::Reached
+                };
+                if ended {
+                    r.fail("interacted", "exit", detail.clone());
+                }
+                r.set("interacted", status, detail);
+            }
+        }
+    }
     fn describe(r: Result<Response>) -> String {
         match r {
             Ok(Response::Error { code, message }) => format!("{code:?}: {message}"),
