@@ -2297,6 +2297,32 @@ mod imp {
         for f in ["andruna-sysd.exe", "andruna-app.exe"] {
             copy_if_changed(&bin.join(f), &dst.join(f))?;
         }
+        // andruna-app links WebView2Loader.dll (ADR 0116) on the gnullvm
+        // target; webview2-com-sys's build leaves it in its out directory.
+        let loader_arch = if o.arch.name() == "arm64" {
+            "arm64"
+        } else {
+            "x64"
+        };
+        if let Ok(dirs) = std::fs::read_dir(bin.join("build")) {
+            let loader = dirs
+                .flatten()
+                .filter(|d| {
+                    d.file_name()
+                        .to_string_lossy()
+                        .starts_with("webview2-com-sys-")
+                })
+                .map(|d| {
+                    d.path()
+                        .join("out")
+                        .join(loader_arch)
+                        .join("WebView2Loader.dll")
+                })
+                .find(|p| p.is_file());
+            if let Some(l) = loader {
+                copy_if_changed(&l, &dst.join("WebView2Loader.dll"))?;
+            }
+        }
         copy_tree(&art, &dst.join("art"))?;
         // The framework's pieces where an install has them (ADR 0067, ADR
         // 0076): andruna-elf beside sysd (servicemanager runs under it),

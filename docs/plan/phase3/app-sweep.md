@@ -537,8 +537,9 @@ files. They are left out under the list's rule.
 The run:
 - **Settings:** `cargo xtask app-sweep --stage interact --survive 8
   --timeout 90` on x64, on the same PC as the earlier runs.
-- **Guest stages:** all from the farm run of this branch: framework run
-  46788276645, art run 46789909877. Only andruna-services.jar was built
+- **Guest stages:** all from the farm run of this branch after merging
+  main 18fa831 (WebView2, audio on WASAPI, arm64 translation): framework
+  run 46797216997, art run 46801220934. Only andruna-services.jar was built
   locally (`guest-dev services`).
 - **Input:** Windows did not let the harness bring the task windows to
   the front (the desktop was in use), so the interact stage only typed.
@@ -548,13 +549,13 @@ The run:
 | Editor | yes | yes | yes | yes | | |
 | Notally | yes | yes | yes | yes | | |
 | ArityCalc | yes | yes | yes | yes | | |
-| Flowit | yes | yes | yes | yes | | |
+| Flowit | yes | yes | yes | no | SIGSEGV in the host about 1.7 s after start, right after the GLSurfaceView's first redraw (new since main 18fa831; it passed on 2498431) | SurfaceView and child surfaces (ADR 0120) |
 | 2048 | yes | yes | yes | yes | | |
 | AnDraw | yes | yes | yes | yes | | |
 | Pocket Paint | yes | yes | yes | yes | | |
 | Activity Launcher | yes | yes | yes | yes | | |
 | Coffee | yes | yes | yes | yes | | |
-| Diary | yes | no | no | no | no WebView | WebView2 (`p6-webview2`) |
+| Diary | yes | yes | yes | yes | | |
 | FOSDEM Companion | yes | yes | yes | yes | | |
 | Currency | yes | yes | yes | yes | | |
 | Giant Stopwatch | yes | yes | yes | yes | | |
@@ -595,14 +596,19 @@ The run:
 | Open Camera | yes | no | no | no | `Camera._getNumberOfCameras` native | camera (later phase) |
 | Dicer (PFA) | yes | yes | yes | yes | | |
 
-**Result: all 49 apps install. 41 reach onResume, draw a first frame,
-run 8 s and survive the typed input.**
+**Result: all 49 apps install. 42 reach onResume and draw a first frame;
+41 run 8 s and survive the typed input.**
 - New apps: 28 of the 35.
-- Earlier apps: 13 of the 14; Diary needs a WebView.
-- Start to first frame (from StartPackage): median 3.8 s, from 1.5 to
-  8.6 s. The first app's figure includes the system server's start.
-- Three apps visibly changed after the typing: FOSDEM Companion, AnyMemo
-  and Track Work Time.
+- Earlier apps: 13 of the 14. Diary now runs with WebView2; Flowit
+  crashes after its first frame (above).
+- Start to first frame (from StartPackage): median 1.7 s, from 1.0 to
+  5.1 s. The first app's figure includes the system server's start.
+- FOSDEM Companion visibly changed after the typing.
+- The harness now copies WebView2Loader.dll beside andruna-app (the
+  gnullvm andruna-app imports it since the WebView2 merge; without it
+  the system server ended with STATUS_DLL_NOT_FOUND at every start).
+- The run before the merge of main 18fa831 (branch at c29dd41) had the
+  same results except Diary (no WebView) and Flowit (survived).
 - Metro's crash is reported as "ended by signal 9". The app's own crash
   handler kills its process after the MediaStore error, so this is not a
   native fault.
@@ -628,15 +634,17 @@ Its blockers that took less than a day were fixed (ADR 0125):
 
 | Blocker | Apps | Owner |
 | --- | --- | --- |
-| WebView | Diary, Metro | WebView2 track (`p6-webview2`) |
-| `wifi` service and framework-wifi | WiFiAnalyzer, openHAB | connectivity (framework build, then the service) |
+| SIGSEGV after a GLSurfaceView's first redraw | Flowit | SurfaceView and child surfaces (ADR 0120), regression since main 18fa831 |
+| `wifi` service and framework-wifi | WiFiAnalyzer, openHAB | `p5-wifi` (WifiService) |
 | `role` service (RoleManager) | Olauncher | system server; the default-app roles need a decision |
-| MediaProvider classes (`MediaStore.Audio`) | Metro | framework build (the MediaProvider module's framework part) |
+| MediaProvider classes (`MediaStore.Audio`) | Metro | framework build (the MediaProvider module's framework part); its crash handler then kills the process |
 | Location from Windows | Smart EggTimer | location (Windows location API with its consent prompt) |
 | Camera natives | Open Camera | camera (later phase) |
 | coil disk cache size 0 at start | LibreTube | not diagnosed; next step: log what LibreTube reads for the size (StatFs or its preferences) |
 
 Not exercised in this run:
+- The power and thermal services of `p5-power` (ADR 0123), which replace
+  this branch's interim ones when it merges.
 - Taps and strokes: Windows kept the task windows behind the desktop
   in use. Interaction runs 1 and 2 show that these paths work.
 - arm64.
