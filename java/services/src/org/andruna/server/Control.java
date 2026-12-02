@@ -83,6 +83,26 @@ public final class Control {
 
     private PowerSpec mPower;
 
+    /** The PC's Wi-Fi adapter (sysd's {@code wifi} line, ADR 0124). */
+    public static final class WifiSpec {
+        /** {@code absent}, {@code disconnected} or {@code connected}. */
+        public final String link;
+        /** The connected adapter's IPv4 address, or null. */
+        public final String ipv4;
+
+        public WifiSpec(String link, String ipv4) {
+            this.link = link;
+            this.ipv4 = ipv4;
+        }
+    }
+
+    private WifiSpec mWifi;
+
+    /** The Wi-Fi adapter sysd reported, or null before its line. */
+    public synchronized WifiSpec wifi() {
+        return mWifi;
+    }
+
     /** The power state sysd reported, or null before its line. */
     public synchronized PowerSpec power() {
         return mPower;
@@ -270,6 +290,12 @@ public final class Control {
                     }
                     mNetwork = new NetworkSpec(w[1], w[2].equals("metered"),
                             w[3].equals("roaming"), w[4]);
+                    return true;
+                case "wifi":
+                    if (w.length != 3) {
+                        return false;
+                    }
+                    mWifi = new WifiSpec(w[1], w[2].equals("-") ? null : w[2]);
                     return true;
                 case "power":
                     if (w.length != 4) {
