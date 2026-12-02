@@ -17,7 +17,7 @@ import org.andruna.server.gen.UnsupportedIUsageStatsManager;
 import java.util.List;
 
 /**
- * {@code usagestats} (ADR 0138): Andruna records no app usage, so every
+ * {@code usagestats} (ADR 0139): Andruna records no app usage, so every
  * query is empty, as Android answers an app without
  * {@code PACKAGE_USAGE_STATS} (which a user grants in settings, and Andruna
  * offers no such settings): no usage, event, configuration or event

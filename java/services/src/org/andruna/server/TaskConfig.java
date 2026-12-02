@@ -109,7 +109,7 @@ public final class TaskConfig {
 
     /**
      * The {@code uiMode} of the last task configuration sysd sent: its night
-     * bits follow Windows' app theme (the {@code uimode} service, ADR 0138).
+     * bits follow Windows' app theme (the {@code uimode} service, ADR 0139).
      */
     static int lastUiMode() {
         return sLastUiMode;

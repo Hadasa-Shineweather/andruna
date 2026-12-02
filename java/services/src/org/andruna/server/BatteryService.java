@@ -13,7 +13,7 @@ import org.andruna.server.gen.UnsupportedIBatteryPropertiesRegistrar;
 import org.andruna.server.gen.UnsupportedIBatteryStats;
 
 /**
- * The battery (ADR 0138): {@code batteryproperties} and {@code batterystats},
+ * The battery (ADR 0139): {@code batteryproperties} and {@code batterystats},
  * which BatteryManager needs to exist, and the sticky
  * {@code ACTION_BATTERY_CHANGED} intent, all from sysd's {@code power} line
  * (Windows' power status, ADR 0123).

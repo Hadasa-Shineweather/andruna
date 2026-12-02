@@ -1,4 +1,4 @@
-//! The system services apps ask for by name (ADR 0138), end to end from
+//! The system services apps ask for by name (ADR 0139), end to end from
 //! an app (`tests/services-app`): each manager is non-null and answers as
 //! a PC without the hardware where that applies (no vibrator, sensors,
 //! cameras or telephony), and with the PC's own state where Andruna has
@@ -150,9 +150,53 @@ fn every_service_apps_ask_for_by_name_answers() {
     for l in &r {
         println!("  {l}");
     }
-    for l in &r {
-        assert!(!l.ends_with(" null") && !l.contains(" threw "), "{l}");
+    let line = |name: &str| -> &str {
+        r.iter()
+            .find(|l| l.starts_with(&format!("{name} ")))
+            .unwrap_or_else(|| panic!("no {name} in {r:?}"))
+    };
+    for want in [
+        "accessibility enabled=false touch=false services=0 listener=true",
+        "layout_inflater ok=true",
+        "locale system=set app_before=[] app_after=[he-IL]",
+        "print jobs=0",
+        "sensor sensors=0 accelerometer=false",
+        "vibrator has=false",
+        "vibrator_manager ids=0 default=false",
+        "keyguard locked=false secure=false",
+        // PHONE_TYPE_NONE, SIM_STATE_ABSENT.
+        "phone type=0 sim=1 operator=[] country=[]",
+        "captioning enabled=false scale=1.0",
+        // Its AIDL is not in the framework sources: the manager stays null
+        // (quality debt), which media libraries check for.
+        "media_metrics null",
+        "camera cameras=0",
+        // STATUS_FAILED, ERROR_UNKNOWN.
+        "download enqueued=true status=16/1000",
+        // The default route only.
+        "media_router routes=1",
+        "role home_available=false browser_held=false",
+        "storage volumes=1 primary=removed",
+        "usagestats stats=0 inactive=false",
+    ] {
+        assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
     }
+    // UI_MODE_TYPE_NORMAL; MODE_NIGHT_YES (2) exactly when the
+    // configuration is night (Windows' dark app theme).
+    let ui = line("uimode");
+    assert!(ui.starts_with("uimode type=1 night="), "{ui}");
+    assert_eq!(
+        ui.contains("night=2"),
+        ui.ends_with("config_night=true"),
+        "{ui}"
+    );
+    // The PC's battery (sysd's power line), or none on AC.
+    let battery = line("batterymanager");
+    assert!(battery.contains("sticky=true"), "{battery}");
+    assert!(
+        battery.contains("present=true") || battery.contains("level=100 scale=100 present=false"),
+        "{battery}"
+    );
 
     supervisor.shutdown();
     drop(_inputd);

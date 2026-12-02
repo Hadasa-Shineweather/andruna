@@ -52,7 +52,7 @@ import java.util.concurrent.Executors;
  * </ul>
  *
  * <p>Sticky broadcasts: only {@code ACTION_BATTERY_CHANGED}, the
- * battery's current state (ADR 0138), which registerReceiver returns for a
+ * battery's current state (ADR 0139), which registerReceiver returns for a
  * filter that names it (with no receiver too); others are not kept.
  * Not kept either: protected broadcast actions (an app may send a system action),
  * the background and foreground queues, delivery groups and the broadcast

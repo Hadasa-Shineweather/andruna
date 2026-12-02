@@ -12,7 +12,7 @@ import org.andruna.server.gen.UnsupportedIUiModeManager;
 import java.util.List;
 
 /**
- * {@code uimode} (ADR 0138): a PC is a normal device (not a car, desk dock,
+ * {@code uimode} (ADR 0139): a PC is a normal device (not a car, desk dock,
  * TV, watch or VR headset), and its night mode follows Windows' app theme,
  * which sysd reads for each task window's configuration (the night bits of
  * its {@code uiMode}). Apps cannot change the system's night mode (Windows

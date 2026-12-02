@@ -33,7 +33,7 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 /**
- * The download manager's provider ({@code downloads}, ADR 0138), which
+ * The download manager's provider ({@code downloads}, ADR 0139), which
  * DownloadManager writes requests to and queries. Andruna has no download
  * service yet: a request is recorded and fails at once, honestly, with
  * Android's "unknown error" status ({@code STATUS_FAILED},

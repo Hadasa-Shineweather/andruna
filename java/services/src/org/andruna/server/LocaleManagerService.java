@@ -13,7 +13,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * {@code locale} (ADR 0138): the system locales are Windows' languages (the
+ * {@code locale} (ADR 0139): the system locales are Windows' languages (the
  * system server's default locale list, which sysd sets from Windows'
  * preferred languages); an app's own locales ({@code
  * LocaleManager.setApplicationLocales}, the per-app language of Android 13)

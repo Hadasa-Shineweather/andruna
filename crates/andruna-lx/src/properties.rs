@@ -80,7 +80,7 @@ pub fn defaults() -> Vec<(String, String)> {
         // sub-feature itself (Android's VENDOR_API_2024_Q2 and later):
         // TelephonyManager then reads the declared features (none: no
         // telephony on a PC) rather than the framework's legacy
-        // voice- and data-capable resources (ADR 0138).
+        // voice- and data-capable resources (ADR 0139).
         ("ro.vendor.api_level", "202604"),
     ]
     .iter()

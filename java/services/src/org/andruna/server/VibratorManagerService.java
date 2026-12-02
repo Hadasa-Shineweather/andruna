@@ -11,7 +11,7 @@ import android.os.VibratorInfo;
 import org.andruna.server.gen.UnsupportedIVibratorManagerService;
 
 /**
- * {@code vibrator_manager} (ADR 0138): a device without a vibrator. There
+ * {@code vibrator_manager} (ADR 0139): a device without a vibrator. There
  * are no vibrator ids, no capabilities and no vibrator info, so
  * {@code Vibrator.hasVibrator()} is false; vibrations and haptic feedback
  * are accepted and do nothing, as on a device without a vibrator.

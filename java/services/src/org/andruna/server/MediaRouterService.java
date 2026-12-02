@@ -9,7 +9,7 @@ import android.os.RemoteException;
 import org.andruna.server.gen.UnsupportedIMediaRouterService;
 
 /**
- * {@code media_router} (ADR 0138): a device with no remote routes (no
+ * {@code media_router} (ADR 0139): a device with no remote routes (no
  * Chromecast, no Wi-Fi displays, no Bluetooth audio routes reported here):
  * MediaRouter has its default route, the PC's own audio and display, and
  * nothing to discover. Clients register; their state has no routes;

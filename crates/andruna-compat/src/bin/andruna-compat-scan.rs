@@ -28,7 +28,7 @@ fn usage() -> ! {
 /// has: the app's own code (SystemServiceRegistry) builds them over the
 /// binder services listed (none: over settings or the app's own state).
 /// Such a name is served when those binder services are registered
-/// (ADR 0138).
+/// (ADR 0139).
 const CLIENT_SIDE: &[(&str, &[&str])] = &[
     ("layout_inflater", &[]),
     // Captioning reads the secure settings.

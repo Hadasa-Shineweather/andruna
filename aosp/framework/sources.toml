@@ -122,7 +122,7 @@ services = ["BLUETOOTH_SERVICE"]
 [[source]]
 project = "packages/modules/Permission"
 commit = "1093eca7407576c72e51b1a88550ee0667a6e5dc"
-purpose = "android.app.role, android.permission, android.safetycenter (framework-permission, framework-permission-s), their own jars on Android's boot class path: compiled into framework.jar when referenced, since apps that name RoleManager otherwise end with NoClassDefFoundError. Its role AIDL (IRoleManager, IOnRoleHoldersChangedListener, IRoleController). Of its initializers' registrations only ROLE_SERVICE's is kept: the role service runs with no role holders (ADR 0138)"
+purpose = "android.app.role, android.permission, android.safetycenter (framework-permission, framework-permission-s), their own jars on Android's boot class path: compiled into framework.jar when referenced, since apps that name RoleManager otherwise end with NoClassDefFoundError. Its role AIDL (IRoleManager, IOnRoleHoldersChangedListener, IRoleController). Of its initializers' registrations only ROLE_SERVICE's is kept: the role service runs with no role holders (ADR 0139)"
 jar = "framework"
 implicit = ["framework/java", "framework-s/java"]
 aidl_files = [
@@ -397,7 +397,7 @@ device_protos = { dir = "tools/aconfig/aconfig_device_paths", template = "src/De
 [[source]]
 project = "frameworks/av"
 commit = "475269ec44acec82792be6b01fb8e16357d4d2c8"
-purpose = "libcamera_client_aidl and libcamera_client_framework_aidl, source filegroups of the framework: ICameraService and the camera2 parcelable declarations, without which CameraManager's CameraManagerGlobal is not built (CameraManager.getCameraIdList then threw). No camera service runs, so the camera list is empty, as on a device without cameras (ADR 0138)"
+purpose = "libcamera_client_aidl and libcamera_client_framework_aidl, source filegroups of the framework: ICameraService and the camera2 parcelable declarations, without which CameraManager's CameraManagerGlobal is not built (CameraManager.getCameraIdList then threw). No camera service runs, so the camera list is empty, as on a device without cameras (ADR 0139)"
 jar = "framework"
 aidl_files = [
   { dir = "camera/aidl", files = ["android/hardware/**/*.aidl"] },

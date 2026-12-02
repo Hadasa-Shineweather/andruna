@@ -54,7 +54,7 @@ public final class SystemServer {
         s.put(StatusBarService.NAME, new StatusBarService());
         s.put(TrustService.NAME, new TrustService());
         s.put(MediaSessionService.NAME, new MediaSessionService(control));
-        // The services apps ask for by name (ADR 0138).
+        // The services apps ask for by name (ADR 0139).
         s.put(UiModeManagerService.NAME, new UiModeManagerService());
         LocaleManagerService locales = new LocaleManagerService(control);
         control.addPackageListener(locales::forgetPackage);

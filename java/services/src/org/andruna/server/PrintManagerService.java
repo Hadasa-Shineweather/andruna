@@ -18,7 +18,7 @@ import org.andruna.server.gen.UnsupportedIPrintManager;
 import java.util.List;
 
 /**
- * {@code print} (ADR 0138): Android's print manager with no print service
+ * {@code print} (ADR 0139): Android's print manager with no print service
  * installed. There are no print jobs and no print services; listeners are
  * accepted. A print request ({@code PrintManager.print}) needs the print
  * spooler's activity, which a device without print services does not have:

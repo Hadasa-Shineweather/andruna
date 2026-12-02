@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * {@code role} (ADR 0138, the maintainer's decision: no role holders).
+ * {@code role} (ADR 0139, the maintainer's decision: no role holders).
  * Android's roles (home, browser, dialer, SMS, assistant...) are held by
  * apps the user picks in the permission controller; Andruna has none, and
  * Windows keeps its own defaults. So no role is available, none is held,

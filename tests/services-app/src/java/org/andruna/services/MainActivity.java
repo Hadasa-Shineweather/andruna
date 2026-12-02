@@ -32,7 +32,7 @@ import android.view.accessibility.CaptioningManager;
 
 /**
  * Asks for every system service that apps ask for by name (the services
- * of ADR 0138) and makes the calls apps make right after: each result is
+ * of ADR 0139) and makes the calls apps make right after: each result is
  * logged as a warning ("services: <name> ..."), which sysd's log keeps;
  * crates/andruna-sysd/tests/system_services.rs reads them. A manager that
  * is null is reported "null"; an exception is reported with its class.
@@ -143,7 +143,18 @@ public class MainActivity extends Activity {
         probe(Context.CAMERA_SERVICE, o -> "cameras=" + ((CameraManager) o).getCameraIdList().length);
         probe(Context.DOWNLOAD_SERVICE, o -> {
             DownloadManager m = (DownloadManager) o;
-            return "query=" + (m.query(new DownloadManager.Query()) != null);
+            long id = m.enqueue(new DownloadManager.Request(
+                    android.net.Uri.parse("https://example.org/file.txt")));
+            android.database.Cursor c = m.query(new DownloadManager.Query().setFilterById(id));
+            String status = "none";
+            if (c != null && c.moveToFirst()) {
+                status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) + "/"
+                        + c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON));
+            }
+            if (c != null) {
+                c.close();
+            }
+            return "enqueued=" + (id > 0) + " status=" + status;
         });
         probe(Context.MEDIA_ROUTER_SERVICE, o -> {
             MediaRouter m = (MediaRouter) o;

@@ -195,7 +195,7 @@ public final class DisplayManagerService extends UnsupportedIDisplayManager
     }
 
     /**
-     * No Wi-Fi display support (MediaRouter reads it at start, ADR 0138):
+     * No Wi-Fi display support (MediaRouter reads it at start, ADR 0139):
      * the feature is unavailable and there are no displays.
      */
     @Override

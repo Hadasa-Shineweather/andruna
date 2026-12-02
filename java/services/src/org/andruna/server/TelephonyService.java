@@ -9,7 +9,7 @@ import com.android.internal.telephony.ITelephony;
 import org.andruna.server.gen.UnsupportedITelephony;
 
 /**
- * {@code phone} (ADR 0138): a device without telephony. TelephonyManager
+ * {@code phone} (ADR 0139): a device without telephony. TelephonyManager
  * exists on every device; what it reports comes from this service and the
  * declared features: no {@code android.hardware.telephony*} feature is
  * declared (so the phone type is NONE and the device is neither voice,

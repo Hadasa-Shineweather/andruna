@@ -17,7 +17,7 @@ import org.andruna.server.gen.UnsupportedIAccessibilityManager;
 import java.util.List;
 
 /**
- * {@code accessibility} (ADR 0138): Android's accessibility manager with no
+ * {@code accessibility} (ADR 0139): Android's accessibility manager with no
  * accessibility service installed or enabled. Windows' own assistive
  * technology (Narrator, screen readers) works with Windows' accessibility
  * interfaces, which Andruna does not bridge yet; to apps, accessibility is
