@@ -58,10 +58,22 @@ output needs no capability and no broker.
   Device ids are a hash of the Windows endpoint id, the same in every
   process; kinds come from the endpoint's form factor and bus.
 - **Decoding.** SoundPool's sounds, MediaPlayer's and OpenSL ES file
-  players' audio files are decoded whole on the host with Media Foundation
-  (WAV, MP3, AAC, FLAC; Ogg where Windows has the decoder). The component
-  spec routes MediaPlayer through MediaCodec; until MediaCodec exists this
-  is the audio-only path, recorded in the quality debt.
+  players' audio files are decoded whole on the host with Media Foundation.
+  The component spec routes MediaPlayer through MediaCodec; until
+  MediaCodec exists this is the audio-only path, recorded in the quality
+  debt. Measured (`crates/andruna-media/tests/decode.rs`, and an MP3 asset
+  on a SoundPool in the test app): WAV, MP3, AAC (ADTS and MP4) and FLAC
+  decode. Ogg Vorbis and Ogg Opus do not, although the test machine has
+  Windows' Web Media Extensions installed: their byte stream handlers are
+  registered for packaged apps only, and Andruna's processes have no
+  package identity (no `.ogg`/`audio/ogg` handler in the system's Media
+  Foundation registry). A recognized format without a decoder fails
+  honestly: SoundPool's load status `-EOPNOTSUPP`, MediaPlayer's prepare
+  IOException (`MEDIA_ERROR_UNSUPPORTED` for prepareAsync), OpenSL ES
+  `SL_RESULT_CONTENT_UNSUPPORTED`. Ogg is common in Android games; the
+  options are a permissively licensed Vorbis and Opus decoder of
+  Andruna's own (a new dependency: an ADR) or package identity (see
+  below).
 - **The volume mixer.** All streams of a process share Windows' default
   session; sysd passes the app's label and icon, so the mixer shows one
   entry per app under its name.

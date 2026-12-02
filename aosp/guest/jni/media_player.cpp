@@ -9,8 +9,10 @@
 //   prepare,           the file is decoded on the host with Media
 //   prepareAsync       Foundation (WAV, MP3, AAC, FLAC, Ogg where Windows
 //                      has the decoder); MEDIA_PREPARED is posted, as
-//                      Android does for both; data no decoder takes fails
-//                      (IOException, or MEDIA_ERROR for prepareAsync)
+//                      Android does for both; a format without a decoder
+//                      fails with IOException (prepare) or MEDIA_ERROR
+//                      MEDIA_ERROR_UNSUPPORTED (prepareAsync), data that is
+//                      not sound with MEDIA_ERROR_MALFORMED
 //   start, pause,      a thread writes the decoded sound to a host output
 //   stop, seekTo       stream; MEDIA_PLAYBACK_COMPLETE at the end unless
 //                      looping, MEDIA_SEEK_COMPLETE after a seek
@@ -31,6 +33,7 @@
 #include <nativehelper/jni_macros.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -55,6 +58,7 @@ constexpr jint MEDIA_SEEK_COMPLETE = 4;
 constexpr jint MEDIA_ERROR = 100;
 constexpr jint MEDIA_ERROR_UNKNOWN = 1;
 constexpr jint MEDIA_ERROR_UNSUPPORTED = -1010;
+constexpr jint MEDIA_ERROR_MALFORMED = -1007;
 // The longest sound decoded: 20 minutes at 48 kHz stereo (about 460 MB
 // would be too much; 16-bit stereo is 11.5 MB a minute).
 constexpr uint64_t kMaxFrames = 48000ull * 60 * 20;
@@ -231,7 +235,8 @@ void* prepareMain(void* arg) {
     if (r == 0) {
         postAttached(p, MEDIA_PREPARED, 0, 0);
     } else {
-        postAttached(p, MEDIA_ERROR, MEDIA_ERROR_UNKNOWN, MEDIA_ERROR_UNSUPPORTED);
+        postAttached(p, MEDIA_ERROR, MEDIA_ERROR_UNKNOWN,
+                     r == -EOPNOTSUPP ? MEDIA_ERROR_UNSUPPORTED : MEDIA_ERROR_MALFORMED);
     }
     return nullptr;
 }
@@ -362,7 +367,15 @@ jint prepare(JNIEnv* env, jobject thiz, jobject) {
             r = decodeLocked(p);
         }
     }
-    if (r != 0) return r;  // MediaPlayer throws IOException
+    if (r != 0) {
+        // As Android's prepare: IOException with the status.
+        char msg[96];
+        snprintf(msg, sizeof msg, "Prepare failed.: status=0x%X (%s)", unsigned(r),
+                 r == -EOPNOTSUPP ? "no decoder for this format on this Windows"
+                                  : "not a supported sound file");
+        jniThrowException(env, "java/io/IOException", msg);
+        return r;
+    }
     post(env, p, MEDIA_PREPARED, 0, 0);
     return 0;
 }
