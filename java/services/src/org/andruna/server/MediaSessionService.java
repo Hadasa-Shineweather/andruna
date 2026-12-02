@@ -45,9 +45,14 @@ import java.util.List;
  * (play, pause, seek, custom actions, commands, media buttons) reach the
  * session's callback. Nothing outside the app sees the sessions:
  * {@code getSessions} and the active-session listeners answer the
- * caller's own sessions only, a session's controller answers only its own
- * app, and no media keys or Windows media controls reach a session yet
- * (docs/plan/quality-debt.md).
+ * caller's own sessions only and a session's controller answers only its
+ * own app.
+ *
+ * <p>Windows' media transport controls show each app's playing session
+ * (ADR 0133, {@link MediaControls}): the session that last reported itself
+ * active with a playback state. Windows' buttons and media keys come back
+ * as media button events to that session's callback (a key down and up,
+ * from the system), as Android's media key dispatch delivers them.
  *
  * <p>Implemented: createSession, getSessions, addSessionsListener,
  * removeSessionsListener, isGlobalPriorityActive, and ISession and
@@ -60,10 +65,78 @@ public final class MediaSessionService extends UnsupportedISessionManager {
     private final Control mControl;
     private final Coverage mCoverage;
     private final List<Session> mSessions = new ArrayList<>();
+    private final MediaControls mMedia = new MediaControls();
+    /** The session each package shows in Windows' media controls. */
+    private final java.util.Map<String, Session> mShown = new java.util.HashMap<>();
 
     public MediaSessionService(Control control) {
         mControl = control;
         mCoverage = new Coverage(NAME, getClass(), ISessionManager.Stub.class);
+        Control.setMediaButtonHandler(this::mediaButton);
+    }
+
+    /**
+     * Shows {@code s} in Windows' media controls when it is active with a
+     * playback state, or takes it away when it was shown and is not.
+     */
+    private void publish(Session s) {
+        PlaybackState state;
+        MediaMetadata metadata;
+        boolean show;
+        synchronized (s) {
+            state = s.mState;
+            metadata = s.mMetadata;
+            show = s.mActive && !s.mDestroyed && state != null
+                    && state.getState() != PlaybackState.STATE_NONE;
+        }
+        synchronized (mShown) {
+            if (show) {
+                mShown.put(s.mPackage, s);
+            } else if (mShown.get(s.mPackage) == s) {
+                mShown.remove(s.mPackage);
+            } else {
+                return;
+            }
+        }
+        if (!show) {
+            mMedia.end(s.mPackage);
+            return;
+        }
+        try {
+            mMedia.show(s.mPackage, state, metadata);
+        } catch (RuntimeException | LinkageError e) {
+            // Metadata this process cannot read (a bitmap without the
+            // graphics natives): the state alone.
+            Slog.w(TAG, "metadata of " + s.mPackage + " not shown: " + e);
+            mMedia.show(s.mPackage, state, null);
+        }
+    }
+
+    /**
+     * A Windows media button for {@code pkg}'s shown session: the key down
+     * and up reach its callback as a media button intent from the system.
+     */
+    private void mediaButton(String pkg, int keyCode) {
+        Session s;
+        synchronized (mShown) {
+            s = mShown.get(pkg);
+        }
+        if (s == null) {
+            Slog.i(TAG, "media button " + keyCode + " for " + pkg + ": no session shown");
+            return;
+        }
+        long now = android.os.SystemClock.uptimeMillis();
+        for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+            KeyEvent e = new KeyEvent(now, now, action, keyCode, 0);
+            Intent i = new Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(Intent.EXTRA_KEY_EVENT, e);
+            try {
+                s.mCallback.onMediaButton("android", android.os.Process.myPid(),
+                        android.os.Process.SYSTEM_UID, i, 0, null);
+            } catch (RemoteException ex) {
+                Slog.w(TAG, "the session of " + pkg + " is gone: " + ex);
+                return;
+            }
+        }
     }
 
     public Coverage coverage() {
@@ -229,12 +302,14 @@ public final class MediaSessionService extends UnsupportedISessionManager {
             synchronized (this) {
                 mActive = active;
             }
+            publish(this);
         }
 
         @Override
         public void setMediaButtonReceiver(PendingIntent pi) {
             checkOwner(mUid);
-            // No media buttons reach sessions yet.
+            // Media buttons go to the shown session's callback; a receiver
+            // for a session that is not running is not used.
         }
 
         @Override
@@ -263,6 +338,7 @@ public final class MediaSessionService extends UnsupportedISessionManager {
                 mControllers.clear();
             }
             removed(this);
+            publish(this);
         }
 
         @Override
@@ -272,6 +348,7 @@ public final class MediaSessionService extends UnsupportedISessionManager {
                 mMetadata = metadata;
             }
             notifyControllers(c -> c.onMetadataChanged(metadata));
+            publish(this);
         }
 
         @Override
@@ -281,6 +358,7 @@ public final class MediaSessionService extends UnsupportedISessionManager {
                 mState = state;
             }
             notifyControllers(c -> c.onPlaybackStateChanged(state));
+            publish(this);
         }
 
         @Override
