@@ -217,6 +217,7 @@ impl Binder {
             .args(args)
             .env(PIPE_ENV, self.pipe_name())
             .stdin(Stdio::null());
+        crate::sys::no_console_window(&mut cmd);
         cmd
     }
 

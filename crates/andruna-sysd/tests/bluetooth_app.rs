@@ -209,6 +209,17 @@ fn the_app_uses_the_pcs_bluetooth_after_asking() {
     let log_file = root.join("sysd.log");
 
     let seen = run(&sup, &log_file, choice::ALLOW);
+    // The PC's hardware features, as sysd measured them (ADR 0138).
+    let hw = andruna_sysd::features::detect();
+    assert_eq!(
+        find(&seen, "hardware "),
+        format!(
+            "hardware pc=true touchscreen={} faketouch=true microphone={} gps={} camera=false",
+            hw.touch_points > 0,
+            hw.microphone,
+            hw.gnss
+        )
+    );
     let Some(radio) = radio else {
         assert_eq!(
             find(&seen, "features "),

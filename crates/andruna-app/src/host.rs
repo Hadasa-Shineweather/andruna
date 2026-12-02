@@ -228,6 +228,9 @@ pub fn options_for(a: &Attach) -> Result<Options, String> {
     })
 }
 
+/// What a host prints when it has a console window (tests look for it).
+pub const CONSOLE_WINDOW_LINE: &str = "andruna-app: this host process has a console window";
+
 /// Registers the boot image view sysd mapped with lx.
 fn adopt_boot_image(b: &host::BootImage) -> Result<(), String> {
     let extents = b
@@ -240,8 +243,15 @@ fn adopt_boot_image(b: &host::BootImage) -> Result<(), String> {
             {
                 return Err(format!("invalid boot image path `{}`", x.path));
             }
+            // The ART root's `framework` directory (the framework's boot
+            // image extension) is `/system/framework`; the rest is the ART
+            // module's.
+            let path = match x.path.strip_prefix("framework/") {
+                Some(rest) => format!("{}/{rest}", crate::SYSTEM_FRAMEWORK),
+                None => format!("{ART_APEX}/{}", x.path),
+            };
             Ok(andruna_lx::image::Extent {
-                path: format!("{ART_APEX}/{}", x.path).into_bytes(),
+                path: path.into_bytes(),
                 offset: x.offset,
                 addr: x.addr as usize,
                 len: x.len as usize,
@@ -271,6 +281,11 @@ pub fn run() -> i32 {
         pid: std::process::id(),
         version: env!("CARGO_PKG_VERSION").into(),
     });
+    if andruna_lx::fs::stream::has_console_window() {
+        // sysd starts hosts without a console window; one here is a bug a
+        // user sees (and closing it ends the app).
+        eprintln!("{CONSOLE_WINDOW_LINE}");
+    }
     let attach = match host::recv_to_host(&mut from_sysd) {
         Ok(Some(ToHost::Attach(a))) => *a,
         Ok(Some(ToHost::Stop)) | Ok(None) => return 0,

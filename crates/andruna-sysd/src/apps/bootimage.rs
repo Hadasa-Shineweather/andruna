@@ -14,6 +14,13 @@
 //!
 //! The view file is rebuilt when an image file changes (its name carries a
 //! hash of the files' names, sizes and modification times).
+//!
+//! The framework's boot image extension (`framework\<isa>\boot-framework*.art`
+//! and its oat files, written at install) is part of the view when it lies
+//! after the primary image: ART maps it at a fixed address right after the
+//! primary image, inside what would otherwise be the tail of the view's
+//! last 64 KiB granule, so outside the view that mapping fails ("Out of
+//! memory") and every framework process runs without the extension.
 
 use std::fs;
 use std::io;
@@ -143,13 +150,14 @@ fn load_segments(path: &Path) -> io::Result<Vec<(u64, u64, u64)>> {
     Ok(out)
 }
 
-/// Reads the boot image in `<art_root>/javalib/<isa>` and computes where
-/// its file pages go. `None` when there is no boot image.
-pub fn layout(art_root: &Path) -> io::Result<Option<Layout>> {
-    let dir = art_root.join("javalib").join(ISA);
-    let entries = match fs::read_dir(&dir) {
+/// The `.art` images in `dir` with their headers, by `image_begin`; empty
+/// when the directory does not exist.
+type Image = (PathBuf, (u64, u64, u64, u64));
+
+fn images_in(dir: &Path) -> io::Result<Vec<Image>> {
+    let entries = match fs::read_dir(dir) {
         Ok(e) => e,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
         Err(e) => return Err(e),
     };
     let mut images = Vec::new();
@@ -160,23 +168,23 @@ pub fn layout(art_root: &Path) -> io::Result<Option<Layout>> {
             images.push((p, h));
         }
     }
-    if images.is_empty() {
-        return Ok(None);
-    }
     images.sort_by_key(|(_, h)| h.0);
+    Ok(images)
+}
+
+/// The extents of `images` (each `.art` and its oat file's loadable
+/// segments) and the end of the memory they take; `prefix` is their
+/// directory relative to the ART root.
+fn image_extents(images: &[Image], prefix: &str, start: u64) -> io::Result<(Vec<Extent>, u64)> {
     let rel = |p: &Path| -> String {
         format!(
-            "javalib/{ISA}/{}",
+            "{prefix}/{}",
             p.file_name().unwrap_or_default().to_string_lossy()
         )
     };
-    let base = images[0].1.0;
-    if base % GRANULARITY != 0 {
-        return Err(bad("the image base is not 64 KiB aligned"));
-    }
     let mut extents = Vec::new();
-    let mut end = base;
-    for (art, (begin, size, oat_begin, oat_end)) in &images {
+    let mut end = start;
+    for (art, (begin, size, oat_begin, oat_end)) in images {
         let art_len = round_up(fs::metadata(art)?.len(), PAGE);
         extents.push(Extent {
             rel: rel(art),
@@ -201,6 +209,33 @@ pub fn layout(art_root: &Path) -> io::Result<Option<Layout>> {
             });
         }
         end = end.max(*oat_end).max(begin + round_up(*size, IMAGE_ALIGN));
+    }
+    Ok((extents, end))
+}
+
+/// Reads the boot image in `<art_root>/javalib/<isa>`, and the framework's
+/// extension in `<art_root>/framework/<isa>` when it follows it, and
+/// computes where their file pages go. `None` when there is no boot image.
+pub fn layout(art_root: &Path) -> io::Result<Option<Layout>> {
+    let images = images_in(&art_root.join("javalib").join(ISA))?;
+    if images.is_empty() {
+        return Ok(None);
+    }
+    let base = images[0].1.0;
+    if base % GRANULARITY != 0 {
+        return Err(bad("the image base is not 64 KiB aligned"));
+    }
+    let (mut extents, mut end) = image_extents(&images, &format!("javalib/{ISA}"), base)?;
+    // The extension, when it is readable and starts where the primary
+    // image ends (a stale or broken one is left to ART, which then maps
+    // it, or not, outside the view as before).
+    let ext = images_in(&art_root.join("framework").join(ISA))
+        .ok()
+        .filter(|e| e.first().is_some_and(|(_, h)| h.0 >= end))
+        .and_then(|e| image_extents(&e, &format!("framework/{ISA}"), end).ok());
+    if let Some((more, ext_end)) = ext {
+        extents.extend(more);
+        end = end.max(ext_end);
     }
     extents.sort_by_key(|e| e.addr);
     for w in extents.windows(2) {
@@ -448,6 +483,84 @@ mod tests {
             format!("javalib/{ISA}/boot.oat")
         );
         drop(b);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The framework's extension, which ART maps right after the primary
+    /// image (not at a 64 KiB boundary), is inside the view.
+    #[test]
+    fn the_framework_extension_is_part_of_the_view() {
+        let root = std::env::temp_dir().join(format!("andruna-sysd-bi-ext-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("javalib").join(ISA);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("boot.art"),
+            art(0x6000_0000, 0x5100, 0x6001_0000, 0x6001_8000, 0x7000),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("boot.oat"),
+            elf_with_segments(&[(0, 0, 0x2000), (0x2000, 0x2000, 0x3100)], 0x5800),
+        )
+        .unwrap();
+        let primary = layout(&root).unwrap().unwrap();
+        let ext = root.join("framework").join(ISA);
+        fs::create_dir_all(&ext).unwrap();
+        // Starts at the primary image's end, 0x6001_8000.
+        fs::write(
+            ext.join("boot-framework.art"),
+            art(0x6001_8000, 0x2100, 0x6001_c000, 0x6002_9000, 0x3000),
+        )
+        .unwrap();
+        fs::write(
+            ext.join("boot-framework.oat"),
+            elf_with_segments(&[(0, 0, 0x1000), (0x1000, 0x1000, 0xc000)], 0xd000),
+        )
+        .unwrap();
+        let l = layout(&root).unwrap().unwrap();
+        assert_eq!(l.base, 0x6000_0000);
+        assert_eq!(l.size, 0x3_0000, "covers the extension's oat file");
+        let at: Vec<(String, u64, u64)> = l
+            .extents
+            .iter()
+            .map(|e| (e.rel.clone(), e.addr, e.len))
+            .collect();
+        assert_eq!(
+            &at[..3],
+            &primary
+                .extents
+                .iter()
+                .map(|e| (e.rel.clone(), e.addr, e.len))
+                .collect::<Vec<_>>()[..]
+        );
+        assert_eq!(
+            &at[3..],
+            &[
+                (
+                    format!("framework/{ISA}/boot-framework.art"),
+                    0x6001_8000,
+                    0x3000
+                ),
+                (
+                    format!("framework/{ISA}/boot-framework.oat"),
+                    0x6001_c000,
+                    0x1000
+                ),
+                (
+                    format!("framework/{ISA}/boot-framework.oat"),
+                    0x6001_d000,
+                    0xc000
+                ),
+            ]
+        );
+        // One that overlaps the primary image is left out.
+        fs::write(
+            ext.join("boot-framework.art"),
+            art(0x6001_0000, 0x2100, 0x6001_c000, 0x6002_9000, 0x3000),
+        )
+        .unwrap();
+        assert_eq!(layout(&root).unwrap().unwrap(), primary);
         let _ = fs::remove_dir_all(&root);
     }
 }

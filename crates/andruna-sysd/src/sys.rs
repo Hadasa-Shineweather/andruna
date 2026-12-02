@@ -51,6 +51,15 @@ fn to_io(e: windows::core::Error) -> io::Error {
     }
 }
 
+/// Starts `cmd` without a console window (`CREATE_NO_WINDOW`). sysd has no
+/// console, so a console program it starts would otherwise open a new,
+/// visible one, and a user closing it would end the program
+/// (`STATUS_CONTROL_C_EXIT`). Redirected standard streams still work.
+pub fn no_console_window(cmd: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0);
+}
+
 /// The current UTC time as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
 pub fn utc_timestamp() -> String {
     // SAFETY: no preconditions.

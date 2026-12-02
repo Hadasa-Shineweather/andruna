@@ -529,6 +529,12 @@ impl LocationService {
 
 /// Windows' Geolocator and the device list (the only Windows calls of
 /// this module).
+/// Whether Windows reports a satellite positioning (GNSS) device (the
+/// `android.hardware.location.gps` feature, ADR 0138).
+pub fn gnss_present() -> bool {
+    Source::gnss(&windows::WindowsSource)
+}
+
 mod windows {
     use std::time::Duration;
 
