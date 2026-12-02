@@ -37,12 +37,13 @@ public static class SysdWire
         public const ushort FocusWindow = 0x0004;
         public const ushort ListPackages = 0x0005;
 
-        // Package manager (0x0006..=0x000A).
+        // Package manager (0x0006..=0x000B).
         public const ushort InspectPackage = 0x0006;
         public const ushort InstallPackage = 0x0007;
         public const ushort UninstallPackage = 0x0008;
         public const ushort ListPackageInfo = 0x0009;
         public const ushort StartActivity = 0x000A;
+        public const ushort ClearPackageData = 0x000B;
 
         // Events and diagnostics (0x0010..=0x001F).
         public const ushort WaitEvents = 0x0010;
@@ -65,6 +66,7 @@ public static class SysdWire
         public const ushort Installed = 0x8007;
         public const ushort Uninstalled = 0x8008;
         public const ushort PackageInfos = 0x8009;
+        public const ushort DataCleared = 0x800B;
         public const ushort Events = 0x8010;
         public const ushort MissingFunctions = 0x8011;
         public const ushort Reported = 0x8012;
@@ -115,6 +117,10 @@ public static class SysdWire
             case Kind.UninstallPackage:
                 w.Str(request.Package ?? string.Empty);
                 w.U8(request.KeepData ? (byte)1 : (byte)0);
+                break;
+            case Kind.ClearPackageData:
+                w.Str(request.Package ?? string.Empty);
+                w.U8(request.CacheOnly ? (byte)1 : (byte)0);
                 break;
             case Kind.ListPackageInfo:
                 w.Str(request.Locale ?? string.Empty);
@@ -207,6 +213,7 @@ public static class SysdWire
                 CompileMessage: r.Str(),
                 Shortcuts: r.U32())),
             Kind.Uninstalled => new SysdResponse.Uninstalled(),
+            Kind.DataCleared => new SysdResponse.DataCleared(r.U64()),
             Kind.PackageInfos => new SysdResponse.PackageInfos(r.PackageInfos()),
             Kind.Events => new SysdResponse.Events(r.EventBatch()),
             Kind.MissingFunctions => new SysdResponse.MissingFunctions(new MissingFunctionReport(r.U64(), r.MissingFunctions())),
@@ -622,6 +629,9 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
 
     public bool KeepData { get; init; }
 
+    /// <summary>ClearPackageData: only the cache directories.</summary>
+    public bool CacheOnly { get; init; }
+
     public ulong Epoch { get; init; }
 
     public ulong After { get; init; }
@@ -656,6 +666,9 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
 
     public static SysdRequest UninstallPackage(string package, bool keepData) =>
         new(SysdWire.Kind.UninstallPackage, package) { KeepData = keepData };
+
+    public static SysdRequest ClearPackageData(string package, bool cacheOnly) =>
+        new(SysdWire.Kind.ClearPackageData, package) { CacheOnly = cacheOnly };
 
     public static SysdRequest ListPackageInfo(string locale) => new(SysdWire.Kind.ListPackageInfo) { Locale = locale };
 
@@ -708,6 +721,9 @@ public abstract record SysdResponse
     public sealed record Installed(InstallOutcome Value) : SysdResponse;
 
     public sealed record Uninstalled : SysdResponse;
+
+    /// <summary>ClearPackageData's answer: the bytes of the files deleted.</summary>
+    public sealed record DataCleared(ulong FreedBytes) : SysdResponse;
 
     public sealed record PackageInfos(IReadOnlyList<PackageInfo> Value) : SysdResponse
     {

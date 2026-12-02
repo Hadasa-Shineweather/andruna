@@ -28,6 +28,13 @@ public interface ISysdClient
     /// <summary>Removes a package (UninstallPackage, 0x0008).</summary>
     Task<SysdResult<bool>> UninstallPackageAsync(string package, bool keepData, CancellationToken ct = default);
 
+    /// <summary>
+    /// Clears a package's cache (<paramref name="cacheOnly"/>) or all of its
+    /// data (ClearPackageData, 0x000B; sysd stops the app first). The bytes
+    /// deleted.
+    /// </summary>
+    Task<SysdResult<ulong>> ClearPackageDataAsync(string package, bool cacheOnly, CancellationToken ct = default);
+
     /// <summary>The missing-function counters of a package (GetMissingFunctions, 0x0011).</summary>
     Task<SysdResult<MissingFunctionReport>> GetMissingFunctionsAsync(string package, CancellationToken ct = default);
 
@@ -162,6 +169,12 @@ public sealed class SysdClient : ISysdClient, IDialogClient, IDisposable
     {
         var r = await RequestAsync(SysdRequest.UninstallPackage(package, keepData), ct, InstallTimeout).ConfigureAwait(false);
         return r.Value is SysdResponse.Uninstalled ? SysdResult<bool>.Ok(true) : Unexpected<bool>(r);
+    }
+
+    public async Task<SysdResult<ulong>> ClearPackageDataAsync(string package, bool cacheOnly, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(SysdRequest.ClearPackageData(package, cacheOnly), ct, InstallTimeout).ConfigureAwait(false);
+        return r.Value is SysdResponse.DataCleared d ? SysdResult<ulong>.Ok(d.FreedBytes) : Unexpected<ulong>(r);
     }
 
     public async Task<SysdResult<MissingFunctionReport>> GetMissingFunctionsAsync(string package, CancellationToken ct = default)

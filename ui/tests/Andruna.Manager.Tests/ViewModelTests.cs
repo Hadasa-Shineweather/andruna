@@ -168,6 +168,9 @@ public class ServiceConnectionTests
         public Task<SysdResult<bool>> UninstallPackageAsync(string package, bool keepData, CancellationToken ct = default) =>
             (current() ?? Nothing).UninstallPackageAsync(package, keepData, ct);
 
+        public Task<SysdResult<ulong>> ClearPackageDataAsync(string package, bool cacheOnly, CancellationToken ct = default) =>
+            (current() ?? Nothing).ClearPackageDataAsync(package, cacheOnly, ct);
+
         public Task<SysdResult<MissingFunctionReport>> GetMissingFunctionsAsync(string package, CancellationToken ct = default) =>
             (current() ?? Nothing).GetMissingFunctionsAsync(package, ct);
 
@@ -265,10 +268,11 @@ public class AppPageViewModelTests
         Assert.Equal("org.example.one", vm.Title);
         Assert.Equal("AppVersionUnknown", vm.VersionText);
 
-        // Names only: pinning needs the AppUserModelID from ListPackageInfo; clearing data has no request yet.
+        // Names only: pinning needs the AppUserModelID from ListPackageInfo.
         Assert.True(vm.CanOpen);
         Assert.False(vm.CanPin);
-        Assert.False(vm.CanClearData);
+        Assert.True(vm.CanClearData);
+        Assert.False(vm.ClearUnavailable);
     }
 
     [Fact]

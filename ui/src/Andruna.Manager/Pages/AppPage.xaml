@@ -114,9 +114,13 @@
                             </StackPanel>
                         </StackPanel>
                     </StackPanel>
-                    <StackPanel Grid.Column="2" Spacing="4" VerticalAlignment="Center">
-                        <Button Content="{l:Str Key=AppClearData}" IsEnabled="{x:Bind Vm.CanClearData}" HorizontalAlignment="Stretch" />
+                    <StackPanel Grid.Column="2" Spacing="8" VerticalAlignment="Center">
+                        <Button Content="{l:Str Key=AppClearCache}" IsEnabled="{x:Bind Vm.CanClearData, Mode=OneWay}"
+                                HorizontalAlignment="Stretch" Click="OnClearCacheClick" />
+                        <Button Content="{l:Str Key=AppClearData}" IsEnabled="{x:Bind Vm.CanClearData, Mode=OneWay}"
+                                HorizontalAlignment="Stretch" Click="OnClearDataClick" />
                         <TextBlock Text="{l:Str Key=AppNotAvailableYet}" Style="{StaticResource CaptionTextBlockStyle}"
+                                   Visibility="{x:Bind local:Ui.Visible(Vm.ClearUnavailable), Mode=OneWay}"
                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                     </StackPanel>
                 </Grid>

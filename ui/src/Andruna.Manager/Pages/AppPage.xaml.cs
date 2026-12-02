@@ -31,6 +31,27 @@ public sealed partial class AppPage : Page
 
     private void OnResetWindowSizeClick(object sender, RoutedEventArgs e) => Vm.ResetWindowSize();
 
+    private async void OnClearCacheClick(object sender, RoutedEventArgs e) => await Vm.ClearAsync(cacheOnly: true);
+
+    private async void OnClearDataClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = Loc.Format("AppClearDataConfirmTitle", Vm.Title),
+            Content = new TextBlock { Text = Loc.Get("AppClearDataConfirmMessage"), TextWrapping = TextWrapping.Wrap },
+            PrimaryButtonText = Loc.Get("AppClearData"),
+            CloseButtonText = Loc.Get("DialogCancel"),
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot,
+            FlowDirection = App.FlowDirection,
+            RequestedTheme = ActualTheme,
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            await Vm.ClearAsync(cacheOnly: false);
+        }
+    }
+
     private void OnDiagnosticsClick(object sender, RoutedEventArgs e) =>
         App.MainWindow?.Open(new LaunchRequest("diagnostics", Vm.PackageName));
 
