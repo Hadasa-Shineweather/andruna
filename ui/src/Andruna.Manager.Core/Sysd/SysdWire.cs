@@ -57,6 +57,10 @@ public static class SysdWire
         public const ushort RequestDialog = 0x0023;
         public const ushort FinishPicker = 0x0024;
 
+        // Location settings (0x0040..=0x004F, ADR 0136).
+        public const ushort GetLocationSettings = 0x0040;
+        public const ushort SetManualLocation = 0x0041;
+
         public const ushort Pong = 0x8001;
         public const ushort StatusReply = 0x8002;
         public const ushort Started = 0x8003;
@@ -75,6 +79,8 @@ public static class SysdWire
         public const ushort DialogFinished = 0x8022;
         public const ushort DialogResult = 0x8023;
         public const ushort PickResult = 0x8024;
+        public const ushort LocationSettings = 0x8040;
+        public const ushort ManualLocationSet = 0x8041;
         public const ushort Error = 0x80FF;
     }
 
@@ -150,6 +156,13 @@ public static class SysdWire
                 w.U64(request.DialogId);
                 w.Strs(request.Paths ?? []);
                 break;
+            case Kind.GetLocationSettings:
+                w.Str(request.Package ?? string.Empty);
+                break;
+            case Kind.SetManualLocation:
+                w.Str(request.Package ?? string.Empty);
+                w.Manual(request.Location);
+                break;
             case Kind.ReportMissingFunctions:
                 var entries = request.Entries ?? [];
                 w.U32((uint)entries.Count);
@@ -223,6 +236,8 @@ public static class SysdWire
             Kind.DialogFinished => new SysdResponse.DialogFinished(),
             Kind.DialogResult => new SysdResponse.DialogResult(new DialogOutcome(r.U16(), r.U64())),
             Kind.PickResult => new SysdResponse.PickResult(r.PickOutcome()),
+            Kind.LocationSettings => new SysdResponse.Location(new LocationSettings((WindowsLocation)r.U8(), r.Bool(), r.Manual(), r.Manual())),
+            Kind.ManualLocationSet => new SysdResponse.ManualLocationSet(),
             Kind.Error => new SysdResponse.Error(SysdErrorCodes.FromWire(r.U16()), r.Str()),
             _ => throw new SysdProtocolException($"unknown message kind 0x{kind:x4}"),
         };
@@ -306,6 +321,7 @@ public static class SysdWire
                     b.Str(p.Group);
                     b.Strs(p.Permissions);
                     b.U8(p.OneTime ? (byte)1 : (byte)0);
+                    b.U8((byte)p.WindowsLocation);
                     break;
                 case DialogBody.Crash c:
                     type = DialogType.Crash;
@@ -335,6 +351,22 @@ public static class SysdWire
         }
 
         public byte[] ToArray() => [.. _bytes];
+
+        /// <summary>An optional manual location: a flag, then latitude, longitude, accuracy and label.</summary>
+        public void Manual(ManualLocation? l)
+        {
+            if (l is null)
+            {
+                U8(0);
+                return;
+            }
+
+            U8(1);
+            U32(unchecked((uint)l.LatitudeE7));
+            U32(unchecked((uint)l.LongitudeE7));
+            U32(l.AccuracyM);
+            Str(l.Label);
+        }
 
         public void Strs(IReadOnlyList<string> values)
         {
@@ -559,6 +591,8 @@ public static class SysdWire
             return new DialogBatch(cancelled, dialog);
         }
 
+        public ManualLocation? Manual() => Bool() ? new ManualLocation(I32(), I32(), U32(), Str()) : null;
+
         public PickOutcome PickOutcome()
         {
             var shown = U64();
@@ -578,7 +612,7 @@ public static class SysdWire
             var body = new Reader(Take((int)Math.Min(U32(), (uint)int.MaxValue)));
             DialogBody d = type switch
             {
-                DialogType.Permission => new DialogBody.Permission(body.Str(), body.StrList(), body.Bool()),
+                DialogType.Permission => new DialogBody.Permission(body.Str(), body.StrList(), body.Bool(), (WindowsLocation)body.U8()),
                 DialogType.Crash => new DialogBody.Crash(body.U32(), body.U32(), body.Str()),
                 DialogType.FilePicker => new DialogBody.FilePicker((PickerMode)body.U8(), body.StrList(), body.StrList(), body.Bool(), body.Str(), body.Str()),
                 _ => new DialogBody.Unknown(type),
@@ -646,6 +680,9 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
 
     public DialogBody? Dialog { get; init; }
 
+    /// <summary>SetManualLocation: the location, or null to remove it.</summary>
+    public ManualLocation? Location { get; init; }
+
     public static SysdRequest Ping { get; } = new(SysdWire.Kind.Ping);
 
     public static SysdRequest Status { get; } = new(SysdWire.Kind.Status);
@@ -692,6 +729,13 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
 
     public static SysdRequest FinishPicker(ulong id, IReadOnlyList<string> paths) =>
         new(SysdWire.Kind.FinishPicker) { DialogId = id, Paths = paths };
+
+    /// <summary>What Windows can tell, and the locations chosen for <paramref name="package"/> and all apps.</summary>
+    public static SysdRequest GetLocationSettings(string package) => new(SysdWire.Kind.GetLocationSettings, package);
+
+    /// <summary>Serves <paramref name="location"/> to the package (all apps when empty); null removes it.</summary>
+    public static SysdRequest SetManualLocation(string package, ManualLocation? location) =>
+        new(SysdWire.Kind.SetManualLocation, package) { Location = location };
 }
 
 /// <summary>A response from sysd.</summary>
@@ -747,6 +791,12 @@ public abstract record SysdResponse
     public sealed record DialogResult(DialogOutcome Value) : SysdResponse;
 
     public sealed record PickResult(PickOutcome Value) : SysdResponse;
+
+    /// <summary>GetLocationSettings' answer (0x8040).</summary>
+    public sealed record Location(LocationSettings Value) : SysdResponse;
+
+    /// <summary>SetManualLocation's answer (0x8041).</summary>
+    public sealed record ManualLocationSet : SysdResponse;
 
     public sealed record Error(SysdErrorCode Code, string Message) : SysdResponse;
 }

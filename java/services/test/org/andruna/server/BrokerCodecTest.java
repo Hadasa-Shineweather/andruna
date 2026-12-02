@@ -57,6 +57,18 @@ public final class BrokerCodecTest {
             if (name.equals("notice.clip_changed")) {
                 check(m.callers.size() == 2 && m.callers.get(1).uid == 10_050, name + ": fields");
             }
+            if (name.equals("reply.location")) {
+                BrokerCodec.Fix f = m.fix;
+                check(m.enabled && m.gnss && !m.manual && f.latitudeE9 == 32_819_100_123L
+                        && f.longitudeE9 == -34_998_300_456L && f.accuracyMm == 35_500
+                        && f.altitudeMm == -12_250L && f.speedMmS == 1_250L
+                        && f.bearingMdeg == null && f.source == BrokerCodec.SRC_WIFI
+                        && !f.coarse, name + ": fields");
+            }
+            if (name.equals("call.location_current")) {
+                check(m.locationMode == BrokerCodec.LOC_CURRENT && !m.satellite
+                        && m.timeoutMs == 30_000, name + ": fields");
+            }
             if (name.equals("reply.error")) {
                 check(m.errorCode == BrokerCodec.E_DENIED, name + ": fields");
             }

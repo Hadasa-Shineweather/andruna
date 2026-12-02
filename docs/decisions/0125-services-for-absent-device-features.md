@@ -1,5 +1,8 @@
 # 0125 - Services for device features Andruna does not have
 
+The `location` part is superseded by ADR 0136 (Windows' location, and a
+location chosen by hand).
+
 **Status:** proposed, 2026-12-02 (branch `p3-app-sweep-wide`). The
 `power` and `thermalservice` part is an interim answer, superseded by
 ADR 0123 (wake locks through Windows' execution state, battery saver)

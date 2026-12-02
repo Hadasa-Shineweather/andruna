@@ -360,6 +360,26 @@ internal static class TestWire
                 }
 
                 break;
+            case SysdResponse.Location { Value: var l }:
+                kind = SysdWire.Kind.LocationSettings;
+                body.Add((byte)l.Windows);
+                body.Add(l.Gnss ? (byte)1 : (byte)0);
+                foreach (var m in new[] { l.App, l.All })
+                {
+                    body.Add(m is null ? (byte)0 : (byte)1);
+                    if (m is not null)
+                    {
+                        U32(unchecked((uint)m.LatitudeE7));
+                        U32(unchecked((uint)m.LongitudeE7));
+                        U32(m.AccuracyM);
+                        Str(m.Label);
+                    }
+                }
+
+                break;
+            case SysdResponse.ManualLocationSet:
+                kind = SysdWire.Kind.ManualLocationSet;
+                break;
             case SysdResponse.Error e:
                 kind = SysdWire.Kind.Error;
                 U16((ushort)e.Code);
@@ -396,6 +416,7 @@ internal static class TestWire
                 }
 
                 b.Add(p.OneTime ? (byte)1 : (byte)0);
+                b.Add((byte)p.WindowsLocation);
                 break;
             case DialogBody.Crash c:
                 type = SysdWire.DialogType.Crash;
@@ -485,7 +506,7 @@ internal static class TestWire
             var end = at + len;
             DialogBody d = type switch
             {
-                SysdWire.DialogType.Permission => new DialogBody.Permission(Str(), Strs(), payload[at++] == 1),
+                SysdWire.DialogType.Permission => new DialogBody.Permission(Str(), Strs(), payload[at++] == 1, (WindowsLocation)payload[at++]),
                 SysdWire.DialogType.Crash => new DialogBody.Crash(U32(), U32(), Str()),
                 SysdWire.DialogType.FilePicker => new DialogBody.FilePicker((PickerMode)payload[at++], Strs(), Strs(), payload[at++] == 1, Str(), Str()),
                 _ => new DialogBody.Unknown(type),
@@ -493,6 +514,10 @@ internal static class TestWire
             at = end;
             return d;
         }
+
+        ManualLocation? Manual() => payload[at++] == 1
+            ? new ManualLocation(unchecked((int)U32()), unchecked((int)U32()), U32(), Str())
+            : null;
 
         List<string> Strs()
         {
@@ -521,6 +546,8 @@ internal static class TestWire
             SysdWire.Kind.FinishDialog => new SysdRequest(kind) { DialogId = U64(), Choice = U16() },
             SysdWire.Kind.RequestDialog => new SysdRequest(kind, Str()) { Dialog = Body(), TimeoutMs = U32() },
             SysdWire.Kind.FinishPicker => new SysdRequest(kind) { DialogId = U64(), Paths = Strs() },
+            SysdWire.Kind.GetLocationSettings => new SysdRequest(kind, Str()),
+            SysdWire.Kind.SetManualLocation => new SysdRequest(kind, Str()) { Location = Manual() },
             SysdWire.Kind.ReportMissingFunctions => new SysdRequest(kind)
             {
                 Entries = Enumerable.Range(0, (int)U32()).Select(_ => new MissingFunction(Str(), U64())).ToList(),

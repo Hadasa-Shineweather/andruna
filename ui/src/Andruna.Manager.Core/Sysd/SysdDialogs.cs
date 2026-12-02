@@ -59,11 +59,16 @@ public abstract record DialogBody
     {
     }
 
-    /// <summary>A runtime permission request for one permission group (type 1).</summary>
-    public sealed record Permission(string Group, IReadOnlyList<string> Permissions, bool OneTime) : DialogBody
+    /// <summary>
+    /// A runtime permission request for one permission group (type 1). For the
+    /// location group, what Windows can tell about the PC's position (ADR 0136):
+    /// when it has none, the dialog says so and offers to choose a location.
+    /// </summary>
+    public sealed record Permission(string Group, IReadOnlyList<string> Permissions, bool OneTime, WindowsLocation WindowsLocation = WindowsLocation.Unknown) : DialogBody
     {
         public bool Equals(Permission? other) => other is not null &&
-            Group == other.Group && OneTime == other.OneTime && Permissions.SequenceEqual(other.Permissions);
+            Group == other.Group && OneTime == other.OneTime && WindowsLocation == other.WindowsLocation &&
+            Permissions.SequenceEqual(other.Permissions);
 
         public override int GetHashCode() => Group.GetHashCode(StringComparison.Ordinal);
     }

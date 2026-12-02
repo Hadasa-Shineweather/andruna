@@ -25,8 +25,8 @@ pub use pipe::{
 };
 pub use proto::{
     CompileStatus, CrashDialog, Dialog, DialogBody, ErrorCode, Event, EventKind, FilePickerDialog,
-    InstallOutcome, MissingFunction, Notification, PROTOCOL_VERSION, PackageDetails, PackageInfo,
-    PermissionDialog, PickedDocument, PickerMode, Request, Response, Status, choice,
-    is_valid_activity_name, is_valid_package_name,
+    InstallOutcome, ManualLocation, MissingFunction, Notification, PROTOCOL_VERSION,
+    PackageDetails, PackageInfo, PermissionDialog, PickedDocument, PickerMode, Request, Response,
+    Status, WindowsLocation, choice, is_valid_activity_name, is_valid_package_name,
 };
 pub use sys::Sid;

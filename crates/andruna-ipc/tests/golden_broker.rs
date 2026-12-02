@@ -6,8 +6,8 @@
 //! rewrites it after an intended change.
 
 use andruna_ipc::broker::{
-    Call, Caller, Clip, ClipImage, ClipItem, DocumentInfo, ErrorCode, Grant, Message, Notice,
-    PickAction, Reply, decode_single, doc_flags,
+    Call, Caller, Clip, ClipImage, ClipItem, DocumentInfo, ErrorCode, Fix, Grant, LocationAnswer,
+    LocationMode, Message, Notice, PickAction, Reply, decode_single, doc_flags, fix_source,
 };
 
 const PATH: &str = "tests/golden/v1-broker.txt";
@@ -257,6 +257,59 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
                 write: false,
                 persisted_ms: 9,
             }])),
+        ),
+        (
+            "call.location_current",
+            30,
+            Message::Call(Call::Location {
+                caller: c.clone(),
+                mode: LocationMode::Current,
+                satellite: false,
+                max_age_ms: 5_000,
+                timeout_ms: 30_000,
+            }),
+        ),
+        (
+            "call.location_status",
+            31,
+            Message::Call(Call::Location {
+                caller: c.clone(),
+                mode: LocationMode::Status,
+                satellite: true,
+                max_age_ms: 0,
+                timeout_ms: 0,
+            }),
+        ),
+        (
+            "reply.location",
+            30,
+            Message::Reply(Reply::Location(LocationAnswer {
+                enabled: true,
+                gnss: true,
+                manual: false,
+                fix: Some(Fix {
+                    latitude_e9: 32_819_100_123,
+                    longitude_e9: -34_998_300_456,
+                    accuracy_mm: 35_500,
+                    altitude_mm: Some(-12_250),
+                    vertical_accuracy_mm: Some(8_000),
+                    speed_mm_s: Some(1_250),
+                    bearing_mdeg: None,
+                    time_ms: 1_795_000_000_000,
+                    source: fix_source::WIFI,
+                    coarse: false,
+                }),
+            })),
+        ),
+        (
+            "reply.location_none",
+            31,
+            Message::Reply(Reply::Location(LocationAnswer {
+                enabled: false,
+                gnss: false,
+                manual: true,
+                fix: None,
+            })),
         ),
         (
             "reply.error",

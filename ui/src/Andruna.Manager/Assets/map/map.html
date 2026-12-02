@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<!--
+  The detailed map of the location picker (ADR 0136): Leaflet with
+  OpenStreetMap's tiles, shown in a WebView2 only when the user opens it.
+  A click places a point and tells the manager its coordinates and the
+  accuracy the view allows (ten screen pixels at the current zoom, at
+  least 10 m). Query: lat, lon, z (the view to start with).
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="leaflet.css">
+<style>
+  html, body, #map { height: 100%; margin: 0; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<script src="leaflet.js"></script>
+<script>
+  "use strict";
+  const q = new URLSearchParams(location.search);
+  const num = (k, d) => {
+    const v = parseFloat(q.get(k));
+    return Number.isFinite(v) ? v : d;
+  };
+  const map = L.map("map", { worldCopyJump: true })
+    .setView([num("lat", 20), num("lon", 0)], num("z", 2));
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: "&copy; <a href=\"https://www.openstreetmap.org/copyright\">OpenStreetMap</a> contributors",
+  }).addTo(map);
+  let marker = null;
+  map.on("click", (e) => {
+    const p = e.latlng.wrap();
+    const metersPerPixel = 156543.03392 * Math.cos(p.lat * Math.PI / 180) / Math.pow(2, map.getZoom());
+    const accuracy = Math.max(10, Math.round(metersPerPixel * 10));
+    if (marker) {
+      marker.setLatLng(e.latlng);
+      marker.setRadius(accuracy);
+    } else {
+      marker = L.circle(e.latlng, { radius: accuracy }).addTo(map);
+    }
+    if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage({ lat: p.lat, lon: p.lng, accuracy: accuracy });
+    }
+  });
+</script>
+</body>
+</html>

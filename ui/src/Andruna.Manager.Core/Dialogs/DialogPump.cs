@@ -13,14 +13,32 @@ public sealed class DialogSession
 {
     private readonly Action<DialogSession> _shown;
     private readonly Action<DialogSession, ushort, IReadOnlyList<string>?> _finished;
+    private readonly Action<string, ManualLocation>? _manual;
     private int _shownOnce;
     private int _finishedOnce;
 
-    internal DialogSession(SysdDialog dialog, Action<DialogSession> shown, Action<DialogSession, ushort, IReadOnlyList<string>?> finished)
+    internal DialogSession(
+        SysdDialog dialog,
+        Action<DialogSession> shown,
+        Action<DialogSession, ushort, IReadOnlyList<string>?> finished,
+        Action<string, ManualLocation>? manual = null)
     {
         Dialog = dialog;
         _shown = shown;
         _finished = finished;
+        _manual = manual;
+    }
+
+    /// <summary>
+    /// The location the user chose in the dialog (ADR 0136), for the dialog's
+    /// app or for all apps; sent before the dialog's answer.
+    /// </summary>
+    public void SetManualLocation(bool allApps, ManualLocation location)
+    {
+        if (!IsFinished)
+        {
+            _manual?.Invoke(allApps ? string.Empty : Dialog.Package, location);
+        }
     }
 
     public SysdDialog Dialog { get; }
@@ -203,7 +221,8 @@ public sealed class DialogPump(
             return;
         }
 
-        var session = new DialogSession(d, s => Report(SysdRequestKind.Shown, s.Id, 0, null), Finished);
+        var session = new DialogSession(
+            d, s => Report(SysdRequestKind.Shown, s.Id, 0, null), Finished, (package, location) => ReportLocation(package, location));
         switch (d.Body)
         {
             case DialogBody.Permission:
@@ -242,6 +261,19 @@ public sealed class DialogPump(
         }
 
         Report(SysdRequestKind.Finish, s.Id, choice, paths);
+    }
+
+    /// <summary>The location chosen in a dialog, in order with the dialog's reports.</summary>
+    private void ReportLocation(string package, ManualLocation location)
+    {
+        lock (_lock)
+        {
+            _reports = _reports.ContinueWith(
+                async _ => await reporter.SetManualLocationAsync(package, location).ConfigureAwait(false),
+                CancellationToken.None,
+                TaskContinuationOptions.None,
+                TaskScheduler.Default).Unwrap();
+        }
     }
 
     /// <summary>Sends reports one after another, off the caller's (UI) thread.</summary>

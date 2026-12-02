@@ -40,6 +40,7 @@ pub mod host;
 pub mod input;
 pub mod keystore;
 pub mod l10n;
+pub mod location;
 pub mod log;
 pub mod media;
 pub mod packages;

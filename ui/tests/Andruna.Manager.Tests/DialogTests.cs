@@ -18,6 +18,8 @@ public class DialogGoldenTests
 
     private static readonly DialogBody Camera = new DialogBody.Permission("android.permission-group.CAMERA", ["android.permission.CAMERA"], true);
 
+    private static readonly ManualLocation Haifa = new(328_191_000, 349_983_000, 9_000, "חיפה, Israel");
+
     private static DialogBody.FilePicker Picker(PickerMode mode) => new(
         mode, ["image/*", "application/pdf"], ["*.png", "*.jpg", "*.pdf"], mode == PickerMode.Open,
         mode == PickerMode.Create ? "דוח.pdf" : string.Empty, @"C:\Users\user\Pictures");
@@ -32,6 +34,9 @@ public class DialogGoldenTests
         { "request.request_dialog_picker_open", SysdRequest.RequestDialog("com.example.notes", Picker(PickerMode.Open), 600_000) },
         { "request.request_dialog_picker_create", SysdRequest.RequestDialog("com.example.notes", Picker(PickerMode.Create), 600_000) },
         { "request.finish_picker", SysdRequest.FinishPicker(9, [@"C:\Users\user\Pictures\a.png", @"C:\Users\user\Pictures\תמונה.jpg"]) },
+        { "request.get_location_settings", SysdRequest.GetLocationSettings("com.example.maps") },
+        { "request.set_manual_location_app", SysdRequest.SetManualLocation("com.example.maps", Haifa) },
+        { "request.set_manual_location_all_clear", SysdRequest.SetManualLocation(string.Empty, null) },
     };
 
     public static TheoryData<string, SysdResponse> Responses => new()
@@ -41,6 +46,18 @@ public class DialogGoldenTests
                 5, "com.example.camera", "מצלמה", @"C:\Andruna\app\com.example.camera\icon.png",
                 new DialogBody.Permission("android.permission-group.CONTACTS", ["android.permission.READ_CONTACTS", "android.permission.WRITE_CONTACTS"], false))))
         },
+        {
+            "response.dialogs_location", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(
+                10, "com.example.maps", "Maps", string.Empty,
+                new DialogBody.Permission(
+                    "android.permission-group.LOCATION",
+                    ["android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"],
+                    true,
+                    WindowsLocation.NoPosition))))
+        },
+        { "response.location_settings", new SysdResponse.Location(new LocationSettings(WindowsLocation.Off, true, Haifa, null)) },
+        { "response.location_settings_empty", new SysdResponse.Location(new LocationSettings(WindowsLocation.Available, false, null, Haifa)) },
+        { "response.manual_location_set", new SysdResponse.ManualLocationSet() },
         { "response.dialogs_crash", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(6, "com.example.app", "Example", string.Empty, new DialogBody.Crash(4242, 1, string.Empty)))) },
         { "response.dialogs_empty", new SysdResponse.Dialogs(new DialogBatch([], null)) },
         { "response.dialog_shown_noted", new SysdResponse.DialogShownNoted() },
@@ -78,6 +95,8 @@ public class DialogGoldenTests
         Assert.Equal(request.Kind, decoded.Kind);
         Assert.Equal(request.Dialog, decoded.Dialog);
         Assert.Equal(request.Paths ?? [], decoded.Paths ?? []);
+        Assert.Equal(request.Location, decoded.Location);
+        Assert.Equal(request.Package, decoded.Package);
     }
 
     [Theory]

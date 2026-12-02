@@ -18,6 +18,9 @@ namespace Andruna.Manager.Notifications;
 /// a Windows dialog. No button is the default, so Enter does not grant;
 /// Escape and the close button answer "dismissed" (Android's back key).
 /// The first drawn frame is reported to sysd (the request-to-visible time).
+/// For location without a position from Windows, the dialog says so and
+/// offers to choose a location by hand (ADR 0136); the choice goes to sysd
+/// before the answer.
 /// </summary>
 internal sealed class PermissionWindow : Window
 {
@@ -66,6 +69,7 @@ internal sealed class PermissionWindow : Window
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         root.Children.Add(AppIcon(prompt.IconPngPath));
 
@@ -93,6 +97,12 @@ internal sealed class PermissionWindow : Window
             root.Children.Add(details);
         }
 
+        if (prompt.OffersManualLocation)
+        {
+            Grid.SetRow(LocationArea(prompt), 3);
+            root.Children.Add(LocationArea(prompt));
+        }
+
         var buttons = new StackPanel { Spacing = 8 };
         foreach (var b in prompt.Buttons)
         {
@@ -102,7 +112,7 @@ internal sealed class PermissionWindow : Window
             buttons.Children.Add(button);
         }
 
-        Grid.SetRow(buttons, 3);
+        Grid.SetRow(buttons, 4);
         root.Children.Add(buttons);
 
         var escape = new KeyboardAccelerator { Key = VirtualKey.Escape };
@@ -115,7 +125,8 @@ internal sealed class PermissionWindow : Window
 
         Content = root;
         var scale = NativeWindow.GetScale(this);
-        var height = 150 + (prompt.Buttons.Count * 44) + (prompt.Details.Count * 22) + (prompt.Question.Length > 60 ? 26 : 0);
+        var height = 150 + (prompt.Buttons.Count * 44) + (prompt.Details.Count * 22) + (prompt.Question.Length > 60 ? 26 : 0)
+            + (prompt.OffersManualLocation ? 110 : 0);
         NativeWindow.CenterOverForeground(this, (int)(Width * scale), (int)(height * scale));
         root.Loaded += (_, _) => FitHeight(root, scale);
         if (_session is null)
@@ -130,6 +141,56 @@ internal sealed class PermissionWindow : Window
 #if DEBUG
         DebugSnapshot.ScheduleIfRequested(root, "ANDRUNA_MANAGER_SNAPSHOT_DIALOG");
 #endif
+    }
+
+    private StackPanel? _locationArea;
+
+    /// <summary>The note on Windows' position, "Choose location..." and the chosen location (once).</summary>
+    private StackPanel LocationArea(PermissionPrompt prompt)
+    {
+        if (_locationArea is not null)
+        {
+            return _locationArea;
+        }
+
+        var area = new StackPanel { Spacing = 8 };
+        area.Children.Add(new TextBlock { Text = prompt.LocationNote, TextWrapping = TextWrapping.Wrap });
+        var chosen = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+        var choose = new Button { Content = Loc.Get("PermissionChooseLocation"), HorizontalAlignment = HorizontalAlignment.Stretch };
+#if DEBUG
+        // Screenshots of the picker (tests/Andruna.Manager.Tests/Screenshots.cs).
+        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_SNAPSHOT_PICKER")))
+        {
+            area.Loaded += (_, _) => new LocationPickerWindow(prompt.Label, false, (_, _) => { }).Activate();
+        }
+#endif
+        choose.Click += (_, _) =>
+        {
+            choose.IsEnabled = false;
+            var picker = new LocationPickerWindow(prompt.Label.Length > 0 ? prompt.Label : prompt.Package, false, (l, allApps) =>
+            {
+                choose.IsEnabled = true;
+                if (l is null)
+                {
+                    return;
+                }
+
+                _session?.SetManualLocation(allApps, l);
+                chosen.Text = Loc.Format("PermissionChosenLocation", Core.Location.LocationText.Describe(l, Loc.Strings));
+                chosen.Visibility = Visibility.Visible;
+                if (Content is FrameworkElement root)
+                {
+                    FitHeight(root, NativeWindow.GetScale(this));
+                }
+
+                Activate();
+            });
+            picker.Activate();
+        };
+        area.Children.Add(choose);
+        area.Children.Add(chosen);
+        _locationArea = area;
+        return area;
     }
 
     private void Answer(ushort choice)

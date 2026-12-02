@@ -10,10 +10,17 @@
 //! other requested permissions without asking. "Only this time" lasts
 //! until the app's process ends ([`end_once`]).
 //!
-//! [`may_use`] is the check of what sysd brokers (the microphone): an
-//! app targeting API 23 or later must hold the permission; an app below
-//! API 23 holds it from install, as on Android, and sysd asks the user
-//! once, at its first use, with the same dialog (ADR 0134).
+//! [`may_use`] is the check of what sysd brokers (the microphone,
+//! location): an app targeting API 23 or later must hold the permission;
+//! an app below API 23 holds it from install, as on Android, and sysd asks
+//! the user once, at its first use, with the same dialog (ADR 0134).
+//!
+//! Location (ADR 0136): the dialog of the location group carries what
+//! Windows can tell about the PC's position ([`Note`]), so the manager can
+//! offer to choose a location by hand. Precise location does not follow a
+//! grant of approximate location without a question (Android asks to
+//! upgrade), and background location is never granted to an app that asks
+//! at runtime: Andruna does not offer "Allow all the time".
 //!
 //! The answers are stored in the package database (andruna-pkg's
 //! `RuntimeState`); the caller announces the package's new permission
@@ -21,7 +28,7 @@
 
 use std::time::Duration;
 
-use andruna_ipc::{DialogBody, PermissionDialog, choice};
+use andruna_ipc::{DialogBody, PermissionDialog, WindowsLocation, choice};
 use andruna_pkg::permissions::{self as rt, RuntimePermission};
 
 use crate::apps::store::{PackageStore, RuntimeInfo};
@@ -33,6 +40,16 @@ pub const RECORD_AUDIO: &str = "android.permission.RECORD_AUDIO";
 
 /// How long a permission dialog may wait for the user.
 pub const DIALOG_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// What the dialog of a permission group says about the PC's position,
+/// for (package, group): [`WindowsLocation::Unknown`] for every group but
+/// location.
+pub type Note<'a> = &'a dyn Fn(&str, &str) -> WindowsLocation;
+
+/// The [`Note`] of a sysd without location: nothing to say.
+pub fn no_note(_: &str, _: &str) -> WindowsLocation {
+    WindowsLocation::Unknown
+}
 
 /// The user's answer to one dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,12 +68,14 @@ fn ask(
     group: &str,
     permissions: Vec<String>,
     one_time: bool,
+    note: Note<'_>,
     timeout: Duration,
 ) -> Answer {
     let body = DialogBody::Permission(PermissionDialog {
         group: group.to_string(),
         permissions,
         one_time,
+        windows_location: note(package, group),
     });
     match dialogs.request(package, body, timeout) {
         Ok(o) => {
@@ -141,6 +160,7 @@ pub fn request(
     dialogs: &Dialogs,
     package: &str,
     asked: &[String],
+    note: Note<'_>,
     timeout: Duration,
 ) -> Requested {
     let Some(mut info) = store.runtime(package) else {
@@ -166,15 +186,17 @@ pub fn request(
         let Some(p) = rt::runtime(name) else {
             continue;
         };
-        if info.state.is_fixed(name) {
+        if info.state.is_fixed(name) || name == rt::BACKGROUND_LOCATION {
             continue;
         }
         // Another permission of the group is granted for good: this one
-        // follows without a question.
-        let group_granted = rt::RUNTIME
-            .iter()
-            .filter(|q| q.group == p.group && q.name != p.name)
-            .any(|q| info.state.granted.iter().any(|g| g == q.name));
+        // follows without a question, except precise location after
+        // approximate location.
+        let group_granted = name != rt::FINE_LOCATION
+            && rt::RUNTIME
+                .iter()
+                .filter(|q| q.group == p.group && q.name != p.name)
+                .any(|q| info.state.granted.iter().any(|g| g == q.name));
         if group_granted {
             changed |= record(store, package, std::slice::from_ref(name), Answer::Allow);
             continue;
@@ -187,7 +209,15 @@ pub fn request(
     }
     for (p, names) in groups {
         let one_time = rt::RUNTIME.iter().any(|q| q.group == p.group && q.one_time);
-        let answer = ask(dialogs, package, p.group, names.clone(), one_time, timeout);
+        let answer = ask(
+            dialogs,
+            package,
+            p.group,
+            names.clone(),
+            one_time,
+            note,
+            timeout,
+        );
         changed |= record(store, package, &names, answer);
     }
     if changed && let Some(i) = store.runtime(package) {
@@ -214,6 +244,7 @@ pub fn may_use(
     dialogs: &Dialogs,
     package: &str,
     name: &str,
+    note: Note<'_>,
     timeout: Duration,
 ) -> Use {
     let Some(info) = store.runtime(package) else {
@@ -256,6 +287,7 @@ pub fn may_use(
         p.group,
         vec![name.to_string()],
         p.one_time,
+        note,
         timeout,
     );
     let changed = record(store, package, &[name.to_string()], answer);
@@ -387,6 +419,7 @@ mod tests {
             d,
             "org.example.a",
             &[MIC.into(), NET.into(), "x.Y".into()],
+            &no_note,
             Duration::from_secs(5),
         )
     }
@@ -405,7 +438,17 @@ mod tests {
         assert!(!r.changed);
         t.join().unwrap();
         assert_eq!(*n.lock().unwrap(), 1);
-        assert!(may_use(&s, &d, "org.example.a", MIC, Duration::from_secs(1)).allowed);
+        assert!(
+            may_use(
+                &s,
+                &d,
+                "org.example.a",
+                MIC,
+                &no_note,
+                Duration::from_secs(1)
+            )
+            .allowed
+        );
     }
 
     #[test]
@@ -419,6 +462,7 @@ mod tests {
                 &d,
                 "org.example.a",
                 &[MIC.into()],
+                &no_note,
                 Duration::from_secs(5),
             );
             assert_eq!(r.results, vec![false]);
@@ -427,7 +471,17 @@ mod tests {
         assert_eq!(*n.lock().unwrap(), 2);
         assert!(s.state().is_fixed(MIC));
         assert!(rationale(&s, "org.example.a").is_empty());
-        assert!(!may_use(&s, &d, "org.example.a", MIC, Duration::from_secs(1)).allowed);
+        assert!(
+            !may_use(
+                &s,
+                &d,
+                "org.example.a",
+                MIC,
+                &no_note,
+                Duration::from_secs(1)
+            )
+            .allowed
+        );
     }
 
     #[test]
@@ -440,6 +494,7 @@ mod tests {
             &d,
             "org.example.a",
             &[MIC.into()],
+            &no_note,
             Duration::from_secs(5),
         );
         t.join().unwrap();
@@ -447,7 +502,17 @@ mod tests {
         assert_eq!(s.state().once, vec![MIC]);
         assert!(end_once(&s, "org.example.a"));
         assert!(!end_once(&s, "org.example.a"));
-        assert!(!may_use(&s, &d, "org.example.a", MIC, Duration::from_secs(1)).allowed);
+        assert!(
+            !may_use(
+                &s,
+                &d,
+                "org.example.a",
+                MIC,
+                &no_note,
+                Duration::from_secs(1)
+            )
+            .allowed
+        );
     }
 
     #[test]
@@ -462,6 +527,7 @@ mod tests {
             &d,
             "org.example.a",
             &[MIC.into()],
+            &no_note,
             Duration::from_millis(200),
         );
         assert_eq!(r.results, vec![false]);
@@ -478,16 +544,139 @@ mod tests {
                 &d,
                 "org.example.a",
                 &[MIC.into()],
+                &no_note,
                 Duration::from_secs(1)
             )
             .results,
             vec![true]
         );
         let (n, t) = manager(&d, choice::ALLOW);
-        let u = may_use(&s, &d, "org.example.a", MIC, Duration::from_secs(5));
+        let u = may_use(
+            &s,
+            &d,
+            "org.example.a",
+            MIC,
+            &no_note,
+            Duration::from_secs(5),
+        );
         assert!(u.allowed && u.changed);
-        assert!(may_use(&s, &d, "org.example.a", MIC, Duration::from_secs(5)).allowed);
+        assert!(
+            may_use(
+                &s,
+                &d,
+                "org.example.a",
+                MIC,
+                &no_note,
+                Duration::from_secs(5)
+            )
+            .allowed
+        );
         t.join().unwrap();
         assert_eq!(*n.lock().unwrap(), 1);
+    }
+
+    const FINE: &str = rt::FINE_LOCATION;
+    const COARSE: &str = rt::COARSE_LOCATION;
+    const BACKGROUND: &str = rt::BACKGROUND_LOCATION;
+
+    /// Answers location dialogs with `answer`; returns what each showed.
+    fn location_manager(
+        d: &Arc<Dialogs>,
+        answer: u16,
+    ) -> (
+        Arc<Mutex<Vec<PermissionDialog>>>,
+        std::thread::JoinHandle<()>,
+    ) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (d, s2) = (d.clone(), seen.clone());
+        let t = std::thread::spawn(move || {
+            for _ in 0..20 {
+                let (_, claimed) = d.wait(77, Duration::from_millis(100));
+                if let Some(c) = claimed {
+                    let DialogBody::Permission(p) = &c.body else {
+                        panic!("{:?}", c.body)
+                    };
+                    s2.lock().unwrap().push(p.clone());
+                    d.shown(77, c.id).unwrap();
+                    d.finish(77, c.id, answer).unwrap();
+                }
+            }
+        });
+        (seen, t)
+    }
+
+    #[test]
+    fn location_asks_once_for_the_group_with_the_windows_note() {
+        let s = Fake::new(true, &[FINE, COARSE, BACKGROUND]);
+        let d = dialogs();
+        let (seen, t) = location_manager(&d, choice::ALLOW_ONCE);
+        let note = |package: &str, group: &str| {
+            assert_eq!(package, "org.example.a");
+            if group == rt::LOCATION_GROUP {
+                WindowsLocation::NoPosition
+            } else {
+                WindowsLocation::Unknown
+            }
+        };
+        let r = request(
+            &s,
+            &d,
+            "org.example.a",
+            &[FINE.into(), COARSE.into(), BACKGROUND.into()],
+            &note,
+            Duration::from_secs(5),
+        );
+        t.join().unwrap();
+        // Background location is not asked for, and not granted.
+        assert_eq!(r.results, vec![true, true, false]);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].group, rt::LOCATION_GROUP);
+        assert_eq!(
+            seen[0].permissions,
+            vec![FINE.to_string(), COARSE.to_string()]
+        );
+        assert!(seen[0].one_time);
+        assert_eq!(seen[0].windows_location, WindowsLocation::NoPosition);
+        assert_eq!(s.state().once, vec![FINE.to_string(), COARSE.to_string()]);
+    }
+
+    #[test]
+    fn precise_location_is_asked_for_after_approximate() {
+        let s = Fake::new(true, &[FINE, COARSE]);
+        let d = dialogs();
+        let (seen, t) = location_manager(&d, choice::ALLOW);
+        let r = request(
+            &s,
+            &d,
+            "org.example.a",
+            &[COARSE.into()],
+            &no_note,
+            Duration::from_secs(5),
+        );
+        assert_eq!(r.results, vec![true]);
+        // Asking for precise location later asks again (not a group grant).
+        let r = request(
+            &s,
+            &d,
+            "org.example.a",
+            &[FINE.into()],
+            &no_note,
+            Duration::from_secs(5),
+        );
+        assert_eq!(r.results, vec![true]);
+        t.join().unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        assert!(
+            may_use(
+                &s,
+                &d,
+                "org.example.a",
+                FINE,
+                &no_note,
+                Duration::from_secs(1)
+            )
+            .allowed
+        );
     }
 }

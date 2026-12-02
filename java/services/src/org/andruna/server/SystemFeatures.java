@@ -17,12 +17,23 @@ import android.util.ArrayMap;
  *       (sysd's {@code wifi} line; the wifi service, ADR 0124). Without
  *       one it is not declared, as on a device without Wi-Fi (WifiManager
  *       is then null, as the framework's initializer answers).
+ *   <li>{@code android.hardware.location} and
+ *       {@code android.hardware.location.network}: the location service
+ *       serves Windows' position, or a location chosen by hand
+ *       (docs/decisions/0136). {@code android.hardware.location.gps} is
+ *       not declared: the features are read once per process, and a GNSS
+ *       device is rare on a PC (the {@code gps} provider exists when
+ *       Windows reports one).
  * </ul>
  */
 final class SystemFeatures {
     private SystemFeatures() {}
 
-    private static final String[] ALWAYS = {PackageManager.FEATURE_WEBVIEW};
+    private static final String[] ALWAYS = {
+        PackageManager.FEATURE_WEBVIEW,
+        PackageManager.FEATURE_LOCATION,
+        PackageManager.FEATURE_LOCATION_NETWORK,
+    };
 
     private static volatile Control sControl;
 

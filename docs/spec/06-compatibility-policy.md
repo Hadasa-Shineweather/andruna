@@ -56,6 +56,7 @@ as an ADR and listed here.
 | The device is interactive while Andruna runs; power save mode is Windows' battery saver; wake locks keep the PC (and, for screen locks, the display) awake; no proximity wake locks | Proposed ([ADR 0123](../decisions/0123-power-service.md)) |
 | `android.hardware.wifi` declared only with a Wi-Fi adapter; Wi-Fi state from the PC's adapter (unknown when present but not connected); SSID and BSSID redacted, signal invalid; no scans; Wi-Fi locks tracked, the radio stays Windows' | Proposed ([ADR 0124](../decisions/0124-wifi-module-and-service.md)) |
 | No Bluetooth adapter: BluetoothAdapter.getDefaultAdapter() and BluetoothManager.getAdapter() are null; `android.hardware.bluetooth` and `bluetooth_le` not declared | Proposed ([ADR 0131](../decisions/0131-bluetooth-classes-without-an-adapter.md)) |
+| Location is Windows' position, asked for by sysd after the `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` check (runtime permissions, "only this time"; approximate location coarsened to about 2 km as Android does); providers `passive`, `network`, `fused`, and `gps` only with a GNSS device; enabled by Windows' location setting. When Windows has no position (or a rough one, or location is off) the user may choose a location by hand (a city from an offline list, or a point on an OpenStreetMap map), for one app or all apps; it is served with its accuracy and marked as a mock location. No background location grant | Proposed ([ADR 0136](../decisions/0136-location-from-windows-and-chosen-by-hand.md)) |
 
 ## Review
 

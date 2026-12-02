@@ -218,6 +218,50 @@ impl Context {
                     Err(e) => report_error(e, id),
                 }
             }
+            Request::GetLocationSettings { package } => {
+                if !package.is_empty() && !andruna_ipc::is_valid_package_name(&package) {
+                    return Response::error(
+                        ErrorCode::InvalidPackageName,
+                        format!("`{package}` is not a package name"),
+                    );
+                }
+                let l = self.supervisor.location();
+                let windows = l.windows_location(crate::location::PROBE_TIMEOUT);
+                let (_, gnss) = l.status();
+                let (app, all) = l.manual_settings(&package);
+                Response::LocationSettings {
+                    windows,
+                    gnss,
+                    app,
+                    all,
+                }
+            }
+            Request::SetManualLocation { package, location } => {
+                // The user's choice, from the manager: an app may not set
+                // its own location.
+                if self.dialog_host(peer_pid).is_none() && peer_pid.is_some() {
+                    return Response::error(
+                        ErrorCode::NotPermitted,
+                        "app processes do not choose locations",
+                    );
+                }
+                if !package.is_empty() && !andruna_ipc::is_valid_package_name(&package) {
+                    return Response::error(
+                        ErrorCode::InvalidPackageName,
+                        format!("`{package}` is not a package name"),
+                    );
+                }
+                if location.as_ref().is_some_and(|l| !l.is_valid()) {
+                    return Response::error(ErrorCode::Malformed, "the location is out of range");
+                }
+                match self.supervisor.location().set_manual(&package, location) {
+                    Ok(()) => Response::ManualLocationSet,
+                    Err(e) => {
+                        crate::location::log_store_error(&package, &e);
+                        Response::error(ErrorCode::Internal, format!("cannot store it: {e}"))
+                    }
+                }
+            }
             Request::FinishPicker { id, paths } => {
                 let Some(pid) = self.dialog_host(peer_pid) else {
                     return not_a_dialog_host();

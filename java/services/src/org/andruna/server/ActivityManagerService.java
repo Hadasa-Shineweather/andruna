@@ -191,6 +191,17 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         return s != null ? s.intent() : null;
     }
 
+    /**
+     * Whether the pending intent names its package or component (Android's
+     * check; LocationManager requires it of location pending intents).
+     */
+    @Override
+    public boolean isIntentSenderTargetedToPackage(IIntentSender sender) {
+        IntentSenders.Sender s = IntentSenders.of(sender);
+        Intent i = s != null ? s.intent() : null;
+        return i != null && (i.getPackage() != null || i.getComponent() != null);
+    }
+
     @Override
     public int sendIntentSender(IApplicationThread caller, IIntentSender target,
             IBinder allowlistToken, int code, Intent intent, String resolvedType,

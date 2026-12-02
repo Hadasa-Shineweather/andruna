@@ -11,6 +11,9 @@ namespace Andruna.Manager.Core.ViewModels;
 /// (label, icon, version, size), its data size on disk, the permissions its
 /// APK requests (read by sysd), the size its window opens at (ADR 0109), and
 /// the actions Open, Pin to Start, Clear cache, Clear data and Uninstall.
+/// For an app that requests location, what Windows can tell about the PC's
+/// position and the locations chosen by hand for it and for all apps
+/// (ADR 0136), which the page changes.
 /// Clearing goes through sysd (ClearPackageData), which stops the app before
 /// it clears all of its data; an older sysd without the request makes both
 /// buttons say "not available".
@@ -32,6 +35,8 @@ public sealed class AppPageViewModel : ObservableObject
     private bool _clearAvailable = true;
     private bool _clearing;
     private readonly WindowSizeStore _windows;
+    private LocationSettings? _location;
+    private bool _requestsLocation;
 
     public AppPageViewModel(string packageName, ServiceConnection service, IStrings strings, AppPageServices services)
     {
@@ -334,6 +339,61 @@ public sealed class AppPageViewModel : ObservableObject
         OnPropertyChanged(nameof(SavedWindowSizeText));
     }
 
+    /// <summary>The app requests location: the page shows the location card.</summary>
+    public bool ShowsLocation
+    {
+        get => _requestsLocation;
+        private set => SetProperty(ref _requestsLocation, value);
+    }
+
+    public string LocationWindowsText => _strings.Format(
+        "AppLocationWindows", Location.LocationText.State(_location?.Windows ?? WindowsLocation.Unknown, _strings));
+
+    public string LocationAppText => _strings.Format(
+        "AppLocationForApp", _location?.App is { } l ? Location.LocationText.Describe(l, _strings) : _strings.Get("AppLocationNone"));
+
+    public string LocationAllText => _strings.Format(
+        "AppLocationForAll", _location?.All is { } l ? Location.LocationText.Describe(l, _strings) : _strings.Get("AppLocationNone"));
+
+    public bool HasAppLocation => _location?.App is not null;
+
+    public bool HasAllLocation => _location?.All is not null;
+
+    /// <summary>Reads what Windows can tell and the chosen locations from sysd.</summary>
+    public async Task LoadLocationAsync()
+    {
+        if (!ShowsLocation)
+        {
+            return;
+        }
+
+        var r = await _service.Client.GetLocationSettingsAsync(PackageName);
+        _location = r.IsOk ? r.Value : null;
+        RaiseLocation();
+    }
+
+    /// <summary>Saves (or with null removes) the location chosen for this app, or for all apps.</summary>
+    public async Task SetLocationAsync(bool allApps, ManualLocation? location)
+    {
+        var r = await _service.Client.SetManualLocationAsync(allApps ? string.Empty : PackageName, location);
+        if (!r.IsOk)
+        {
+            Notice = new UserMessage(
+                _strings.Get("AppLocationFailedTitle"),
+                r.ErrorCode is { } code ? ServiceMessages.ForError(code, _strings) : ServiceMessages.ForResult(r, _service.Host.IsInstalled, _strings).Message);
+        }
+
+        await LoadLocationAsync();
+    }
+
+    private void RaiseLocation()
+    {
+        foreach (var name in new[] { nameof(LocationWindowsText), nameof(LocationAppText), nameof(LocationAllText), nameof(HasAppLocation), nameof(HasAllLocation) })
+        {
+            OnPropertyChanged(name);
+        }
+    }
+
     private async Task LoadPermissionsAsync()
     {
         var apks = _services.Paths.InstalledApks(PackageName);
@@ -348,6 +408,8 @@ public sealed class AppPageViewModel : ObservableObject
         {
             PermissionList = Permissions.Describe(r.Value!.Permissions, _strings, PackageName);
             PermissionsNote = PermissionList.Count == 0 ? _strings.Get("AppPermissionsNone") : string.Empty;
+            ShowsLocation = r.Value!.Permissions.Any(p => p is "android.permission.ACCESS_FINE_LOCATION" or "android.permission.ACCESS_COARSE_LOCATION");
+            await LoadLocationAsync();
         }
         else
         {

@@ -444,6 +444,7 @@ mod tests {
             group: "android.permission-group.CAMERA".into(),
             permissions: vec!["android.permission.CAMERA".into()],
             one_time: true,
+            windows_location: andruna_ipc::WindowsLocation::Unknown,
         })
     }
 

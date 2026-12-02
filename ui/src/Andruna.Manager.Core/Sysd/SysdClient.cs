@@ -44,6 +44,17 @@ public interface ISysdClient
     /// its own.
     /// </summary>
     Task<SysdResult<SysdEventBatch>> WaitEventsAsync(ulong epoch, ulong after, uint timeoutMs, CancellationToken ct = default);
+
+    /// <summary>
+    /// What Windows can tell about the PC's position, and the locations chosen
+    /// by hand for <paramref name="package"/> and for all apps
+    /// (GetLocationSettings, 0x0040, ADR 0136). Can take a few seconds:
+    /// sysd asks Windows for a position.
+    /// </summary>
+    Task<SysdResult<LocationSettings>> GetLocationSettingsAsync(string package, CancellationToken ct = default);
+
+    /// <summary>Serves <paramref name="location"/> to the package (all apps when empty), or removes the choice (SetManualLocation, 0x0041).</summary>
+    Task<SysdResult<bool>> SetManualLocationAsync(string package, ManualLocation? location, CancellationToken ct = default);
 }
 
 /// <summary>The calls of the system dialog host (ADR 0069): the manager's dialog connection.</summary>
@@ -64,6 +75,9 @@ public interface IDialogClient
 
     /// <summary>The paths the user chose in a file picker (FinishPicker, 0x0024).</summary>
     Task<SysdResult<bool>> FinishPickerAsync(ulong id, IReadOnlyList<string> paths, CancellationToken ct = default);
+
+    /// <summary>The location the user chose in a permission dialog (SetManualLocation, 0x0041), before its answer.</summary>
+    Task<SysdResult<bool>> SetManualLocationAsync(string package, ManualLocation? location, CancellationToken ct = default);
 }
 
 /// <summary>
@@ -177,6 +191,18 @@ public sealed class SysdClient : ISysdClient, IDialogClient, IDisposable
         return r.Value is SysdResponse.DataCleared d ? SysdResult<ulong>.Ok(d.FreedBytes) : Unexpected<ulong>(r);
     }
 
+    public async Task<SysdResult<LocationSettings>> GetLocationSettingsAsync(string package, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(SysdRequest.GetLocationSettings(package), ct, LocationTimeout).ConfigureAwait(false);
+        return r.Value is SysdResponse.Location l ? SysdResult<LocationSettings>.Ok(l.Value) : Unexpected<LocationSettings>(r);
+    }
+
+    public async Task<SysdResult<bool>> SetManualLocationAsync(string package, ManualLocation? location, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(SysdRequest.SetManualLocation(package, location), ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.ManualLocationSet ? SysdResult<bool>.Ok(true) : Unexpected<bool>(r);
+    }
+
     public async Task<SysdResult<MissingFunctionReport>> GetMissingFunctionsAsync(string package, CancellationToken ct = default)
     {
         var r = await RequestAsync(SysdRequest.GetMissingFunctions(package), ct).ConfigureAwait(false);
@@ -242,6 +268,9 @@ public sealed class SysdClient : ISysdClient, IDialogClient, IDisposable
 
     /// <summary>How long install, inspect and uninstall may take (dex2oat runs during the call).</summary>
     public static readonly TimeSpan InstallTimeout = TimeSpan.FromMinutes(10);
+
+    /// <summary>How long GetLocationSettings may take (sysd asks Windows for a position, at most a few seconds).</summary>
+    public static readonly TimeSpan LocationTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>
     /// Sends one request and returns the decoded response. An Error response
