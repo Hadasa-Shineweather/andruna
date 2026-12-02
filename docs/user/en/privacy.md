@@ -5,10 +5,14 @@
 - **No telemetry.** Andruna collects no usage data, no crash data and no
   identifiers, and has no setting for it because there is nothing to turn
   on.
-- **No connections of its own.** The Andruna app and the Andruna service do
-  not connect to the internet: no update checks, no accounts, no
-  advertising. (This version has no automatic updates and no Google
-  services.)
+- **No connections of its own**, with one exception you start yourself.
+  The Andruna app and the Andruna service do not connect to the internet:
+  no update checks, no accounts, no advertising. (This version has no
+  automatic updates and no Google services.) The exception: when you
+  choose a location by hand and open the map, the Andruna app loads the
+  map's pictures from OpenStreetMap while you look at it, so OpenStreetMap
+  sees your internet address and the area you look at. The list of cities
+  works without the internet.
 - **Apps you install** may use the network if they declare Android's
   Internet permission. What they send is up to them and their developer's
   privacy policy. Andruna's isolation keeps them away from your files and

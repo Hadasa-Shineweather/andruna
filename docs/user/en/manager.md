@@ -66,10 +66,14 @@ does not answer, the pages say so instead of showing an empty list.
   which app stopped and why, with **Open again**, **Report a problem**
   (prepares a problem report for that crash, see
   [Reporting a problem](reporting-problems.md)) and **Close**.
-- **Permission requests.** When an app asks to use the microphone, Andruna
-  asks you in its own window: "While using the app", "Only this time" or
-  "Don't allow". Location will be asked for the same way when it comes;
-  other permissions are granted at install.
+- **Permission requests.** When an app asks to use the microphone or your
+  location, Andruna asks you in its own window: "While using the app",
+  "Only this time" or "Don't allow" (for location also approximate or
+  precise); for nearby devices "Allow" or "Don't allow". Other permissions
+  are granted at install. When Windows does not know where the PC is, the
+  location window offers **Choose a location**: a city from an offline
+  list, or a point on a detailed map (downloaded from OpenStreetMap while
+  it is open), for that app only or for all apps.
 - **Notifications** of Android apps appear as Windows notifications from
   "Andruna", with the app's name.
 
