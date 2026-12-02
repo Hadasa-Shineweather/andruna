@@ -31,6 +31,19 @@ pub const APPS_FILE: &str = "tests/app-sweep/apps.toml";
 /// native libraries.
 pub const NATIVE_APPS_FILE: &str = "tests/app-sweep/native-apps.toml";
 
+/// The hwui stage's libraries an install puts in the system root's `lib64`
+/// (libhwui.so with the graphics JNI and what it links: libnativewindow's
+/// `ANativeWindow_*`, libgui, libui). compat-scan reads the same files.
+pub const GRAPHICS_LIBS: &[&str] = &[
+    "libhwui.so",
+    "libandruna_overlay.so",
+    "libandruna_view.so",
+    "libgui.so",
+    "libui.so",
+    "libnativewindow.so",
+    "libnativedisplay.so",
+];
+
 /// Licenses accepted for sweep apps: OSI-approved, as SPDX identifiers.
 pub const OSI_LICENSES: &[&str] = &[
     "Apache-2.0",
@@ -3099,18 +3112,6 @@ mod imp {
         }
         Ok(dst)
     }
-
-    /// The hwui stage's libraries an install puts in the system root's
-    /// `lib64` (libhwui.so with the graphics JNI and what it links).
-    const GRAPHICS_LIBS: &[&str] = &[
-        "libhwui.so",
-        "libandruna_overlay.so",
-        "libandruna_view.so",
-        "libgui.so",
-        "libui.so",
-        "libnativewindow.so",
-        "libnativedisplay.so",
-    ];
 
     /// The framework's files in an ART root (sysd's `framework_files`).
     fn framework_in(art: &Path) -> std::result::Result<(), String> {

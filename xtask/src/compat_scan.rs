@@ -130,12 +130,36 @@ pub fn run(o: &Options) -> Result<()> {
     ])
     .arg("--art-root")
     .arg(&art_root);
+    // The guest's libraries as an install lays them out: the ART root's,
+    // the system root's (binder and input stages), the hwui stage's
+    // graphics libraries (which an install adds to the system root) and
+    // the GLES stage's. The same everywhere, so the baseline means the
+    // same locally and in CI.
+    let hwui = guest.join("hwui").join("out");
+    let mut missing = Vec::new();
     for d in [
         art_root.join("lib64"),
         guest.join("system-root").join("lib64"),
         root.join("out").join("gles").join(&o.arch).join("guest"),
     ] {
+        if !d.is_dir() {
+            missing.push(d.display().to_string());
+        }
         cmd.arg("--native-dir").arg(d);
+    }
+    for f in crate::app_sweep::GRAPHICS_LIBS {
+        let p = hwui.join(f);
+        if !p.is_file() {
+            missing.push(p.display().to_string());
+        }
+        cmd.arg("--native-lib").arg(p);
+    }
+    if !missing.is_empty() {
+        // Without them their symbols would be reported missing.
+        return Err(Error::msg(format!(
+            "the guest libraries are not all staged (fetch-guest or stage-dev the art, binder, input, hwui, gles and framework stages): {}",
+            missing.join(", ")
+        )));
     }
     cmd.arg("--services-src")
         .arg(root.join("java").join("services").join("src"));
