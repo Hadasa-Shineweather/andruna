@@ -62,7 +62,7 @@ that phases 2 and 3 are not closed.
 | 4.1 | Installer | Done: per user, both architectures, runtime, system root and the Android framework included (the framework's boot image extension written at install), signed, end to end in CI on x64 and ARM64 | [^p4-1] |
 | 4.2 | `andruna-launch` | Done: starts sysd and the app, uninstall entry; reports a refused start in a Windows dialog | [^p4-2] |
 | 4.3 | Start menu | Done: shortcut per launcher activity with icon and AppUserModelID; removed with the app and with Andruna | [^p4-3] |
-| 4.4 | Manager app (library, app page, settings) | Done, plus Diagnostics (now with the keystore's data protection status); Clear data, window size and GPU preference say "not available yet" | [^p4-4] |
+| 4.4 | Manager app (library, app page, settings) | Done, plus Diagnostics (now with the keystore's data protection status); clear cache and clear data through sysd, window size presets; checked end to end with a real app (Notally from F-Droid) on a private sysd: install dialog, library, app page, open, clear cache and data, window preset, uninstall of the running app. GPU preference says "not available yet" | [^p4-4] |
 | 4.5 | Notifications | Partial: done in development builds on x64: an app posts a notification through the system server's `notification` service and sysd publishes it to the manager's bridge to Windows notifications; text toasts as bubbles at the bottom of the app's window (local run, not in CI). Not in the installed product, which has no framework; resource icons show the Andruna logo | [^p4-5] |
 | 4.6 | Clipboard | Partial: done in development builds on x64: an app's activity (no window) copies and pastes Hebrew through the system server's `clipboard` service, sysd's broker and the real Windows clipboard (local run, not in CI). Not in the installed product, which has no framework; the focus rule waits for app windows | [^p4-6] |
 | 4.7 | File pickers | Partial: done in development builds on x64: an app's activity asks for a document, the picker is answered through sysd's dialog queue, and the app reads it through the documents provider (local run, not in CI); the Windows file dialog itself is tested from sysd to the manager. Not in the installed product; document queries (`query`) not built | [^p4-7] |
@@ -174,7 +174,10 @@ that phases 2 and 3 are not closed.
 [^p4-3]: pkg.md "Start menu shortcuts" (ADR 0034); e2e.md steps 3, 7 and 8.
 [^p4-4]: [ui/README.md](../../ui/README.md) "Pages"; `dotnet test
     ui/tests/Andruna.Manager.Tests`; e2e.md step 6 (screenshots of library
-    and app page against the installed sysd); data protection status:
+    and app page against the installed sysd); branch `p4-manager-real-apps`
+    (`crates/andruna-sysd/tests/app_data.rs`, `tests/packages.rs`
+    `clear_cache_and_clear_data`, the manager driven through UI Automation
+    against a private sysd instance); data protection status:
     [docs/plan/phase4/keystore.md](../plan/phase4/keystore.md) "Done".
 [^p4-5]: Merge `2a85b1e`; ui/README.md "Notifications" (ADR 0033);
     [ADR 0096](../decisions/0096-notification-service.md) (the service,

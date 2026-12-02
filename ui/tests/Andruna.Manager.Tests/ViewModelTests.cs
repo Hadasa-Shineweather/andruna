@@ -498,3 +498,49 @@ public sealed class SettingsTests : IDisposable
     public void Uptime_IsHoursMinutesSeconds(ulong ms, string expected) =>
         Assert.Equal(expected, SettingsViewModel.FormatUptime(ms));
 }
+
+public class PermissionsTests
+{
+    /// <summary>What Notally 6.2 (F-Droid) requests, as sysd reads it from the APK.</summary>
+    private static readonly string[] Notally =
+    [
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+        "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.SCHEDULE_EXACT_ALARM",
+        "android.permission.WAKE_LOCK",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "com.omgodse.notally.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+    ];
+
+    [Fact]
+    public void RealAppPermissions_AreDescribed_AndTheAppsOwnAreLeftOut()
+    {
+        var list = Permissions.Describe(Notally, new KeyStrings(), "com.omgodse.notally");
+
+        Assert.Equal(8, list.Count);
+        Assert.DoesNotContain(list, p => p.Description == "PermOther");
+        Assert.Equal(["Perm_POST_NOTIFICATIONS", "Perm_RECORD_AUDIO"], list.Take(2).Select(p => p.Description));
+        Assert.Equal("Perm_FOREGROUND_SERVICE", list.Single(p => p.Name.EndsWith("_DATA_SYNC")).Description);
+        Assert.Equal("Perm_SCHEDULE_EXACT_ALARM", list.Single(p => p.Name.EndsWith("EXACT_ALARM")).Description);
+    }
+
+    [Fact]
+    public void OtherAppsPermissions_StayVisible_LauncherShortcutIsKnown()
+    {
+        var list = Permissions.Describe(
+            ["de.szalkowski.activitylauncher.permission.LAUNCH_ACTIVITY", "com.example.other.permission.READ", "com.android.launcher.permission.INSTALL_SHORTCUT"],
+            new KeyStrings(),
+            "de.szalkowski.activitylauncher");
+
+        Assert.Equal(
+            [("com.android.launcher.permission.INSTALL_SHORTCUT", "Perm_INSTALL_SHORTCUT"), ("com.example.other.permission.READ", "PermOther")],
+            list.Select(p => (p.Name, p.Description)));
+    }
+
+    [Fact]
+    public void LibraryTile_IsNamedByItsLabel() =>
+        Assert.Equal("Notally", new PackageTile("com.omgodse.notally", "Notally", "6.2 (57)").ToString());
+}

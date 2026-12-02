@@ -203,11 +203,9 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
             format!("`{package}` is not a valid package name"),
         );
     }
-    if ctx.supervisor.host_pid(package).is_some() {
-        return Response::error(
-            ErrorCode::Busy,
-            format!("{package} is running; close it first"),
-        );
+    // Android stops an app it uninstalls.
+    if let Some(r) = stop_and_wait(ctx, package, "uninstalled") {
+        return r;
     }
     let started = std::time::Instant::now();
     match ctx.store.uninstall(package, keep_data) {
@@ -221,8 +219,17 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
             // Android revokes an uninstalled app's URI grants.
             ctx.supervisor.documents().forget_package(package);
             // Its keystore keys go with its data (kept with the data, so
-            // a reinstall can still decrypt what the app encrypted).
+            // a reinstall can still decrypt what the app encrypted), and
+            // so do its window size choices (ADR 0109).
             if !keep_data {
+                let windows = crate::wm::WindowSettings::new(ctx.layout.root.join("system"));
+                if let Err(e) = windows.forget(package) {
+                    warn!(
+                        "window_settings_not_forgotten",
+                        package = package,
+                        error = e
+                    );
+                }
                 let ks = ctx.supervisor.keystore().clone();
                 let p = package.to_string();
                 let _ = std::thread::Builder::new()
@@ -243,8 +250,29 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
     }
 }
 
-/// How long clearing an app's data waits for its process to end.
-const CLEAR_STOP_WAIT: Duration = Duration::from_secs(10);
+/// How long uninstalling or clearing an app's data waits for its process to
+/// end.
+const STOP_WAIT: Duration = Duration::from_secs(10);
+
+/// Stops `package` when it runs and waits until its process has ended;
+/// the error answer when it does not end in time (`what` is what did not
+/// happen to it).
+fn stop_and_wait(ctx: &Context, package: &str, what: &str) -> Option<Response> {
+    // Not running: nothing to stop.
+    ctx.supervisor.host_pid(package)?;
+    let _ = ctx.supervisor.stop(package);
+    let until = Instant::now() + STOP_WAIT;
+    while ctx.supervisor.host_pid(package).is_some() {
+        if Instant::now() > until {
+            return Some(Response::error(
+                ErrorCode::Busy,
+                format!("{package} did not stop; it was not {what}"),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    None
+}
 
 /// The cache directories of `package` in its data directory (the guest
 /// tree mounted as `/`): `cache` and `code_cache` of its credential and
@@ -362,18 +390,8 @@ pub fn clear_data(ctx: &Context, package: &str, cache_only: bool) -> Response {
         }
         all
     } else {
-        if ctx.supervisor.host_pid(package).is_some() {
-            let _ = ctx.supervisor.stop(package);
-            let until = Instant::now() + CLEAR_STOP_WAIT;
-            while ctx.supervisor.host_pid(package).is_some() {
-                if Instant::now() > until {
-                    return Response::error(
-                        ErrorCode::Busy,
-                        format!("{package} did not stop; its data was not cleared"),
-                    );
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
+        if let Some(r) = stop_and_wait(ctx, package, "cleared") {
+            return r;
         }
         let r = empty_dir(&data);
         ctx.supervisor.documents().forget_package(package);

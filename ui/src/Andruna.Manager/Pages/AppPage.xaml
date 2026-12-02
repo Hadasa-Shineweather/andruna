@@ -29,13 +29,14 @@
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </StackPanel>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                    <Button Style="{StaticResource AccentButtonStyle}" IsEnabled="{x:Bind Vm.CanOpen, Mode=OneWay}" Click="OnOpenClick">
+                    <Button Style="{StaticResource AccentButtonStyle}" IsEnabled="{x:Bind Vm.CanOpen, Mode=OneWay}" Click="OnOpenClick"
+                            AutomationProperties.Name="{l:Str Key=AppOpenButton}">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon Glyph="&#xE8A7;" FontSize="14" />
                             <TextBlock Text="{l:Str Key=AppOpenButton}" />
                         </StackPanel>
                     </Button>
-                    <Button IsEnabled="{x:Bind Vm.CanPin, Mode=OneWay}" Click="OnPinClick">
+                    <Button IsEnabled="{x:Bind Vm.CanPin, Mode=OneWay}" Click="OnPinClick" AutomationProperties.Name="{l:Str Key=AppPinButton}">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon Glyph="&#xE718;" FontSize="14" />
                             <TextBlock Text="{l:Str Key=AppPinButton}" />
@@ -50,7 +51,7 @@
                      Severity="Warning"
                      Title="{x:Bind Vm.Problem.Title, Mode=OneWay, FallbackValue=''}"
                      Message="{x:Bind Vm.Problem.Message, Mode=OneWay, FallbackValue=''}" />
-            <InfoBar Margin="0,12,0,0"
+            <InfoBar x:Name="NoticeBar" Margin="0,12,0,0"
                      IsOpen="{x:Bind Vm.HasNotice, Mode=OneWay}"
                      IsClosable="True"
                      Severity="Informational"

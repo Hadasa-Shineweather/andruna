@@ -20,6 +20,20 @@ public sealed partial class AppPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         Vm = new AppPageViewModel(e.Parameter as string ?? string.Empty, App.Service, Loc.Strings, App.AppPageServices);
+        // The result of an action (cleared, uninstalled) shows at the top of
+        // the page: bring it into view, as the button may be far below it.
+        Vm.PropertyChanged += (_, a) =>
+        {
+            if (a.PropertyName == nameof(AppPageViewModel.Notice) && Vm.HasNotice)
+            {
+                // After the bar opened and was laid out (it may have been closed).
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                {
+                    UpdateLayout();
+                    NoticeBar.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0, AnimationDesired = false });
+                });
+            }
+        };
         Bindings.Update();
         base.OnNavigatedTo(e);
         await Vm.LoadAsync();

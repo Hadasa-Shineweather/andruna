@@ -346,7 +346,7 @@ public sealed class AppPageViewModel : ObservableObject
         var r = await _service.Client.InspectPackageAsync(apks, _services.Locale);
         if (r.IsOk)
         {
-            PermissionList = Permissions.Describe(r.Value!.Permissions, _strings);
+            PermissionList = Permissions.Describe(r.Value!.Permissions, _strings, PackageName);
             PermissionsNote = PermissionList.Count == 0 ? _strings.Get("AppPermissionsNone") : string.Empty;
         }
         else

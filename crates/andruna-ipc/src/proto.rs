@@ -223,7 +223,8 @@ pub enum Request {
     /// only the compile step failed, see [`CompileStatus`]).
     InstallPackage { paths: Vec<String> },
     /// Removes a package, its shortcuts and its compiled code, and its data
-    /// unless `keep_data`; answered with [`Response::Uninstalled`].
+    /// unless `keep_data`; a running app is stopped first, as Android does.
+    /// Answered with [`Response::Uninstalled`].
     UninstallPackage { package: String, keep_data: bool },
     /// The installed packages with their details; answered with
     /// [`Response::PackageInfos`].
@@ -347,7 +348,9 @@ pub enum Response {
     Uninstalled,
     /// The answer to [`Request::ClearPackageData`]: how many bytes of
     /// files were deleted.
-    DataCleared { freed_bytes: u64 },
+    DataCleared {
+        freed_bytes: u64,
+    },
     PackageInfos {
         /// Sorted by package name.
         packages: Vec<PackageInfo>,

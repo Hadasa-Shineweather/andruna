@@ -325,7 +325,8 @@ fn clear_cache_and_clear_data() {
     let pkg = "org.example.clear";
     let p = f.apk("clear.apk", &ApkSpec::new(pkg), &key);
     assert!(matches!(
-        c.request(&Request::InstallPackage { paths: vec![p] }).unwrap(),
+        c.request(&Request::InstallPackage { paths: vec![p] })
+            .unwrap(),
         Response::Installed(_)
     ));
     // What an app leaves in its data directory (the guest's `/`).
