@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use andruna_compositor::sys::{inject, win};
 use andruna_sysd::apps::store::{DatabaseStore, RecordStore};
 use andruna_sysd::binder::{Binder, ServiceManagerConfig};
 use andruna_sysd::input::{InputConfig, InputServices, InputSetup};
@@ -242,7 +243,9 @@ fn run_case(case: &Case, art: &Path, system: &Path, sm_cfg: &ServiceManagerConfi
         let log = std::fs::read_to_string(&log_file).unwrap_or_default();
         seen = events(&log);
         done = want_exact.iter().all(|w| seen.iter().any(|e| e == w))
-            && want_prefix.iter().all(|w| seen.iter().any(|e| e.starts_with(w.as_str())));
+            && want_prefix
+                .iter()
+                .all(|w| seen.iter().any(|e| e.starts_with(w.as_str())));
         if done {
             break;
         }
@@ -252,7 +255,9 @@ fn run_case(case: &Case, art: &Path, system: &Path, sm_cfg: &ServiceManagerConfi
         );
         // A failed load ends the wait once the NativeActivity (started
         // anyway) had its time.
-        if seen.iter().any(|e| e.starts_with("native-app: load failed"))
+        if seen
+            .iter()
+            .any(|e| e.starts_with("native-app: load failed"))
             && t.elapsed() > Duration::from_secs(45)
         {
             break;
@@ -262,18 +267,26 @@ fn run_case(case: &Case, art: &Path, system: &Path, sm_cfg: &ServiceManagerConfi
     for e in &seen {
         println!("  {e}");
     }
-    assert!(done, "{}: missing events; seen {seen:#?}", case.apk);
     println!(
-        "{}: start to drawn {:.0} ms",
+        "{}: start to all events {:.0} ms",
         case.apk,
         t.elapsed().as_secs_f64() * 1000.0
     );
-    // The private library's error names the namespace.
-    let private = seen
+    // The NativeActivity's part first (it does not depend on the JNI
+    // library), then its window and input; the JNI part at the end.
+    let activity_done = want_exact
         .iter()
-        .find(|e| e.starts_with("native-app: private refused: "))
-        .unwrap();
-    assert!(private.contains("libart.so"), "{private}");
+        .filter(|w| w.starts_with("native-activity"))
+        .all(|w| seen.iter().any(|e| e == w))
+        && want_prefix
+            .iter()
+            .filter(|w| w.starts_with("native-activity"))
+            .all(|w| seen.iter().any(|e| e.starts_with(w.as_str())));
+    assert!(
+        activity_done,
+        "{}: missing NativeActivity events; seen {seen:#?}",
+        case.apk
+    );
 
     // The NativeActivity's window shows its clear color.
     let window = supervisor
@@ -296,6 +309,55 @@ fn run_case(case: &Case, art: &Path, system: &Path, sm_cfg: &ServiceManagerConfi
         img.width,
         img.height
     );
+
+    // A key reaches the native code through the AInputQueue on the main
+    // thread's looper: the window gets the focus (WM_SETFOCUS, as Windows
+    // sends a window that gains the keyboard focus), then 'A' (scan code
+    // 0x1E) arrives as AKEYCODE_A (29).
+    const WM_SETFOCUS: u32 = 0x0007;
+    const WM_KEYDOWN: u32 = 0x100;
+    const WM_KEYUP: u32 = 0x101;
+    let hwnd = win::Hwnd(supervisor.windows().native_window(window).expect("hwnd"));
+    let focused = || {
+        events(&std::fs::read_to_string(&log_file).unwrap_or_default())
+            .iter()
+            .any(|e| e == "native-activity: focus 1")
+    };
+    let end = Instant::now() + Duration::from_secs(20);
+    while !focused() && Instant::now() < end {
+        inject::post(hwnd, WM_SETFOCUS, 0, 0).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    assert!(focused(), "the NativeActivity's window gets the focus");
+    let t_key = Instant::now();
+    inject::post(hwnd, WM_KEYDOWN, 0x41, inject::key_lparam(0x1E, true)).unwrap();
+    inject::post(hwnd, WM_KEYUP, 0x41, inject::key_lparam(0x1E, false)).unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    let key_seen = loop {
+        let seen = events(&std::fs::read_to_string(&log_file).unwrap_or_default());
+        if seen.iter().any(|e| e == "native-activity: key 29 down (1)") {
+            break true;
+        }
+        if Instant::now() > end {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(key_seen, "the key reached the native input queue");
+    println!(
+        "{}: key to native code in {:.0} ms",
+        case.apk,
+        t_key.elapsed().as_secs_f64() * 1000.0
+    );
+
+    // The JNI library's part.
+    assert!(done, "{}: missing events; seen {seen:#?}", case.apk);
+    // The private library's error names it.
+    let private = seen
+        .iter()
+        .find(|e| e.starts_with("native-app: private refused: "))
+        .unwrap();
+    assert!(private.contains("libart.so"), "{private}");
 
     supervisor.shutdown();
     drop(_inputd);
