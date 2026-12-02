@@ -336,7 +336,11 @@ impl NativeResult {
                         n.errors.push(e);
                     }
                 }
-            } else if let Some(i) = l.find("java.lang.UnsatisfiedLinkError") {
+            } else if let Some(i) = l.find("java.lang.UnsatisfiedLinkError")
+                // A library that did not load, not a native method that is
+                // not registered ("No implementation found for ...").
+                && (l.contains("dlopen failed") || l.contains("couldn't find"))
+            {
                 let e = l[i..].trim().to_string();
                 if !n.errors.contains(&e) {
                     n.errors.push(e);
@@ -2386,6 +2390,7 @@ mod tests {
             "I/nativeloader(12): Load /data/app/p/lib/x86_64/liba.so using class loader ns: ok",
             "W/nativeloader(12): Load /data/app/p/lib/x86_64/libb.so using class loader ns: dlopen failed: library \"libc++_shared.so\" not found",
             "E/AndroidRuntime(12): java.lang.UnsatisfiedLinkError: dlopen failed: x",
+            "E/AndroidRuntime(12): java.lang.UnsatisfiedLinkError: No implementation found for void a.B.c()",
             "I/other(12): Load something else",
         ];
         let n = NativeResult::from_output(&app, "x86_64", &out);
