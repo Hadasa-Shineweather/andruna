@@ -72,13 +72,16 @@ public final class ClipboardService extends UnsupportedIClipboard {
         return super.onTransact(code, data, reply, flags);
     }
 
+    private final java.util.function.Consumer<BrokerCodec.Message> mNoticeListener =
+            this::onNotice;
+
     private Broker broker() {
         Broker b = Broker.get(CONNECT_WAIT_MS);
         if (b != null) {
             synchronized (this) {
                 if (mNoticeSource != b) {
                     mNoticeSource = b;
-                    b.setNoticeListener(this::onNotice);
+                    b.addNoticeListener(mNoticeListener);
                 }
             }
         }

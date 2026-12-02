@@ -42,7 +42,9 @@ public final class Broker {
     private final Map<Long, BrokerCodec.Message[]> mPending = new HashMap<>();
     private long mNextSeq = 1;
     private boolean mClosed;
-    private volatile Consumer<BrokerCodec.Message> mNotices;
+    /** Notice listeners; each looks at the kinds it serves. */
+    private final java.util.concurrent.CopyOnWriteArrayList<Consumer<BrokerCodec.Message>>
+            mNotices = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     private Broker(FileDescriptor fd) {
         mFd = fd;
@@ -115,8 +117,9 @@ public final class Broker {
         return new ParcelFileDescriptor(openHandle(reply.handle, flags));
     }
 
-    public void setNoticeListener(Consumer<BrokerCodec.Message> l) {
-        mNotices = l;
+    /** Adds a listener of sysd's notices (each service its kinds). */
+    public void addNoticeListener(Consumer<BrokerCodec.Message> l) {
+        mNotices.addIfAbsent(l);
     }
 
     /** The caller of the current Binder call, for a call to sysd. */
@@ -258,8 +261,7 @@ public final class Broker {
                 continue;
             }
             if (m.seq == 0) {
-                Consumer<BrokerCodec.Message> l = mNotices;
-                if (l != null) {
+                for (Consumer<BrokerCodec.Message> l : mNotices) {
                     try {
                         l.accept(m);
                     } catch (RuntimeException e) {

@@ -42,6 +42,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "andruna-bluetooth"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "andruna-compositor"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -149,6 +156,7 @@ name = "andruna-sysd"
 version = "0.1.0-alpha.1"
 dependencies = [
  "andruna-binder",
+ "andruna-bluetooth",
  "andruna-compositor",
  "andruna-ipc",
  "andruna-keystore",

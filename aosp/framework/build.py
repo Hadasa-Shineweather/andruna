@@ -1341,6 +1341,18 @@ def main():
                 extra_aidl.append(f)
                 aidl_jar[f] = e.get("jar", "stub")
                 aidl_args[f] = extra
+    # Types Soong declares to every AIDL file of the module through the
+    # preprocessed framework.aidl (`-p`): files that use them without an
+    # import compile only so.
+    for e in sources:
+        if not e.get("aidl_preprocessed"):
+            continue
+        pre = gen / f"preprocessed-{e['project'].replace('/', '_')}.aidl"
+        pre.write_text("".join(f"parcelable {t};\n" for t in e["aidl_preprocessed"]),
+                       encoding="utf-8")
+        for d in e.get("aidl", []):
+            for f in sorted(dep_dir(e, d).rglob("*.aidl")):
+                aidl_args[f] = aidl_args.get(f, []) + [f"-p{pre}"]
     include_roots = ([dep_dir(e, d) for e in sources for d in e.get("aidl_include", [])]
                      + [dep_dir(e, x["dir"]) for e in sources for x in e.get("aidl_files", [])])
 
