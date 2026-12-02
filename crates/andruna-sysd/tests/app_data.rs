@@ -151,6 +151,7 @@ fn clear_cache_clear_data_and_uninstall_a_running_app() {
         store: store.clone(),
         started: Instant::now(),
         test_dialogs: false,
+        test_automation: false,
     };
     let apk =
         Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\headless-activity\headless.apk");

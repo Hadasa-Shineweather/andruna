@@ -9,6 +9,21 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
+- **Started services and activity stacks** - an app may start, stop and
+  `stopSelf` only its own services in its running process, and
+  `startActivities` starts only its own activities: the top one is
+  launched, the lower ones are created on the way back, and of the flags
+  only `FLAG_ACTIVITY_CLEAR_TASK` on the first intent is honored.
+  Proper: one activity and service model for all packages, which starts
+  processes for services and keeps real tasks with their flags (launch
+  modes, `CLEAR_TOP`, `REORDER_TO_FRONT`). (p3-app-scripts, ADR 0122)
+
+- **Synthetic input for test instances** - the app sweep's `InjectTouch`
+  and `DumpViews` requests are answered only by a sysd started with
+  `--root`, and `DumpViews` lists the views of ViewDebug's dump, read
+  through a file in `/data/system`. Proper: an instrumentation-grade test
+  channel (accessibility tree or UiAutomation) with its own permission,
+  shared by the sweep and the end-to-end tests. (p3-app-scripts)
 - **Keystore operations of a dead app** - the system server's keystore
   service aborts an app's unfinished operation when its operation object
   is garbage collected (after the app's process dies and Binder drops the
