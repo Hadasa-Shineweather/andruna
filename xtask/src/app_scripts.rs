@@ -93,8 +93,14 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
         "org.secuso.privacyfriendly2048" => (
             "a swipe moves the tiles",
             &[
+                // A fresh install starts with the tutorial.
+                TapIf(Id("id/btn_skip")),
+                Wait(1500),
                 Tap(Text("Start New Game")),
-                Wait(2500),
+                // The game replaces the menu (whose board previews also move
+                // on a swipe).
+                ExpectGone(Text("Start New Game"), 5000),
+                Wait(1500),
                 Snapshot,
                 Swipe(0.8, 0.55, 0.2, 0.55),
                 Wait(800),

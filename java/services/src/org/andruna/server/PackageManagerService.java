@@ -70,6 +70,21 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     }
 
     @Override
+    public android.content.pm.ServiceInfo getServiceInfo(ComponentName className, long flags,
+            int userId) {
+        return mPackages.serviceInfo(className, (int) flags);
+    }
+
+    @Override
+    public int getComponentEnabledSetting(ComponentName componentName, int userId) {
+        // No component's state is ever changed (setComponentEnabledSetting is
+        // not implemented): every component has its manifest's state.
+        if (componentName == null || mPackages.get(componentName.getPackageName()) == null) {
+            throw new IllegalArgumentException("Unknown component: " + componentName);
+        }
+        return android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT;
+    }
+    @Override
     public ProviderInfo getProviderInfo(ComponentName className, long flags, int userId) {
         return mPackages.providerInfo(className, (int) flags);
     }
