@@ -14,6 +14,7 @@
 //   start, pause,      a thread writes the decoded sound to a host output
 //   stop, seekTo       stream; MEDIA_PLAYBACK_COMPLETE at the end unless
 //                      looping, MEDIA_SEEK_COMPLETE after a seek
+//   invoke             the track list (empty), for prepare's subtitle scan
 //   position,          from the stream's presented frames
 //   duration, volume,
 //   looping, reset,
@@ -513,6 +514,22 @@ jintArray routedDevices(JNIEnv* env, jobject thiz) {
     return a;
 }
 
+// MediaPlayer.invoke: the only request the framework itself sends on these
+// paths is the track list (prepare scans it for subtitles): no tracks
+// other than the audio, which is not listed (an empty list). Other
+// requests get the same empty reply.
+jint invoke(JNIEnv* env, jobject thiz, jobject, jobject reply) {
+    if (!need(env, thiz)) return -EINVAL;
+    jclass c = env->FindClass("android/os/Parcel");
+    jmethodID writeInt = c ? env->GetMethodID(c, "writeInt", "(I)V") : nullptr;
+    if (!writeInt || !reply) {
+        env->ExceptionClear();
+        return -EINVAL;
+    }
+    env->CallVoidMethod(reply, writeInt, 0);
+    return 0;
+}
+
 // What stays as on a device without the feature.
 void invalid(JNIEnv* env) {
     jniThrowException(env, "java/lang/IllegalStateException", nullptr);
@@ -585,7 +602,7 @@ const JNINativeMethod kMethods[] = {
         M("setLooping", "(Z)V", setLooping),
         M("isLooping", "()Z", isLooping),
         M("_setVolume", "(FF)V", setVolume),
-        M("native_invoke", "(Landroid/os/Parcel;Landroid/os/Parcel;)I", invalidInt_oo),
+        M("native_invoke", "(Landroid/os/Parcel;Landroid/os/Parcel;)I", invoke),
         M("native_setMetadataFilter", "(Landroid/os/Parcel;)I", invalidInt_o),
         M("native_getMetadata", "(ZZLandroid/os/Parcel;)Z", getMetadata),
         M("native_init", "()V", init),
