@@ -33,7 +33,7 @@ Commands:
   app-sweep [--app <package>]... [--stage install|start|resume|window|interact]
             [--arch x64|arm64] [--out <dir>] [--cache <dir>] [--runtime <dir>]
             [--bin-dir <dir>] [--art-root <dir>] [--survive <s>] [--timeout <s>]
-            [--keep-installed] [--require install|start|resume|window|interact]
+            [--keep-installed] [--require install|start|resume|window|interact] [--native]
         Fetch the apps of tests/app-sweep/apps.toml (pinned SHA-256, mirrors
         in order; cache default .cache/app-sweep), install each through a
         sysd of its own (instance app-sweep, data root <out>/root), start it
@@ -50,6 +50,11 @@ Commands:
         outputs are staged too and apps start through the system server;
         onCreate and onResume are read from the app's event log (ADR 0094),
         the first failure from its uncaught exception report.
+        --native runs the native section instead (tests/app-sweep/native-apps.toml,
+        default out out/app-sweep-native): apps run with
+        ANDRUNA_LOG_PRIORITY=I and the report lists, per app, the selected
+        ABI and the native libraries its class loader opened or failed to
+        open (ADR 0112).
   aosp-build [--arch x64|arm64] [--runtime] [--keep-going] [--target <name>]...
         Configure and build the AOSP modules in aosp/ with CMake and Ninja
         (llvm-mingw) into out/aosp/<arch>, after applying patches/ to the
@@ -477,6 +482,7 @@ fn run(args: &[String]) -> Result<()> {
                 None => build_cmd::Arch::host(),
             };
             let root = util::repo_root();
+            let native = opts.flag("--native");
             let secs = |v: Option<String>, name: &str, d: u64| -> Result<std::time::Duration> {
                 match v {
                     None => Ok(std::time::Duration::from_secs(d)),
@@ -492,10 +498,13 @@ fn run(args: &[String]) -> Result<()> {
                     None => app_sweep::Stage::Start,
                 },
                 arch,
-                out: opts
-                    .value("--out")?
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| root.join("out").join("app-sweep")),
+                out: opts.value("--out")?.map(PathBuf::from).unwrap_or_else(|| {
+                    root.join("out").join(if native {
+                        "app-sweep-native"
+                    } else {
+                        "app-sweep"
+                    })
+                }),
                 cache: opts
                     .value("--cache")?
                     .map(PathBuf::from)
@@ -510,6 +519,7 @@ fn run(args: &[String]) -> Result<()> {
                     Some(s) => Some(app_sweep::Stage::parse(&s)?),
                     None => None,
                 },
+                native,
             };
             opts.finish()?;
             app_sweep::run(&o)

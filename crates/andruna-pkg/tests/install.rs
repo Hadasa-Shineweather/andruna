@@ -571,6 +571,43 @@ fn a_failed_or_refused_update_keeps_the_previous_files() {
     assert_eq!(left, ["org.example.rollback"]);
 }
 
+/// An app with arm64 code only installs on x64 with its ABI recorded (for
+/// translation, ADR 0112) and its libraries in `lib/arm64`, Android's
+/// instruction set directory; extractNativeLibs="false" leaves them in
+/// the APK.
+#[test]
+fn native_libraries_go_to_the_instruction_set_directory() {
+    let env = Env::new("isa");
+    let mut spec = ApkSpec::new("org.example.arm");
+    spec.native_abis = vec!["arm64-v8a".into()];
+    let r = env
+        .store
+        .install(&[env.apk("arm.apk", &spec, key())])
+        .unwrap();
+    assert_eq!(r.record.abi.as_deref(), Some("arm64-v8a"));
+    let app = env.store.app_dir("org.example.arm");
+    assert!(
+        files(&app).contains(&"lib/arm64/libtest.so".to_string()),
+        "{:?}",
+        files(&app)
+    );
+
+    let mut mapped = ApkSpec::new("org.example.mapped");
+    mapped.native_abis = vec!["x86_64".into()];
+    mapped.extract_native_libs = false;
+    let r = env
+        .store
+        .install(&[env.apk("mapped.apk", &mapped, key())])
+        .unwrap();
+    assert_eq!(r.record.abi.as_deref(), Some("x86_64"));
+    let app = env.store.app_dir("org.example.mapped");
+    assert!(
+        !files(&app).iter().any(|f| f.starts_with("lib/")),
+        "{:?}",
+        files(&app)
+    );
+}
+
 #[test]
 fn inspect_reports_without_installing() {
     let env = Env::new("inspect");

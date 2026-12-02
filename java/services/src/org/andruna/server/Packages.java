@@ -49,6 +49,69 @@ public final class Packages {
         return Build.SUPPORTED_64_BIT_ABIS.length > 0 ? Build.SUPPORTED_64_BIT_ABIS[0] : "x86_64";
     }
 
+    /**
+     * The ABIs whose native code an app may ship, most preferred first, as
+     * andruna-pkg chooses at install (ADR 0028): on x64 x86_64, then
+     * arm64-v8a (recorded for translation); on ARM64 arm64-v8a.
+     */
+    static String[] installableAbis() {
+        return "x86_64".equals(abi()) ? new String[] {"x86_64", "arm64-v8a"}
+                : new String[] {abi()};
+    }
+
+    /** Cached primary ABIs ("" for a package without native code). */
+    private final Map<String, String> mAbis = new HashMap<>();
+
+    /**
+     * The ABI of the package's native libraries, the one andruna-pkg
+     * installed: the first installable ABI with libraries under
+     * {@code lib/<abi>/} in the base APK or a split; null without native
+     * code.
+     */
+    synchronized String primaryAbi(String name, ApplicationInfo ai) {
+        String cached = mAbis.get(name);
+        if (cached != null) {
+            return cached.isEmpty() ? null : cached;
+        }
+        List<String> apks = new ArrayList<>();
+        apks.add(ai.sourceDir);
+        if (ai.splitSourceDirs != null) {
+            Collections.addAll(apks, ai.splitSourceDirs);
+        }
+        String found = "";
+        for (String abi : installableAbis()) {
+            for (String apk : apks) {
+                if (hasLibraries(apk, abi)) {
+                    found = abi;
+                    break;
+                }
+            }
+            if (!found.isEmpty()) {
+                break;
+            }
+        }
+        mAbis.put(name, found);
+        return found.isEmpty() ? null : found;
+    }
+
+    /** Whether {@code apk} has {@code lib/<abi>/*.so}. */
+    static boolean hasLibraries(String apk, String abi) {
+        String prefix = "lib/" + abi + "/";
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(apk)) {
+            java.util.Enumeration<? extends java.util.zip.ZipEntry> e = z.entries();
+            while (e.hasMoreElements()) {
+                String n = e.nextElement().getName();
+                if (n.startsWith(prefix) && n.endsWith(".so")
+                        && n.indexOf('/', prefix.length()) < 0) {
+                    return true;
+                }
+            }
+        } catch (java.io.IOException ex) {
+            Slog.w(TAG, "cannot read " + apk, ex);
+        }
+        return false;
+    }
+
     /** The parsed package, or null when it is not known or not parsable. */
     public synchronized PackageParser.Package get(String name) {
         PackageParser.Package p = mParsed.get(name);
@@ -106,9 +169,15 @@ public final class Packages {
             }
             ai.splitPublicSourceDirs = ai.splitSourceDirs;
         }
+        // As Android's package manager: the native library directory is
+        // lib/<instruction set> of the app's ABI (extracted there when
+        // extractNativeLibs is true; otherwise the class loader also loads
+        // from <apk>!/lib/<abi>), primaryCpuAbi null without native code.
+        String primary = primaryAbi(name, ai);
+        ai.primaryCpuAbi = primary;
         ai.nativeLibraryRootDir = code + "/lib";
-        ai.nativeLibraryDir = code + "/lib/" + abi();
-        ai.primaryCpuAbi = abi();
+        ai.nativeLibraryDir = code + "/lib/"
+                + dalvik.system.VMRuntime.getInstructionSet(primary != null ? primary : abi());
         ai.dataDir = "/data/user/" + USER + "/" + name;
         ai.credentialProtectedDataDir = ai.dataDir;
         ai.deviceProtectedDataDir = "/data/user_de/" + USER + "/" + name;

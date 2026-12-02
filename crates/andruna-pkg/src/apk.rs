@@ -50,6 +50,17 @@ pub fn supported_abis() -> Vec<String> {
     }
 }
 
+/// The instruction set directory of an ABI under the app's
+/// `nativeLibraryRootDir` (`lib/arm64` for `arm64-v8a`), as Android's
+/// package manager names it (`VMRuntime.getInstructionSet`).
+pub fn instruction_set(abi: &str) -> &str {
+    match abi {
+        "arm64-v8a" => "arm64",
+        "armeabi" | "armeabi-v7a" => "arm",
+        other => other,
+    }
+}
+
 fn native_abis(apk: &Archive<'_>) -> Vec<String> {
     let mut set = BTreeSet::new();
     for e in apk.entries() {

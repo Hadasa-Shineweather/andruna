@@ -1,0 +1,82 @@
+# 0112 - Linker namespaces for app native libraries
+
+**Status:** proposed, 2026-12-02
+
+## Context
+Phase 5 runs apps that ship native libraries. On Android, libnativeloader
+gives every app class loader a linker namespace: the app's libraries load
+from its own directories, their dependencies resolve there first, and the
+system is visible only through Android's public libraries (libc, liblog,
+libandroid, libEGL, libGLESv2, ...). Without namespaces, Andruna's linker
+had one namespace for the process and libnativeloader's host variant
+opened a library by path: a library's own dependencies in the app's
+directory were not found (`libnativedep.so not found needed by
+libnativetest.so`, the test app's first run), an app library with the
+name of a system library (libcrypto.so, libssl.so, libc++_shared.so)
+would have resolved to the system's, and an app could open any private
+system library. An APK with `extractNativeLibs="false"` keeps its
+libraries in the APK, and the class loader's path names
+`base.apk!/lib/<abi>`.
+
+## Decision
+- **andruna-linker implements bionic's namespaces** (`crate::namespace`):
+  `android_create_namespace` (isolated, shared, exempt list, also used as
+  anonymous), `android_link_namespaces` with a list of shared library
+  names (or all of them), `android_init_anonymous_namespace`, and
+  `android_dlopen_ext` with `ANDROID_DLEXT_USE_NAMESPACE`. A name resolves
+  in the namespace of the object that needs it (or the caller of
+  `dlopen`): a loaded object of the namespace, its library paths (an
+  isolated namespace opens a path only inside its library paths or under a
+  permitted path), then linked namespaces by shared name, then bionic's
+  exempt list for apps that target API 23 or lower. A namespace's global
+  group is the executable and the parent's `RTLD_GLOBAL` libraries, as in
+  bionic, so an app library binds its own dependencies first. The default
+  namespace keeps its behavior.
+- **Archive paths.** A path `zip!/entry` maps the entry from the archive,
+  as bionic does: stored and page aligned (andruna-pkg already refuses
+  other APKs with `extractNativeLibs="false"`), file-backed through lx.
+- **Class loader namespaces in libnativeloader.** Andruna keeps
+  libnativeloader's host variant (Android's target variant reads the
+  linker configuration, the APEX layout and partition lists, which Andruna
+  does not have) and, under `ANDRUNA`, opens a class loader's libraries
+  through `nativeloader_andruna.cpp` (patches/art/0006): one namespace per
+  class loader (`clns-<n>`), isolated, its library path the class loader's,
+  `/data` and `/mnt/expand` permitted, linked to the default namespace with
+  Android's public library list, the main class loader's namespace also
+  the anonymous namespace. Created by CreateClassLoaderNamespace or on the
+  class loader's first library. Libraries are opened in the namespace;
+  successes are logged at info level, failures at warning level (tag
+  nativeloader).
+- **The app's ABI.** andruna-pkg extracts native libraries to
+  `lib/<instruction set>` (`lib/arm64` for `arm64-v8a`), as Android does.
+  The system server's packages give `primaryCpuAbi` from the APKs (x86_64
+  first, arm64-v8a on x64 recorded for translation; null without native
+  code) and `nativeLibraryDir`, so LoadedApk puts the extracted directory
+  and `<apk>!/lib/<abi>` on the class loader's path. arm64 libraries on x64
+  fail to load with the linker's error (wrong machine) until translation
+  lands; no native bridge is reported.
+
+## Consequences
+- An app's JNI libraries load with their dependencies, isolated from the
+  system's private libraries (`dlopen("libart.so")` from app code fails as
+  on Android), from extracted files or from the APK.
+- libz.so and libstdc++.so (bionic's) are built as shared objects in the
+  art stage: three of the five apps of the native sweep need libstdc++.so
+  and RetroArch needs libz.so. libEGL, libGLESv1_CM, libGLESv2 and
+  libGLESv3 are andruna-gles' guest libraries; libOpenSLES.so reports no
+  audio output (ADR 0113).
+- Public libraries Andruna does not ship yet (libaaudio, libmediandk,
+  libvulkan, libjnigraphics, libsync, libcamera2ndk, libneuralnetworks,
+  libamidi) are not found: the app gets Android's own failure for a
+  missing library, never a stand-in.
+- Not done: the class loader's `uses-native-library` shared libraries
+  (sonameList) and the namespace of shared library class loaders through
+  ClassLoaderFactory (it still reports no namespace; the namespace is then
+  created on the first load); `android_dlopen_ext` options other than the
+  namespace; native bridge.
+- Tests: andruna-linker unit tests (archive entries, namespace paths and
+  links) and the guest test `namespace_test` (same name in two namespaces,
+  dependencies from the namespace's directory, isolation, links, the
+  global group, `dlopen` in the caller's namespace, a library path inside
+  a zip); `crates/andruna-sysd/tests/native_app.rs` with the test APKs of
+  `tests/native-app` (extracted and mapped from the APK).

@@ -111,7 +111,6 @@ fn stage_graphics(system: &Path, app_exe: &Path) -> Result<(), String> {
         "libnativedisplay.so",
         "libandruna_overlay.so",
         "libandruna_view.so",
-        "libandroid.so",
     ] {
         if !hwui.join(f).is_file() {
             return Err(format!(

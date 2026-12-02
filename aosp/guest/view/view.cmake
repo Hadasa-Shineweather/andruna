@@ -1,6 +1,6 @@
-# Andruna's view natives and libandroid (docs/decisions/0085), part of the
-# hwui stage (included from aosp/guest/hwui.cmake, which defines the
-# graphics libraries they link):
+# Andruna's view natives (docs/decisions/0085), part of the hwui stage
+# (included from aosp/guest/hwui.cmake, which defines the graphics libraries
+# they link):
 #
 #   libandruna_view.so  the natives of android.view.Surface, SurfaceControl,
 #                       SurfaceSession and android.graphics.BLASTBufferQueue
@@ -11,10 +11,10 @@
 #                       com.google.android.gles_jni (the framework's JNI
 #                       sources, opengl_register.cpp), linking andruna-gles'
 #                       guest EGL and GLES libraries (docs/decisions/0120)
-#   libandroid.so       the NDK libandroid functions the framework's own
-#                       native code looks up: ANativeWindow_fromSurface and
-#                       _toSurface, AHardwareBuffer_fromHardwareBuffer and
-#                       _toHardwareBuffer (libandroid.cpp)
+#
+# libandroid.so, the NDK's libandroid, is built with the framework's natives
+# (aosp/guest/framework.cmake, ADR 0113); its window conversions call
+# andruna_view_surface_window and andruna_view_surface_object.
 
 add_library(andruna_view_so SHARED "${CMAKE_CURRENT_LIST_DIR}/andruna_view.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/opengl_register.cpp" "${CMAKE_CURRENT_LIST_DIR}/opengl_es1.cpp")
@@ -46,9 +46,3 @@ target_link_libraries(andruna_view_so PRIVATE graphics_gui_so graphics_ui_so gra
   "${ANDRUNA_GLES_DIR}/libGLESv1_CM.so" "${ANDRUNA_GLES_DIR}/libGLESv2.so"
   "${ANDRUNA_GLES_DIR}/libGLESv3.so")
 graphics_shared(andruna_view_so libandruna_view.so)
-
-add_library(android_ndk_so SHARED "${CMAKE_CURRENT_LIST_DIR}/libandroid.cpp")
-libgui_target(android_ndk_so)
-target_compile_options(android_ndk_so PRIVATE -fvisibility=hidden)
-target_link_libraries(android_ndk_so PRIVATE andruna_view_so graphics_core)
-graphics_shared(android_ndk_so libandroid.so)
