@@ -461,6 +461,22 @@ Result:
   It is not a failure: Editor's text has no focus, Flowit and Activity
   Launcher show lists, and Giant Stopwatch's tap area is elsewhere.
   App-specific input scripts would tell these apart.
+### Merge check on farm outputs (2026-12-02, 8abcccc)
+
+Every guest stage was taken from the farm (`stage-dev --drop-local`):
+- java and boot-image (with `okhttp.jar`): run 46762960988;
+- input: run 46768344834;
+- framework and framework-java: run 46770184946;
+- hwui and gles: run 46762960988.
+
+Only andruna-services.jar was built locally. The interact sweep gives the
+same start results as interaction run 2: 13 of 14 apps reach onResume,
+draw, run for 8 s and are alive after the input. Diary needs a WebView.
+
+Windows did not let the harness bring the task windows to the front in
+this run (the maintainer's desktop was in use), so the harness did not
+tap. Every app got only the typed text, and 2048 visibly responded to it.
+The taps and strokes of interaction runs 1 and 2 are not repeated here.
 ### Processes
 
 servicemanager and andruna_inputd (andruna-elf processes) were plain
