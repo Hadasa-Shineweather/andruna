@@ -123,6 +123,8 @@ jobs:
           $env:PATH = "$env:JAVA_HOME_21_X64\bin;$env:PATH"
           python java/services/build.py
           if ($LASTEXITCODE -ne 0) { throw "java/services/build.py failed" }
+          python java/webkit/build.py
+          if ($LASTEXITCODE -ne 0) { throw "java/webkit/build.py failed" }
 
       - name: Installer
         run: ./installer/build.ps1 -Unsigned *>&1 | Tee-Object out/installer-build.txt

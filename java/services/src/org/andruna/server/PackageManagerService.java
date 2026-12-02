@@ -22,8 +22,8 @@ import java.util.List;
  * <p>Implemented: getPackageInfo, getApplicationInfo, getActivityInfo,
  * getProviderInfo, resolveContentProvider (the providers of announced
  * packages), getPackagesForUid, getNameForUid, resolveIntent (explicit components and
- * a package's launcher activity), hasSystemFeature (no features are
- * declared yet, so false, as for a device that has none of them). Every
+ * a package's launcher activity), hasSystemFeature (the features of
+ * {@link SystemFeatures}). Every
  * other method is Android's unsupported path ({@link Coverage}).
  */
 public final class PackageManagerService extends UnsupportedIPackageManager {
@@ -121,9 +121,9 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
 
     @Override
     public boolean hasSystemFeature(String name, int version) {
-        // The feature list is empty until the hardware services declare
-        // what the PC has (docs/spec/06-compatibility-policy.md, rule 3).
-        return false;
+        // Only what Andruna backs (docs/spec/06-compatibility-policy.md,
+        // rule 3): see SystemFeatures.
+        return SystemFeatures.has(name, version);
     }
 
     @Override

@@ -2,7 +2,8 @@
 // com.google.android.gles_jni (EGLImpl, GLImpl, what GLSurfaceView's
 // javax.microedition.khronos API runs on), android.graphics.SurfaceTexture
 // and android.view.TextureView: the framework's own JNI sources
-// (frameworks/base/core/jni/android_opengl_*.cpp,
+// (frameworks/base/core/jni/android_opengl_*.cpp, android/opengl/util.cpp
+// for Visibility, GLUtils and ETC1,
 // com_google_android_gles_jni_*.cpp, android_graphics_SurfaceTexture.cpp and
 // android_view_TextureView.cpp),
 // built into libandruna_view.so in the hwui stage, which links libgui,
@@ -109,6 +110,7 @@ extern int register_android_opengl_jni_GLES32(JNIEnv* env);
 namespace android {
 extern int register_android_graphics_SurfaceTexture(JNIEnv* env);
 extern int register_android_view_TextureView(JNIEnv* env);
+extern int register_android_opengl_classes(JNIEnv* env);
 }
 
 // Registers every class's natives; a class that fails is logged and left
@@ -125,6 +127,8 @@ int andruna_opengl_register(JNIEnv* env) {
             register_android_opengl_jni_GLES31Ext,       register_android_opengl_jni_GLES32,
             android::register_android_graphics_SurfaceTexture,
             android::register_android_view_TextureView,
+            // android.opengl.Visibility, GLUtils and ETC1.
+            android::register_android_opengl_classes,
     };
     int failed = 0;
     for (auto reg : regs) {

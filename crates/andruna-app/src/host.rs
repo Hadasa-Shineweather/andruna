@@ -317,6 +317,9 @@ fn start_framework(a: &Attach, from_sysd: File) -> Result<std::convert::Infallib
     if let Some(h) = &a.window {
         connect_compositor(h)?;
     }
+    if matches!(a.entry, Entry::Framework { .. }) {
+        crate::configure_webview(Path::new(&a.data_dir));
+    }
     if matches!(a.entry, Entry::System) {
         // sysd passes the system server its broker channel and the files
         // of document grants as handles duplicated into this process; the
