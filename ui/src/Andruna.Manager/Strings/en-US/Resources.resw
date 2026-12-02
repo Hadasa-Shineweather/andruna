@@ -600,6 +600,45 @@
   <data name="DiagReportFileType" xml:space="preserve">
     <value>Compressed folder</value>
   </data>
+  <data name="ReportProblemButton" xml:space="preserve">
+    <value>Report a problem</value>
+  </data>
+  <data name="SuggestFeatureButton" xml:space="preserve">
+    <value>Suggest a feature</value>
+  </data>
+  <data name="ReportProblemTitle" xml:space="preserve">
+    <value>Report a problem</value>
+  </data>
+  <data name="SuggestFeatureTitle" xml:space="preserve">
+    <value>Suggest a feature</value>
+  </data>
+  <data name="ReportPreviewBugIntro" xml:space="preserve">
+    <value>Andruna will save a problem report (.zip) on this PC and show it in File Explorer, then open a new issue on GitHub in your browser with the text below filled in. Nothing is sent until you submit the issue yourself; attach the report there if you want to share it.</value>
+  </data>
+  <data name="ReportPreviewFeatureIntro" xml:space="preserve">
+    <value>Andruna will open a new issue on GitHub in your browser with the text below filled in. Nothing is sent until you submit it yourself.</value>
+  </data>
+  <data name="ReportPreviewIssueHeader" xml:space="preserve">
+    <value>Text of the issue</value>
+  </data>
+  <data name="ReportPreviewSummaryHeader" xml:space="preserve">
+    <value>Summary in the report file (the report also holds Andruna's logs)</value>
+  </data>
+  <data name="ReportPreviewPrivacy" xml:space="preserve">
+    <value>Your user name, your PC's name, e-mail addresses and the folders of your user profile are replaced in this text and in the report file. App data is never included. Issues on GitHub are public.</value>
+  </data>
+  <data name="ReportPreviewContinueBug" xml:space="preserve">
+    <value>Save report and open GitHub</value>
+  </data>
+  <data name="ReportPreviewContinueFeature" xml:space="preserve">
+    <value>Open GitHub</value>
+  </data>
+  <data name="ReportOpenedTitle" xml:space="preserve">
+    <value>Report saved</value>
+  </data>
+  <data name="ReportOpenedMessage" xml:space="preserve">
+    <value>Saved to {0}. Drag it onto the issue in your browser to attach it.</value>
+  </data>
   <data name="DiagRefresh" xml:space="preserve">
     <value>Refresh</value>
   </data>

@@ -600,6 +600,45 @@
   <data name="DiagReportFileType" xml:space="preserve">
     <value>תיקייה דחוסה</value>
   </data>
+  <data name="ReportProblemButton" xml:space="preserve">
+    <value>דיווח על בעיה</value>
+  </data>
+  <data name="SuggestFeatureButton" xml:space="preserve">
+    <value>הצעת תכונה</value>
+  </data>
+  <data name="ReportProblemTitle" xml:space="preserve">
+    <value>דיווח על בעיה</value>
+  </data>
+  <data name="SuggestFeatureTitle" xml:space="preserve">
+    <value>הצעת תכונה</value>
+  </data>
+  <data name="ReportPreviewBugIntro" xml:space="preserve">
+    <value>Andruna תשמור דוח בעיה (‎.zip) במחשב הזה ותציג אותו בסייר הקבצים, ואז תפתח בדפדפן דיווח חדש ב-GitHub עם הטקסט שלמטה. שום דבר לא נשלח עד שאתם שולחים את הדיווח בעצמכם; צרפו אליו את הדוח אם אתם רוצים לשתף אותו.</value>
+  </data>
+  <data name="ReportPreviewFeatureIntro" xml:space="preserve">
+    <value>Andruna תפתח בדפדפן דיווח חדש ב-GitHub עם הטקסט שלמטה. שום דבר לא נשלח עד שאתם שולחים אותו בעצמכם.</value>
+  </data>
+  <data name="ReportPreviewIssueHeader" xml:space="preserve">
+    <value>הטקסט של הדיווח</value>
+  </data>
+  <data name="ReportPreviewSummaryHeader" xml:space="preserve">
+    <value>הסיכום בקובץ הדוח (הדוח כולל גם את היומנים של Andruna)</value>
+  </data>
+  <data name="ReportPreviewPrivacy" xml:space="preserve">
+    <value>שם המשתמש שלכם, שם המחשב, כתובות דוא"ל והתיקיות של פרופיל המשתמש מוחלפים בטקסט הזה ובקובץ הדוח. נתוני אפליקציות לעולם לא נכללים. דיווחים ב-GitHub גלויים לכולם.</value>
+  </data>
+  <data name="ReportPreviewContinueBug" xml:space="preserve">
+    <value>שמירת הדוח ופתיחת GitHub</value>
+  </data>
+  <data name="ReportPreviewContinueFeature" xml:space="preserve">
+    <value>פתיחת GitHub</value>
+  </data>
+  <data name="ReportOpenedTitle" xml:space="preserve">
+    <value>הדוח נשמר</value>
+  </data>
+  <data name="ReportOpenedMessage" xml:space="preserve">
+    <value>נשמר ב-{0}. גררו אותו אל הדיווח בדפדפן כדי לצרף אותו.</value>
+  </data>
   <data name="DiagRefresh" xml:space="preserve">
     <value>רענון</value>
   </data>

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Andruna.Manager.Core.Diagnostics;
 using Andruna.Manager.Core.ViewModels;
 using Andruna.Manager.Localization;
 using Microsoft.UI.Xaml;
@@ -9,7 +10,13 @@ using WinRT.Interop;
 
 namespace Andruna.Manager.Pages;
 
-/// <summary>Diagnostics (M-3); the navigation parameter may name the app to show first.</summary>
+/// <summary>From the crash dialog: the app and the crash to report.</summary>
+internal sealed record CrashToReport(string Package, string Summary);
+
+/// <summary>
+/// Diagnostics (M-3); the navigation parameter may name the app to show
+/// first, or a crash to report (<see cref="CrashToReport"/>).
+/// </summary>
 public sealed partial class DiagnosticsPage : Page
 {
     private bool _syncing;
@@ -28,6 +35,13 @@ public sealed partial class DiagnosticsPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        if (e.Parameter is CrashToReport crash)
+        {
+            await LoadAsync(crash.Package);
+            await ReportAsync(IssueKind.Bug, crash.Package, crash.Summary);
+            return;
+        }
+
         await LoadAsync(e.Parameter as string);
     }
 
@@ -57,6 +71,109 @@ public sealed partial class DiagnosticsPage : Page
         Process.Start(new ProcessStartInfo(Vm.LogsDirectory) { UseShellExecute = true });
     }
 
+    private async void OnReportProblemClick(object sender, RoutedEventArgs e) => await ReportAsync(IssueKind.Bug, null, null);
+
+    private async void OnSuggestFeatureClick(object sender, RoutedEventArgs e) => await ReportAsync(IssueKind.Feature, null, null);
+
+    /// <summary>
+    /// Shows what will be shared (redacted), then, when the user agrees,
+    /// saves the report .zip (problems only), shows it in Explorer and opens
+    /// the new-issue page in the browser with the text filled in.
+    /// </summary>
+    private async Task ReportAsync(IssueKind kind, string? package, string? crashSummary)
+    {
+        ReportDraft draft;
+        try
+        {
+            draft = await Vm.PrepareReportAsync(kind, package, crashSummary);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ShowBar(InfoBarSeverity.Error, Loc.Get("DiagReportFailedTitle"), ex.Message);
+            return;
+        }
+
+        var body = new StackPanel { Spacing = 12, MaxWidth = 640 };
+        body.Children.Add(new TextBlock
+        {
+            Text = Loc.Get(kind == IssueKind.Bug ? "ReportPreviewBugIntro" : "ReportPreviewFeatureIntro"),
+            TextWrapping = TextWrapping.Wrap,
+        });
+        body.Children.Add(PreviewBox(Loc.Get("ReportPreviewIssueHeader"), draft.IssueBody));
+        if (kind == IssueKind.Bug)
+        {
+            body.Children.Add(PreviewBox(Loc.Get("ReportPreviewSummaryHeader"), draft.Summary));
+        }
+
+        body.Children.Add(new TextBlock
+        {
+            Text = Loc.Get("ReportPreviewPrivacy"),
+            TextWrapping = TextWrapping.Wrap,
+            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+        });
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = Loc.Get(kind == IssueKind.Bug ? "ReportProblemTitle" : "SuggestFeatureTitle"),
+            Content = new ScrollViewer { Content = body, MaxHeight = 520 },
+            PrimaryButtonText = Loc.Get(kind == IssueKind.Bug ? "ReportPreviewContinueBug" : "ReportPreviewContinueFeature"),
+            CloseButtonText = Loc.Get("DialogCancel"),
+            DefaultButton = ContentDialogButton.Primary,
+            FlowDirection = App.FlowDirection,
+            RequestedTheme = ActualTheme,
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        {
+            return;
+        }
+
+        if (kind == IssueKind.Bug)
+        {
+            var zip = Path.Combine(Vm.ReportsDirectory, $"{Loc.Get("DiagReportFileName")} {DateTime.Now:yyyy-MM-dd HHmmss}.zip");
+            try
+            {
+                await Vm.SaveReportAsync(zip, draft.Summary);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ShowBar(InfoBarSeverity.Error, Loc.Get("DiagReportFailedTitle"), ex.Message);
+                return;
+            }
+
+            // Explorer with the file selected, for dragging it onto the issue.
+            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{zip}\"") { UseShellExecute = false });
+            ShowBar(InfoBarSeverity.Success, Loc.Get("ReportOpenedTitle"), Loc.Format("ReportOpenedMessage", zip));
+        }
+
+        Process.Start(new ProcessStartInfo(draft.IssueUrl.AbsoluteUri) { UseShellExecute = true });
+    }
+
+    private static StackPanel PreviewBox(string header, string text)
+    {
+        var panel = new StackPanel { Spacing = 4 };
+        panel.Children.Add(new TextBlock { Text = header, Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
+        panel.Children.Add(new TextBox
+        {
+            Text = text,
+            IsReadOnly = true,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.NoWrap,
+            FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"),
+            FontSize = 12,
+            MaxHeight = 200,
+            FlowDirection = FlowDirection.LeftToRight,
+        });
+        return panel;
+    }
+
+    private void ShowBar(InfoBarSeverity severity, string title, string message)
+    {
+        ReportBar.Severity = severity;
+        ReportBar.Title = title;
+        ReportBar.Message = message;
+        ReportBar.IsOpen = true;
+    }
+
     private async void OnSaveReportClick(object sender, RoutedEventArgs e)
     {
         var picker = new FileSavePicker
@@ -75,17 +192,11 @@ public sealed partial class DiagnosticsPage : Page
         try
         {
             await Vm.SaveReportAsync(file.Path);
-            ReportBar.Severity = InfoBarSeverity.Success;
-            ReportBar.Title = Loc.Get("DiagReportSavedTitle");
-            ReportBar.Message = Loc.Format("DiagReportSavedMessage", file.Path);
+            ShowBar(InfoBarSeverity.Success, Loc.Get("DiagReportSavedTitle"), Loc.Format("DiagReportSavedMessage", file.Path));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            ReportBar.Severity = InfoBarSeverity.Error;
-            ReportBar.Title = Loc.Get("DiagReportFailedTitle");
-            ReportBar.Message = ex.Message;
+            ShowBar(InfoBarSeverity.Error, Loc.Get("DiagReportFailedTitle"), ex.Message);
         }
-
-        ReportBar.IsOpen = true;
     }
 }

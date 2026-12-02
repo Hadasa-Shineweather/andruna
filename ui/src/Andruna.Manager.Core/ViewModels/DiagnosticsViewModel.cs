@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
+using Andruna.Manager.Core.Diagnostics;
 using Andruna.Manager.Core.Events;
 using Andruna.Manager.Core.Localization;
 using Andruna.Manager.Core.Mvvm;
@@ -18,6 +19,12 @@ public sealed record DiagnosticsApp(string Package, string Label)
 
 /// <summary>One row of the missing-function list.</summary>
 public sealed record MissingFunctionRow(string Area, string Name, string CallsText);
+
+/// <summary>
+/// A report ready to share: the redacted summary that goes into the .zip,
+/// and the issue link with the body it carries.
+/// </summary>
+public sealed record ReportDraft(IssueKind Kind, string Summary, string IssueBody, Uri IssueUrl);
 
 /// <summary>A crash sysd still remembers, for the list on the page.</summary>
 public sealed record CrashRow(string Package, string Title, string Explanation, string TimeText);
@@ -40,6 +47,7 @@ public sealed class DiagnosticsViewModel : ObservableObject
     private readonly IStrings _strings;
     private readonly string _locale;
     private readonly string _appVersion;
+    private readonly RedactionContext _redaction;
     private string _serviceText;
     private string _serviceDetail = string.Empty;
     private bool _serviceRunning;
@@ -52,8 +60,9 @@ public sealed class DiagnosticsViewModel : ObservableObject
     private string _keystoreText = string.Empty;
     private string _keystoreDetail = string.Empty;
 
-    public DiagnosticsViewModel(ServiceConnection service, Func<ISysdClient> eventsClient, AndrunaPaths paths, IStrings strings, string locale, string appVersion)
+    public DiagnosticsViewModel(ServiceConnection service, Func<ISysdClient> eventsClient, AndrunaPaths paths, IStrings strings, string locale, string appVersion, RedactionContext? redaction = null)
     {
+        _redaction = redaction ?? RedactionContext.Current();
         _service = service;
         _eventsClient = eventsClient;
         _paths = paths;
@@ -217,8 +226,83 @@ public sealed class DiagnosticsViewModel : ObservableObject
         }
     }
 
-    /// <summary>Writes the problem report: a summary and the logs, as a .zip.</summary>
-    public async Task SaveReportAsync(string zipPath)
+    /// <summary>Where reports made for an issue are saved.</summary>
+    public string ReportsDirectory => Path.Combine(_paths.Diagnostics, "reports");
+
+    /// <summary>
+    /// Builds what a report shares, with personal data removed
+    /// (<see cref="Redactor"/>): the summary for the .zip and the issue link.
+    /// <paramref name="package"/> and <paramref name="crashSummary"/> come
+    /// from the crash dialog.
+    /// </summary>
+    public async Task<ReportDraft> PrepareReportAsync(IssueKind kind, string? package = null, string? crashSummary = null)
+    {
+        var summary = kind == IssueKind.Bug ? await BuildSummaryAsync() : string.Empty;
+        var excerpt = string.Empty;
+        if (kind == IssueKind.Bug)
+        {
+            var log = AndrunaPaths.Tail(Path.Combine(_paths.Logs, LogFiles[0]), LogLines);
+            excerpt = Redact(LogExcerpt.Select(log, package));
+        }
+
+        var context = new IssueContext(
+            kind,
+            _appVersion,
+            Environment.OSVersion.Version.ToString(),
+            System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString(),
+            package,
+            crashSummary is null ? null : Redact(crashSummary),
+            excerpt);
+        var (url, body) = IssueLink.Build(context);
+        return new ReportDraft(kind, summary, body, url);
+    }
+
+    /// <summary>Removes personal data from <paramref name="text"/>.</summary>
+    public string Redact(string text) => Redactor.Redact(text, _redaction);
+
+    /// <summary>
+    /// Writes the problem report: the summary and the logs, as a .zip, with
+    /// personal data removed. <paramref name="summary"/> is one made by
+    /// <see cref="PrepareReportAsync"/>; without it one is made here.
+    /// </summary>
+    public async Task SaveReportAsync(string zipPath, string? summary = null)
+    {
+        summary ??= await BuildSummaryAsync();
+        await Task.Run(() =>
+        {
+            if (Path.GetDirectoryName(zipPath) is { Length: > 0 } dir)
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            if (File.Exists(zipPath))
+            {
+                File.Delete(zipPath);
+            }
+
+            using var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create);
+            using (var writer = new StreamWriter(zip.CreateEntry("summary.txt").Open(), new UTF8Encoding(false)))
+            {
+                writer.Write(summary);
+            }
+
+            if (Directory.Exists(_paths.Logs))
+            {
+                foreach (var log in Directory.GetFiles(_paths.Logs, "*.log*"))
+                {
+                    using var source = new StreamReader(new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+                    using var target = new StreamWriter(zip.CreateEntry("logs/" + Path.GetFileName(log)).Open(), new UTF8Encoding(false));
+                    while (source.ReadLine() is { } line)
+                    {
+                        target.WriteLine(Redact(line));
+                    }
+                }
+            }
+        });
+    }
+
+    /// <summary>The report's summary.txt, redacted.</summary>
+    private async Task<string> BuildSummaryAsync()
     {
         var summary = new StringBuilder();
         summary.AppendLine(CultureInfo.InvariantCulture, $"Andruna problem report, {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}");
@@ -247,29 +331,7 @@ public sealed class DiagnosticsViewModel : ObservableObject
             }
         }
 
-        await Task.Run(() =>
-        {
-            if (File.Exists(zipPath))
-            {
-                File.Delete(zipPath);
-            }
-
-            using var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create);
-            using (var writer = new StreamWriter(zip.CreateEntry("summary.txt").Open(), new UTF8Encoding(false)))
-            {
-                writer.Write(summary.ToString());
-            }
-
-            if (Directory.Exists(_paths.Logs))
-            {
-                foreach (var log in Directory.GetFiles(_paths.Logs, "*.log*"))
-                {
-                    using var source = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                    using var target = zip.CreateEntry("logs/" + Path.GetFileName(log)).Open();
-                    source.CopyTo(target);
-                }
-            }
-        });
+        return Redact(summary.ToString());
     }
 
     private async Task LoadCrashesAsync()
