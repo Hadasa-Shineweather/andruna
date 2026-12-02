@@ -81,10 +81,42 @@ the same set.
   libjnigraphics (`crates/andruna-sysd/tests/native_graphics.rs`). GLXY
   (libGDX, `tests/app-sweep/native-apps.toml`) reaches its first frame and
   survives the native sweep's window stage.
-- Not done: `ASurfaceControl` and `ASurfaceTransaction` (libandroid's
-  `surface_control.cpp` builds on libgui's SurfaceComposerClient; Andruna's
-  would build on the child surfaces of ADR 0120 with buffers from
-  AHardwareBuffer), AImageDecoder, Vulkan. Recorded in
-  docs/plan/quality-debt.md.
+- Not done: Vulkan. Recorded in docs/plan/quality-debt.md.
 - The window channel's `Presented` message changes; both sides ship
   together.
+
+## Amendment of 2026-12-02: ASurfaceControl and AImageDecoder
+- **ASurfaceControl and ASurfaceTransaction** (libandroid) work on the
+  layer tree of Andruna's view natives (ADR 0120), not on libgui's
+  SurfaceComposerClient, which needs SurfaceFlinger. An `ASurfaceControl`
+  is a libgui SurfaceControl of that tree (as `SurfaceControl.Builder`
+  makes one), under a window's surface (`createFromWindow`) or another
+  control; an `ASurfaceTransaction` is a libgui Transaction whose setters
+  are recorded as the Java ones are, so `ASurfaceTransaction_fromJava` and
+  `ASurfaceControl_fromJava` work in both directions. Position, z order,
+  visibility, crop, scale, alpha, opacity, reparenting and `setGeometry`
+  are shown. A control gets its child surface of the window's compositor
+  surface when its first buffer is applied (the NDK gives no size before).
+  `setBuffer` copies the `AHardwareBuffer` (RGBA_8888, RGBX_8888, RGB_565)
+  into the child surface's window through the CPU when the transaction is
+  applied, so the buffer is free at once: release fences and the present
+  fence are -1, the release callback follows the completion callback, and
+  `OnCommit` and `OnComplete` run on a thread of their own after the apply.
+  Color layers, buffer transforms other than identity, other formats and
+  HDR metadata are not shown (logged once); frame rate, present time,
+  damage and back pressure are hints that change nothing here.
+- **AImageDecoder** (libjnigraphics) is AOSP's `imagedecoder.cpp` on
+  libhwui's ImageDecoder and Skia, as on Android.
+- **Where the code lives.** Both need the hwui stage's headers (libgui,
+  HWUI, Skia), while libandroid.so and libjnigraphics.so are built with
+  the framework's natives. The implementations are in the hwui stage's
+  `libandruna_view.so` (`aosp/guest/view`), exported under the NDK's
+  names; the framework stage's libraries forward each function to it,
+  looked up when first called (`aosp/guest/jni/view_forward.h`).
+  AImageDecoder's asset stream calls libandroid's `AAsset_*` the same way
+  in the other direction. A quality-debt entry records the proper place.
+- **Test:** `native-graphics-sc.apk` (`tests/native-graphics`) decodes a
+  PNG asset with AImageDecoder into an AHardwareBuffer and shows it in a
+  layer of its own above its window's content;
+  `crates/andruna-sysd/tests/native_graphics.rs` checks the four colors in
+  a screenshot and the completion callback.

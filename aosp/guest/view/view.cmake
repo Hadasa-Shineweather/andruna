@@ -10,7 +10,10 @@
 #                       and the natives of android.opengl and
 #                       com.google.android.gles_jni (the framework's JNI
 #                       sources, opengl_register.cpp), linking andruna-gles'
-#                       guest EGL and GLES libraries (docs/decisions/0120)
+#                       guest EGL and GLES libraries (docs/decisions/0120);
+#                       and the NDK's ASurfaceControl, ASurfaceTransaction
+#                       and AImageDecoder, which libandroid.so and
+#                       libjnigraphics.so forward here (docs/decisions/0121)
 #
 # libandroid.so, the NDK's libandroid, is built with the framework's natives
 # (aosp/guest/framework.cmake, ADR 0113); its window conversions call
@@ -49,3 +52,21 @@ target_link_libraries(andruna_view_so PRIVATE graphics_gui_so graphics_ui_so gra
   "${ANDRUNA_GLES_DIR}/libGLESv1_CM.so" "${ANDRUNA_GLES_DIR}/libGLESv2.so"
   "${ANDRUNA_GLES_DIR}/libGLESv3.so")
 graphics_shared(andruna_view_so libandruna_view.so)
+
+# The NDK's AImageDecoder (libjnigraphics' imagedecoder.cpp, on libhwui's
+# ImageDecoder and Skia) needs HWUI's headers, which only this stage has;
+# libjnigraphics.so is built with the framework's natives and forwards its
+# AImageDecoder_* functions here (docs/decisions/0121). The functions are
+# exported under their own names; the AAsset_* functions the asset stream
+# reads are libandroid.so's, found when first called (asset_forward.cpp).
+add_library(jnigraphics_decoder_objects OBJECT
+  "${AOSP}/frameworks/base/native/graphics/jni/imagedecoder.cpp"
+  "${AOSP}/frameworks/base/native/graphics/jni/aassetstreamadaptor.cpp")
+hwui_target(jnigraphics_decoder_objects)
+target_compile_options(jnigraphics_decoder_objects PRIVATE -fvisibility=default
+  -fvisibility-inlines-hidden)
+target_compile_definitions(jnigraphics_decoder_objects PRIVATE "LOG_TAG=\"ImageDecoder\"")
+target_include_directories(jnigraphics_decoder_objects PRIVATE
+  "${AOSP}/frameworks/base/libs/hwui/apex/include" "${AOSP}/libnativehelper/include_jni")
+target_sources(andruna_view_so PRIVATE $<TARGET_OBJECTS:jnigraphics_decoder_objects>
+  "${CMAKE_CURRENT_LIST_DIR}/asset_forward.cpp")
