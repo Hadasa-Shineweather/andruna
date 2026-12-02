@@ -558,6 +558,34 @@ mod windows {
         let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
     }
 
+    /// How long a Windows location call may take before it is given up.
+    /// Windows can leave an operation pending forever (no location
+    /// service, a consent prompt nobody sees), and sysd must not hang.
+    const CALL_LIMIT: Duration = Duration::from_secs(10);
+
+    /// Waits for `op` up to `limit`; on timeout cancels it and fails with
+    /// `ERROR_TIMEOUT`, instead of `join`, which can wait forever.
+    fn join_within<T: windows::core::RuntimeType + 'static>(
+        op: windows_future::IAsyncOperation<T>,
+        limit: Duration,
+    ) -> windows::core::Result<T> {
+        use windows_future::AsyncStatus;
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            match op.Status()? {
+                AsyncStatus::Started => {}
+                _ => return op.GetResults(),
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = op.Cancel();
+                return Err(windows::core::Error::from_hresult(
+                    windows::Win32::Foundation::ERROR_TIMEOUT.to_hresult(),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn span(d: Duration) -> TimeSpan {
         TimeSpan {
             Duration: (d.as_nanos() / 100).min(i64::MAX as u128) as i64,
@@ -579,7 +607,7 @@ mod windows {
         fn enabled(&self) -> bool {
             apartment();
             Geolocator::RequestAccessAsync()
-                .and_then(|op| op.join())
+                .and_then(|op| join_within(op, CALL_LIMIT))
                 .is_ok_and(|s| s == GeolocationAccessStatus::Allowed)
         }
 
@@ -616,7 +644,7 @@ mod windows {
             let _ = g.SetDesiredAccuracy(PositionAccuracy::High);
             let pos = g
                 .GetGeopositionAsyncWithAgeAndTimeout(span(max_age), span(timeout))
-                .and_then(|op| op.join())
+                .and_then(|op| join_within(op, timeout + CALL_LIMIT))
                 .map_err(unavailable)?;
             let c = pos.Coordinate().map_err(unavailable)?;
             let p = c.Point().and_then(|p| p.Position()).map_err(unavailable)?;

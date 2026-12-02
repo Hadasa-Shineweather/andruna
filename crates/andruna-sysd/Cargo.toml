@@ -86,3 +86,8 @@ features = [
 
 [lints]
 workspace = true
+
+# Windows Runtime async operations (IAsyncOperation), part of the windows
+# crate family already in the tree; used to wait with a timeout (ADR 0136).
+[dependencies.windows-future]
+version = "0.3"

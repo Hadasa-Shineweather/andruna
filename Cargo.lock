@@ -166,6 +166,7 @@ dependencies = [
  "andruna-seqpacket",
  "png",
  "windows",
+ "windows-future",
 ]
 
 [[package]]
