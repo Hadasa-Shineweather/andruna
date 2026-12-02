@@ -176,6 +176,12 @@ public class ServiceConnectionTests
 
         public Task<SysdResult<SysdEventBatch>> WaitEventsAsync(ulong epoch, ulong after, uint timeoutMs, CancellationToken ct = default) =>
             (current() ?? Nothing).WaitEventsAsync(epoch, after, timeoutMs, ct);
+
+        public Task<SysdResult<LocationSettings>> GetLocationSettingsAsync(string package, CancellationToken ct = default) =>
+            (current() ?? Nothing).GetLocationSettingsAsync(package, ct);
+
+        public Task<SysdResult<bool>> SetManualLocationAsync(string package, ManualLocation? location, CancellationToken ct = default) =>
+            (current() ?? Nothing).SetManualLocationAsync(package, location, ct);
     }
 }
 

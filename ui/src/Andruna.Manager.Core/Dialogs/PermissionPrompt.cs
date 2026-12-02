@@ -13,6 +13,9 @@ public sealed record PromptButton(string Text, ushort Choice);
 /// "While using the app", "Only this time" and "Don't allow" for the groups
 /// with one-time grants (camera, microphone, location), else "Allow" and
 /// "Don't allow". No answer is the default: Enter does not grant.
+/// For location, when Windows has no position (or only a rough one, or
+/// location is off), <see cref="LocationNote"/> says so and the dialog offers
+/// to choose a location by hand (ADR 0136).
 /// </summary>
 public sealed record PermissionPrompt(
     string WindowTitle,
@@ -21,10 +24,15 @@ public sealed record PermissionPrompt(
     string Label,
     string Package,
     string IconPngPath,
-    IReadOnlyList<PromptButton> Buttons)
+    IReadOnlyList<PromptButton> Buttons,
+    string LocationNote = "")
 {
+    /// <summary>Whether the dialog offers to choose a location by hand.</summary>
+    public bool OffersManualLocation => LocationNote.Length > 0;
+
     public bool Equals(PermissionPrompt? other) => other is not null &&
-        (WindowTitle, Question, Label, Package, IconPngPath) == (other.WindowTitle, other.Question, other.Label, other.Package, other.IconPngPath) &&
+        (WindowTitle, Question, Label, Package, IconPngPath, LocationNote) ==
+        (other.WindowTitle, other.Question, other.Label, other.Package, other.IconPngPath, other.LocationNote) &&
         Details.SequenceEqual(other.Details) && Buttons.SequenceEqual(other.Buttons);
 
     public override int GetHashCode() => Question.GetHashCode(StringComparison.Ordinal);
@@ -76,6 +84,14 @@ public sealed record PermissionPrompt(
                 new(strings.Get("PermissionDeny"), DialogChoice.Deny),
             ];
 
+        var note = group == "LOCATION" ? p.WindowsLocation switch
+        {
+            WindowsLocation.NoPosition => strings.Get("PermissionLocationNoSensor"),
+            WindowsLocation.Off => strings.Get("PermissionLocationOff"),
+            WindowsLocation.Rough => strings.Get("PermissionLocationRough"),
+            _ => string.Empty,
+        } : string.Empty;
+
         return new PermissionPrompt(
             strings.Get("PermissionWindowTitle"),
             question,
@@ -83,7 +99,8 @@ public sealed record PermissionPrompt(
             dialog.Label,
             dialog.Package,
             dialog.IconPngPath,
-            buttons);
+            buttons,
+            note);
     }
 
     /// <summary>First-strong isolation (U+2068 ... U+2069): a Latin label reads correctly inside a Hebrew sentence and the reverse.</summary>

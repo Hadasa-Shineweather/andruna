@@ -882,4 +882,109 @@
   <data name="Perm_INSTALL_SHORTCUT" xml:space="preserve">
     <value>הוספת קיצורי דרך</value>
   </data>
+  <data name="PermissionLocationNoSensor" xml:space="preserve">
+    <value>לא נמצא חיישן מיקום במחשב הזה; אפשר לבחור את המיקום ידנית.</value>
+  </data>
+  <data name="PermissionLocationOff" xml:space="preserve">
+    <value>שירותי המיקום כבויים בהגדרות של Windows; אפשר לבחור את המיקום ידנית.</value>
+  </data>
+  <data name="PermissionLocationRough" xml:space="preserve">
+    <value>Windows יודע את המיקום של המחשב הזה רק בקירוב (לפי כתובת האינטרנט שלו); אפשר לבחור את המיקום ידנית.</value>
+  </data>
+  <data name="PermissionChooseLocation" xml:space="preserve">
+    <value>בחירת מיקום...</value>
+  </data>
+  <data name="PermissionChosenLocation" xml:space="preserve">
+    <value>האפליקציה תקבל את המיקום הזה: {0}</value>
+  </data>
+  <data name="LocationPickerTitle" xml:space="preserve">
+    <value>בחירת מיקום</value>
+  </data>
+  <data name="LocationPickerIntro" xml:space="preserve">
+    <value>אפליקציות יקבלו את המקום שבוחרים במקום מיקום שנמדד, ויוכלו לראות שהוא נקבע ידנית.</value>
+  </data>
+  <data name="LocationPickerSearch" xml:space="preserve">
+    <value>חיפוש עיר</value>
+  </data>
+  <data name="LocationPickerNoResults" xml:space="preserve">
+    <value>לא נמצאה עיר</value>
+  </data>
+  <data name="LocationPickerForThisApp" xml:space="preserve">
+    <value>רק עבור {0}</value>
+  </data>
+  <data name="LocationPickerForAllApps" xml:space="preserve">
+    <value>עבור כל האפליקציות</value>
+  </data>
+  <data name="LocationPickerMap" xml:space="preserve">
+    <value>מפה מפורטת</value>
+  </data>
+  <data name="LocationPickerMapNote" xml:space="preserve">
+    <value>המפה נטענת מ-OpenStreetMap ‏(tile.openstreetmap.org) כל עוד היא פתוחה.</value>
+  </data>
+  <data name="LocationPickerMapHint" xml:space="preserve">
+    <value>יש ללחוץ על המפה במקום שבו נמצאים.</value>
+  </data>
+  <data name="LocationPickerMapPoint" xml:space="preserve">
+    <value>נקודה במפה ({0}, {1})</value>
+  </data>
+  <data name="LocationPickerMapUnavailable" xml:space="preserve">
+    <value>לא ניתן להציג את המפה: {0}</value>
+  </data>
+  <data name="LocationPickerAccuracy" xml:space="preserve">
+    <value>{0}, ברדיוס של כ-{1}</value>
+  </data>
+  <data name="LocationPickerUse" xml:space="preserve">
+    <value>שימוש במיקום הזה</value>
+  </data>
+  <data name="LocationMeters" xml:space="preserve">
+    <value>{0} מ'</value>
+  </data>
+  <data name="LocationKilometers" xml:space="preserve">
+    <value>{0} ק"מ</value>
+  </data>
+  <data name="AppSectionLocation" xml:space="preserve">
+    <value>מיקום</value>
+  </data>
+  <data name="AppSectionLocationDescription" xml:space="preserve">
+    <value>אפליקציות מקבלות את המיקום של המחשב הזה מ-Windows. כש-Windows לא יודע אותו, אפשר לבחור מיקום לאפליקציה הזאת או לכל האפליקציות; האפליקציות יכולות לראות שהוא נקבע ידנית.</value>
+  </data>
+  <data name="AppLocationWindows" xml:space="preserve">
+    <value>Windows: {0}</value>
+  </data>
+  <data name="LocationStateAvailable" xml:space="preserve">
+    <value>יש מיקום</value>
+  </data>
+  <data name="LocationStateRough" xml:space="preserve">
+    <value>רק מיקום משוער (לפי כתובת האינטרנט)</value>
+  </data>
+  <data name="LocationStateNoPosition" xml:space="preserve">
+    <value>אין מיקום (אין חיישן מיקום או איתור לפי Wi-Fi)</value>
+  </data>
+  <data name="LocationStateOff" xml:space="preserve">
+    <value>שירותי המיקום כבויים בהגדרות של Windows</value>
+  </data>
+  <data name="LocationStateUnknown" xml:space="preserve">
+    <value>בבדיקה...</value>
+  </data>
+  <data name="AppLocationForApp" xml:space="preserve">
+    <value>עבור האפליקציה הזאת: {0}</value>
+  </data>
+  <data name="AppLocationForAll" xml:space="preserve">
+    <value>עבור כל האפליקציות: {0}</value>
+  </data>
+  <data name="AppLocationNone" xml:space="preserve">
+    <value>לא נבחר</value>
+  </data>
+  <data name="AppLocationChoose" xml:space="preserve">
+    <value>בחירה...</value>
+  </data>
+  <data name="AppLocationRemoveApp" xml:space="preserve">
+    <value>הסרה עבור האפליקציה הזאת</value>
+  </data>
+  <data name="AppLocationRemoveAll" xml:space="preserve">
+    <value>הסרה עבור כל האפליקציות</value>
+  </data>
+  <data name="AppLocationFailedTitle" xml:space="preserve">
+    <value>המיקום לא נשמר</value>
+  </data>
 </root>

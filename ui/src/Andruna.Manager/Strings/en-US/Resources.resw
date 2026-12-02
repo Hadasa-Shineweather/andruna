@@ -896,4 +896,109 @@
   <data name="Perm_INSTALL_SHORTCUT" xml:space="preserve">
     <value>Add shortcuts</value>
   </data>
+  <data name="PermissionLocationNoSensor" xml:space="preserve">
+    <value>No location sensor was found on this PC; you can choose your location manually.</value>
+  </data>
+  <data name="PermissionLocationOff" xml:space="preserve">
+    <value>Location is turned off in Windows settings; you can choose your location manually.</value>
+  </data>
+  <data name="PermissionLocationRough" xml:space="preserve">
+    <value>Windows knows this PC's location only roughly (from its internet address); you can choose your location manually.</value>
+  </data>
+  <data name="PermissionChooseLocation" xml:space="preserve">
+    <value>Choose location...</value>
+  </data>
+  <data name="PermissionChosenLocation" xml:space="preserve">
+    <value>The app gets this location: {0}</value>
+  </data>
+  <data name="LocationPickerTitle" xml:space="preserve">
+    <value>Choose a location</value>
+  </data>
+  <data name="LocationPickerIntro" xml:space="preserve">
+    <value>Apps get the place you choose instead of a measured position, and can see that it was set by hand.</value>
+  </data>
+  <data name="LocationPickerSearch" xml:space="preserve">
+    <value>Search for a city</value>
+  </data>
+  <data name="LocationPickerNoResults" xml:space="preserve">
+    <value>No city found</value>
+  </data>
+  <data name="LocationPickerForThisApp" xml:space="preserve">
+    <value>For {0} only</value>
+  </data>
+  <data name="LocationPickerForAllApps" xml:space="preserve">
+    <value>For all apps</value>
+  </data>
+  <data name="LocationPickerMap" xml:space="preserve">
+    <value>Detailed map</value>
+  </data>
+  <data name="LocationPickerMapNote" xml:space="preserve">
+    <value>The map is downloaded from OpenStreetMap (tile.openstreetmap.org) while it is open.</value>
+  </data>
+  <data name="LocationPickerMapHint" xml:space="preserve">
+    <value>Click the map where you are.</value>
+  </data>
+  <data name="LocationPickerMapPoint" xml:space="preserve">
+    <value>Point on the map ({0}, {1})</value>
+  </data>
+  <data name="LocationPickerMapUnavailable" xml:space="preserve">
+    <value>The map cannot be shown: {0}</value>
+  </data>
+  <data name="LocationPickerAccuracy" xml:space="preserve">
+    <value>{0}, within about {1}</value>
+  </data>
+  <data name="LocationPickerUse" xml:space="preserve">
+    <value>Use this location</value>
+  </data>
+  <data name="LocationMeters" xml:space="preserve">
+    <value>{0} m</value>
+  </data>
+  <data name="LocationKilometers" xml:space="preserve">
+    <value>{0} km</value>
+  </data>
+  <data name="AppSectionLocation" xml:space="preserve">
+    <value>Location</value>
+  </data>
+  <data name="AppSectionLocationDescription" xml:space="preserve">
+    <value>Apps get this PC's position from Windows. When Windows has none, you can choose a location for this app or for all apps; apps can see that it was set by hand.</value>
+  </data>
+  <data name="AppLocationWindows" xml:space="preserve">
+    <value>Windows: {0}</value>
+  </data>
+  <data name="LocationStateAvailable" xml:space="preserve">
+    <value>a position is available</value>
+  </data>
+  <data name="LocationStateRough" xml:space="preserve">
+    <value>only a rough position (from the internet address)</value>
+  </data>
+  <data name="LocationStateNoPosition" xml:space="preserve">
+    <value>no position (no location sensor or Wi-Fi positioning)</value>
+  </data>
+  <data name="LocationStateOff" xml:space="preserve">
+    <value>location is turned off in Windows settings</value>
+  </data>
+  <data name="LocationStateUnknown" xml:space="preserve">
+    <value>checking...</value>
+  </data>
+  <data name="AppLocationForApp" xml:space="preserve">
+    <value>For this app: {0}</value>
+  </data>
+  <data name="AppLocationForAll" xml:space="preserve">
+    <value>For all apps: {0}</value>
+  </data>
+  <data name="AppLocationNone" xml:space="preserve">
+    <value>not chosen</value>
+  </data>
+  <data name="AppLocationChoose" xml:space="preserve">
+    <value>Choose...</value>
+  </data>
+  <data name="AppLocationRemoveApp" xml:space="preserve">
+    <value>Remove for this app</value>
+  </data>
+  <data name="AppLocationRemoveAll" xml:space="preserve">
+    <value>Remove for all apps</value>
+  </data>
+  <data name="AppLocationFailedTitle" xml:space="preserve">
+    <value>The location was not saved</value>
+  </data>
 </root>

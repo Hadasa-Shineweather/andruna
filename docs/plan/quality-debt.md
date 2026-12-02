@@ -438,11 +438,22 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   runs is overwritten by the next move of its window. (ADR 0109)
 - **Letterbox input** - pointer input over the backdrop of a letterboxed
   window (ADR 0110) is not filtered out; not tested.
-- **Absent device features** (ADR 0125) - `location` reports location
-  off with no providers until Windows' location service is connected;
-  `appwidget` has no widget host; `search` indexes no searchable
+- **Absent device features** (ADR 0125) - `appwidget` has no widget host; `search` indexes no searchable
   activities; `launcherapps` keeps change listeners but never calls them.
   (`power` and `thermalservice` are ADR 0123's.)
+
+- **Location** (ADR 0136) - updates are one request to Windows per
+  registration and interval (at least 1 s), not one shared stream; passive
+  requests get the last position every 10 s. Not done: the "Precise"
+  switch of Android 12's dialog (the app gets what it asked for), the
+  `PROVIDERS_CHANGED` and `MODE_CHANGED` broadcasts, location indicators,
+  geofences, GNSS status and measurements, the geocoder, and "while using
+  the app" (background services also receive positions; background
+  location is never granted instead). `android.hardware.location.gps` is
+  never declared, even with a GNSS device. The permission dialog waits for
+  Windows' first answer (up to 4 s). Proper: a shared position stream in
+  sysd (`PositionChanged`), the precise switch, foreground tracking from
+  the activity manager, and the broadcasts.
 
 ## Tests and CI
 

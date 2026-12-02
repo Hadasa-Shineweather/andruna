@@ -24,6 +24,7 @@ use std::io::{self, Read, Write};
 
 mod dialogs;
 mod events;
+mod location;
 
 pub use dialogs::{
     CrashDialog, Dialog, DialogBody, FilePickerDialog, PermissionDialog, PickedDocument,
@@ -33,6 +34,7 @@ pub use events::{
     Event, EventKind, MAX_MISSING_FUNCTIONS, MAX_WAIT_MS, MissingFunction, Notification,
     is_valid_activity_name,
 };
+pub use location::{MAX_ACCURACY_M, ManualLocation, ROUGH_ACCURACY_M, WindowsLocation};
 
 /// The protocol version this crate speaks.
 pub const PROTOCOL_VERSION: u16 = 1;
@@ -80,6 +82,11 @@ mod kind {
     pub const INJECT_TOUCH: u16 = 0x0030;
     pub const DUMP_VIEWS: u16 = 0x0031;
 
+    // 0x0040..=0x004F (responses 0x8040..=0x804F): location settings
+    // (ADR 0136). See proto/location.rs.
+    pub const GET_LOCATION_SETTINGS: u16 = 0x0040;
+    pub const SET_MANUAL_LOCATION: u16 = 0x0041;
+
     pub const PONG: u16 = 0x8001;
     pub const STATUS_REPLY: u16 = 0x8002;
     pub const STARTED: u16 = 0x8003;
@@ -100,6 +107,8 @@ mod kind {
     pub const PICK_RESULT: u16 = 0x8024;
     pub const INJECTED: u16 = 0x8030;
     pub const VIEWS: u16 = 0x8031;
+    pub const LOCATION_SETTINGS: u16 = 0x8040;
+    pub const MANUAL_LOCATION_SET: u16 = 0x8041;
     pub const ERROR: u16 = 0x80FF;
 }
 
@@ -309,6 +318,17 @@ pub enum Request {
     /// closed without a choice is answered with
     /// [`Request::FinishDialog`] and [`choice::DISMISSED`].
     FinishPicker { id: u64, paths: Vec<String> },
+    /// From the manager: what Windows can tell about the PC's position,
+    /// and the locations chosen by hand for `package` and for all apps;
+    /// answered with [`Response::LocationSettings`] (ADR 0136).
+    GetLocationSettings { package: String },
+    /// From the manager: serve `location` to `package` (all apps when
+    /// `package` is empty) instead of Windows' position; `None` removes
+    /// the choice. Answered with [`Response::ManualLocationSet`].
+    SetManualLocation {
+        package: String,
+        location: Option<ManualLocation>,
+    },
 }
 
 /// State reported by [`Response::Status`].
@@ -405,6 +425,17 @@ pub enum Response {
         shown_us: u64,
         documents: Vec<PickedDocument>,
     },
+    /// The answer to [`Request::GetLocationSettings`].
+    LocationSettings {
+        windows: WindowsLocation,
+        /// Windows reports a satellite positioning (GNSS) device.
+        gnss: bool,
+        /// The location chosen for the package.
+        app: Option<ManualLocation>,
+        /// The location chosen for all apps.
+        all: Option<ManualLocation>,
+    },
+    ManualLocationSet,
     Error {
         code: ErrorCode,
         message: String,
@@ -863,6 +894,17 @@ impl Request {
                 w.strs(paths);
                 w
             }
+            Self::GetLocationSettings { package } => {
+                let mut w = Writer::new(kind::GET_LOCATION_SETTINGS, id);
+                w.str(package);
+                w
+            }
+            Self::SetManualLocation { package, location } => {
+                let mut w = Writer::new(kind::SET_MANUAL_LOCATION, id);
+                w.str(package);
+                location::write_manual(&mut w, location.as_ref());
+                w
+            }
         };
         w.0
     }
@@ -927,6 +969,11 @@ impl Request {
             kind::FINISH_PICKER => Self::FinishPicker {
                 id: r.u64()?,
                 paths: r.strs()?,
+            },
+            kind::GET_LOCATION_SETTINGS => Self::GetLocationSettings { package: r.str()? },
+            kind::SET_MANUAL_LOCATION => Self::SetManualLocation {
+                package: r.str()?,
+                location: location::read_manual(&mut r)?,
             },
             k => return Err(DecodeError::UnknownKind(k)),
         };
@@ -1090,6 +1137,20 @@ impl Response {
                 dialogs::write_documents(&mut w, documents);
                 w
             }
+            Self::LocationSettings {
+                windows,
+                gnss,
+                app,
+                all,
+            } => {
+                let mut w = Writer::new(kind::LOCATION_SETTINGS, id);
+                w.u8(windows.to_u8());
+                w.u8(u8::from(*gnss));
+                location::write_manual(&mut w, app.as_ref());
+                location::write_manual(&mut w, all.as_ref());
+                w
+            }
+            Self::ManualLocationSet => Writer::new(kind::MANUAL_LOCATION_SET, id),
             Self::Error { code, message } => {
                 let mut w = Writer::new(kind::ERROR, id);
                 w.u16(code.to_u16());
@@ -1216,6 +1277,13 @@ impl Response {
                 shown_us: r.u64()?,
                 documents: dialogs::read_documents(&mut r)?,
             },
+            kind::LOCATION_SETTINGS => Self::LocationSettings {
+                windows: WindowsLocation::from_u8(r.u8()?),
+                gnss: r.bool()?,
+                app: location::read_manual(&mut r)?,
+                all: location::read_manual(&mut r)?,
+            },
+            kind::MANUAL_LOCATION_SET => Self::ManualLocationSet,
             kind::ERROR => Self::Error {
                 code: ErrorCode::from_u16(r.u16()?),
                 message: r.str()?,

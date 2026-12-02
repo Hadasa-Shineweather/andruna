@@ -123,6 +123,8 @@ pub struct Supervisor {
     /// sysd's own startup; starts wait for it
     /// ([`Supervisor::begin_startup`]).
     startup: Startup,
+    /// Windows' location and the manual locations (ADR 0136).
+    location: Arc<crate::location::LocationService>,
 }
 
 /// Where sysd's startup is ([`Supervisor::begin_startup`]).
@@ -249,6 +251,7 @@ impl Supervisor {
             framework_apps: Mutex::new(std::collections::HashSet::new()),
             cacerts: std::sync::OnceLock::new(),
             startup: Startup::default(),
+            location: Arc::new(crate::location::LocationService::windows(&layout_root)),
         })
     }
 
@@ -996,19 +999,154 @@ impl Supervisor {
                     me.upgrade()
                         .map(|s| s.request_permissions(package, asked))
                         .unwrap_or_else(|| vec![false; asked.len()])
-                })),
+                }))
+                .with_location({
+                    let me = Arc::downgrade(self);
+                    Box::new(move |caller, mode, satellite, max_age_ms, timeout_ms| {
+                        match me.upgrade() {
+                            Some(s) => {
+                                s.location_call(caller, mode, satellite, max_age_ms, timeout_ms)
+                            }
+                            None => andruna_ipc::broker::Reply::error(
+                                andruna_ipc::broker::ErrorCode::Io,
+                                "sysd is stopping",
+                            ),
+                        }
+                    })
+                }),
         )
+    }
+
+    /// Windows' location and the manual locations (ADR 0136).
+    pub fn location(&self) -> &Arc<crate::location::LocationService> {
+        &self.location
+    }
+
+    /// What the location dialog says about the PC's position for
+    /// `package`: nothing for other groups, nor when a location was
+    /// chosen by hand for the app.
+    fn location_note(&self, package: &str, group: &str) -> andruna_ipc::WindowsLocation {
+        if group != andruna_pkg::permissions::LOCATION_GROUP
+            || self.location.manual_for(package).is_some()
+        {
+            return andruna_ipc::WindowsLocation::Unknown;
+        }
+        self.location
+            .windows_location(crate::location::PROBE_TIMEOUT)
+    }
+
+    /// What `package` may see of the location: precise with
+    /// `ACCESS_FINE_LOCATION`, approximate with `ACCESS_COARSE_LOCATION`.
+    /// An app below API 23 is asked once, at its first use (as for the
+    /// microphone, ADR 0134).
+    pub fn location_access(&self, package: &str) -> crate::location::Access {
+        use crate::location::Access;
+        use andruna_pkg::permissions::{COARSE_LOCATION, FINE_LOCATION};
+        let Some(info) = self.store.runtime(package) else {
+            let listed = self
+                .store
+                .get(package)
+                .ok()
+                .flatten()
+                .map(|p| p.permissions)
+                .unwrap_or_default();
+            return if listed.iter().any(|p| p == FINE_LOCATION) {
+                Access::Fine
+            } else if listed.iter().any(|p| p == COARSE_LOCATION) {
+                Access::Coarse
+            } else {
+                Access::None
+            };
+        };
+        let requests = |n: &str| info.requested.iter().any(|p| p == n);
+        if requests(FINE_LOCATION) {
+            if self.may_use(package, FINE_LOCATION) {
+                return Access::Fine;
+            }
+            if !info.asks_at_runtime {
+                // A legacy app was asked and said no.
+                return Access::None;
+            }
+        }
+        if requests(COARSE_LOCATION) && self.may_use(package, COARSE_LOCATION) {
+            return Access::Coarse;
+        }
+        Access::None
+    }
+
+    /// The `location` service's call for `caller` (ADR 0136).
+    fn location_call(
+        &self,
+        caller: &andruna_ipc::broker::Caller,
+        mode: andruna_ipc::broker::LocationMode,
+        satellite: bool,
+        max_age_ms: u32,
+        timeout_ms: u32,
+    ) -> andruna_ipc::broker::Reply {
+        use crate::location::Access;
+        use andruna_ipc::broker::{ErrorCode, LocationMode, Reply};
+        let access = if mode == LocationMode::Status {
+            // An app that requests location but does not hold it yet will
+            // likely ask: the dialog's look at Windows starts now.
+            if let Some(info) = self.store.runtime(&caller.package)
+                && info.asks_at_runtime
+                && [
+                    andruna_pkg::permissions::FINE_LOCATION,
+                    andruna_pkg::permissions::COARSE_LOCATION,
+                ]
+                .iter()
+                .any(|p| info.requested.iter().any(|r| r == p) && !info.state.is_granted(p))
+            {
+                self.location.warm_probe();
+            }
+            Access::None
+        } else {
+            match self.location_access(&caller.package) {
+                Access::None => {
+                    return Reply::error(
+                        ErrorCode::Denied,
+                        format!(
+                            "{} holds neither ACCESS_FINE_LOCATION nor ACCESS_COARSE_LOCATION",
+                            caller.package
+                        ),
+                    );
+                }
+                a => a,
+            }
+        };
+        let a = self.location.answer(
+            &caller.package,
+            access,
+            mode,
+            satellite,
+            Duration::from_millis(u64::from(max_age_ms)),
+            Duration::from_millis(u64::from(timeout_ms)),
+        );
+        if mode != LocationMode::Status {
+            info!(
+                "location_served",
+                package = caller.package,
+                access = format!("{access:?}"),
+                mode = format!("{mode:?}"),
+                fix = a.fix.is_some(),
+                source = a.fix.as_ref().map_or(0, |f| f.source),
+                manual = a.manual
+            );
+        }
+        Reply::Location(a)
     }
 
     /// Answers an app's `requestPermissions` (ADR 0134): asks the user
     /// what needs asking, stores the answers and tells the system server
     /// the package's new permissions.
     pub fn request_permissions(&self, package: &str, asked: &[String]) -> Vec<bool> {
+        let note = |package: &str, group: &str| self.location_note(package, group);
         let r = crate::permissions::request(
             &*self.store,
             &self.dialogs,
             package,
             asked,
+            &note,
             crate::permissions::DIALOG_TIMEOUT,
         );
         info!(
@@ -1026,11 +1164,13 @@ impl Supervisor {
     /// Whether `package` may use what permission `name` guards, for a use
     /// sysd brokers (the microphone, ADR 0134).
     pub fn may_use(&self, package: &str, name: &str) -> bool {
+        let note = |package: &str, group: &str| self.location_note(package, group);
         let u = crate::permissions::may_use(
             &*self.store,
             &self.dialogs,
             package,
             name,
+            &note,
             crate::permissions::DIALOG_TIMEOUT,
         );
         if u.changed {

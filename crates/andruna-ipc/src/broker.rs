@@ -82,6 +82,7 @@ mod kind {
     pub const DOC_PERSISTED: u16 = 0x0317;
     pub const KEYSTORE: u16 = 0x0320;
     pub const PERM_REQUEST: u16 = 0x0330;
+    pub const LOCATION: u16 = 0x0350;
     pub const BLUETOOTH: u16 = 0x0340;
 
     pub const DONE: u16 = 0x0381;
@@ -92,6 +93,7 @@ mod kind {
     pub const GRANTS: u16 = 0x0387;
     pub const KEYSTORE_REPLY: u16 = 0x0388;
     pub const PERM_RESULTS: u16 = 0x0389;
+    pub const LOCATION_REPLY: u16 = 0x038B;
     pub const BLUETOOTH_REPLY: u16 = 0x038A;
     pub const ERROR: u16 = 0x03FF;
 
@@ -189,6 +191,89 @@ pub struct Grant {
     pub persisted_ms: i64,
 }
 
+/// What a [`Call::Location`] asks for (ADR 0136).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocationMode {
+    /// Only whether location is on, a GNSS device, and the caller's
+    /// manual location; no position.
+    Status,
+    /// The last position sysd has (no new fix is taken).
+    Last,
+    /// A position no older than `max_age_ms`, waiting up to `timeout_ms`
+    /// for a new one.
+    Current,
+}
+
+impl LocationMode {
+    fn to_u8(self) -> u8 {
+        match self {
+            Self::Status => 0,
+            Self::Last => 1,
+            Self::Current => 2,
+        }
+    }
+
+    fn from_u8(v: u8) -> Result<Self, DecodeError> {
+        match v {
+            0 => Ok(Self::Status),
+            1 => Ok(Self::Last),
+            2 => Ok(Self::Current),
+            _ => Err(DecodeError::UnknownKind(u16::from(v))),
+        }
+    }
+}
+
+/// Where a position came from.
+pub mod fix_source {
+    pub const UNKNOWN: u8 = 0;
+    /// A satellite fix (GNSS).
+    pub const SATELLITE: u8 = 1;
+    pub const WIFI: u8 = 2;
+    pub const CELLULAR: u8 = 3;
+    pub const IP_ADDRESS: u8 = 4;
+    /// A location the user chose by hand (served as a mock location).
+    pub const MANUAL: u8 = 5;
+    /// Windows' default location (Settings, Location, Default location).
+    pub const DEFAULT: u8 = 6;
+}
+
+/// A position, in integer units so that messages compare exactly.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Fix {
+    /// Degrees times 1e9.
+    pub latitude_e9: i64,
+    pub longitude_e9: i64,
+    /// Horizontal accuracy (68% radius), millimeters.
+    pub accuracy_mm: u32,
+    /// Meters above the WGS84 ellipsoid, millimeters.
+    pub altitude_mm: Option<i64>,
+    pub vertical_accuracy_mm: Option<u32>,
+    /// Millimeters per second.
+    pub speed_mm_s: Option<u32>,
+    /// Degrees east of true north, times 1000.
+    pub bearing_mdeg: Option<u32>,
+    /// When the position was measured, ms since the Unix epoch.
+    pub time_ms: i64,
+    /// See [`fix_source`].
+    pub source: u8,
+    /// Coarsened to about 2 km for an app with approximate location only.
+    pub coarse: bool,
+}
+
+/// sysd's answer to a [`Call::Location`].
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct LocationAnswer {
+    /// Windows' location is on for desktop apps, or the caller has a
+    /// manual location: the providers are enabled.
+    pub enabled: bool,
+    /// Windows reports a satellite positioning (GNSS) device: the `gps`
+    /// provider exists.
+    pub gnss: bool,
+    /// The caller is served a location the user chose by hand.
+    pub manual: bool,
+    pub fix: Option<Fix>,
+}
+
 /// The Storage Access Framework intent a picker serves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PickAction {
@@ -277,6 +362,20 @@ pub enum Call {
         caller: Caller,
         permissions: Vec<String>,
     },
+    /// The `location` service for the caller (ADR 0136): the state of
+    /// location and, with [`LocationMode::Last`] or
+    /// [`LocationMode::Current`], a position (coarsened when the caller
+    /// holds only approximate location); `satellite` asks for satellite
+    /// fixes only (the `gps` provider). Answered with
+    /// [`Reply::Location`], or [`ErrorCode::Denied`] when the caller
+    /// holds no location permission.
+    Location {
+        caller: Caller,
+        mode: LocationMode,
+        satellite: bool,
+        max_age_ms: u32,
+        timeout_ms: u32,
+    },
     /// A request of the system server's Bluetooth services for the caller
     /// (ADR 0135): `request` is an `andruna_bluetooth::wire::Request`;
     /// answered with [`Reply::Bluetooth`].
@@ -350,6 +449,7 @@ pub enum Reply {
     Keystore(Vec<u8>),
     /// Whether each requested permission is granted now.
     PermissionResults(Vec<bool>),
+    Location(LocationAnswer),
     /// An `andruna_bluetooth::wire::Response`.
     Bluetooth(Vec<u8>),
     Error {
@@ -453,6 +553,36 @@ impl W {
                 None => self.u8(0),
             }
         }
+    }
+    fn opt_i64(&mut self, v: Option<i64>) {
+        match v {
+            Some(v) => {
+                self.u8(1);
+                self.i64(v);
+            }
+            None => self.u8(0),
+        }
+    }
+    fn opt_u32(&mut self, v: Option<u32>) {
+        match v {
+            Some(v) => {
+                self.u8(1);
+                self.u32(v);
+            }
+            None => self.u8(0),
+        }
+    }
+    fn fix(&mut self, f: &Fix) {
+        self.i64(f.latitude_e9);
+        self.i64(f.longitude_e9);
+        self.u32(f.accuracy_mm);
+        self.opt_i64(f.altitude_mm);
+        self.opt_u32(f.vertical_accuracy_mm);
+        self.opt_u32(f.speed_mm_s);
+        self.opt_u32(f.bearing_mdeg);
+        self.i64(f.time_ms);
+        self.u8(f.source);
+        self.bool(f.coarse);
     }
     fn doc(&mut self, d: &DocumentInfo) {
         self.str(&d.uri);
@@ -571,6 +701,34 @@ impl<'a> R<'a> {
             size: self.u64()?,
             last_modified_ms: self.i64()?,
             flags: self.u32()?,
+        })
+    }
+    fn opt_i64(&mut self) -> Result<Option<i64>, DecodeError> {
+        Ok(if self.bool()? {
+            Some(self.i64()?)
+        } else {
+            None
+        })
+    }
+    fn opt_u32(&mut self) -> Result<Option<u32>, DecodeError> {
+        Ok(if self.bool()? {
+            Some(self.u32()?)
+        } else {
+            None
+        })
+    }
+    fn fix(&mut self) -> Result<Fix, DecodeError> {
+        Ok(Fix {
+            latitude_e9: self.i64()?,
+            longitude_e9: self.i64()?,
+            accuracy_mm: self.u32()?,
+            altitude_mm: self.opt_i64()?,
+            vertical_accuracy_mm: self.opt_u32()?,
+            speed_mm_s: self.opt_u32()?,
+            bearing_mdeg: self.opt_u32()?,
+            time_ms: self.i64()?,
+            source: self.u8()?,
+            coarse: self.bool()?,
         })
     }
     fn docs(&mut self) -> Result<Vec<DocumentInfo>, DecodeError> {
@@ -703,6 +861,20 @@ impl Message {
                     w.strs(permissions);
                     kind::PERM_REQUEST
                 }
+                Call::Location {
+                    caller,
+                    mode,
+                    satellite,
+                    max_age_ms,
+                    timeout_ms,
+                } => {
+                    w.caller(caller);
+                    w.u8(mode.to_u8());
+                    w.bool(*satellite);
+                    w.u32(*max_age_ms);
+                    w.u32(*timeout_ms);
+                    kind::LOCATION
+                }
                 Call::Bluetooth { caller, request } => {
                     w.caller(caller);
                     w.bytes(request);
@@ -758,6 +930,19 @@ impl Message {
                         w.bool(*g);
                     }
                     kind::PERM_RESULTS
+                }
+                Reply::Location(a) => {
+                    w.bool(a.enabled);
+                    w.bool(a.gnss);
+                    w.bool(a.manual);
+                    match &a.fix {
+                        Some(f) => {
+                            w.u8(1);
+                            w.fix(f);
+                        }
+                        None => w.u8(0),
+                    }
+                    kind::LOCATION_REPLY
                 }
                 Reply::Bluetooth(b) => {
                     w.bytes(b);
@@ -893,6 +1078,19 @@ impl Message {
                 let v = (0..n).map(|_| r.bool()).collect::<Result<_, _>>()?;
                 Message::Reply(Reply::PermissionResults(v))
             }
+            kind::LOCATION => Message::Call(Call::Location {
+                caller: r.caller()?,
+                mode: LocationMode::from_u8(r.u8()?)?,
+                satellite: r.bool()?,
+                max_age_ms: r.u32()?,
+                timeout_ms: r.u32()?,
+            }),
+            kind::LOCATION_REPLY => Message::Reply(Reply::Location(LocationAnswer {
+                enabled: r.bool()?,
+                gnss: r.bool()?,
+                manual: r.bool()?,
+                fix: if r.bool()? { Some(r.fix()?) } else { None },
+            })),
             kind::DONE => Message::Reply(Reply::Done),
             kind::CLIP => {
                 Message::Reply(Reply::Clip(if r.bool()? { Some(r.clip()?) } else { None }))
@@ -1089,6 +1287,31 @@ mod tests {
             }),
             Message::Reply(Reply::PermissionResults(vec![true, false])),
             Message::Reply(Reply::PermissionResults(vec![])),
+            Message::Call(Call::Location {
+                caller: c.clone(),
+                mode: LocationMode::Current,
+                satellite: true,
+                max_age_ms: 1_000,
+                timeout_ms: 30_000,
+            }),
+            Message::Reply(Reply::Location(LocationAnswer {
+                enabled: true,
+                gnss: false,
+                manual: false,
+                fix: Some(Fix {
+                    latitude_e9: 32_819_100_000,
+                    longitude_e9: -34_998_300_000,
+                    accuracy_mm: 25_000,
+                    altitude_mm: Some(-12_000),
+                    vertical_accuracy_mm: Some(8_000),
+                    speed_mm_s: None,
+                    bearing_mdeg: Some(359_000),
+                    time_ms: 1_764_000_000_000,
+                    source: fix_source::WIFI,
+                    coarse: true,
+                }),
+            })),
+            Message::Reply(Reply::Location(LocationAnswer::default())),
             Message::Call(Call::Bluetooth {
                 caller: c.clone(),
                 request: vec![1],

@@ -1,7 +1,7 @@
 //! sysd's end of the broker channel (`andruna_ipc::broker`, ADR 0073,
-//! ADR 0074, ADR 0091): the calls the system server's `clipboard`
-//! service, Andruna's documents provider and the keystore service forward
-//! for apps.
+//! ADR 0074, ADR 0091, ADR 0136): the calls the system server's
+//! `clipboard` service, Andruna's documents provider, the keystore
+//! service and the `location` service forward for apps.
 //!
 //! [`Broker::serve`] runs one channel: each call is answered on a thread
 //! of its own (a file picker waits for the user while clipboard calls go
@@ -21,7 +21,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use andruna_ipc::broker::{
-    Assembler, Call, Caller, DecodeError, ErrorCode, Message, Notice, PickAction, Reply,
+    Assembler, Call, Caller, DecodeError, ErrorCode, LocationMode, Message, Notice, PickAction,
+    Reply,
 };
 use andruna_seqpacket::{Error as PacketError, Send as How, SeqPacket};
 
@@ -61,9 +62,15 @@ pub struct Broker {
     documents: Arc<Documents>,
     keystore: Option<Arc<KeystoreService>>,
     permissions: Option<PermissionHandler>,
+    location: Option<LocationHandler>,
     /// The Bluetooth service of the channel being served (ADR 0135).
     bluetooth: Mutex<Option<Arc<andruna_bluetooth::service::Service>>>,
 }
+
+/// Answers a `Location` call for a caller (ADR 0136): (caller, mode,
+/// satellite only, max age ms, timeout ms).
+pub type LocationHandler =
+    Box<dyn Fn(&Caller, LocationMode, bool, u32, u32) -> Reply + Send + Sync>;
 
 /// Answers `requestPermissions` for a package: whether each permission is
 /// granted (ADR 0134).
@@ -108,8 +115,15 @@ impl Broker {
             documents,
             keystore: None,
             permissions: None,
+            location: None,
             bluetooth: Mutex::new(None),
         }
+    }
+
+    /// Serves the `location` service's calls too (ADR 0136).
+    pub fn with_location(mut self, h: LocationHandler) -> Self {
+        self.location = Some(h);
+        self
     }
 
     /// Serves `requestPermissions` too (ADR 0134).
@@ -143,6 +157,7 @@ impl Broker {
             | Call::DocPersisted { caller }
             | Call::Keystore { caller, .. }
             | Call::PermissionRequest { caller, .. }
+            | Call::Location { caller, .. }
             | Call::Bluetooth { caller, .. } => caller,
         }
     }
@@ -260,6 +275,16 @@ impl Broker {
             } => match &self.permissions {
                 Some(h) => Reply::PermissionResults(h(&caller.package, &permissions)),
                 None => Reply::error(ErrorCode::Unsupported, "no permission service"),
+            },
+            Call::Location {
+                caller,
+                mode,
+                satellite,
+                max_age_ms,
+                timeout_ms,
+            } => match &self.location {
+                Some(h) => h(&caller, mode, satellite, max_age_ms, timeout_ms),
+                None => Reply::error(ErrorCode::Unsupported, "no location service"),
             },
             Call::Bluetooth { caller: _, request } => {
                 let bt = self

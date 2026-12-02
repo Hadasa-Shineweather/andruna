@@ -172,12 +172,19 @@ public class Screenshots
                 foreach (var (name, body) in new (string, DialogBody)[]
                          {
                              ("permission-location", new DialogBody.Permission("android.permission-group.LOCATION", ["android.permission.ACCESS_FINE_LOCATION"], true)),
+                             ("permission-location-manual", new DialogBody.Permission(
+                                 "android.permission-group.LOCATION", ["android.permission.ACCESS_FINE_LOCATION"], true, WindowsLocation.NoPosition)),
                              ("permission-contacts", new DialogBody.Permission("android.permission-group.CONTACTS", ["android.permission.READ_CONTACTS"], false)),
                          })
                 {
                     Volatile.Write(ref nextDialog, body);
                     Run(["--background"], settings, root, "ANDRUNA_MANAGER_SNAPSHOT_DIALOG", Path.Combine(output, $"{name}-{suffix}.png"));
                 }
+
+                // Choosing a location by hand (ADR 0136): the picker, with a city found.
+                Volatile.Write(ref nextDialog, new DialogBody.Permission(
+                    "android.permission-group.LOCATION", ["android.permission.ACCESS_FINE_LOCATION"], true, WindowsLocation.NoPosition));
+                Run(["--background"], settings, root, "ANDRUNA_MANAGER_SNAPSHOT_PICKER", Path.Combine(output, $"location-picker-{suffix}.png"));
             }
         }
 

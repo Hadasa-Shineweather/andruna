@@ -54,7 +54,9 @@ public final class SystemServer {
         s.put(StatusBarService.NAME, new StatusBarService());
         s.put(TrustService.NAME, new TrustService());
         s.put(MediaSessionService.NAME, new MediaSessionService(control));
-        s.put(LocationManagerService.NAME, new LocationManagerService());
+        LocationManagerService location = new LocationManagerService(control);
+        control.addPackageListener(location::forgetPackage);
+        s.put(LocationManagerService.NAME, location);
         s.put(SearchManagerService.NAME, new SearchManagerService());
         s.put(WallpaperManagerService.NAME, new WallpaperManagerService());
         s.put(LauncherAppsService.NAME, new LauncherAppsService(control, packages));
@@ -96,6 +98,7 @@ public final class SystemServer {
             s.put(BluetoothManagerService.NAME, bluetooth);
         }
         control.addPackageListener(am.intentSenders()::forgetPackage);
+        location.setIntentSenders(am.intentSenders());
         control.addPackageListener(am.broadcasts()::forgetPackage);
         NotificationManagerService nms =
                 new NotificationManagerService(control, packages, am.intentSenders());

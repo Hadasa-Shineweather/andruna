@@ -28,6 +28,7 @@
 //! outside the app's container; sysd grants the app the chosen files
 //! (ADR 0074).
 
+use super::location::WindowsLocation;
 use super::{DecodeError, Reader, Writer};
 
 mod dialog_type {
@@ -139,6 +140,11 @@ pub struct PermissionDialog {
     /// (camera, microphone, location) instead of "Allow" and "Don't
     /// allow".
     pub one_time: bool,
+    /// For the location group: what Windows can tell about the PC's
+    /// position. When it has none ([`WindowsLocation::offers_manual`]),
+    /// the dialog says so and offers to choose a location by hand
+    /// (ADR 0136). [`WindowsLocation::Unknown`] for other groups.
+    pub windows_location: WindowsLocation,
 }
 
 /// An app process that ended abnormally (P-23).
@@ -201,6 +207,7 @@ pub(super) fn write_body(w: &mut Writer, b: &DialogBody) {
             body.str(&p.group);
             body.strs(&p.permissions);
             body.u8(u8::from(p.one_time));
+            body.u8(p.windows_location.to_u8());
             dialog_type::PERMISSION
         }
         DialogBody::Crash(c) => {
@@ -235,6 +242,7 @@ pub(super) fn read_body(r: &mut Reader<'_>) -> Result<DialogBody, DecodeError> {
             group: b.str()?,
             permissions: b.strs()?,
             one_time: b.bool()?,
+            windows_location: WindowsLocation::from_u8(b.u8()?),
         }),
         dialog_type::CRASH => DialogBody::Crash(CrashDialog {
             pid: b.u32()?,
@@ -339,6 +347,7 @@ mod tests {
             group: "android.permission-group.CAMERA".into(),
             permissions: vec!["android.permission.CAMERA".into()],
             one_time: true,
+            windows_location: WindowsLocation::Unknown,
         })
     }
 
@@ -458,6 +467,7 @@ mod tests {
             group: "android.permission-group.CONTACTS".into(),
             permissions: vec!["android.permission.READ_CONTACTS".into()],
             one_time: false,
+            windows_location: WindowsLocation::Unknown,
         });
         assert!(!contacts.accepts(choice::ALLOW_ONCE));
         assert!(contacts.accepts(choice::DENY));

@@ -50,6 +50,8 @@ public final class BrokerCodec {
     public static final int KEYSTORE = 0x0320;
     /** {@code requestPermissions}: the permissions to ask the user for (ADR 0134). */
     public static final int PERM_REQUEST = 0x0330;
+    /** The {@code location} service (ADR 0136). */
+    public static final int LOCATION = 0x0350;
     /** A Bluetooth request (andruna-bluetooth's wire format) for the caller (ADR 0135). */
     public static final int BLUETOOTH = 0x0340;
     public static final int DONE = 0x0381;
@@ -62,6 +64,7 @@ public final class BrokerCodec {
     public static final int KEYSTORE_REPLY = 0x0388;
     /** Whether each requested permission is granted. */
     public static final int PERM_RESULTS = 0x0389;
+    public static final int LOCATION_REPLY = 0x038B;
     /** The Bluetooth response bytes. */
     public static final int BLUETOOTH_REPLY = 0x038A;
     public static final int ERROR = 0x03FF;
@@ -70,6 +73,20 @@ public final class BrokerCodec {
     public static final int BLUETOOTH_EVENT = 0x03C1;
 
     // Picker actions.
+    /** {@code LOCATION} modes: the state only, the last position, a current one. */
+    public static final int LOC_STATUS = 0;
+    public static final int LOC_LAST = 1;
+    public static final int LOC_CURRENT = 2;
+
+    /** Where a position came from ({@link Fix#source}). */
+    public static final int SRC_UNKNOWN = 0;
+    public static final int SRC_SATELLITE = 1;
+    public static final int SRC_WIFI = 2;
+    public static final int SRC_CELLULAR = 3;
+    public static final int SRC_IP_ADDRESS = 4;
+    public static final int SRC_MANUAL = 5;
+    public static final int SRC_DEFAULT = 6;
+
     public static final int PICK_OPEN = 1;
     public static final int PICK_CREATE = 2;
     public static final int PICK_OPEN_TREE = 3;
@@ -160,6 +177,21 @@ public final class BrokerCodec {
         public long persistedMs;
     }
 
+    /** A position from sysd, in the integer units of the wire. */
+    public static final class Fix {
+        public long latitudeE9;
+        public long longitudeE9;
+        public long accuracyMm;
+        /** Null when absent. */
+        public Long altitudeMm;
+        public Long verticalAccuracyMm;
+        public Long speedMmS;
+        public Long bearingMdeg;
+        public long timeMs;
+        public int source;
+        public boolean coarse;
+    }
+
     /**
      * A decoded message: {@link #kind} says which fields are set. Replies
      * and notices are what the system server reads; calls are decoded too
@@ -192,6 +224,15 @@ public final class BrokerCodec {
         // PERM_REQUEST and PERM_RESULTS.
         public List<String> permissions;
         public boolean[] results;
+        // LOCATION and LOCATION_REPLY.
+        public int locationMode;
+        public boolean satellite;
+        public long maxAgeMs;
+        public long timeoutMs;
+        public boolean enabled;
+        public boolean gnss;
+        public boolean manual;
+        public Fix fix;
         // Notices.
         public List<Caller> callers;
     }
@@ -246,6 +287,21 @@ public final class BrokerCodec {
                 return u8(0);
             }
             return u8(1).str(s);
+        }
+
+        public Writer optU32(Long v) {
+            return v == null ? u8(0) : u8(1).u32(v);
+        }
+
+        public Writer optU64(Long v) {
+            return v == null ? u8(0) : u8(1).u64(v);
+        }
+
+        public Writer fix(Fix f) {
+            u64(f.latitudeE9).u64(f.longitudeE9).u32(f.accuracyMm);
+            optU64(f.altitudeMm).optU32(f.verticalAccuracyMm).optU32(f.speedMmS)
+                    .optU32(f.bearingMdeg);
+            return u64(f.timeMs).u8(f.source).bool(f.coarse);
         }
 
         public Writer caller(Caller c) {
@@ -312,6 +368,16 @@ public final class BrokerCodec {
             case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT -> w.bytes(m.data);
             case BLUETOOTH -> w.caller(m.caller).bytes(m.data);
             case PERM_REQUEST -> w.caller(m.caller).strs(m.permissions);
+            case LOCATION -> w.caller(m.caller).u8(m.locationMode).bool(m.satellite)
+                    .u32(m.maxAgeMs).u32(m.timeoutMs);
+            case LOCATION_REPLY -> {
+                w.bool(m.enabled).bool(m.gnss).bool(m.manual);
+                if (m.fix == null) {
+                    w.u8(0);
+                } else {
+                    w.u8(1).fix(m.fix);
+                }
+            }
             case PERM_RESULTS -> {
                 w.u32(m.results.length);
                 for (boolean b : m.results) {
@@ -438,6 +504,29 @@ public final class BrokerCodec {
             return bool() ? str() : null;
         }
 
+        Long optU32() throws DecodeException {
+            return bool() ? u32() : null;
+        }
+
+        Long optU64() throws DecodeException {
+            return bool() ? u64() : null;
+        }
+
+        Fix fix() throws DecodeException {
+            Fix f = new Fix();
+            f.latitudeE9 = u64();
+            f.longitudeE9 = u64();
+            f.accuracyMm = u32();
+            f.altitudeMm = optU64();
+            f.verticalAccuracyMm = optU32();
+            f.speedMmS = optU32();
+            f.bearingMdeg = optU32();
+            f.timeMs = u64();
+            f.source = u8();
+            f.coarse = bool();
+            return f;
+        }
+
         Caller caller() throws DecodeException {
             int uid = (int) u32();
             return new Caller(uid, str());
@@ -532,6 +621,22 @@ public final class BrokerCodec {
             case PERM_REQUEST -> {
                 m.caller = r.caller();
                 m.permissions = r.strs();
+            }
+            case LOCATION -> {
+                m.caller = r.caller();
+                m.locationMode = r.u8();
+                if (m.locationMode > LOC_CURRENT) {
+                    throw new DecodeException("unknown location mode " + m.locationMode);
+                }
+                m.satellite = r.bool();
+                m.maxAgeMs = r.u32();
+                m.timeoutMs = r.u32();
+            }
+            case LOCATION_REPLY -> {
+                m.enabled = r.bool();
+                m.gnss = r.bool();
+                m.manual = r.bool();
+                m.fix = r.bool() ? r.fix() : null;
             }
             case PERM_RESULTS -> {
                 int n = r.count(1);

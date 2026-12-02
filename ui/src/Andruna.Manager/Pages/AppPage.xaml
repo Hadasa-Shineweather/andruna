@@ -89,6 +89,34 @@
                 </StackPanel>
             </Border>
 
+            <StackPanel Visibility="{x:Bind local:Ui.Visible(Vm.ShowsLocation), Mode=OneWay}">
+                <TextBlock Text="{l:Str Key=AppSectionLocation}" Style="{StaticResource SectionHeaderStyle}" />
+                <Border Style="{StaticResource CardStyle}">
+                    <Grid ColumnSpacing="16" RowSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE81D;" FontSize="20" VerticalAlignment="Top" Margin="0,2,0,0" />
+                        <StackPanel Grid.Column="1" Spacing="6">
+                            <TextBlock Text="{l:Str Key=AppSectionLocationDescription}" TextWrapping="Wrap" />
+                            <TextBlock Text="{x:Bind Vm.LocationWindowsText, Mode=OneWay}" TextWrapping="Wrap"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock Text="{x:Bind Vm.LocationAppText, Mode=OneWay}" TextWrapping="Wrap" />
+                            <TextBlock Text="{x:Bind Vm.LocationAllText, Mode=OneWay}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2" Spacing="8" VerticalAlignment="Center">
+                            <Button Content="{l:Str Key=AppLocationChoose}" HorizontalAlignment="Stretch" Click="OnChooseLocationClick" />
+                            <Button Content="{l:Str Key=AppLocationRemoveApp}" HorizontalAlignment="Stretch"
+                                    IsEnabled="{x:Bind Vm.HasAppLocation, Mode=OneWay}" Click="OnRemoveAppLocationClick" />
+                            <Button Content="{l:Str Key=AppLocationRemoveAll}" HorizontalAlignment="Stretch"
+                                    IsEnabled="{x:Bind Vm.HasAllLocation, Mode=OneWay}" Click="OnRemoveAllLocationClick" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </StackPanel>
+
             <TextBlock Text="{l:Str Key=AppSectionStorage}" Style="{StaticResource SectionHeaderStyle}" />
             <Border Style="{StaticResource CardStyle}">
                 <Grid ColumnSpacing="16" RowSpacing="8">

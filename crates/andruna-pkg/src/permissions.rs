@@ -4,8 +4,9 @@
 //!
 //! [`RUNTIME`] lists the permissions Andruna asks the user for; a
 //! permission group joins by adding its rows (the microphone; nearby
-//! devices and location for Bluetooth, ADR 0135). Every other permission
-//! an app requests is granted at install, as before. An app targeting an API level below 23 holds its
+//! devices for Bluetooth, ADR 0135; location, ADR 0135 and ADR 0136).
+//! Every other permission an app requests is granted at install, as
+//! before. An app targeting an API level below 23 holds its
 //! runtime permissions from install, as on Android; sysd still asks the
 //! user before the first use of what it brokers (the microphone), and
 //! keeps that answer in the same [`RuntimeState`].
@@ -36,6 +37,17 @@ pub struct RuntimePermission {
     pub one_time: bool,
 }
 
+/// Precise location (ADR 0136).
+pub const FINE_LOCATION: &str = "android.permission.ACCESS_FINE_LOCATION";
+/// Approximate location: positions coarsened to about 2 km (ADR 0136).
+pub const COARSE_LOCATION: &str = "android.permission.ACCESS_COARSE_LOCATION";
+/// Location while the app is in the background. Andruna does not offer
+/// "Allow all the time": the permission is never granted to an app that
+/// asks at runtime (ADR 0136).
+pub const BACKGROUND_LOCATION: &str = "android.permission.ACCESS_BACKGROUND_LOCATION";
+/// The location permission group.
+pub const LOCATION_GROUP: &str = "android.permission-group.LOCATION";
+
 /// The runtime permissions Andruna asks for.
 pub const RUNTIME: &[RuntimePermission] = &[
     RuntimePermission {
@@ -59,16 +71,21 @@ pub const RUNTIME: &[RuntimePermission] = &[
         group: "android.permission-group.NEARBY_DEVICES",
         one_time: false,
     },
-    // Location: what Bluetooth scanning needs before API 31 (ADR 0135).
+    // Location (ADR 0136; Bluetooth scanning needs it before API 31, ADR 0135).
     RuntimePermission {
-        name: "android.permission.ACCESS_FINE_LOCATION",
-        group: "android.permission-group.LOCATION",
+        name: FINE_LOCATION,
+        group: LOCATION_GROUP,
         one_time: true,
     },
     RuntimePermission {
-        name: "android.permission.ACCESS_COARSE_LOCATION",
-        group: "android.permission-group.LOCATION",
+        name: COARSE_LOCATION,
+        group: LOCATION_GROUP,
         one_time: true,
+    },
+    RuntimePermission {
+        name: BACKGROUND_LOCATION,
+        group: LOCATION_GROUP,
+        one_time: false,
     },
 ];
 
@@ -204,6 +221,21 @@ mod tests {
         let mut other = rec(34, &[NET]);
         other.runtime.grant(MIC, false);
         assert!(!holds(&other, MIC));
+    }
+
+    #[test]
+    fn location_permissions_are_runtime_permissions() {
+        let r = rec(
+            34,
+            &[NET, FINE_LOCATION, COARSE_LOCATION, BACKGROUND_LOCATION],
+        );
+        assert_eq!(granted(&r), vec![NET]);
+        for p in [FINE_LOCATION, COARSE_LOCATION, BACKGROUND_LOCATION] {
+            assert_eq!(runtime(p).unwrap().group, LOCATION_GROUP);
+        }
+        assert!(runtime(FINE_LOCATION).unwrap().one_time);
+        let r = rec(22, &[FINE_LOCATION]);
+        assert!(holds(&r, FINE_LOCATION));
     }
 
     #[test]

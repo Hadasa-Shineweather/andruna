@@ -53,6 +53,9 @@
 
   <ItemGroup>
     <Content Include="Assets\Andruna.ico" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Choosing a location by hand (ADR 0136): the offline city list and the detailed map's page and Leaflet. -->
+    <Content Include="Assets\places.tsv" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\map\**" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\..\THIRD_PARTY_NOTICES" Link="THIRD_PARTY_NOTICES.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\..\LICENSE" Link="LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\..\LICENSING.md" Link="LICENSING.md" CopyToOutputDirectory="PreserveNewest" />

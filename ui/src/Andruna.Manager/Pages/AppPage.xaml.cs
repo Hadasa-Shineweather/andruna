@@ -66,6 +66,25 @@ public sealed partial class AppPage : Page
         }
     }
 
+    private void OnChooseLocationClick(object sender, RoutedEventArgs e)
+    {
+        var button = (Button)sender;
+        button.IsEnabled = false;
+        var picker = new Notifications.LocationPickerWindow(Vm.Title, false, async (location, allApps) =>
+        {
+            button.IsEnabled = true;
+            if (location is not null)
+            {
+                await Vm.SetLocationAsync(allApps, location);
+            }
+        });
+        picker.Activate();
+    }
+
+    private async void OnRemoveAppLocationClick(object sender, RoutedEventArgs e) => await Vm.SetLocationAsync(false, null);
+
+    private async void OnRemoveAllLocationClick(object sender, RoutedEventArgs e) => await Vm.SetLocationAsync(true, null);
+
     private void OnDiagnosticsClick(object sender, RoutedEventArgs e) =>
         App.MainWindow?.Open(new LaunchRequest("diagnostics", Vm.PackageName));
 
