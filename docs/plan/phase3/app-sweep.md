@@ -818,6 +818,45 @@ Not exercised in this run:
   in use. Interaction runs 1 and 2 show that these paths work.
 - arm64.
 - Survival beyond 8 s.
+### Hebrew layout keys and Diary (2026-12-02, branch `p3-hebrew-layout-keys`)
+
+**Editor's "A  "** came from the harness, not from the key path.
+- **The key path works.** With the desktop's layout Hebrew, letter keys
+  type Hebrew in the app, as on Android with a Hebrew hardware layout.
+  The compositor's key character map overlay follows the layout, and
+  Editor gets the letters of "שלום" as key presses. `window_interaction`
+  already checks this path.
+- **How the "A  " happened.** The harness types each character with the
+  key that types it on its own layout, which is the desktop's.
+  - The Hebrew layout has no keys for lowercase Latin letters, so the
+    harness sent those characters as committed text (`WM_CHAR` alone),
+    which goes to the app's input connection.
+  - Shift+A and space have keys, so they arrived.
+- **Editor accepts no committed text.** It has no input connection:
+  `andruna_inputd` logs `startInput connection=none`.
+  - Its code sets a raw input type through `setRawInputType`, in the
+    branch it takes for its "view" mode. The app's dex shows this; the
+    value was not read, but the null connection fits `TYPE_NULL`.
+  - With that input type, Android gives an IME no connection either,
+    and hardware keys still type through its key listener.
+- **Other apps.** Notally accepts committed text: its editor's
+  `startInput` carries a connection, and committed "xyz" arrived.
+- **What changed.** Editor's script now types digits and spaces, which
+  have the same keys on every layout ("2026 12 02"). Its save check is
+  unchanged.
+
+**Diary** has a script now that runs with the WebView (ADR 0116):
+1. Edit opens the entry's text.
+2. The script replaces the text with "# 2026" and accepts.
+3. The WebView then shows the entry as a heading in place of the help
+   page. The before and after pictures show it; 55163 pixels changed.
+
+Diary is usable.
+
+Run: `--stage use`, x64, main at f40e628 plus this branch, farm outputs
+(`stage-dev --drop-local`). Editor: usable (7 steps). Diary: usable (11
+steps).
+
 ### Processes
 
 servicemanager and andruna_inputd (andruna-elf processes) were plain

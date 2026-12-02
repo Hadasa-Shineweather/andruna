@@ -55,8 +55,11 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
             "type text and save the file",
             &[
                 Tap(Id("id/text")),
-                Type("Andruna saved this"),
-                Expect(TextContains("Andruna saved this"), 3000),
+                // Digits and spaces: the same keys type them on every
+                // layout (the desktop's layout applies; Latin letters are
+                // not on the Hebrew one, and Editor takes no committed text).
+                Type("2026 12 02"),
+                Expect(TextContains("2026 12 02"), 3000),
                 // Unsaved changes show the Save action; once saved, New file.
                 Expect(Id("id/save"), 2000),
                 Ctrl(VK_S.0, VK_S.1),
@@ -150,6 +153,26 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
                 ExpectGone(Text("Turned off"), 3000),
             ],
         ),
+        "org.billthefarmer.diary" => (
+            "write today's entry and see it formatted",
+            &[
+                // The entry shows formatted in a WebView; the Edit button
+                // switches to the text.
+                Snapshot,
+                Tap(Id("id/edit")),
+                Expect(Id("id/text"), 3000),
+                Tap(Id("id/text")),
+                Ctrl(VK_A.0, VK_A.1),
+                Type("# 2026"),
+                Expect(Text("# 2026"), 3000),
+                // Accept: the WebView shows the entry as a heading in place
+                // of the help page.
+                Tap(Id("id/accept")),
+                ExpectGone(Id("id/text"), 3000),
+                Wait(2000),
+                ExpectChanged,
+            ],
+        ),
         "be.digitalia.fosdem" => (
             "load the schedule and open a list item",
             &[
@@ -218,9 +241,10 @@ mod tests {
     use super::*;
 
     /// The apps of the first sweep, which have scripts (the wide sweep's
-    /// apps, ADR 0125, do not yet). Diary has none yet, and AnDraw's task
-    /// needs a picked image (see above).
-    const SCRIPTED: [&str; 12] = [
+    /// apps, ADR 0125, do not yet). AnDraw's task needs a picked image
+    /// (see above).
+    const SCRIPTED: [&str; 13] = [
+        "org.billthefarmer.diary",
         "org.billthefarmer.editor",
         "com.omgodse.notally",
         "org.woheller69.arity",
