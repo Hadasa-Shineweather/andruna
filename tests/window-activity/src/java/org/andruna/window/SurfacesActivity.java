@@ -29,8 +29,9 @@ import javax.microedition.khronos.opengles.GL10;
  *
  * <ul>
  *   <li>with the meta-data {@code org.andruna.window.gl}, a GLSurfaceView
- *       whose renderer clears to {@link #GL_COLOR} (a child surface below
- *       the window, seen through the hole HWUI punches);
+ *       whose renderer clears to {@link #GL_COLOR} as read back from a
+ *       texture GLUtils.texImage2D uploaded (a child surface below the
+ *       window, seen through the hole HWUI punches);
  *   <li>a SurfaceView drawn on the CPU with lockCanvas in {@link #CPU_COLOR};
  *   <li>with the meta-data {@code org.andruna.window.texture}, a TextureView
  *       whose SurfaceTexture is drawn with lockCanvas in
@@ -151,11 +152,13 @@ public class SurfacesActivity extends Activity {
         mGl.setEGLContextClientVersion(2);
         mGl.setRenderer(new GLSurfaceView.Renderer() {
             private boolean mFirst = true;
+            private int mClear = Color.BLACK;
 
             @Override
             public void onSurfaceCreated(GL10 gl,
                     javax.microedition.khronos.egl.EGLConfig config) {
                 step("gl surface created");
+                mClear = colorThroughTexture(GL_COLOR);
             }
 
             @Override
@@ -166,8 +169,8 @@ public class SurfacesActivity extends Activity {
 
             @Override
             public void onDrawFrame(GL10 gl) {
-                GLES20.glClearColor(Color.red(GL_COLOR) / 255f, Color.green(GL_COLOR) / 255f,
-                        Color.blue(GL_COLOR) / 255f, 1f);
+                GLES20.glClearColor(Color.red(mClear) / 255f, Color.green(mClear) / 255f,
+                        Color.blue(mClear) / 255f, 1f);
                 GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
                 if (mFirst) {
                     mFirst = false;
@@ -253,6 +256,36 @@ public class SurfacesActivity extends Activity {
                 EGL14.EGL_NO_CONTEXT);
         EGL14.eglDestroySurface(dpy, surface);
         EGL14.eglDestroyContext(dpy, ctx);
+    }
+
+    /**
+     * The color a 1x1 bitmap of {@code color} has after GLUtils.texImage2D
+     * uploaded it into a texture: read back from the texture through a
+     * framebuffer. Black when the upload failed, so the GLSurfaceView's
+     * color shows that GLUtils works.
+     */
+    private static int colorThroughTexture(int color) {
+        android.graphics.Bitmap bitmap =
+                android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888);
+        bitmap.eraseColor(color);
+        int[] ids = new int[1];
+        GLES20.glGenTextures(1, ids, 0);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ids[0]);
+        android.opengl.GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0);
+        int[] fb = new int[1];
+        GLES20.glGenFramebuffers(1, fb, 0);
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fb[0]);
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                GLES20.GL_TEXTURE_2D, ids[0], 0);
+        java.nio.ByteBuffer px = java.nio.ByteBuffer.allocateDirect(4);
+        GLES20.glReadPixels(0, 0, 1, 1, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, px);
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+        GLES20.glDeleteFramebuffers(1, fb, 0);
+        GLES20.glDeleteTextures(1, ids, 0);
+        bitmap.recycle();
+        int read = Color.rgb(px.get(0) & 0xFF, px.get(1) & 0xFF, px.get(2) & 0xFF);
+        step("GLUtils.texImage2D read back " + Integer.toHexString(read));
+        return read;
     }
 
     private static LinearLayout.LayoutParams column() {

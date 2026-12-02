@@ -24,7 +24,10 @@ aosp_sources(andruna_view_so "${AOSP}/frameworks/base/core/jni"
   android_opengl_GLES11Ext.cpp android_opengl_GLES20.cpp android_opengl_GLES30.cpp
   android_opengl_GLES31.cpp android_opengl_GLES31Ext.cpp android_opengl_GLES32.cpp
   com_google_android_gles_jni_EGLImpl.cpp com_google_android_gles_jni_GLImpl.cpp
-  android_graphics_SurfaceTexture.cpp android_view_TextureView.cpp)
+  android_graphics_SurfaceTexture.cpp android_view_TextureView.cpp
+  android/opengl/util.cpp android/opengl/poly_clip.cpp)
+# android.opengl.GLUtils' ETC1 functions (and the ETC1 class).
+target_sources(andruna_view_so PRIVATE "${AOSP}/frameworks/native/opengl/libs/ETC1/etc1.cpp")
 # libnativehelper's platform functions (jniThrowException, the NIO buffer
 # helpers) looked up in libnativehelper.so when first called, as libhwui
 # does.
