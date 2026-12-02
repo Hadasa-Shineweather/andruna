@@ -357,6 +357,35 @@ jint Java_org_andruna_Xlt_twice(JNIEnv* env, jclass cls, jint v) {
     return v * 2;
 }
 
+/* ---- much code run once (the JIT's warm-up) ---- */
+
+#define XLT_F(n)                                                    \
+    static __attribute__((noinline)) uint32_t xf##n(uint32_t x) {   \
+        for (int i = 0; i < 3; i++) {                               \
+            if (x & (1u << ((n) % 31))) x = x * (2 * (n) + 1) + i;  \
+            else x ^= (uint32_t)(n) << (i + 1);                     \
+            switch ((x >> 3) & 3) {                                 \
+            case 0: x += (n); break;                                \
+            case 1: x -= (n) * 3; break;                            \
+            case 2: x = (x << 1) | (x >> 31); break;                \
+            default: x ^= 0x9e3779b9u; break;                       \
+            }                                                       \
+        }                                                           \
+        return x;                                                   \
+    }
+#define XLT_F8(n) XLT_F(n##0) XLT_F(n##1) XLT_F(n##2) XLT_F(n##3) XLT_F(n##4) XLT_F(n##5) XLT_F(n##6) XLT_F(n##7)
+#define XLT_C(n) x = xf##n(x);
+#define XLT_C8(n) XLT_C(n##0) XLT_C(n##1) XLT_C(n##2) XLT_C(n##3) XLT_C(n##4) XLT_C(n##5) XLT_C(n##6) XLT_C(n##7)
+XLT_F8(1) XLT_F8(2) XLT_F8(3) XLT_F8(4) XLT_F8(5) XLT_F8(6) XLT_F8(7) XLT_F8(8)
+XLT_F8(9) XLT_F8(11) XLT_F8(12) XLT_F8(13) XLT_F8(14) XLT_F8(15) XLT_F8(16) XLT_F8(17)
+
+/* Runs 128 distinct functions once each: mostly translation, little work. */
+uint32_t xlt_wide(uint32_t x) {
+    XLT_C8(1) XLT_C8(2) XLT_C8(3) XLT_C8(4) XLT_C8(5) XLT_C8(6) XLT_C8(7) XLT_C8(8)
+    XLT_C8(9) XLT_C8(11) XLT_C8(12) XLT_C8(13) XLT_C8(14) XLT_C8(15) XLT_C8(16) XLT_C8(17)
+    return x;
+}
+
 /* ---- the compute benchmark ---- */
 
 /* parts: bit 0 hash, bit 1 sort, bit 2 Mandelbrot. */

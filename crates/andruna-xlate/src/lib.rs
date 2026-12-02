@@ -48,6 +48,8 @@ mod stubs;
 mod syscall;
 #[cfg(xlate_jit)]
 mod vararg;
+#[cfg(xlate_jit)]
+mod warm;
 
 #[cfg(xlate_jit)]
 pub use cpu::GuestRet;
@@ -129,7 +131,9 @@ pub fn register_module(
         for &(s, e) in code {
             registry::register_code(s, e, name);
         }
-        cache::module_loaded(start, end, build_id)
+        let known = cache::module_loaded(start, end, build_id);
+        warm::add(&known.blocks);
+        known.entries
     }
     #[cfg(not(xlate_jit))]
     {

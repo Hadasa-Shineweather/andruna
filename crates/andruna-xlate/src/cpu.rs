@@ -36,13 +36,79 @@ pub struct GuestRet {
     pub v1: [u64; 2],
 }
 
-pub struct Cpu {
+/// A JIT with what its translated code refers to: its thread pointer cells
+/// and its exclusive monitor slot. Not tied to a thread: the warm pool
+/// (warm.rs) translates into one on its worker thread and hands it to a
+/// thread's CPU.
+pub struct JitParts {
     pub(crate) jit: *mut c_void,
     tpidr: Box<u64>,
     tpidrro: Box<u64>,
+    slot: usize,
+    /// How many entries of the warm list (warm.rs) are translated in it.
+    pub(crate) warm: usize,
+}
+
+// SAFETY: a JIT that is not running may be used from any one thread at a
+// time; JitParts is owned by one thread (a CPU or the warm worker) at once.
+unsafe impl Send for JitParts {}
+
+impl JitParts {
+    pub fn new() -> JitParts {
+        let slot = registry::take_slot().expect("andruna-xlate: too many guest threads");
+        let mut p = JitParts {
+            jit: core::ptr::null_mut(),
+            tpidr: Box::new(0),
+            tpidrro: Box::new(0),
+            slot,
+            warm: 0,
+        };
+        let cb = ffi::XlCallbacks {
+            ctx: core::ptr::null_mut(),
+            is_code: cb_is_code,
+            read: cb_read,
+            write: cb_write,
+            cmpxchg: cb_cmpxchg,
+            icache_invalidate: cb_icache,
+            counter: cb_counter,
+            block_translated: cb_block_translated,
+        };
+        let cfg = ffi::XlConfig {
+            processor_id: slot as u64,
+            cntfrq: counter_frequency() as u32,
+            code_cache_mb: code_cache_mb(),
+            tpidr_el0: &mut *p.tpidr,
+            tpidrro_el0: &*p.tpidrro,
+            precise_faults: u32::from(precise_faults()),
+            inexact_nans: u32::from(
+                std::env::var("ANDRUNA_XLATE_INEXACT_NANS").is_ok_and(|v| v == "1"),
+            ),
+        };
+        // SAFETY: valid configuration and callbacks (they use no context);
+        // the cells the JIT points at are boxed and live as long as it.
+        p.jit = unsafe { ffi::xl_jit_new(&cfg, &cb) };
+        registry::add_jit(p.jit);
+        p
+    }
+
+    /// Translates the block at `pc` without running it.
+    pub fn precompile(&mut self, pc: u64) {
+        // SAFETY: a live JIT that is not running.
+        unsafe { ffi::xl_jit_precompile(self.jit, pc) };
+    }
+}
+
+impl Drop for JitParts {
+    fn drop(&mut self) {
+        registry::free_jit(self.jit);
+        registry::release_slot(self.slot);
+    }
+}
+
+pub struct Cpu {
+    pub(crate) parts: JitParts,
     stack_alloc: u64,
     stack_top: u64,
-    slot: usize,
     pub(crate) depth: u32,
     /// The guest frame of the host call in progress (setjmp needs the
     /// caller's callee-saved registers).
@@ -99,7 +165,7 @@ pub fn current() -> &'static mut Cpu {
 
 impl Cpu {
     fn new() -> Box<Cpu> {
-        let slot = registry::take_slot().expect("andruna-xlate: too many guest threads");
+        let parts = crate::warm::take().unwrap_or_else(JitParts::new);
         let size = stack_size();
         let total = size + GUARD;
         // SAFETY: a fresh private mapping, freed in Drop.
@@ -118,68 +184,40 @@ impl Cpu {
         let mut old = PAGE_PROTECTION_FLAGS(0);
         // SAFETY: the guard at the bottom of the mapping above.
         let _ = unsafe { VirtualProtect(base, GUARD as usize, PAGE_NOACCESS, &mut old) };
-        let mut cpu = Box::new(Cpu {
-            jit: core::ptr::null_mut(),
-            tpidr: Box::new(0),
-            tpidrro: Box::new(0),
+        Box::new(Cpu {
+            parts,
             stack_alloc: base as u64,
             stack_top: base as u64 + total - STACK_TOP_PAD,
-            slot,
             depth: 0,
             last_event: XlEvent::default(),
-        });
-        let cb = ffi::XlCallbacks {
-            ctx: (&mut *cpu as *mut Cpu).cast(),
-            is_code: cb_is_code,
-            read: cb_read,
-            write: cb_write,
-            cmpxchg: cb_cmpxchg,
-            icache_invalidate: cb_icache,
-            counter: cb_counter,
-        };
-        let cfg = ffi::XlConfig {
-            processor_id: slot as u64,
-            cntfrq: counter_frequency() as u32,
-            code_cache_mb: code_cache_mb(),
-            tpidr_el0: &mut *cpu.tpidr,
-            tpidrro_el0: &*cpu.tpidrro,
-            precise_faults: u32::from(precise_faults()),
-            inexact_nans: u32::from(
-                std::env::var("ANDRUNA_XLATE_INEXACT_NANS").is_ok_and(|v| v == "1"),
-            ),
-        };
-        // SAFETY: valid configuration and callbacks; the callback context
-        // (the boxed CPU) outlives the JIT, which Drop frees first.
-        cpu.jit = unsafe { ffi::xl_jit_new(&cfg, &cb) };
-        registry::add_jit(cpu.jit);
-        cpu
+        })
     }
 
     pub fn state(&self) -> XlState {
         let mut s = XlState::default();
         // SAFETY: a live JIT, not running.
-        unsafe { ffi::xl_jit_get_state(self.jit, &mut s) };
+        unsafe { ffi::xl_jit_get_state(self.parts.jit, &mut s) };
         s
     }
 
     pub fn set_state(&mut self, s: &XlState) {
         // SAFETY: a live JIT, not running.
-        unsafe { ffi::xl_jit_set_state(self.jit, s) };
+        unsafe { ffi::xl_jit_set_state(self.parts.jit, s) };
     }
 
     pub fn reg(&self, i: u32) -> u64 {
         // SAFETY: a live JIT; 31 is SP.
-        unsafe { ffi::xl_jit_get_reg(self.jit, i) }
+        unsafe { ffi::xl_jit_get_reg(self.parts.jit, i) }
     }
 
     pub fn set_reg(&mut self, i: u32, v: u64) {
         // SAFETY: as above.
-        unsafe { ffi::xl_jit_set_reg(self.jit, i, v) }
+        unsafe { ffi::xl_jit_set_reg(self.parts.jit, i, v) }
     }
 
     pub fn pc(&self) -> u64 {
         // SAFETY: a live JIT.
-        unsafe { ffi::xl_jit_get_pc(self.jit) }
+        unsafe { ffi::xl_jit_get_pc(self.parts.jit) }
     }
 
     /// Where guest stack space is free below: the current guest stack
@@ -195,14 +233,16 @@ impl Cpu {
     pub fn call_regs(&self) -> XlCallRegs {
         let mut c = XlCallRegs::default();
         // SAFETY: a live JIT, not running.
-        unsafe { ffi::xl_jit_get_call(self.jit, &mut c) };
+        unsafe { ffi::xl_jit_get_call(self.parts.jit, &mut c) };
         c
     }
 
     /// Returns from a host call: x0, x1, v0, v1 and the PC.
     pub fn set_return(&mut self, r: &GuestRet, pc: u64) {
         // SAFETY: a live JIT; the vectors are two words each.
-        unsafe { ffi::xl_jit_set_return(self.jit, r.x0, r.x1, r.v0.as_ptr(), r.v1.as_ptr(), pc) };
+        unsafe {
+            ffi::xl_jit_set_return(self.parts.jit, r.x0, r.x1, r.v0.as_ptr(), r.v1.as_ptr(), pc)
+        };
     }
 
     /// Calls the guest function at `target` with integer arguments `x`,
@@ -228,6 +268,10 @@ impl Cpu {
         stack: &[u64],
         top: Option<u64>,
     ) -> GuestRet {
+        if self.depth == 0 {
+            // No guest state is live: a warmer JIT may take over.
+            crate::warm::refresh(&mut self.parts);
+        }
         let saved = (self.depth > 0).then(|| self.state());
         let mut st = saved.unwrap_or_default();
         let mut sp = match (top, &saved) {
@@ -260,7 +304,7 @@ impl Cpu {
             st.fpcr = 0;
             st.pstate = 0;
         }
-        *self.tpidr = registry::thread_pointer();
+        *self.parts.tpidr = registry::thread_pointer();
         self.set_state(&st);
         self.depth += 1;
         self.run();
@@ -283,7 +327,7 @@ impl Cpu {
         loop {
             let mut ev = XlEvent::default();
             // SAFETY: a live JIT owned by this thread, not running.
-            let r = unsafe { ffi::xl_jit_run(self.jit, &mut ev) };
+            let r = unsafe { ffi::xl_jit_run(self.parts.jit, &mut ev) };
             self.last_event = ev;
             if r & ffi::HALT_FAULT != 0 {
                 signal::guest_fault(self, ev.fault_addr, ev.fault_write == 1);
@@ -390,10 +434,9 @@ pub fn call_host_ints(f: u64, args: &[u64]) -> u64 {
 
 impl Drop for Cpu {
     fn drop(&mut self) {
-        registry::free_jit(self.jit);
+        // The JIT goes with `parts`.
         // SAFETY: the guest stack mapping of this CPU, no longer used.
         let _ = unsafe { VirtualFree(self.stack_alloc as *mut c_void, 0, MEM_RELEASE) };
-        registry::release_slot(self.slot);
     }
 }
 
@@ -475,6 +518,10 @@ unsafe extern "C" fn cb_icache(_: *mut c_void, va: u64) {
     } else {
         registry::invalidate_all(va & !63, 64);
     }
+}
+
+unsafe extern "C" fn cb_block_translated(_: *mut c_void, pc: u64) {
+    crate::cache::record_block(pc);
 }
 
 unsafe extern "C" fn cb_counter(_: *mut c_void) -> u64 {
