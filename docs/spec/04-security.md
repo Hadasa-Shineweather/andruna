@@ -95,6 +95,13 @@ through lx's system call dispatch, the path guest code takes);
   inbound connections are decided by the container's capabilities.
 - Not verified yet: a network with the Private profile, and inbound
   connections from another device.
+- **WebView** content runs in the app's own container: the WebView2
+  browser processes are started by the app process and inherit its token
+  and capabilities, so a page reaches the network exactly when the app
+  holds `INTERNET`, and the WebView2 profile (cookies, storage, cache) is
+  in the package's data directory
+  ([ADR 0116](../decisions/0116-webview-on-webview2.md), verified by
+  `crates/andruna-webview/tests/appcontainer.rs`).
 
 ### Warm processes and AppContainer
 

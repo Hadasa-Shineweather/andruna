@@ -39,15 +39,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Sensors** - the NDK sensor manager reports no sensors until phase 6
   reads the PC's (the Java SensorManager is unchanged). (p5-native-libs,
   ADR 0113)
-- **Missing public libraries** - libjnigraphics, libmediandk, libaaudio,
+- **frameworks/wilhelm still fetched** - the framework stage still lists
+  frameworks/wilhelm (aosp/aosp.lock, xtask/src/farm.rs), which only the
+  dropped OpenSL ES stub used; libOpenSLES.so is now media/opensles.cpp
+  (ADR 0114) and nothing from wilhelm ships. Proper: drop the project from
+  both with the next change to the framework stage's key (removing it
+  alone rebuilds the stage on the farm). (p5-native-libs)
+- **Missing public libraries** - libjnigraphics, libmediandk,
   libvulkan, libsync and libamidi are not shipped; an app that needs one
-  fails to load with "library not found". libOpenSLES.so loads but has no
-  audio engine (slCreateEngine fails). Proper: libjnigraphics on libhwui
+  fails to load with "library not found". Proper: libjnigraphics on libhwui
   (hwui stage: AOSP's bitmap.cpp links against libhwui's ABitmap API as
   is; collecting it means adding it to build_guest.py's HWUI_LIBRARIES,
   which is in the sysroot stage's key and rebuilds every stage, so it waits
-  for the next change there); libOpenSLES and libaaudio on WASAPI and libmediandk on
-  Media Foundation (phase 6). libstdc++.so needs libc++.so.1 (the guest
+  for the next change there); libmediandk on Media Foundation (phase 6). libstdc++.so needs libc++.so.1 (the guest
   link default); bionic's needs only libc. (p5-native-libs, ADR 0112,
   ADR 0113)
 - **Keystore operations of a dead app** - the system server's keystore
@@ -101,14 +105,39 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Wide colour** - HWUI's wide colour type is fixed to RGBA8888 under
   ANDRUNA instead of asking the display. Proper: report the monitor's real
   capabilities (HDR, P3) through the compositor. (frameworks/base patch 0007)
-- **No audio** - no audio output or input: the audio natives answer as a
-  device without an audio HAL (AudioTrack and AudioRecord uninitialized,
-  SoundPool loads fail, MediaPlayer.setDataSource fails, ToneGenerator
-  init fails), the `audio` service (a hand-written Binder: IAudioService
-  names BluetoothDevice, missing from the boot class path) keeps volumes as
-  settings and never grants focus; AudioEffect and the other `media_jni`
-  classes are unregistered. Proper: WASAPI output and input, Media Foundation decoders,
-  the real audio policy (phase 6). (ADR 0106)
+- **No audio input; capture not guarded by the container** - AudioRecord,
+  AAudio and OpenSL ES input answer as a device without input (ADR 0106)
+  and the host functions refuse capture to guest code. Measured: a process
+  in a package's AppContainer, without any capability, captures other
+  programs' sound by loopback and opens the microphone, so an app's
+  native code calling Windows itself is not stopped. Proper: the
+  maintainer's choice among ADR 0114's options (capture brokered by sysd
+  with the RECORD_AUDIO check, a package identity per app, LPAC), then
+  the Android side on it. (ADR 0114)
+- **Audio output gaps** - not implemented on the WASAPI output (ADR 0114):
+  AudioTrack playback rate and parameters other than the track's own,
+  volume shapers, aux effects and `AudioEffect`, offload, direct and
+  encoded formats, routing to a non-default device (`setPreferredDevice`
+  is refused, streams follow the default output), OpenSL ES markers and
+  position updates, recorders, MIDI, 3D and effects; ToneGenerator has
+  the DTMF, supervisory and common proprietary tones only. Proper: each
+  as an app needs it. (ADR 0114)
+- **MediaPlayer without MediaCodec** - MediaPlayer, SoundPool and OpenSL ES
+  file players decode whole files on the host with Media Foundation
+  (memory for long files, no streaming, no video, no network sources).
+  Proper: MediaCodec and MediaExtractor on Media Foundation, MediaPlayer
+  on them as on Android. (ADR 0114)
+- **Audio focus details** - no delayed focus (AUDIOFOCUS_FLAG_DELAY_OK) and
+  no external focus policy; the duck ramp is 250 ms for every usage.
+  Proper: as apps need them. (ADR 0115)
+- **Surround Opus** - Ogg Opus with channel mapping family 1 (more than two
+  channels) fails as unsupported: the Opus crate does not export the
+  multistream decoder. Proper: the multistream decoder. (ADR 0126)
+- **Audio latency on 10 ms engines** - the low-latency path keeps one
+  engine period in the endpoint buffer; with a 10 ms engine period the
+  stream clock gives 19.8 ms from write to presentation, at the 20 ms
+  target with no margin. Proper: exclusive mode or smaller periods where
+  the driver offers them, measured on more machines. (ADR 0114)
 - **IME tracker** - `getImeTrackerService` answers null in
   `andruna_inputd` and the Java `input_method`, so ImeTracker events are
   dropped on the client. Proper: a tracker when IME show/hide requests are
@@ -160,35 +189,103 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   apps targeting API 34+ counts as granted when sysd granted it at
   install; there is no "Alarms and reminders" switch. Proper: a per-app
   switch in the manager. (ADR 0105)
+- **arm64 translation gaps** - host functions with struct
+  arguments by value or HFA results, and calls with more than six integer
+  and eight vector arguments interleaved on the stack, use the generic
+  mapping; guest JIT code is seen only after `__clear_cache` (no
+  `mprotect`/`mmap` tracking of PROT_EXEC); C++ exceptions and `longjmp`
+  across x64 frames are not supported; arm64 `ucontext` registers are
+  those of the block start unless `ANDRUNA_XLATE_PRECISE=1`. Proper:
+  a signature table for these functions,
+  PROT_EXEC tracking, precise faults by default. (ADR 0118, p5-arm64-xlate)
 - **Child surface layer properties** - the view natives show a layer's
   position, scale (rotation and skew dropped), crop, alpha, visibility and
   z order; color layers (a SurfaceView's background), corner radius, blur
   and stretch are dropped, and an opaque surface's alpha below 1 also
   fades its black backing. Transactions apply when applied, not with the
-  frame they were merged into. Proper: a compositor-side layer tree with
-  color and effect visuals, transactions applied at the frame's present.
-  (p3-surfaceview, ADR 0120)
+  frame they were merged into, and their commit listeners run then;
+  completed listeners (behind a disabled flag in this framework) and
+  trusted presentation callbacks are not called. A SurfaceView's color
+  layer is black below everything, which the window's backing already
+  shows, and SurfaceView only scales its layer, so neither was needed for
+  it. Proper: a compositor-side layer tree with color and effect visuals,
+  transactions applied at the frame's present. (p3-surfaceview,
+  p3-textureview, ADR 0120)
 - **CPU drawing into windows** - Surface.lockCanvas posts the whole buffer
   (an upload of width x height x 4 bytes per frame, rows reversed) on a
   Direct3D 11 device per window, whatever the dirty rectangle. Proper:
   upload the dirty rectangle into a persistent texture and copy it into
   the back buffer, on a shared device. (p3-surfaceview, ADR 0120)
+- **TextureView frames** - a SurfaceTexture's buffers are gralloc
+  textures in the app process; HWUI imports each frame as an EGL image.
+  `setOnFrameAvailableListener` works (TextureView needs it); frame rate
+  hints (`onSetFrameRate`) reach nothing. Proper: forward frame rate hints
+  to the compositor's display mode choice. (p3-textureview, ADR 0120)
 - **TextureView** - android.graphics.SurfaceTexture's natives are not
   built (an app using a TextureView throws UnsatisfiedLinkError);
   `eglCreateWindowSurface` on a SurfaceTexture fails. Proper: the
   SurfaceTexture JNI on libgui's BufferQueue and GLConsumer, a Surface over
   its producer, HWUI's texture layer. (p3-surfaceview, ADR 0120)
+- **WebView z-order and placement** - a WebView is a child window of the
+  task window above all composed content, outside the z order of the
+  window's surfaces and their child surfaces (ADR 0120). Mitigated: the
+  compositor sends the rectangles of the task's surfaces above its main
+  surface and the host cuts them out of main-window WebViews, so a dialog,
+  popup or SurfaceView over a WebView shows. Left: the cut is a surface's
+  whole rectangle (a dialog's transparent shadow margin shows the window
+  background, not the page), at most 8 rectangles, and a WebView in a
+  dialog, popup or letterboxed (size-compatibility) window is neither cut
+  nor placed with the surface offset and content scale. Proper: the
+  compositor places each adopted window from the surface it belongs to
+  (offset, scale) and cuts it by the opaque part of what is above, or
+  hosts the WebView2 visual in the composition tree once a cross-process
+  visual is available. (p6-webview2, p6-webview-ime-zorder, ADR 0116)- **WebView API gaps** - not backed by WebView2 yet: `postUrl` bodies
+  (loaded with GET), `shouldInterceptRequest` and `onLoadResource`, web
+  message ports, saved state and `copyBackForwardList`, find in page,
+  printing, `capturePicture`, `goBackOrForward` beyond single steps (sent
+  as repeated back or forward), DOM storage and database switches, text
+  zoom, `clearCache` and `clearHistory` (no-ops), `onPermissionRequest`
+  (requests are denied), HTTP authentication and SSL error callbacks
+  (WebView2 shows its own), objects returned from JavaScript interface
+  methods (null), `file://` links written in pages (blocked: app files
+  load from an https origin). Proper: implement each on the matching
+  WebView2 API (WebResourceRequested for interception, PostWebMessage,
+  CallDevToolsProtocolMethod for find and state, ClearBrowsingData).
+  (p6-webview2, ADR 0117)
+- **WebView files, keys and permissions** - files chosen for an
+  `<input type=file>` travel to the page as base64 in memory (large files
+  cost memory twice); keys from Android's input path reach the page through
+  the DevTools protocol (`Input.dispatchKeyEvent`; IME text through the
+  WebView's `InputConnection`, but the IME sees no surrounding text: the
+  page's field content is not reported back to it);
+  `onCreateWindow` is always told `isDialog` false; page permission
+  requests are denied without calling `onPermissionRequest` or
+  `onGeolocationPermissionsShowPrompt`; Alt+Left inside WebView2's own
+  window is turned into the back key but no test drives it (it needs real
+  keyboard input in the foreground). Proper: stream chosen files from a
+  file handle, an IME connection for the WebView view, the permission
+  callbacks once WebView device access exists. (p6-webview-followups,
+  ADR 0117)
+- **WebView user agent version** - the default user agent carries the
+  installed WebView2's version, queried once per process. Proper: follow
+  runtime updates (NewBrowserVersionAvailable). (p6-webview2, ADR 0117)
 
 ## Performance
 
 - **Binder without spinning** - p50 about 21 us against the 20 us target;
   adaptive spinning is the default to meet it. Proper: fewer cross-process
   wake-ups (shared-memory futex-like wait, priority hints). (ADR 0102)
-- **Memory per app** - about 173 MiB private working set for a headless
-  app; target is 60 MB beyond the app's own use. Not measured with a
-  window yet. (docs/plan/phase4/memory.md)
+- **Memory per app** - about 170 to 200 MiB private working set for an
+  app with its window (Notally, 2048), 173 MiB headless; target is 60 MB
+  beyond the app's own use. (docs/plan/phase4/memory.md)
 - **App start** - 1.4 to 3 s to onResume or first frame in development
   runs; no optimisation done yet.
+- **arm64 translation speed** - JIT only (dynarmic): about 6x native x64
+  time on the compute benchmark (hash 2x, insertion sort 5x, Mandelbrot
+  10x); a JNI call into arm64 code costs about 300 ns, other x64 calls
+  into it (callbacks) an exception dispatch (2.7 us). Proper: ahead-of-time
+  translation in the background from the cached entry lists; stubs for
+  callbacks passed to host functions. (ADR 0118)
 
 ## Product
 
@@ -208,24 +305,25 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   runs is overwritten by the next move of its window. (ADR 0109)
 - **Letterbox input** - pointer input over the backdrop of a letterboxed
   window (ADR 0110) is not filtered out; not tested.
-- **Clear data** - stops the app and empties its data directory, keystore
-  keys and URI grants, but its notifications, alarms and jobs held by the
-  system server stay until the system server restarts. Android cancels
-  them. Proper: sysd tells the system server to forget the package, as on
-  uninstall. (p4-manager-real-apps)
 
 ## Tests and CI
+
+- **arm64 translation test objects** - `crates/andruna-linker/tests/xlate`
+  is compiled by the test itself with llvm-mingw's clang against the farm's
+  x64 and arm64 sysroots. Proper: a farm stage that builds both and a CI
+  job that runs the test. (p5-arm64-xlate)
+- **JIT library rebuilds** - any change to `cpp/xlate_jit.cpp` changes the
+  cache key and rebuilds all of dynarmic (several minutes at -j2). Proper:
+  key dynarmic and the C interface separately. (ADR 0119)
 
 - **Timing test tolerance** - `display_events` uses the slow-adapter bound
   on CI runners. Proper: a hardware runner for timing tests.
 - **Local-only end-to-end tests** - headless, window, clipboard and
   notification tests run locally, not in CI; ARM64 not run.
-- **Manager end to end** - the manager against a private sysd with a real
-  app (install dialog, library, app page, clear, window size, uninstall)
-  was driven by a UI Automation script kept outside the repository; only
-  its pieces are tested in the repository (view models against the fake
-  sysd, `app_data.rs` against the real one). Proper: an opt-in xUnit test
-  that stages the runtime and drives the manager the same way.
-  (p4-manager-real-apps)
+- **Manager end to end in CI** - `tests/manager-e2e/run.ps1` runs in CI
+  without the guest, so Open and uninstalling a running app are checked
+  only locally (`-Launch`); it uses the committed test app, not a real
+  one. Proper: the guest on the CI runner (farm artifacts) and `-Launch`
+  there. (p4-clear-data-followups)
 - **Window reference image** - one reference screenshot with a tolerant
   comparison. Proper: per-DPI references and a pixel-diff policy.

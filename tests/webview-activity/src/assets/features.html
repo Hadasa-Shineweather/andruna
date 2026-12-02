@@ -1,0 +1,20 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Features</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<p><input id="file" type="file" accept="text/plain"></p>
+<p><a id="dl" href="note.txt" download="note.txt">download</a></p>
+<script>
+document.getElementById("file").addEventListener("change", function (e) {
+  var f = e.target.files[0];
+  f.text().then(function (t) { Android.done("file " + f.name + " " + f.size + " " + t); });
+});
+navigator.geolocation.getCurrentPosition(
+  function () { Android.done("geo granted"); },
+  function (err) { Android.done("geo error " + err.code); });
+navigator.mediaDevices.getUserMedia({ video: true }).then(
+  function () { Android.done("camera granted"); },
+  function (err) { Android.done("camera error " + err.name); });
+</script>
+</body>
+</html>

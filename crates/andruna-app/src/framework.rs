@@ -201,13 +201,22 @@ pub fn prepare(start: &Start, data: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Where the guest GLES libraries' directory appears in a framework
+/// process, for libraries Java code loads by path: the WebView provider's
+/// `libandruna_webview.so` (ADR 0116; WebViewFactory's class loader for
+/// andruna-webkit.jar searches it).
+pub const HOST_LIBS: &str = "/system/lib64/andruna";
+
 /// The mounts a framework process gets besides the layout's: the system
-/// fonts at `/system/fonts` (ADR 0046).
+/// fonts at `/system/fonts` (ADR 0046) and the guest GLES libraries at
+/// [`HOST_LIBS`].
 pub fn mounts() -> Vec<(String, PathBuf)> {
-    crate::fonts::windows_fonts_dir()
-        .map(|d| (crate::fonts::SYSTEM_FONTS.to_string(), d))
-        .into_iter()
-        .collect()
+    let fonts =
+        crate::fonts::windows_fonts_dir().map(|d| (crate::fonts::SYSTEM_FONTS.to_string(), d));
+    let libs = crate::gles_guest_dir(crate::exe_dir().as_deref())
+        .filter(|d| d.join("libandruna_webview.so").is_file())
+        .map(|d| (HOST_LIBS.to_string(), d));
+    fonts.into_iter().chain(libs).collect()
 }
 
 #[cfg(test)]

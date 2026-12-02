@@ -1,0 +1,173 @@
+# 0114 - Audio on WASAPI in the app process
+
+**Status:** proposed, 2026-12-02
+
+## Context
+Until now the device had no audio output (ADR 0106). Phase 6 brings
+Android's audio APIs to Windows: `AudioTrack` (Java and native), AAudio,
+OpenSL ES, SoundPool, `ToneGenerator`, and the device queries of
+`AudioManager`, with an output latency under 20 ms (05-performance.md).
+
+On Android these are clients of audioserver (AudioFlinger and the audio
+policy), reached through libaudioclient. Building audioserver would mean a
+mixer, a policy engine and an audio HAL above Windows' own engine, which
+already mixes, resamples, routes per endpoint and gives each app a volume.
+
+Each app runs in its own AppContainer. Whether WASAPI works there had to
+be measured: `crates/andruna-sysd/tests/audio_appcontainer.rs` plays a tone
+from a contained process with only the runtime capability, and a loopback
+capture outside the container hears it at the right frequency. Shared mode
+output needs no capability and no broker.
+
+## Decision
+- **One WASAPI stream per Android stream, in the app process.** The crate
+  `andruna-media` opens shared-mode streams on the default endpoint
+  (`IAudioClient3`; the engine's smallest period when the client asks for
+  low latency, Windows' own sample rate conversion otherwise), converts
+  Android's PCM encodings and channel layouts to the engine's float
+  format, and keeps a ring buffer between the guest's writer and an
+  event-driven render thread in MMCSS's "Pro Audio" class. Guest threads
+  never call COM.
+- **A small host interface.** Guest code reaches the streams through the
+  host functions of `aosp/guest/media/andruna_audio.h` (open, start,
+  pause, stop, flush, write, read, wait, status, volume, buffer size,
+  devices, master and session volume, decode), declared weak so the
+  libraries load without the host. andruna-app registers them with
+  andruna-linker's host table.
+- **Android's APIs on top, as guest code:**
+  `aosp/guest/jni/audio_wasapi.cpp` (AudioTrack, AudioSystem's output
+  facts and device ports, AudioPortEventHandler, ToneGenerator; registered
+  over audio_none.cpp's natives when the host has audio),
+  `aosp/guest/media/aaudio.cpp` (the NDK's `libaaudio.so`),
+  `aosp/guest/media/opensles.cpp` (the NDK's `libOpenSLES.so`: engine,
+  output mix, buffer queue and file players), `aosp/guest/jni/soundpool.cpp`
+  (`libsoundpool.so`, a mixer of its own on one low-latency stream) and
+  `aosp/guest/jni/media_player.cpp` (`libmedia_jni.so`'s MediaPlayer, for
+  audio files). The NDK libraries are built by the framework stage and
+  installed in the ART root's `lib64`.
+- **Low latency by demand.** On a low-latency stream the render thread
+  keeps one period in the endpoint buffer and, when it needs data, wakes
+  the writer and gives it a moment to deliver; a callback client (AAudio's
+  data callback, SoundPool's mixer) computes each period just before the
+  endpoint takes it. AAudio's buffer size beyond one period is extra
+  queue.
+- **Endpoints.** Streams follow the default output when it changes
+  (`IMMNotificationClient`); an AAudio stream reports
+  `AAUDIO_ERROR_DISCONNECTED` instead, as on Android. With no endpoint at
+  all an output consumes its frames in real time so writers never hang.
+  Device ids are a hash of the Windows endpoint id, the same in every
+  process; kinds come from the endpoint's form factor and bus.
+- **Decoding.** SoundPool's sounds, MediaPlayer's and OpenSL ES file
+  players' audio files are decoded whole on the host with Media Foundation.
+  The component spec routes MediaPlayer through MediaCodec; until
+  MediaCodec exists this is the audio-only path, recorded in the quality
+  debt. Measured (`crates/andruna-media/tests/decode.rs`, and an MP3 asset
+  on a SoundPool in the test app): WAV, MP3, AAC (ADTS and MP4) and FLAC
+  decode. Ogg Vorbis and Ogg Opus do not, although the test machine has
+  Windows' Web Media Extensions installed: their byte stream handlers are
+  registered for packaged apps only, and Andruna's processes have no
+  package identity (no `.ogg`/`audio/ogg` handler in the system's Media
+  Foundation registry). A recognized format without a decoder fails
+  honestly: SoundPool's load status `-EOPNOTSUPP`, MediaPlayer's prepare
+  IOException (`MEDIA_ERROR_UNSUPPORTED` for prepareAsync), OpenSL ES
+  `SL_RESULT_CONTENT_UNSUPPORTED`. Ogg Vorbis and Opus are decoded in the
+  process instead ([ADR 0126](0126-ogg-vorbis-and-opus-decoders.md)).
+- **The volume mixer.** All streams of a process share Windows' default
+  session; sysd passes the app's label and icon, so the mixer shows one
+  entry per app under its name.
+- **Not covered here:** capture (AudioRecord, AAudio and OpenSL ES input,
+  RECORD_AUDIO and Windows' microphone consent: the host side exists, the
+  Android side still reports no input), video and streaming in
+  MediaPlayer, effects, offload, direct and encoded formats, playback rate
+  changes on AudioTrack. They are listed in `docs/plan/quality-debt.md`.
+- **Capture and the container.** See "Capture and the container" below:
+  the container does not stop capture, so the host functions refuse
+  capture (input and loopback) to guest code (`-EACCES`) until the
+  maintainer decides how RECORD_AUDIO is enforced.
+
+## Measurements
+x64 laptop, Cirrus Logic speakers through Intel Smart Sound, 48 kHz,
+engine period 10 ms (the driver's smallest is also 10 ms):
+
+| Path | Write to presented (stream clock) | Write to loopback capture |
+| --- | --- | --- |
+| Low latency, buffer 1 period (AAudio default) | 19.8 ms | 46 to 48 ms |
+| Low latency, buffer 2 periods | 29.7 ms | 53 ms |
+| Normal stream | 29.7 ms | 61 ms |
+
+`andruna-audio latency` measures both: the stream's own clock
+(`IAudioClock`), and the time a click takes to appear in a loopback
+capture of the endpoint. The loopback figure includes the capture path's
+own delay on this machine (about 27 ms more than the clock, constant);
+neither includes the speaker's hardware latency. In the test app, AAudio's
+timestamps give 23 ms, a streaming AudioTrack with a 4x minimum buffer
+119 ms.
+
+## Capture and the container (amendment, 2026-12-02)
+
+Measured by `crates/andruna-sysd/tests/audio_appcontainer.rs`, with a
+package's AppContainer token holding only the runtime capability (no
+`microphone`, no `internetClient`), through the same WASAPI calls
+andruna-media makes (`IMMDeviceEnumerator`, shared-mode
+`IAudioClient::Initialize`):
+
+- **Loopback capture works and carries real sound.** While the test
+  process plays a 770 Hz tone, the contained process captures the default
+  output by loopback and hears 770 Hz at the tone's level. A contained
+  app can record what every other program plays.
+- **The default microphone opens.** The capture stream initializes,
+  starts and delivers every frame asked for. On the test machine the
+  microphone (Intel Smart Sound array, endpoint not muted, level 0.67)
+  delivers digital silence to every process, inside the container and
+  out, and no virtual or "stereo mix" input exists, so whether speech
+  would reach the container could not be shown directly. Windows did not
+  record either capture in the microphone consent store (where it lists
+  desktop apps that used the microphone), which the loopback result makes
+  unlikely to mean a block.
+- The likely reason (not verified from Windows' sources): the audio
+  service checks the microphone capability and per-app consent for
+  processes with a package identity. An AppContainer made by
+  CreateAppContainerProfile has none, so it is treated as a desktop app,
+  governed only by "Let desktop apps access your microphone", which the
+  user grants to all desktop programs at once.
+
+So the container is not the boundary for audio capture. In-process checks
+(the guest's AudioRecord, the host functions) only stop well-behaved code:
+an app's native code can call Windows in its own process. Options for the
+maintainer:
+
+1. **Capture in sysd, brokered.** sysd (outside the container) opens the
+   capture stream after checking the package's RECORD_AUDIO grant and
+   Windows' consent, and passes the samples over a pipe; the app process
+   never captures itself. 04-security.md already says "Brokered by sysd".
+   Cost: a copy per period and a pipe hop (about one period more latency
+   for input); a sysd stream per recording app. It does not stop a
+   malicious app from opening WASAPI itself (the bypass above stays
+   open); it only makes the honest path go through the check.
+2. **A package identity per app** (a sparse package registered per
+   install), so the audio service enforces the `microphone` capability and
+   Windows' per-app consent shows the app's name. This closes the bypass
+   for the microphone (and makes the consent per app), but changes how
+   apps are installed and launched (a signed sparse package per app) and
+   needs to be measured: whether loopback capture is then refused too is
+   not known.
+3. **A less privileged AppContainer (LPAC)**, which loses the access every
+   AppContainer has by default; to be measured whether output still works
+   and capture fails. Untested here.
+4. **Container capability only** (`microphone` in the token when
+   RECORD_AUDIO is granted): changes nothing today, since the token is not
+   checked without a package identity.
+
+Until then: guest code gets no capture (`-EACCES` from the host
+functions, AAudio input reports `AAUDIO_ERROR_UNAVAILABLE`, AudioRecord
+stays uninitialized), and the bypass is listed in the quality debt.
+
+## Consequences
+- Apps play sound; AudioTrack (streaming and static), AAudio, ToneGenerator,
+  SoundPool, OpenSL ES and MediaPlayer are checked on the production path
+  by `crates/andruna-sysd/tests/audio_app.rs` (tone frequencies and
+  lengths in a loopback capture).
+- The 20 ms target is met by the stream clock on low-latency streams with
+  a 10 ms engine period; drivers with smaller periods give less.
+- Audio sessions are per process: Windows' volume mixer is the per-app
+  control. Android's stream volumes are ADR 0115's.

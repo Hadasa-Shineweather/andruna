@@ -29,7 +29,16 @@ import java.util.Map;
  * window ... / window-closed ... / input-channel ...   ({@link TaskWindows})
  * task-display &lt;package&gt; &lt;width&gt; &lt;height&gt; &lt;dpi&gt; &lt;refresh Hz&gt;
  * task-config &lt;package&gt; &lt;changes&gt; &lt;configuration...&gt; | none
+ * package-reset &lt;package&gt; cleared|removed
  * </pre>
+ *
+ * <p>{@code package-reset}: sysd cleared the package's data or uninstalled
+ * it (it stopped the app first). What the services hold for the package
+ * goes, as Android's clearApplicationUserData and package removal drop it:
+ * notifications and channels, alarms, jobs, dynamic shortcuts, pending
+ * intents and runtime receivers ({@link PackageListener}); a removed
+ * package is forgotten here too. Answered with {@code package-reset
+ * <package> <what>=<count>...}.
  *
  * <p>{@code dpi} is a monitor's effective DPI (96 at 100%); the display's
  * density follows ADR 0031 ({@link DisplaySpec#densityDpi}). The task lines
@@ -179,6 +188,48 @@ public final class Control {
         void onTaskConfig(String packageName, TaskConfig config);
     }
 
+    /** Drops what a service holds for a package (its data was cleared, or it was removed). */
+    public interface PackageListener {
+        /**
+         * Forgets {@code packageName}'s state; the number of items dropped
+         * per kind, for the reply (for example "alarms" to 2).
+         */
+        Map<String, Integer> forgetPackage(String packageName);
+    }
+
+    private final List<PackageListener> mPackageListeners = new ArrayList<>();
+
+    public void addPackageListener(PackageListener l) {
+        synchronized (mPackageListeners) {
+            mPackageListeners.add(l);
+        }
+    }
+
+    /** Applies {@code package-reset}: the services forget the package; the reply line. */
+    String resetPackage(String packageName, boolean removed) {
+        List<PackageListener> ls;
+        synchronized (mPackageListeners) {
+            ls = new ArrayList<>(mPackageListeners);
+        }
+        Map<String, Integer> dropped = new java.util.TreeMap<>();
+        for (PackageListener l : ls) {
+            try {
+                l.forgetPackage(packageName).forEach((k, v) -> dropped.merge(k, v, Integer::sum));
+            } catch (RuntimeException e) {
+                Slog.w(TAG, "a service did not forget " + packageName, e);
+            }
+        }
+        if (removed) {
+            synchronized (this) {
+                mPackages.remove(packageName);
+                mLaunches.values().removeIf(l -> l.packageName.equals(packageName));
+            }
+        }
+        StringBuilder line = new StringBuilder("package-reset ").append(packageName);
+        dropped.forEach((k, v) -> line.append(' ').append(k).append('=').append(v));
+        return line.toString();
+    }
+
     private final Map<Long, Launch> mLaunches = new HashMap<>();
     private final Map<String, Pkg> mPackages = new HashMap<>();
     private DisplaySpec mDisplay;
@@ -238,6 +289,14 @@ public final class Control {
             for (TaskListener l : listeners()) {
                 l.onTaskDisplay(w[1], d);
             }
+            return true;
+        }
+        if (w.length > 0 && w[0].equals("package-reset")) {
+            // Outside the lock: the services call back into it.
+            if (w.length != 3 || !(w[2].equals("cleared") || w[2].equals("removed"))) {
+                return false;
+            }
+            reply(resetPackage(w[1], w[2].equals("removed")));
             return true;
         }
         if (w.length > 0 && w[0].equals("task-config")) {
