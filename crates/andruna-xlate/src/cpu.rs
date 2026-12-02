@@ -25,7 +25,7 @@ const HOST_STACK_WORDS: usize = 14;
 /// Padding above the initial guest stack pointer, so stack argument reads
 /// of the outermost frame stay inside the mapping.
 const STACK_TOP_PAD: u64 = 512;
-const GUARD: u64 = 64 * 1024;
+pub(crate) const GUARD: u64 = 64 * 1024;
 
 /// The results of a guest function: x0, x1, v0, v1.
 #[derive(Default, Clone, Copy, Debug)]
@@ -229,6 +229,13 @@ impl Cpu {
     pub fn pc(&self) -> u64 {
         // SAFETY: a live JIT.
         unsafe { ffi::xl_jit_get_pc(self.parts.jit) }
+    }
+
+    /// This thread's guest stack below its guard page: (lowest usable
+    /// address, size), what `pthread_getattr_np` reports for the thread.
+    pub fn guest_stack(&self) -> (u64, u64) {
+        let lo = self.stack_alloc + GUARD;
+        (lo, self.stack_top + STACK_TOP_PAD - lo)
     }
 
     /// Where guest stack space is free below: the current guest stack
