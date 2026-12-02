@@ -21,7 +21,7 @@ import java.util.Map;
  * supported. Wake locks are accepted and kept per binder, as Android
  * does, but they do not keep Windows from sleeping yet: when Windows
  * sleeps, apps are suspended with it (docs/plan/quality-debt.md, ADR
- * 0121). Apps cannot turn the screen on or off.
+ * 0125). Apps cannot turn the screen on or off.
  *
  * <p>Implemented: acquireWakeLock, acquireWakeLockWithUid,
  * releaseWakeLock, updateWakeLockUids, updateWakeLockWorkSource,

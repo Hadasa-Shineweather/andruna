@@ -1,7 +1,10 @@
-# 0121 - Services for device features Andruna does not have
+# 0125 - Services for device features Andruna does not have
 
-**Status:** proposed, 2026-12-02 (branch `p3-app-sweep-wide`; the number
-may need renumbering at merge)
+**Status:** proposed, 2026-12-02 (branch `p3-app-sweep-wide`). The
+`power` and `thermalservice` part is an interim answer, superseded by
+ADR 0123 (wake locks through Windows' execution state, battery saver)
+when it lands; those services live in their own files so it replaces
+them whole.
 
 ## Context
 The wide app sweep (docs/plan/phase3/app-sweep.md) found apps that end at

@@ -8,7 +8,7 @@ import org.andruna.server.gen.UnsupportedIDeviceIdleController;
 
 /**
  * {@code deviceidle}: there is no doze and no app standby on Andruna (the
- * {@code power} service reports device idle off, ADR 0121), so no app is
+ * {@code power} service reports device idle off, ADR 0125), so no app is
  * ever restricted for battery: every app is answered as exempt from
  * battery optimizations ({@code PowerManager.isIgnoringBatteryOptimizations}
  * is true), and apps do not need to ask the user for the exemption.

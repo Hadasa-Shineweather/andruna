@@ -610,7 +610,7 @@ run 8 s and survive the typed input.**
 #### Fixed on this branch
 
 The first wide run reached 36 first frames and 34 apps surviving input.
-Its blockers that took less than a day were fixed (ADR 0121):
+Its blockers that took less than a day were fixed (ADR 0125):
 
 | Fix | Apps it unblocked |
 | --- | --- |
