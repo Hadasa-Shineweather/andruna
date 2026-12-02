@@ -80,6 +80,7 @@ impl Fixture {
             store,
             started: Instant::now(),
             test_dialogs,
+            test_automation: false,
         });
         let server = Server::spawn(listener, ctx.clone()).unwrap();
         Some(Self {

@@ -144,6 +144,7 @@ pub enum Stage {
     Resume,
     Window,
     Interact,
+    Use,
 }
 
 impl Stage {
@@ -154,9 +155,10 @@ impl Stage {
             "resume" => Self::Resume,
             "window" => Self::Window,
             "interact" => Self::Interact,
+            "use" => Self::Use,
             _ => {
                 return Err(Error::msg(format!(
-                    "--stage `{s}`: use install, start, resume, window or interact"
+                    "--stage `{s}`: use install, start, resume, window, interact or use"
                 )));
             }
         })
@@ -169,6 +171,7 @@ impl Stage {
             Self::Resume => "resume",
             Self::Window => "window",
             Self::Interact => "interact",
+            Self::Use => "use",
         }
     }
 }
@@ -185,6 +188,7 @@ pub const STEPS: &[(&str, &str, Stage)] = &[
     ("first_frame", "Frame", Stage::Window),
     ("survived", "Survived", Stage::Start),
     ("interacted", "Input", Stage::Interact),
+    ("used", "Usable", Stage::Use),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -1355,6 +1359,9 @@ pub fn required_steps(stage: Stage) -> Vec<&'static str> {
     if stage >= Stage::Interact {
         v.push("interacted");
     }
+    if stage >= Stage::Use {
+        v.push("used");
+    }
     v
 }
 
@@ -1781,6 +1788,8 @@ mod imp {
         // The interaction (stage interact): when it was done (ms since the
         // epoch) and what it did, or why it could not be done.
         let mut interaction: Option<(i64, std::result::Result<String, String>)> = None;
+        // The script of the use stage: what it did, or where it stopped.
+        let mut used: Option<std::result::Result<String, String>> = None;
         loop {
             obs = Observation::from_lines(&app.package, &sysd.logs());
             obs.t0_ms = t0_ms;
@@ -1793,17 +1802,29 @@ mod imp {
                 Stage::Install | Stage::Start => true,
                 Stage::Resume => obs.resumed_any().is_some(),
                 Stage::Window => obs.first_frame.is_some(),
-                Stage::Interact => obs.first_frame.is_some() && interaction.is_some(),
+                Stage::Interact | Stage::Use => obs.first_frame.is_some() && interaction.is_some(),
             };
             // 1.5 s after the first frame, the input of the smoke run.
-            if o.stage == Stage::Interact
+            if o.stage >= Stage::Interact
                 && interaction.is_none()
                 && !ended
                 && let Some(ff) = obs.first_frame.as_ref().and_then(LogLine::time_ms)
                 && now_ms() >= ff + 1500
             {
                 let at = now_ms();
-                interaction = Some((at, input_smoke(sysd.child.id())));
+                // The view hierarchy before the input, for the scripts.
+                if let Ok(Response::Views { text }) = sysd.request(&Request::DumpViews {
+                    package: app.package.clone(),
+                }) {
+                    let _ =
+                        std::fs::write(logs_out.join(format!("{}.views.txt", app.package)), text);
+                }
+                if o.stage == Stage::Use {
+                    used = Some(run_script(sysd, app, logs_out));
+                    interaction = Some((at, Ok("the app's script (see used)".into())));
+                } else {
+                    interaction = Some((at, input_smoke(sysd.child.id())));
+                }
             }
             if ended || (seen && t0.elapsed() >= o.survive) || Instant::now() >= deadline {
                 break;
@@ -1824,6 +1845,9 @@ mod imp {
         );
         if o.stage >= Stage::Interact {
             record_interaction(r, &obs, interaction.as_ref());
+        }
+        if o.stage >= Stage::Use {
+            record_use(r, app, &obs, used.as_ref());
         }
 
         // The system server's lines while this app ran (its view of the
@@ -1946,6 +1970,11 @@ mod imp {
     /// window's full content, which includes its swap chain), or None when
     /// Windows gives nothing (all black: the content is not captured).
     fn window_pixels(sysd_pid: u32) -> Option<Vec<u8>> {
+        window_shot(sysd_pid).map(|s| s.0)
+    }
+
+    /// [window_pixels] with the width and height (top-down BGRA rows).
+    fn window_shot(sysd_pid: u32) -> Option<(Vec<u8>, i32, i32)> {
         use windows::Win32::Foundation::RECT;
         use windows::Win32::Graphics::Gdi::{
             BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC,
@@ -2004,8 +2033,25 @@ mod imp {
             if !ok || lines == 0 || px.chunks(4).all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0) {
                 return None;
             }
-            Some(px)
+            Some((px, w, ht))
         }
+    }
+
+    /// Writes top-down BGRA pixels as a 32-bit BMP file.
+    fn write_bmp(path: &Path, px: &[u8], w: i32, h: i32) {
+        let mut b = Vec::with_capacity(54 + px.len());
+        b.extend_from_slice(b"BM");
+        b.extend_from_slice(&(54 + px.len() as u32).to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(&54u32.to_le_bytes());
+        b.extend_from_slice(&40u32.to_le_bytes());
+        b.extend_from_slice(&w.to_le_bytes());
+        b.extend_from_slice(&(-h).to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&32u16.to_le_bytes());
+        b.extend_from_slice(&[0u8; 24]);
+        b.extend_from_slice(px);
+        let _ = std::fs::write(path, b);
     }
 
     /// The smoke input of the interact stage, through Windows' input stack
@@ -2206,6 +2252,329 @@ mod imp {
                     r.fail("interacted", "exit", detail.clone());
                 }
                 r.set("interacted", status, detail);
+            }
+        }
+    }
+    /// The task window's handle of sysd's process.
+    fn post_chars(sysd_pid: u32, text: &str) -> std::result::Result<(), String> {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+        let h = task_window(sysd_pid).ok_or("no task window")?;
+        for u in text.encode_utf16() {
+            // SAFETY: posting plain values to a window of this user.
+            unsafe { PostMessageW(Some(h), 0x102, WPARAM(u as usize), LPARAM(1)) }
+                .map_err(|e| e.to_string())?;
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        Ok(())
+    }
+
+    /// Types `text` as a keyboard does: each character's key (with Shift
+    /// when the keyboard layout needs it) down and up, which the app gets
+    /// as key events through its key character map. A character the
+    /// layout has no plain or shifted key for goes as text ([post_chars]).
+    fn post_typed(sysd_pid: u32, text: &str) -> std::result::Result<(), String> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            MAP_VIRTUAL_KEY_TYPE, MapVirtualKeyW, VkKeyScanW,
+        };
+        const VK_SHIFT: (u16, u16) = (0x10, 0x2A);
+        for u in text.encode_utf16() {
+            // SAFETY: plain value queries of the keyboard layout.
+            let r = unsafe { VkKeyScanW(u) };
+            let (vk, mods) = ((r & 0xFF) as u16, (r >> 8) & 0xFF);
+            if r == -1 || mods & !1 != 0 {
+                post_chars(sysd_pid, &String::from_utf16_lossy(&[u]))?;
+                continue;
+            }
+            // SAFETY: as above.
+            let scan = unsafe { MapVirtualKeyW(vk as u32, MAP_VIRTUAL_KEY_TYPE(0)) } as u16;
+            post_key_mod(sysd_pid, vk, scan, (mods & 1 != 0).then_some(VK_SHIFT))?;
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        Ok(())
+    }
+
+    /// A key down and up posted to the task window (as the keyboard's
+    /// messages arrive), with Ctrl held when `ctrl`.
+    fn post_key(sysd_pid: u32, vk: u16, scan: u16, ctrl: bool) -> std::result::Result<(), String> {
+        const VK_CONTROL: (u16, u16) = (0x11, 0x1D);
+        post_key_mod(sysd_pid, vk, scan, ctrl.then_some(VK_CONTROL))
+    }
+
+    /// A key down and up posted to the task window, with the modifier key
+    /// `held` (virtual key, scan code) down around it.
+    fn post_key_mod(
+        sysd_pid: u32,
+        vk: u16,
+        scan: u16,
+        held: Option<(u16, u16)>,
+    ) -> std::result::Result<(), String> {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+        const WM_KEYDOWN: u32 = 0x100;
+        const WM_KEYUP: u32 = 0x101;
+        let h = task_window(sysd_pid).ok_or("no task window")?;
+        let lp = |scan: u16, down: bool| {
+            let mut l = 1isize | ((scan as isize) << 16);
+            if !down {
+                l |= (1 << 30) | (1 << 31);
+            }
+            LPARAM(l)
+        };
+        let post = |msg, vk: u16, l| {
+            // SAFETY: posting plain values to a window of this user.
+            unsafe { PostMessageW(Some(h), msg, WPARAM(vk as usize), l) }.map_err(|e| e.to_string())
+        };
+        if let Some((mvk, mscan)) = held {
+            post(WM_KEYDOWN, mvk, lp(mscan, true))?;
+        }
+        post(WM_KEYDOWN, vk, lp(scan, true))?;
+        std::thread::sleep(Duration::from_millis(40));
+        post(WM_KEYUP, vk, lp(scan, false))?;
+        if let Some((mvk, mscan)) = held {
+            post(WM_KEYUP, mvk, lp(mscan, false))?;
+        }
+        Ok(())
+    }
+
+    fn touch(
+        sysd: &mut Sysd,
+        package: &str,
+        action: u8,
+        x: f32,
+        y: f32,
+    ) -> std::result::Result<(), String> {
+        match sysd.request(&Request::InjectTouch {
+            package: package.to_string(),
+            action,
+            x: x.round() as i32,
+            y: y.round() as i32,
+        }) {
+            Ok(Response::Injected) => Ok(()),
+            other => Err(describe(other)),
+        }
+    }
+
+    fn views(
+        sysd: &mut Sysd,
+        package: &str,
+    ) -> std::result::Result<Vec<crate::app_views::View>, String> {
+        match sysd.request(&Request::DumpViews {
+            package: package.to_string(),
+        }) {
+            Ok(Response::Views { text }) => {
+                Ok(crate::app_views::parse(&String::from_utf8_lossy(&text)))
+            }
+            other => Err(describe(other)),
+        }
+    }
+
+    /// Runs the package's script (app_scripts.rs). Ok: what it did; Err:
+    /// the step that failed and why. The view dumps before each step are
+    /// kept in `<out>/logs/<package>.script.txt`.
+    fn run_script(
+        sysd: &mut Sysd,
+        app: &App,
+        logs_out: &Path,
+    ) -> std::result::Result<String, String> {
+        use crate::app_scripts::Act;
+        use crate::app_views::{Find, find, main_size};
+        let Some((task, steps)) = crate::app_scripts::script(&app.package) else {
+            return Err("no script for this app".into());
+        };
+        let pid = sysd.child.id();
+        let pkg = app.package.clone();
+        let mut log = String::new();
+        let mut snapshot: Option<(Vec<u8>, i32, i32)> = None;
+        // The activity window's size, from a view dump (retried: a dump
+        // can come back empty while the app is busy drawing).
+        let size = |sysd: &mut Sysd| {
+            for _ in 0..6 {
+                if let Some(s) = views(sysd, &pkg).ok().and_then(|v| main_size(&v)) {
+                    return Ok(s);
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            Err("no window size".to_string())
+        };
+        let wait_for = |sysd: &mut Sysd, f: Find, ms: u64, present: bool| {
+            let end = Instant::now() + Duration::from_millis(ms);
+            loop {
+                let v = views(sysd, &pkg)?;
+                if find(&v, f).is_some() == present {
+                    return Ok(());
+                }
+                if Instant::now() >= end {
+                    return Err(format!(
+                        "{} {f:?} after {ms} ms",
+                        if present { "no" } else { "still" }
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        };
+        for (i, step) in steps.iter().enumerate() {
+            let _ = writeln!(log, "step {i}: {step:?}");
+            let mut changed_note = String::new();
+            let r: std::result::Result<(), String> = (|| match *step {
+                Act::Tap(f) | Act::TapIf(f) => {
+                    let v = views(sysd, &pkg)?;
+                    let Some(view) = find(&v, f) else {
+                        return if matches!(step, Act::TapIf(_)) {
+                            Ok(())
+                        } else {
+                            Err(format!("no {f:?} shown"))
+                        };
+                    };
+                    let (x, y) = view.center();
+                    touch(sysd, &pkg, 0, x, y)?;
+                    std::thread::sleep(Duration::from_millis(60));
+                    touch(sysd, &pkg, 2, x, y)?;
+                    std::thread::sleep(Duration::from_millis(400));
+                    Ok(())
+                }
+                Act::TapAt(fx, fy) => {
+                    let (w, h) = size(sysd)?;
+                    touch(sysd, &pkg, 0, fx * w, fy * h)?;
+                    std::thread::sleep(Duration::from_millis(60));
+                    touch(sysd, &pkg, 2, fx * w, fy * h)
+                }
+                Act::Swipe(x0, y0, x1, y1) => {
+                    let (w, h) = size(sysd)?;
+                    touch(sysd, &pkg, 0, x0 * w, y0 * h)?;
+                    for k in 1..=12 {
+                        std::thread::sleep(Duration::from_millis(16));
+                        let t = k as f32 / 12.0;
+                        touch(
+                            sysd,
+                            &pkg,
+                            1,
+                            (x0 + (x1 - x0) * t) * w,
+                            (y0 + (y1 - y0) * t) * h,
+                        )?;
+                    }
+                    touch(sysd, &pkg, 2, x1 * w, y1 * h)
+                }
+                Act::Type(t) => post_typed(pid, t),
+                Act::Key(vk, scan) => post_key(pid, vk, scan, false),
+                Act::Ctrl(vk, scan) => post_key(pid, vk, scan, true),
+                Act::Wait(ms) => {
+                    std::thread::sleep(Duration::from_millis(ms));
+                    Ok(())
+                }
+                Act::Snapshot => {
+                    snapshot = window_shot(pid);
+                    snapshot
+                        .as_ref()
+                        .map(|_| ())
+                        .ok_or("the window could not be captured".into())
+                }
+                Act::Expect(f, ms) => wait_for(sysd, f, ms, true),
+                Act::ExpectGone(f, ms) => wait_for(sysd, f, ms, false),
+                Act::ExpectChanged => {
+                    let now = window_shot(pid).ok_or("the window could not be captured")?;
+                    let Some(before) = &snapshot else {
+                        return Err("no snapshot".into());
+                    };
+                    // Both pictures are kept for a look at what changed.
+                    write_bmp(
+                        &logs_out.join(format!("{pkg}.step{i}.before.bmp")),
+                        &before.0,
+                        before.1,
+                        before.2,
+                    );
+                    write_bmp(
+                        &logs_out.join(format!("{pkg}.step{i}.after.bmp")),
+                        &now.0,
+                        now.1,
+                        now.2,
+                    );
+                    if before.1 != now.1 || before.2 != now.2 {
+                        return Ok(());
+                    }
+                    // How many pixels changed and where (window client
+                    // pixels), to tell a drawn stroke from a pressed button.
+                    let (mut changed, mut x0, mut y0, mut x1, mut y1) =
+                        (0, i32::MAX, i32::MAX, 0, 0);
+                    for (k, (a, b)) in before.0.chunks(4).zip(now.0.chunks(4)).enumerate() {
+                        if a[..3] != b[..3] {
+                            let (x, y) = (k as i32 % now.1, k as i32 / now.1);
+                            changed += 1;
+                            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                        }
+                    }
+                    changed_note = format!("{changed} pixels changed");
+                    if changed > 0 {
+                        changed_note += &format!(" in {x0},{y0}-{x1},{y1} of {}x{}", now.1, now.2);
+                    }
+                    if changed == 0 {
+                        Err("the window did not change".into())
+                    } else {
+                        Ok(())
+                    }
+                }
+            })();
+            if let Ok(v) = views(sysd, &pkg) {
+                for view in v.iter().filter(|v| v.visible && v.width > 0.0) {
+                    if view.focused {
+                        let _ = writeln!(log, "  focused: {} {}", view.class, view.id);
+                    }
+                    if !view.text.is_empty()
+                        || !view.id.is_empty()
+                        || !view.content_description.is_empty()
+                    {
+                        let _ = writeln!(
+                            log,
+                            "  {} {} '{}' '{}' @({:.0},{:.0} {:.0}x{:.0})",
+                            view.class,
+                            view.id,
+                            view.text,
+                            view.content_description,
+                            view.left,
+                            view.top,
+                            view.width,
+                            view.height
+                        );
+                    }
+                }
+            }
+            if !changed_note.is_empty() {
+                let _ = writeln!(log, "  ({changed_note})");
+            }
+            let _ = std::fs::write(logs_out.join(format!("{}.script.txt", app.package)), &log);
+            if let Err(e) = r {
+                return Err(format!("{task}: step {} ({step:?}) failed: {e}", i + 1));
+            }
+        }
+        Ok(format!("{task}: {} steps done", steps.len()))
+    }
+
+    /// The used step: the app's script did its task (and the app is alive).
+    fn record_use(
+        r: &mut AppResult,
+        app: &App,
+        o: &Observation,
+        used: Option<&std::result::Result<String, String>>,
+    ) {
+        let ended = o.exited.is_some() || o.crashed.is_some() || o.java_crash.is_some();
+        match used {
+            None => r.set(
+                "used",
+                Status::NotReached,
+                "the app drew no frame for its script",
+            ),
+            Some(Ok(d)) if !ended => r.set("used", Status::Reached, d.clone()),
+            Some(Ok(d)) => {
+                r.set("used", Status::Failed, format!("{d}, but the app ended"));
+                r.fail(
+                    "used",
+                    "exit",
+                    format!("{}: the app ended after its script", app.name),
+                );
+            }
+            Some(Err(e)) => {
+                r.set("used", Status::Failed, e.clone());
+                r.fail("used", "script", e.clone());
             }
         }
     }

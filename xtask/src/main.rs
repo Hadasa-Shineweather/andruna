@@ -3,7 +3,9 @@
 mod angle;
 mod aosp;
 mod aosp_build;
+mod app_scripts;
 mod app_sweep;
+mod app_views;
 mod build_cmd;
 mod farm;
 mod farm_runs;

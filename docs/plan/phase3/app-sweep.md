@@ -80,7 +80,7 @@ reads from the APK.
 ## The harness
 
 ```
-cargo xtask app-sweep [--app <package>]... [--stage install|start|resume|window|interact]
+cargo xtask app-sweep [--app <package>]... [--stage install|start|resume|window|interact|use]
                       [--survive <s>] [--timeout <s>] [--require <stage>] [--keep-installed]
                       [--out <dir>] [--cache <dir>] [--runtime <dir> | --bin-dir <dir> --art-root <dir>]
 ```
@@ -117,7 +117,8 @@ cargo xtask app-sweep [--app <package>]... [--stage install|start|resume|window|
    | activity_resumed | `activity_resumed` for the package |
    | first_frame | `first_frame` from the app's surface (sysd's own splash in the task window does not count) |
    | survived | no `host_exited`, `app_crashed` or refusal within `--survive` seconds (default 10; the spec's nightly target is 60) |
-   | interacted | not implemented: reported "not reached, the harness has no input scripts yet" |
+   | interacted | the input reached the app and it is alive after it (stage interact: a generic tap, stroke and typing; stage use: the app's script) |
+   | used | the app's script (xtask/src/app_scripts.rs) did its task and the app is alive (stage use, see [Usable](#usable-end-to-end-2026-12-02-branch-p3-app-scripts)) |
 
    A step after a failure is "not reached" with the reason (the refusal,
    the crash summary, the exit); a step beyond `--stage` is "not
@@ -513,6 +514,128 @@ Windows did not let the harness bring the task windows to the front in
 this run (the maintainer's desktop was in use), so the harness did not
 tap. Every app got only the typed text, and 2048 visibly responded to it.
 The taps and strokes of interaction runs 1 and 2 are not repeated here.
+### Usable end to end (2026-12-02, branch `p3-app-scripts`)
+
+Stage `use` runs one short script per app (`xtask/src/app_scripts.rs`)
+that does one real task and checks it by the views shown or by the
+window's pixels.
+
+**How the harness drives an app without the foreground.** The scripts
+work while the maintainer uses the desktop. They never need the task
+window in front:
+- **Views.** A new pipe request, `DumpViews` (0x0031), asks the system
+  server for the package's windows. It runs `IWindow.executeCommand("DUMP")`
+  on each window, as the window manager's dump does, and returns
+  ViewDebug's dump, with one `#window <left> <top> <main|child> <title>`
+  line per window.
+  - The harness parses it with `xtask/src/app_views.rs`: positions follow
+    the parents, their scrolling and the translation, and are relative to
+    the activity's window.
+  - Steps find views by text, content description or resource id.
+- **Touch.** `InjectTouch` (0x0030) runs a synthetic touch through the
+  compositor's touch tracking to the window's InputChannel, as a touch
+  screen's frames go. A tap gives the app window focus, as a click does.
+- **Keys.** Key downs and ups, and text typed as key presses, are posted
+  to the task window. The app gets them as key events through its key
+  character map.
+- **Pictures.** PrintWindow captures the window. "Changed" checks keep
+  the before and after pictures in `logs/<package>.step<N>.*.bmp` and
+  log how many pixels changed, and where.
+- **Gating.** Both requests are answered only by a sysd started with
+  `--root` (test instances); any other sysd answers NotPermitted.
+
+Final run: `--stage use --survive 6 --timeout 120`, x64, main at 18fa831
+(WebView2, GLUtils) plus this branch at e5f8128. Every guest stage comes
+from the farm (run 46797825160 and the runs it reused; `stage-dev
+--drop-local --boot-ext`); only andruna-services.jar was built locally.
+The pictures and view logs are in the run's `logs/`.
+
+| App | Task | Usable | Checked by | What stops it |
+| --- | --- | --- | --- | --- |
+| Notally | create a note: "Take note", type, back | **yes** | the note's text in the list | - |
+| Pocket Paint | draw a stroke | **yes** | pixels changed on the canvas (the stroke is visible in the after picture) | - |
+| Giant Stopwatch | start, stop | **yes** | the buttons read Stop, then Continue and Reset | - |
+| 2048 | start a game, swipe | **yes** | the game replaces the menu; tiles move and merge (the points go from 0 to 4 in the pictures) | - |
+| Activity Launcher | open its own activities | **yes** | after its disclaimer's OK: its row in the package list, then the activity list (`.MainActivity`) | - |
+| Currency | convert 2 euros | **yes** | the amount reads 2 and the dollar 2.380 | - |
+| ArityCalc | 2+3 = 5 | yes before the last main merge | 5 and "2+3" in the history (runs on e561532) | since main 18fa831: a native crash (SIGSEGV) right after its SurfaceView's surface is created |
+| Editor | type and save | yes in an earlier run | the typed text, then Save replaced by New file | depends on the desktop's keyboard layout: with Hebrew active, letter keys insert nothing (Shift+letter and space do: "A  ") |
+| Flowit | start a level | no | - | since main 18fa831: the same native crash after its GL surface is created |
+| Coffee | toggle on | no | the status text | its service starts, then throws: there is no `power` service (wake locks) |
+| FOSDEM | load the schedule, open an item | no | "No data available." gone | the update does not start (with another agent) |
+| Teyin | open a folder | no | the Download folder | no shared storage (`/storage/emulated/0`, spec D-19) |
+| AnDraw | - | no script | - | it draws only over an image picked through the document picker, which the harness does not drive |
+| Diary | - | no script | - | starts and draws with the WebView now; a script is not written yet |
+
+Six apps are usable in the final run, eight across the branch's runs.
+
+Notes on the harness:
+- **Currency's amount field** lies under the action bar: the app
+  targets API 35 (edge to edge) and does not apply the insets, as
+  ActionBarOverlayLayout leaves them to it at the pinned tag. The
+  script reaches the field with Tab, as a keyboard user would.
+- **Typing goes through the active keyboard layout.** The harness turns
+  each character into the key that types it on the layout of its own
+  thread. The compositor reads the user's current layout, so a desktop
+  in use with another layout changes what arrives.
+- **WebView2 loader.** A GNU-ABI build links the WebView2 loader
+  dynamically, so the harness copies `WebView2Loader.dll` beside
+  andruna-app. Without it every host ended with STATUS_DLL_NOT_FOUND
+  (0xC0000135).
+
+**Fixed on this branch** (each was found by a script; the app-visible
+defaults are ADR 0122):
+- **Started services.** `startService`, `stopService`, `stopSelf`
+  (`stopServiceToken`) and the foreground notification
+  (`setServiceForeground`) work for the app's own services: the service
+  is created once and each start delivers its intent with a new start id.
+  - Before, Coffee's toggle did nothing.
+- **App widgets.** An `appwidget` service of a desktop that hosts no
+  widgets: no widget ids, updates accepted and changing nothing, no
+  providers listed, no pinning.
+  - Before, Currency crashed in `onPause` on a null AppWidgetManager.
+  - It is one service with the wide sweep's (ADR 0125).
+- **Package queries.**
+  - sysd now announces every installed package when the system server
+    starts, not only the package being started.
+  - `getInstalledPackages`, `getInstalledApplications`,
+    `queryIntentActivities`, `getServiceInfo` and
+    `getComponentEnabledSetting` answer from those packages.
+  - Activity Launcher's list needs these; WorkManager asks for its
+    services.
+- **Window focus.**
+  - The window's focus is sent when the app's InputChannel attaches.
+    Before, a task window focused before the activity attached never told
+    the app, so the app dropped every key.
+  - A synthetic tap focuses the window it lands on.
+  - Notally typing works since this fix.
+- **Dialog surfaces.** Only the activity's window
+  (`TYPE_BASE_APPLICATION`) takes the task window's main surface. A
+  dialog shown in `onCreate` was laid out first and took it; its input
+  then went nowhere, and the activity drew into a child surface.
+- **Log size.** sysd no longer logs the view dump replies: they rotated
+  sysd's log within one app.
+- **Dialog input.** A window the task window's caption bar does not
+  cover gets no caption inset. A floating DecorView took that inset as
+  its top margin: it drew 48 px below where it took touches, so taps on
+  a dialog's buttons missed. Escape still closed dialogs.
+  - The window test taps window_dialog's OK where the view dump places
+    it, and fails without this fix.
+- **Activity stacks.** `startActivities` for the caller's own activities:
+  the top one is launched, and the ones below are created on the way back.
+  `FLAG_ACTIVITY_CLEAR_TASK` finishes the caller's others. 2048 needs it.
+- **Window states of dead processes.** These are removed now: the states
+  are shared by all sessions.
+
+**Left, by owner:**
+- **Native crash after a SurfaceView or GL surface is created** (since
+  main 18fa831; graphics): ArityCalc, Flowit.
+- **Letter keys with the Hebrew layout insert nothing** (input; the key
+  character map overlay or the compositor's layout): Editor.
+- **A `power` service** (p5-native-libs): Coffee.
+- **FOSDEM's update** (p3-usable-currency-fosdem).
+- **Shared storage** (D-19): Teyin.
+
 ### Wide sweep: 49 apps (2026-12-02, branch `p3-app-sweep-wide`)
 
 The list grew from 14 to 49 apps. The 35 new ones were pinned from
@@ -664,9 +787,9 @@ job, so nothing it starts outlives it.
 
 - arm64: the harness takes `--arch arm64` and the list has no native code,
   but neither a local nor a CI arm64 run was made (the workflow runs x64).
-- Stages resume, window and interact are implemented as observation only;
-  they report "not reached" today. Input scripts (the `interacted` step,
-  the spec's "input reaches the app") are not written.
+- Six apps are usable end to end in the final run (stage `use`), eight
+  across the branch's runs; the others are listed with what stops them
+  above.
 - The spec asks for 60 s without a crash in the nightly sweep; the
   workflow uses the default 10 s until apps run that long.
 - Hebrew text input, file pickers and networking are covered by the

@@ -274,6 +274,11 @@ public final class Packages {
         return null;
     }
 
+    /** The names of the packages sysd announced (every installed one). */
+    public List<String> names() {
+        return mControl.packageNames();
+    }
+
     /** The service of {@code component}, with Andruna's paths, or null. */
     public android.content.pm.ServiceInfo serviceInfo(ComponentName component, int flags) {
         PackageParser.Package p = get(component.getPackageName());

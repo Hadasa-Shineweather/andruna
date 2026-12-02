@@ -83,6 +83,7 @@ public final class SystemServer {
         NotificationManagerService notifications =
                 new NotificationManagerService(control, packages, am.intentSenders());
         control.addPackageListener(notifications::forgetPackage);
+        am.setNotifications(notifications);
         s.put(NotificationManagerService.NAME, notifications);
         AlarmManagerService alarms = new AlarmManagerService(control, packages);
         control.addPackageListener(alarms::forgetPackage);

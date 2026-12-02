@@ -81,6 +81,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      */
     private final Map<String, Intent> mPendingStarts = new HashMap<>();
     private AppServices mAppServices;
+    private volatile android.app.INotificationManager mNotifications;
 
     public ActivityManagerService(Control control, Packages packages,
             ActivityTaskManagerService atm, SettingsProvider settings) {
@@ -450,6 +451,74 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         if (mAppServices != null) {
             mAppServices.published(token, bindToken, service);
         }
+    }
+
+    @Override
+    public ComponentName startService(IApplicationThread caller, Intent service,
+            String resolvedType, boolean requireForeground, String callingPackage,
+            String callingFeatureId, int userId) throws RemoteException {
+        int uid = Binder.getCallingUid();
+        Callers.checkPackage(mControl, uid, callingPackage);
+        ComponentName cn = service == null ? null : service.getComponent();
+        if (cn == null) {
+            // Android requires explicit service intents since API 21.
+            throw new IllegalArgumentException("Service Intent must be explicit: " + service);
+        }
+        if (mAppServices == null || !cn.getPackageName().equals(callingPackage)) {
+            // Starting another package's service needs its process.
+            Missing.count(uid, NAME + ".startService.otherPackage");
+            return null;
+        }
+        return mAppServices.start(cn, service, uid);
+    }
+
+    @Override
+    public int stopService(IApplicationThread caller, Intent service, String resolvedType,
+            int userId) {
+        ComponentName cn = service == null ? null : service.getComponent();
+        if (cn == null || mAppServices == null) {
+            return 0;
+        }
+        return mAppServices.stop(cn, Binder.getCallingUid());
+    }
+
+    @Override
+    public boolean stopServiceToken(ComponentName className, IBinder token, int startId) {
+        return mAppServices != null && mAppServices.stopToken(className, token, startId);
+    }
+
+    @Override
+    public void setServiceForeground(ComponentName className, IBinder token, int id,
+            android.app.Notification notification, int flags, int foregroundServiceType) {
+        if (mAppServices == null || !mAppServices.isStarted(className, token)) {
+            return;
+        }
+        // The service's notification is posted as the app's own; there is
+        // no process priority to raise.
+        android.app.INotificationManager nm = mNotifications;
+        if (nm == null || id == 0) {
+            return;
+        }
+        String pkg = className.getPackageName();
+        try {
+            if (notification != null) {
+                nm.enqueueNotificationWithTag(pkg, pkg, null, id, notification, 0);
+            } else if ((flags & android.app.Service.STOP_FOREGROUND_REMOVE) != 0) {
+                nm.cancelNotificationWithTag(pkg, pkg, null, id, 0);
+            }
+        } catch (RemoteException e) {
+            Slog.w(TAG, "foreground notification of " + className, e);
+        }
+    }
+
+    @Override
+    public int getForegroundServiceType(ComponentName className, IBinder token) {
+        return 0;
+    }
+
+    /** The notification service, for foreground services' notifications. */
+    public void setNotifications(android.app.INotificationManager notifications) {
+        mNotifications = notifications;
     }
 
     @Override

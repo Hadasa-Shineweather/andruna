@@ -288,6 +288,51 @@ fn shows_dialog(img: &Image) -> bool {
 
 /// The picture at a size: the background at the edges below the caption
 /// and white text in the middle band.
+/// The center of the view whose text is `text` in a view dump (the system
+/// server's `DumpViews`: `#window <left> <top> <main|child> <title>`, then
+/// ViewDebug's DUMP lines), in the activity window's pixels.
+fn view_center(dump: &str, text: &str) -> Option<(f32, f32)> {
+    let prop = |line: &str, key: &str| -> Option<String> {
+        let at = line.find(&format!(" {key}="))? + key.len() + 2;
+        let (len, rest) = line[at..].split_once(',')?;
+        Some(rest.chars().take(len.parse().ok()?).collect())
+    };
+    let num = |line: &str, key: &str| prop(line, key).and_then(|v| v.parse::<f32>().ok());
+    let mut main = None;
+    let (mut wl, mut wt) = (0.0, 0.0);
+    let mut stack: Vec<(f32, f32)> = vec![];
+    let mut found = None;
+    for line in dump.lines() {
+        if let Some(h) = line.strip_prefix("#window ") {
+            let w: Vec<&str> = h.split(' ').collect();
+            wl = w.first()?.parse().ok()?;
+            wt = w.get(1)?.parse().ok()?;
+            if w.get(2) == Some(&"main") && main.is_none() {
+                main = Some((wl, wt));
+            }
+            stack.clear();
+            continue;
+        }
+        let depth = line.len() - line.trim_start_matches(' ').len();
+        stack.truncate(depth);
+        let (pl, pt) = stack.last().copied().unwrap_or((wl, wt));
+        let left = pl + num(line, "layout:mLeft").unwrap_or(0.0);
+        let top = pt + num(line, "layout:mTop").unwrap_or(0.0);
+        let child = (
+            left - num(line, "scrolling:mScrollX").unwrap_or(0.0),
+            top - num(line, "scrolling:mScrollY").unwrap_or(0.0),
+        );
+        if prop(line, "text:mText").as_deref() == Some(text) {
+            let w = num(line, "layout:getWidth()")?;
+            let h = num(line, "layout:getHeight()")?;
+            found = Some((left + w / 2.0, top + h / 2.0));
+        }
+        stack.push(child);
+    }
+    let (ml, mt) = main?;
+    found.map(|(x, y)| (x - ml, y - mt))
+}
+
 fn drawn_at_size(img: &Image, background: (u8, u8, u8)) -> bool {
     let (w, h) = (img.width, img.height);
     let edges = [(w / 20, h / 2), (w - w / 20, h / 2), (w / 2, h - h / 20)]
@@ -642,6 +687,96 @@ fn an_activity_draws_into_its_task_window() {
     println!(
         "window activity dialog: Escape to the dialog gone {:.1} ms",
         ms(t_escape.elapsed())
+    );
+
+    // A tap on the dialog's OK button, where the dialog shows it (the view
+    // dump's place): the dialog takes the touch there and closes. A dialog
+    // given the caption bar's inset moved its content down by that inset
+    // and took touches above where it drew them, so this tap missed.
+    let first_dialog = window_dialog;
+    supervisor.stop(PACKAGE_DIALOG).expect("stop window_dialog");
+    let end = Instant::now() + Duration::from_secs(30);
+    while supervisor.host_pid(PACKAGE_DIALOG).is_some() {
+        assert!(Instant::now() < end, "window_dialog did not stop");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    supervisor
+        .start(PACKAGE_DIALOG)
+        .expect("start window_dialog again");
+    // A new task window (the stopped one closes on its own time).
+    let end = Instant::now() + Duration::from_secs(30);
+    let window_dialog = loop {
+        match supervisor.windows().window_of(PACKAGE_DIALOG) {
+            Some(w) if w != first_dialog => break w,
+            _ => {
+                assert!(Instant::now() < end, "no new task window for window_dialog");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    };
+    supervisor
+        .wait_resumed(PACKAGE_DIALOG, Duration::from_secs(120))
+        .expect("window_dialog resumed again");
+    let end = Instant::now() + Duration::from_secs(60);
+    let ok = loop {
+        let shown = supervisor
+            .windows()
+            .screenshot(window_dialog)
+            .is_ok_and(|s| shows_dialog(&s));
+        let dump = supervisor
+            .system_server()
+            .map(|s| s.dump_views(PACKAGE_DIALOG, Duration::from_secs(10)));
+        let text = match &dump {
+            Some(Ok(d)) => String::from_utf8_lossy(d).into_owned(),
+            _ => String::new(),
+        };
+        if let (true, Some(at)) = (shown, view_center(&text, "OK")) {
+            break at;
+        }
+        if Instant::now() >= end {
+            std::fs::write(root.join("dialog_views.txt"), &text).unwrap();
+            if let Ok(shot) = supervisor.windows().screenshot(window_dialog) {
+                write_png(&root.join("dialog_again_failed.png"), &shot);
+            }
+            panic!(
+                "no dialog with OK the second time (shown {shown}, dump {:?}, {} bytes)",
+                dump.as_ref().map(|d| d.as_ref().map(|_| ())),
+                text.len()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let compositor = supervisor.windows().compositor().expect("compositor");
+    let t_tap = Instant::now();
+    compositor
+        .inject_touch(window_dialog, 0, ok.0, ok.1)
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(60));
+    compositor
+        .inject_touch(window_dialog, 2, ok.0, ok.1)
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        let shot = supervisor
+            .windows()
+            .screenshot(window_dialog)
+            .expect("screenshot");
+        if !shows_dialog(&shot) && drawn_at_size(&shot, BACKGROUND) {
+            break;
+        }
+        if Instant::now() >= end {
+            let last = root.join("dialog_tap_failed.png");
+            write_png(&last, &shot);
+            panic!(
+                "the dialog stayed after a tap on OK at {ok:?} ({})",
+                last.display()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    println!(
+        "window activity dialog: tap on OK at {ok:?} to the dialog gone {:.1} ms",
+        ms(t_tap.elapsed())
     );
 
     // A window drawn on the CPU (ADR 0120): hardware acceleration off, so
