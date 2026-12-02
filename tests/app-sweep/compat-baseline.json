@@ -2,140 +2,71 @@
   "app.cclauncher_1450.apk": [
     "feature not declared: android.hardware.touchscreen (optional)",
     "feature not declared: android.software.leanback (optional)",
-    "missing class: android.app.role.RoleManager",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: role",
-    "service asked for, none of that name: uimode",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
   "app.olauncher_114.apk": [
-    "missing class: android.app.role.RoleManager",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: batterymanager",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: role",
-    "service asked for, none of that name: uimode",
-    "service asked for, none of that name: usagestats",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
   "be.digitalia.fosdem_2300230.apk": [
     "feature not declared: android.hardware.touchscreen (optional)",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: uimode",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
-  "com.aaronjwood.portauthority_67.apk": [
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: uimode"
-  ],
+  "com.aaronjwood.portauthority_67.apk": [],
   "com.best.deskclock_2039.apk": [
     "feature not declared: android.hardware.camera (optional)",
     "feature not declared: android.hardware.camera.flash (optional)",
     "missing class: android.graphics.ColorMatrix",
     "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: captioning",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
     "service asked for, none of that name: media_metrics",
-    "service asked for, none of that name: phone",
-    "service asked for, none of that name: uimode",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
-  "com.bytehamster.flowitgame_404.apk": [
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater"
-  ],
+  "com.bytehamster.flowitgame_404.apk": [],
   "com.forrestguice.suntimeswidget_136.apk": [
     "feature not declared: android.hardware.location (optional)",
     "feature not declared: android.hardware.location.gps (optional)",
     "feature not declared: android.hardware.touchscreen (optional)",
     "feature not declared: android.software.app_widgets (optional)",
     "feature not declared: android.software.leanback (optional)",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: keyguard",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: uimode",
-    "service asked for, none of that name: usagestats",
-    "service asked for, none of that name: vibrator",
     "shared library missing: android.test.runner (optional)"
   ],
   "com.github.ashutoshgngwr.noice_72.apk": [
     "feature not declared: android.hardware.audio.output (required)",
     "missing class: android.graphics.ColorMatrix",
     "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: captioning",
-    "service asked for, none of that name: layout_inflater",
     "service asked for, none of that name: media_metrics",
-    "service asked for, none of that name: phone",
-    "service asked for, none of that name: uimode",
-    "service asked for, none of that name: vibrator",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
   "com.github.gotify_36.apk": [
     "missing class: android.graphics.ColorMatrix",
     "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: print",
-    "service asked for, none of that name: uimode",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
   "com.github.libretube_72.apk": [
     "feature not declared: android.hardware.touchscreen (optional)",
     "feature not declared: android.software.leanback (optional)",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: captioning",
-    "service asked for, none of that name: layout_inflater",
     "service asked for, none of that name: media_metrics",
-    "service asked for, none of that name: phone",
-    "service asked for, none of that name: sensor",
-    "service asked for, none of that name: uimode",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
   "com.github.muellerma.coffee_47.apk": [
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: uimode",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
   "com.github.muellerma.tabletoptools_30.apk": [
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: uimode",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
-  "com.kaeruct.glxy_23.apk": [
-    "service asked for, none of that name: sensor",
-    "service asked for, none of that name: vibrator"
-  ],
+  "com.kaeruct.glxy_23.apk": [],
   "com.kunzisoft.keepass.libre_45900.apk": [
     "missing class: android.graphics.ColorMatrix",
     "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
-    "service asked for, none of that name: accessibility",
     "service asked for, none of that name: credential",
-    "service asked for, none of that name: keyguard",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: print",
-    "service asked for, none of that name: uimode",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
@@ -144,49 +75,26 @@
     "feature not declared: android.hardware.touchscreen (optional)",
     "feature not declared: android.hardware.type.pc (optional)",
     "feature not declared: android.hardware.usb.host (optional)",
-    "service asked for, none of that name: sensor",
-    "service asked for, none of that name: uimode",
-    "service asked for, none of that name: usb",
-    "service asked for, none of that name: vibrator"
+    "service asked for, none of that name: usb"
   ],
-  "com.omgodse.notally_57.apk": [
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater"
-  ],
-  "com.rama.teyin_8.apk": [
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: storage"
-  ],
+  "com.omgodse.notally_57.apk": [],
+  "com.rama.teyin_8.apk": [],
   "com.retroarch_1597175267.apk": [
     "feature not declared: android.hardware.gamepad (optional)",
     "feature not declared: android.hardware.touchscreen (optional)",
     "feature not declared: android.hardware.type.pc (optional)",
     "feature not declared: android.software.leanback (optional)",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: input",
-    "service asked for, none of that name: storage",
-    "service asked for, none of that name: uimode",
-    "service asked for, none of that name: vibrator"
+    "service asked for, none of that name: input"
   ],
   "com.serwylo.lexica_30018.apk": [
     "missing class: android.graphics.ColorMatrix",
-    "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: print",
-    "service asked for, none of that name: uimode"
+    "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V"
   ],
   "com.vayunmathur.games.solitaire_20260804.apk": [
-    "service asked for, none of that name: accessibility",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
   "com.vrem.wifianalyzer_72.apk": [
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: uimode",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
@@ -370,15 +278,7 @@
     "missing class: android.os.ProfilingManager",
     "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
     "missing method: java.lang.RuntimeException.getErrorCode()I",
-    "service asked for, none of that name: accessibility",
     "service asked for, none of that name: healthconnect",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: media_router",
-    "service asked for, none of that name: print",
-    "service asked for, none of that name: sensor",
-    "service asked for, none of that name: uimode",
-    "service asked for, none of that name: vibrator",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
@@ -388,57 +288,33 @@
     "feature not declared: android.hardware.location.network (optional)",
     "feature not declared: android.hardware.telephony (optional)",
     "missing class: android.graphics.ColorMatrix",
-    "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: print",
-    "service asked for, none of that name: sensor",
-    "service asked for, none of that name: uimode"
+    "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V"
   ],
   "de.szalkowski.activitylauncher_20502.apk": [
     "feature not declared: android.hardware.touchscreen (optional)",
     "feature not declared: android.software.leanback (optional)",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: uimode",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
-  "dev.obfusk.sokobang_1000205002_e3603f6.apk": [
-    "service asked for, none of that name: sensor",
-    "service asked for, none of that name: vibrator"
-  ],
+  "dev.obfusk.sokobang_1000205002_e3603f6.apk": [],
   "es.pile_23.apk": [
     "missing class: android.graphics.ColorMatrix",
     "missing class: android.graphics.pdf.PdfRenderer",
     "missing class: android.graphics.pdf.PdfRenderer$Page",
     "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
     "missing method: android.graphics.ColorMatrixColorFilter.getColorMatrix(Landroid/graphics/ColorMatrix;)V",
-    "service asked for, none of that name: accessibility",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
   "io.github.domi04151309.alwayson_3100.apk": [
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: sensor",
-    "service asked for, none of that name: uimode",
-    "service asked for, none of that name: vibrator",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
   "io.github.muntashirakon.Music_10603.apk": [
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: media_router",
-    "service asked for, none of that name: uimode",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
   "it.davquar.halfdot_83.apk": [
-    "service asked for, none of that name: accessibility",
     "service asked for, none of that name: textservices",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
@@ -450,14 +326,6 @@
     "feature not declared: android.software.leanback (optional)",
     "missing class: android.graphics.ColorMatrix",
     "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: keyguard",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: print",
-    "service asked for, none of that name: uimode",
-    "service asked for, none of that name: vibrator",
-    "service asked for, none of that name: vibrator_manager",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
@@ -465,67 +333,30 @@
     "feature not declared: android.hardware.camera (required)",
     "feature not declared: android.hardware.microphone (required)",
     "missing class: android.graphics.ColorMatrix",
-    "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: camera",
-    "service asked for, none of that name: keyguard",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: print",
-    "service asked for, none of that name: sensor",
-    "service asked for, none of that name: uimode"
+    "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V"
   ],
   "omegacentauri.mobi.simplestopwatch_31.apk": [
-    "feature not declared: android.hardware.touchscreen (optional)",
-    "service asked for, none of that name: vibrator"
+    "feature not declared: android.hardware.touchscreen (optional)"
   ],
   "org.billthefarmer.crossword_126.apk": [],
-  "org.billthefarmer.currency_158.apk": [
-    "service asked for, none of that name: layout_inflater"
-  ],
-  "org.billthefarmer.diary_1105.apk": [
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: print"
-  ],
-  "org.billthefarmer.editor_198.apk": [
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: print"
-  ],
+  "org.billthefarmer.currency_158.apk": [],
+  "org.billthefarmer.diary_1105.apk": [],
+  "org.billthefarmer.editor_198.apk": [],
   "org.catrobat.paintroid_54.apk": [
     "missing class: android.graphics.ColorMatrix",
-    "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: download",
-    "service asked for, none of that name: layout_inflater"
+    "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V"
   ],
-  "org.isoron.uhabits_20302.apk": [
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: keyguard",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: uimode",
-    "service asked for, none of that name: vibrator",
-    "service asked for, none of that name: vibrator_manager"
-  ],
+  "org.isoron.uhabits_20302.apk": [],
   "org.liberty.android.fantastischmemo_241.apk": [
     "missing class: android.graphics.ColorMatrix",
     "missing class: android.os.ProfilingManager",
     "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: print",
-    "service asked for, none of that name: uimode",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
   "org.ligi.passandroid_373.apk": [
     "missing class: android.graphics.pdf.PdfRenderer",
     "missing class: android.graphics.pdf.PdfRenderer$Page",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: uimode",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
@@ -546,147 +377,69 @@
     "missing class: android.nfc.tech.Ndef",
     "missing class: android.nfc.tech.NdefFormatable",
     "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: batterymanager",
-    "service asked for, none of that name: captioning",
-    "service asked for, none of that name: keyguard",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
     "service asked for, none of that name: media_metrics",
     "service asked for, none of that name: nfc",
-    "service asked for, none of that name: phone",
-    "service asked for, none of that name: sensor",
-    "service asked for, none of that name: uimode",
-    "service asked for, none of that name: vibrator",
-    "service asked for, none of that name: vibrator_manager",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
-  "org.quicksc0p3r.simplecounter_1003000.apk": [
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale"
-  ],
+  "org.quicksc0p3r.simplecounter_1003000.apk": [],
   "org.secuso.privacyfriendly2048_100.apk": [
     "missing class: android.graphics.ColorMatrix",
-    "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: print",
-    "service asked for, none of that name: uimode"
+    "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V"
   ],
   "org.secuso.privacyfriendlyactivitytracker_100.apk": [
     "missing class: android.graphics.ColorMatrix",
-    "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: print",
-    "service asked for, none of that name: sensor",
-    "service asked for, none of that name: uimode"
+    "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V"
   ],
   "org.secuso.privacyfriendlydicer_101.apk": [
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: sensor",
-    "service asked for, none of that name: uimode",
-    "service asked for, none of that name: vibrator",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
   "org.secuso.privacyfriendlymemory_100.apk": [
     "missing class: android.graphics.ColorMatrix",
-    "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: print",
-    "service asked for, none of that name: uimode"
+    "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V"
   ],
   "org.secuso.privacyfriendlynotes_105.apk": [
     "feature not declared: android.hardware.camera (optional)",
     "missing class: android.graphics.ColorMatrix",
     "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: print",
-    "service asked for, none of that name: uimode",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
   "org.secuso.privacyfriendlypasswordgenerator_100.apk": [
     "missing class: android.graphics.ColorMatrix",
-    "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: print",
-    "service asked for, none of that name: uimode"
+    "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V"
   ],
   "org.secuso.privacyfriendlysudoku_101.apk": [
     "missing class: android.graphics.ColorMatrix",
-    "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: print",
-    "service asked for, none of that name: uimode"
+    "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V"
   ],
   "org.secuso.privacyfriendlytodolist_103.apk": [
     "missing class: android.graphics.ColorMatrix",
     "missing class: android.os.ProfilingManager",
     "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: uimode",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
   "org.sipdroid.sipua_146.apk": [
     "feature not declared: android.hardware.telephony (optional)",
-    "feature not declared: android.hardware.touchscreen (optional)",
-    "service asked for, none of that name: keyguard",
-    "service asked for, none of that name: phone",
-    "service asked for, none of that name: sensor",
-    "service asked for, none of that name: vibrator"
+    "feature not declared: android.hardware.touchscreen (optional)"
   ],
   "org.woheller69.arity_159.apk": [
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: uimode",
-    "service asked for, none of that name: vibrator",
-    "service asked for, none of that name: vibrator_manager",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
   "org.woheller69.eggtimer_32.apk": [
     "missing class: android.graphics.ColorMatrix",
     "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: print",
-    "service asked for, none of that name: sensor",
-    "service asked for, none of that name: uimode",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
   "org.woheller69.gpscockpit_300.apk": [
-    "feature not declared: android.hardware.location (required)",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: uimode"
+    "feature not declared: android.hardware.location (required)"
   ],
   "org.woheller69.level_35.apk": [
     "feature not declared: android.hardware.sensor.accelerometer (required)",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: sensor",
-    "service asked for, none of that name: uimode",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
@@ -696,40 +449,22 @@
     "feature not declared: android.hardware.telephony (optional)",
     "missing class: android.graphics.ColorMatrix",
     "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: print",
-    "service asked for, none of that name: sensor",
-    "service asked for, none of that name: uimode",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
   "org.y20k.transistor_118.apk": [
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: captioning",
-    "service asked for, none of that name: download",
-    "service asked for, none of that name: layout_inflater",
     "service asked for, none of that name: media_metrics",
-    "service asked for, none of that name: phone",
-    "service asked for, none of that name: uimode",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
   "org.zephyrsoft.trackworktime_72.apk": [
     "missing class: android.graphics.ColorMatrix",
     "missing method: android.graphics.ColorMatrixColorFilter.<init>(Landroid/graphics/ColorMatrix;)V",
-    "service asked for, none of that name: accessibility",
-    "service asked for, none of that name: layout_inflater",
-    "service asked for, none of that name: locale",
-    "service asked for, none of that name: uimode",
-    "service asked for, none of that name: vibrator",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],
   "se.constructions.andraw_1.apk": [],
   "space.avinal.nikki_78.apk": [
-    "service asked for, none of that name: accessibility",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ]

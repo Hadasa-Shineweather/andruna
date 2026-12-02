@@ -498,6 +498,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   sysd (`PositionChanged`), the precise switch, foreground tracking from
   the activity manager, and the broadcasts.
 
+- **System services of a PC** (ADR 0139) - `media_metrics` stays null
+  (its AIDL is not in the pinned framework sources); downloads fail at
+  once instead of downloading through sysd; no printing through Windows;
+  Windows' assistive technology is not bridged to accessibility; no
+  sensors from Windows; `ACTION_BATTERY_CHANGED` is current when read but
+  not sent on changes; per-app locales live in memory and do not change
+  the running app's configuration. Proper: a download service in sysd,
+  Windows print and sensor bridges, the battery broadcast on sysd's power
+  line, locales stored by sysd with a configuration change.
+
 ## Tests and CI
 
 - **arm64 translation test objects** - `crates/andruna-linker/tests/xlate`

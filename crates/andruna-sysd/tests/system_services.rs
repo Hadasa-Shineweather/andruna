@@ -1,0 +1,204 @@
+//! The system services apps ask for by name (ADR 0139), end to end from
+//! an app (`tests/services-app`): each manager is non-null and answers as
+//! a PC without the hardware where that applies (no vibrator, sensors,
+//! cameras or telephony), and with the PC's own state where Andruna has
+//! it (the battery, Windows' dark theme and languages).
+//!
+//! Needs what crates/andruna-sysd/tests/headless.rs needs; skipped without
+//! it unless `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use andruna_sysd::apps::store::{DatabaseStore, RecordStore};
+use andruna_sysd::binder::{Binder, ServiceManagerConfig};
+use andruna_sysd::input::{InputConfig, InputServices, InputSetup};
+use andruna_sysd::supervisor::FrameworkRuntime;
+use andruna_sysd::{Activity, Layout, Supervisor};
+
+mod common;
+
+const PACKAGE: &str = "org.andruna.services";
+
+fn framework_missing(what: &str) {
+    if std::env::var_os("ANDRUNA_REQUIRE_FRAMEWORK").is_some() {
+        panic!("{what}");
+    }
+    eprintln!("skipped: {what}");
+}
+
+struct KillOnDrop(std::process::Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The app's "services: " reports in sysd's log.
+fn reports(log: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let pkg = format!("package={PACKAGE} ");
+    text.lines()
+        .filter(|l| l.contains("event=app_output") && l.contains(&pkg))
+        .filter_map(|l| {
+            let i = l.find("): services: ")? + "): services: ".len();
+            let v = &l[i..];
+            Some(v.strip_suffix('"').unwrap_or(v).to_string())
+        })
+        .collect()
+}
+
+#[test]
+fn every_service_apps_ask_for_by_name_answers() {
+    let Some((art, _)) = common::guest() else {
+        return;
+    };
+    let system = std::env::var_os("ANDRUNA_SYSTEM_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| common::repo().join(r"out\guest\x64\system-root"));
+    if let Err(e) = andruna_sysd::framework_files(&art) {
+        framework_missing(&format!("the framework is not staged: {e}"));
+        return;
+    }
+    let Some(app) = common::app_exe_quiet() else {
+        common::missing("andruna-app.exe");
+        return;
+    };
+    let sm_cfg = match std::env::var_os("ANDRUNA_SERVICEMANAGER") {
+        Some(_) => ServiceManagerConfig::locate(app.parent().unwrap()),
+        None => ServiceManagerConfig::in_system_root(
+            std::env::var_os("ANDRUNA_ELF")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| app.with_file_name("andruna-elf.exe")),
+            &system,
+        ),
+    };
+    let Some(sm_cfg) = sm_cfg.filter(|c| c.elf_runner.is_file()) else {
+        framework_missing("servicemanager or andruna-elf is not built");
+        return;
+    };
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "andruna-sysd-system-services-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let _ = andruna_sysd::log::init(&root, "sysd");
+    let log = root.join("sysd.log");
+    eprintln!("log: {}", log.display());
+    let layout = Layout::new(root.clone());
+    let Some(config) = common::host_config(&root, &art, true) else {
+        return;
+    };
+    common::stage_graphics(&system, &config.exe);
+    let binder = Binder::start(&format!(
+        r"\\.\pipe\Andruna.binder.system-services.{}",
+        std::process::id()
+    ))
+    .unwrap();
+    let sm = KillOnDrop(
+        binder
+            .start_servicemanager(&sm_cfg, &root.join("servicemanager-root"))
+            .expect("servicemanager starts"),
+    );
+    let _inputd = InputConfig::beside(&sm_cfg).map(|cfg| {
+        InputServices::start(
+            &binder,
+            &cfg,
+            &root.join("inputd-root"),
+            &InputSetup::current(),
+        )
+        .expect("andruna_inputd starts")
+    });
+    let store = Arc::new(andruna_sysd::open_store(&layout, false).unwrap());
+    let supervisor = Arc::new(
+        Supervisor::with(
+            config,
+            layout.clone(),
+            Box::new(DatabaseStore::new(
+                store.clone(),
+                RecordStore::new(layout.clone()),
+            )),
+            Arc::new(Activity::new(Duration::from_secs(3600))),
+        )
+        .unwrap(),
+    );
+    supervisor.enable_framework(FrameworkRuntime::new(
+        binder.server().clone(),
+        system
+            .join("lib64")
+            .is_dir()
+            .then(|| std::path::absolute(&system).unwrap()),
+        vec!["servicemanager.ready=true".into()],
+    ));
+    let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\services-app\services.apk");
+    store.install(&[apk]).expect("install");
+
+    supervisor.start(PACKAGE).expect("start");
+    let end = Instant::now() + Duration::from_secs(180);
+    let r = loop {
+        let r = reports(&log);
+        if r.iter().any(|l| l == "done") {
+            break r;
+        }
+        assert!(Instant::now() < end, "the app did not finish: {r:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    for l in &r {
+        println!("  {l}");
+    }
+    let line = |name: &str| -> &str {
+        r.iter()
+            .find(|l| l.starts_with(&format!("{name} ")))
+            .unwrap_or_else(|| panic!("no {name} in {r:?}"))
+    };
+    for want in [
+        "accessibility enabled=false touch=false services=0 listener=true",
+        "layout_inflater ok=true",
+        "locale system=set app_before=[] app_after=[he-IL]",
+        "print jobs=0",
+        "sensor sensors=0 accelerometer=false",
+        "vibrator has=false",
+        "vibrator_manager ids=0 default=false",
+        "keyguard locked=false secure=false",
+        // PHONE_TYPE_NONE, SIM_STATE_ABSENT.
+        "phone type=0 sim=1 operator=[] country=[]",
+        "captioning enabled=false scale=1.0",
+        // Its AIDL is not in the framework sources: the manager stays null
+        // (quality debt), which media libraries check for.
+        "media_metrics null",
+        "camera cameras=0",
+        // STATUS_FAILED, ERROR_UNKNOWN.
+        "download enqueued=true status=16/1000",
+        // The default route only.
+        "media_router routes=1",
+        "role home_available=false browser_held=false",
+        "storage volumes=1 primary=removed",
+        "usagestats stats=0 inactive=false",
+    ] {
+        assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
+    }
+    // UI_MODE_TYPE_NORMAL; MODE_NIGHT_YES (2) exactly when the
+    // configuration is night (Windows' dark app theme).
+    let ui = line("uimode");
+    assert!(ui.starts_with("uimode type=1 night="), "{ui}");
+    assert_eq!(
+        ui.contains("night=2"),
+        ui.ends_with("config_night=true"),
+        "{ui}"
+    );
+    // The PC's battery (sysd's power line), or none on AC.
+    let battery = line("batterymanager");
+    assert!(battery.contains("sticky=true"), "{battery}");
+    assert!(
+        battery.contains("present=true") || battery.contains("level=100 scale=100 present=false"),
+        "{battery}"
+    );
+
+    supervisor.shutdown();
+    drop(_inputd);
+    drop(sm);
+}
