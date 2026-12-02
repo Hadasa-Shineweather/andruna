@@ -126,6 +126,7 @@ if(_fw_input)
     "${_na}/asset_manager.cpp" "${_na}/configuration.cpp" "${_na}/input.cpp"
     "${_na}/looper.cpp" "${_na}/native_activity.cpp" "${_na}/trace.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/jni/libandroid_window.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/jni/libandroid_surface_control.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/jni/sensor_none.cpp")
   foreach(lib libandroid_runtime_jni libutils_framework)
     target_include_directories(android_ndk_so PRIVATE
@@ -156,21 +157,24 @@ endif()
 # Android. libhwui.so is the hwui stage's, named here by a link-only
 # placeholder with its soname; its ABitmap_* functions are bound when the
 # library loads (libhwui is already in every app process). AImageDecoder
-# (imagedecoder.cpp, on libhwui's ImageDecoder and Skia) is not built yet:
-# its functions are absent (--undefined-version).
+# (imagedecoder.cpp, on libhwui's ImageDecoder and Skia) needs HWUI's
+# headers: it is built into the hwui stage's libandruna_view.so, and these
+# AImageDecoder_* functions forward to it (jni/jnigraphics_decoder.cpp).
 add_library(hwui_link_only SHARED "${_empty}")
 set_target_properties(hwui_link_only PROPERTIES OUTPUT_NAME "libhwui.so"
   LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/link-only")
 guest_shared(hwui_link_only libhwui.so)
 set(_ng "${AOSP}/frameworks/base/native/graphics/jni")
-add_library(jnigraphics_so SHARED "${_ng}/bitmap.cpp")
+add_library(jnigraphics_so SHARED "${_ng}/bitmap.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/jni/jnigraphics_decoder.cpp")
 target_include_directories(jnigraphics_so PRIVATE
   "${AOSP}/frameworks/base/libs/hwui/apex/include" "${AOSP}/frameworks/native/include"
+  "${AOSP}/frameworks/native/libs/arect/include"
   "${AOSP}/frameworks/native/libs/nativewindow/include"
   "${AOSP}/frameworks/native/libs/nativebase/include" "${AOSP}/libnativehelper/include_jni"
   "${AOSP}/system/core/libcutils/include" "${AOSP}/system/core/libutils/include"
   "${AOSP}/system/logging/liblog/include")
-target_link_libraries(jnigraphics_so PRIVATE aosp_android hwui_link_only)
+target_link_libraries(jnigraphics_so PRIVATE aosp_android hwui_link_only art_root_log -ldl)
 set_target_properties(jnigraphics_so PROPERTIES OUTPUT_NAME libjnigraphics.so)
 guest_shared(jnigraphics_so libjnigraphics.so)
 # Not --no-undefined: libhwui's ABitmap_* come from the placeholder's soname.
