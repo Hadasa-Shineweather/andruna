@@ -857,6 +857,50 @@ Run: `--stage use`, x64, main at f40e628 plus this branch, farm outputs
 (`stage-dev --drop-local`). Editor: usable (7 steps). Diary: usable (11
 steps).
 
+### Usable apps of the wide sweep (2026-12-02, branch `p3-usable-wide`)
+
+Scripts for apps of the wide sweep, and AnDraw through the document
+picker. Each one does one task and is checked by the view dump. I also
+looked at the before and after pictures myself.
+
+| App | Kind | Task | Usable | Checked by |
+| --- | --- | --- | --- | --- |
+| AnDraw | image tracing | pick an image and see it | **yes** | the picked picture (a black square and bar) fills the trace view |
+| Simple Counter | Compose | create a counter | **yes** | the picture shows the new counter "2026" at 0 (Compose has no views in the dump) |
+| Todo List (PFA) | list | add a task | **yes** | "No tasks available" gone, the task in the list |
+| Clock | timer | start the stopwatch | **yes** | the button reads Pause; the time runs in the pictures |
+| Notes (PFA) | notes | write a text note | **yes** | the note's title and text in the list |
+| Markor | notes / files | - | after the farm run | its main view ended on `FileObserver` (fixed here) |
+| Loop Habit Tracker | habits | add a habit | no | the Add habit action does nothing (no dialog, no error); not diagnosed |
+| Track Work Time | time tracking | start tracking | no | after the activity relaunches at start, its storage dialog takes no tap; not diagnosed |
+| Password Generator (PFA) | preferences | - | no script | a card opens a second tutorial and a master password setup, which is longer than one task |
+| Pile | Compose | - | no | `ClassNotFoundException: android.provider.MediaStore` after its first screen (framework build, as Metro) |
+
+**Harness changes:**
+- **DPI awareness.** The harness is now DPI aware. On a scaled display it
+  had the logical client size, so PrintWindow cut every picture to the
+  top-left two thirds of the window. Earlier "changed" checks looked only
+  at that part.
+- **`PickImage`.** Answers the app's document picker as the manager
+  does: `WaitDialog`, `DialogShown`, then `FinishPicker` with a picture
+  the harness writes.
+- **Compose apps.** These have no views in ViewDebug's dump, so their
+  scripts tap places taken from their pictures, and the pictures are the
+  check.
+
+**Fixed in the product:**
+- **`android.os.FileObserver` natives are registered** (inotify). Markor
+  ended when its main view started watching its folder.
+- **A `statusbar` service without a quick settings panel** (ADR 0130).
+  Clock ended when its stopwatch started: its tile service asked for
+  listening, and `StatusBarManager` calls the service without a null
+  check.
+
+**Run.** `--stage use`, x64, main at ec5ca5f plus this branch. The guest
+stages came from the farm (`stage-dev`) and andruna-services.jar was
+built locally. The framework outputs from the farm predate the
+FileObserver change.
+
 ### Processes
 
 servicemanager and andruna_inputd (andruna-elf processes) were plain
