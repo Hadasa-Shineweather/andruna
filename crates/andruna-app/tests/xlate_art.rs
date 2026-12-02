@@ -175,6 +175,7 @@ fn arm64_jni_library_on_art() {
         "xlt greet hello andruna (7) 1.50".to_string(),
         "xlt twice 42".to_string(),
         "xlt valist 1015".to_string(),
+        "xlt many 1536.5".to_string(),
         "xlt mixed 671.5".to_string(),
         format!("xlt threads {threads}"),
         "xlt done".to_string(),

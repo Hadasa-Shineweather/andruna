@@ -326,6 +326,16 @@ impl Cpu {
 
     /// The generic host call of `f` with the guest call registers `c`.
     pub fn call_host_with(&mut self, f: u64, c: &XlCallRegs) -> GuestRet {
+        // Guest functions passed as arguments (callbacks: comparators,
+        // thread routines, destructors, frame callbacks) become entry
+        // stubs, so that the host calls them without the execute fault.
+        let mut stubbed = *c;
+        for x in stubbed.x.iter_mut() {
+            if registry::is_function_start(*x) {
+                *x = crate::stubs::entry_stub(*x);
+            }
+        }
+        let c = &stubbed;
         let mut words = [0u64; 2 + HOST_STACK_WORDS];
         words[0] = c.x[6];
         words[1] = c.x[7];

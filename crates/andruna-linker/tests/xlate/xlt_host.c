@@ -144,7 +144,13 @@ int main(int argc, char** argv) {
         long (*bench)(int, int) = (long (*)(int, int))sym(h, "xlt_bench_parts");
         int rounds = atoi(argv[3]);
         int parts = argc >= 5 ? atoi(argv[4]) : 7;
-        bench(2, parts);
+        /* The first call includes translating the code it runs. */
+        double c0 = now();
+        bench(1, parts);
+        double c1 = now();
+        bench(1, parts);
+        double c2 = now();
+        printf("warmup first=%.6f second=%.6f\n", c1 - c0, c2 - c1);
         double t0 = now();
         long r = bench(rounds, parts);
         double t1 = now();

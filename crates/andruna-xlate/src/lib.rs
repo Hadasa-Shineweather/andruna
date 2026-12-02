@@ -138,12 +138,23 @@ pub fn register_module(
     }
 }
 
+/// Records entry points of guest functions (symbols, unwind tables): such
+/// values passed to host functions become entry stubs, so that host code
+/// calls them back without the execute fault.
+pub fn register_functions(starts: &[u64]) {
+    #[cfg(xlate_jit)]
+    registry::register_functions(starts);
+    #[cfg(not(xlate_jit))]
+    let _ = starts;
+}
+
 /// Unregisters a guest library being unmapped.
 pub fn unregister_module(start: u64, code: &[(u64, u64)]) {
     #[cfg(xlate_jit)]
     {
-        for &(s, _) in code {
+        for &(s, e) in code {
             registry::unregister_code(s);
+            registry::unregister_functions(s, e);
         }
         cache::module_unloaded(start);
     }
