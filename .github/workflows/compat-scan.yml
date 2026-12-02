@@ -1,0 +1,129 @@
+# The static compatibility gate: `cargo xtask compat-scan --sweep
+# --baseline` (crates/andruna-compat) over the pinned sweep APKs
+# (tests/app-sweep/apps.toml and native-apps.toml), against this commit's
+# boot class path and guest libraries from the guest farm. It fails when an
+# app gains a gap that tests/app-sweep/compat-baseline.json does not list
+# (a class, method or field of the public API its code uses, a native
+# library or symbol, a feature or a system service). A change that closes
+# gaps updates the baseline (`cargo xtask compat-scan --sweep
+# --write-baseline`) in the same commit.
+
+name: compat-scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - 'aosp/**'
+      - 'patches/**'
+      - 'java/services/**'
+      - 'crates/andruna-compat/**'
+      - 'tests/app-sweep/**'
+      - 'xtask/src/compat_scan.rs'
+      - '.github/workflows/compat-scan.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: compat-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  farm:
+    name: guest farm
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/guest-farm.yml
+    with:
+      stages: art,binder,input,gles,framework
+      arches: x64
+
+  scan:
+    name: compat scan (x64)
+    needs: farm
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: rustup show active-toolchain
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: compat-scan-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: compat-scan-cargo-
+
+      # The pinned APKs; the key changes with the lists.
+      - name: Cache APKs
+        uses: actions/cache@v4
+        with:
+          path: .cache/app-sweep
+          key: compat-scan-apks-${{ hashFiles('tests/app-sweep/apps.toml', 'tests/app-sweep/native-apps.toml') }}
+          restore-keys: compat-scan-apks-
+
+      # The public API the scan judges by (xtask's SDK_PLATFORM).
+      - name: SDK platform
+        run: |
+          $sdkmanager = Join-Path $env:ANDROID_HOME "cmdline-tools\latest\bin\sdkmanager.bat"
+          "y" | & $sdkmanager "platforms;android-36"
+          if (-not (Test-Path (Join-Path $env:ANDROID_HOME "platforms\android-36\android.jar"))) { throw "no android-36" }
+
+      # In dependency order: the framework stage puts its jars and
+      # libraries into the ART root after the art stage.
+      - name: ART root (farm)
+        uses: actions/download-artifact@v4
+        with:
+          name: guest-art-x64
+          path: .
+      - name: Binder (farm)
+        uses: actions/download-artifact@v4
+        with:
+          name: guest-binder-x64
+          path: .
+      - name: Input (farm)
+        uses: actions/download-artifact@v4
+        with:
+          name: guest-input-x64
+          path: .
+      - name: GLES (farm)
+        uses: actions/download-artifact@v4
+        with:
+          name: guest-gles-x64
+          path: .
+      - name: Framework (farm)
+        uses: actions/download-artifact@v4
+        with:
+          name: guest-framework-x64
+          path: .
+
+      - name: Compatibility scan
+        run: |
+          cargo xtask compat-scan --sweep --fetch --baseline
+          if ($LASTEXITCODE -ne 0) { throw "an app gained a compatibility gap (see the step's output and out/compat-scan)" }
+
+      - name: Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compat-scan
+          path: out/compat-scan
+          if-no-files-found: ignore

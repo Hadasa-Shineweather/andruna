@@ -177,6 +177,7 @@ impl InputServices {
         let inherit = theirs.inheritable_handle()?;
         drop(theirs);
         let mut cmd = Command::new(&cfg.elf_runner);
+        crate::sys::no_console_window(&mut cmd);
         cmd.arg("run");
         for d in &cfg.lib_dirs {
             cmd.arg("-L").arg(d);

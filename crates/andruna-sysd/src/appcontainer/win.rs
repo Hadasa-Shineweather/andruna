@@ -34,8 +34,8 @@ use windows::Win32::Security::{
 };
 use windows::Win32::Storage::FileSystem::CreateDirectoryW;
 use windows::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
-    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
+    CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, OpenProcessToken,
     PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
@@ -608,8 +608,11 @@ pub fn spawn(s: &Spawn<'_>) -> io::Result<Spawned> {
             si.StartupInfo.hStdOutput = raw(&stdio[1]);
             si.StartupInfo.hStdError = raw(&stdio[2]);
             si.lpAttributeList = attrs;
+            // CREATE_NO_WINDOW: andruna-app is a console program and sysd
+            // has none, so without it every app would open a console
+            // window, and closing that window ends the app.
             let mut flags: PROCESS_CREATION_FLAGS =
-                EXTENDED_STARTUPINFO_PRESENT | CREATE_NEW_PROCESS_GROUP;
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
             if s.suspended {
                 flags |= CREATE_SUSPENDED;
             }

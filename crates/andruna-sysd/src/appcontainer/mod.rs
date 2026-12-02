@@ -295,6 +295,62 @@ pub fn set_descriptor(path: &Path, sddl: &str) -> Result<(), SandboxError> {
     })
 }
 
+/// Version of the directory layout [`prepare_for_start`] makes; kept in
+/// `app\<package>\dirs-layout` (read-only to the app). A package whose
+/// directories were made by an older sysd, or changed since, is
+/// re-secured once.
+const DIRS_LAYOUT: &str = "2";
+
+/// Before every start: makes sure the package's data directory has its
+/// security descriptor (re-applied, with its contents, once per layout
+/// version) and creates the guest directories `guest_dirs` in it
+/// (`/`-separated, relative to the data directory) as sysd, so they carry
+/// the package's access. The app process never has to create a directory
+/// that an older layout lacked: a data directory from an earlier version,
+/// or one whose access was changed, made the container's own
+/// `create_dir_all` fail with "Access is denied".
+pub fn prepare_for_start(
+    layout: &Layout,
+    sb: &Sandbox,
+    guest_dirs: &[String],
+) -> Result<(), SandboxError> {
+    let marker = app_dir(layout, &sb.package).join("dirs-layout");
+    let current = std::fs::read_to_string(&marker).ok();
+    if current.as_deref() != Some(DIRS_LAYOUT) {
+        let started = std::time::Instant::now();
+        // The data directory only: the APK directory also carries the
+        // system server's grant ([`grant_system`]), which re-securing it
+        // here would drop.
+        let user = win::current_user_sid().map_err(SandboxError::Identity)?;
+        ensure_dir(
+            &data_dir(layout, &sb.package),
+            &data_dir_sddl(&user, &sb.sid),
+        )?;
+        std::fs::write(&marker, DIRS_LAYOUT).map_err(|e| SandboxError::Access {
+            path: marker.clone(),
+            source: e,
+        })?;
+        crate::info!(
+            "appcontainer_dirs_upgraded",
+            package = sb.package,
+            from = current.as_deref().unwrap_or("-"),
+            to = DIRS_LAYOUT,
+            ms = format!("{:.1}", started.elapsed().as_secs_f64() * 1000.0)
+        );
+    }
+    let data = data_dir(layout, &sb.package);
+    for d in guest_dirs {
+        if d.split('/').any(|c| c.is_empty() || c == "." || c == "..") {
+            return Err(SandboxError::InvalidPackage(format!(
+                "invalid guest directory `{d}`"
+            )));
+        }
+        let path = d.split('/').fold(data.clone(), |p, c| p.join(c));
+        std::fs::create_dir_all(&path).map_err(|e| SandboxError::Access { path, source: e })?;
+    }
+    Ok(())
+}
+
 /// Creates (or re-secures) the package's data and APK directories. Applied
 /// to existing directories, the new entries propagate to their contents.
 pub fn prepare_dirs(layout: &Layout, sb: &Sandbox) -> Result<(), SandboxError> {

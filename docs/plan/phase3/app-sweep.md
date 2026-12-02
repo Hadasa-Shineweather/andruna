@@ -143,6 +143,21 @@ The guest farm provides the ART root and boot image (stages `art`,
 APKs by the hash of apps.toml, runs the install and start stages, writes
 the table to the job summary and uploads results, logs and sysd's log.
 
+## The static scan
+
+`cargo xtask compat-scan` (crates/andruna-compat) reads an APK without
+running it: every framework class, method and field its dex code references,
+resolved against the staged boot class path and judged against the SDK's
+public API (`platforms/android-36/android.jar`); its native libraries for
+the ABI Andruna loads against the guest's libraries; its `uses-feature` and
+`uses-library`; the system services its code asks for by name. It writes
+`out/compat-scan/compat-scan.md` with the gaps ranked by how many apps hit
+each. `--sweep` scans the pinned apps of both lists; with `--baseline` it
+fails when an app gains a gap that `tests/app-sweep/compat-baseline.json`
+does not list (CI: `.github/workflows/compat-scan.yml`). A change that
+closes gaps rewrites the baseline with `--write-baseline`. The scan cannot
+see reflection, names registered from JNI or behavior at run time.
+
 ## First results (2026-11-29, x64)
 
 Both runs on main's runtime at commit a665153 (main 3be0136 plus this
