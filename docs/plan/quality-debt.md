@@ -99,6 +99,24 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   apps targeting API 34+ counts as granted when sysd granted it at
   install; there is no "Alarms and reminders" switch. Proper: a per-app
   switch in the manager. (ADR 0105)
+- **Child surface layer properties** - the view natives show a layer's
+  position, scale (rotation and skew dropped), crop, alpha, visibility and
+  z order; color layers (a SurfaceView's background), corner radius, blur
+  and stretch are dropped, and an opaque surface's alpha below 1 also
+  fades its black backing. Transactions apply when applied, not with the
+  frame they were merged into. Proper: a compositor-side layer tree with
+  color and effect visuals, transactions applied at the frame's present.
+  (p3-surfaceview, ADR 0120)
+- **CPU drawing into windows** - Surface.lockCanvas posts the whole buffer
+  (an upload of width x height x 4 bytes per frame, rows reversed) on a
+  Direct3D 11 device per window, whatever the dirty rectangle. Proper:
+  upload the dirty rectangle into a persistent texture and copy it into
+  the back buffer, on a shared device. (p3-surfaceview, ADR 0120)
+- **TextureView** - android.graphics.SurfaceTexture's natives are not
+  built (an app using a TextureView throws UnsatisfiedLinkError);
+  `eglCreateWindowSurface` on a SurfaceTexture fails. Proper: the
+  SurfaceTexture JNI on libgui's BufferQueue and GLConsumer, a Surface over
+  its producer, HWUI's texture layer. (p3-surfaceview, ADR 0120)
 
 ## Performance
 

@@ -5,11 +5,17 @@ key is not kept). The APK is committed so the window activity test
 (crates/andruna-sysd/tests/window_activity.rs) needs no SDK; rerun this script
 only to change the app.
 
-Three APKs from the same source: window.apk (org.andruna.window, relaunched
+APKs from the same source: window.apk (org.andruna.window, relaunched
 on a size change) and window_cc.apk (org.andruna.window.cc, whose manifest
-declares the size and layout configChanges: onConfigurationChanged), and
+declares the size and layout configChanges: onConfigurationChanged),
 window_dialog.apk (org.andruna.window.dialog, which shows an AlertDialog
-over the activity after its first draw).
+over the activity after its first draw), window_software.apk
+(org.andruna.window.software: the activity in a window drawn on the CPU),
+window_surfaces.apk (org.andruna.window.surfaces: SurfacesActivity, a
+SurfaceView drawn with lockCanvas and a software layer), window_gl.apk
+(org.andruna.window.gl: the same with a GLSurfaceView) and
+window_texture.apk (org.andruna.window.texture: the same with a
+TextureView).
 
 usage: python tests/window-activity/build.py
        (needs ANDROID_HOME or %LOCALAPPDATA%\\Android\\Sdk with build-tools
@@ -46,7 +52,11 @@ def run(*args):
 def main():
     for manifest, apk in (("AndroidManifest.xml", "window.apk"),
                           ("AndroidManifest-configchanges.xml", "window_cc.apk"),
-                          ("AndroidManifest-dialog.xml", "window_dialog.apk")):
+                          ("AndroidManifest-dialog.xml", "window_dialog.apk"),
+                          ("AndroidManifest-software.xml", "window_software.apk"),
+                          ("AndroidManifest-surfaces.xml", "window_surfaces.apk"),
+                          ("AndroidManifest-gl.xml", "window_gl.apk"),
+                          ("AndroidManifest-texture.xml", "window_texture.apk")):
         build(os.path.join(SRC, manifest), os.path.join(HERE, apk))
 
 

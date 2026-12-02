@@ -1,0 +1,73 @@
+libgui: tell Andruna's view natives about applied transactions.
+
+Under ANDRUNA, Andruna's view natives (aosp/guest/view,
+docs/decisions/0120) keep the layer tree of the process from the
+transactions applied in it and show child surfaces where it places them.
+Transactions are applied by the framework's natives and by HWUI's render
+thread (a SurfaceView's position, merged into the window's next frame),
+which calls Transaction::apply directly. andruna_libgui_transaction_hooks
+sets functions called when a transaction is applied (before its state is
+dropped, patch 0003), merged into another and cleared.
+--- a/libs/gui/SurfaceComposerClient.cpp
++++ b/libs/gui/SurfaceComposerClient.cpp
+@@ -62,6 +62,8 @@
+ #include <gui/LayerState.h>
+ #include <gui/Surface.h>
+ #include <gui/SurfaceComposerClient.h>
++
++#include <atomic>
+ #include <gui/WindowInfo.h>
+ #include <gui/view/Surface.h>
+ #include <private/gui/ParcelUtils.h>
+@@ -81,6 +83,23 @@
+ 
+ namespace android {
+ 
++#if defined(ANDRUNA)
++// Andruna: Andruna's view natives (aosp/guest/view, docs/decisions/0120)
++// keep the process's layer tree from the transactions applied in it; these
++// hooks tell them when a transaction is applied, merged into another or
++// cleared, whoever does it (the framework's natives, HWUI's render thread).
++static std::atomic<void (*)(void*)> gAndrunaApplied{nullptr};
++static std::atomic<void (*)(void*, void*)> gAndrunaMerged{nullptr};
++static std::atomic<void (*)(void*)> gAndrunaCleared{nullptr};
++
++extern "C" __attribute__((visibility("default"))) void andruna_libgui_transaction_hooks(
++        void (*applied)(void*), void (*merged)(void*, void*), void (*cleared)(void*)) {
++    gAndrunaApplied = applied;
++    gAndrunaMerged = merged;
++    gAndrunaCleared = cleared;
++}
++#endif
++
+ using aidl::android::hardware::graphics::common::DisplayDecorationSupport;
+ using gui::FocusRequest;
+ using gui::IRegionSamplingListener;
+@@ -1021,6 +1040,9 @@
+ }
+ 
+ SurfaceComposerClient::Transaction& SurfaceComposerClient::Transaction::merge(Transaction&& other) {
++#if defined(ANDRUNA)
++    if (auto hook = gAndrunaMerged.load()) hook(this, &other);
++#endif
+     for (const auto& [listener, callbackInfo] : other.mListenerCallbacks) {
+         auto& [callbackIds, surfaceControls] = callbackInfo;
+         mListenerCallbacks[listener].callbackIds.insert(std::make_move_iterator(
+@@ -1062,6 +1084,9 @@
+ }
+ 
+ void SurfaceComposerClient::Transaction::clear() {
++#if defined(ANDRUNA)
++    if (auto hook = gAndrunaCleared.load()) hook(this);
++#endif
+     mState.clear();
+     mState.mId = generateId();
+     mListenerCallbacks.clear();
+@@ -1196,6 +1221,7 @@
+     // completion callbacks are not called.
+     (void)synchronous;
+     (void)oneWay;
++    if (auto hook = gAndrunaApplied.load()) hook(this);
+     clear();
+     return NO_ERROR;
+ #endif

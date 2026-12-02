@@ -95,6 +95,13 @@ extern "C" int __andruna_child_remove(uint64_t surface) __attribute__((weak));
 // andruna-gles' resolver (the guest GLES stubs bind through it): the CPU
 // buffers of windows (andruna_window_lock, andruna_window_unlock_and_post).
 extern "C" void* __andruna_gles_resolve(const char* name) __attribute__((weak));
+// opengl_register.cpp
+int andruna_opengl_register(JNIEnv* env);
+// libgui under ANDRUNA (patches/frameworks/native/0006): called when any
+// transaction of the process is applied, merged or cleared.
+extern "C" void andruna_libgui_transaction_hooks(void (*applied)(void*),
+                                                 void (*merged)(void*, void*),
+                                                 void (*cleared)(void*)) __attribute__((weak));
 
 #undef LOG_TAG
 #define LOG_TAG "AndrunaView"
@@ -429,6 +436,11 @@ void flushLocked() {
             if (subZ >= 0) subZ++;
             AndrunaChildGeometry g = geometryLocked(*l, subZ);
             if (!l->sent || !sameGeometry(g, l->last)) {
+                if (!l->sent || (g.flags ^ l->last.flags) & kChildVisible) {
+                    ALOGI("child surface %llu: %s at %d,%d %ux%u z %d", (unsigned long long)g.surface,
+                          (g.flags & kChildVisible) ? "shown" : "hidden", g.x, g.y, g.width,
+                          g.height, g.subZ);
+                }
                 __andruna_child_place(&g);
                 l->last = g;
                 l->sent = true;
@@ -889,6 +901,11 @@ jlong SurfaceControl_create(JNIEnv* env, jclass, jobject /*session*/, jstring jn
                 id = 0;
             }
             layer.surface = id;
+            ALOGI("%s: child surface %llu of surface %llu, %dx%d", name.c_str(),
+                  (unsigned long long)id, (unsigned long long)root, w, h);
+        } else if (layer.buffer) {
+            ALOGI("%s: no child surface (root %llu, host function %s)", name.c_str(),
+                  (unsigned long long)root, __andruna_child_surface != nullptr ? "yes" : "no");
         }
     }
     // A layer without a compositor surface (0) has no buffers: a Surface
@@ -1518,6 +1535,21 @@ ANDRUNA_VIEW_EXPORT int andruna_view_register(JNIEnv* env) {
         ALOGE("Surface or SurfaceControl.Transaction cannot be initialized");
         return -1;
     }
+    // Transactions applied anywhere in the process (HWUI's render thread
+    // applies the ones merged into a frame) reach the layer tree.
+    if (andruna_libgui_transaction_hooks != nullptr) {
+        andruna_libgui_transaction_hooks(
+                [](void* t) { applyOps(static_cast<Transaction*>(t)); },
+                [](void* into, void* from) {
+                    mergeOps(static_cast<Transaction*>(into), static_cast<Transaction*>(from));
+                },
+                [](void* t) { dropOps(static_cast<Transaction*>(t)); });
+    } else {
+        ALOGW("libgui has no transaction hooks: transactions HWUI applies are not seen");
+    }
+    // GL for Java code (GLSurfaceView, EGL14, GLES20): a class that cannot
+    // be registered is logged and left out.
+    andruna_opengl_register(env);
     return 0;
 }
 

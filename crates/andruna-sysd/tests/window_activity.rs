@@ -48,6 +48,17 @@ const BACKGROUND: (u8, u8, u8) = (0x00, 0x89, 0x7B);
 const INSET_STRIP: (u8, u8, u8) = (0xFF, 0xC1, 0x07);
 /// MainActivity.BACKGROUND_CONFIGURED: set by onConfigurationChanged.
 const BACKGROUND_CONFIGURED: (u8, u8, u8) = (0x00, 0x69, 0x5C);
+const PACKAGE_SOFTWARE: &str = "org.andruna.window.software";
+const PACKAGE_SURFACES: &str = "org.andruna.window.surfaces";
+const PACKAGE_GL: &str = "org.andruna.window.gl";
+/// SurfacesActivity's colors: the GLSurfaceView's clear color, the
+/// lockCanvas SurfaceView's, and the software layer (white at half alpha
+/// over the background).
+const GL_COLOR: (u8, u8, u8) = (0xE9, 0x1E, 0x63);
+const CPU_COLOR: (u8, u8, u8) = (0x3F, 0x51, 0xB5);
+const LAYER_BLEND: (u8, u8, u8) = (0x80, 0xC4, 0xBD);
+#[allow(dead_code)]
+const TEXTURE_COLOR: (u8, u8, u8) = (0xFF, 0x98, 0x00);
 
 fn framework_missing(what: &str) -> bool {
     if std::env::var_os("ANDRUNA_REQUIRE_FRAMEWORK").is_some() {
@@ -613,7 +624,137 @@ fn an_activity_draws_into_its_task_window() {
         ms(t_escape.elapsed())
     );
 
+    // A window drawn on the CPU (ADR 0120): hardware acceleration off, so
+    // ViewRootImpl draws through Surface.lockCanvas into the window's CPU
+    // buffer, which andruna-gles presents.
+    let t_software = Instant::now();
+    let (window_software, shot) = start_and_wait(
+        &supervisor,
+        &store,
+        "window_software.apk",
+        PACKAGE_SOFTWARE,
+        &root,
+        |shot| drawn_at_size(shot, BACKGROUND),
+    );
+    write_png(&root.join("software.png"), &shot);
+    println!(
+        "window activity software: start to the CPU-drawn window on screen {:.1} ms",
+        ms(t_software.elapsed())
+    );
+    let _ = window_software;
+
+    // Surfaces beside the window's (ADR 0120): a GLSurfaceView and a
+    // SurfaceView drawn with lockCanvas get child surfaces below the
+    // window's, seen through the holes HWUI punches; a view with a
+    // software layer at half alpha is blended by HWUI.
+    let t_surfaces = Instant::now();
+    let (_, shot) = start_and_wait(
+        &supervisor,
+        &store,
+        "window_surfaces.apk",
+        PACKAGE_SURFACES,
+        &root,
+        |shot| surfaces_shown(shot, caption, false, false).is_ok(),
+    );
+    write_png(&root.join("surfaces.png"), &shot);
+    println!(
+        "window activity surfaces: start to the lockCanvas SurfaceView and the software layer on screen {:.1} ms",
+        ms(t_surfaces.elapsed())
+    );
+
+    // A GLSurfaceView (ADR 0120): the framework's OpenGL natives on
+    // andruna-gles, rendering into its child surface below the window.
+    let t_gl = Instant::now();
+    let (_, shot) = start_and_wait(
+        &supervisor,
+        &store,
+        "window_gl.apk",
+        PACKAGE_GL,
+        &root,
+        |shot| surfaces_shown(shot, caption, true, false).is_ok(),
+    );
+    write_png(&root.join("gl.png"), &shot);
+    println!(
+        "window activity gl: start to the GLSurfaceView's frame on screen {:.1} ms",
+        ms(t_gl.elapsed())
+    );
+
     supervisor.shutdown();
     drop(_inputd);
     drop(sm);
+}
+
+/// Installs and starts a test APK and waits until its window's screenshot
+/// passes `shown` (writing the last one and failing after a minute).
+fn start_and_wait(
+    supervisor: &Arc<Supervisor>,
+    store: &andruna_pkg::store::Store,
+    apk: &str,
+    package: &str,
+    root: &Path,
+    shown: impl Fn(&Image) -> bool,
+) -> (andruna_compositor::compositor::WindowId, Image) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(r"..\..\tests\window-activity")
+        .join(apk);
+    let report = store.install(&[path]).expect("install");
+    assert_eq!(report.record.package, package);
+    supervisor.start(package).expect("start");
+    let window = supervisor
+        .windows()
+        .window_of(package)
+        .expect("a task window for the package");
+    supervisor
+        .wait_resumed(package, Duration::from_secs(120))
+        .expect("resumed");
+    supervisor
+        .windows()
+        .first_frame(window, Duration::from_secs(60))
+        .expect("the first frame");
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        let shot = supervisor.windows().screenshot(window).expect("screenshot");
+        if shown(&shot) {
+            return (window, shot);
+        }
+        if Instant::now() >= end {
+            let last = root.join(format!("{package}_failed.png"));
+            write_png(&last, &shot);
+            panic!("{package}: not shown as expected ({})", last.display());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// SurfacesActivity's picture: below the caption, a strip with the
+/// software layer (a quarter of the content), then the columns: with `gl`
+/// the GLSurfaceView's color, the lockCanvas SurfaceView's, and with
+/// `texture` the TextureView's. Each color is looked for in the middle of
+/// its column.
+fn surfaces_shown(img: &Image, caption: u32, gl: bool, texture: bool) -> Result<(), String> {
+    let (w, h) = (img.width, img.height);
+    let content = h.saturating_sub(caption);
+    let strip_y = caption + content / 8;
+    let columns_y = caption + content * 5 / 8;
+    let mut want = vec![(w / 2, strip_y, LAYER_BLEND, "software layer")];
+    let mut columns = vec![];
+    if gl {
+        columns.push((GL_COLOR, "GLSurfaceView"));
+    }
+    columns.push((CPU_COLOR, "lockCanvas SurfaceView"));
+    if texture {
+        columns.push((TEXTURE_COLOR, "TextureView"));
+    }
+    let n = columns.len() as u32;
+    for (i, (c, what)) in columns.into_iter().enumerate() {
+        let x = w * (2 * i as u32 + 1) / (2 * n);
+        want.push((x, columns_y, c, what));
+    }
+    for (x, y, c, what) in want {
+        let got = rgb(img, x, y);
+        if !near(got, c, 12) {
+            return Err(format!("{what} at ({x}, {y}): {got:?}, want {c:?}"));
+        }
+    }
+    Ok(())
 }
