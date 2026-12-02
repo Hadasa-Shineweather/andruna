@@ -146,8 +146,11 @@ public class MainActivity extends Activity {
                 report("cookie " + cm.getCookie("https://example.invalid/page"));
                 report("all-done");
                 // Keys typed into the page go to its focused field.
-                mWeb.evaluateJavascript("document.getElementById('field').focus(); "
-                        + "document.activeElement.id", v -> report("focused " + v));
+                mWeb.evaluateJavascript("var f = document.getElementById('field'); f.focus(); "
+                        + "var r = f.getBoundingClientRect(); "
+                        + "document.activeElement.id + ' ' + Math.round((r.left + r.width / 2) "
+                        + "* devicePixelRatio) + ' ' + Math.round((r.top + r.height / 2) "
+                        + "* devicePixelRatio)", v -> report("focused " + v));
             });
         }
     }

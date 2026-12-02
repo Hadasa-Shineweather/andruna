@@ -324,17 +324,32 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
     assert_eq!(r.wait("cookie ", t), "flavor=mint");
     r.wait("all-done", t);
 
-    // Keys: characters reach the page's focused field through WebView2's
-    // own window (a child of the task window, in the app's process).
-    assert_eq!(r.wait("focused ", t), "\"field\"");
+    // Input: a click on the page's field and keys typed into it reach the
+    // page through WebView2's own window (a child of the task window, in
+    // the app's process). Real input needs the window in the foreground
+    // (an interactive desktop); otherwise the step reports itself skipped.
+    let focused = r.wait("focused ", t);
+    let f: Vec<&str> = focused.trim_matches('"').split(' ').collect();
+    assert_eq!(f[0], "field", "{focused}");
     let hwnd = win::Hwnd(supervisor.windows().native_window(window).expect("hwnd"));
     let widget = win::find_descendant(hwnd, "Chrome_RenderWidgetHostHWND")
         .expect("the WebView's window is a child of the task window");
-    const WM_CHAR: u32 = 0x102;
-    for c in "hi".chars() {
-        andruna_compositor::sys::inject::post(win::Hwnd(widget), WM_CHAR, c as usize, 1).unwrap();
+    let foreground = supervisor.windows().focus_package(PACKAGE) == Some(true);
+    if foreground {
+        use andruna_compositor::sys::inject;
+        let origin = win::window_rect(win::Hwnd(widget));
+        let (x, y): (i32, i32) = (f[1].parse().unwrap(), f[2].parse().unwrap());
+        inject::mouse_click(origin.left + x, origin.top + y).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        for scan in [0x23u16, 0x17] {
+            inject::key(scan, true).unwrap();
+            inject::key(scan, false).unwrap();
+        }
+        assert_eq!(r.wait("js-done typed hi", t), "");
+        eprintln!("input: a click and two keys reached the page");
+    } else {
+        eprintln!("input: skipped (the task window cannot take the foreground here)");
     }
-    assert_eq!(r.wait("js-done typed hi", t), "");
 
     // A larger window: the WebView follows its new frame.
     let before = win::window_rect(hwnd);

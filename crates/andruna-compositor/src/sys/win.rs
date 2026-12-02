@@ -797,3 +797,19 @@ pub fn find_descendant(parent: Hwnd, class: &str) -> Option<isize> {
     }
     (f.found != 0).then_some(f.found)
 }
+
+/// The window with the keyboard focus in the thread that owns `h`, when
+/// it has one (tests: where an app's WebView takes keys).
+pub fn thread_focus(h: Hwnd) -> Option<isize> {
+    // SAFETY: queries with a window handle and an initialized struct of
+    // the size given.
+    unsafe {
+        let tid = GetWindowThreadProcessId(h.raw(), None);
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        GetGUIThreadInfo(tid, &mut info).ok()?;
+        (!info.hwndFocus.is_invalid()).then_some(info.hwndFocus.0 as isize)
+    }
+}
