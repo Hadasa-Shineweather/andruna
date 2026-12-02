@@ -300,12 +300,13 @@ final class Settings extends WebSettings {
     }
 
     @Override
-    public void setSupportMultipleWindows(boolean support) {
+    public synchronized void setSupportMultipleWindows(boolean support) {
         mMultipleWindows = support;
+        changed();
     }
 
     @Override
-    public boolean supportMultipleWindows() {
+    public synchronized boolean supportMultipleWindows() {
         return mMultipleWindows;
     }
 
