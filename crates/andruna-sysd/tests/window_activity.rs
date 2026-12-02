@@ -609,7 +609,7 @@ fn an_activity_draws_into_its_task_window() {
         let resizer = s.spawn(move || {
             let mut i = 0u32;
             while stop.load(std::sync::atomic::Ordering::Relaxed) || i % 2 == 1 {
-                let (w, h) = if i % 2 == 0 {
+                let (w, h) = if i.is_multiple_of(2) {
                     (base.width * 7 / 8, base.height * 7 / 8)
                 } else {
                     (base.width, base.height)

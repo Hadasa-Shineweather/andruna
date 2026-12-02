@@ -40,6 +40,7 @@ pub mod input;
 pub mod keystore;
 pub mod l10n;
 pub mod log;
+pub mod media;
 pub mod packages;
 pub mod permissions;
 pub mod pkg;
@@ -49,6 +50,7 @@ pub mod runtime;
 pub mod server;
 pub mod supervisor;
 mod sys;
+pub mod wifi;
 pub mod wm;
 
 use std::path::PathBuf;

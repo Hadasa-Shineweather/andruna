@@ -36,7 +36,7 @@ def parse(path):
         text = f.read()
     lines = [ln for ln in text.splitlines() if not ln.lstrip().startswith("#")]
     text = "\n".join(lines)
-    m = re.search(r'^\s*package:\s*"([^"]+)"', text, re.M)
+    m = re.search(r'^\s*package\s*:\s*"([^"]+)"', text, re.M)
     if not m:
         if not text.strip():
             return None, []  # an empty declaration file
@@ -45,7 +45,7 @@ def parse(path):
     for block in re.finditer(r"\bflag\s*\{", text):
         end = _block_end(text, block.end() - 1)
         body = text[block.end():end]
-        nm = re.search(r'^\s*name:\s*"([^"]+)"', body, re.M)
+        nm = re.search(r'^\s*name\s*:\s*"([^"]+)"', body, re.M)
         if not nm:
             raise SystemExit(f"{path}: flag without name")
         flags.append({"name": nm.group(1)})

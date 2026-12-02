@@ -102,6 +102,17 @@ stage:
   EGL at 1008 ms. Install of `native.apk` (21 KB, three libraries
   extracted) 55 to 270 ms.
 
+### The native sweep after the blockers (2026-12-02)
+
+`cargo xtask app-sweep --native --stage window` on p5-bluetooth (farm
+outputs of run 46824048037): all five apps reach their first frame and
+survive. RetroArch and GLXY open their libraries through their class
+loaders; Sipdroid, KeePassDX and Port Authority do not reach theirs in the
+sweep. What it took: the `power` service (ADR 0123), the Java EGL and
+GLES bindings (graphics), the Wi-Fi classes and `wifi` service (ADR 0124),
+Bluetooth's classes without an adapter (ADR 0131) and SQLite's file locks
+(lx).
+
 ### The native sweep with the namespaces
 
 `cargo xtask app-sweep --native --stage window` (art of run 46784099889,
@@ -146,13 +157,14 @@ each app before its libraries matter, none of it native code:
 
 ## Not done
 
-- Public libraries not shipped: libmediandk, libjnigraphics,
-  libvulkan, libsync, libamidi, libcamera2ndk, libneuralnetworks (an app
-  that needs one fails to load with "library not found").
-- libandroid: AChoreographer, ASurfaceControl, ASurfaceTexture,
-  AStorageManager, AObb, AThermal, APerformanceHint, ASharedMemory, AFont,
-  AActivityManager and APermissionManager are absent; the NDK sensor
-  manager has no sensors.
+- Public libraries not shipped: libmediandk, libvulkan, libsync,
+  libamidi, libcamera2ndk, libneuralnetworks (an app that needs one fails
+  to load with "library not found"). libjnigraphics came with ADR 0121.
+- libandroid: AStorageManager, AObb, AThermal, APerformanceHint,
+  ASharedMemory, AFont, AActivityManager and APermissionManager are
+  absent; the NDK sensor manager has no sensors. AChoreographer,
+  ASurfaceTexture, ASurfaceControl and ASurfaceTransaction came with ADR
+  0121.
 - The class loader's `uses-native-library` libraries are not linked;
   ClassLoaderFactory still reports no namespace (the namespace is made on
   the class loader's first library).

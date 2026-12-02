@@ -13,6 +13,7 @@
 //! display <width> <height> <dpi> <refresh Hz>         the PC's primary monitor
 //! network <none|local|internet> <metered|unmetered> <roaming|home> <wifi|ethernet|other|->
 //! power <ac|battery|unknown> <percent|-> <saver|normal>   the PC's power state (ADR 0123)
+//! wifi <absent|disconnected|connected> <ipv4|->     the PC's Wi-Fi adapter (ADR 0124)
 //! package <name> <uid> <permission,...|->             a package and its granted permissions
 //! launch <seq> <package> <uid> <activity|->           before the app's process starts
 //! broker <handle>                                     the broker channel's end (ADR 0073, ADR 0089)
@@ -203,6 +204,9 @@ pub enum Reply {
         package: String,
         activity: String,
     },
+    /// What a package's media session shows in Windows' media controls
+    /// (ADR 0133).
+    Media(MediaUpdate),
     /// The services forgot `package` (`package-reset`): what each kind
     /// held, as `kind=count` words.
     PackageReset {
@@ -416,6 +420,41 @@ fn parse_activity<'a>(w: &mut impl Iterator<Item = &'a str>) -> Option<ActivityS
 }
 
 /// Parses one output line; `None` for ordinary output and malformed replies.
+/// A package's media session for Windows' media transport controls (ADR
+/// 0133), from the system server's `media-session`, `media-art` and
+/// `media-session-end` lines.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MediaUpdate {
+    Session {
+        package: String,
+        /// PlaybackState's state (`STATE_PLAYING` is 3).
+        state: i32,
+        position_ms: u64,
+        speed: f32,
+        duration_ms: u64,
+        /// PlaybackState's action bits.
+        actions: u64,
+        title: String,
+        artist: String,
+        album: String,
+    },
+    /// The session's artwork as a PNG, or none.
+    Art {
+        package: String,
+        png: Option<Vec<u8>>,
+    },
+    End {
+        package: String,
+    },
+}
+
+fn media_text(w: &str) -> Option<String> {
+    if w == "-" {
+        return Some(String::new());
+    }
+    String::from_utf8(unbase64(w)?).ok()
+}
+
 pub fn parse_reply(line: &str) -> Option<Reply> {
     let rest = line.strip_prefix(REPLY_PREFIX)?;
     let mut w = rest.split(' ');
@@ -542,6 +581,47 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             spec: parse_activity(&mut w)?,
         },
         "notify" => Reply::Notify(parse_notify(&mut w)?),
+        "media-session" => {
+            let package = w.next()?;
+            if !andruna_ipc::is_valid_package_name(package) {
+                return None;
+            }
+            Reply::Media(MediaUpdate::Session {
+                package: package.to_string(),
+                state: w.next()?.parse().ok()?,
+                position_ms: w.next()?.parse().ok()?,
+                speed: w.next()?.parse().ok()?,
+                duration_ms: w.next()?.parse().ok()?,
+                actions: w.next()?.parse().ok()?,
+                title: media_text(w.next()?)?,
+                artist: media_text(w.next()?)?,
+                album: media_text(w.next()?)?,
+            })
+        }
+        "media-art" => {
+            let package = w.next()?;
+            if !andruna_ipc::is_valid_package_name(package) {
+                return None;
+            }
+            let b64 = w.next()?;
+            Reply::Media(MediaUpdate::Art {
+                package: package.to_string(),
+                png: if b64 == "-" {
+                    None
+                } else {
+                    Some(unbase64(b64)?)
+                },
+            })
+        }
+        "media-session-end" => {
+            let package = w.next()?;
+            if !andruna_ipc::is_valid_package_name(package) {
+                return None;
+            }
+            Reply::Media(MediaUpdate::End {
+                package: package.to_string(),
+            })
+        }
         "unnotify" => {
             let package = w.next()?;
             if !andruna_ipc::is_valid_package_name(package) {
@@ -760,6 +840,8 @@ pub type ActivityHandler = Box<dyn Fn(&str, ActivitySpec) -> Option<WindowLayout
 /// Receives the system server's notification events (ADR 0096): sysd
 /// publishes them to its event stream, which the manager shows.
 pub type NotificationHandler = Box<dyn Fn(andruna_ipc::EventKind) + Send + Sync>;
+/// Takes what the packages' media sessions show (ADR 0133).
+pub type MediaHandler = Box<dyn Fn(MediaUpdate) + Send + Sync>;
 
 /// Receives the system server's text toasts (package, text, duration in
 /// ms): shown as Android's toast bubble over the app's window (ADR 0096).
@@ -807,6 +889,7 @@ pub struct SystemServer {
     on_activity: Mutex<Option<ActivityHandler>>,
     /// Notifications go here (the event stream).
     on_notification: Mutex<Option<NotificationHandler>>,
+    on_media: Mutex<Option<MediaHandler>>,
     /// Text toasts go here (the window manager's toast bubble).
     on_toast: Mutex<Option<ToastHandler>>,
     /// Activity starts go here (the supervisor).
@@ -825,6 +908,7 @@ impl SystemServer {
             requests: Mutex::new(None),
             on_activity: Mutex::new(None),
             on_notification: Mutex::new(None),
+            on_media: Mutex::new(None),
             on_toast: Mutex::new(None),
             on_start: Mutex::new(None),
             awake: crate::power::Awake::start(),
@@ -850,6 +934,9 @@ impl SystemServer {
             saver = p.saver
         );
         s.send(&crate::power::line(&p))?;
+        let wifi = crate::wifi::state();
+        crate::info!("wifi", link = format!("{:?}", wifi.link).to_lowercase());
+        s.send(&crate::wifi::line(&wifi))?;
         Ok(s)
     }
 
@@ -1015,6 +1102,17 @@ impl SystemServer {
             Reply::Failed { package, reason } => {
                 crate::warn!("launch_failed", package = package, reason = reason);
                 s.failed.insert(package, reason);
+            }
+            Reply::Media(m) => {
+                drop(s);
+                if let Some(h) = self
+                    .on_media
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                {
+                    h(m);
+                }
             }
             Reply::Notify(n) => {
                 drop(s);
@@ -1185,6 +1283,20 @@ impl SystemServer {
     /// Where the system server's text toasts go.
     pub fn set_toast_handler(&self, h: ToastHandler) {
         *self.on_toast.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
+    }
+
+    /// Where the packages' media sessions go (Windows' media controls).
+    pub fn set_media_handler(&self, h: MediaHandler) {
+        *self.on_media.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
+    }
+
+    /// A Windows media button for `package`'s shown session, as the
+    /// Android key code (`KEYCODE_MEDIA_PLAY` and the like).
+    pub fn media_button(&self, package: &str, key_code: i32) -> io::Result<()> {
+        if !andruna_ipc::is_valid_package_name(package) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "package name"));
+        }
+        self.send(&format!("media-button {package} {key_code}\n"))
     }
 
     /// Where the system server's notifications go.
@@ -1394,8 +1506,8 @@ mod tests {
     use super::*;
 
     /// The lines the system server gets at its start: andruna-system,
-    /// display, network, power.
-    const START_LINES: usize = 4;
+    /// display, network, power, wifi.
+    const START_LINES: usize = 5;
     use std::sync::Arc;
 
     #[test]

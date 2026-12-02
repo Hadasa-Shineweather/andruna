@@ -30,26 +30,42 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   input, looper, asset, configuration and trace functions and Andruna's
   window conversions; AChoreographer and ASurfaceTexture are
   libnativedisplay's exports found through it (p5-native-graphics, ADR
-  0121); ASurfaceControl, AStorageManager, AObb, AThermal,
-  APerformanceHint, ASharedMemory, AFont, AActivityManager and
-  APermissionManager are absent (an app that needs one fails to load).
-  libandroid.so needs libnativewindow.so and libnativedisplay.so through
-  link-only placeholders instead of holding them. Proper: build the rest
-  of libandroid on the hwui stage's libraries (one stage with the
+  0121); AStorageManager, AObb, AThermal, APerformanceHint,
+  ASharedMemory, AFont, AActivityManager and APermissionManager are absent
+  (an app that needs one fails to load). libandroid.so needs
+  libnativewindow.so and libnativedisplay.so through link-only
+  placeholders instead of holding them. Proper: build the rest of
+  libandroid on the hwui stage's libraries (one stage with the
   framework's natives), libnativewindow and libnativedisplay folded in as
-  on Android; ASurfaceControl on the child surfaces of ADR 0120 with
-  AHardwareBuffer frames. (p5-native-libs, ADR 0113)
+  on Android. (p5-native-libs, ADR 0113)
+- **ASurfaceControl and AImageDecoder in libandruna_view.so** - both are
+  implemented in the hwui stage's libandruna_view.so (the stage with
+  libgui's, HWUI's and Skia's headers) and libandroid.so and
+  libjnigraphics.so forward each function there by name
+  (aosp/guest/jni/view_forward.h); the decoder's asset stream calls
+  libandroid's AAsset_* the same way back (asset_forward.cpp). Proper:
+  libandroid and libjnigraphics built in one stage with the graphics
+  libraries (needs build_guest.py's HWUI_LIBRARIES, in the sysroot stage's
+  key, so it waits for the next change there). (p5-surface-control, ADR
+  0121)
+- **ASurfaceTransaction buffers through the CPU** - `setBuffer` copies the
+  AHardwareBuffer into the child surface's window with ANativeWindow_lock
+  when the transaction is applied (one copy per frame, RGBA_8888,
+  RGBX_8888 and RGB_565 only); color layers, buffer transforms and HDR
+  metadata are not shown. Proper: the compositor shows the buffer's
+  Direct3D texture (ADR 0072) in the child surface's visual without a
+  copy, with release fences, and color layers as solid visuals.
+  (p5-surface-control, ADR 0121)
 - **Sensors** - the NDK sensor manager reports no sensors until phase 6
   reads the PC's (the Java SensorManager is unchanged). (p5-native-libs,
   ADR 0113)
 - **Missing public libraries** - libmediandk, libvulkan, libsync and
   libamidi are not shipped; an app that needs one fails to load with
   "library not found". libjnigraphics.so is built in the framework stage
-  against libhwui.so by soname through a link-only placeholder, without
-  AImageDecoder (p5-native-graphics, ADR 0121). Proper: libjnigraphics
-  with AImageDecoder in the hwui stage (needs build_guest.py's
-  HWUI_LIBRARIES, in the sysroot stage's key, so it waits for the next
-  change there); libmediandk on Media Foundation (phase 6); libvulkan as
+  against libhwui.so by soname through a link-only placeholder, with
+  AImageDecoder forwarded to libandruna_view.so (p5-native-graphics,
+  p5-surface-control, ADR 0121). Proper: libjnigraphics in the hwui stage
+  (see the entry above); libmediandk on Media Foundation (phase 6); libvulkan as
   ADR 0121 describes. libstdc++.so needs libc++.so.1 (the guest
   link default); bionic's needs only libc. (p5-native-libs, ADR 0112,
   ADR 0113)
@@ -90,12 +106,21 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   gets `onAvailable` once, at registration, and nothing after). Proper:
   sysd watches Windows network changes and forwards them to the callbacks.
   (ADR 0095, ADR 0129)
-- **Media sessions and the media store** - sessions live within their app:
-  Windows' media transport controls (the media overlay, media keys) do not
-  show or control them, and no other app lists them; the media store is
-  empty until shared storage exists. Proper: map active sessions to
-  Windows' system media transport controls and media keys to the session;
-  index the user's music, pictures and videos through sysd. (ADR 0128)
+- **Media sessions and the media store** - Windows' media transport
+  controls show each package's latest active session and send its buttons
+  and the media keys back (ADR 0133). Still missing:
+  - one session per package, not one per session;
+  - no seeking from Windows' timeline, no shuffle, repeat or queue;
+  - the position is sent on state changes only;
+  - a package without a task window (a background service) is shown only
+    once it has one;
+  - no other app lists the sessions;
+  - the media store is empty until shared storage exists.
+
+  Proper: an SMTC per session (or a combined one), with timeline seeking,
+  shuffle, repeat and the queue; controls for background playback without
+  a window; and the user's music, pictures and videos indexed through
+  sysd. (ADR 0128, ADR 0133)
 - **Shortcuts** - the `shortcut` service keeps an app's dynamic shortcuts
   in memory while the system server runs; nothing shows them, manifest
   shortcuts are not read, pinning is unsupported. Proper: persist them

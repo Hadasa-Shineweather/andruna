@@ -106,6 +106,8 @@ pub struct Supervisor {
     keystore: Arc<crate::keystore::KeystoreService>,
     /// Set by [`Supervisor::shutdown`]: hosts ending after it did not crash.
     stopping: AtomicBool,
+    /// Windows' media controls of the packages' sessions (ADR 0133).
+    media: std::sync::OnceLock<Arc<crate::media::MediaControls>>,
     /// Task windows.
     windows: Arc<WindowManager>,
     /// Whether the close handler of `windows` is set.
@@ -225,6 +227,7 @@ impl Supervisor {
                 layout_root.clone(),
             )),
             stopping: AtomicBool::new(false),
+            media: std::sync::OnceLock::new(),
             windows: {
                 // Window sizes: the manager's choices and the remembered
                 // placements in system\ (ADR 0109).
@@ -458,6 +461,24 @@ impl Supervisor {
                 sup.events.publish(kind);
             }
         }));
+        // The packages' media sessions on Windows' media transport
+        // controls of their task windows; Windows' buttons go back to the
+        // session as media keys (ADR 0133).
+        let me = Arc::downgrade(self);
+        server.set_media_handler(Box::new(move |update| {
+            if let Some(sup) = me.upgrade() {
+                let package = match &update {
+                    crate::framework::MediaUpdate::Session { package, .. }
+                    | crate::framework::MediaUpdate::Art { package, .. }
+                    | crate::framework::MediaUpdate::End { package } => package.clone(),
+                };
+                let window = sup
+                    .windows
+                    .window_of(&package)
+                    .and_then(|w| sup.windows.native_window(w));
+                sup.media().update(update, window);
+            }
+        }));
         // Text toasts: the bubble over the app's window (ADR 0096).
         let me = Arc::downgrade(self);
         server.set_toast_handler(Box::new(move |package, text, ms| {
@@ -575,6 +596,27 @@ impl Supervisor {
     /// The task windows (the window service builds on them).
     pub fn windows(&self) -> &Arc<WindowManager> {
         &self.windows
+    }
+
+    /// Windows' media controls of the packages' media sessions: Windows'
+    /// buttons go to the session through the system server (ADR 0133).
+    pub fn media(self: &Arc<Self>) -> Arc<crate::media::MediaControls> {
+        self.media
+            .get_or_init(|| {
+                let me = Arc::downgrade(self);
+                Arc::new(crate::media::MediaControls::new(Arc::new(
+                    move |package: &str, code: i32| {
+                        let Some(server) = me.upgrade().and_then(|s| s.system_server()) else {
+                            return;
+                        };
+                        match server.media_button(package, code) {
+                            Ok(()) => info!("media_button", package = package, key_code = code),
+                            Err(e) => warn!("media_button_failed", package = package, error = e),
+                        }
+                    },
+                )))
+            })
+            .clone()
     }
 
     /// Closing a task window stops its app; the window service hears

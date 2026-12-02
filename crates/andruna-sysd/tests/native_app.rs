@@ -265,6 +265,9 @@ fn run_case(
         "native-app: power interactive true partial supported true proximity supported false",
         "native-app: wake lock held true",
         "native-app: wake lock released",
+        "native-app: wifi lock held true",
+        "native-app: wifi lock released true",
+        "native-app: bluetooth default adapter null manager true adapter null feature false le false",
         "native-app: checks done",
         "native-activity: asset hello from the assets (22 bytes)",
         "native-activity: onStart",
@@ -400,6 +403,24 @@ fn run_case(
 
     // The JNI library's part.
     assert!(done, "{}: missing events; seen {seen:#?}", case.apk);
+    // The wifi service answers with the PC's adapter (ADR 0124): enabled
+    // (3) with its address when connected, unknown (4) when present but not
+    // connected, disabled (1) without one.
+    let wifi = andruna_sysd::wifi::state();
+    let want_wifi = format!(
+        "native-app: wifi state {} ip {}",
+        match wifi.link {
+            andruna_sysd::wifi::Link::Connected => 3,
+            andruna_sysd::wifi::Link::Disconnected => 4,
+            andruna_sysd::wifi::Link::Absent => 1,
+        },
+        wifi.ipv4.map_or("0.0.0.0".to_string(), |a| a.to_string())
+    );
+    assert!(
+        seen.contains(&want_wifi),
+        "{}: no `{want_wifi}`; seen {seen:#?}",
+        case.apk
+    );
     // The app's partial wake lock kept the PC awake while it was held
     // (ADR 0123): sysd set the execution state, then cleared it.
     let log = std::fs::read_to_string(log_file).unwrap_or_default();

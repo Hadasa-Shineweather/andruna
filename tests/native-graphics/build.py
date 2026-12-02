@@ -5,6 +5,10 @@
                            RGB_565
   native-graphics-egl.apk  org.andruna.nativegraphics.egl: the same
                            NativeActivity draws with EGL and GLES 2
+  native-graphics-sc.apk   org.andruna.nativegraphics.sc: draws as cpu and
+                           shows a layer of its own (ASurfaceControl) with
+                           the asset quadrants.png decoded by AImageDecoder
+                           into an AHardwareBuffer
 
 Both hold lib/x86_64/libnativegraphics.so (jni/nativegraphics.c): buffers
 a quarter of the window (ANativeWindow_setBuffersGeometry), frames from
@@ -24,8 +28,10 @@ usage: python tests/native-graphics/build.py
 
 import importlib.util
 import shutil
+import struct
 import tempfile
 import zipfile
+import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -67,6 +73,27 @@ def build_native(work):
     return out
 
 
+# The asset of the sc mode: 128x128, quadrants magenta, yellow (top), cyan
+# and white (bottom); crates/andruna-sysd/tests/native_graphics.rs looks for
+# them.
+QUADRANTS = ((255, 0, 255), (255, 255, 0), (0, 255, 255), (255, 255, 255))
+
+
+def quadrants_png(size=128):
+    rows = b""
+    for y in range(size):
+        top = y < size // 2
+        left, right = (QUADRANTS[0], QUADRANTS[1]) if top else (QUADRANTS[2], QUADRANTS[3])
+        rows += b"\0" + bytes(left) * (size // 2) + bytes(right) * (size // 2)
+
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
+
+
 def build_apk(tools, android_jar, work, natives, mode):
     tool = lambda name: str(Path(tools) / name)
     package = f"org.andruna.nativegraphics.{mode}"
@@ -76,7 +103,12 @@ def build_apk(tools, android_jar, work, natives, mode):
     manifest.write_text((HERE / "src" / "AndroidManifest.xml").read_text(encoding="utf-8")
                         .replace("${MODE}", mode), encoding="utf-8")
     linked = w / "linked.apk"
+    assets = w / "assets"
+    assets.mkdir()
+    if mode == "sc":
+        (assets / "quadrants.png").write_bytes(quadrants_png())
     na.run(tool("aapt2.exe"), "link", "-o", linked, "-I", android_jar, "--manifest", manifest,
+           "-A", assets,
            "--rename-manifest-package", package,
            "--min-sdk-version", "26", "--target-sdk-version", "36",
            "--version-code", "1", "--version-name", "1.0")
@@ -106,7 +138,7 @@ def main():
     work = Path(tempfile.mkdtemp(prefix="build-", dir=scratch))
     try:
         natives = build_native(work)
-        for mode in ("cpu", "egl"):
+        for mode in ("cpu", "egl", "sc"):
             build_apk(tools, android_jar, work, natives, mode)
     finally:
         shutil.rmtree(work, ignore_errors=True)

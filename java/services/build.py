@@ -70,6 +70,7 @@ INTERFACES = [
     "android.app.IUriGrantsManager",
     "android.app.INotificationManager",
     "android.app.IAlarmManager",
+    "android.net.wifi.IWifiManager",
     "android.system.keystore2.IKeystoreService",
     "android.system.keystore2.IKeystoreSecurityLevel",
     "android.system.keystore2.IKeystoreOperation",

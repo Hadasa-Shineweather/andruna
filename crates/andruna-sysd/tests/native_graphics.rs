@@ -12,6 +12,12 @@
 //! (green) of each window's screenshot, away from the middle, so a buffer
 //! shown unstretched (in the top left quarter) fails.
 //!
+//! `native-graphics-sc.apk` draws as the cpu one and shows a layer of its
+//! own in the middle of the window (`ASurfaceControl_createFromWindow`,
+//! `ASurfaceTransaction_setBuffer` with an `AHardwareBuffer`), holding a
+//! 128x128 PNG asset decoded by `AImageDecoder`: the test checks the four
+//! quadrants' colors there and the transaction's completion callback.
+//!
 //! Needs what crates/andruna-sysd/tests/native_app.rs needs; skipped
 //! without it unless `ANDRUNA_REQUIRE_FRAMEWORK=1`.
 
@@ -69,6 +75,33 @@ fn drawn(img: &Image) -> Result<(), String> {
         if !near(c, want, 16) {
             return Err(format!("{what} at ({x}, {y}): {c:?}, want {want:?}"));
         }
+    }
+    Ok(())
+}
+
+/// The sc layer: 128x128 in the middle of the window, quadrants magenta,
+/// yellow, cyan and white (tests/native-graphics/build.py), above the
+/// window's blue and green.
+fn layer_shown(img: &Image) -> Result<(), String> {
+    let (cx, cy) = (img.width / 2, img.height / 2);
+    for (x, y, want, what) in [
+        (cx - 32, cy - 32, (255, 0, 255), "top left (magenta)"),
+        (cx + 32, cy - 32, (255, 255, 0), "top right (yellow)"),
+        (cx - 32, cy + 32, (0, 255, 255), "bottom left (cyan)"),
+        (cx + 32, cy + 32, (255, 255, 255), "bottom right (white)"),
+    ] {
+        let c = rgb(img, x, y);
+        if !near(c, want, 16) {
+            return Err(format!("layer {what} at ({x}, {y}): {c:?}"));
+        }
+    }
+    // Outside the layer: the window's own content.
+    let c = rgb(img, cx - 80, cy);
+    if !near(c, BLUE, 16) {
+        return Err(format!(
+            "left of the layer at ({}, {cy}): {c:?}, want blue",
+            cx - 80
+        ));
     }
     Ok(())
 }
@@ -220,7 +253,7 @@ fn run(bench: bool) {
         drop(sm);
         return;
     }
-    for mode in ["cpu", "egl"] {
+    for mode in ["cpu", "egl", "sc"] {
         let package = format!("org.andruna.nativegraphics.{mode}");
         let apk = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(r"..\..\tests\native-graphics")
@@ -242,7 +275,17 @@ fn run(bench: bool) {
                 root.join("sysd.log").display()
             );
             if let Ok(img) = supervisor.windows().screenshot(window) {
-                match drawn(&img) {
+                let shown = drawn(&img).and_then(|()| {
+                    if mode != "sc" {
+                        return Ok(());
+                    }
+                    layer_shown(&img)?;
+                    if !log.contains("surface transaction complete: 1 controls") {
+                        return Err("no completion callback of the transaction".into());
+                    }
+                    Ok(())
+                });
+                match shown {
                     Ok(()) => break img,
                     Err(e) if Instant::now() > end => {
                         let failed = root.join(format!("{mode}_failed.png"));
@@ -255,6 +298,14 @@ fn run(bench: bool) {
             std::thread::sleep(Duration::from_millis(100));
         };
         write_png(&root.join(format!("{mode}.png")), &shot);
+        if mode == "sc" {
+            let log = std::fs::read_to_string(root.join("sysd.log")).unwrap_or_default();
+            assert!(
+                log.contains("image decoder: 128x128 image/png"),
+                "AImageDecoder's header (log {})",
+                root.join("sysd.log").display()
+            );
+        }
         println!(
             "native graphics {mode}: start to the stretched frame with the bitmap check on screen {:.1} ms",
             t.elapsed().as_secs_f64() * 1000.0

@@ -13,14 +13,22 @@
 // - the left half is blue; the right half is green when an
 //   android.graphics.Bitmap made through JNI was filled with
 //   AndroidBitmap_lockPixels and reads back the color with getPixel, red
-//   otherwise.
+//   otherwise;
+// - "sc" draws as "cpu" and shows, above the window's content in its middle,
+//   a layer of its own (ASurfaceControl_createFromWindow) whose buffer is an
+//   AHardwareBuffer holding the asset quadrants.png decoded by AImageDecoder:
+//   four colored quadrants, magenta, yellow, cyan and white.
 //
 // Progress is logged under the tag NativeGraphics.
 
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
+#include <android/asset_manager.h>
 #include <android/bitmap.h>
 #include <android/choreographer.h>
+#include <android/hardware_buffer.h>
+#include <android/imagedecoder.h>
+#include <android/surface_control.h>
 #include <android/log.h>
 #include <android/native_activity.h>
 #include <android/native_window.h>
@@ -37,7 +45,10 @@ struct app {
   ANativeActivity* activity;
   ANativeWindow* window;
   int egl;
+  int sc;  // "sc" mode: a layer of its own
   int bitmap_ok;
+  int32_t window_w, window_h;  // the window's size before the buffers' geometry
+  ASurfaceControl* layer;
   int frames;
   EGLDisplay dpy;
   EGLSurface surface;
@@ -144,6 +155,96 @@ static void draw_egl(struct app* a) {
   eglSwapBuffers(a->dpy, a->surface);
 }
 
+static void on_complete(void* context, ASurfaceTransactionStats* stats) {
+  (void)context;
+  ASurfaceControl** controls = NULL;
+  size_t n = 0;
+  ASurfaceTransactionStats_getASurfaceControls(stats, &controls, &n);
+  ASurfaceTransactionStats_releaseASurfaceControls(controls);
+  LOG("surface transaction complete: %zu controls, latch time %s, present fence %d", n,
+      ASurfaceTransactionStats_getLatchTime(stats) > 0 ? "set" : "unset",
+      ASurfaceTransactionStats_getPresentFenceFd(stats));
+}
+
+// Decodes the asset quadrants.png into a new AHardwareBuffer; null on failure.
+static AHardwareBuffer* decode_asset(struct app* a) {
+  AAsset* asset = AAssetManager_open(a->activity->assetManager, "quadrants.png",
+                                     AASSET_MODE_STREAMING);
+  if (!asset) {
+    LOG("image decoder: no asset quadrants.png");
+    return NULL;
+  }
+  AImageDecoder* decoder = NULL;
+  int r = AImageDecoder_createFromAAsset(asset, &decoder);
+  if (r != ANDROID_IMAGE_DECODER_SUCCESS) {
+    LOG("image decoder: create failed: %s", AImageDecoder_resultToString(r));
+    AAsset_close(asset);
+    return NULL;
+  }
+  const AImageDecoderHeaderInfo* info = AImageDecoder_getHeaderInfo(decoder);
+  int32_t w = AImageDecoderHeaderInfo_getWidth(info), h = AImageDecoderHeaderInfo_getHeight(info);
+  LOG("image decoder: %dx%d %s, format %d", w, h, AImageDecoderHeaderInfo_getMimeType(info),
+      AImageDecoderHeaderInfo_getAndroidBitmapFormat(info));
+  AHardwareBuffer_Desc desc = {
+      .width = (uint32_t)w,
+      .height = (uint32_t)h,
+      .layers = 1,
+      .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
+      .usage = AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN |
+               AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY,
+  };
+  AHardwareBuffer* buffer = NULL;
+  void* pixels = NULL;
+  if (AHardwareBuffer_allocate(&desc, &buffer) != 0 ||
+      AHardwareBuffer_lock(buffer, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, NULL, &pixels) !=
+          0) {
+    LOG("image decoder: no hardware buffer");
+    AImageDecoder_delete(decoder);
+    AAsset_close(asset);
+    if (buffer) AHardwareBuffer_release(buffer);
+    return NULL;
+  }
+  AHardwareBuffer_describe(buffer, &desc);
+  size_t stride = (size_t)desc.stride * 4;
+  r = AImageDecoder_decodeImage(decoder, pixels, stride, stride * desc.height);
+  AHardwareBuffer_unlock(buffer, NULL);
+  LOG("image decoder: decoded %dx%d into a hardware buffer (stride %u, minimum %zu): %s", w, h,
+      desc.stride, AImageDecoder_getMinimumStride(decoder), AImageDecoder_resultToString(r));
+  AImageDecoder_delete(decoder);
+  AAsset_close(asset);
+  if (r != ANDROID_IMAGE_DECODER_SUCCESS) {
+    AHardwareBuffer_release(buffer);
+    return NULL;
+  }
+  return buffer;
+}
+
+// A layer of its own above the window's content, in its middle.
+static void show_layer(struct app* a) {
+  AHardwareBuffer* buffer = decode_asset(a);
+  if (!buffer) return;
+  AHardwareBuffer_Desc desc;
+  AHardwareBuffer_describe(buffer, &desc);
+  a->layer = ASurfaceControl_createFromWindow(a->window, "nativegraphics-layer");
+  if (!a->layer) {
+    LOG("surface control: createFromWindow failed");
+    AHardwareBuffer_release(buffer);
+    return;
+  }
+  int32_t x = (a->window_w - (int32_t)desc.width) / 2, y = (a->window_h - (int32_t)desc.height) / 2;
+  ASurfaceTransaction* t = ASurfaceTransaction_create();
+  ASurfaceTransaction_setBuffer(t, a->layer, buffer, -1);
+  ASurfaceTransaction_setBufferTransparency(t, a->layer, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
+  ASurfaceTransaction_setPosition(t, a->layer, x, y);
+  ASurfaceTransaction_setZOrder(t, a->layer, 1);
+  ASurfaceTransaction_setVisibility(t, a->layer, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
+  ASurfaceTransaction_setOnComplete(t, a, on_complete);
+  ASurfaceTransaction_apply(t);
+  ASurfaceTransaction_delete(t);
+  AHardwareBuffer_release(buffer);
+  LOG("surface control: layer %ux%u at %d,%d", desc.width, desc.height, x, y);
+}
+
 static void on_frame(int64_t frame_time_nanos, void* data) {
   struct app* a = data;
   (void)frame_time_nanos;
@@ -157,6 +258,8 @@ static void on_frame(int64_t frame_time_nanos, void* data) {
     int32_t w = ANativeWindow_getWidth(a->window), h = ANativeWindow_getHeight(a->window);
     LOG("first frame from AChoreographer: %s, buffers %dx%d", a->egl ? "egl" : "cpu", w, h);
   }
+  // The layer once the window has shown a frame.
+  if (a->sc && a->frames == 2 && !a->layer) show_layer(a);
   // A few frames, each from the next vsync.
   if (a->frames < 30) AChoreographer_postFrameCallback64(AChoreographer_getInstance(), on_frame, a);
 }
@@ -165,6 +268,8 @@ static void on_window_created(ANativeActivity* activity, ANativeWindow* window) 
   struct app* a = activity->instance;
   a->window = window;
   int32_t w = ANativeWindow_getWidth(window), h = ANativeWindow_getHeight(window);
+  a->window_w = w;
+  a->window_h = h;
   int32_t format = a->egl ? 0 : WINDOW_FORMAT_RGB_565;
   int r = ANativeWindow_setBuffersGeometry(window, w / 4 > 0 ? w / 4 : 1, h / 4 > 0 ? h / 4 : 1,
                                            format);
@@ -182,6 +287,10 @@ static void on_window_created(ANativeActivity* activity, ANativeWindow* window) 
 static void on_window_destroyed(ANativeActivity* activity, ANativeWindow* window) {
   struct app* a = activity->instance;
   (void)window;
+  if (a->layer) {
+    ASurfaceControl_release(a->layer);
+    a->layer = NULL;
+  }
   if (a->egl && a->dpy != EGL_NO_DISPLAY) {
     eglMakeCurrent(a->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     if (a->surface != EGL_NO_SURFACE) eglDestroySurface(a->dpy, a->surface);
@@ -192,8 +301,8 @@ static void on_window_destroyed(ANativeActivity* activity, ANativeWindow* window
   a->window = NULL;
 }
 
-// The activity's meta-data org.andruna.native.mode ("egl" or "cpu").
-static int wants_egl(ANativeActivity* activity) {
+// The activity's meta-data org.andruna.native.mode ("cpu", "egl" or "sc").
+static int mode_is(ANativeActivity* activity, const char* mode) {
   JNIEnv* env = activity->env;
   jclass cls = (*env)->GetObjectClass(env, activity->clazz);
   jmethodID pm_m = (*env)->GetMethodID(env, cls, "getPackageManager",
@@ -220,7 +329,7 @@ static int wants_egl(ANativeActivity* activity) {
       jstring v = (*env)->CallObjectMethod(env, meta, get, key);
       if (v) {
         const char* s = (*env)->GetStringUTFChars(env, v, NULL);
-        egl = s && strcmp(s, "egl") == 0;
+        egl = s && strcmp(s, mode) == 0;
         (*env)->ReleaseStringUTFChars(env, v, s);
       }
     }
@@ -238,9 +347,10 @@ JNIEXPORT void ANativeActivity_onCreate(ANativeActivity* activity, void* saved, 
   g_app.surface = EGL_NO_SURFACE;
   g_app.ctx = EGL_NO_CONTEXT;
   activity->instance = &g_app;
-  g_app.egl = wants_egl(activity);
+  g_app.egl = mode_is(activity, "egl");
+  g_app.sc = mode_is(activity, "sc");
   g_app.bitmap_ok = check_bitmap(activity->env);
-  LOG("onCreate: mode %s, AndroidBitmap %s", g_app.egl ? "egl" : "cpu",
+  LOG("onCreate: mode %s, AndroidBitmap %s", g_app.egl ? "egl" : g_app.sc ? "sc" : "cpu",
       g_app.bitmap_ok ? "ok" : "failed");
   activity->callbacks->onNativeWindowCreated = on_window_created;
   activity->callbacks->onNativeWindowDestroyed = on_window_destroyed;
