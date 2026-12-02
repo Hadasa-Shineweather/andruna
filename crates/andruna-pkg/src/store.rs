@@ -357,6 +357,25 @@ impl Store {
         self.lock().get(package).cloned()
     }
 
+    /// Changes a package's runtime permission state (ADR 0134) and writes
+    /// the database; returns the new record. `f` returns whether it
+    /// changed anything (nothing is written otherwise).
+    pub fn update_runtime(
+        &self,
+        package: &str,
+        f: impl FnOnce(&mut crate::permissions::RuntimeState) -> bool,
+    ) -> Result<PackageRecord> {
+        let mut db = self.lock();
+        let mut rec = db
+            .get(package)
+            .cloned()
+            .ok_or_else(|| Error::new(Code::NotInstalled, format!("{package} is not installed")))?;
+        if f(&mut rec.runtime) {
+            db.put(rec.clone())?;
+        }
+        Ok(rec)
+    }
+
     /// Parses and verifies an APK set without installing it.
     pub fn inspect(&self, paths: &[PathBuf], locale: &str) -> Result<Inspection> {
         let dir = self
@@ -561,7 +580,9 @@ impl Store {
             has_icon,
             compile: compile.as_str().into(),
             uninstall_key: None,
+            runtime: old.as_ref().map(|o| o.runtime.clone()).unwrap_or_default(),
         };
+        rec.runtime.retain_requested(&rec.permissions);
         t.mark("record");
 
         // Swap the files: the previous version aside, the new one in.

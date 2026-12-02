@@ -281,7 +281,18 @@ pub struct StartContext<'a> {
     /// (andruna-media's audio session, ADR 0114).
     pub label: Option<&'a str>,
     pub icon: Option<&'a Path>,
+    /// Decides each capture the app opens (the package's `RECORD_AUDIO`
+    /// check, ADR 0134); `None`: the process gets no capture channel.
+    pub capture: Option<CaptureCheck>,
 }
+
+/// Whether the app may capture now (it may ask the user first).
+pub type CaptureCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// The environment entry naming the position of the capture control
+/// channel's handle among the values of [`CHANNEL_ENV`]; the data
+/// channel's follows it (andruna-media's `remote`, ADR 0134).
+pub const CAPTURE_CHANNEL_ENV: &str = "ANDRUNA_CAPTURE_CHANNEL";
 
 /// The environment entries that name the app's audio session.
 pub const AUDIO_SESSION_NAME_ENV: &str = "ANDRUNA_AUDIO_SESSION_NAME";
@@ -417,9 +428,23 @@ pub fn start_host(
             })?),
             None => None,
         };
+    // The capture channels (ADR 0134): sysd captures for the app.
+    let channel = || {
+        andruna_binder::sys::create_channel()
+            .map_err(|e| StartError::Launch(format!("cannot create a capture channel: {e}")))
+    };
+    let capture_channel = match &ctx.capture {
+        Some(_) => Some((channel()?, channel()?)),
+        None => None,
+    };
     let mut inherit = vec![host_in_r.as_handle(), host_out_w.as_handle()];
     if let Some(w) = ctx.window {
         inherit.extend(w.app_channel().handles());
+    }
+    if let Some(((_, control), (_, data))) = &capture_channel {
+        env.push(format!("{CAPTURE_CHANNEL_ENV}={}", inherit.len()));
+        inherit.push(control.as_handle());
+        inherit.push(data.as_handle());
     }
     if let Some((_, client)) = &binder_channel {
         inherit.push(client.as_handle());
@@ -440,6 +465,7 @@ pub fn start_host(
         handle_env: Some(CHANNEL_ENV),
         current_dir: Some(&data),
         suspended: true,
+        less_privileged: None,
     })
     .map_err(launch_error)?;
     // Only the child holds these ends now, so reads see its end.
@@ -453,6 +479,27 @@ pub fn start_host(
     let binder = binder_channel
         .as_ref()
         .and_then(|_| p.inherited().last().map(|v| *v as u64));
+    if let (Some(check), Some(((control, control_client), (data, data_client)))) =
+        (ctx.capture.clone(), capture_channel)
+    {
+        drop((control_client, data_client));
+        let package = pkg.name.clone();
+        let served = thread::Builder::new()
+            .name(format!("capture-{}", p.pid))
+            .spawn(move || {
+                andruna_media::remote::serve(File::from(control), File::from(data), move || {
+                    let ok = check();
+                    info!("capture_requested", package = package, allowed = ok);
+                    ok
+                })
+            });
+        if let Err(e) = served {
+            p.kill();
+            return Err(StartError::Launch(format!(
+                "cannot serve the capture channel: {e}"
+            )));
+        }
+    }
     if let (Some(f), Some((server_end, client))) = (fw, binder_channel) {
         drop(client);
         // Known to the broker before it runs, with the uid sysd assigns.

@@ -283,12 +283,21 @@ void* callbackMain(void* arg) {
             }
         } else {
             int32_t frames = fixed > 0 ? fixed : int32_t(s->info.burst_frames);
-            n = andruna_audio_read(s->h, buf.data(), uint32_t(frames), 100000000);
+            // Only whole callbacks: collect the frames of one, keeping
+            // what each read returns.
+            int32_t got = 0;
+            n = 0;
+            while (got < frames && s->cbRun.load()) {
+                n = andruna_audio_read(s->h, buf.data() + size_t(got) * size_t(s->frameBytes),
+                                       uint32_t(frames - got), 100000000);
+                if (n < 0) break;
+                got += int32_t(n);
+            }
             if (n < 0) {
                 reportError(s, fromErrno(n));
                 break;
             }
-            if (n < frames) continue;  // only whole callbacks
+            if (got < frames) break;  // stopping
             if (s->p.dataCb(s, s->p.dataUser, buf.data(), frames) == AAUDIO_CALLBACK_RESULT_STOP) {
                 andruna_audio_stop_now(s->h);
                 std::lock_guard<std::mutex> l(s->mu);

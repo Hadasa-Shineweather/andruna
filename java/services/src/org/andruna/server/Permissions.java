@@ -46,6 +46,19 @@ public final class Permissions {
         return PackageManager.PERMISSION_DENIED;
     }
 
+    /** Whether sysd reports {@code permission} as denied once for the package. */
+    public static boolean rationale(String packageName, String permission) {
+        Control c;
+        synchronized (Permissions.class) {
+            c = sControl;
+        }
+        if (c == null || packageName == null) {
+            return false;
+        }
+        Control.Pkg p = c.pkg(packageName);
+        return p != null && p.rationale.contains(permission);
+    }
+
     /** The enforcer of the services' {@code @EnforcePermission} methods. */
     public static final class Enforcer extends PermissionEnforcer {
         public static final Enforcer INSTANCE = new Enforcer();

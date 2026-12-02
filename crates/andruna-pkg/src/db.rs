@@ -70,6 +70,9 @@ pub struct PackageRecord {
     /// The registry key of the uninstall entry, if one was written.
     #[serde(default)]
     pub uninstall_key: Option<String>,
+    /// The user's answers for the runtime permissions (ADR 0134).
+    #[serde(default)]
+    pub runtime: crate::permissions::RuntimeState,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -183,11 +186,11 @@ impl Database {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::sig::Scheme;
 
-    fn rec(p: &str, uid: u32) -> PackageRecord {
+    pub(crate) fn rec(p: &str, uid: u32) -> PackageRecord {
         PackageRecord {
             package: p.into(),
             uid,
@@ -214,6 +217,7 @@ mod tests {
             has_icon: false,
             compile: "compiled".into(),
             uninstall_key: None,
+            runtime: Default::default(),
         }
     }
 

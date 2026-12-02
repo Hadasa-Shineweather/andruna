@@ -1,0 +1,493 @@
+//! Runtime permissions (ADR 0134): sysd asks the user and keeps the answer.
+//!
+//! [`request`] answers an app's `requestPermissions` (the system server
+//! forwards it over the broker channel): as Android's permission
+//! controller does, a permission the app does not request in its manifest
+//! is denied, one it holds is granted without a question, one the user
+//! denied twice is denied without a question ("don't ask again"), and the
+//! rest are asked for with one dialog per permission group (shown by the
+//! manager, ADR 0070). A grant of a group's permission grants the group's
+//! other requested permissions without asking. "Only this time" lasts
+//! until the app's process ends ([`end_once`]).
+//!
+//! [`may_use`] is the check of what sysd brokers (the microphone): an
+//! app targeting API 23 or later must hold the permission; an app below
+//! API 23 holds it from install, as on Android, and sysd asks the user
+//! once, at its first use, with the same dialog (ADR 0134).
+//!
+//! The answers are stored in the package database (andruna-pkg's
+//! `RuntimeState`); the caller announces the package's new permission
+//! list to the system server.
+
+use std::time::Duration;
+
+use andruna_ipc::{DialogBody, PermissionDialog, choice};
+use andruna_pkg::permissions::{self as rt, RuntimePermission};
+
+use crate::apps::store::{PackageStore, RuntimeInfo};
+use crate::dialogs::{Dialogs, RequestError};
+use crate::{info, warn};
+
+/// The microphone's permission (sysd brokers capture, ADR 0134).
+pub const RECORD_AUDIO: &str = "android.permission.RECORD_AUDIO";
+
+/// How long a permission dialog may wait for the user.
+pub const DIALOG_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// The user's answer to one dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answer {
+    Allow,
+    AllowOnce,
+    Deny,
+    /// Closed without an answer, or no manager could show it: not granted,
+    /// and not counted as a denial.
+    None,
+}
+
+fn ask(
+    dialogs: &Dialogs,
+    package: &str,
+    group: &str,
+    permissions: Vec<String>,
+    one_time: bool,
+    timeout: Duration,
+) -> Answer {
+    let body = DialogBody::Permission(PermissionDialog {
+        group: group.to_string(),
+        permissions,
+        one_time,
+    });
+    match dialogs.request(package, body, timeout) {
+        Ok(o) => {
+            let a = match o.choice {
+                choice::ALLOW => Answer::Allow,
+                choice::ALLOW_ONCE if one_time => Answer::AllowOnce,
+                choice::DENY => Answer::Deny,
+                _ => Answer::None,
+            };
+            info!(
+                "permission_answered",
+                package = package,
+                group = group,
+                answer = format!("{a:?}")
+            );
+            a
+        }
+        Err(e) => {
+            let why = match e {
+                RequestError::NoHost => "no manager took the dialog",
+                RequestError::TimedOut => "not answered in time",
+                RequestError::Stopped => "sysd is stopping",
+            };
+            warn!(
+                "permission_not_asked",
+                package = package,
+                group = group,
+                reason = why
+            );
+            Answer::None
+        }
+    }
+}
+
+/// Stores `answer` for `names`; whether anything was stored.
+fn record(store: &dyn PackageStore, package: &str, names: &[String], answer: Answer) -> bool {
+    if answer == Answer::None || names.is_empty() {
+        return false;
+    }
+    let r = store.update_runtime(package, &mut |s| {
+        for n in names {
+            match answer {
+                Answer::Allow => s.grant(n, false),
+                Answer::AllowOnce => s.grant(n, true),
+                Answer::Deny => s.deny(n),
+                Answer::None => {}
+            }
+        }
+        true
+    });
+    if let Err(e) = r {
+        warn!("permission_not_stored", package = package, error = e);
+        return false;
+    }
+    true
+}
+
+/// Whether the package holds `name` now (no question).
+fn holds(info: &RuntimeInfo, name: &str) -> bool {
+    if !info.requested.iter().any(|p| p == name) {
+        return false;
+    }
+    if rt::runtime(name).is_none() || !info.asks_at_runtime {
+        return true;
+    }
+    info.state.is_granted(name)
+}
+
+/// The outcome of [`request`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Requested {
+    /// Whether each permission asked for is granted, in order.
+    pub results: Vec<bool>,
+    /// Whether the stored state changed (announce the package again).
+    pub changed: bool,
+}
+
+/// Answers `requestPermissions` for `package` (see the module
+/// documentation).
+pub fn request(
+    store: &dyn PackageStore,
+    dialogs: &Dialogs,
+    package: &str,
+    asked: &[String],
+    timeout: Duration,
+) -> Requested {
+    let Some(mut info) = store.runtime(package) else {
+        // A hand-installed record: what it lists is granted.
+        let listed = store
+            .get(package)
+            .ok()
+            .flatten()
+            .map(|p| p.permissions)
+            .unwrap_or_default();
+        return Requested {
+            results: asked.iter().map(|p| listed.contains(p)).collect(),
+            changed: false,
+        };
+    };
+    let mut changed = false;
+    // The groups to ask, in the order of their first permission.
+    let mut groups: Vec<(&'static RuntimePermission, Vec<String>)> = Vec::new();
+    for name in asked {
+        if holds(&info, name) || !info.requested.contains(name) {
+            continue;
+        }
+        let Some(p) = rt::runtime(name) else {
+            continue;
+        };
+        if info.state.is_fixed(name) {
+            continue;
+        }
+        // Another permission of the group is granted for good: this one
+        // follows without a question.
+        let group_granted = rt::RUNTIME
+            .iter()
+            .filter(|q| q.group == p.group && q.name != p.name)
+            .any(|q| info.state.granted.iter().any(|g| g == q.name));
+        if group_granted {
+            changed |= record(store, package, std::slice::from_ref(name), Answer::Allow);
+            continue;
+        }
+        match groups.iter_mut().find(|(g, _)| g.group == p.group) {
+            Some((_, v)) if !v.contains(name) => v.push(name.clone()),
+            Some(_) => {}
+            None => groups.push((p, vec![name.clone()])),
+        }
+    }
+    for (p, names) in groups {
+        let one_time = rt::RUNTIME.iter().any(|q| q.group == p.group && q.one_time);
+        let answer = ask(dialogs, package, p.group, names.clone(), one_time, timeout);
+        changed |= record(store, package, &names, answer);
+    }
+    if changed && let Some(i) = store.runtime(package) {
+        info = i;
+    }
+    Requested {
+        results: asked.iter().map(|p| holds(&info, p)).collect(),
+        changed,
+    }
+}
+
+/// The outcome of [`may_use`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Use {
+    pub allowed: bool,
+    /// Whether the stored state changed (announce the package again).
+    pub changed: bool,
+}
+
+/// Whether `package` may use what `name` guards now, for a use sysd
+/// brokers (see the module documentation).
+pub fn may_use(
+    store: &dyn PackageStore,
+    dialogs: &Dialogs,
+    package: &str,
+    name: &str,
+    timeout: Duration,
+) -> Use {
+    let Some(info) = store.runtime(package) else {
+        let listed = store
+            .get(package)
+            .ok()
+            .flatten()
+            .is_some_and(|p| p.permissions.iter().any(|p| p == name));
+        return Use {
+            allowed: listed,
+            changed: false,
+        };
+    };
+    let deny = Use {
+        allowed: false,
+        changed: false,
+    };
+    if !info.requested.iter().any(|p| p == name) {
+        return deny;
+    }
+    let Some(p) = rt::runtime(name) else {
+        return Use {
+            allowed: true,
+            changed: false,
+        };
+    };
+    if info.state.is_granted(name) {
+        return Use {
+            allowed: true,
+            changed: false,
+        };
+    }
+    if info.asks_at_runtime || info.state.is_fixed(name) {
+        return deny;
+    }
+    // An app below API 23: its first use asks the user.
+    let answer = ask(
+        dialogs,
+        package,
+        p.group,
+        vec![name.to_string()],
+        p.one_time,
+        timeout,
+    );
+    let changed = record(store, package, &[name.to_string()], answer);
+    Use {
+        allowed: matches!(answer, Answer::Allow | Answer::AllowOnce),
+        changed,
+    }
+}
+
+/// The runtime permissions `package` should show a rationale for before
+/// asking again (`shouldShowRequestPermissionRationale`): requested, not
+/// held, denied once (not twice, which is "don't ask again").
+pub fn rationale(store: &dyn PackageStore, package: &str) -> Vec<String> {
+    let Some(info) = store.runtime(package) else {
+        return Vec::new();
+    };
+    if !info.asks_at_runtime {
+        return Vec::new();
+    }
+    info.requested
+        .iter()
+        .filter(|p| rt::runtime(p).is_some())
+        .filter(|p| !info.state.is_granted(p) && info.state.denials(p) == 1)
+        .cloned()
+        .collect()
+}
+
+/// Drops `package`'s "only this time" grants (its process ended);
+/// whether any was dropped.
+pub fn end_once(store: &dyn PackageStore, package: &str) -> bool {
+    if store
+        .runtime(package)
+        .is_none_or(|i| i.state.once.is_empty())
+    {
+        return false;
+    }
+    let mut dropped = false;
+    let _ = store.update_runtime(package, &mut |s| {
+        dropped = s.end_once();
+        dropped
+    });
+    dropped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appcontainer::Salt;
+    use crate::apps::store::{InstalledPackage, Launchable, RuntimeState};
+    use std::io;
+    use std::sync::{Arc, Mutex};
+
+    const MIC: &str = "android.permission.RECORD_AUDIO";
+    const NET: &str = "android.permission.INTERNET";
+
+    struct Fake {
+        info: Mutex<RuntimeInfo>,
+    }
+
+    impl Fake {
+        fn new(asks: bool, requested: &[&str]) -> Self {
+            Self {
+                info: Mutex::new(RuntimeInfo {
+                    requested: requested.iter().map(|s| s.to_string()).collect(),
+                    asks_at_runtime: asks,
+                    state: RuntimeState::default(),
+                }),
+            }
+        }
+        fn state(&self) -> RuntimeState {
+            self.info.lock().unwrap().state.clone()
+        }
+    }
+
+    impl PackageStore for Fake {
+        fn get(&self, package: &str) -> io::Result<Option<InstalledPackage>> {
+            Ok(Some(InstalledPackage {
+                name: package.into(),
+                salt: Salt::parse("00112233445566778899aabbccddeeff").unwrap(),
+                launch: Launchable::Framework,
+                mode: "jit".into(),
+                permissions: vec![],
+                uid: Some(10_001),
+            }))
+        }
+        fn runtime(&self, _: &str) -> Option<RuntimeInfo> {
+            Some(self.info.lock().unwrap().clone())
+        }
+        fn update_runtime(
+            &self,
+            _: &str,
+            f: &mut dyn FnMut(&mut RuntimeState) -> bool,
+        ) -> io::Result<()> {
+            f(&mut self.info.lock().unwrap().state);
+            Ok(())
+        }
+    }
+
+    /// A manager that answers every permission dialog with `answer` and
+    /// counts them.
+    fn manager(d: &Arc<Dialogs>, answer: u16) -> (Arc<Mutex<u32>>, std::thread::JoinHandle<()>) {
+        let n = Arc::new(Mutex::new(0));
+        let (d, n2) = (d.clone(), n.clone());
+        let t = std::thread::spawn(move || {
+            for _ in 0..20 {
+                let (_, claimed) = d.wait(77, Duration::from_millis(100));
+                if let Some(c) = claimed {
+                    let DialogBody::Permission(p) = &c.body else {
+                        panic!("{:?}", c.body)
+                    };
+                    assert_eq!(p.group, "android.permission-group.MICROPHONE");
+                    assert!(p.one_time);
+                    d.shown(77, c.id).unwrap();
+                    d.finish(77, c.id, answer).unwrap();
+                    *n2.lock().unwrap() += 1;
+                }
+            }
+        });
+        (n, t)
+    }
+
+    fn dialogs() -> Arc<Dialogs> {
+        Arc::new(Dialogs::new(Box::new(|pid| pid == 77)))
+    }
+
+    fn ask_mic(s: &Fake, d: &Dialogs) -> Requested {
+        request(
+            s,
+            d,
+            "org.example.a",
+            &[MIC.into(), NET.into(), "x.Y".into()],
+            Duration::from_secs(5),
+        )
+    }
+
+    #[test]
+    fn allow_is_stored_and_not_asked_again() {
+        let s = Fake::new(true, &[NET, MIC]);
+        let d = dialogs();
+        let (n, t) = manager(&d, choice::ALLOW);
+        let r = ask_mic(&s, &d);
+        assert_eq!(r.results, vec![true, true, false]);
+        assert!(r.changed);
+        assert_eq!(s.state().granted, vec![MIC]);
+        let r = ask_mic(&s, &d);
+        assert_eq!(r.results, vec![true, true, false]);
+        assert!(!r.changed);
+        t.join().unwrap();
+        assert_eq!(*n.lock().unwrap(), 1);
+        assert!(may_use(&s, &d, "org.example.a", MIC, Duration::from_secs(1)).allowed);
+    }
+
+    #[test]
+    fn deny_twice_is_dont_ask_again() {
+        let s = Fake::new(true, &[MIC]);
+        let d = dialogs();
+        let (n, t) = manager(&d, choice::DENY);
+        for _ in 0..3 {
+            let r = request(
+                &s,
+                &d,
+                "org.example.a",
+                &[MIC.into()],
+                Duration::from_secs(5),
+            );
+            assert_eq!(r.results, vec![false]);
+        }
+        t.join().unwrap();
+        assert_eq!(*n.lock().unwrap(), 2);
+        assert!(s.state().is_fixed(MIC));
+        assert!(rationale(&s, "org.example.a").is_empty());
+        assert!(!may_use(&s, &d, "org.example.a", MIC, Duration::from_secs(1)).allowed);
+    }
+
+    #[test]
+    fn only_this_time_ends_with_the_process() {
+        let s = Fake::new(true, &[MIC]);
+        let d = dialogs();
+        let (_, t) = manager(&d, choice::ALLOW_ONCE);
+        let r = request(
+            &s,
+            &d,
+            "org.example.a",
+            &[MIC.into()],
+            Duration::from_secs(5),
+        );
+        t.join().unwrap();
+        assert_eq!(r.results, vec![true]);
+        assert_eq!(s.state().once, vec![MIC]);
+        assert!(end_once(&s, "org.example.a"));
+        assert!(!end_once(&s, "org.example.a"));
+        assert!(!may_use(&s, &d, "org.example.a", MIC, Duration::from_secs(1)).allowed);
+    }
+
+    #[test]
+    fn not_requested_or_no_manager_is_denied_without_counting() {
+        let s = Fake::new(true, &[NET]);
+        let d = dialogs();
+        assert_eq!(ask_mic(&s, &d).results, vec![false, true, false]);
+        let s = Fake::new(true, &[MIC]);
+        // Nobody polls: the request gives up.
+        let r = request(
+            &s,
+            &d,
+            "org.example.a",
+            &[MIC.into()],
+            Duration::from_millis(200),
+        );
+        assert_eq!(r.results, vec![false]);
+        assert_eq!(s.state(), RuntimeState::default());
+    }
+
+    #[test]
+    fn a_legacy_app_holds_it_and_is_asked_at_first_use() {
+        let s = Fake::new(false, &[MIC]);
+        let d = dialogs();
+        assert_eq!(
+            request(
+                &s,
+                &d,
+                "org.example.a",
+                &[MIC.into()],
+                Duration::from_secs(1)
+            )
+            .results,
+            vec![true]
+        );
+        let (n, t) = manager(&d, choice::ALLOW);
+        let u = may_use(&s, &d, "org.example.a", MIC, Duration::from_secs(5));
+        assert!(u.allowed && u.changed);
+        assert!(may_use(&s, &d, "org.example.a", MIC, Duration::from_secs(5)).allowed);
+        t.join().unwrap();
+        assert_eq!(*n.lock().unwrap(), 1);
+    }
+}

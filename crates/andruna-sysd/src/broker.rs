@@ -60,7 +60,12 @@ pub struct Broker {
     clipboard: Arc<Clipboard>,
     documents: Arc<Documents>,
     keystore: Option<Arc<KeystoreService>>,
+    permissions: Option<PermissionHandler>,
 }
+
+/// Answers `requestPermissions` for a package: whether each permission is
+/// granted (ADR 0134).
+pub type PermissionHandler = Box<dyn Fn(&str, &[String]) -> Vec<bool> + Send + Sync>;
 
 fn doc_error(e: DocError) -> Reply {
     let code = match &e {
@@ -100,7 +105,14 @@ impl Broker {
             clipboard,
             documents,
             keystore: None,
+            permissions: None,
         }
+    }
+
+    /// Serves `requestPermissions` too (ADR 0134).
+    pub fn with_permissions(mut self, h: PermissionHandler) -> Self {
+        self.permissions = Some(h);
+        self
     }
 
     /// Serves the keystore calls too (ADR 0091).
@@ -126,7 +138,8 @@ impl Broker {
             | Call::DocDelete { caller, .. }
             | Call::DocPersist { caller, .. }
             | Call::DocPersisted { caller }
-            | Call::Keystore { caller, .. } => caller,
+            | Call::Keystore { caller, .. }
+            | Call::PermissionRequest { caller, .. } => caller,
         }
     }
 
@@ -234,6 +247,13 @@ impl Broker {
             // The namespace is the caller's package, which the system server
             // took from the Binder caller (its uid, which sysd assigned from
             // the process's AppContainer SID).
+            Call::PermissionRequest {
+                caller,
+                permissions,
+            } => match &self.permissions {
+                Some(h) => Reply::PermissionResults(h(&caller.package, &permissions)),
+                None => Reply::error(ErrorCode::Unsupported, "no permission service"),
+            },
             Call::Keystore { caller, request } => match &self.keystore {
                 Some(k) => Reply::Keystore(k.handle(&caller.package, &request)),
                 None => Reply::error(ErrorCode::Unsupported, "no keystore in this sysd"),

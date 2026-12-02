@@ -75,15 +75,15 @@ output needs no capability and no broker.
 - **The volume mixer.** All streams of a process share Windows' default
   session; sysd passes the app's label and icon, so the mixer shows one
   entry per app under its name.
-- **Not covered here:** capture (AudioRecord, AAudio and OpenSL ES input,
-  RECORD_AUDIO and Windows' microphone consent: the host side exists, the
-  Android side still reports no input), video and streaming in
-  MediaPlayer, effects, offload, direct and encoded formats, playback rate
-  changes on AudioTrack. They are listed in `docs/plan/quality-debt.md`.
-- **Capture and the container.** See "Capture and the container" below:
-  the container does not stop capture, so the host functions refuse
-  capture (input and loopback) to guest code (`-EACCES`) until the
-  maintainer decides how RECORD_AUDIO is enforced.
+- **Not covered here:** video and streaming in MediaPlayer, effects,
+  offload, direct and encoded formats, playback rate changes on
+  AudioTrack. They are listed in `docs/plan/quality-debt.md`.
+- **Capture.** The container does not stop capture (see "Capture and the
+  container" below), and LPAC does not either ("LPAC, measured"). Capture
+  is brokered by sysd after the RECORD_AUDIO check
+  ([ADR 0134](0134-runtime-permissions-and-brokered-capture.md)):
+  AudioRecord, AAudio input and OpenSL ES recorders; loopback is never
+  given to guest code.
 
 ## Measurements
 x64 laptop, Cirrus Logic speakers through Intel Smart Sound, 48 kHz,
@@ -158,9 +158,8 @@ maintainer:
    RECORD_AUDIO is granted): changes nothing today, since the token is not
    checked without a package identity.
 
-Until then: guest code gets no capture (`-EACCES` from the host
-functions, AAudio input reports `AAUDIO_ERROR_UNAVAILABLE`, AudioRecord
-stays uninitialized), and the bypass is listed in the quality debt.
+Until the decision guest code got no capture (`-EACCES` from the host
+functions). The bypass is listed in the quality debt.
 
 ## Consequences
 - Apps play sound; AudioTrack (streaming and static), AAudio, ToneGenerator,
@@ -178,3 +177,39 @@ Capture: try option 3 first (a less privileged AppContainer), measured for
 output still working and capture, loopback included, refused. If it does
 not hold, add option 1 (capture brokered by sysd after the RECORD_AUDIO
 check) as an interim step.
+
+## LPAC, measured (2026-12-02)
+
+`crates/andruna-sysd/tests/audio_appcontainer.rs` launches
+`andruna-audio.exe` in a package's container with
+`PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY` set to
+`PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT` (the launch option
+`less_privileged`, `ANDRUNA_LPAC=1`):
+
+- **Output needs four capabilities.** Without them the default endpoint
+  is not found (`GetDefaultAudioEndpoint`: `0x80070490`): the MMDevices
+  registry key admits `ALL APPLICATION PACKAGES` and `lpacMedia`, not the
+  package. With `lpacMedia`, `lpacCom` and `registryRead` (each needed)
+  the stream opens and plays (660.01 Hz in a loopback capture); the
+  app's session volume and endpoint notifications also need
+  `lpacServicesManagement` (`E_ACCESSDENIED` without it). `launch` adds
+  the four to a less privileged container (`LPAC_CAPABILITIES`), and
+  `a_less_privileged_container_plays` checks output and session volume.
+- **Capture is not refused.** Without the `microphone` capability the
+  LPAC process captures another process's 770 Hz tone by loopback and
+  opens the default microphone (14400 frames in 300 ms), with or without
+  `lpacServicesManagement`; with `microphone` the same
+  (`lpac_capture_measurement`, run with `--ignored`). The audio service
+  does not check the token of a process without a package identity.
+
+- **Nothing else broke.** With `ANDRUNA_LPAC=1` (and only the four
+  capabilities above) the framework apps of `window`, `window_activity`
+  (D3D through ANGLE), `webview_activity` (WebView2), `keystore_app`,
+  `java_network` and `audio_app` pass: the runtime files sysd grants to
+  `andrunaRuntime`, the package's own directories, fonts, system DLLs,
+  COM and D3D needed nothing more.
+
+So option 3 does not hold for capture, and option 1 is in place (ADR
+0134). LPAC stays a launch option, off by default
+(`DEFAULT_LESS_PRIVILEGED`); turning it on as general hardening (less of
+the system is reachable from an app) is a separate decision.

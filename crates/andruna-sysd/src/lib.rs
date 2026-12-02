@@ -43,6 +43,7 @@ pub mod l10n;
 pub mod log;
 pub mod media;
 pub mod packages;
+pub mod permissions;
 pub mod pkg;
 pub mod power;
 pub mod protection;

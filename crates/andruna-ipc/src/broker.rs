@@ -81,6 +81,7 @@ mod kind {
     pub const DOC_PERSIST: u16 = 0x0316;
     pub const DOC_PERSISTED: u16 = 0x0317;
     pub const KEYSTORE: u16 = 0x0320;
+    pub const PERM_REQUEST: u16 = 0x0330;
 
     pub const DONE: u16 = 0x0381;
     pub const CLIP: u16 = 0x0382;
@@ -89,6 +90,7 @@ mod kind {
     pub const DOCS: u16 = 0x0386;
     pub const GRANTS: u16 = 0x0387;
     pub const KEYSTORE_REPLY: u16 = 0x0388;
+    pub const PERM_RESULTS: u16 = 0x0389;
     pub const ERROR: u16 = 0x03FF;
 
     pub const CLIP_CHANGED: u16 = 0x03C0;
@@ -264,6 +266,14 @@ pub enum Call {
     /// (ADR 0091): `request` is an `andruna_keystore::wire::Request`;
     /// answered with [`Reply::Keystore`].
     Keystore { caller: Caller, request: Vec<u8> },
+    /// `requestPermissions` (ADR 0134): sysd asks the user for the
+    /// caller's runtime permissions that need it (one dialog per
+    /// permission group) and answers [`Reply::PermissionResults`], one
+    /// result per permission, in order.
+    PermissionRequest {
+        caller: Caller,
+        permissions: Vec<String>,
+    },
 }
 
 /// Error codes of [`Reply::Error`], with the exception the system server
@@ -331,6 +341,8 @@ pub enum Reply {
     /// An `andruna_keystore::wire::Response` (keystore errors travel in
     /// it, with the codes keystore2 uses).
     Keystore(Vec<u8>),
+    /// Whether each requested permission is granted now.
+    PermissionResults(Vec<bool>),
     Error {
         code: ErrorCode,
         message: String,
@@ -672,6 +684,14 @@ impl Message {
                     w.bytes(request);
                     kind::KEYSTORE
                 }
+                Call::PermissionRequest {
+                    caller,
+                    permissions,
+                } => {
+                    w.caller(caller);
+                    w.strs(permissions);
+                    kind::PERM_REQUEST
+                }
             },
             Message::Reply(r) => match r {
                 Reply::Done => kind::DONE,
@@ -715,6 +735,13 @@ impl Message {
                 Reply::Keystore(b) => {
                     w.bytes(b);
                     kind::KEYSTORE_REPLY
+                }
+                Reply::PermissionResults(v) => {
+                    w.u32(v.len() as u32);
+                    for g in v {
+                        w.bool(*g);
+                    }
+                    kind::PERM_RESULTS
                 }
                 Reply::Error { code, message } => {
                     w.u16(code.to_u16());
@@ -827,6 +854,15 @@ impl Message {
                 request: r.bytes()?,
             }),
             kind::KEYSTORE_REPLY => Message::Reply(Reply::Keystore(r.bytes()?)),
+            kind::PERM_REQUEST => Message::Call(Call::PermissionRequest {
+                caller: r.caller()?,
+                permissions: r.strs()?,
+            }),
+            kind::PERM_RESULTS => {
+                let n = r.count(1)?;
+                let v = (0..n).map(|_| r.bool()).collect::<Result<_, _>>()?;
+                Message::Reply(Reply::PermissionResults(v))
+            }
             kind::DONE => Message::Reply(Reply::Done),
             kind::CLIP => {
                 Message::Reply(Reply::Clip(if r.bool()? { Some(r.clip()?) } else { None }))
@@ -1017,6 +1053,12 @@ mod tests {
                 request: vec![4],
             }),
             Message::Reply(Reply::Keystore(vec![0x83, 1, 0, 0, 0])),
+            Message::Call(Call::PermissionRequest {
+                caller: c.clone(),
+                permissions: vec!["android.permission.RECORD_AUDIO".into(), "x".into()],
+            }),
+            Message::Reply(Reply::PermissionResults(vec![true, false])),
+            Message::Reply(Reply::PermissionResults(vec![])),
             Message::Reply(Reply::Done),
             Message::Reply(Reply::Clip(Some(clip()))),
             Message::Reply(Reply::Clip(None)),

@@ -16,8 +16,9 @@
 extern "C" {
 #endif
 
-// andruna_audio_config.direction. Input is refused (-EACCES) until
-// RECORD_AUDIO is enforced (ADR 0114).
+// andruna_audio_config.direction. Input is the default microphone, captured
+// by sysd after the package's RECORD_AUDIO check; refused (-EACCES) without
+// the permission (ADR 0134).
 #define ANDRUNA_AUDIO_OUTPUT 0u
 #define ANDRUNA_AUDIO_INPUT 1u
 

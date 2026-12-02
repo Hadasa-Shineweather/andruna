@@ -159,15 +159,35 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Wide colour** - HWUI's wide colour type is fixed to RGBA8888 under
   ANDRUNA instead of asking the display. Proper: report the monitor's real
   capabilities (HDR, P3) through the compositor. (frameworks/base patch 0007)
-- **No audio input; capture not guarded by the container** - AudioRecord,
-  AAudio and OpenSL ES input answer as a device without input (ADR 0106)
-  and the host functions refuse capture to guest code. Measured: a process
-  in a package's AppContainer, without any capability, captures other
-  programs' sound by loopback and opens the microphone, so an app's
-  native code calling Windows itself is not stopped. Proper: the
-  maintainer's choice among ADR 0114's options (capture brokered by sysd
-  with the RECORD_AUDIO check, a package identity per app, LPAC), then
-  the Android side on it. (ADR 0114)
+- **Capture not guarded by the container** - capture is brokered by sysd
+  after the RECORD_AUDIO check (ADR 0134), but an app's own native code
+  can still call WASAPI in its process: neither an AppContainer nor LPAC
+  stops loopback or the microphone (measured, ADR 0114). Proper: a
+  package identity per app (ADR 0114, option 2), measured for whether
+  the audio service then refuses both. (ADR 0114, ADR 0134)
+- **Capture gaps** - not implemented on the brokered capture (ADR 0134):
+  AudioRecord marker and periodic position events (the values are kept,
+  no event is sent), a preferred input other than the default, the
+  active microphones' details, microphone direction and zoom, shared
+  capture history, routing change callbacks; OpenSL ES recorder markers
+  and position updates; capture follows the default microphone as
+  Windows processes it (no unprocessed source, no echo cancellation of
+  Andruna's own output). Each capture is a sysd stream plus one copy and
+  a pipe hop per period. Proper: each as an app needs it. (ADR 0134)
+- **No MediaRecorder** - MediaRecorder's class initializes (its
+  `native_init`, which AudioRecord needs), but its other natives are not
+  registered: recording to a file needs encoders (AAC, AMR, Opus), so
+  `new MediaRecorder()` fails with `UnsatisfiedLinkError`. Proper:
+  MediaRecorder on the brokered capture and Media Foundation's encoders,
+  failing honestly (`prepare` throws `IOException`) for formats without
+  one. (aosp/guest/jni/media_player.cpp, ADR 0134)
+- **Runtime permissions only for the microphone** - `RUNTIME` lists
+  `RECORD_AUDIO` only; the other dangerous permissions an app requests
+  are still granted at install, and the manager's app page cannot revoke
+  a grant yet; permission change listeners are not called. Proper: add
+  location (next), camera, contacts and the rest as their brokers come,
+  revocation on the app page (it stops the app, as Android's does).
+  (ADR 0134)
 - **Audio output gaps** - not implemented on the WASAPI output (ADR 0114):
   AudioTrack playback rate and parameters other than the track's own,
   volume shapers, aux effects and `AudioEffect`, offload, direct and

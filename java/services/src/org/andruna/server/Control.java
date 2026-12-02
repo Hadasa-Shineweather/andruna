@@ -154,11 +154,18 @@ public final class Control {
         public final String name;
         public final int uid;
         public final List<String> granted;
+        /** Runtime permissions denied once: show a rationale (ADR 0134). */
+        public final List<String> rationale;
 
         Pkg(String name, int uid, List<String> granted) {
+            this(name, uid, granted, new ArrayList<>());
+        }
+
+        Pkg(String name, int uid, List<String> granted, List<String> rationale) {
             this.name = name;
             this.uid = uid;
             this.granted = granted;
+            this.rationale = rationale;
         }
     }
 
@@ -402,12 +409,15 @@ public final class Control {
                     mPower = new PowerSpec(w[1].equals("ac"),
                             w[2].equals("-") ? -1 : Integer.parseInt(w[2]), w[3].equals("saver"));
                     return true;                case "package": {
-                    if (w.length != 4) {
+                    if (w.length != 4 && w.length != 5) {
                         return false;
                     }
                     List<String> granted = w[3].equals("-") ? new ArrayList<>()
                             : Arrays.asList(w[3].split(","));
-                    mPackages.put(w[1], new Pkg(w[1], Integer.parseInt(w[2]), granted));
+                    List<String> rationale = w.length < 5 || w[4].equals("-")
+                            ? new ArrayList<>() : Arrays.asList(w[4].split(","));
+                    mPackages.put(w[1], new Pkg(w[1], Integer.parseInt(w[2]), granted,
+                            rationale));
                     return true;
                 }
                 case "launch": {
@@ -491,6 +501,26 @@ public final class Control {
 
     public synchronized Pkg pkg(String name) {
         return mPackages.get(name);
+    }
+
+    /**
+     * Adds permissions sysd just granted to {@code name} (ADR 0134); sysd's
+     * next package line says the same.
+     */
+    public synchronized void addGranted(String name, List<String> permissions) {
+        Pkg p = mPackages.get(name);
+        if (p == null || permissions.isEmpty()) {
+            return;
+        }
+        List<String> granted = new ArrayList<>(p.granted);
+        List<String> rationale = new ArrayList<>(p.rationale);
+        for (String s : permissions) {
+            if (!granted.contains(s)) {
+                granted.add(s);
+            }
+            rationale.remove(s);
+        }
+        mPackages.put(name, new Pkg(name, p.uid, granted, rationale));
     }
 
     /** The names of the packages sysd announced. */

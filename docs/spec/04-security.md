@@ -45,7 +45,7 @@ user or as administrator.
 | --- | --- |
 | `INTERNET` | `internetClient` and `privateNetworkClientServer` (internet and local network; see [Network access](#network-access)) |
 | `CAMERA` | Brokered by sysd: the app never opens the camera device itself |
-| `RECORD_AUDIO` | Brokered by sysd |
+| `RECORD_AUDIO` | Brokered by sysd: sysd captures the default microphone after the permission check and passes the frames; never loopback (see [Audio capture](#audio-capture)) |
 | `ACCESS_*_LOCATION` | Brokered by sysd |
 | Storage / media | Brokered: Storage Access Framework and MediaStore are served by sysd, which runs a Windows file picker outside the container |
 
@@ -59,6 +59,38 @@ user or as administrator.
   ADR 0092).
 - GPU access: AppContainer processes can use D3D11; verify ANGLE and DComp
   under the container in spike S7.
+
+### Runtime permissions
+
+[ADR 0134](../decisions/0134-runtime-permissions-and-brokered-capture.md):
+the dangerous permissions in `andruna_pkg::permissions::RUNTIME`
+(`RECORD_AUDIO` now; location next) are held by an app targeting API 23
+or later only after the user allows them. `requestPermissions` reaches
+sysd through the system server; sysd shows one dialog per permission
+group in the manager ("Allow", "Only this time", "Don't allow"; denied
+twice: not asked again), stores the answer in the package record and
+announces it to the system server. "Only this time" ends with the app's
+process. An app below API 23 holds them from install, as on Android, and
+sysd asks the user before its first brokered use.
+
+### Audio capture
+
+Measured (ADR 0114): neither an AppContainer nor a less privileged
+AppContainer (LPAC) keeps a process from capturing; Windows' audio
+service checks the `microphone` capability only for processes with a
+package identity. So capture is brokered
+([ADR 0134](../decisions/0134-runtime-permissions-and-brokered-capture.md)):
+
+- An app process asks sysd over its private capture channels; sysd
+  checks `RECORD_AUDIO` (asking the user when that is due), opens the
+  default microphone itself and sends the frames back. Without the
+  permission the open fails as Android's does.
+- Loopback capture (what other programs play) is never given to apps.
+- Windows' consent applies to sysd, a desktop program ("Let desktop apps
+  access your microphone"), so both consents apply.
+- Honest limit: an app's own native code can call WASAPI in its process
+  and capture without asking; a package identity per app would close
+  this (quality debt).
 
 ### Network access
 

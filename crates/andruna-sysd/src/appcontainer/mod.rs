@@ -338,7 +338,30 @@ pub enum Capability {
     /// The system server's: read the installed packages' code (ADR 0051).
     /// Only the system server's token has it.
     System,
+    /// What a less privileged container needs for audio output (ADR
+    /// 0114, measured): read the audio endpoints (`lpacMedia` is in the
+    /// MMDevices key's DACL), activate in-process COM classes (`lpacCom`)
+    /// and read the registry Windows' components read (`registryRead`),
+    /// and reach the audio service's session volume and endpoint
+    /// notifications (`lpacServicesManagement`). [`launch`] adds them
+    /// ([`LPAC_CAPABILITIES`]) to a less privileged container.
+    LpacMedia,
+    LpacCom,
+    RegistryRead,
+    LpacServicesManagement,
+    /// Another named capability (measurements: `microphone`, other LPAC
+    /// capabilities).
+    Named(&'static str),
 }
+
+/// The capabilities a less privileged container gets in addition to the
+/// package's (ADR 0114).
+pub const LPAC_CAPABILITIES: [Capability; 4] = [
+    Capability::LpacMedia,
+    Capability::LpacCom,
+    Capability::RegistryRead,
+    Capability::LpacServicesManagement,
+];
 
 impl Capability {
     pub fn name(self) -> &'static str {
@@ -347,6 +370,11 @@ impl Capability {
             Self::InternetClient => "internetClient",
             Self::PrivateNetworkClientServer => "privateNetworkClientServer",
             Self::System => SYSTEM_CAPABILITY,
+            Self::LpacMedia => "lpacMedia",
+            Self::LpacCom => "lpacCom",
+            Self::RegistryRead => "registryRead",
+            Self::LpacServicesManagement => "lpacServicesManagement",
+            Self::Named(n) => n,
         }
     }
 
@@ -458,7 +486,23 @@ pub struct Launch<'a> {
     pub current_dir: Option<&'a Path>,
     /// Created suspended: map the boot image, then [`ContainedProcess::resume`].
     pub suspended: bool,
+    /// A less privileged AppContainer (LPAC, ADR 0114); `None`: the
+    /// default ([`less_privileged_default`]).
+    pub less_privileged: Option<bool>,
 }
+
+/// Whether containers are less privileged (LPAC) unless a launch says:
+/// `ANDRUNA_LPAC=1` or `0` overrides the default.
+pub fn less_privileged_default() -> bool {
+    match std::env::var("ANDRUNA_LPAC").as_deref() {
+        Ok("1") => true,
+        Ok("0") => false,
+        _ => DEFAULT_LESS_PRIVILEGED,
+    }
+}
+
+/// The default of [`less_privileged_default`].
+pub const DEFAULT_LESS_PRIVILEGED: bool = false;
 
 /// A process running in a package's AppContainer.
 #[derive(Debug)]
@@ -509,9 +553,12 @@ pub fn spawn_lock() -> std::sync::MutexGuard<'static, ()> {
 /// Starts `l.exe` in the package's AppContainer with the given
 /// capabilities and handles.
 pub fn launch(l: &Launch<'_>) -> Result<ContainedProcess, SandboxError> {
+    let lpac = l.less_privileged.unwrap_or_else(less_privileged_default);
+    let extra: &[Capability] = if lpac { &LPAC_CAPABILITIES } else { &[] };
     let caps = l
         .capabilities
         .iter()
+        .chain(extra)
         .map(|c| c.sid())
         .collect::<Result<Vec<_>, _>>()?;
     let mut cmd = quote_arg(&l.exe.display().to_string());
@@ -531,6 +578,7 @@ pub fn launch(l: &Launch<'_>) -> Result<ContainedProcess, SandboxError> {
         handle_env: l.handle_env,
         current_dir: l.current_dir,
         suspended: l.suspended,
+        less_privileged: lpac,
     })
     .map_err(|e| {
         crate::error!(
@@ -552,10 +600,12 @@ pub fn launch(l: &Launch<'_>) -> Result<ContainedProcess, SandboxError> {
         capabilities = l
             .capabilities
             .iter()
+            .chain(extra)
             .map(|c| c.name())
             .collect::<Vec<_>>()
             .join(","),
-        suspended = l.suspended
+        suspended = l.suspended,
+        less_privileged = lpac
     );
     Ok(ContainedProcess {
         pid: s.pid,

@@ -694,19 +694,28 @@ pub fn network_line(n: &crate::sys::NetworkState) -> String {
     )
 }
 
-/// The control line describing a package.
-pub fn package_line(package: &str, uid: u32, granted: &[String]) -> String {
-    let perms: Vec<&str> = granted
-        .iter()
-        .map(String::as_str)
-        .filter(|p| !p.is_empty() && !p.contains([' ', ',', '\n']))
-        .collect();
-    let perms = if perms.is_empty() {
-        "-".to_string()
-    } else {
-        perms.join(",")
+/// The control line describing a package: its granted permissions and,
+/// when there are any, the runtime permissions the user denied once (an
+/// app should show a rationale before asking again, ADR 0134).
+pub fn package_line(package: &str, uid: u32, granted: &[String], rationale: &[String]) -> String {
+    let list = |v: &[String]| {
+        let v: Vec<&str> = v
+            .iter()
+            .map(String::as_str)
+            .filter(|p| !p.is_empty() && !p.contains([' ', ',', '\n']))
+            .collect();
+        if v.is_empty() {
+            "-".to_string()
+        } else {
+            v.join(",")
+        }
     };
-    format!("package {package} {uid} {perms}\n")
+    let perms = list(granted);
+    if rationale.is_empty() {
+        format!("package {package} {uid} {perms}\n")
+    } else {
+        format!("package {package} {uid} {perms} {}\n", list(rationale))
+    }
 }
 
 /// The control line telling the services to forget a package whose data
@@ -1319,9 +1328,16 @@ impl SystemServer {
         }
     }
 
-    /// Describes a package (its uid and granted permissions).
-    pub fn announce(&self, package: &str, uid: u32, granted: &[String]) -> io::Result<()> {
-        self.send(&package_line(package, uid, granted))
+    /// Describes a package (its uid, granted permissions and the
+    /// permissions to show a rationale for).
+    pub fn announce(
+        &self,
+        package: &str,
+        uid: u32,
+        granted: &[String],
+        rationale: &[String],
+    ) -> io::Result<()> {
+        self.send(&package_line(package, uid, granted, rationale))
     }
 
     /// Tells the services to forget `package`: its data was cleared, or it
@@ -1691,11 +1707,16 @@ mod tests {
             package_line(
                 "com.example.app",
                 10_001,
-                &["android.permission.INTERNET".into(), "bad name".into()]
+                &["android.permission.INTERNET".into(), "bad name".into()],
+                &[]
             ),
             "package com.example.app 10001 android.permission.INTERNET\n"
         );
-        assert_eq!(package_line("a.b", 1, &[]), "package a.b 1 -\n");
+        assert_eq!(package_line("a.b", 1, &[], &[]), "package a.b 1 -\n");
+        assert_eq!(
+            package_line("a.b", 1, &[], &["android.permission.RECORD_AUDIO".into()]),
+            "package a.b 1 - android.permission.RECORD_AUDIO\n"
+        );
         assert_eq!(
             package_reset_line("a.b", false),
             "package-reset a.b cleared\n"
