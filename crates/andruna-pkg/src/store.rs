@@ -348,6 +348,93 @@ impl Store {
         let _ = std::fs::remove_dir_all(self.cfg.root.join("cache").join("inspect"));
     }
 
+    /// The compiled code of `package`: `oat\<isa>\base.odex`.
+    pub fn odex(&self, package: &str) -> PathBuf {
+        self.app_dir(package)
+            .join("oat")
+            .join(crate::compile::isa())
+            .join("base.odex")
+    }
+
+    /// Installed packages whose compiled code does not fit the runtime
+    /// ([`crate::compile::stale_reason`]), with the reason. None without a
+    /// compiler (nothing could be compiled again).
+    pub fn stale_code(&self) -> Vec<(String, String)> {
+        let Some(root) = self.cfg.compiler.art_root() else {
+            return Vec::new();
+        };
+        self.list()
+            .into_iter()
+            .filter_map(|r| {
+                crate::compile::stale_reason(&self.odex(&r.package), &root)
+                    .map(|why| (r.package, why))
+            })
+            .collect()
+    }
+
+    /// Removes the compiled code of `package`: it runs with the JIT until
+    /// [`Store::recompile`] writes new code.
+    pub fn remove_code(&self, package: &str) -> std::io::Result<()> {
+        let _db = self.lock();
+        let oat = self.app_dir(package).join("oat");
+        for f in tree::files(&oat)? {
+            std::fs::remove_file(oat.join(&f))?;
+        }
+        tree::remove_empty_dirs(&oat);
+        let _ = std::fs::remove_dir(&oat);
+        Ok(())
+    }
+
+    /// Compiles the installed `package`'s code again: dex2oat writes it
+    /// next to a copy of `base.apk` in `app\.staging-<random>\` (as an
+    /// install does), then the files replace the package's `oat\`.
+    pub fn recompile(&self, package: &str) -> Outcome {
+        let dir = self.app_dir(package);
+        let base = dir.join("base.apk");
+        let Some(before) = self.get(package).filter(|_| base.is_file()) else {
+            return Outcome::Failed(format!("{package} is not installed"));
+        };
+        let staging = self.app_root().join(format!(".staging-{}", random_hex(8)));
+        let result = (|| {
+            std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+            std::fs::copy(&base, staging.join("base.apk")).map_err(|e| e.to_string())?;
+            let out = self.cfg.compiler.compile(&staging.join("base.apk"));
+            if out != Outcome::Compiled {
+                return Ok(out);
+            }
+            let new_oat = staging.join("oat");
+            let files = tree::files(&new_oat).map_err(|e| e.to_string())?;
+            let mut db = self.lock();
+            // Uninstalled or updated meanwhile: the update compiled its own.
+            let same = db.get(package).is_some_and(|r| {
+                r.version_code == before.version_code && r.updated_ms == before.updated_ms
+            });
+            if !same {
+                return Ok(Outcome::Failed(format!(
+                    "{package} changed while compiling"
+                )));
+            }
+            let oat = dir.join("oat");
+            for f in tree::files(&oat).map_err(|e| e.to_string())? {
+                std::fs::remove_file(oat.join(&f)).map_err(|e| e.to_string())?;
+            }
+            for f in &files {
+                let to = oat.join(f);
+                if let Some(p) = to.parent() {
+                    std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+                }
+                tree::rename_file(&new_oat.join(f), &to).map_err(|e| e.to_string())?;
+            }
+            if let Some(mut r) = db.get(package).cloned() {
+                r.compile = out.as_str().to_string();
+                db.put(r).map_err(|e| e.to_string())?;
+            }
+            Ok(out)
+        })();
+        let _ = std::fs::remove_dir_all(&staging);
+        result.unwrap_or_else(Outcome::Failed)
+    }
+
     /// The installed packages, sorted by name.
     pub fn list(&self) -> Vec<PackageRecord> {
         self.lock().packages().cloned().collect()

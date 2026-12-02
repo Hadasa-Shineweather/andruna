@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use andruna_pkg::apk;
 use andruna_pkg::arsc::ResTable;
-use andruna_pkg::compile::{Compiler, Outcome, isa};
+use andruna_pkg::compile::{Compiler, Outcome, isa, oat_value};
 use andruna_pkg::sig::Scheme;
 use andruna_pkg::store::{Store, StoreConfig};
 use andruna_pkg::sys::MappedFile;
@@ -102,16 +102,74 @@ fn compiler_from_env(scratch: &Path) -> Option<Compiler> {
     }
 }
 
-/// A value of the key-value store in an oat file's header (NUL-separated
-/// key and value pairs near its start).
-fn oat_value(oat: &Path, key: &str) -> Option<String> {
-    let data = std::fs::read(oat).ok()?;
-    let head = &data[..data.len().min(1 << 20)];
-    let k = format!("{key}\0");
-    let at = head.windows(k.len()).position(|w| w == k.as_bytes())?;
-    let rest = &head[at + k.len()..];
-    let end = rest.iter().position(|&b| b == 0)?;
-    Some(String::from_utf8_lossy(&rest[..end]).into_owned())
+/// An app whose code an earlier build compiled against ART's jars alone
+/// is found stale, its code removed and compiled again against the
+/// runtime's boot class path ([`Store::recompile`]; sysd does this at its
+/// start for users upgrading from such a build).
+#[test]
+fn code_compiled_by_an_earlier_build_is_compiled_again() {
+    let dir = scratch("recompile");
+    let Some(compiler) = compiler_from_env(&dir) else {
+        eprintln!("skipped: set ANDRUNA_APP_EXE and ANDRUNA_ART_ROOT to run dex2oat");
+        return;
+    };
+    let exe = compiler.app_exe.clone().unwrap();
+    let root = compiler.art_root.clone().unwrap();
+    if !andruna_pkg::compile::framework_in(&root) {
+        eprintln!("skipped: the ART root has no framework");
+        return;
+    }
+    let mut cfg = StoreConfig::new(dir.join("root"));
+    cfg.compiler = compiler;
+    let store = Store::open(cfg).unwrap();
+    let r = store.install(&[fixture()]).unwrap();
+    assert_eq!(r.compile, Outcome::Compiled, "{}", r.compile.message());
+    let pkg = "org.andruna.fixture";
+    assert!(store.stale_code().is_empty(), "{:?}", store.stale_code());
+
+    // The earlier build: `andruna-app --compile` without `--framework`.
+    let odex = store.odex(pkg);
+    std::fs::remove_file(&odex).unwrap();
+    let st = Command::new(&exe)
+        .arg("--art-root")
+        .arg(&root)
+        .arg("--data")
+        .arg(dir.join("old-dex2oat"))
+        .arg("--compile")
+        .arg(store.app_dir(pkg).join("base.apk"))
+        .status()
+        .unwrap();
+    assert!(st.success(), "{st}");
+    let bcp = oat_value(&odex, "bootclasspath").unwrap();
+    assert!(!bcp.contains("/system/framework/"), "{bcp}");
+
+    let stale = store.stale_code();
+    assert_eq!(stale.len(), 1, "{stale:?}");
+    assert_eq!(stale[0].0, pkg);
+    assert!(stale[0].1.contains("without the framework"), "{stale:?}");
+    // Removed: the app runs with the JIT until it is compiled again.
+    store.remove_code(pkg).unwrap();
+    assert!(!odex.exists());
+    assert!(store.stale_code().is_empty());
+
+    let t = std::time::Instant::now();
+    assert_eq!(store.recompile(pkg), Outcome::Compiled);
+    eprintln!("compiled again in {} ms", t.elapsed().as_millis());
+    let bcp = oat_value(&odex, "bootclasspath").unwrap();
+    assert!(bcp.contains("/system/framework/framework.jar"), "{bcp}");
+    assert!(odex.with_extension("vdex").is_file());
+    assert!(store.stale_code().is_empty(), "{:?}", store.stale_code());
+    assert_eq!(store.get(pkg).unwrap().compile, "compiled");
+    // No staging directory is left behind.
+    let left: Vec<_> = std::fs::read_dir(store.app_root())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with('.'))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    store.uninstall(pkg, false).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

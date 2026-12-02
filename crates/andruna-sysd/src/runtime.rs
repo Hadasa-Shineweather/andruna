@@ -19,7 +19,10 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use andruna_pkg::store::Store;
 
 use crate::{Layout, appcontainer, info, warn};
 
@@ -265,7 +268,7 @@ pub fn prepare(rt: &Runtime, layout: &Layout) -> Result<(), String> {
 /// At sysd start: the same as [`prepare`], in the background, when the
 /// runtime is installed next to sysd. Installs report the compile step as
 /// unavailable until the boot image exists.
-pub fn prepare_in_background(layout: &Layout) {
+pub fn prepare_in_background(layout: &Layout, store: &Arc<Store>) {
     let Some(rt) = Runtime::beside_exe() else {
         return;
     };
@@ -275,14 +278,81 @@ pub fn prepare_in_background(layout: &Layout) {
         if let Err(e) = rt.grant() {
             warn!("runtime_grant_failed", error = e);
         }
+        // Before any app starts: compiled code that does not fit the
+        // runtime is removed now, and written again in the background.
+        let stale = remove_stale_code(store);
+        recompile_in_background(store, stale);
         return;
     }
     let layout = layout.clone();
+    let store = store.clone();
+    // Without a boot image no app runs compiled code yet; its code is
+    // checked once the runtime is prepared.
     let _ = std::thread::Builder::new()
         .name("prepare-runtime".into())
         .spawn(move || {
-            let _ = prepare(&rt, &layout);
+            if prepare(&rt, &layout).is_ok() {
+                let stale = remove_stale_code(&store);
+                recompile(&store, &stale);
+            }
         });
+}
+
+/// Removes the compiled code of every installed app whose code does not
+/// fit the runtime ([`andruna_pkg::compile::stale_reason`]): code compiled
+/// by an earlier build against another boot class path or boot image. The
+/// app runs with the JIT until [`recompile`] writes new code. Returns the
+/// packages whose code was removed.
+pub fn remove_stale_code(store: &Store) -> Vec<String> {
+    let mut removed = Vec::new();
+    for (package, reason) in store.stale_code() {
+        match store.remove_code(&package) {
+            Ok(()) => {
+                info!("app_code_stale", package = package, reason = reason);
+                removed.push(package);
+            }
+            Err(e) => warn!(
+                "app_code_remove_failed",
+                package = package,
+                reason = reason,
+                error = e
+            ),
+        }
+    }
+    removed
+}
+
+/// Compiles the code of `packages` again (dex2oat), one after another.
+pub fn recompile(store: &Store, packages: &[String]) {
+    for package in packages {
+        let t = Instant::now();
+        let out = store.recompile(package);
+        if out == andruna_pkg::compile::Outcome::Compiled {
+            info!(
+                "app_recompiled",
+                package = package,
+                ms = t.elapsed().as_millis()
+            );
+        } else {
+            warn!(
+                "app_recompile_failed",
+                package = package,
+                outcome = out.as_str(),
+                error = out.message()
+            );
+        }
+    }
+}
+
+/// [`recompile`] on a thread of its own (nothing when `packages` is empty).
+pub fn recompile_in_background(store: &Arc<Store>, packages: Vec<String>) {
+    if packages.is_empty() {
+        return;
+    }
+    let store = store.clone();
+    let _ = std::thread::Builder::new()
+        .name("recompile-apps".into())
+        .spawn(move || recompile(&store, &packages));
 }
 
 #[cfg(test)]

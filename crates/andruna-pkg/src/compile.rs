@@ -70,7 +70,91 @@ pub fn framework_in(art_root: &Path) -> bool {
     art_root.join("framework").join("framework.jar").is_file()
 }
 
+/// A value of the key-value store in an oat file's header (`key\0value\0`
+/// pairs near the start of the file), or None.
+pub fn oat_value(oat: &Path, key: &str) -> Option<String> {
+    use std::io::Read as _;
+    let mut head = Vec::new();
+    std::fs::File::open(oat)
+        .ok()?
+        .take(1 << 20)
+        .read_to_end(&mut head)
+        .ok()?;
+    let k = format!("{key}\0");
+    let at = head.windows(k.len()).position(|w| w == k.as_bytes())?;
+    let rest = &head[at + k.len()..];
+    let end = rest.iter().position(|&b| b == 0)?;
+    Some(String::from_utf8_lossy(&rest[..end]).into_owned())
+}
+
+/// Why compiled code no longer fits the runtime in `art_root`, or None
+/// when it does (or when `odex` is not there).
+///
+/// An app's odex must be compiled against the boot class path and boot
+/// images its process runs with. ART itself rejects an odex whose boot
+/// image checksums differ, but it takes one compiled against a prefix of
+/// the runtime's boot class path, and builds before the fix compiled apps
+/// against ART's jars alone: in apps that bundle copies of framework
+/// classes that code corrupts the heap. Checked here:
+///
+/// - the framework's jars are on the odex's boot class path exactly when
+///   the ART root holds the framework;
+/// - the odex covers as many boot images as the runtime maps (ART's, and
+///   the framework's extension when it is compiled);
+/// - the odex is newer than those boot images (rebuilt by an update).
+pub fn stale_reason(odex: &Path, art_root: &Path) -> Option<String> {
+    let odex_time = std::fs::metadata(odex).ok()?.modified().ok();
+    let bcp = oat_value(odex, "bootclasspath")?;
+    let checksums = oat_value(odex, "bootclasspath-checksums").unwrap_or_default();
+    let framework = framework_in(art_root);
+    let compiled_with_framework = bcp
+        .split(':')
+        .any(|j| j == "/system/framework/framework.jar");
+    if framework != compiled_with_framework {
+        return Some(format!(
+            "compiled against a boot class path {} the framework ({bcp})",
+            if compiled_with_framework {
+                "with"
+            } else {
+                "without"
+            }
+        ));
+    }
+    let primary = art_root.join("javalib").join(isa()).join("boot.art");
+    let extension = art_root
+        .join("framework")
+        .join(isa())
+        .join("boot-framework.art");
+    let images = 1 + usize::from(framework && extension.is_file());
+    let compiled_images = checksums.split(':').filter(|c| c.starts_with('i')).count();
+    if compiled_images != images {
+        return Some(format!(
+            "compiled against {compiled_images} boot image(s), the runtime maps {images}"
+        ));
+    }
+    for image in [&primary, &extension] {
+        let newer = std::fs::metadata(image)
+            .and_then(|m| m.modified())
+            .ok()
+            .zip(odex_time)
+            .is_some_and(|(i, o)| i > o);
+        if newer {
+            return Some(format!(
+                "{} is newer than the compiled code",
+                image.display()
+            ));
+        }
+    }
+    None
+}
+
 impl Compiler {
+    /// The ART root andruna-app would use, when andruna-app is there.
+    pub fn art_root(&self) -> Option<PathBuf> {
+        let exe = self.app_exe.as_ref().filter(|p| p.is_file())?;
+        self.effective_art_root(exe).filter(|r| r.is_dir())
+    }
+
     /// The ART root andruna-app would use.
     fn effective_art_root(&self, exe: &Path) -> Option<PathBuf> {
         self.art_root
@@ -172,5 +256,85 @@ impl Compiler {
                 tail.into_iter().rev().collect::<Vec<_>>().join(" | ")
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CORE: &str =
+        "/apex/com.android.art/javalib/core-oj.jar:/apex/com.android.art/javalib/okhttp.jar";
+    const FRAMEWORK: &str =
+        "/system/framework/framework.jar:/system/framework/framework-telecom.jar";
+
+    /// An odex header's key-value store as dex2oat writes it.
+    fn odex(dir: &Path, bcp: &str, checksums: &str) -> PathBuf {
+        let p = dir.join("base.odex");
+        let mut b = b"oat\n259\0".to_vec();
+        for (k, v) in [
+            ("bootclasspath", bcp),
+            ("bootclasspath-checksums", checksums),
+            ("compiler-filter", "speed"),
+        ] {
+            b.extend_from_slice(k.as_bytes());
+            b.push(0);
+            b.extend_from_slice(v.as_bytes());
+            b.push(0);
+        }
+        std::fs::write(&p, b).unwrap();
+        p
+    }
+
+    fn file(p: &Path) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b"x").unwrap();
+    }
+
+    #[test]
+    fn stale_code_is_found_from_the_odex_header() {
+        let d = std::env::temp_dir().join(format!("andruna-pkg-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let art = d.join("art");
+        file(&art.join("javalib").join(isa()).join("boot.art"));
+        let code = d.join("app");
+        std::fs::create_dir_all(&code).unwrap();
+        // Boot images written first, code after.
+        std::thread::sleep(Duration::from_millis(20));
+
+        // No framework in the ART root: ART's jars and one image fit.
+        let o = odex(&code, CORE, "i;6/13df7ea0");
+        assert_eq!(oat_value(&o, "bootclasspath").as_deref(), Some(CORE));
+        assert_eq!(stale_reason(&o, &art), None);
+
+        // The framework installed: code compiled without it (the earlier
+        // builds) is stale; with it, it fits.
+        file(&art.join("framework").join("framework.jar"));
+        let why = stale_reason(&o, &art).unwrap();
+        assert!(why.contains("without the framework"), "{why}");
+        let both = format!("{CORE}:{FRAMEWORK}");
+        let o = odex(&code, &both, "i;6/13df7ea0:d/1234abcd");
+        assert_eq!(stale_reason(&o, &art), None);
+
+        // The framework's extension compiled since: the runtime maps two
+        // images.
+        std::thread::sleep(Duration::from_millis(20));
+        file(&art.join("framework").join(isa()).join("boot-framework.art"));
+        std::thread::sleep(Duration::from_millis(20));
+        let o = odex(&code, &both, "i;6/13df7ea0:d/1234abcd");
+        let why = stale_reason(&o, &art).unwrap();
+        assert!(why.contains("1 boot image(s), the runtime maps 2"), "{why}");
+        let o = odex(&code, &both, "i;6/13df7ea0:i;4/b9e8896f");
+        assert_eq!(stale_reason(&o, &art), None);
+
+        // A boot image newer than the code (an update rebuilt it).
+        std::thread::sleep(Duration::from_millis(20));
+        file(&art.join("javalib").join(isa()).join("boot.art"));
+        let why = stale_reason(&o, &art).unwrap();
+        assert!(why.contains("is newer than the compiled code"), "{why}");
+
+        // No odex: nothing to do.
+        assert_eq!(stale_reason(&code.join("none.odex"), &art), None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
