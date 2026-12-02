@@ -17,9 +17,6 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   ANDRUNA_LLVM_MINGW: C:\tools\llvm-mingw
-  # andruna-xlate's built JIT library (cached below) and its build jobs.
-  ANDRUNA_XLATE_CACHE: ${{ github.workspace }}\out\xlate
-  ANDRUNA_XLATE_JOBS: "4"
 
 jobs:
   rust:
@@ -79,24 +76,10 @@ jobs:
       - name: llvm-mingw
         run: cargo xtask toolchain
 
-      # The arm64 translator's JIT library (dynarmic, ADR 0119) for x64
-      # builds, kept between runs: keyed on the pinned commit (build.rs),
-      # the patches, the C interface and the toolchain. arm64 builds use
-      # andruna-xlate's stub (arm64 code runs natively there).
-      - name: CMake and Ninja
-        if: ${{ matrix.arch == 'x64' }}
-        run: |
-          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { python -m pip install ninja }
-          if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) { python -m pip install cmake }
-          cmake --version
-          ninja --version
-
-      - name: Cache the arm64 translator's JIT
-        if: ${{ matrix.arch == 'x64' }}
-        uses: actions/cache@v4
-        with:
-          path: out/xlate
-          key: xlate-jit-${{ hashFiles('crates/andruna-xlate/build.rs', 'crates/andruna-xlate/dynarmic/**', 'crates/andruna-xlate/cpp/**', 'xtask/src/toolchain.rs') }}
+      # CMake, Ninja and the cached JIT of the arm64 translator (ADR 0119).
+      - name: arm64 translator JIT
+        if: matrix.arch == 'x64'
+        uses: ./.github/actions/xlate-jit
 
       - name: Format
         run: cargo fmt --all --check
@@ -255,22 +238,9 @@ jobs:
       - name: llvm-mingw
         run: cargo xtask toolchain
 
-      # The arm64 translator's JIT library (dynarmic, ADR 0119) for x64
-      # builds, kept between runs: keyed on the pinned commit (build.rs),
-      # the patches, the C interface and the toolchain. arm64 builds use
-      # andruna-xlate's stub (arm64 code runs natively there).
-      - name: CMake and Ninja
-        run: |
-          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { python -m pip install ninja }
-          if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) { python -m pip install cmake }
-          cmake --version
-          ninja --version
-
-      - name: Cache the arm64 translator's JIT
-        uses: actions/cache@v4
-        with:
-          path: out/xlate
-          key: xlate-jit-${{ hashFiles('crates/andruna-xlate/build.rs', 'crates/andruna-xlate/dynarmic/**', 'crates/andruna-xlate/cpp/**', 'xtask/src/toolchain.rs') }}
+      # CMake, Ninja and the cached JIT of the arm64 translator (ADR 0119).
+      - name: arm64 translator JIT
+        uses: ./.github/actions/xlate-jit
 
       - name: Cache NSIS
         uses: actions/cache@v4
