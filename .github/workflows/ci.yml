@@ -76,6 +76,11 @@ jobs:
       - name: llvm-mingw
         run: cargo xtask toolchain
 
+      # CMake, Ninja and the cached JIT of the arm64 translator (ADR 0119).
+      - name: arm64 translator JIT
+        if: matrix.arch == 'x64'
+        uses: ./.github/actions/xlate-jit
+
       - name: Format
         run: cargo fmt --all --check
 
@@ -232,6 +237,10 @@ jobs:
 
       - name: llvm-mingw
         run: cargo xtask toolchain
+
+      # CMake, Ninja and the cached JIT of the arm64 translator (ADR 0119).
+      - name: arm64 translator JIT
+        uses: ./.github/actions/xlate-jit
 
       - name: Cache NSIS
         uses: actions/cache@v4

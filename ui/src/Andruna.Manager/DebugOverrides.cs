@@ -50,12 +50,12 @@ internal static class DebugOverrides
             var args = new List<string>();
             if (Instance is { } i)
             {
-                args.AddRange(["--instance", i]);
+                args.AddRange((string[])["--instance", i]);
             }
 
             if (DataRoot is { } r)
             {
-                args.AddRange(["--root", r]);
+                args.AddRange((string[])["--root", r]);
             }
 
             return args;

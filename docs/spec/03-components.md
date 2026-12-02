@@ -16,7 +16,7 @@ crates live in `crates/`, C# projects in `ui/`, AOSP build glue in `aosp/`.
 | `andruna-launch` | Executable (tiny) | Rust | 4 |
 | `andruna-pkg` | sysd module | Rust + framework parser | 2 |
 | `andruna-keystore` | sysd module (Android Keystore on the TPM, ADR 0091) | Rust | 4 |
-| `andruna-xlat` | Library + worker exe | Rust | 5 |
+| `andruna-xlate` | Library + worker exe | Rust | 5 |
 | `andruna-media` | app library (andruna-app's audio host functions, ADR 0114) | Rust | 6 |
 | `andruna-devices` | sysd module | Rust | 6 |
 | `andruna-adbd` | sysd module | Rust | later |
@@ -175,7 +175,7 @@ selection; dex2oat at install with the baseline profile; Start menu
 shortcut, icon (`.ico` from the app's adaptive icon), AppUserModelID and
 uninstall entry.
 
-## andruna-xlat: arm64 on x64
+## andruna-xlate: arm64 on x64
 
 **Responsibility.** Run arm64-only native code on x64 PCs.
 

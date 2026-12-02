@@ -17,6 +17,7 @@ path = "src/bin/andruna-elf.rs"
 [dependencies]
 andruna-binder-device = { path = "../andruna-binder-device" }
 andruna-lx = { path = "../andruna-lx" }
+andruna-xlate = { path = "../andruna-xlate" }
 
 [dependencies.windows]
 version = "0.62"

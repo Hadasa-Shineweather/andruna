@@ -21,6 +21,7 @@ dependencies = [
  "andruna-lx",
  "andruna-media",
  "andruna-seqpacket",
+ "andruna-xlate",
 ]
 
 [[package]]
@@ -89,6 +90,7 @@ version = "0.1.0"
 dependencies = [
  "andruna-binder-device",
  "andruna-lx",
+ "andruna-xlate",
  "windows",
 ]
 
@@ -151,6 +153,13 @@ dependencies = [
  "andruna-pkg",
  "andruna-seqpacket",
  "png",
+ "windows",
+]
+
+[[package]]
+name = "andruna-xlate"
+version = "0.1.0"
+dependencies = [
  "windows",
 ]
 

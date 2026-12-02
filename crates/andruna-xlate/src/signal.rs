@@ -1,0 +1,375 @@
+//! Signals for guest arm64 code.
+//!
+//! - `sigaction`/`signal` from guest code register guest handlers here; the
+//!   host (andruna-lx, through x64 bionic) gets [`relay`], an x64 handler
+//!   that calls the guest handler through the JIT with an arm64 `siginfo`
+//!   and `ucontext`. Default and ignore actions go to the host unchanged.
+//! - A fault inside translated code (a guest load or store that faults)
+//!   stops the JIT. With a guest handler for the signal, the handler runs
+//!   with the guest registers in its `ucontext`, and execution resumes
+//!   from the (possibly changed) context, as on Linux. Without one, the
+//!   fault is reported with its guest location and repeated in host code,
+//!   so the process ends the way the host ends any fault (crash report,
+//!   signal exit code).
+//! - `brk` and undefined instructions become SIGTRAP and SIGILL the same way.
+//!
+//! The registers a handler sees are exact at the faulting instruction with
+//! `ANDRUNA_XLATE_PRECISE=1`; otherwise they are those at the start of the
+//! translated block (ADR 0118).
+
+use std::sync::Mutex;
+
+use crate::cpu::{self, Cpu};
+use crate::ffi::{self, XlCallRegs, XlState};
+use crate::{intrinsics, registry};
+
+pub const SIGILL: i32 = 4;
+pub const SIGTRAP: i32 = 5;
+pub const SIGSEGV: i32 = 11;
+const SA_SIGINFO: u32 = 4;
+const SA_RESETHAND: u32 = 0x8000_0000;
+const NSIG: usize = 65;
+
+/// bionic's LP64 `struct sigaction` (the same on arm64 and x86_64).
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct SigAction {
+    pub flags: u32,
+    pub pad: u32,
+    pub handler: u64,
+    pub mask: u64,
+    pub restorer: u64,
+}
+
+const _: () = assert!(core::mem::size_of::<SigAction>() == 32);
+
+static GUEST: Mutex<[Option<SigAction>; NSIG]> = Mutex::new([None; NSIG]);
+
+fn guest_action(sig: i32) -> Option<SigAction> {
+    let g = GUEST.lock().unwrap_or_else(|e| e.into_inner());
+    g.get(sig as usize).copied().flatten()
+}
+
+/// `sigaction(sig, act, oact)` from guest code.
+pub fn sigaction_override(cpu: &mut Cpu, c: &XlCallRegs) {
+    let (sig, act, oact) = (c.x[0] as i32, c.x[1], c.x[2]);
+    let r = sigaction_impl(sig, act, oact);
+    intrinsics::ret(cpu, c, r as u64);
+}
+
+/// `signal(sig, handler)` / `bsd_signal` from guest code.
+pub fn signal_override(cpu: &mut Cpu, c: &XlCallRegs) {
+    let act = SigAction {
+        flags: 0x1000_0000, // SA_RESTART, as bionic's signal()
+        handler: c.x[1],
+        ..SigAction::default()
+    };
+    let mut old = SigAction::default();
+    let r = sigaction_impl(
+        c.x[0] as i32,
+        &act as *const SigAction as u64,
+        &mut old as *mut SigAction as u64,
+    );
+    let v = if r == 0 { old.handler } else { u64::MAX }; // SIG_ERR
+    intrinsics::ret(cpu, c, v);
+}
+
+fn sigaction_impl(sig: i32, act: u64, oact: u64) -> i32 {
+    let Some(host) = registry::host_symbol("sigaction") else {
+        return -1;
+    };
+    if sig <= 0 || sig as usize >= NSIG {
+        return host_call3(host, sig as u64, act, oact) as i32;
+    }
+    let prev_guest = guest_action(sig);
+    let mut host_old = SigAction::default();
+    let r = if act != 0 {
+        // SAFETY: the guest passes a struct sigaction (layouts match).
+        let a = unsafe { (act as *const SigAction).read_unaligned() };
+        if a.handler <= 1 {
+            // SIG_DFL, SIG_IGN: the host's own.
+            GUEST.lock().unwrap_or_else(|e| e.into_inner())[sig as usize] = None;
+            host_call3(host, sig as u64, act, &mut host_old as *mut _ as u64)
+        } else {
+            let mut h = a;
+            h.handler = relay as usize as u64;
+            h.flags |= SA_SIGINFO;
+            let r = host_call3(
+                host,
+                sig as u64,
+                &h as *const _ as u64,
+                &mut host_old as *mut _ as u64,
+            );
+            if r == 0 {
+                GUEST.lock().unwrap_or_else(|e| e.into_inner())[sig as usize] = Some(a);
+            }
+            r
+        }
+    } else {
+        host_call3(host, sig as u64, 0, &mut host_old as *mut _ as u64)
+    };
+    if r == 0 && oact != 0 {
+        let old = if host_old.handler == relay as usize as u64 {
+            prev_guest.unwrap_or(host_old)
+        } else {
+            host_old
+        };
+        // SAFETY: the guest passes room for a struct sigaction.
+        unsafe { (oact as *mut SigAction).write_unaligned(old) };
+    }
+    r as i32
+}
+
+fn host_call3(f: u64, a: u64, b: u64, c: u64) -> u64 {
+    cpu::call_host_ints(f, &[a, b, c])
+}
+
+/// The x64 handler installed for signals with a guest handler: calls the
+/// guest handler through the JIT.
+extern "sysv64" fn relay(sig: i32, info: *const u8, _uc: *mut u8) {
+    let r = std::panic::catch_unwind(|| {
+        let Some(a) = guest_action(sig) else { return };
+        let cpu = cpu::current();
+        let mut si = [0u8; 128];
+        if !info.is_null() {
+            // SAFETY: the host passes its siginfo (128 bytes, the same
+            // generic layout on arm64).
+            unsafe { core::ptr::copy_nonoverlapping(info, si.as_mut_ptr(), 128) };
+        }
+        deliver_nested(cpu, sig, &a, &si);
+    });
+    if r.is_err() {
+        std::process::abort();
+    }
+}
+
+/// Runs the guest handler `a` for an asynchronous signal (from the host):
+/// a nested call, without an interrupted guest context.
+fn deliver_nested(cpu: &mut Cpu, sig: i32, a: &SigAction, si: &[u8; 128]) {
+    reset_if_oneshot(sig, a);
+    let sp = (cpu.free_sp().saturating_sub(256 + FRAME as u64)) & !15;
+    let mut frame = vec![0u8; FRAME];
+    frame[..128].copy_from_slice(si);
+    // SAFETY: the area below the current guest stack pointer belongs to the
+    // guest stack (AAPCS64 code keeps nothing there).
+    unsafe { core::ptr::copy_nonoverlapping(frame.as_ptr(), sp as *mut u8, FRAME) };
+    let mut x = [0u64; 8];
+    x[0] = sig as u64;
+    x[1] = sp;
+    x[2] = sp + 128;
+    // The handler's stack starts below the frame.
+    let _ = cpu.call_below(a.handler, &x, &[[0; 2]; 8], &[], Some(sp));
+}
+
+/// Sets up the guest handler `a` for a synchronous signal of the code the
+/// run loop stopped in (`state`), as the kernel does: a frame with the
+/// siginfo and the ucontext below the interrupted stack pointer, the
+/// handler's arguments, and a return to `__xlate_sigreturn`, which
+/// resumes from the (possibly changed) ucontext. A handler that leaves
+/// with longjmp simply abandons the frame.
+fn deliver_in_loop(cpu: &mut Cpu, sig: i32, a: &SigAction, si: &[u8; 128], state: XlState) {
+    reset_if_oneshot(sig, a);
+    let mut frame = vec![0u8; FRAME];
+    frame[..128].copy_from_slice(si);
+    write_mcontext(&mut frame[128..], &state, fault_addr(si));
+    let sp = (state.sp.saturating_sub(256 + FRAME as u64)) & !15;
+    // SAFETY: as in deliver_nested, below the interrupted stack pointer.
+    unsafe { core::ptr::copy_nonoverlapping(frame.as_ptr(), sp as *mut u8, FRAME) };
+    let mut s = state;
+    s.x[0] = sig as u64;
+    s.x[1] = sp;
+    s.x[2] = sp + 128;
+    s.x[30] = intrinsics::address("__xlate_sigreturn").expect("intrinsic");
+    s.sp = sp;
+    s.pc = a.handler;
+    cpu.set_state(&s);
+}
+
+/// The return of a handler set up by `deliver_in_loop` (SP is back at the
+/// frame): resume from the frame's ucontext.
+pub fn sigreturn(cpu: &mut Cpu, c: &XlCallRegs) {
+    let mut uc = vec![0u8; UC_SIZE];
+    // SAFETY: the frame written by deliver_in_loop at the handler's SP.
+    unsafe { core::ptr::copy_nonoverlapping((c.sp + 128) as *const u8, uc.as_mut_ptr(), UC_SIZE) };
+    let mut s = cpu.state();
+    read_mcontext(&uc, &mut s);
+    cpu.set_state(&s);
+}
+
+fn reset_if_oneshot(sig: i32, a: &SigAction) {
+    if a.flags & SA_RESETHAND != 0 {
+        GUEST.lock().unwrap_or_else(|e| e.into_inner())[sig as usize] = None;
+    }
+}
+
+fn fault_addr(si: &[u8; 128]) -> u64 {
+    u64::from_ne_bytes(si[16..24].try_into().expect("8 bytes"))
+}
+
+// arm64 ucontext_t: uc_flags, uc_link, uc_stack (24), uc_sigmask (8),
+// padding to 128 bytes of mask, then mcontext (struct sigcontext) at 176:
+// fault_address, regs[31], sp, pc, pstate, then __reserved (16-aligned)
+// with an fpsimd_context record.
+const MC: usize = 176;
+const RESERVED: usize = MC + 8 + 31 * 8 + 24 + 8;
+const UC_SIZE: usize = RESERVED + 4096;
+/// A signal frame: siginfo, then the ucontext.
+const FRAME: usize = 128 + UC_SIZE;
+const FPSIMD_MAGIC: u32 = 0x4650_8001;
+
+fn put64(b: &mut [u8], off: usize, v: u64) {
+    b[off..off + 8].copy_from_slice(&v.to_ne_bytes());
+}
+
+fn get64(b: &[u8], off: usize) -> u64 {
+    u64::from_ne_bytes(b[off..off + 8].try_into().expect("8 bytes"))
+}
+
+fn write_mcontext(uc: &mut [u8], s: &XlState, fault: u64) {
+    put64(uc, MC, fault);
+    for i in 0..31 {
+        put64(uc, MC + 8 + i * 8, s.x[i]);
+    }
+    put64(uc, MC + 8 + 31 * 8, s.sp);
+    put64(uc, MC + 16 + 31 * 8, s.pc);
+    put64(uc, MC + 24 + 31 * 8, u64::from(s.pstate));
+    let r = RESERVED;
+    uc[r..r + 4].copy_from_slice(&FPSIMD_MAGIC.to_ne_bytes());
+    uc[r + 4..r + 8].copy_from_slice(&528u32.to_ne_bytes());
+    uc[r + 8..r + 12].copy_from_slice(&s.fpsr.to_ne_bytes());
+    uc[r + 12..r + 16].copy_from_slice(&s.fpcr.to_ne_bytes());
+    for i in 0..64 {
+        put64(uc, r + 16 + i * 8, s.v[i]);
+    }
+}
+
+fn read_mcontext(uc: &[u8], s: &mut XlState) {
+    for i in 0..31 {
+        s.x[i] = get64(uc, MC + 8 + i * 8);
+    }
+    s.sp = get64(uc, MC + 8 + 31 * 8);
+    s.pc = get64(uc, MC + 16 + 31 * 8);
+    s.pstate = get64(uc, MC + 24 + 31 * 8) as u32;
+    let r = RESERVED;
+    if u32::from_ne_bytes(uc[r..r + 4].try_into().expect("4")) == FPSIMD_MAGIC {
+        s.fpsr = u32::from_ne_bytes(uc[r + 8..r + 12].try_into().expect("4"));
+        s.fpcr = u32::from_ne_bytes(uc[r + 12..r + 16].try_into().expect("4"));
+        for i in 0..64 {
+            s.v[i] = get64(uc, r + 16 + i * 8);
+        }
+    }
+}
+
+/// A guest load or store faulted at `addr`.
+pub fn guest_fault(cpu: &mut Cpu, addr: u64, write: bool) {
+    let state = cpu.state();
+    if let Some(a) = guest_action(SIGSEGV) {
+        let mut si = [0u8; 128];
+        si[0..4].copy_from_slice(&SIGSEGV.to_ne_bytes());
+        // si_code: SEGV_MAPERR (1), or SEGV_ACCERR (2) for a mapped page.
+        let code: i32 = if is_mapped(addr) { 2 } else { 1 };
+        si[8..12].copy_from_slice(&code.to_ne_bytes());
+        si[16..24].copy_from_slice(&addr.to_ne_bytes());
+        deliver_in_loop(cpu, SIGSEGV, &a, &si, state);
+        return;
+    }
+    report(
+        &state,
+        &format!(
+            "SIGSEGV: guest {} at {addr:#x}",
+            if write { "write" } else { "read" }
+        ),
+    );
+    // Repeat the fault in host code: the host's signal path (other
+    // handlers, then the default action) takes it from here.
+    // SAFETY: deliberately faulting access to end the process as the host
+    // ends a fault; reached only for an address that just faulted.
+    unsafe {
+        if write {
+            core::ptr::write_volatile(addr as *mut u8, core::ptr::read_volatile(addr as *const u8));
+        } else {
+            let _ = core::ptr::read_volatile(addr as *const u8);
+        }
+    }
+    // The access succeeded after all (the mapping changed): retry.
+}
+
+/// `brk` (SIGTRAP) or an instruction the JIT cannot run (SIGILL).
+pub fn guest_exception(cpu: &mut Cpu, pc: u64, exception: u32) {
+    let sig = if exception == ffi::EXC_BREAKPOINT {
+        SIGTRAP
+    } else {
+        SIGILL
+    };
+    let mut state = cpu.state();
+    state.pc = pc;
+    if let Some(a) = guest_action(sig) {
+        let mut si = [0u8; 128];
+        si[0..4].copy_from_slice(&sig.to_ne_bytes());
+        si[16..24].copy_from_slice(&pc.to_ne_bytes());
+        deliver_in_loop(cpu, sig, &a, &si, state);
+        return;
+    }
+    let insn = if registry::is_code(pc) {
+        // SAFETY: reads the instruction word at a guest code address.
+        unsafe { (pc as *const u32).read_unaligned() }
+    } else {
+        0
+    };
+    report(
+        &state,
+        &format!(
+            "{}: instruction {insn:#010x} at {pc:#x}",
+            if sig == SIGTRAP { "SIGTRAP" } else { "SIGILL" }
+        ),
+    );
+    match registry::host_symbol("raise") {
+        Some(f) => {
+            cpu::call_host_ints(f, &[sig as u64]);
+        }
+        None => std::process::abort(),
+    }
+}
+
+/// Prints the guest location of a fatal guest signal.
+fn report(s: &XlState, what: &str) {
+    use std::io::Write;
+    let mut e = std::io::stderr().lock();
+    let _ = writeln!(e, "[andruna-xlate] {what} (translated arm64 code)");
+    let _ = writeln!(e, "[andruna-xlate]   pc {:#x} {}", s.pc, describe(s.pc));
+    let _ = writeln!(
+        e,
+        "[andruna-xlate]   lr {:#x} {}",
+        s.x[30],
+        describe(s.x[30])
+    );
+    let _ = writeln!(e, "[andruna-xlate]   sp {:#x}", s.sp);
+    for i in (0..31).step_by(4) {
+        let mut line = String::new();
+        for j in i..(i + 4).min(31) {
+            line.push_str(&format!(" x{j:<2} {:016x}", s.x[j]));
+        }
+        let _ = writeln!(e, "[andruna-xlate]  {line}");
+    }
+}
+
+fn describe(addr: u64) -> String {
+    match registry::code_at(addr) {
+        Some(r) => format!("({}+{:#x})", r.name, addr - r.start),
+        None => String::new(),
+    }
+}
+
+fn is_mapped(addr: u64) -> bool {
+    use windows::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, VirtualQuery};
+    let mut mbi = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: queries the address; writes only `mbi`.
+    let n = unsafe {
+        VirtualQuery(
+            Some(addr as *const core::ffi::c_void),
+            &mut mbi,
+            core::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+        )
+    };
+    n != 0 && mbi.State == MEM_COMMIT
+}

@@ -44,6 +44,13 @@ calling convention (see `src/lib.rs` and `aosp/bionic/host_symbols.txt`).
   andruna-lx's signal delivery from the first vectored handler; on arm64
   that handler first emulates `mrs ctr_el0` (and `dc cvau`/`ic ivau`),
   which Windows does not allow at EL0 and the JIT's `__clear_cache` uses.
+- arm64 objects in an x64 process (ADR 0118): loaded and relocated like
+  the others, mapped without execute permission, and run by andruna-xlate
+  (registered as guest code with their build id; arm64 TLSDESC and IFUNC
+  resolvers through the translator). The first vectored handler gives the
+  translator the first look at every exception. `ANDRUNA_XLATE=0` turns
+  this off; `tests/xlate.rs` compares an arm64 library with its x86_64
+  build.
 - A vDSO (`vdso.rs`, `AT_SYSINFO_EHDR`): bionic's `clock_gettime`,
   `clock_getres`, `gettimeofday` and `time` call host functions on
   andruna-lx's clocks without a system call, as on Linux.
