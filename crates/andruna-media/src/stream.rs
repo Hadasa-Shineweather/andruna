@@ -22,6 +22,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::errno;
+
+/// How long a gain change takes (a linear ramp).
+const RAMP_MS: f32 = 20.0;
 use crate::format::{self, Encoding};
 use crate::ring::Ring;
 use crate::wasapi::{self, Client, Event, Flow, Open};
@@ -118,7 +121,10 @@ struct Inner {
     starved: bool,
     /// Low latency: the frames the render thread asks for now.
     demand: usize,
+    /// The gain asked for, and the gain applied now (it moves to the gain
+    /// asked for in `RAMP_MS`).
     gain: [f32; 2],
+    gain_now: [f32; 2],
     disconnected: bool,
     info: Info,
 }
@@ -181,6 +187,7 @@ impl Stream {
                 starved: false,
                 demand: 0,
                 gain: [1.0, 1.0],
+                gain_now: [1.0, 1.0],
                 disconnected: false,
                 info: Info::default(),
             }),
@@ -292,7 +299,12 @@ impl Stream {
                 0.0
             }
         };
-        self.sh.lock().gain = [clamp(left), clamp(right)];
+        let mut i = self.sh.lock();
+        i.gain = [clamp(left), clamp(right)];
+        if i.read == 0 {
+            // Nothing played yet: the stream starts at this gain.
+            i.gain_now = i.gain;
+        }
     }
 
     /// Sets how many frames the writer may queue (1 to the capacity);
@@ -743,13 +755,34 @@ fn output(
                 let n = (target.saturating_sub(pad) as usize).min(i.ring.frames());
                 if n > 0 {
                     let ch = usize::from(c.channels);
-                    let gain = i.gain;
+                    // A volume change ramps over RAMP_MS, as a mixer
+                    // does, instead of stepping (a click).
+                    let g0 = i.gain_now;
+                    let max_step = n as f32 / (c.rate as f32 * RAMP_MS / 1000.0);
+                    let toward =
+                        |now: f32, want: f32| now + (want - now).clamp(-max_step, max_step);
+                    let g1 = [toward(g0[0], i.gain[0]), toward(g0[1], i.gain[1])];
+                    i.gain_now = g1;
                     let (a, b) = i.ring.peek(n);
                     let fa = a.len() / sh.frame;
+                    let at = |k: usize| {
+                        let t = k as f32 / n as f32;
+                        [g0[0] + (g1[0] - g0[0]) * t, g0[1] + (g1[1] - g0[1]) * t]
+                    };
+                    let mid = at(fa);
                     let cin = cfg.channels as usize;
                     c.write(n as u32, |dst| {
-                        format::render(cfg.encoding, a, cin, &mut dst[..fa * ch], ch, fa, gain);
-                        format::render(cfg.encoding, b, cin, &mut dst[fa * ch..], ch, n - fa, gain);
+                        format::render(cfg.encoding, a, cin, &mut dst[..fa * ch], ch, fa, g0, mid);
+                        format::render(
+                            cfg.encoding,
+                            b,
+                            cin,
+                            &mut dst[fa * ch..],
+                            ch,
+                            n - fa,
+                            mid,
+                            g1,
+                        );
                     })?;
                     i.ring.consume(n);
                     i.read += n as u64;

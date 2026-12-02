@@ -88,11 +88,14 @@ impl Encoding {
 }
 
 /// Converts `frames` frames of `src` (`enc`, `cin` channels) to float
-/// frames of `cout` channels in `dst`, with `gain` (left, right) applied.
+/// frames of `cout` channels in `dst`, with a gain (left, right) going
+/// linearly from `gain` at the first frame to `gain_end` after the last
+/// (a ramp, so that a volume change does not click).
 ///
 /// Mono goes to both front channels (as Android plays it on a stereo
 /// device); more channels than the device has are folded into the front
 /// pair; channels the source lacks are silent.
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     enc: Encoding,
     src: &[u8],
@@ -101,8 +104,17 @@ pub fn render(
     cout: usize,
     frames: usize,
     gain: [f32; 2],
+    gain_end: [f32; 2],
 ) {
     let side = std::f32::consts::FRAC_1_SQRT_2;
+    let step = if frames == 0 {
+        [0.0, 0.0]
+    } else {
+        [
+            (gain_end[0] - gain[0]) / frames as f32,
+            (gain_end[1] - gain[1]) / frames as f32,
+        ]
+    };
     let mut tmp = [0f32; 8];
     for f in 0..frames {
         let n = cin.min(8);
@@ -136,6 +148,7 @@ pub fn render(
                 }
             }
         }
+        let gain = [gain[0] + step[0] * f as f32, gain[1] + step[1] * f as f32];
         if cout >= 2 {
             out[0] *= gain[0];
             out[1] *= gain[1];
@@ -177,7 +190,16 @@ mod tests {
             .flat_map(|v| v.to_le_bytes())
             .collect();
         let mut out = vec![0f32; 8];
-        render(Encoding::Pcm16, &s, 1, &mut out, 2, 4, [1.0, 0.5]);
+        render(
+            Encoding::Pcm16,
+            &s,
+            1,
+            &mut out,
+            2,
+            4,
+            [1.0, 0.5],
+            [1.0, 0.5],
+        );
         assert_eq!(out[2], 0.5);
         assert_eq!(out[3], 0.25);
         assert_eq!(out[4], -1.0);
@@ -199,11 +221,28 @@ mod tests {
             let mut b = vec![0u8; e.bytes() * 3];
             capture(&[0.5, -0.25, 0.0], 1, e, &mut b, 1, 3);
             let mut f = vec![0f32; 3];
-            render(e, &b, 1, &mut f, 1, 3, [1.0, 1.0]);
+            render(e, &b, 1, &mut f, 1, 3, [1.0, 1.0], [1.0, 1.0]);
             for (a, w) in f.iter().zip([0.5, -0.25, 0.0]) {
                 assert!((a - w).abs() < 0.01, "{e:?}: {a} != {w}");
             }
         }
+    }
+
+    #[test]
+    fn gain_ramps_across_the_frames() {
+        let src: Vec<u8> = [0.5f32; 4].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut out = [0f32; 4];
+        render(
+            Encoding::Float,
+            &src,
+            1,
+            &mut out,
+            1,
+            4,
+            [1.0, 1.0],
+            [0.0, 0.0],
+        );
+        assert_eq!(out, [0.5, 0.375, 0.25, 0.125]);
     }
 
     #[test]
@@ -214,7 +253,16 @@ mod tests {
             .flat_map(|v| v.to_le_bytes())
             .collect();
         let mut out = [0f32; 2];
-        render(Encoding::Float, &src, 6, &mut out, 2, 1, [1.0, 1.0]);
+        render(
+            Encoding::Float,
+            &src,
+            6,
+            &mut out,
+            2,
+            1,
+            [1.0, 1.0],
+            [1.0, 1.0],
+        );
         let k = std::f32::consts::FRAC_1_SQRT_2;
         assert!((out[0] - (0.1 + k * 0.3 + k * 0.4)).abs() < 1e-6);
         assert!((out[1] - (0.2 + k * 0.3 + k * 0.5)).abs() < 1e-6);

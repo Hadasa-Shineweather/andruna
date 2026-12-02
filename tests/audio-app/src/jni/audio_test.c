@@ -49,13 +49,14 @@ struct Tone {
     double phase;
     double step;
     int64_t frames;
+    double amplitude;
 };
 
 static int32_t onData(AAudioStream* s, void* user, void* data, int32_t n) {
     struct Tone* t = user;
     float* out = data;
     for (int32_t i = 0; i < n; i++) {
-        float v = (float)(sin(t->phase) * 0.05);
+        float v = (float)(sin(t->phase) * t->amplitude);
         t->phase += t->step;
         out[2 * i] = v;
         out[2 * i + 1] = v;
@@ -70,6 +71,37 @@ static int64_t now_ns(void) {
     return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
 
+void AAudioStreamBuilder_setUsage(AAudioStreamBuilder*, int32_t usage);
+
+// Plays `hz` for `ms` at `amplitude` on an AAudio stream of `usage` (for the
+// audio service's stream gains and ducking); returns 0 or an AAudio error.
+JNIEXPORT jint JNICALL Java_org_andruna_audio_MainActivity_aaudioPlay(JNIEnv* env, jclass cls,
+                                                                      jint hz, jint ms,
+                                                                      jint usage,
+                                                                      jfloat amplitude) {
+    AAudioStreamBuilder* b = NULL;
+    AAudioStream* s = NULL;
+    int32_t r = AAudio_createStreamBuilder(&b);
+    if (r != 0) return r;
+    struct Tone tone = {0, 0, 0, amplitude};
+    AAudioStreamBuilder_setPerformanceMode(b, PERFORMANCE_LOW_LATENCY);
+    AAudioStreamBuilder_setFormat(b, FORMAT_PCM_FLOAT);
+    AAudioStreamBuilder_setChannelCount(b, 2);
+    AAudioStreamBuilder_setUsage(b, usage);
+    AAudioStreamBuilder_setDataCallback(b, onData, &tone);
+    r = AAudioStreamBuilder_openStream(b, &s);
+    AAudioStreamBuilder_delete(b);
+    if (r != 0) return r;
+    tone.step = 2 * M_PI * hz / AAudioStream_getSampleRate(s);
+    r = AAudioStream_requestStart(s);
+    usleep((useconds_t)ms * 1000);
+    AAudioStream_requestStop(s);
+    int32_t next = 0;
+    AAudioStream_waitForStateChange(s, STATE_STOPPING, &next, 1000000000LL);
+    AAudioStream_close(s);
+    return r;
+}
+
 JNIEXPORT jstring JNICALL Java_org_andruna_audio_MainActivity_aaudioTone(JNIEnv* env, jclass cls,
                                                                          jint hz, jint ms) {
     char line[512];
@@ -80,7 +112,7 @@ JNIEXPORT jstring JNICALL Java_org_andruna_audio_MainActivity_aaudioTone(JNIEnv*
         snprintf(line, sizeof line, "builder error %s", AAudio_convertResultToText(r));
         return (*env)->NewStringUTF(env, line);
     }
-    struct Tone tone = {0, 0, 0};
+    struct Tone tone = {0, 0, 0, 0.05};
     AAudioStreamBuilder_setPerformanceMode(b, PERFORMANCE_LOW_LATENCY);
     AAudioStreamBuilder_setSharingMode(b, SHARING_SHARED);
     AAudioStreamBuilder_setFormat(b, FORMAT_PCM_FLOAT);
