@@ -17,7 +17,10 @@
 // before <class>.main runs, as app_process does for a zygote child
 // (AppRuntime::onZygoteInit / onStarted). Needs libbinder
 // (ANDRUNA_APP_PROCESS_BINDER, set when the binder stage is built);
-// without it --application is refused.
+// without it --application is refused. With --runtime-init, a framework
+// process also gets the JCA providers the zygote's preload installs
+// (ZygoteInit.warmUpJcaProviders: the AndroidKeyStore provider) before
+// <class>.main runs.
 //
 // It uses the framework's own start-up, android::AndroidRuntime::start():
 // the VM is created with the runtime's options (properties, BOOTCLASSPATH,
@@ -78,6 +81,9 @@ public:
     // AppRuntime::onStarted does.
     void onStarted() override {
         startThreadPool();
+        if (application) {
+            installKeystoreProvider();
+        }
         if (mClass != nullptr) {
             callMain(android::String8(className), mClass, args);
         }
@@ -85,6 +91,32 @@ public:
 
 private:
     jclass mClass = nullptr;
+
+    // ZygoteInit.warmUpJcaProviders: every process forked from the zygote
+    // has the AndroidKeyStore provider (and its Bouncy Castle workaround
+    // provider) installed, so KeyStore.getInstance("AndroidKeyStore")
+    // works in apps. A failure is reported and the process goes on, as
+    // the provider is then simply missing.
+    void installKeystoreProvider() {
+        JNIEnv* env = getJNIEnv();
+        if (env == nullptr) {
+            return;
+        }
+        jclass c = env->FindClass("android/security/keystore2/AndroidKeyStoreProvider");
+        jmethodID install =
+                c != nullptr ? env->GetStaticMethodID(c, "install", "()V") : nullptr;
+        if (install != nullptr) {
+            env->CallStaticVoidMethod(c, install);
+        }
+        if (env->ExceptionCheck()) {
+            fprintf(stderr, "andruna_app_process: AndroidKeyStoreProvider.install failed\n");
+            env->ExceptionDescribe();
+            env->ExceptionClear();
+        }
+        if (c != nullptr) {
+            env->DeleteLocalRef(c);
+        }
+    }
 
     void startThreadPool() {
 #ifdef ANDRUNA_APP_PROCESS_BINDER

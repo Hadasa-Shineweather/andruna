@@ -317,7 +317,8 @@ public sealed class SettingsTests : IDisposable
         current.Language,
         new AppIdentity("0.1.0", "x64"),
         new ServiceConnection(new SysdClient("andruna-test-absent-" + Guid.NewGuid().ToString("N"), TimeSpan.FromMilliseconds(100)), new FakeHost(false)),
-        Strings);
+        Strings,
+        new WindowSizeStore(Path.Combine(_dir, "system")));
 
     [Fact]
     public void Store_MissingFile_GivesDefaults()
@@ -416,7 +417,8 @@ public sealed class SettingsTests : IDisposable
             AppLanguage.System,
             new AppIdentity("0.1.0", "x64"),
             new ServiceConnection(sysd.Client(), new FakeHost(true)),
-            Strings);
+            Strings,
+            new WindowSizeStore(Path.Combine(_dir, "system")));
 
         await vm.LoadServiceInfoAsync();
 
@@ -438,7 +440,8 @@ public sealed class SettingsTests : IDisposable
             AppLanguage.System,
             new AppIdentity("0.1.0", "x64"),
             new ServiceConnection(client, host, TimeSpan.FromMilliseconds(50)),
-            Strings);
+            Strings,
+            new WindowSizeStore(Path.Combine(_dir, "system")));
         using var cts = new CancellationTokenSource();
         var watch = vm.WatchServiceAsync(TimeSpan.FromMilliseconds(50), cts.Token);
 

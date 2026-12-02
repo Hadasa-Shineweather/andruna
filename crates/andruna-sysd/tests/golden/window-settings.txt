@@ -1,0 +1,4 @@
+default=tablet_landscape
+remember=no
+app.com.example.game=phone_landscape
+app.org.example.notes=large

@@ -46,12 +46,16 @@ public final class BrokerCodec {
     public static final int DOC_DELETE = 0x0315;
     public static final int DOC_PERSIST = 0x0316;
     public static final int DOC_PERSISTED = 0x0317;
+    /** A keystore request (andruna-keystore's wire format) for the caller (ADR 0091). */
+    public static final int KEYSTORE = 0x0320;
     public static final int DONE = 0x0381;
     public static final int CLIP = 0x0382;
     public static final int HAS = 0x0384;
     public static final int HANDLE = 0x0385;
     public static final int DOCS = 0x0386;
     public static final int GRANTS = 0x0387;
+    /** The keystore's response bytes. */
+    public static final int KEYSTORE_REPLY = 0x0388;
     public static final int ERROR = 0x03FF;
     public static final int CLIP_CHANGED = 0x03C0;
 
@@ -173,6 +177,8 @@ public final class BrokerCodec {
         public List<Grant> grants;
         public int errorCode;
         public String errorMessage;
+        // A keystore request or response (KEYSTORE, KEYSTORE_REPLY).
+        public byte[] data;
         // Notices.
         public List<Caller> callers;
     }
@@ -289,6 +295,8 @@ public final class BrokerCodec {
             case DOC_OPEN -> w.caller(m.caller).str(m.uri).str(m.mode);
             case DOC_CREATE -> w.caller(m.caller).str(m.uri).str(m.mimeType).str(m.name);
             case DOC_PERSIST -> w.caller(m.caller).str(m.uri).bool(m.flag);
+            case KEYSTORE -> w.caller(m.caller).bytes(m.data);
+            case KEYSTORE_REPLY -> w.bytes(m.data);
             case DONE -> { }
             case CLIP -> {
                 if (m.clip == null) {
@@ -491,6 +499,11 @@ public final class BrokerCodec {
                 m.uri = r.str();
                 m.flag = r.bool();
             }
+            case KEYSTORE -> {
+                m.caller = r.caller();
+                m.data = r.bytes();
+            }
+            case KEYSTORE_REPLY -> m.data = r.bytes();
             case DONE -> { }
             case CLIP -> m.clip = r.bool() ? r.clip() : null;
             case HAS -> {

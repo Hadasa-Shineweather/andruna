@@ -16,6 +16,7 @@
 
 pub mod dev;
 pub mod file;
+pub mod locks;
 pub mod modes;
 pub mod mount;
 pub mod mounts;
@@ -653,6 +654,65 @@ pub(crate) mod tests {
         let got = read(fd, UserBuf::from_mut(&mut b)).unwrap();
         b.truncate(got);
         b
+    }
+
+    /// Record locks through `fcntl` on real files, as SQLite's unix VFS
+    /// and `FileChannel.lock` use them.
+    #[test]
+    fn record_locks() {
+        use crate::fd::FDS;
+        use crate::fs::locks::*;
+        let d = test_dir("locks");
+        let p = format!("{d}/db");
+        let a = open(&p, O_RDWR | O_CREAT).unwrap();
+        let b = open(&p, O_RDWR).unwrap();
+        let ro = open(&p, O_RDONLY).unwrap();
+        let set = |fd: i32, cmd: i32, kind: i16, start: i64, len: i64| {
+            let mut f = Flock {
+                kind,
+                whence: SEEK_SET as i16,
+                start,
+                len,
+                pid: 0,
+            }
+            .to_bytes();
+            let r = FDS.fcntl(fd, cmd, f.as_mut_ptr() as u64);
+            (r, Flock::from_bytes(&f))
+        };
+        // A POSIX write lock over the whole file (FileChannel.lock()).
+        assert_eq!(set(a, F_SETLK, F_WRLCK, 0, 0).0, Ok(0));
+        // The process's own POSIX locks do not conflict, through any descriptor.
+        assert_eq!(set(b, F_SETLK, F_WRLCK, 100, 1).0, Ok(0));
+        // An OFD lock of another description conflicts, and F_OFD_GETLK says by whom.
+        assert_eq!(set(b, F_OFD_SETLK, F_RDLCK, 5, 1).0, Err(Errno::EAGAIN));
+        let (r, got) = set(b, F_OFD_GETLK, F_RDLCK, 5, 1);
+        assert_eq!(r, Ok(0));
+        assert_eq!((got.kind, got.pid), (F_WRLCK, crate::process::getpid()));
+        // A write lock needs a writable descriptor.
+        assert_eq!(set(ro, F_SETLK, F_WRLCK, 0, 1).0, Err(Errno::EBADF));
+        // Bad kinds and OFD locks with a pid are refused.
+        assert_eq!(set(a, F_SETLK, 7, 0, 1).0, Err(Errno::EINVAL));
+        let mut f = Flock {
+            kind: F_RDLCK,
+            whence: 0,
+            start: 0,
+            len: 1,
+            pid: 5,
+        }
+        .to_bytes();
+        assert_eq!(
+            FDS.fcntl(b, F_OFD_SETLK, f.as_mut_ptr() as u64),
+            Err(Errno::EINVAL)
+        );
+        // Closing any descriptor of the file releases the POSIX locks.
+        close(ro).unwrap();
+        assert_eq!(set(b, F_OFD_SETLK, F_RDLCK, 5, 1).0, Ok(0));
+        let (_, got) = set(a, F_GETLK, F_WRLCK, 5, 1);
+        assert_eq!((got.kind, got.pid), (F_RDLCK, -1));
+        // The OFD lock goes with its description.
+        close(b).unwrap();
+        assert_eq!(set(a, F_SETLK, F_WRLCK, 0, 0).0, Ok(0));
+        close(a).unwrap();
     }
 
     #[test]

@@ -46,6 +46,12 @@ commit = "0cd1f6a94b670e6b61af95a06e71e690ae8e3262"
 purpose = "libcrypto and libssl for Conscrypt and libcore's NativeBN (Apache-2.0 with OpenSSL/SSLeay and ISC parts)"
 
 [[project]]
+name = "platform/external/okhttp"
+path = "external/okhttp"
+commit = "7fec69d8a7874ed20e11a9211d04b9fca71dcd72"
+purpose = "OkHttp (repackaged as com.android.okhttp), libcore's handler for http and https URLs on the boot class path (Apache-2.0)"
+
+[[project]]
 name = "platform/external/bouncycastle"
 path = "external/bouncycastle"
 commit = "c404048739e9a35cd51ad82906aadf910cca09dd"

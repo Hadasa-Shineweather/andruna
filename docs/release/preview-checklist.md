@@ -70,7 +70,7 @@ that phases 2 and 3 are not closed.
 | 4.9 | Crash dialog and diagnostics | Done | [^p4-9] |
 | 4.10 | Spikes S6 and S7 done | Done (written results) | [^p4-10] |
 | 4.11 | First public preview | This checklist | |
-| 4.12 | Android keystore (not a roadmap criterion; data apps keep on the PC) | Partial: sysd's keystore service, keys in the TPM or the software provider, removal at uninstall with data, all tested; the Java keystore service in the system server is not built | [^p4-12] |
+| 4.12 | Android keystore (not a roadmap criterion; data apps keep on the PC) | Done: apps use the AndroidKeyStore provider through the system server's keystore2 service and sysd (EC P-256 sign and verify, list, delete, another app cannot see the keys; AES-GCM passed with a stand-in http handler and is asserted once okhttp is on the boot class path, ADR 0111), keys in the TPM or the software provider, removal at uninstall with data, all tested; `FEATURE_HARDWARE_KEYSTORE` is not reported | [^p4-12] |
 
 ## Release items
 
@@ -222,8 +222,10 @@ that phases 2 and 3 are not closed.
 [^p4-12]: Merges `a8ef498` and `a033238`;
     [docs/plan/phase4/keystore.md](../plan/phase4/keystore.md) "Done"
     (`crates/andruna-keystore` tests, `tests/tpm.rs` on Intel PTT,
-    `crates/andruna-sysd/tests/keystore.rs`, `tests/remove.rs`) and "What
-    the Java service needs (not on main yet)"; ADR 0091, 0092.
+    `crates/andruna-sysd/tests/keystore.rs`, `tests/remove.rs`,
+    `crates/andruna-sysd/tests/keystore_app.rs` end to end from two apps)
+    and "The system server's service" (branch `p4-keystore-java`); ADR
+    0091, 0092.
 [^r1]: e2e.md "Sizes" (final signed two-architecture installer 184.4 MiB)
     and "What works end to end" (signatures of 10 binaries checked, x64);
     installer/README.md "Signing".

@@ -121,6 +121,10 @@ pub enum SurfaceMessage {
         width: u32,
         height: u32,
         z: i32,
+        /// The surface shows what is below it where its content is not
+        /// opaque (premultiplied alpha): a translucent window (a dialog
+        /// with a shadow, a popup; ADR 0108). Otherwise alpha is ignored.
+        translucent: bool,
     },
     /// The size the compositor wants the surface's buffers to have.
     Resize {
@@ -372,12 +376,14 @@ fn encode_surface(w: &mut W, m: &SurfaceMessage) {
             width,
             height,
             z,
+            translucent,
         } => {
             w.u64(surface);
             w.u64(handle);
             w.u32(width);
             w.u32(height);
             w.i32(z);
+            w.u32(u32::from(translucent));
         }
         SurfaceMessage::Resize {
             surface,
@@ -542,6 +548,7 @@ pub fn decode(buf: &[u8]) -> Result<Message, DecodeError> {
             width: r.u32()?,
             height: r.u32()?,
             z: r.i32()?,
+            translucent: r.u32()? != 0,
         }),
         KIND_RESIZE => Message::Surface(SurfaceMessage::Resize {
             surface: r.u64()?,
@@ -742,6 +749,7 @@ mod tests {
                 width: 640,
                 height: 480,
                 z: -1,
+                translucent: true,
             }),
             Message::Surface(SurfaceMessage::Resize {
                 surface: 7,

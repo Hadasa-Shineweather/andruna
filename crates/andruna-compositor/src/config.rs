@@ -25,8 +25,16 @@
 //!   rest is the window's backdrop. If the window is smaller (a smaller
 //!   monitor), the content is scaled down uniformly, never stretched, and
 //!   the configuration stays the same (Android's size compatibility mode).
-//! - **Minimum size**: the activity's `<layout android:minWidth/minHeight>`,
-//!   at least Android's freeform minimum of 220 dp.
+//! - **Minimum size**: Android's freeform minimum of 220 dp, or the
+//!   activity's `<layout android:minWidth/minHeight>` when larger.
+//!
+//! [ADR 0109](../../../docs/decisions/0109-default-window-size-and-remembered-placement.md)
+//! adds the size a new window opens at ([`SizePreset`], phone portrait by
+//! default) and the size and position the user left an app's window at
+//! ([`Placement`]). [ADR 0110](../../../docs/decisions/0110-every-window-resizable.md)
+//! makes every window freely resizable: an app that is not resizable or
+//! that locks its orientation is letterboxed inside the window the user
+//! chose, never given a locked frame.
 
 use crate::android::config::*;
 use crate::geom::{Insets, Rect, Size};
@@ -48,8 +56,165 @@ pub const EDGE_TO_EDGE_SDK: u32 = 35;
 /// when the app does not limit it.
 pub const DEFAULT_FIXED_ASPECT: f32 = 16.0 / 9.0;
 
-/// Fraction of the monitor's work area a new window uses on its long side.
+/// Fraction of the monitor's work area a new window uses on its long side
+/// with the [`SizePreset::Large`] preset.
 pub const INITIAL_WORK_AREA_FRACTION: f32 = 0.75;
+
+/// A phone's content size in dp, portrait (ADR 0109).
+pub const PHONE_DP: Size = Size::new(412, 915);
+
+/// A tablet's content size in dp, portrait (ADR 0109).
+pub const TABLET_DP: Size = Size::new(800, 1280);
+
+/// The largest share of the monitor's work area a preset window takes:
+/// a preset that does not fit is scaled down uniformly to this.
+pub const FIT_WORK_AREA_FRACTION: f32 = 0.95;
+
+/// The size a new window opens at (ADR 0109): a phone or tablet in either
+/// orientation (content size in dp plus the caption), or `Large`, 3/4 of
+/// the monitor's work area. An app that requests an orientation gets the
+/// preset's size class in that orientation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SizePreset {
+    #[default]
+    PhonePortrait,
+    PhoneLandscape,
+    TabletPortrait,
+    TabletLandscape,
+    Large,
+}
+
+impl SizePreset {
+    pub const ALL: [SizePreset; 5] = [
+        SizePreset::PhonePortrait,
+        SizePreset::PhoneLandscape,
+        SizePreset::TabletPortrait,
+        SizePreset::TabletLandscape,
+        SizePreset::Large,
+    ];
+
+    /// The name in settings files (`phone_portrait`, ...).
+    pub const fn name(self) -> &'static str {
+        match self {
+            SizePreset::PhonePortrait => "phone_portrait",
+            SizePreset::PhoneLandscape => "phone_landscape",
+            SizePreset::TabletPortrait => "tablet_portrait",
+            SizePreset::TabletLandscape => "tablet_landscape",
+            SizePreset::Large => "large",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.name() == s.trim())
+    }
+
+    /// The content size in dp in the preset's own orientation; `None` for
+    /// `Large`, which follows the monitor.
+    pub const fn content_dp(self) -> Option<Size> {
+        match self {
+            SizePreset::PhonePortrait => Some(PHONE_DP),
+            SizePreset::PhoneLandscape => Some(Size::new(PHONE_DP.height, PHONE_DP.width)),
+            SizePreset::TabletPortrait => Some(TABLET_DP),
+            SizePreset::TabletLandscape => Some(Size::new(TABLET_DP.height, TABLET_DP.width)),
+            SizePreset::Large => None,
+        }
+    }
+
+    /// The preset's content size turned to the orientation the activity
+    /// requests (its own orientation when the activity has none).
+    pub fn oriented_dp(self, orientation: RequestedOrientation) -> Option<Size> {
+        let s = self.content_dp()?;
+        let (long, short) = (s.width.max(s.height), s.width.min(s.height));
+        let landscape = match orientation {
+            RequestedOrientation::Landscape => true,
+            RequestedOrientation::Portrait => false,
+            RequestedOrientation::Unspecified => s.width > s.height,
+        };
+        Some(if landscape {
+            Size::new(long, short)
+        } else {
+            Size::new(short, long)
+        })
+    }
+}
+
+/// Where the user left an app's window (ADR 0109): the outer window's top
+/// left corner in screen coordinates (physical pixels) and the client size
+/// in Windows effective pixels (DIP), so the size means the same on a
+/// monitor with another scale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placement {
+    pub left: i32,
+    pub top: i32,
+    pub width_dip: i32,
+    pub height_dip: i32,
+}
+
+/// Physical pixels at `dpi` to Windows effective pixels, rounded.
+pub fn px_to_dip(px: i32, dpi: u32) -> i32 {
+    let d = dpi.max(1) as i64;
+    ((px as i64 * BASELINE_DPI as i64 * 2 + d) / (2 * d)) as i32
+}
+
+/// The placement of a window whose outer rectangle is `outer` and whose
+/// client area is `client` (physical pixels) at `dpi`.
+pub fn placement_of(outer: Rect, client: Size, dpi: u32) -> Placement {
+    Placement {
+        left: outer.left,
+        top: outer.top,
+        width_dip: px_to_dip(client.width, dpi),
+        height_dip: px_to_dip(client.height, dpi),
+    }
+}
+
+/// The outer window rectangle that restores `p` on a monitor with this
+/// work area and `dpi`: the saved size in DIP at the monitor's scale, at
+/// least `min_client`, shrunk to the work area, and moved inside it.
+/// `frame` is the outer size minus the client size.
+pub fn restore_placement(
+    p: &Placement,
+    dpi: u32,
+    work: Rect,
+    frame: Size,
+    min_client: Size,
+) -> Rect {
+    let fit = |want: i32, min: i32, avail: i32| want.max(min).min(avail.max(min));
+    let client = Size::new(
+        fit(
+            dip_to_px(p.width_dip, dpi),
+            min_client.width,
+            work.width() - frame.width,
+        ),
+        fit(
+            dip_to_px(p.height_dip, dpi),
+            min_client.height,
+            work.height() - frame.height,
+        ),
+    );
+    let outer = Size::new(client.width + frame.width, client.height + frame.height);
+    let place = |at: i32, lo: i32, hi: i32, len: i32| at.min(hi - len).max(lo);
+    Rect::from_size(
+        place(p.left, work.left, work.right, outer.width),
+        place(p.top, work.top, work.bottom, outer.height),
+        outer,
+    )
+}
+
+/// Scales `size` down uniformly, if needed, to [`FIT_WORK_AREA_FRACTION`]
+/// of `work_area`.
+fn fit_work_area(size: Size, work_area: Size) -> Size {
+    let f = FIT_WORK_AREA_FRACTION;
+    let scale = (work_area.width as f32 * f / size.width.max(1) as f32)
+        .min(work_area.height as f32 * f / size.height.max(1) as f32)
+        .min(1.0);
+    if scale >= 1.0 {
+        return size;
+    }
+    Size::new(
+        (size.width as f32 * scale).round() as i32,
+        (size.height as f32 * scale).round() as i32,
+    )
+}
 
 /// Android `densityDpi` for a Windows DPI.
 pub fn density_dpi(dpi: u32) -> u32 {
@@ -241,10 +406,10 @@ pub fn orientation(width: i32, height: i32) -> i32 {
     }
 }
 
-/// The aspect ratio a non-resizable app gets: the default, within the
-/// app's limits.
-fn fixed_aspect(spec: &ActivitySpec) -> f32 {
-    let mut a = DEFAULT_FIXED_ASPECT;
+/// The aspect ratio a non-resizable app gets: `base`, within the app's
+/// limits.
+fn fixed_aspect(spec: &ActivitySpec, base: f32) -> f32 {
+    let mut a = base;
     if let Some(max) = spec.max_aspect_ratio.filter(|m| *m >= 1.0) {
         a = a.min(max);
     }
@@ -254,78 +419,140 @@ fn fixed_aspect(spec: &ActivitySpec) -> f32 {
     a
 }
 
-/// The content size, in dp, of a non-resizable app: `fraction` of the
-/// work area on the long side of the requested orientation, at the app's
-/// aspect ratio, fitted into the work area below the caption.
-pub fn fixed_content_dp(spec: &ActivitySpec, work_area: Size, dpi: u32) -> Size {
+/// The content size, in dp, of a non-resizable app. With
+/// [`SizePreset::Large`]: 3/4 of the work area on the long side of the
+/// requested orientation (portrait unless landscape is requested), at
+/// 16:9 within the app's aspect ratio limits (ADR 0031). With a phone or
+/// tablet preset: the preset's size in the requested orientation, its
+/// aspect ratio brought within the app's limits by shortening one side.
+/// Either way fitted into the work area below the caption.
+pub fn fixed_content_dp(
+    spec: &ActivitySpec,
+    work_area: Size,
+    dpi: u32,
+    preset: SizePreset,
+) -> Size {
     let density = density_dpi(dpi);
     let caption = dip_to_px(CAPTION_HEIGHT_DIP, dpi);
-    let avail_w = px_to_dp(work_area.width, density) as f32 * INITIAL_WORK_AREA_FRACTION;
-    let avail_h = px_to_dp(work_area.height - caption, density) as f32 * INITIAL_WORK_AREA_FRACTION;
-    let aspect = fixed_aspect(spec);
-    let landscape = spec.orientation == RequestedOrientation::Landscape;
-    let (w, h) = if landscape {
-        // Long side horizontal.
-        let w = avail_w.min(avail_h * aspect);
-        (w, w / aspect)
-    } else {
-        let h = avail_h.min(avail_w * aspect);
-        (h / aspect, h)
-    };
+    let work_w = px_to_dp(work_area.width, density) as f32;
+    let work_h = px_to_dp(work_area.height - caption, density) as f32;
     let min = MIN_FREEFORM_DP as f32;
-    Size::new(w.max(min).round() as i32, h.max(min).round() as i32)
+    let Some(dims) = preset.oriented_dp(spec.orientation) else {
+        let avail_w = work_w * INITIAL_WORK_AREA_FRACTION;
+        let avail_h = work_h * INITIAL_WORK_AREA_FRACTION;
+        let aspect = fixed_aspect(spec, DEFAULT_FIXED_ASPECT);
+        let landscape = spec.orientation == RequestedOrientation::Landscape;
+        let (w, h) = if landscape {
+            // Long side horizontal.
+            let w = avail_w.min(avail_h * aspect);
+            (w, w / aspect)
+        } else {
+            let h = avail_h.min(avail_w * aspect);
+            (h / aspect, h)
+        };
+        return Size::new(w.max(min).round() as i32, h.max(min).round() as i32);
+    };
+    let landscape = dims.width > dims.height;
+    let (mut long, mut short) = (
+        dims.width.max(dims.height) as f32,
+        dims.width.min(dims.height) as f32,
+    );
+    let own = long / short;
+    let aspect = fixed_aspect(spec, own);
+    if aspect < own {
+        long = short * aspect;
+    } else if aspect > own {
+        short = long / aspect;
+    }
+    let (w, h) = if landscape {
+        (long, short)
+    } else {
+        (short, long)
+    };
+    let f = FIT_WORK_AREA_FRACTION;
+    let scale = (work_w * f / w).min(work_h * f / h).min(1.0);
+    Size::new(
+        (w * scale).max(min).round() as i32,
+        (h * scale).max(min).round() as i32,
+    )
 }
 
 /// The client size of a new window for `spec` on a monitor with this
-/// work area. `fixed_dp` is the content size of a non-resizable app.
+/// work area, with the size preset `preset` (ADR 0109). `fixed_dp` is the
+/// content size of a non-resizable app: its window fits the content. A
+/// resizable app gets the preset's size in the orientation it requests,
+/// plus the caption; `Large` is 3/4 of the work area (a portrait window
+/// at 16:9 for an app that requests portrait). A window larger than the
+/// work area is scaled down to fit; none is smaller than the minimum.
 pub fn initial_client_size(
     spec: &ActivitySpec,
     fixed_dp: Option<Size>,
     work_area: Size,
     dpi: u32,
+    preset: SizePreset,
 ) -> Size {
     let density = density_dpi(dpi);
     let caption = dip_to_px(CAPTION_HEIGHT_DIP, dpi);
-    if let (false, Some(f)) = (spec.resizeable, fixed_dp) {
-        return Size::new(
+    let size = if let (false, Some(f)) = (spec.resizeable, fixed_dp) {
+        Size::new(
             dp_to_px(f.width, density),
             dp_to_px(f.height, density) + caption,
-        );
-    }
-    let frac = INITIAL_WORK_AREA_FRACTION;
-    let size = match spec.orientation {
-        // A portrait-first app gets a portrait window of the default
-        // aspect; others a landscape share of the work area.
-        RequestedOrientation::Portrait => {
-            let h = work_area.height as f32 * frac;
-            Size::new((h / DEFAULT_FIXED_ASPECT) as i32, h as i32)
+        )
+    } else if let Some(d) = preset.oriented_dp(spec.orientation) {
+        Size::new(
+            dp_to_px(d.width, density),
+            dp_to_px(d.height, density) + caption,
+        )
+    } else {
+        let frac = INITIAL_WORK_AREA_FRACTION;
+        match spec.orientation {
+            // A portrait-first app gets a portrait window of the default
+            // aspect; others a landscape share of the work area.
+            RequestedOrientation::Portrait => {
+                let h = work_area.height as f32 * frac;
+                Size::new((h / DEFAULT_FIXED_ASPECT) as i32, h as i32)
+            }
+            _ => Size::new(
+                (work_area.width as f32 * frac) as i32,
+                (work_area.height as f32 * frac) as i32,
+            ),
         }
-        _ => Size::new(
-            (work_area.width as f32 * frac) as i32,
-            (work_area.height as f32 * frac) as i32,
-        ),
     };
-    let min = min_client_size(spec, fixed_dp, dpi);
+    let size = fit_work_area(size, work_area);
+    let min = min_client_size(spec, dpi);
     Size::new(size.width.max(min.width), size.height.max(min.height))
 }
 
-/// The smallest client size the window may be resized to. A non-resizable
-/// app's window cannot be smaller than its content.
-pub fn min_client_size(spec: &ActivitySpec, fixed_dp: Option<Size>, dpi: u32) -> Size {
+/// The smallest client size the window may be resized to: Android's
+/// freeform minimum, or the activity's declared minimum when larger, plus
+/// the caption. Every app's window can be made this small (ADR 0110): the
+/// fixed content of a non-resizable app is scaled down to fit.
+pub fn min_client_size(spec: &ActivitySpec, dpi: u32) -> Size {
     let density = density_dpi(dpi);
     let caption = dip_to_px(CAPTION_HEIGHT_DIP, dpi);
-    if let (false, Some(f)) = (spec.resizeable, fixed_dp) {
-        return Size::new(
-            dp_to_px(f.width, density),
-            dp_to_px(f.height, density) + caption,
-        );
-    }
     let w = spec.min_width_dp.unwrap_or(0).max(MIN_FREEFORM_DP);
     let h = spec.min_height_dp.unwrap_or(0).max(MIN_FREEFORM_DP);
     // The app's minimum height is for its content, below the caption for
     // apps that are not edge to edge; the caption is added for all, so the
     // content area is never smaller than asked.
     Size::new(dp_to_px(w, density), dp_to_px(h, density) + caption)
+}
+
+/// The content of a resizable app that requests an orientation the
+/// window does not have (ADR 0110): the largest rectangle of that
+/// orientation, at 16:9 within the app's aspect limits, centered in
+/// `area`.
+fn orientation_letterbox(spec: &ActivitySpec, area: Rect) -> Rect {
+    let aspect = fixed_aspect(spec, DEFAULT_FIXED_ASPECT);
+    let (w, h) = (area.width() as f32, area.height() as f32);
+    let want = if spec.orientation == RequestedOrientation::Landscape {
+        let ww = w.min(h * aspect);
+        Size::new(ww.round() as i32, (ww / aspect).round() as i32)
+    } else {
+        let hh = h.min(w * aspect);
+        Size::new((hh / aspect).round() as i32, hh.round() as i32)
+    };
+    area.center(want)
 }
 
 /// Computes the configuration and layout of an Android window from the
@@ -382,7 +609,27 @@ pub fn compute(
                     px_to_dp(sized.width(), density),
                     px_to_dp(sized.height(), density),
                 );
-                (m.client, content, insets, 1.0, false, size_dp)
+                let wanted = match spec.orientation {
+                    RequestedOrientation::Unspecified => None,
+                    RequestedOrientation::Portrait => Some(ORIENTATION_PORTRAIT),
+                    RequestedOrientation::Landscape => Some(ORIENTATION_LANDSCAPE),
+                };
+                match wanted {
+                    Some(o) if o != orientation(size_dp.width, size_dp.height) => {
+                        // The window has the other orientation: the app
+                        // keeps its own, letterboxed below the caption at
+                        // its real size (ADR 0110).
+                        let area = Rect::new(0, caption, client_size.width, client_size.height);
+                        let content = orientation_letterbox(spec, area);
+                        let bounds = content.offset(m.client.left, m.client.top);
+                        let size_dp = Size::new(
+                            px_to_dp(content.width(), density),
+                            px_to_dp(content.height(), density),
+                        );
+                        (bounds, content, Insets::NONE, 1.0, true, size_dp)
+                    }
+                    _ => (m.client, content, insets, 1.0, false, size_dp),
+                }
             }
         };
 
@@ -695,12 +942,18 @@ mod tests {
         };
         // A 1920x1080 work area at 100%: 75% of the height below the
         // caption, at 16:9.
-        let fixed = fixed_content_dp(&spec, Size::new(1920, 1040), 96);
+        let fixed = fixed_content_dp(&spec, Size::new(1920, 1040), 96, SizePreset::Large);
         assert_eq!(fixed, Size::new(425, 756));
         let t = DeviceTraits::default();
 
         // Window sized to the content: no letterbox.
-        let init = initial_client_size(&spec, Some(fixed), Size::new(1920, 1040), 96);
+        let init = initial_client_size(
+            &spec,
+            Some(fixed),
+            Size::new(1920, 1040),
+            96,
+            SizePreset::Large,
+        );
         assert_eq!(init, Size::new(425, 756 + 32));
         let l = compute(
             &metrics(init.width, init.height, 96),
@@ -770,44 +1023,270 @@ mod tests {
             orientation: RequestedOrientation::Landscape,
             ..base
         };
-        let l = fixed_content_dp(&landscape, work, 96);
+        let l = fixed_content_dp(&landscape, work, 96, SizePreset::Large);
         assert!(l.width > l.height);
         assert!(((l.width as f32 / l.height as f32) - 16.0 / 9.0).abs() < 0.01);
         let narrow = ActivitySpec {
             max_aspect_ratio: Some(1.5),
             ..base
         };
-        let n = fixed_content_dp(&narrow, work, 96);
+        let n = fixed_content_dp(&narrow, work, 96, SizePreset::Large);
         assert!(((n.height as f32 / n.width as f32) - 1.5).abs() < 0.01);
         let wide = ActivitySpec {
             min_aspect_ratio: Some(2.0),
             ..base
         };
-        let w = fixed_content_dp(&wide, work, 96);
+        let w = fixed_content_dp(&wide, work, 96, SizePreset::Large);
         assert!(((w.height as f32 / w.width as f32) - 2.0).abs() < 0.01);
     }
 
     #[test]
     fn minimum_sizes() {
         let t = ActivitySpec::default();
-        assert_eq!(min_client_size(&t, None, 96), Size::new(220, 252));
-        assert_eq!(min_client_size(&t, None, 144), Size::new(330, 378));
+        assert_eq!(min_client_size(&t, 96), Size::new(220, 252));
+        assert_eq!(min_client_size(&t, 144), Size::new(330, 378));
         let big = ActivitySpec {
             min_width_dp: Some(400),
             min_height_dp: Some(100),
             ..t
         };
-        assert_eq!(min_client_size(&big, None, 96), Size::new(400, 252));
+        assert_eq!(min_client_size(&big, 96), Size::new(400, 252));
         let fixed = ActivitySpec {
             resizeable: false,
             ..t
         };
-        assert_eq!(
-            min_client_size(&fixed, Some(Size::new(300, 500)), 120),
-            Size::new(375, 625 + 40)
-        );
+        // A non-resizable app's window can be made as small as any other
+        // (ADR 0110): its content is scaled down.
+        assert_eq!(min_client_size(&fixed, 120), Size::new(275, 275 + 40));
         // A new resizable window respects the minimum on a tiny monitor.
-        let s = initial_client_size(&big, None, Size::new(300, 200), 96);
+        let s = initial_client_size(&big, None, Size::new(300, 200), 96, SizePreset::Large);
         assert_eq!(s, Size::new(400, 252));
+    }
+
+    const WORK_1080P: Size = Size::new(1920, 1032);
+
+    #[test]
+    fn presets_size_a_new_resizable_window() {
+        let spec = ActivitySpec::default();
+        // 100%: the phone's 412x915 dp content plus the 32 dp caption.
+        let cases = [
+            (SizePreset::PhonePortrait, Size::new(412, 915 + 32)),
+            (SizePreset::PhoneLandscape, Size::new(915, 412 + 32)),
+            (SizePreset::TabletLandscape, Size::new(1280, 800 + 32)),
+            // 3/4 of the work area.
+            (SizePreset::Large, Size::new(1440, 774)),
+        ];
+        for (preset, want) in cases {
+            assert_eq!(
+                initial_client_size(&spec, None, WORK_1080P, 96, preset),
+                want,
+                "{preset:?}"
+            );
+        }
+        // A tablet in portrait does not fit 1032 px: scaled uniformly to
+        // 95% of the work area's height.
+        let t = initial_client_size(&spec, None, WORK_1080P, 96, SizePreset::TabletPortrait);
+        assert_eq!(
+            t.height,
+            (1032.0f32 * FIT_WORK_AREA_FRACTION).round() as i32
+        );
+        let aspect = t.height as f32 / t.width as f32;
+        assert!((aspect - 1312.0 / 800.0).abs() < 0.01, "{t:?}");
+
+        // 150% on a 2560x1440 monitor (work area 2560x1392 px): phone
+        // portrait is 618 x 1420 px, too tall, so it is scaled to fit.
+        let hi = initial_client_size(
+            &spec,
+            None,
+            Size::new(2560, 1392),
+            144,
+            SizePreset::PhonePortrait,
+        );
+        assert_eq!(
+            hi.height,
+            (1392.0f32 * FIT_WORK_AREA_FRACTION).round() as i32
+        );
+        assert!(hi.width < hi.height);
+        let want_aspect = (915.0 + 32.0) / 412.0;
+        assert!(((hi.height as f32 / hi.width as f32) - want_aspect).abs() < 0.01);
+        // 200% on a 3840x2160 monitor: fits as is.
+        let uhd = initial_client_size(
+            &spec,
+            None,
+            Size::new(3840, 2112),
+            192,
+            SizePreset::PhonePortrait,
+        );
+        assert_eq!(uhd, Size::new(824, 1894));
+
+        // The window's configuration: a portrait phone.
+        let l = compute(
+            &metrics(412, 947, 96),
+            &spec,
+            None,
+            &DeviceTraits::default(),
+        );
+        assert_eq!(l.config.orientation, ORIENTATION_PORTRAIT);
+        assert_eq!(l.config.smallest_screen_width_dp, 412);
+        assert_eq!(l.config.screen_layout & 0x0f, SCREENLAYOUT_SIZE_NORMAL);
+    }
+
+    #[test]
+    fn requested_orientation_turns_the_preset() {
+        let landscape = ActivitySpec {
+            orientation: RequestedOrientation::Landscape,
+            ..Default::default()
+        };
+        let portrait = ActivitySpec {
+            orientation: RequestedOrientation::Portrait,
+            ..Default::default()
+        };
+        // A landscape-only game opens landscape with the phone portrait
+        // default; the preset gives the size class.
+        assert_eq!(
+            initial_client_size(&landscape, None, WORK_1080P, 96, SizePreset::PhonePortrait),
+            Size::new(915, 412 + 32)
+        );
+        assert_eq!(
+            initial_client_size(&portrait, None, WORK_1080P, 96, SizePreset::PhoneLandscape),
+            Size::new(412, 915 + 32)
+        );
+        // Not resizable: the preset's size class, the requested
+        // orientation, the app's aspect ratio limits.
+        let fixed = ActivitySpec {
+            resizeable: false,
+            ..landscape
+        };
+        assert_eq!(
+            fixed_content_dp(&fixed, WORK_1080P, 96, SizePreset::PhonePortrait),
+            Size::new(915, 412)
+        );
+        let limited = ActivitySpec {
+            resizeable: false,
+            max_aspect_ratio: Some(16.0 / 9.0),
+            ..Default::default()
+        };
+        let f = fixed_content_dp(&limited, WORK_1080P, 96, SizePreset::PhonePortrait);
+        assert_eq!(f.width, 412);
+        assert_eq!(f.height, (412.0f32 * 16.0 / 9.0).round() as i32);
+        let init =
+            initial_client_size(&limited, Some(f), WORK_1080P, 96, SizePreset::PhonePortrait);
+        assert_eq!(init, Size::new(f.width, f.height + 32));
+        // A tablet's content is fitted to the work area below the caption.
+        let tab = fixed_content_dp(
+            &ActivitySpec {
+                resizeable: false,
+                ..Default::default()
+            },
+            WORK_1080P,
+            96,
+            SizePreset::TabletPortrait,
+        );
+        assert!(tab.height <= ((1032 - 32) as f32 * FIT_WORK_AREA_FRACTION).round() as i32);
+        assert!(((tab.height as f32 / tab.width as f32) - 1.6).abs() < 0.01);
+    }
+
+    #[test]
+    fn preset_names_round_trip() {
+        for p in SizePreset::ALL {
+            assert_eq!(SizePreset::parse(p.name()), Some(p));
+        }
+        assert_eq!(SizePreset::parse(" large\r"), Some(SizePreset::Large));
+        assert_eq!(SizePreset::parse("huge"), None);
+        assert_eq!(SizePreset::default(), SizePreset::PhonePortrait);
+    }
+
+    #[test]
+    fn orientation_locked_apps_are_letterboxed_in_the_other_orientation() {
+        let t = DeviceTraits::default();
+        let landscape = ActivitySpec {
+            orientation: RequestedOrientation::Landscape,
+            ..Default::default()
+        };
+        // A landscape game in a landscape window: the whole window.
+        let wide = compute(&metrics(915, 444, 96), &landscape, None, &t);
+        assert!(!wide.letterboxed);
+        assert_eq!(wide.config.orientation, ORIENTATION_LANDSCAPE);
+        // The user makes the window portrait: the game stays landscape, at
+        // the window's width and 16:9, centered below the caption, at its
+        // real size (no scaling); the configuration follows the size.
+        let tall = compute(&metrics(412, 947, 96), &landscape, None, &t);
+        assert!(tall.letterboxed);
+        assert_eq!(tall.scale, 1.0);
+        assert_eq!(tall.config.orientation, ORIENTATION_LANDSCAPE);
+        assert_eq!(tall.content.width(), 412);
+        assert_eq!(tall.content.height(), 232);
+        assert_eq!(tall.content.top, 32 + (915 - 232) / 2);
+        assert_eq!(tall.caption_insets, Insets::NONE);
+        assert_eq!(
+            (tall.config.screen_width_dp, tall.config.screen_height_dp),
+            (412, 232)
+        );
+        assert_eq!(tall.config.window.bounds.size(), tall.content.size());
+        assert_ne!(diff(&wide.config, &tall.config) & CONFIG_SCREEN_SIZE, 0);
+
+        // A portrait app in a landscape window: full height, 16:9.
+        let portrait = ActivitySpec {
+            orientation: RequestedOrientation::Portrait,
+            ..Default::default()
+        };
+        let l = compute(&metrics(1200, 632, 96), &portrait, None, &t);
+        assert!(l.letterboxed);
+        assert_eq!(l.config.orientation, ORIENTATION_PORTRAIT);
+        assert_eq!(l.content.height(), 600);
+        assert_eq!(l.content.width(), (600.0f32 / (16.0 / 9.0)).round() as i32);
+    }
+
+    #[test]
+    fn placements_restore_dpi_aware_and_inside_the_work_area() {
+        // Saved at 150%: a 618x1374 px client is 412x916 DIP.
+        let outer = Rect::from_size(300, 10, Size::new(618 + 16, 1374 + 8));
+        let p = placement_of(outer, Size::new(618, 1374), 144);
+        assert_eq!(
+            p,
+            Placement {
+                left: 300,
+                top: 10,
+                width_dip: 412,
+                height_dip: 916
+            }
+        );
+        let frame = Size::new(16, 8);
+        let min = Size::new(220, 252);
+        // The same monitor: the same rectangle.
+        let work = Rect::new(0, 0, 2560, 1392);
+        assert_eq!(
+            restore_placement(&p, 144, work, Size::new(16, 8), Size::new(330, 378)),
+            outer
+        );
+        // A 100% monitor: the same size in DIP.
+        let r = restore_placement(&p, 96, Rect::new(0, 0, 1920, 1032), frame, min);
+        assert_eq!(r, Rect::from_size(300, 10, Size::new(412 + 16, 916 + 8)));
+        // A smaller monitor: shrunk to the work area and moved inside it.
+        let small = Rect::new(0, 0, 1366, 728);
+        let r = restore_placement(&p, 96, small, frame, min);
+        assert_eq!(r.height(), 728);
+        assert_eq!(r.top, 0);
+        assert_eq!(r.width(), 412 + 16);
+        // Off the right edge of a monitor to the left of the primary one.
+        let left_mon = Rect::new(-1920, 0, 0, 1032);
+        let far = Placement {
+            left: -100,
+            top: 900,
+            width_dip: 500,
+            height_dip: 400,
+        };
+        let r = restore_placement(&far, 96, left_mon, frame, min);
+        assert_eq!(r, Rect::from_size(-516, 624, Size::new(516, 408)));
+        // Never below the minimum.
+        let tiny = Placement {
+            width_dip: 10,
+            height_dip: 10,
+            ..far
+        };
+        let r = restore_placement(&tiny, 96, left_mon, frame, min);
+        assert_eq!(r.size(), Size::new(236, 260));
+        assert_eq!(px_to_dip(618, 144), 412);
+        assert_eq!(px_to_dip(1001, 120), 801);
     }
 }

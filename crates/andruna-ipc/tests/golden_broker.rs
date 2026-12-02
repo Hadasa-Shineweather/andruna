@@ -174,6 +174,21 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             16,
             Message::Call(Call::DocPersisted { caller: c.clone() }),
         ),
+        (
+            "call.keystore",
+            40,
+            Message::Call(Call::Keystore {
+                caller: c.clone(),
+                // andruna-keystore's Count request; the broker carries it
+                // as bytes.
+                request: vec![4],
+            }),
+        ),
+        (
+            "reply.keystore",
+            41,
+            Message::Reply(Reply::Keystore(vec![0x83, 2, 0, 0, 0])),
+        ),
         ("reply.done", 17, Message::Reply(Reply::Done)),
         ("reply.clip", 18, Message::Reply(Reply::Clip(Some(clip())))),
         ("reply.clip_none", 19, Message::Reply(Reply::Clip(None))),
