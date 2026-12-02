@@ -266,6 +266,13 @@ public final class Control {
             new FileOutputStream(FileDescriptor.out), true, StandardCharsets.UTF_8);
 
     /** Writes a reply line for sysd. */
+    private static volatile java.util.function.BiConsumer<String, Integer> sMediaButtons;
+
+    /** Where {@code media-button} lines go (the media session service). */
+    static void setMediaButtonHandler(java.util.function.BiConsumer<String, Integer> h) {
+        sMediaButtons = h;
+    }
+
     public static void reply(String line) {
         synchronized (OUT) {
             OUT.print(REPLY_PREFIX + line + '\n');
@@ -374,6 +381,20 @@ public final class Control {
                     mWifi = new WifiSpec(w[1], w[2].equals("-") ? null : w[2]);
                     notifyAll();
                     return true;
+                case "media-button": {
+                    // Windows' media controls for a package's shown session
+                    // (ADR 0133): the Android key code.
+                    if (w.length != 3) {
+                        return false;
+                    }
+                    java.util.function.BiConsumer<String, Integer> h = sMediaButtons;
+                    if (h != null) {
+                        final String pkg = w[1];
+                        final int code = Integer.parseInt(w[2]);
+                        new Thread(() -> h.accept(pkg, code), "andruna-media-button").start();
+                    }
+                    return true;
+                }
                 case "power":
                     if (w.length != 4) {
                         return false;

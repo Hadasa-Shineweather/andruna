@@ -40,6 +40,7 @@ pub mod input;
 pub mod keystore;
 pub mod l10n;
 pub mod log;
+pub mod media;
 pub mod packages;
 pub mod pkg;
 pub mod power;
