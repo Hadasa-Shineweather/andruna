@@ -171,3 +171,10 @@ stays uninitialized), and the bypass is listed in the quality debt.
   a 10 ms engine period; drivers with smaller periods give less.
 - Audio sessions are per process: Windows' volume mixer is the per-app
   control. Android's stream volumes are ADR 0115's.
+
+## Maintainer decision, 2026-12-02
+
+Capture: try option 3 first (a less privileged AppContainer), measured for
+output still working and capture, loopback included, refused. If it does
+not hold, add option 1 (capture brokered by sysd after the RECORD_AUDIO
+check) as an interim step.

@@ -1,6 +1,6 @@
 # 0129 - The platform package, the cache quota and network callbacks
 
-**Status:** proposed, 2026-12-02
+**Status:** accepted by the maintainer, 2026-12-02 (proposed 2026-12-02)
 
 ## Context
 The wide sweep's LibreTube and Metro needed three more answers Android
