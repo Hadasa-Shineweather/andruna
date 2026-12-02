@@ -693,14 +693,30 @@ fn an_activity_draws_into_its_task_window() {
     // dump's place): the dialog takes the touch there and closes. A dialog
     // given the caption bar's inset moved its content down by that inset
     // and took touches above where it drew them, so this tap missed.
+    let first_dialog = window_dialog;
     supervisor.stop(PACKAGE_DIALOG).expect("stop window_dialog");
+    let end = Instant::now() + Duration::from_secs(30);
+    while supervisor.host_pid(PACKAGE_DIALOG).is_some() {
+        assert!(Instant::now() < end, "window_dialog did not stop");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     supervisor
         .start(PACKAGE_DIALOG)
         .expect("start window_dialog again");
-    let window_dialog = supervisor
-        .windows()
-        .window_of(PACKAGE_DIALOG)
-        .expect("a task window for window_dialog");
+    // A new task window (the stopped one closes on its own time).
+    let end = Instant::now() + Duration::from_secs(30);
+    let window_dialog = loop {
+        match supervisor.windows().window_of(PACKAGE_DIALOG) {
+            Some(w) if w != first_dialog => break w,
+            _ => {
+                assert!(Instant::now() < end, "no new task window for window_dialog");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    };
+    supervisor
+        .wait_resumed(PACKAGE_DIALOG, Duration::from_secs(120))
+        .expect("window_dialog resumed again");
     let end = Instant::now() + Duration::from_secs(60);
     let ok = loop {
         let shown = supervisor
@@ -709,14 +725,25 @@ fn an_activity_draws_into_its_task_window() {
             .is_ok_and(|s| shows_dialog(&s));
         let dump = supervisor
             .system_server()
-            .and_then(|s| s.dump_views(PACKAGE_DIALOG, Duration::from_secs(10)).ok());
-        if let (true, Some(at)) = (
-            shown,
-            dump.and_then(|d| view_center(&String::from_utf8_lossy(&d), "OK")),
-        ) {
+            .map(|s| s.dump_views(PACKAGE_DIALOG, Duration::from_secs(10)));
+        let text = match &dump {
+            Some(Ok(d)) => String::from_utf8_lossy(d).into_owned(),
+            _ => String::new(),
+        };
+        if let (true, Some(at)) = (shown, view_center(&text, "OK")) {
             break at;
         }
-        assert!(Instant::now() < end, "no dialog with OK the second time");
+        if Instant::now() >= end {
+            std::fs::write(root.join("dialog_views.txt"), &text).unwrap();
+            if let Ok(shot) = supervisor.windows().screenshot(window_dialog) {
+                write_png(&root.join("dialog_again_failed.png"), &shot);
+            }
+            panic!(
+                "no dialog with OK the second time (shown {shown}, dump {:?}, {} bytes)",
+                dump.as_ref().map(|d| d.as_ref().map(|_| ())),
+                text.len()
+            );
+        }
         std::thread::sleep(Duration::from_millis(100));
     };
     let compositor = supervisor.windows().compositor().expect("compositor");

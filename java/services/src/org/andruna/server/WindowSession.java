@@ -271,6 +271,15 @@ public final class WindowSession extends UnsupportedIWindowSession
         synchronized (mStates) {
             mStates.put(window.asBinder(), s);
         }
+        // The window goes with its process, as WindowState's death
+        // recipient removes it: the states are shared by all sessions.
+        IBinder token = window.asBinder();
+        try {
+            token.linkToDeath(() -> remove(token), 0);
+        } catch (RemoteException e) {
+            remove(token);
+            return WindowManagerGlobal.ADD_APP_EXITING;
+        }
         TaskWindows.Window w = taskWindow(s);
         if (outInputChannel != null) {
             inputChannel(s, w, attrs, outInputChannel);
