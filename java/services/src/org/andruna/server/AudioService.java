@@ -40,10 +40,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  *       and maximum (AudioService's MIN/MAX_STREAM_VOLUME), starting at
  *       AudioSystem.DEFAULT_STREAM_VOLUME, applied as a gain to the players
  *       of that stream (PlayerBase's volume multiplier, through each
- *       player's IPlayer). A change of a stream's volume or mute, by an app
- *       or in Windows (checked every half second while the system server
- *       runs), is broadcast as VOLUME_CHANGED_ACTION or
- *       STREAM_MUTE_CHANGED_ACTION. Each app also has its own entry in the
+ *       player's IPlayer; native players register an IPlayer of their
+ *       own). A change of a stream's volume or mute, by an app or in
+ *       Windows (Windows' endpoint volume notification), is broadcast as
+ *       VOLUME_CHANGED_ACTION or STREAM_MUTE_CHANGED_ACTION. Each app also has its own entry in the
  *       Windows volume mixer.
  *   <li>modes: ringer mode normal, audio mode normal, no speakerphone, SCO or
  *       A2DP, the microphone not muted; music is active while a player of
@@ -56,8 +56,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  *       removed from the stack, transient for the transient requests);
  *       when the top holder abandons, the one below regains focus. A
  *       holder whose process ends is removed. A holder told
- *       of a transient loss that may duck is ducked (its players at 0.2,
- *       as Android's ducking volume shaper ends) unless it asked to pause
+ *       of a transient loss that may duck is ducked (its players ramp to
+ *       0.2 in 250 ms, as Android's ducking volume shaper does, and back
+ *       when it regains focus) unless it asked to pause
  *       instead (AUDIOFOCUS_FLAG_PAUSES_ON_DUCKABLE_LOSS) or plays speech,
  *       until it regains focus.
  *   <li>players and recorders (PlayerBase, AudioRecord) are given ids; no
@@ -101,6 +102,9 @@ public final class AudioService extends Binder {
     /** The last media volume and mute seen (for the change broadcasts). */
     private int mLastMusic = -1;
     private boolean mLastMute;
+    /** The parameter that waits for a volume change, and its answer. */
+    static final String VOLUME_WAIT = "andruna.volume_wait";
+    static final String VOLUME_GENERATION = "andruna.volume_generation";
     /** Android's ducked volume (PlaybackActivityMonitor's duck shaper). */
     static final float DUCK = 0.2f;
     static final String TAG = "AudioService";
@@ -256,6 +260,10 @@ public final class AudioService extends Binder {
         final IPlayer player;
         AudioAttributes attributes;
         float sent = 1.0f;
+        /** The player's app is ducked (the multiplier includes DUCK). */
+        boolean ducked;
+        /** Bumped for each ramp, so that a newer one stops an older one. */
+        int ramp;
 
         Player(int uid, IPlayer player, AudioAttributes attributes) {
             this.uid = uid;
@@ -334,21 +342,61 @@ public final class AudioService extends Binder {
             for (Player p : mPlayers.values()) {
                 int s = p.attributes.getVolumeControlStream();
                 float g = isStream(s) ? gains[s] : 1f;
-                if (ducked.contains(p.uid)) {
+                boolean duck = ducked.contains(p.uid);
+                if (duck) {
                     g *= DUCK;
                 }
                 if (Math.abs(g - p.sent) > 1e-4f) {
+                    if (duck != p.ducked) {
+                        // Ducking and its end ramp, as Android's ducking
+                        // volume shaper does.
+                        ramp(p, p.sent, g);
+                    } else {
+                        p.ramp++;  // a ramp in progress stops
+                        send.add(Map.entry(p.player, g));
+                    }
                     p.sent = g;
-                    send.add(Map.entry(p.player, g));
                 }
+                p.ducked = duck;
             }
         }
         for (Map.Entry<IPlayer, Float> e : send) {
-            try {
-                e.getKey().setVolume(e.getValue());
-            } catch (RemoteException ex) {
-                // The player's process is gone; releasePlayer or nothing follows.
-            }
+            setPlayerVolume(e.getKey(), e.getValue());
+        }
+    }
+
+    private static void setPlayerVolume(IPlayer p, float v) {
+        try {
+            p.setVolume(v);
+        } catch (RemoteException ex) {
+            // The player's process is gone; releasePlayer or nothing follows.
+        }
+    }
+
+    /** How long ducking (and its end) takes, in steps of DUCK_STEP_MS. */
+    static final int DUCK_RAMP_MS = 250;
+    static final int DUCK_STEP_MS = 25;
+    private final java.util.concurrent.ScheduledExecutorService mRamps =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "AudioDuckRamp");
+                t.setDaemon(true);
+                return t;
+            });
+
+    /** Moves `p`'s multiplier from `from` to `to` in DUCK_RAMP_MS (mPlayers held). */
+    private void ramp(Player p, float from, float to) {
+        int id = ++p.ramp;
+        int steps = DUCK_RAMP_MS / DUCK_STEP_MS;
+        for (int k = 1; k <= steps; k++) {
+            float v = from + (to - from) * k / steps;
+            mRamps.schedule(() -> {
+                synchronized (mPlayers) {
+                    if (p.ramp != id) {
+                        return;
+                    }
+                }
+                setPlayerVolume(p.player, v);
+            }, (long) k * DUCK_STEP_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
         }
     }
 
@@ -359,14 +407,21 @@ public final class AudioService extends Binder {
             mLastMusic = musicFromMaster();
             mLastMute = AudioSystem.getMasterMute();
         }
+        // Woken by Windows' endpoint volume notification
+        // (IAudioEndpointVolumeCallback, through AudioSystem's parameter
+        // "andruna.volume_wait": audio_wasapi.cpp).
         Thread t = new Thread(() -> {
+            long gen = 0;
             while (true) {
-                try {
-                    Thread.sleep(500);
-                } catch (InterruptedException e) {
-                    return;
+                String r = AudioSystem.getParameters(VOLUME_WAIT + "=" + gen);
+                if (r == null || !r.startsWith(VOLUME_GENERATION + "=")) {
+                    return;  // no audio host: the volume never changes
                 }
-                checkMusic();
+                long next = Long.parseLong(r.substring(VOLUME_GENERATION.length() + 1));
+                if (gen != 0 && next != gen) {
+                    checkMusic();
+                }
+                gen = next;
             }
         }, "AudioVolumeWatch");
         t.setDaemon(true);

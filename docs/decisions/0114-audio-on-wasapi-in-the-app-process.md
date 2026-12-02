@@ -70,10 +70,8 @@ output needs no capability and no broker.
   Foundation registry). A recognized format without a decoder fails
   honestly: SoundPool's load status `-EOPNOTSUPP`, MediaPlayer's prepare
   IOException (`MEDIA_ERROR_UNSUPPORTED` for prepareAsync), OpenSL ES
-  `SL_RESULT_CONTENT_UNSUPPORTED`. Ogg is common in Android games; the
-  options are a permissively licensed Vorbis and Opus decoder of
-  Andruna's own (a new dependency: an ADR) or package identity (see
-  below).
+  `SL_RESULT_CONTENT_UNSUPPORTED`. Ogg Vorbis and Opus are decoded in the
+  process instead ([ADR 0126](0126-ogg-vorbis-and-opus-decoders.md)).
 - **The volume mixer.** All streams of a process share Windows' default
   session; sysd passes the app's label and icon, so the mixer shows one
   entry per app under its name.

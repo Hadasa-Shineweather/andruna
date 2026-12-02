@@ -1,7 +1,7 @@
 //! Compressed sounds through Media Foundation (ADR 0114): the files in
 //! `tests/data` (0.5 s of 1000 Hz, mono 48 kHz, made by `tests/data/make.py`)
-//! decode to the tone where Windows has the decoder; where it does not, the
-//! decoder says so (`EOPNOTSUPP`) instead of failing in general.
+//! decode to the tone: Media Foundation's formats and, in the process, Ogg
+//! Vorbis and Opus (ADR 0126).
 
 use andruna_media::analysis;
 use andruna_media::decode::{self, Pcm};
@@ -42,15 +42,11 @@ fn the_formats_windows_decodes() {
 }
 
 #[test]
-fn ogg_vorbis_and_opus_decode_or_report_no_decoder() {
+fn ogg_vorbis_and_opus_decode_in_the_process() {
+    // ADR 0126: lewton and libopus, not Media Foundation.
     for name in ["tone.ogg", "tone.opus"] {
-        match decode::decode(data(name), 0) {
-            Ok(p) => check(name, &p),
-            Err(e) => {
-                println!("{name}: no decoder on this machine ({e})");
-                assert_eq!(e, errno::EOPNOTSUPP, "{name}");
-            }
-        }
+        let p = decode::decode(data(name), 0).unwrap_or_else(|e| panic!("{name}: error {e}"));
+        check(name, &p);
     }
 }
 

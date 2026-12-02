@@ -147,6 +147,25 @@ pub fn tone_ratio(s: &[f32], rate: u32, f: f64) -> f64 {
     (2.0 * p / (s.len() as f64 * total)).min(1.0)
 }
 
+/// The RMS level of frequency `f` in `s` (Goertzel): the level a pure
+/// tone of `f` would have, without the other sounds mixed with it.
+pub fn tone_rms(s: &[f32], rate: u32, f: f64) -> f32 {
+    if s.is_empty() {
+        return 0.0;
+    }
+    let w = 2.0 * std::f64::consts::PI * f / f64::from(rate);
+    let k = 2.0 * w.cos();
+    let (mut s1, mut s2) = (0f64, 0f64);
+    for &x in s {
+        let s0 = f64::from(x) + k * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    let p = (s1 * s1 + s2 * s2 - k * s1 * s2).max(0.0);
+    // Amplitude 2 sqrt(p) / N; RMS amplitude / sqrt(2).
+    (2.0 * p.sqrt() / s.len() as f64 * std::f64::consts::FRAC_1_SQRT_2) as f32
+}
+
 /// The dominant frequency of a tone, from interpolated zero crossings of
 /// the part of `s` above a tenth of its peak.
 pub fn frequency(s: &[f32], rate: u32) -> Option<f64> {
@@ -238,6 +257,7 @@ mod tests {
         assert!((f - 440.0).abs() < 0.5, "{f}");
         assert!(tone_ratio(&s, rate, 440.0) > 0.95);
         assert!(tone_ratio(&s, rate, 1000.0) < 0.01);
+        assert!((tone_rms(&s[..4800], rate, 440.0) - 0.5 / 2f32.sqrt()).abs() < 0.01);
         assert!((rms(&s) - 0.5 / 2f32.sqrt()).abs() < 0.01);
         let mut z = vec![0f32; 100];
         z.extend_from_slice(&s);

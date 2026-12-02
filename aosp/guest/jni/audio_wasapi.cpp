@@ -39,6 +39,8 @@
 #include <nativehelper/jni_macros.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -856,6 +858,28 @@ jint atFlushFromFrameSupport(JNIEnv*, jclass, jint, jint, jobject, jobject) {
 
 // ---- android.media.AudioSystem
 
+// AudioSystem.getParameters. The audio service's volume watch asks for
+// "andruna.volume_wait=<generation>": the call returns when Windows
+// reports a change of the output's volume or mute (or after a minute) with
+// "andruna.volume_generation=<new>". There is no audio HAL to ask for
+// other keys: they answer "", as before.
+jstring asGetParameters(JNIEnv* env, jclass, jstring keys) {
+    static const char kWait[] = "andruna.volume_wait=";
+    if (keys && andruna_audio_volume_wait) {
+        const char* k = env->GetStringUTFChars(keys, nullptr);
+        bool wait = k && strncmp(k, kWait, sizeof(kWait) - 1) == 0;
+        unsigned long long seen = wait ? strtoull(k + sizeof(kWait) - 1, nullptr, 10) : 0;
+        if (k) env->ReleaseStringUTFChars(keys, k);
+        if (wait) {
+            uint32_t g = andruna_audio_volume_wait(uint32_t(seen), 60ll * 1000000000);
+            char out[64];
+            snprintf(out, sizeof out, "andruna.volume_generation=%u", g);
+            return env->NewStringUTF(out);
+        }
+    }
+    return env->NewStringUTF("");
+}
+
 jint asPrimaryRate(JNIEnv*, jclass) {
     return jint(defaultOutput().rate);
 }
@@ -1346,6 +1370,7 @@ const JNINativeMethod gAudioTrack[] = {
 
 const JNINativeMethod gAudioSystem[] = {
         M("getPrimaryOutputSamplingRate", "()I", asPrimaryRate),
+        M("getParameters", "(Ljava/lang/String;)Ljava/lang/String;", asGetParameters),
         M("getPrimaryOutputFrameCount", "()I", asPrimaryFrameCount),
         M("getOutputLatency", "(I)I", asOutputLatency),
         M("newAudioSessionId", "()I", asNewSessionId),

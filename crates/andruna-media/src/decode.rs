@@ -1,7 +1,8 @@
-//! Compressed audio to PCM with Media Foundation's decoders (SoundPool's
-//! and MediaPlayer's sounds, ADR 0114): WAV, MP3, AAC (ADTS and MP4),
-//! FLAC, and Ogg Vorbis or Opus where Windows has the decoder (the Web
-//! Media Extensions). The whole file is decoded to interleaved 16-bit PCM
+//! Compressed audio to PCM (SoundPool's and MediaPlayer's sounds, ADR
+//! 0114): WAV, MP3, AAC (ADTS and MP4) and FLAC with Media Foundation's
+//! decoders; Ogg Vorbis and Ogg Opus in the process ([`crate::oggdec`], ADR
+//! 0126), since Media Foundation has no Ogg handler for processes without
+//! a package identity. The whole file is decoded to interleaved 16-bit PCM
 //! at its own rate and channel count. A recognized format without a
 //! decoder fails with `EOPNOTSUPP`, data of no known format with
 //! `EINVAL`.
@@ -57,6 +58,9 @@ pub fn sniff(b: &[u8]) -> Option<&'static str> {
 /// Decodes `data` (a whole file), stopping after `max_frames` frames (0:
 /// no limit). Errors: `EINVAL` for data no decoder takes, `EIO` otherwise.
 pub fn decode(data: Vec<u8>, max_frames: u64) -> Result<Pcm, i32> {
+    if data.starts_with(b"OggS") {
+        return crate::oggdec::decode(&data, max_frames);
+    }
     std::thread::Builder::new()
         .name("andruna-audio-decode".into())
         .spawn(move || {
