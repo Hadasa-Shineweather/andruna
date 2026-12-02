@@ -21,8 +21,10 @@ does not answer, the pages say so instead of showing an empty list.
 
 ## App page
 
-- **Open** starts the app. In this preview this ends with a message that
-  the app could not be started ([why](status.md)).
+- **Open** starts the app in its own window.
+- **Window size**: the size this app's window opens at ("Use default", or
+  a phone or tablet size, portrait or landscape, or large), and **Reset
+  saved size** to forget where you last left it.
 - **Pin to Start** makes sure the app's Start menu entry exists and tells
   you how to pin it: Windows lets only you pin apps.
 - **Permissions**: what the app asks for.

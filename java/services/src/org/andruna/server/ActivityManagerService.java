@@ -12,7 +12,6 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
-import android.content.pm.FeatureInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfoList;
 import android.content.pm.SystemFeaturesCache;
@@ -122,16 +121,16 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         });
         mCoverage = new Coverage(NAME, getClass(), IActivityManager.Stub.class);
         // The shared memory every app maps read-only in bindApplication: the
-        // system features cache (no features are declared yet) and the
+        // system features cache (SystemFeatures) and the
         // nonces of the property caches, as ActivityManagerService sets up.
         // The system server creates it once, as Android's SystemServer
         // does before the services start.
         ApplicationSharedMemory shm = ApplicationSharedMemory.create();
         ApplicationSharedMemory.setInstance(shm);
-        // Every SDK feature unavailable (no features are declared yet, as
+        // The SDK features the system declares (SystemFeatures, as
         // PackageManagerService.hasSystemFeature answers).
         shm.writeSystemFeaturesCache(
-                new SystemFeaturesCache(new ArrayMap<String, FeatureInfo>()).getSdkFeatureVersions());
+                new SystemFeaturesCache(SystemFeatures.declared()).getSdkFeatureVersions());
         try {
             mSharedMemoryFd = shm.getReadOnlyFileDescriptor();
         } catch (IOException e) {

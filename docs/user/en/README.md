@@ -7,12 +7,13 @@ programs: each app in its own window and its own process, with no emulator
 and no virtual machine.
 
 > **This is the first preview (version 0.1.0).** You can install Andruna,
-> install Android apps into it and manage them. **Android apps do not open
-> yet:** when you start one, Andruna tells you it could not be started.
-> Read [What works and what does not yet](status.md) before you install.
+> install Android apps into it and open them, each in its own window.
+> Many simple apps work; apps that need Google services, sound, web pages
+> inside the app or native code do not yet. Read
+> [What works and what does not yet](status.md) before you install.
 
-<!-- Source for the preview status: docs/plan/phase4/e2e.md ("What works end
-to end", step 5) and docs/plan/phase3/app-sweep.md ("First results"). -->
+<!-- Source for the preview status: status.md (its sources);
+docs/plan/phase3/app-sweep.md "Interaction smoke run 2". -->
 
 ## Contents
 

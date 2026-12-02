@@ -9,12 +9,13 @@
 מכונה וירטואלית.
 
 > **זו התצוגה המקדימה הראשונה (גרסה 0.1.0).** אפשר להתקין את Andruna,
-> להתקין בה אפליקציות Android ולנהל אותן. **אפליקציות Android עדיין לא
-> נפתחות:** כשמפעילים אחת, Andruna מודיעה שלא ניתן היה להפעיל אותה.
-> כדאי לקרוא את [מה עובד ומה עוד לא](status.md) לפני ההתקנה.
+> להתקין בה אפליקציות Android ולפתוח אותן, כל אחת בחלון משלה. הרבה
+> אפליקציות פשוטות עובדות; אפליקציות שצריכות את שירותי Google, קול, דפי
+> אינטרנט בתוך האפליקציה או קוד מקומי עוד לא. כדאי לקרוא את
+> [מה עובד ומה עוד לא](status.md) לפני ההתקנה.
 
-<!-- Source for the preview status: docs/plan/phase4/e2e.md ("What works end
-to end", step 5) and docs/plan/phase3/app-sweep.md ("First results"). -->
+<!-- Source for the preview status: status.md (its sources);
+docs/plan/phase3/app-sweep.md "Interaction smoke run 2". -->
 
 ## תוכן העניינים
 

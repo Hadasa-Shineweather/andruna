@@ -11,9 +11,10 @@ Rust.
 
 > **Status: first public preview in preparation (0.1.0).** The installer,
 > the package manager, per-app AppContainer isolation and the Andruna app
-> work on Windows 11 x64 and ARM64: you can install Android apps, see them in
-> Start and remove them. **Android apps do not reach the screen yet**, there
-> are no Google services and app native code does not run. See
+> work on Windows 11 x64 and ARM64: you can install Android apps and open
+> them, each in its own window (13 of 14 tested F-Droid apps work on x64).
+> There are no Google services, no sound, no WebView, and app native code
+> does not run. See
 > [what works and what does not yet](docs/user/en/status.md) and the
 > [preview checklist](docs/release/preview-checklist.md).
 

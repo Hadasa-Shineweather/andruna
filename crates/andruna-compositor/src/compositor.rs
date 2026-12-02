@@ -1804,6 +1804,12 @@ fn drain_channel(s: &mut State, w: &mut Win) {
                     close_app_handle(w.app_process, handle as usize);
                 }
             }
+            SurfaceMessage::AdoptChild { request, hwnd } => {
+                let ok = adopt_child(w, hwnd as isize);
+                if let Some(p) = w.publisher.as_ref() {
+                    let _ = p.send_surface(SurfaceMessage::ChildAdopted { request, ok });
+                }
+            }
             // Other surface messages go to the app, not from it.
             _ => {}
         }
@@ -1844,6 +1850,21 @@ fn open_display_events(s: &State, w: &mut Win) -> io::Result<u64> {
     w.display_events.retain(|c| !c.is_closed());
     w.display_events.push(conn);
     Ok(value as u64)
+}
+
+/// Makes a top-level window of the window's app a child window of the
+/// task window (ADR 0116).
+fn adopt_child(w: &Win, child: isize) -> bool {
+    let pid = w
+        .app_process
+        .map_or_else(std::process::id, crate::sys::win::process_id);
+    match crate::sys::win::adopt_child(w.hwnd, child, pid) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("andruna-compositor: window {child:#x} not adopted: {e}");
+            false
+        }
+    }
 }
 
 /// Closes a handle duplicated into the app that could not be handed over.
@@ -2244,6 +2265,10 @@ fn handle_message(m: Msg) -> Option<isize> {
         }
         wm::WM_SETFOCUS | wm::WM_KILLFOCUS => {
             let focus = m.msg == wm::WM_SETFOCUS;
+            // Focus that moves to a child window of the task window (an
+            // app's WebView, ADR 0116) stays within the app's window: its
+            // keys go to the child, the window keeps its focus.
+            let to_child = !focus && win::is_descendant(m.hwnd, m.wparam as isize);
             with_state(|s| {
                 if let Some(mut w) = s.wins.remove(&m.hwnd.0) {
                     if !focus {
@@ -2252,14 +2277,19 @@ fn handle_message(m: Msg) -> Option<isize> {
                             deliver(s, &mut w, InputEvent::Key(k));
                         }
                     }
-                    deliver(s, &mut w, InputEvent::Focus { has_focus: focus });
+                    if !to_child {
+                        deliver(s, &mut w, InputEvent::Focus { has_focus: focus });
+                    }
                     s.wins.insert(m.hwnd.0, w);
                 }
             });
             None
         }
-        wm::WM_POINTERDOWN
-        | wm::WM_POINTERUP
+        wm::WM_POINTERDOWN => {
+            win::focus_from_children(m.hwnd);
+            pointer_message(m)
+        }
+        wm::WM_POINTERUP
         | wm::WM_POINTERUPDATE
         | wm::WM_POINTERENTER
         | wm::WM_POINTERLEAVE

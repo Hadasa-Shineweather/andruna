@@ -711,6 +711,8 @@ pub fn execute(plan: Plan) -> Result<std::convert::Infallible, String> {
     // `__andruna_gles_resolve` for the guest GLES stubs, before the linker
     // binds any guest library.
     andruna_gles::register();
+    // HostBridge's natives for libandruna_webview.so (ADR 0116).
+    andruna_webview::register();
     // `__andruna_display_events_open` for the framework's
     // DisplayEventReceiver (ADR 0087).
     display::register();
@@ -779,6 +781,23 @@ pub fn connect_compositor(handles: &str) -> Result<(), String> {
         Ok(s as std::sync::Arc<dyn andruna_gles::window::WindowTarget>)
     })));
     Ok(())
+}
+
+/// The app's WebViews (ADR 0116): their WebView2 profile in the
+/// package's data directory, their windows adopted into the task window
+/// through the compositor connection (top-level windows without one).
+pub fn configure_webview(data_dir: &Path) {
+    let adopter = COMPOSITOR.get().map(|_| {
+        Box::new(|hwnd: isize| {
+            COMPOSITOR
+                .get()
+                .is_some_and(|c| c.adopt_child(hwnd, std::time::Duration::from_secs(5)))
+        }) as andruna_webview::Adopter
+    });
+    andruna_webview::configure(andruna_webview::Config {
+        user_data: data_dir.join("webview2"),
+        adopter,
+    });
 }
 
 /// The directory of the running executable.
