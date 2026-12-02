@@ -1692,6 +1692,15 @@ mod imp {
 
     pub fn run(o: &Options, manifest: &Manifest, apps: &[App]) -> Result<()> {
         contain_children();
+        // Window sizes and pictures in physical pixels: a scaled display
+        // otherwise gives this process the logical client size, and
+        // PrintWindow then cuts the window's picture to it.
+        // SAFETY: no pointers; it only changes this process's DPI mode.
+        let _ = unsafe {
+            windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+                windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            )
+        };
         std::fs::create_dir_all(&o.out)?;
         std::fs::create_dir_all(&o.cache)?;
         let runtime = match &o.runtime {
@@ -2515,6 +2524,59 @@ mod imp {
         }
     }
 
+    /// Acts as the manager for one document picker of the app: waits for
+    /// it (10 s), says it is shown and answers with a picture written to
+    /// `path` (a black square and bar on white, 400 x 300).
+    fn pick_image(sysd: &mut Sysd, path: &Path) -> std::result::Result<(), String> {
+        let (w, h) = (400i32, 300i32);
+        let mut px = vec![0xFFu8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                if (60..180).contains(&x) && (60..180).contains(&y)
+                    || (220..360).contains(&x) && (130..150).contains(&y)
+                {
+                    let i = ((y * w + x) * 4) as usize;
+                    px[i..i + 3].fill(0);
+                }
+            }
+        }
+        write_bmp(path, &px, w, h);
+        let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+        let mut host = Client::connect(&sysd.endpoint, Duration::from_secs(10))
+            .map_err(|e| format!("sysd: {e}"))?;
+        let r = host
+            .request(&Request::WaitDialog {
+                locale: "en".into(),
+                timeout_ms: 10_000,
+            })
+            .map_err(|e| format!("sysd: {e}"))?;
+        let Response::Dialogs {
+            dialog: Some(d), ..
+        } = r
+        else {
+            return Err("no document picker within 10 s".into());
+        };
+        if !matches!(d.body, andruna_ipc::DialogBody::FilePicker(_)) {
+            return Err(format!("a dialog that is not a picker: {:?}", d.body));
+        }
+        let ask = |host: &mut Client, req: &Request| {
+            host.request(req)
+                .map_err(|e| format!("sysd: {e}"))
+                .and_then(|r| match r {
+                    Response::Error { message, .. } => Err(message),
+                    _ => Ok(()),
+                })
+        };
+        ask(&mut host, &Request::DialogShown { id: d.id })?;
+        ask(
+            &mut host,
+            &Request::FinishPicker {
+                id: d.id,
+                paths: vec![path.display().to_string()],
+            },
+        )
+    }
+
     /// Runs the package's script (app_scripts.rs). Ok: what it did; Err:
     /// the step that failed and why. The view dumps before each step are
     /// kept in `<out>/logs/<package>.script.txt`.
@@ -2602,6 +2664,7 @@ mod imp {
                     touch(sysd, &pkg, 2, x1 * w, y1 * h)
                 }
                 Act::Type(t) => post_typed(pid, t),
+                Act::PickImage => pick_image(sysd, &logs_out.join(format!("{pkg}.picked.bmp"))),
                 Act::Key(vk, scan) => post_key(pid, vk, scan, false),
                 Act::Ctrl(vk, scan) => post_key(pid, vk, scan, true),
                 Act::Wait(ms) => {
