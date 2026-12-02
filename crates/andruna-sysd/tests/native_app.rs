@@ -56,10 +56,12 @@ impl Drop for KillOnDrop {
     }
 }
 
-/// The app's events in sysd's log ("native-app: ..." and
+/// The events of `package` in sysd's log ("native-app: ..." and
 /// "native-activity: ..."), in order.
-fn events(log: &str) -> Vec<String> {
+fn events(log: &str, package: &str) -> Vec<String> {
+    let tag = format!(" package={package} ");
     log.lines()
+        .filter(|l| l.contains(&tag))
         .filter_map(|l| {
             let i = l
                 .find("native-app: ")
@@ -124,12 +126,28 @@ fn native_libraries_jni_and_native_activity() {
             extracted: false,
         },
     ];
+    // One log for the process (the logger is set up once); each case has
+    // a root of its own and reads its package's lines.
+    let logs = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("andruna-sysd-native-log-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&logs);
+    std::fs::create_dir_all(&logs).unwrap();
+    let _ = andruna_sysd::log::init(&logs, "sysd");
+    let log_file = logs.join("sysd.log");
+    eprintln!("log: {}", log_file.display());
     for case in &cases {
-        run_case(case, &art, &system, &sm_cfg);
+        run_case(case, &art, &system, &sm_cfg, &log_file);
     }
+    let _ = std::fs::remove_dir_all(&logs);
 }
 
-fn run_case(case: &Case, art: &Path, system: &Path, sm_cfg: &ServiceManagerConfig) {
+fn run_case(
+    case: &Case,
+    art: &Path,
+    system: &Path,
+    sm_cfg: &ServiceManagerConfig,
+    log_file: &Path,
+) {
     // Inside the build tree, never outside the repository.
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "andruna-sysd-native-{}-{}",
@@ -138,8 +156,6 @@ fn run_case(case: &Case, art: &Path, system: &Path, sm_cfg: &ServiceManagerConfi
     ));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    let _ = andruna_sysd::log::init(&root, "sysd");
-    eprintln!("{}: log {}", case.apk, root.join("sysd.log").display());
     let layout = Layout::new(root.clone());
     let Some(config) = common::host_config(&root, art, true) else {
         return;
@@ -236,12 +252,11 @@ fn run_case(case: &Case, art: &Path, system: &Path, sm_cfg: &ServiceManagerConfi
         "native-activity: window created ".to_string(),
         "native-activity: drawn ".to_string(),
     ];
-    let log_file = root.join("sysd.log");
     let mut seen = Vec::new();
     let mut done = false;
     while t.elapsed() < Duration::from_secs(180) {
-        let log = std::fs::read_to_string(&log_file).unwrap_or_default();
-        seen = events(&log);
+        let log = std::fs::read_to_string(log_file).unwrap_or_default();
+        seen = events(&log, case.package);
         done = want_exact.iter().all(|w| seen.iter().any(|e| e == w))
             && want_prefix
                 .iter()
@@ -319,9 +334,12 @@ fn run_case(case: &Case, art: &Path, system: &Path, sm_cfg: &ServiceManagerConfi
     const WM_KEYUP: u32 = 0x101;
     let hwnd = win::Hwnd(supervisor.windows().native_window(window).expect("hwnd"));
     let focused = || {
-        events(&std::fs::read_to_string(&log_file).unwrap_or_default())
-            .iter()
-            .any(|e| e == "native-activity: focus 1")
+        events(
+            &std::fs::read_to_string(log_file).unwrap_or_default(),
+            case.package,
+        )
+        .iter()
+        .any(|e| e == "native-activity: focus 1")
     };
     let end = Instant::now() + Duration::from_secs(20);
     while !focused() && Instant::now() < end {
@@ -334,7 +352,10 @@ fn run_case(case: &Case, art: &Path, system: &Path, sm_cfg: &ServiceManagerConfi
     inject::post(hwnd, WM_KEYUP, 0x41, inject::key_lparam(0x1E, false)).unwrap();
     let end = Instant::now() + Duration::from_secs(20);
     let key_seen = loop {
-        let seen = events(&std::fs::read_to_string(&log_file).unwrap_or_default());
+        let seen = events(
+            &std::fs::read_to_string(log_file).unwrap_or_default(),
+            case.package,
+        );
         if seen.iter().any(|e| e == "native-activity: key 29 down (1)") {
             break true;
         }
