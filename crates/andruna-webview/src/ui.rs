@@ -399,7 +399,12 @@ fn ensure_environment() {
     // SAFETY: all arguments live across the call; the handler is a COM
     // object WebView2 keeps.
     let r = unsafe {
-        CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, &options, &handler)
+        crate::loader::create_environment(
+            PCWSTR::null(),
+            PCWSTR(folder.as_ptr()),
+            &options,
+            &handler,
+        )
     };
     if let Err(e) = r {
         environment_ready(None, format!("WebView2 runtime unavailable: {e}"));

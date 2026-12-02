@@ -771,7 +771,9 @@ andruna-webview dependencies (WebView2, ADR 0116)
   Copyright (c) David Tolnay.
 
   WebView2 loader (WebView2LoaderStatic.lib of the WebView2 SDK, linked
-  statically through webview2-com-sys)
+  statically through webview2-com-sys in MSVC builds; WebView2Loader.dll,
+  signed by Microsoft, shipped beside andruna-app.exe for the GNU builds
+  the installer carries)
   Version: Microsoft.Web.WebView2 1.0.3800.47 (as carried by
   webview2-com-sys 0.39.1)
   Source: https://www.nuget.org/packages/Microsoft.Web.WebView2

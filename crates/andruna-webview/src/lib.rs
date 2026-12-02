@@ -49,6 +49,7 @@ macro_rules! gfn {
 
 pub mod host;
 pub mod jni;
+mod loader;
 pub mod proto;
 mod ui;
 pub mod url;
@@ -61,11 +62,7 @@ pub fn browser_version() -> Option<String> {
     let mut p = windows::core::PWSTR::null();
     // SAFETY: an out pointer for a CoTaskMem string, freed below.
     unsafe {
-        webview2_com::Microsoft::Web::WebView2::Win32::GetAvailableCoreWebView2BrowserVersionString(
-            windows::core::PCWSTR::null(),
-            &mut p,
-        )
-        .ok()?;
+        loader::browser_version_string(windows::core::PCWSTR::null(), &mut p).ok()?;
         if p.is_null() {
             return None;
         }

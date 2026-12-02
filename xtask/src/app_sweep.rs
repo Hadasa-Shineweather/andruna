@@ -2297,6 +2297,12 @@ mod imp {
         for f in ["andruna-sysd.exe", "andruna-app.exe"] {
             copy_if_changed(&bin.join(f), &dst.join(f))?;
         }
+        // The WebView2 loader beside andruna-app.exe, as the installer
+        // ships it (apps with a WebView open it).
+        match o.arch.webview2_loader() {
+            Ok(l) => copy_if_changed(&l, &dst.join("WebView2Loader.dll"))?,
+            Err(e) => eprintln!("app-sweep: {e}: apps get no WebView"),
+        }
         copy_tree(&art, &dst.join("art"))?;
         // The framework's pieces where an install has them (ADR 0067, ADR
         // 0076): andruna-elf beside sysd (servicemanager runs under it),
