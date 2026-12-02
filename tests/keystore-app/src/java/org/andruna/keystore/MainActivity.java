@@ -34,10 +34,6 @@ import javax.crypto.spec.GCMParameterSpec;
  * a's), and cannot load a's key. A run of ".a" that finds its EC key already
  * there (a later run of the test, or one that stopped early) deletes its
  * keys instead and reports "cleaned".
- *
- * <p>{@code javax.crypto} (the AES half) needs libcore's http URL handler,
- * which comes from okhttp.jar on the boot class path (ADR 0111); without
- * it the app reports "aes skipped" and does the rest.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "Keystore";
@@ -76,32 +72,13 @@ public class MainActivity extends Activity {
         finish();
     }
 
-    /** Whether javax.crypto can start here (JceSecurity builds an http URL). */
-    private static boolean haveJce() {
-        try {
-            Class.forName("com.android.okhttp.HttpHandler");
-            return true;
-        } catch (ClassNotFoundException e) {
-            return false;
-        }
-    }
-
     private void owner(KeyStore ks) throws Exception {
         report("aliases at start " + aliases(ks));
-        if (haveJce()) {
-            aes(ks);
-        } else {
-            report("aes skipped (no okhttp on the boot class path)");
-        }
+        aes(ks);
         ec(ks, "ec");
-        // Without AES a second EC key is the one deleted: "ec" stays for
-        // the other app to look for.
-        String gone = ks.containsAlias("aes") ? "aes" : "ec2";
-        if (gone.equals("ec2")) {
-            ec(ks, "ec2");
-        }
         report("aliases " + aliases(ks));
-        ks.deleteEntry(gone);
+        // "ec" stays for the other app to look for.
+        ks.deleteEntry("aes");
         report("aliases after delete " + aliases(ks));
     }
 

@@ -70,7 +70,7 @@ that phases 2 and 3 are not closed.
 | 4.9 | Crash dialog and diagnostics | Done | [^p4-9] |
 | 4.10 | Spikes S6 and S7 done | Done (written results) | [^p4-10] |
 | 4.11 | First public preview | This checklist | |
-| 4.12 | Android keystore (not a roadmap criterion; data apps keep on the PC) | Done: apps use the AndroidKeyStore provider through the system server's keystore2 service and sysd (EC P-256 sign and verify, list, delete, another app cannot see the keys; AES-GCM passed with a stand-in http handler and is asserted once okhttp is on the boot class path, ADR 0111), keys in the TPM or the software provider, removal at uninstall with data, all tested; `FEATURE_HARDWARE_KEYSTORE` is not reported | [^p4-12] |
+| 4.12 | Android keystore (not a roadmap criterion; data apps keep on the PC) | Done: apps use the AndroidKeyStore provider through the system server's keystore2 service and sysd (AES-GCM encrypt and decrypt, EC P-256 sign and verify, list, delete; another app cannot see the keys), keys in the TPM or the software provider, removal at uninstall with data, all tested; `FEATURE_HARDWARE_KEYSTORE` is not reported | [^p4-12] |
 
 ## Release items
 
