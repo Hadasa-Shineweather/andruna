@@ -2,116 +2,160 @@
 
 [עברית](../he/status.md) | [User guide](README.md)
 
-State of version 0.1.0 preview, 1 December 2026. This page is derived from
+State of version 0.1.0 preview, 2 December 2026. This page is derived from
 the project's plan documents; each line names its source in a hidden
 comment. When a plan document changes, this page is updated with it.
 
 ## In one sentence
 
-You can install Andruna, install Android apps into it (they are checked,
-compiled for your PC and get a Start menu entry) and remove them again, but
-**Android apps do not reach the screen yet**: starting one ends with a
-message that it could not be started.
+You can install Andruna, install Android apps into it and open them: each
+app runs in its own window on your desktop, isolated from your files and
+from other apps. Many simple open-source apps work; apps that need Google
+services, sound, a camera, web pages inside the app or native code do not
+yet.
 
-<!-- docs/plan/phase4/e2e.md, "What works end to end", steps 3 and 5;
-docs/plan/phase3/app-sweep.md, "First results": 14 of 14 apps installed and
-compiled, 0 of 14 reached onCreate, onResume or a first frame (before the
-headless activity was merged). The installer's runtime does not include
-the framework: .github/workflows/installer.yml stages art, angle, gles,
-input. -->
+<!-- Installed product: docs/plan/phase4/e2e.md "The framework in the
+installer" (installer workflow run 46730768625: an installed Andruna starts
+framework apps through the system server, x64 and ARM64); the release
+build of this preview checked with a real F-Droid app reaching its first
+frame (docs/release/preview-checklist.md, R5 footnote). Windows: ADR 0085,
+0086 (merge 2b48840). -->
 
-In development builds, a test app's activity now starts inside Andruna
-without a window (Android's `onResume`), with the Android system services
-running in their own isolated process. That is a step toward opening
-apps; it is not part of this preview, which does not include the Android
-framework.
+## Apps we tested
 
-<!-- docs/plan/phase2/headless-activity.md "Verified" and "Numbers" (x64,
-local runs, merge f43d40d). -->
+We test Andruna with 14 open-source apps from F-Droid that have no native
+code. In the latest run, 13 of them open their window, run, and keep
+running when they get a tap, a stroke and typed text:
+
+| App | What it is |
+| --- | --- |
+| Editor | Text editor |
+| Notally | Notes and lists |
+| ArityCalc | Calculator with graphs |
+| Flowit | Puzzle game |
+| 2048 (Privacy Friendly) | Puzzle game |
+| AnDraw | Drawing |
+| Pocket Paint | Drawing |
+| Activity Launcher | Lists the activities of installed apps |
+| Coffee | Keeps the screen awake |
+| FOSDEM Companion | Conference schedule |
+| Currency | Exchange rates (downloads them from the internet) |
+| Giant Stopwatch | Stopwatch |
+| Teyin | File manager |
+
+Diary does not start: it needs a web view inside the app, which this
+preview does not have. "Runs and survives input" does not mean every
+feature of these apps was tried; see the known issues below.
+
+<!-- docs/plan/phase3/app-sweep.md, "Interaction smoke run 2" (13 of 14
+reach onResume, draw their window, run 8 s and survive a tap, a stroke and
+typing; 6 visibly respond) and "Merge check on farm outputs" (8abcccc:
+every guest stage from the farm, same start results). The app list and
+licenses: tests/app-sweep/apps.toml. -->
 
 ## What works
 
 | Area | What you can do |
 | --- | --- |
-| Installing Andruna | One installer for x64 and ARM64 PCs, per user, without administrator rights. It picks the build for your processor. |
+| Installing Andruna | One installer for x64 and ARM64 PCs, per user, without administrator rights. It picks the build for your processor and prepares Android's runtime and framework for your PC while it installs. |
 | Installing apps | `.apk` files and the bundle formats `.apks`, `.xapk`, `.apkm` and `.zip` (not encrypted). Andruna checks the developer's signature, shows the app's name, icon, version, certificate and requested permissions before installing, and compiles the app for your PC. |
+| Opening apps | From the Start menu or the Andruna library. Each app opens in its own window with a title bar. |
+| App windows | Every app window can be resized, snapped and maximized. Apps that support it adapt to the new size; apps that do not keep their layout, centered or scaled down. A new window opens in a phone portrait size by default; you can choose another size (phone or tablet, portrait or landscape, or large) for all apps or per app in Andruna's settings and app page, and Andruna remembers where you last left each app's window. |
+| Dialogs and menus | An app's dialogs, pop-up menus and drop-down lists open in its window and take input. |
+| Video and drawing surfaces | Apps that draw through Android's `SurfaceView` or `TextureView` (games, drawing apps, previews) show their content in the window. |
+| Input | Mouse, touch, keyboard and text typing, including Hebrew with the Windows keyboard layout. |
+| Notifications | An app's notifications appear as Windows notifications; clicking one opens the app. Short messages ("toasts") appear as a bubble at the bottom of the app's window. |
+| Alarms and scheduled work | Apps can set alarms and schedule work while Andruna runs. |
+| Internet | Apps with Android's Internet permission can reach the network, including HTTPS. |
+| App keys | Apps can keep keys with Android's key store; Andruna protects them with your PC's TPM when it has one. |
+| Clipboard and files | Apps use the Windows clipboard, and can ask you to pick a file with the Windows file dialog. |
 | Start menu | Each installed app gets its own Start menu entry with its icon, and an entry in Windows "Installed apps". |
-| Removing apps | From the app's page in Andruna, or from Windows "Installed apps". You can keep the app's data. |
+| Removing apps | From the app's page in Andruna, or from Windows "Installed apps". You can keep the app's data. Clearing an app's cache or data is on its page too. |
 | The Andruna app | Library with search, app page, Diagnostics (including how app keys are protected on this PC) and Settings, in English and Hebrew, light and dark. |
 | Isolation | Every app process runs in its own Windows AppContainer, separate from your files and from other apps. Network access follows the app's Android Internet permission ([Privacy](privacy.md)). |
 | Problems | A crash dialog that explains what happened, and a problem report file you can save and attach. |
 | Removing Andruna | A clean uninstall that asks whether to keep your apps and their data. |
 
-<!-- Installer: installer/README.md "What the installer does"; e2e.md steps 1
-and 8, CI run 46259222311 on x64 and ARM64.
-Formats and checks: docs/plan/phase2/pkg.md "Goals and status"; ui/README.md
+<!-- Installer and runtime: installer/README.md; e2e.md "The framework in
+the installer". Formats and checks: docs/plan/phase2/pkg.md; ui/README.md
 "Install dialog".
-Compilation: pkg.md "dex2oat at install"; e2e.md step 3.
-Start menu and Installed apps: pkg.md; e2e.md step 3.
-Removing apps: pkg.md "Uninstall", "Uninstall entry"; e2e.md step 7.
-Manager pages: ui/README.md "Pages".
-Isolation: docs/plan/phase2/app-lifecycle.md "What runs"; e2e.md step 5;
-crates/andruna-sysd/src/appcontainer/mod.rs. Network: ADR 0100 and 0101,
-crates/andruna-sysd/tests/appcontainer_network.rs. Key protection in
-Diagnostics: docs/plan/phase4/keystore.md "Done".
-Crash dialog and report: ui/README.md "Crash dialog", "Diagnostics".
-Uninstall: installer/README.md; e2e.md steps 8 and 9. -->
+Opening apps and windows: ADR 0085, 0086 (merge 2b48840); app-sweep.md
+"Windowed sweep 1".
+Resize: ADR 0110 (every window resizable; non-resizable apps centered or
+scaled down, never stretched; orientation-locked apps letterboxed), merge
+9f0040d; configuration changes on resize: merge 213432d.
+Window sizes: ADR 0109 (presets, phone portrait default, per app, saved
+placement), merge 9f0040d.
+Dialogs and popups: ADR 0108, merge 213432d.
+SurfaceView and TextureView: ADR 0120, merges e561532 and ad32351.
+Input: merge fe077da (keyboard, Hebrew layout and committed text reach an
+EditText in a real window); app-sweep.md "Interaction smoke run" (tap and
+stroke through a synthetic touch screen).
+Notifications and toasts: ADR 0096, crates/andruna-sysd/tests/notification.rs.
+Alarms: ADR 0104, 0105, crates/andruna-sysd/tests/alarm.rs; jobscheduler
+service: app-sweep.md "Windowed sweep 2".
+Internet: ADR 0095, 0100, 0101; HTTPS through okhttp on the boot class path,
+ADR 0111 (Currency in app-sweep.md "Interaction smoke run").
+Keys: ADR 0091, merge a578efd.
+Clipboard and file picker: ADR 0073, 0074, 0090,
+docs/plan/phase4/clipboard-and-files.md.
+Clear cache and data: merge 7a60ac4.
+Isolation: crates/andruna-sysd/src/appcontainer/mod.rs; ADR 0100, 0101.
+Crash dialog and report: ui/README.md "Crash dialog", "Diagnostics". -->
 
 ## What does not work yet
 
 | Area | State in this preview | Planned |
 | --- | --- | --- |
-| **Opening Android apps** | Starting an app shows "The app ... could not be started", with the reason that the Android framework is not part of this version yet. No app window opens. | App windows (roadmap phase 3) |
-| Touch, mouse, keyboard and Hebrew typing in apps | The Windows side exists and is tested, but no app runs to receive it. | With app windows |
-| Notifications, clipboard, file pickers in apps | The Windows side exists and is tested (Windows notifications, the Windows clipboard, the Windows file dialog), and so do Android's notification, clipboard and file picker services in development builds, but no app runs to use them. | With app windows |
 | **Google services** | None. Apps that need Google Play services, Google sign-in or Google push messages will not work. | Phase 7 |
-| **Apps with native code** | Apps that carry native libraries for your processor can be installed, but their native code is not run yet. An app whose native code is only for other processors (for example only 32-bit ARM) is refused at install. | Phase 5 |
-| Sound, camera, location, sensors, Bluetooth, web views | Not available. | Phase 6 |
+| **Apps with native code** | Apps that carry native libraries for your processor can be installed, but their native code is not run yet, so most of them will not open. An app whose native code is only for other processors (for example only 32-bit ARM) is refused at install. | Phase 5 |
+| **Sound** | Apps run but play no sound and record none: Andruna tells them there is no audio device. | Phase 6 |
+| **Web views** | Apps that show web pages inside the app (Android's WebView) stop when they try. | Phase 6 |
+| Camera, location, sensors, Bluetooth | Not available. | Phase 6 |
+| Alarms while the PC sleeps or Andruna is closed | An alarm does not wake a sleeping PC; one that came due while the PC slept goes off when it wakes. Alarms set by apps are kept only while Andruna's service runs: they are lost when it stops, for example when you sign out or restart the PC. | Later |
+| Graphics processor choice | The app page shows "Not available yet in this preview". | Later |
 | Install progress | The install dialog shows no progress bar; it says the install can take a minute. | Later |
-| App page: Graphics processor | Shown as "Not available yet in this preview". | Later |
 | Updating Andruna | No automatic updates. Install a newer version over the current one; your apps and data stay. | Phase 8 |
 | Reinstalling over kept data | If you uninstall Andruna, keep your apps, and install Andruna again, the apps' Start menu entries are not recreated. | Later |
 | Developer tools (`adb`) | Not available. | Later |
 
-<!-- Opening apps: e2e.md step 5 ("the framework entry is not available:
-framework.jar is not part of this runtime", andruna-launch exits 3);
-crates/andruna-launch/res/strings.en.txt "host_failed"; app-sweep.md
-"First results"; roadmap phases 2 and 3 exit criteria.
-Input: docs/plan/phase3/compositor.md, input-framework.md "Not done".
-Notifications: ui/README.md "Notifications"; ADR 0096 (merge 2a85b1e,
-crates/andruna-sysd/tests/notification.rs). Clipboard and pickers:
-docs/plan/phase4/clipboard-and-files.md "The Java side" (merge a55b96d)
-and "Not done".
-Google services: docs/spec/07-google-services.md; roadmap phase 7.
-Native code: roadmap phase 5; crates/andruna-pkg/src/apk.rs (ABI policy:
-x86_64 preferred and arm64-v8a accepted on x64, arm64-v8a on ARM64;
-IncompatibleAbi otherwise).
-Media and devices: roadmap phase 6.
+<!-- Google services: docs/spec/07-google-services.md; roadmap phase 7.
+Native code: roadmap phase 5; crates/andruna-pkg/src/apk.rs (ABI policy).
+Sound: ADR 0106 (no audio output until phase 6; p6-audio-wasapi not merged
+at the time of writing).
+WebView: app-sweep.md (Diary: "no WebView"); p6-webview2 not merged at the
+time of writing.
+Devices: roadmap phase 6.
+Alarms: ADR 0105 ("No wakeups"); docs/plan/quality-debt.md.
+GPU choice: ui/README.md "App page".
 Install progress: pkg.md "Not done / next".
-App page: ui/README.md "App page"; ui/src/Andruna.Manager/Pages/AppPage.xaml.
-Updates: roadmap phase 8 (self-update); installer keeps %LOCALAPPDATA%\Andruna.
-Reinstall: e2e.md "Not done / not verified".
+Updates: roadmap phase 8. Reinstall: e2e.md "Not done / not verified".
 adb: docs/spec/01-product.md P-40 (L). -->
 
 ## Known issues
 
-- **Installing Andruna can be slow with an antivirus.** The Andruna
-  installer sometimes takes up to a minute instead of 10 to 30 seconds,
-  most likely because the antivirus scans the new files. It finishes; wait
-  for it. Installing an app usually takes about a second.
+- **Some apps start slowly the first time.** Opening the first app after
+  Android's services started takes several seconds (about 7 s in our
+  tests); later apps open in one to two seconds.
+- **Not every feature of the tested apps was tried.** Our tests open each
+  app, tap, draw and type; they do not go through every screen. Report
+  what you find ([Reporting problems](reporting-problems.md)).
+- **Installing Andruna can be slow with an antivirus.** The installer may
+  take up to a minute while the antivirus scans the new files. Installing
+  an app usually takes about a second.
 - **"Unknown publisher" warning.** The preview is signed with the project's
   own certificate, which Windows does not know. Windows SmartScreen may
   warn before the installer runs. See [Installing Andruna](install.md).
 - **Signatures.** APK signature schemes v1, v2, v3 and v3.1 are checked.
   Scheme v4 and DSA keys are not supported yet.
 - **Tested machines.** x64 was tested on a development PC and on CI
-  machines; ARM64 only on CI machines, not on a physical ARM64 PC.
+  machines; ARM64 only on CI machines, not on a physical ARM64 PC. The
+  app tests above ran on x64.
 - This guide has no screenshots yet.
 
-<!-- Slow installs: e2e.md "Times" (silent install 8.4 to 65.0 s; CI
-15.2 to 30.5 s). App installs: pkg.md "Install time: no directory renames"
-(0.5 to 1.8 s after the fix on main 6dc56d1).
-Certificate: installer/README.md "Signing" (self-signed development
-certificate). Signatures: pkg.md "Signatures v2/v3 (and v1)".
-Tested machines: e2e.md "In CI on x64 and ARM64" and "Not done / not
-verified". -->
+<!-- Start times: app-sweep.md "Windowed sweep 1" (first app 7.1 to 7.6 s
+including the system server's start; others 1.1 to 2.3 s to the first
+frame). Feature coverage: app-sweep.md "Not done / next" (input scripts
+not written). Slow installs: e2e.md "Times". Certificate: installer/README.md
+"Signing". Signatures: pkg.md. Tested machines: e2e.md "In CI on x64 and
+ARM64"; app-sweep.md "Not done / next" (arm64 not run). -->
