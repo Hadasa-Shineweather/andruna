@@ -56,6 +56,7 @@ INTERFACES = [
     "android.os.storage.IStorageManager",
     "android.net.IConnectivityManager",
     "android.content.pm.IShortcutService",
+    "android.app.admin.IDevicePolicyManager",
     "android.app.job.IJobScheduler",
     "android.content.IClipboard",
     "android.app.IUriGrantsManager",
