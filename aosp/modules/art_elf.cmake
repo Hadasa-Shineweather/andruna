@@ -179,6 +179,10 @@ target_link_libraries(libnativeloader PUBLIC aosp_android libbase liblog
   libnativebridge libnativehelper_headers libmodules_utils_build)
 target_compile_options(libnativeloader PRIVATE
   "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include andruna/libcxx_compat.h>" -fno-rtti)
+# ANDRUNA selects the class loader namespaces of patches/art/0006 (the
+# guest's aosp_android does not define it, and art_defaults would also
+# define ART_TARGET_ANDROID).
+target_compile_definitions(libnativeloader PRIVATE ANDRUNA=1)
 target_include_directories(libnativeloader PRIVATE "${_art}/libartbase" "${AOSP}/bionic/libc/platform")
 
 # --- libnativehelper ----------------------------------------------------------

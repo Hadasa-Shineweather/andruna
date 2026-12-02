@@ -134,6 +134,25 @@ else()
   set(_fw_ndk_target)
 endif()
 
+# --- libOpenSLES.so: no audio output yet (ADR 0113) -------------------------
+# The NDK's OpenSL ES entry points and interface IDs (AOSP's standard IID
+# table); slCreateEngine fails as on a device whose audio output cannot be
+# opened, until audio plays through WASAPI (phase 6).
+set(_wl "${AOSP}/frameworks/wilhelm")
+add_library(opensles_so SHARED "${_wl}/src/OpenSLES_IID.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/jni/opensles_no_output.cpp")
+target_include_directories(opensles_so PRIVATE "${_wl}/include" "${_wl}/src"
+  "${AOSP}/libnativehelper/include_jni")
+# LI_API as wilhelm's Android.bp gives the libOpenSLES sources.
+target_compile_definitions(opensles_so PRIVATE ANDROID "LI_API=")
+target_link_libraries(opensles_so PRIVATE aosp_android)
+set_target_properties(opensles_so PROPERTIES OUTPUT_NAME libOpenSLES.so)
+guest_shared(opensles_so libOpenSLES.so)
+target_link_options(opensles_so PRIVATE -Wl,--no-undefined
+  "-Wl,--version-script,${_wl}/src/libOpenSLES.map.txt")
+list(APPEND _fw_ndk $<TARGET_FILE:opensles_so>)
+list(APPEND _fw_ndk_target opensles_so)
+
 # TrafficStats' natives, loaded by framework-connectivity-t.jar.
 set(ANDRUNA_FRAMEWORK_OUT "${ANDRUNA_ROOT}/out/framework" CACHE PATH "aosp/framework/build.py's output")
 set(_ctj "${ANDRUNA_FRAMEWORK_OUT}/deps/packages/modules/Connectivity/framework-t/jni")

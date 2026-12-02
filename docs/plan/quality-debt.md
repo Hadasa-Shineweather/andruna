@@ -39,12 +39,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Sensors** - the NDK sensor manager reports no sensors until phase 6
   reads the PC's (the Java SensorManager is unchanged). (p5-native-libs,
   ADR 0113)
-- **Missing public libraries** - libjnigraphics, libmediandk, libOpenSLES,
-  libaaudio, libvulkan, libsync, libz and libstdc++ (as separate objects)
-  are not shipped; an app that needs one fails to load with "library not
-  found". Proper: libjnigraphics on libhwui (hwui stage); libOpenSLES and
-  libaaudio on WASAPI and libmediandk on Media Foundation (phase 6); libz
-  and libstdc++ built as shared objects. (p5-native-libs, ADR 0112)
+- **Missing public libraries** - libjnigraphics, libmediandk, libaaudio,
+  libvulkan, libsync and libamidi are not shipped; an app that needs one
+  fails to load with "library not found". libOpenSLES.so loads but has no
+  audio engine (slCreateEngine fails). Proper: libjnigraphics on libhwui
+  (hwui stage); libOpenSLES and libaaudio on WASAPI and libmediandk on
+  Media Foundation (phase 6). libstdc++.so needs libc++.so.1 (the guest
+  link default); bionic's needs only libc. (p5-native-libs, ADR 0112,
+  ADR 0113)
 
 - **Connectivity** - the system server's `connectivity` service and
   `andruna.net.default` are snapshots taken when the framework starts;

@@ -60,12 +60,15 @@ libraries in the APK, and the class loader's path names
 - An app's JNI libraries load with their dependencies, isolated from the
   system's private libraries (`dlopen("libart.so")` from app code fails as
   on Android), from extracted files or from the APK.
-- Public libraries Andruna does not ship yet (libOpenSLES, libaaudio,
-  libmediandk, libvulkan, libjnigraphics, libz and libstdc++ as separate
-  objects, libsync, libcamera2ndk, libneuralnetworks) are not found: the
-  app gets Android's own failure for a missing library, never a stand-in.
-  libEGL, libGLESv1_CM, libGLESv2 and libGLESv3 are andruna-gles' guest
-  libraries.
+- libz.so and libstdc++.so (bionic's) are built as shared objects in the
+  art stage: three of the five apps of the native sweep need libstdc++.so
+  and RetroArch needs libz.so. libEGL, libGLESv1_CM, libGLESv2 and
+  libGLESv3 are andruna-gles' guest libraries; libOpenSLES.so reports no
+  audio output (ADR 0113).
+- Public libraries Andruna does not ship yet (libaaudio, libmediandk,
+  libvulkan, libjnigraphics, libsync, libcamera2ndk, libneuralnetworks,
+  libamidi) are not found: the app gets Android's own failure for a
+  missing library, never a stand-in.
 - Not done: the class loader's `uses-native-library` shared libraries
   (sonameList) and the namespace of shared library class loaders through
   ClassLoaderFactory (it still reports no namespace; the namespace is then

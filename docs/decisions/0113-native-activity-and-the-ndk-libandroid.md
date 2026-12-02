@@ -35,6 +35,13 @@ nor InputQueue.
   does not need libart.so. patches/frameworks/base/0008 drops the libgui
   headers NativeActivity includes but does not use.
 
+- **libOpenSLES.so without an audio output.** Until audio plays through
+  WASAPI (phase 6), libOpenSLES.so has the NDK's entry points and every
+  interface ID (AOSP's standard IID table, frameworks/wilhelm) and
+  `slCreateEngine` fails with `SL_RESULT_RESOURCE_ERROR`, as on a device
+  whose audio output cannot be opened: an app that needs the library
+  loads and takes its own no-audio path; no sound is reported as played.
+
 ## Consequences
 - A NativeActivity app gets its callbacks, assets, window (drawn with EGL
   and GLES through the guest GLES libraries), input queue and looper.
