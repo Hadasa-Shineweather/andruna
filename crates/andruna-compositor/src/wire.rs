@@ -55,6 +55,17 @@
 //!   (the app's end of a display event channel, a sequenced-packet pipe
 //!   already duplicated into the app process and owned by it; 0 when the
 //!   compositor could not make one)
+//! - create child (0xA1, app to compositor): u32 request (chosen by the
+//!   app), u64 parent, u32 width, u32 height, u8 opaque: asks for a child
+//!   surface of one of the window's surfaces (ADR 0120)
+//! - child created (0x21, compositor to app): u32 request, u64 surface (0
+//!   when refused); the surface's attach comes first
+//! - child geometry (0xA2, app to compositor): u64 surface, i32 x, i32 y
+//!   (in the parent's pixels), f32 scale_x, f32 scale_y, i32 sub_z (below
+//!   the parent when negative), u8 visible, f32 alpha, u8 cropped, i32
+//!   crop left, top, right, bottom (buffer pixels, top-down), u32 width,
+//!   u32 height (the buffer size)
+//! - remove child (0xA3, app to compositor): u64 surface
 
 use crate::input::{
     ImeEvent, InputEvent, KeyEvent, MotionEvent, MotionSample, PointerCoords, PointerProperties,
@@ -80,6 +91,10 @@ const KIND_INPUT_CHANNEL: u16 = 9;
 const KIND_PRESENTED: u16 = 0x82;
 const KIND_DISPLAY_EVENTS: u16 = 0x20;
 const KIND_OPEN_DISPLAY_EVENTS: u16 = 0xA0;
+const KIND_CHILD_CREATED: u16 = 0x21;
+const KIND_CREATE_CHILD: u16 = 0xA1;
+const KIND_CHILD_GEOMETRY: u16 = 0xA2;
+const KIND_REMOVE_CHILD: u16 = 0xA3;
 
 /// The window configuration an app process gets with each change (a
 /// compact form of [`crate::config::WindowLayout`] until the framework's
@@ -100,8 +115,34 @@ pub struct WireConfiguration {
     pub vsync_period_ns: i64,
 }
 
+/// Where a child surface is shown (ADR 0120), as the app's layer tree
+/// computed it: relative to its parent surface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChildGeometry {
+    pub surface: u64,
+    /// The position of the buffer's top left corner in the parent's
+    /// pixels.
+    pub x: i32,
+    pub y: i32,
+    /// Buffer pixels to parent pixels.
+    pub scale_x: f32,
+    pub scale_y: f32,
+    /// The order among the parent's children; negative: below the
+    /// parent's own content (seen through its transparent pixels).
+    pub sub_z: i32,
+    pub visible: bool,
+    /// 0 (transparent) to 1.
+    pub alpha: f32,
+    /// The part of the buffer shown (left, top, right, bottom in buffer
+    /// pixels, top-down); `None`: all of it.
+    pub crop: Option<(i32, i32, i32, i32)>,
+    /// The buffer size the producer renders at.
+    pub width: u32,
+    pub height: u32,
+}
+
 /// The surface handshake ([`crate::producer`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SurfaceMessage {
     /// A new surface for the app. `handle` is a composition surface
     /// handle valid in the app process; the app owns it.
@@ -111,9 +152,10 @@ pub enum SurfaceMessage {
         width: u32,
         height: u32,
         z: i32,
-        /// The surface shows what is below it where its content is not
-        /// opaque (premultiplied alpha): a translucent window (a dialog
-        /// with a shadow, a popup; ADR 0108). Otherwise alpha is ignored.
+        /// The producer presents premultiplied alpha (ADR 0108). The
+        /// compositor sends it for every surface of an app (ADR 0120): an
+        /// opaque one gets an opaque black backing below it, which shows
+        /// what ignoring alpha would.
         translucent: bool,
     },
     /// The size the compositor wants the surface's buffers to have.
@@ -153,6 +195,28 @@ pub enum SurfaceMessage {
     DisplayEvents {
         request: u32,
         handle: u64,
+    },
+    /// The app asks for a child surface of `parent`, one of the window's
+    /// surfaces (a `SurfaceView`'s, ADR 0120), with a buffer of this size.
+    /// It is hidden until its first [`SurfaceMessage::ChildGeometry`].
+    CreateChild {
+        request: u32,
+        parent: u64,
+        width: u32,
+        height: u32,
+        /// Alpha is ignored (an opaque layer).
+        opaque: bool,
+    },
+    /// The answer: the new surface (attached just before), or 0.
+    ChildCreated {
+        request: u32,
+        surface: u64,
+    },
+    /// Places a child surface.
+    ChildGeometry(ChildGeometry),
+    /// Removes a child surface (its layer was removed or released).
+    RemoveChild {
+        surface: u64,
     },
 }
 
@@ -250,6 +314,13 @@ impl R<'_> {
     fn f32(&mut self) -> Result<f32, DecodeError> {
         Ok(f32::from_le_bytes(self.take()?))
     }
+    fn bool(&mut self) -> Result<bool, DecodeError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(DecodeError::BadValue),
+        }
+    }
     fn bytes(&mut self, n: usize) -> Result<&[u8], DecodeError> {
         if self.0.len() < n {
             return Err(DecodeError::Truncated);
@@ -288,6 +359,10 @@ pub fn encode(msg: &Message) -> Vec<u8> {
                 SurfaceMessage::Presented { .. } => KIND_PRESENTED,
                 SurfaceMessage::OpenDisplayEvents { .. } => KIND_OPEN_DISPLAY_EVENTS,
                 SurfaceMessage::DisplayEvents { .. } => KIND_DISPLAY_EVENTS,
+                SurfaceMessage::CreateChild { .. } => KIND_CREATE_CHILD,
+                SurfaceMessage::ChildCreated { .. } => KIND_CHILD_CREATED,
+                SurfaceMessage::ChildGeometry(_) => KIND_CHILD_GEOMETRY,
+                SurfaceMessage::RemoveChild { .. } => KIND_REMOVE_CHILD,
             });
             0
         }
@@ -398,6 +473,45 @@ fn encode_surface(w: &mut W, m: &SurfaceMessage) {
             w.u32(request);
             w.u64(handle);
         }
+        SurfaceMessage::CreateChild {
+            request,
+            parent,
+            width,
+            height,
+            opaque,
+        } => {
+            w.u32(request);
+            w.u64(parent);
+            w.u32(width);
+            w.u32(height);
+            w.u8(opaque as u8);
+        }
+        SurfaceMessage::ChildCreated { request, surface } => {
+            w.u32(request);
+            w.u64(surface);
+        }
+        SurfaceMessage::ChildGeometry(g) => {
+            w.u64(g.surface);
+            w.i32(g.x);
+            w.i32(g.y);
+            w.f32(g.scale_x);
+            w.f32(g.scale_y);
+            w.i32(g.sub_z);
+            w.u8(g.visible as u8);
+            w.f32(g.alpha);
+            let (cropped, (l, t, r, b)) = match g.crop {
+                Some(c) => (1, c),
+                None => (0, (0, 0, 0, 0)),
+            };
+            w.u8(cropped);
+            w.i32(l);
+            w.i32(t);
+            w.i32(r);
+            w.i32(b);
+            w.u32(g.width);
+            w.u32(g.height);
+        }
+        SurfaceMessage::RemoveChild { surface } => w.u64(surface),
     }
 }
 
@@ -552,6 +666,45 @@ pub fn decode(buf: &[u8]) -> Result<Message, DecodeError> {
             request: r.u32()?,
             handle: r.u64()?,
         }),
+        KIND_CREATE_CHILD => Message::Surface(SurfaceMessage::CreateChild {
+            request: r.u32()?,
+            parent: r.u64()?,
+            width: r.u32()?,
+            height: r.u32()?,
+            opaque: r.bool()?,
+        }),
+        KIND_CHILD_CREATED => Message::Surface(SurfaceMessage::ChildCreated {
+            request: r.u32()?,
+            surface: r.u64()?,
+        }),
+        KIND_CHILD_GEOMETRY => {
+            let surface = r.u64()?;
+            let (x, y) = (r.i32()?, r.i32()?);
+            let (scale_x, scale_y) = (r.f32()?, r.f32()?);
+            let sub_z = r.i32()?;
+            let visible = r.bool()?;
+            let alpha = r.f32()?;
+            let cropped = r.bool()?;
+            let c = (r.i32()?, r.i32()?, r.i32()?, r.i32()?);
+            let (width, height) = (r.u32()?, r.u32()?);
+            if !(scale_x.is_finite() && scale_y.is_finite() && alpha.is_finite()) {
+                return Err(DecodeError::BadValue);
+            }
+            Message::Surface(SurfaceMessage::ChildGeometry(ChildGeometry {
+                surface,
+                x,
+                y,
+                scale_x,
+                scale_y,
+                sub_z,
+                visible,
+                alpha,
+                crop: cropped.then_some(c),
+                width,
+                height,
+            }))
+        }
+        KIND_REMOVE_CHILD => Message::Surface(SurfaceMessage::RemoveChild { surface: r.u64()? }),
         k => return Err(DecodeError::UnknownKind(k)),
     };
     if !r.0.is_empty() {
@@ -735,6 +888,44 @@ mod tests {
                 request: 3,
                 handle: 0x9abc,
             }),
+            Message::Surface(SurfaceMessage::CreateChild {
+                request: 4,
+                parent: 2,
+                width: 320,
+                height: 200,
+                opaque: true,
+            }),
+            Message::Surface(SurfaceMessage::ChildCreated {
+                request: 4,
+                surface: 9,
+            }),
+            Message::Surface(SurfaceMessage::ChildGeometry(ChildGeometry {
+                surface: 9,
+                x: -5,
+                y: 40,
+                scale_x: 1.0,
+                scale_y: 0.5,
+                sub_z: -2,
+                visible: true,
+                alpha: 0.75,
+                crop: Some((0, 0, 300, 100)),
+                width: 320,
+                height: 200,
+            })),
+            Message::Surface(SurfaceMessage::ChildGeometry(ChildGeometry {
+                surface: 9,
+                x: 0,
+                y: 0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                sub_z: 1,
+                visible: false,
+                alpha: 1.0,
+                crop: None,
+                width: 1,
+                height: 1,
+            })),
+            Message::Surface(SurfaceMessage::RemoveChild { surface: 9 }),
         ];
         for m in msgs {
             let b = encode(&m);

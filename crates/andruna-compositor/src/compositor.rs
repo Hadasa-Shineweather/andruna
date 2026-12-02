@@ -32,11 +32,11 @@ use crate::input::kcm::{self, Mods};
 use crate::input::keys::{self, KeyTracker, SCAN_PAUSE, system_back};
 use crate::input::pointer::{PointerFrame, PointerKind, PointerSample, PointerTracker};
 use crate::input::{ImeEvent, InputEvent};
-use crate::sys::gfx::{Caption, Gfx, Image, Rgb, SurfaceVisual, WindowTree};
+use crate::sys::gfx::{Caption, Gfx, Image, Layer, Rgb, SurfaceVisual, WindowTree};
 use crate::sys::shm::EventWatch;
 use crate::sys::win::{self, Hwnd, Msg};
 use crate::sys::{capture, ime, pointer, shell, vsync};
-use crate::wire::{SurfaceMessage, WireConfiguration};
+use crate::wire::{ChildGeometry, SurfaceMessage, WireConfiguration};
 
 pub use crate::sys::vsync::TargetId;
 
@@ -566,10 +566,8 @@ struct Win {
     dpi: u32,
     monitor: isize,
     origin: (i32, i32),
-    /// Id, z order, visual, and the buffer size the window wants.
-    surfaces: Vec<(SurfaceId, i32, SurfaceVisual, (u32, u32))>,
-    /// The surfaces whose producers present premultiplied alpha.
-    translucent: std::collections::HashSet<SurfaceId>,
+    /// The window's surfaces, in the order they were added.
+    surfaces: Vec<Surf>,
     mouse: PointerTracker,
     touch: PointerTracker,
     pen: PointerTracker,
@@ -755,15 +753,15 @@ fn command(c: Cmd) {
             reply,
         } => {
             let r = with_state(|s| {
-                let id = add_surface(s, window, z, rect)?;
+                let id = add_surface(s, window, z, rect, false)?;
                 let w = s.ids.get(&window).and_then(|h| s.wins.get(h));
                 let w = w.ok_or_else(|| io::Error::other("no such window"))?;
-                let v = w.surfaces.iter().find(|v| v.0 == id);
+                let v = w.surfaces.iter().find(|v| v.id == id);
                 let v = v.ok_or_else(|| io::Error::other("no such surface"))?;
                 let handle = crate::surface::SurfaceHandle {
-                    handle: v.2.handle().duplicate_into(None)?,
-                    width: v.3.0,
-                    height: v.3.1,
+                    handle: v.visual.handle().duplicate_into(None)?,
+                    width: v.size.0,
+                    height: v.size.1,
                 };
                 Ok((id, handle))
             })
@@ -778,16 +776,11 @@ fn command(c: Cmd) {
             translucent,
             reply,
         } => {
-            let r = with_state(|s| add_surface(s, window, z, rect))
+            let r = with_state(|s| add_surface(s, window, z, rect, !translucent))
                 .unwrap_or_else(|| Err(io::Error::other("compositor busy")))
                 .and_then(|id| {
-                    let offered = with_window(window, |_, w| {
-                        if translucent {
-                            w.translucent.insert(id);
-                        }
-                        offer_surface(w, id, Some(process))
-                    })
-                    .unwrap_or_else(|| Err(io::Error::other("no such window")));
+                    let offered = with_window(window, |_, w| offer_surface(w, id, Some(process)))
+                        .unwrap_or_else(|| Err(io::Error::other("no such window")));
                     if offered.is_err() {
                         command(Cmd::RemoveSurface(window, id));
                     }
@@ -797,24 +790,20 @@ fn command(c: Cmd) {
         }
         Cmd::MoveSurface(w, sid, x, y) => {
             with_window(w, |s, win| {
-                if let Some(v) = win.surfaces.iter().find(|v| v.0 == sid) {
-                    let _ = v.2.set_position(x, y);
+                if let Some(v) = win.surfaces.iter().find(|v| v.id == sid) {
+                    let _ = v.visual.set_position(x, y);
+                    // Its child surfaces move with it (ADR 0120).
+                    for c in &win.surfaces {
+                        if let Some(p) = c.child.filter(|p| p.parent == sid) {
+                            let _ = c.visual.set_position(x + p.x, y + p.y);
+                        }
+                    }
                     let _ = s.gfx.commit();
                 }
             });
         }
         Cmd::RemoveSurface(w, sid) => {
-            with_window(w, |s, win| {
-                win.surfaces.retain(|v| v.0 != sid);
-                win.translucent.remove(&sid);
-                win.presented.retain(|v| *v != sid);
-                let list: Vec<&SurfaceVisual> = win.surfaces.iter().map(|x| &x.2).collect();
-                let _ = win.tree.set_surfaces(&list);
-                let _ = s.gfx.commit();
-                if let Some(p) = win.publisher.as_ref() {
-                    let _ = p.send_surface(SurfaceMessage::Detach { surface: sid.0 });
-                }
-            });
+            with_window(w, |s, win| remove_surface(s, win, sid));
         }
         Cmd::OfferSurface {
             window,
@@ -828,13 +817,13 @@ fn command(c: Cmd) {
         }
         Cmd::ResizeSurface(w, sid, width, height) => {
             with_window(w, |_, win| {
-                if let Some(v) = win.surfaces.iter_mut().find(|v| v.0 == sid) {
-                    v.3 = (width.max(1), height.max(1));
+                if let Some(v) = win.surfaces.iter_mut().find(|v| v.id == sid) {
+                    v.size = (width.max(1), height.max(1));
                     if let Some(p) = win.publisher.as_ref() {
                         let _ = p.send_surface(SurfaceMessage::Resize {
                             surface: sid.0,
-                            width: v.3.0,
-                            height: v.3.1,
+                            width: v.size.0,
+                            height: v.size.1,
                         });
                     }
                 }
@@ -842,8 +831,10 @@ fn command(c: Cmd) {
         }
         Cmd::SetSurfaceOrientation(w, sid, flip) => {
             with_window(w, |s, win| {
-                if let Some(v) = win.surfaces.iter().find(|v| v.0 == sid)
-                    && v.2.set_orientation(flip.map(clamp_rows)).unwrap_or(false)
+                if let Some(v) = win.surfaces.iter().find(|v| v.id == sid)
+                    && v.visual
+                        .set_orientation(flip.map(clamp_rows))
+                        .unwrap_or(false)
                 {
                     let _ = s.gfx.commit();
                 }
@@ -1049,7 +1040,7 @@ fn command(c: Cmd) {
         } => {
             with_window(window, |s, w| {
                 let z = surface
-                    .and_then(|sid| w.surfaces.iter().find(|v| v.0 == sid).map(|v| v.1))
+                    .and_then(|sid| w.surfaces.iter().find(|v| v.id == sid).map(|v| v.z))
                     .unwrap_or(1);
                 if let Some(c) = w.children.iter_mut().find(|c| c.id == id) {
                     c.placement = Some(crate::child_input::Placement { frame, z, flags });
@@ -1116,20 +1107,212 @@ fn command(c: Cmd) {
 }
 
 /// Adds a surface visual to a window's tree.
-fn add_surface(s: &mut State, window: WindowId, z: i32, rect: Rect) -> io::Result<SurfaceId> {
-    let w = s.ids.get(&window).and_then(|h| s.wins.get_mut(h));
-    let w = w.ok_or_else(|| io::Error::other("no such window"))?;
-    let v = s.gfx.create_surface()?;
+/// A surface of a task window.
+struct Surf {
+    id: SurfaceId,
+    /// The z order among the window's surfaces (a child has its
+    /// parent's).
+    z: i32,
+    visual: SurfaceVisual,
+    /// The buffer size the window wants.
+    size: (u32, u32),
+    /// Set for a child surface (ADR 0120).
+    child: Option<ChildPlace>,
+}
+
+/// Where a child surface is, relative to its parent (ADR 0120).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ChildPlace {
+    parent: SurfaceId,
+    /// The order among the parent's children; below the parent when
+    /// negative.
+    sub_z: i32,
+    /// The offset from the parent's position.
+    x: i32,
+    y: i32,
+    visible: bool,
+}
+
+fn add_surface(
+    s: &mut State,
+    window: WindowId,
+    z: i32,
+    rect: Rect,
+    opaque: bool,
+) -> io::Result<SurfaceId> {
+    let h = *s
+        .ids
+        .get(&window)
+        .ok_or_else(|| io::Error::other("no such window"))?;
+    let mut w = s
+        .wins
+        .remove(&h)
+        .ok_or_else(|| io::Error::other("no such window"))?;
+    let r = new_surface(s, &mut w, z, rect, opaque, None);
+    s.wins.insert(h, w);
+    r
+}
+
+fn new_surface(
+    s: &mut State,
+    w: &mut Win,
+    z: i32,
+    rect: Rect,
+    opaque: bool,
+    child: Option<ChildPlace>,
+) -> io::Result<SurfaceId> {
+    let v = s.gfx.create_surface(opaque)?;
     v.set_position(rect.left, rect.top)?;
     let id = SurfaceId(s.next_id);
     s.next_id += 1;
     let size = (rect.width().max(1) as u32, rect.height().max(1) as u32);
-    w.surfaces.push((id, z, v, size));
-    w.surfaces.sort_by_key(|x| x.1);
-    let list: Vec<&SurfaceVisual> = w.surfaces.iter().map(|x| &x.2).collect();
-    w.tree.set_surfaces(&list)?;
+    v.set_size(size)?;
+    w.surfaces.push(Surf {
+        id,
+        z,
+        visual: v,
+        size,
+        child,
+    });
+    restack(w)?;
     s.gfx.commit()?;
     Ok(id)
+}
+
+/// Puts the window's surfaces in their visual order: by z order, each
+/// with its backing at the bottom, then its child surfaces below it, the
+/// surface itself, its child surfaces above it (ADR 0120).
+fn restack(w: &Win) -> io::Result<()> {
+    let mut tops: Vec<&Surf> = w.surfaces.iter().filter(|v| v.child.is_none()).collect();
+    tops.sort_by_key(|v| v.z);
+    let mut layers = Vec::with_capacity(w.surfaces.len() * 2);
+    for t in tops {
+        let mut kids: Vec<(&Surf, i32)> = w
+            .surfaces
+            .iter()
+            .filter_map(|v| {
+                v.child
+                    .filter(|c| c.parent == t.id && c.visible)
+                    .map(|c| (v, c.sub_z))
+            })
+            .collect();
+        kids.sort_by_key(|k| k.1);
+        layers.push(Layer::Backing(&t.visual));
+        for (k, _) in kids.iter().filter(|k| k.1 < 0) {
+            layers.push(Layer::Backing(&k.visual));
+            layers.push(Layer::Content(&k.visual));
+        }
+        layers.push(Layer::Content(&t.visual));
+        for (k, _) in kids.iter().filter(|k| k.1 >= 0) {
+            layers.push(Layer::Backing(&k.visual));
+            layers.push(Layer::Content(&k.visual));
+        }
+    }
+    w.tree.set_surfaces(&layers)
+}
+
+/// Removes a surface and its child surfaces; their producers get
+/// [`SurfaceMessage::Detach`].
+fn remove_surface(s: &State, win: &mut Win, sid: SurfaceId) {
+    let gone: Vec<SurfaceId> = win
+        .surfaces
+        .iter()
+        .filter(|v| v.id == sid || v.child.is_some_and(|c| c.parent == sid))
+        .map(|v| v.id)
+        .collect();
+    if gone.is_empty() {
+        return;
+    }
+    win.surfaces.retain(|v| !gone.contains(&v.id));
+    win.presented.retain(|v| !gone.contains(v));
+    let _ = restack(win);
+    let _ = s.gfx.commit();
+    if let Some(p) = win.publisher.as_ref() {
+        for g in gone {
+            let _ = p.send_surface(SurfaceMessage::Detach { surface: g.0 });
+        }
+    }
+}
+
+/// A child surface of `parent` for the window's app (ADR 0120): added
+/// hidden, at the parent's z order, and offered to the app; its id or 0.
+fn create_child(
+    s: &mut State,
+    w: &mut Win,
+    parent: u64,
+    width: u32,
+    height: u32,
+    opaque: bool,
+) -> u64 {
+    // Only a surface of this window that is not itself a child.
+    let Some((pid, z, (px, py))) = w
+        .surfaces
+        .iter()
+        .find(|v| v.id.0 == parent && v.child.is_none())
+        .map(|v| (v.id, v.z, v.visual.position()))
+    else {
+        return 0;
+    };
+    let place = ChildPlace {
+        parent: pid,
+        sub_z: 0,
+        x: 0,
+        y: 0,
+        visible: false,
+    };
+    let rect = Rect::new(px, py, px + width.max(1) as i32, py + height.max(1) as i32);
+    let Ok(id) = new_surface(s, w, z, rect, opaque, Some(place)) else {
+        return 0;
+    };
+    if offer_surface(w, id, w.app_process).is_err() {
+        remove_surface(s, w, id);
+        return 0;
+    }
+    id.0
+}
+
+/// Places a child surface of the window (ADR 0120).
+fn place_child(s: &State, w: &mut Win, g: ChildGeometry) {
+    let Some(i) = w
+        .surfaces
+        .iter()
+        .position(|v| v.id.0 == g.surface && v.child.is_some())
+    else {
+        return;
+    };
+    let Some(old) = w.surfaces[i].child else {
+        return;
+    };
+    let Some((px, py)) = w
+        .surfaces
+        .iter()
+        .find(|v| v.id == old.parent)
+        .map(|v| v.visual.position())
+    else {
+        return;
+    };
+    let place = ChildPlace {
+        sub_z: g.sub_z,
+        x: g.x,
+        y: g.y,
+        visible: g.visible && g.alpha > 0.0,
+        ..old
+    };
+    let size = (g.width.clamp(1, 16384), g.height.clamp(1, 16384));
+    let crop = g.crop.map(|(l, t, r, b)| Rect::new(l, t, r, b));
+    let scale = (g.scale_x.clamp(-1e4, 1e4), g.scale_y.clamp(-1e4, 1e4));
+    {
+        let v = &mut w.surfaces[i];
+        v.child = Some(place);
+        v.size = size;
+        let _ = v.visual.set_position(px + g.x, py + g.y);
+        let _ = v.visual.set_geometry(scale, crop, size);
+        let _ = s.gfx.set_surface_opacity(&v.visual, g.alpha);
+    }
+    if (old.sub_z, old.visible) != (place.sub_z, place.visible) {
+        let _ = restack(w);
+    }
+    let _ = s.gfx.commit();
 }
 
 fn with_window<R>(id: WindowId, f: impl FnOnce(&State, &mut Win) -> R) -> Option<R> {
@@ -1278,7 +1461,6 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
                 monitor: 0,
                 origin: (0, 0),
                 surfaces: Vec::new(),
-                translucent: std::collections::HashSet::new(),
                 mouse: PointerTracker::new(PointerKind::Mouse),
                 touch: PointerTracker::new(PointerKind::Touch),
                 pen: PointerTracker::new(PointerKind::Pen),
@@ -1508,16 +1690,18 @@ fn offer_surface(win: &mut Win, sid: SurfaceId, process: Option<usize>) -> io::R
     let v = win
         .surfaces
         .iter()
-        .find(|v| v.0 == sid)
+        .find(|v| v.id == sid)
         .ok_or_else(|| io::Error::other("no such surface"))?;
-    let value = v.2.handle().duplicate_into(process)?;
+    let value = v.visual.handle().duplicate_into(process)?;
+    // Every producer presents premultiplied alpha; an opaque surface's
+    // backing makes it look as if alpha were ignored (ADR 0120).
     let msg = SurfaceMessage::Attach {
         surface: sid.0,
         handle: value as u64,
-        width: v.3.0,
-        height: v.3.1,
-        z: v.1,
-        translucent: win.translucent.contains(&sid),
+        width: v.size.0,
+        height: v.size.1,
+        z: v.z,
+        translucent: true,
     };
     if let Err(e) = p.send_surface(msg) {
         // Not handed over: close the copy where it is.
@@ -1545,7 +1729,7 @@ fn drain_channels() {
 }
 
 /// Reads finished replies and surface messages from the window's app.
-fn drain_channel(s: &State, w: &mut Win) {
+fn drain_channel(s: &mut State, w: &mut Win) {
     let now = clock::uptime_ns();
     if let Some(c) = w.input_channel.as_mut() {
         for reply in c.take_replies() {
@@ -1586,6 +1770,30 @@ fn drain_channel(s: &State, w: &mut Win) {
                 height,
                 bottom_up,
             } => presented(s, w, SurfaceId(surface), width, height, bottom_up),
+            SurfaceMessage::CreateChild {
+                request,
+                parent,
+                width,
+                height,
+                opaque,
+            } => {
+                let surface = create_child(s, w, parent, width, height, opaque);
+                if let Some(p) = w.publisher.as_ref() {
+                    let _ = p.send_surface(SurfaceMessage::ChildCreated { request, surface });
+                }
+            }
+            SurfaceMessage::ChildGeometry(g) => place_child(s, w, g),
+            SurfaceMessage::RemoveChild { surface } => {
+                // Only child surfaces: the window service owns the others.
+                if let Some(id) = w
+                    .surfaces
+                    .iter()
+                    .find(|v| v.id.0 == surface && v.child.is_some())
+                    .map(|v| v.id)
+                {
+                    remove_surface(s, w, id);
+                }
+            }
             SurfaceMessage::OpenDisplayEvents { request } => {
                 let handle = open_display_events(s, w).unwrap_or(0);
                 if let Some(p) = w.publisher.as_ref()
@@ -1651,12 +1859,15 @@ fn close_app_handle(process: Option<usize>, value: usize) {
 /// first frame of the window ends the splash.
 fn presented(s: &State, w: &mut Win, sid: SurfaceId, width: u32, height: u32, bottom_up: bool) {
     // Only this window's surfaces: the app cannot reach others.
-    let Some(v) = w.surfaces.iter().find(|v| v.0 == sid) else {
+    let Some(v) = w.surfaces.iter().find(|v| v.id == sid) else {
         return;
     };
-    let mut commit =
-        v.2.set_orientation(bottom_up.then_some(clamp_rows(height)))
-            .unwrap_or(false);
+    let mut commit = v
+        .visual
+        .set_orientation(bottom_up.then_some(clamp_rows(height)))
+        .unwrap_or(false);
+    // The backing covers what is shown.
+    commit |= v.visual.set_size((width, height)).unwrap_or(false);
     let first = !w.presented.contains(&sid);
     if first {
         w.presented.push(sid);
@@ -1856,7 +2067,9 @@ fn deliver_main(s: &State, w: &mut Win, event: InputEvent) {
     }
     if let Some(p) = w.publisher.as_mut() {
         if p.publish(event, now).is_ok() {
-            drain_channel(s, w);
+            // Read what the app sent so far on the next turn of the loop
+            // (child surface requests need the state mutably).
+            win::post_thread(win::current_thread_id(), WM_APP_CHANNEL);
             return;
         }
         // A full or broken channel drops the event, as Android's
@@ -1984,7 +2197,7 @@ fn handle_message(m: Msg) -> Option<isize> {
                     }
                     if let Some(p) = w.publisher.as_ref() {
                         for v in &w.surfaces {
-                            let _ = p.send_surface(SurfaceMessage::Detach { surface: v.0.0 });
+                            let _ = p.send_surface(SurfaceMessage::Detach { surface: v.id.0 });
                         }
                     }
                     emit(s, Event::Destroyed { window: w.id });

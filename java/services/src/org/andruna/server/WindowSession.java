@@ -97,6 +97,16 @@ public final class WindowSession extends UnsupportedIWindowSession
         /** The frame and flags its channel was placed with. */
         Rect inputFrame;
         int inputFlags;
+        /**
+         * The SurfaceControl relayout returns for the surface, kept while
+         * the surface stays, so the app's layers parented to it (a
+         * SurfaceView's, ADR 0120) keep their parent, as with
+         * WindowManagerService's window surface.
+         */
+        SurfaceControl control;
+        long controlSurface = -1;
+        int controlWidth;
+        int controlHeight;
 
         State(String packageName) {
             this.packageName = packageName;
@@ -338,7 +348,55 @@ public final class WindowSession extends UnsupportedIWindowSession
         if (s != null && s.input >= 0) {
             mWindows.removeChildInput(s.packageName, s.input);
         }
+        if (s != null) {
+            releaseControl(s);
+        }
         mWindows.releaseSurface(clientToken);
+    }
+
+    /**
+     * The control naming compositor surface {@code id} for the window: the
+     * one it got before while the surface is the same (resized to the new
+     * buffer size), else a new one.
+     */
+    private static SurfaceControl controlFor(State s, long id, int format, int width,
+            int height, String callsite) {
+        synchronized (s) {
+            if (s.control != null && s.controlSurface == id && s.control.isValid()) {
+                if (s.controlWidth != width || s.controlHeight != height) {
+                    new SurfaceControl.Transaction()
+                            .setBufferSize(s.control, width, height).apply();
+                    s.controlWidth = width;
+                    s.controlHeight = height;
+                }
+                return s.control;
+            }
+            if (s.control != null) {
+                s.control.release();
+            }
+            s.control = new SurfaceControl.Builder()
+                    .setName(s.title != null ? String.valueOf(s.title) : s.packageName)
+                    .setBufferSize(width, height)
+                    .setFormat(format)
+                    .setMetadata(METADATA_ANDRUNA_SURFACE_LOW, (int) id)
+                    .setMetadata(METADATA_ANDRUNA_SURFACE_HIGH, (int) (id >>> 32))
+                    .setCallsite(callsite)
+                    .build();
+            s.controlSurface = id;
+            s.controlWidth = width;
+            s.controlHeight = height;
+            return s.control;
+        }
+    }
+
+    private static void releaseControl(State s) {
+        synchronized (s) {
+            if (s.control != null) {
+                s.control.release();
+                s.control = null;
+            }
+            s.controlSurface = -1;
+        }
     }
 
     @Override
@@ -377,16 +435,9 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
         int res = 0;
         int format = attrs != null ? attrs.format : android.graphics.PixelFormat.OPAQUE;
-        SurfaceControl sc = new SurfaceControl.Builder()
-                .setName(s.title != null ? String.valueOf(s.title) : s.packageName)
-                .setBufferSize(w.width, w.height)
-                .setFormat(format)
-                .setMetadata(METADATA_ANDRUNA_SURFACE_LOW, (int) w.surface)
-                .setMetadata(METADATA_ANDRUNA_SURFACE_HIGH, (int) (w.surface >>> 32))
-                .setCallsite("AndrunaWindowSession.relayout")
-                .build();
+        SurfaceControl sc = controlFor(s, w.surface, format, w.width, w.height,
+                "AndrunaWindowSession.relayout");
         outSurface.copyFrom(sc, "AndrunaWindowSession.relayout");
-        sc.release();
         if (s.surface != w.surface) {
             res |= WindowManagerGlobal.RELAYOUT_RES_SURFACE_CHANGED;
             if (s.surface < 0) {
@@ -467,16 +518,9 @@ public final class WindowSession extends UnsupportedIWindowSession
             mWindows.layoutSurface(s.packageName, s.child, rel);
             s.childFrame = rel;
         }
-        SurfaceControl sc = new SurfaceControl.Builder()
-                .setName(s.title != null ? String.valueOf(s.title) : s.packageName)
-                .setBufferSize(surface.width(), surface.height())
-                .setFormat(attrs.format)
-                .setMetadata(METADATA_ANDRUNA_SURFACE_LOW, (int) s.child)
-                .setMetadata(METADATA_ANDRUNA_SURFACE_HIGH, (int) (s.child >>> 32))
-                .setCallsite("AndrunaWindowSession.relayoutChild")
-                .build();
+        SurfaceControl sc = controlFor(s, s.child, attrs.format, surface.width(),
+                surface.height(), "AndrunaWindowSession.relayoutChild");
         outSurface.copyFrom(sc, "AndrunaWindowSession.relayoutChild");
-        sc.release();
         if (s.input >= 0) {
             // Its input: the window's frame (without the surface insets).
             Rect inputFrame = new Rect(frame);

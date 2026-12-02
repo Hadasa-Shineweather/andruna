@@ -158,10 +158,15 @@ fn file_watch_and_errors() {
     let w = fs::openat(AT_FDCWD, f.as_bytes(), O_WRONLY, 0).unwrap();
     fs::write(w, UserBuf::from_ref(b"y")).unwrap();
     fs::close(w).unwrap();
-    fs::unlinkat(AT_FDCWD, f.as_bytes(), 0).unwrap();
-    let ev = read_events(fd, 3);
-    assert!(ev.iter().all(|e| e.wd == wd && e.name.is_empty()));
+    // Events arrive a few milliseconds after the change (a documented
+    // deviation): the modification is read before the file is deleted, or
+    // Windows' report of it may come after the deletion, when the file no
+    // longer exists and the report is dropped.
+    let mut ev = read_events(fd, 1);
     assert!(ev.iter().any(|e| e.mask & (IN_MODIFY | IN_ATTRIB) != 0));
+    fs::unlinkat(AT_FDCWD, f.as_bytes(), 0).unwrap();
+    ev.extend(read_events(fd, 2));
+    assert!(ev.iter().all(|e| e.wd == wd && e.name.is_empty()));
     assert!(ev.iter().any(|e| e.mask == IN_DELETE_SELF));
     assert!(ev.iter().any(|e| e.mask == IN_IGNORED));
     assert_eq!(add_watch(9999, d.as_bytes(), IN_MODIFY), Err(Errno::EBADF));

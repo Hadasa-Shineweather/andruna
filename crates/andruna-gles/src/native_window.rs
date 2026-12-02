@@ -209,6 +209,7 @@ pub fn release(p: usize) {
     if w.refs.fetch_sub(1, Ordering::AcqRel) == 1 {
         set.remove(&p);
         drop(g);
+        crate::cpu::forget(p);
         // SAFETY: the last reference of a window made by `create`.
         drop(unsafe { Box::from_raw(p as *mut NativeWindow) });
     }
