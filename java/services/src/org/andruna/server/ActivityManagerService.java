@@ -242,6 +242,16 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
 
     // --- broadcasts (ADR 0104) --------------------------------------------------
 
+    /**
+     * Sends a broadcast from the system (uid 1000, package "android") to the
+     * receivers that match it, as Context.sendBroadcastAsUser does in
+     * Android's system server.
+     */
+    public void sendSystemBroadcast(Intent intent) {
+        mBroadcasts.send(intent, null, null, 0, null, null, null, false,
+                android.os.Process.SYSTEM_UID, "android");
+    }
+
     private Broadcasts.Proc procOf(IApplicationThread caller, String callerPackage, int uid) {
         synchronized (mProcs) {
             for (Broadcasts.Proc p : mProcs.values()) {

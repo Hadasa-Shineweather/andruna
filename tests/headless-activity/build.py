@@ -40,7 +40,7 @@ def run(*args):
 def build(src, out, name, extra=()):
     """Builds `out` from `src` (AndroidManifest.xml, java/); also used by
     tests/notification-app/build.py. `extra` lists (path in the APK, file)
-    pairs added as they are, for example native libraries."""
+    pairs added uncompressed, for example native libraries and assets."""
     tools, android_jar = sdk()
     tool = lambda name: os.path.join(tools, name)
     # Inside the checkout's out directory, never outside the repository.
@@ -64,7 +64,9 @@ def build(src, out, name, extra=()):
         with zipfile.ZipFile(linked, "a", zipfile.ZIP_DEFLATED) as z:
             z.write(os.path.join(dex_out, "classes.dex"), "classes.dex")
             for arcname, path in extra:
-                z.write(path, arcname)
+                # Stored, as Android wants native libraries and assets that
+                # are opened as file descriptors (AssetManager.openFd).
+                z.write(path, arcname, compress_type=zipfile.ZIP_STORED)
         aligned = os.path.join(work, "aligned.apk")
         run(tool("zipalign.exe"), "-p", "-f", "4", linked, aligned)
         ks = os.path.join(work, "key.p12")

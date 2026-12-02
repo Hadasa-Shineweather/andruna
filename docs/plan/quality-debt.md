@@ -60,13 +60,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Wide colour** - HWUI's wide colour type is fixed to RGBA8888 under
   ANDRUNA instead of asking the display. Proper: report the monitor's real
   capabilities (HDR, P3) through the compositor. (frameworks/base patch 0007)
-- **No audio input** - AudioRecord, AAudio and OpenSL ES input still
-  answer as a device without input (ADR 0106), although andruna-media's
-  capture streams work. A process in an AppContainer without the
-  `microphone` capability can open WASAPI capture (ADR 0114), so the
-  container alone may not guard the microphone. Proper: RECORD_AUDIO
-  brokered or enforced as 04-security.md says, with Windows' microphone
-  consent, then the Android side on the capture streams. (ADR 0114)
+- **No audio input; capture not guarded by the container** - AudioRecord,
+  AAudio and OpenSL ES input answer as a device without input (ADR 0106)
+  and the host functions refuse capture to guest code. Measured: a process
+  in a package's AppContainer, without any capability, captures other
+  programs' sound by loopback and opens the microphone, so an app's
+  native code calling Windows itself is not stopped. Proper: the
+  maintainer's choice among ADR 0114's options (capture brokered by sysd
+  with the RECORD_AUDIO check, a package identity per app, LPAC), then
+  the Android side on it. (ADR 0114)
 - **Audio output gaps** - not implemented on the WASAPI output (ADR 0114):
   AudioTrack playback rate and parameters other than the track's own,
   volume shapers, aux effects and `AudioEffect`, offload, direct and
@@ -80,11 +82,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (memory for long files, no streaming, no video, no network sources).
   Proper: MediaCodec and MediaExtractor on Media Foundation, MediaPlayer
   on them as on Android. (ADR 0114)
-- **Stream volumes** - only the media stream maps to Windows (the output's
-  master volume); the other streams' indexes are kept and not applied, and
-  no VOLUME_CHANGED_ACTION is sent when Windows' volume changes. Audio
-  focus has no automatic ducking and no delayed focus. Proper: per-usage
-  gains in the app processes, volume change notifications. (ADR 0115)
+- **Stream volumes and ducking** - the other streams' gains and ducking
+  reach Java players only (PlayerBase's multiplier); AAudio and OpenSL ES
+  players are not scaled or ducked. Ducking is a step to 0.2 without
+  Android's ramp. Windows' volume is read every 500 ms for the change
+  broadcasts instead of an endpoint volume callback. No delayed focus.
+  Proper: the native players registered with the service (as Android's
+  do through audioserver), a volume ramp, an `IAudioEndpointVolumeCallback`
+  forwarded to the service. (ADR 0115)
+- **No Ogg Vorbis or Opus** - Media Foundation has no Ogg handler for
+  processes without a package identity, even with the Web Media
+  Extensions installed, so Ogg sounds fail to load (honestly). Proper: a
+  permissive Vorbis and Opus decoder of Andruna's own, or package
+  identity. (ADR 0114)
 - **Audio latency on 10 ms engines** - the low-latency path keeps one
   engine period in the endpoint buffer; with a 10 ms engine period the
   stream clock gives 19.8 ms from write to presentation, at the 20 ms

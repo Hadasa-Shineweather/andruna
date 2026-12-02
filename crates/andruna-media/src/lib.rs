@@ -71,6 +71,7 @@ pub mod errno {
     pub const ENODEV: i32 = -19;
     pub const EINVAL: i32 = -22;
     pub const ENOSYS: i32 = -38;
+    pub const EOPNOTSUPP: i32 = -95;
     pub const ETIMEDOUT: i32 = -110;
 }
 

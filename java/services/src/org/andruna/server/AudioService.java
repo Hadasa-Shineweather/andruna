@@ -5,7 +5,9 @@ import android.media.AudioManager;
 import android.media.AudioRoutesInfo;
 import android.media.AudioSystem;
 import android.media.IAudioFocusDispatcher;
+import android.content.Intent;
 import android.media.IAudioService;
+import android.media.IPlayer;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.Parcel;
@@ -18,8 +20,10 @@ import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -34,8 +38,13 @@ import java.util.concurrent.atomic.AtomicInteger;
  *       0..15, and setting or adjusting it sets that volume; muting it mutes
  *       the output. The other streams keep an index between AOSP's minimum
  *       and maximum (AudioService's MIN/MAX_STREAM_VOLUME), starting at
- *       AudioSystem.DEFAULT_STREAM_VOLUME, which is not applied (quality
- *       debt). Each app also has its own entry in the Windows volume mixer.
+ *       AudioSystem.DEFAULT_STREAM_VOLUME, applied as a gain to the players
+ *       of that stream (PlayerBase's volume multiplier, through each
+ *       player's IPlayer). A change of a stream's volume or mute, by an app
+ *       or in Windows (checked every half second while the system server
+ *       runs), is broadcast as VOLUME_CHANGED_ACTION or
+ *       STREAM_MUTE_CHANGED_ACTION. Each app also has its own entry in the
+ *       Windows volume mixer.
  *   <li>modes: ringer mode normal, audio mode normal, no speakerphone, SCO or
  *       A2DP, the microphone not muted; music is active while a player of
  *       any app has reported that it started and not that it stopped; the
@@ -46,7 +55,11 @@ import java.util.concurrent.atomic.AtomicInteger;
  *       the holder it replaces is told of its loss (permanent for GAIN and
  *       removed from the stack, transient for the transient requests);
  *       when the top holder abandons, the one below regains focus. A
- *       holder whose process ends is removed.
+ *       holder whose process ends is removed. A holder told
+ *       of a transient loss that may duck is ducked (its players at 0.2,
+ *       as Android's ducking volume shaper ends) unless it asked to pause
+ *       instead (AUDIOFOCUS_FLAG_PAUSES_ON_DUCKABLE_LOSS) or plays speech,
+ *       until it regains focus.
  *   <li>players and recorders (PlayerBase, AudioRecord) are given ids; no
  *       playback or recording configuration is reported to listeners
  *   <li>sound effects are not loaded; a request to play one is dropped
@@ -81,6 +94,15 @@ public final class AudioService extends Binder {
     private final Set<Integer> mActivePlayers = new HashSet<>();
     /** The focus stack, the holder last. */
     private final ArrayList<FocusHolder> mFocus = new ArrayList<>();
+    /** Players by piid (their IPlayer, attributes and app). */
+    private final Map<Integer, Player> mPlayers = new HashMap<>();
+    /** Sends a broadcast from the system (set by SystemServer). */
+    private volatile Consumer<Intent> mBroadcaster;
+    /** The last media volume and mute seen (for the change broadcasts). */
+    private int mLastMusic = -1;
+    private boolean mLastMute;
+    /** Android's ducked volume (PlaybackActivityMonitor's duck shaper). */
+    static final float DUCK = 0.2f;
     static final String TAG = "AudioService";
 
     public AudioService() {
@@ -141,6 +163,9 @@ public final class AudioService extends Binder {
             case "getStreamMinVolume": getStreamMinVolume(data, reply); break;
             case "getStreamMaxVolume": getStreamMaxVolume(data, reply); break;
             case "setStreamVolume": setStreamVolume(data, reply); break;
+            case "setStreamVolumeWithAttribution":
+                setStreamVolumeWithAttribution(data, reply);
+                break;
             case "adjustStreamVolume": adjustStreamVolume(data, reply); break;
             case "adjustVolume": adjustVolume(data, reply); break;
             case "adjustSuggestedStreamVolume": adjustSuggestedStreamVolume(data, reply); break;
@@ -225,11 +250,166 @@ public final class AudioService extends Binder {
 
     // ---- players and recorders
 
-    public void trackPlayer(Parcel data, Parcel reply) {
-        returnInt(reply, mNextPiid.getAndIncrement());
+    /** A player of an app (PlayerBase). */
+    private static final class Player {
+        final int uid;
+        final IPlayer player;
+        AudioAttributes attributes;
+        float sent = 1.0f;
+
+        Player(int uid, IPlayer player, AudioAttributes attributes) {
+            this.uid = uid;
+            this.player = player;
+            this.attributes = attributes;
+        }
     }
 
-    public void playerAttributes(Parcel data, Parcel reply) {}  // one-way
+    /** trackPlayer(PlayerIdCard): type, attributes, IPlayer, session id. */
+    public void trackPlayer(Parcel data, Parcel reply) {
+        int piid = mNextPiid.getAndIncrement();
+        if (data.readInt() != 0) {
+            data.readInt();  // player type
+            AudioAttributes aa = AudioAttributes.CREATOR.createFromParcel(data);
+            IPlayer p = IPlayer.Stub.asInterface(data.readStrongBinder());
+            if (p != null) {
+                synchronized (mPlayers) {
+                    mPlayers.put(piid, new Player(Binder.getCallingUid(), p, aa));
+                }
+                applyGains();
+            }
+        }
+        returnInt(reply, piid);
+    }
+
+    /** playerAttributes(piid, attributes), one-way. */
+    public void playerAttributes(Parcel data, Parcel reply) {
+        int piid = data.readInt();
+        AudioAttributes aa = data.readTypedObject(AudioAttributes.CREATOR);
+        synchronized (mPlayers) {
+            Player p = mPlayers.get(piid);
+            if (p != null && aa != null) {
+                p.attributes = aa;
+            }
+        }
+        applyGains();
+    }
+
+    /** The gain of a stream's index (AOSP-like: 40 dB over the range). */
+    static float gainOf(int index, int min, int max) {
+        if (index <= 0 || max <= 0) {
+            return 0f;
+        }
+        double db = -40.0 * (1.0 - (double) Math.min(index, max) / max);
+        return (float) Math.pow(10.0, db / 20.0);
+    }
+
+    /** Uids whose players are ducked now. */
+    private Set<Integer> duckedUids() {
+        Set<Integer> out = new HashSet<>();
+        synchronized (mFocus) {
+            for (FocusHolder h : mFocus) {
+                if (h.mDucked) {
+                    out.add(h.mUid);
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Gives every player its multiplier: its stream's gain (the media stream
+     * is the output's own volume: 1) times the duck. Only changes are sent.
+     */
+    private void applyGains() {
+        Set<Integer> ducked = duckedUids();
+        float[] gains = new float[MAX_STREAM_VOLUME.length];
+        synchronized (mVolume) {
+            for (int s = 0; s < gains.length; s++) {
+                gains[s] = s == AudioSystem.STREAM_MUSIC ? 1f
+                        : gainOf(mVolume[s], MIN_STREAM_VOLUME[s], MAX_STREAM_VOLUME[s]);
+            }
+        }
+        List<Map.Entry<IPlayer, Float>> send = new ArrayList<>();
+        synchronized (mPlayers) {
+            for (Player p : mPlayers.values()) {
+                int s = p.attributes.getVolumeControlStream();
+                float g = isStream(s) ? gains[s] : 1f;
+                if (ducked.contains(p.uid)) {
+                    g *= DUCK;
+                }
+                if (Math.abs(g - p.sent) > 1e-4f) {
+                    p.sent = g;
+                    send.add(Map.entry(p.player, g));
+                }
+            }
+        }
+        for (Map.Entry<IPlayer, Float> e : send) {
+            try {
+                e.getKey().setVolume(e.getValue());
+            } catch (RemoteException ex) {
+                // The player's process is gone; releasePlayer or nothing follows.
+            }
+        }
+    }
+
+    /** Sets the function that sends system broadcasts (the activity manager's). */
+    public void setBroadcaster(Consumer<Intent> b) {
+        mBroadcaster = b;
+        synchronized (mVolume) {
+            mLastMusic = musicFromMaster();
+            mLastMute = AudioSystem.getMasterMute();
+        }
+        Thread t = new Thread(() -> {
+            while (true) {
+                try {
+                    Thread.sleep(500);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                checkMusic();
+            }
+        }, "AudioVolumeWatch");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void broadcast(Intent i) {
+        Consumer<Intent> b = mBroadcaster;
+        if (b != null) {
+            i.addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
+            b.accept(i);
+        }
+    }
+
+    private void volumeChanged(int stream, int prev, int value) {
+        broadcast(new Intent(AudioManager.VOLUME_CHANGED_ACTION)
+                .putExtra(AudioManager.EXTRA_VOLUME_STREAM_TYPE, stream)
+                .putExtra(AudioManager.EXTRA_VOLUME_STREAM_TYPE_ALIAS, stream)
+                .putExtra(AudioManager.EXTRA_VOLUME_STREAM_VALUE, value)
+                .putExtra(AudioManager.EXTRA_PREV_VOLUME_STREAM_VALUE, prev));
+    }
+
+    /** The media volume and mute against the last seen: broadcasts changes. */
+    private void checkMusic() {
+        int v = musicFromMaster();
+        boolean mute = AudioSystem.getMasterMute();
+        int prev;
+        boolean prevMute;
+        synchronized (mVolume) {
+            prev = mLastMusic;
+            prevMute = mLastMute;
+            mLastMusic = v;
+            mLastMute = mute;
+        }
+        if (v >= 0 && prev >= 0 && v != prev) {
+            volumeChanged(AudioSystem.STREAM_MUSIC, prev, v);
+        }
+        if (mute != prevMute) {
+            broadcast(new Intent(AudioManager.STREAM_MUTE_CHANGED_ACTION)
+                    .putExtra(AudioManager.EXTRA_VOLUME_STREAM_TYPE, AudioSystem.STREAM_MUSIC)
+                    .putExtra(AudioManager.EXTRA_STREAM_VOLUME_MUTED, mute));
+        }
+    }
 
     /** playerEvent(piid, event, eventValues), one-way. */
     public void playerEvent(Parcel data, Parcel reply) {
@@ -249,6 +429,9 @@ public final class AudioService extends Binder {
         int piid = data.readInt();
         synchronized (mActivePlayers) {
             mActivePlayers.remove(piid);
+        }
+        synchronized (mPlayers) {
+            mPlayers.remove(piid);
         }
     }
 
@@ -313,9 +496,20 @@ public final class AudioService extends Binder {
             if (r != AudioSystem.SUCCESS) {
                 Log.w(TAG, "the output volume cannot be set (" + r + ")");
             }
+            synchronized (mVolume) {
+                mVolume[s] = v;
+            }
+            checkMusic();
+            return;
         }
+        int prev;
         synchronized (mVolume) {
+            prev = mVolume[s];
             mVolume[s] = v;
+        }
+        if (prev != v) {
+            volumeChanged(s, prev, v);
+            applyGains();
         }
     }
 
@@ -336,6 +530,14 @@ public final class AudioService extends Binder {
         int s = stream(data.readInt());
         setVolume(s, data.readInt());
         returnVoid(reply);
+    }
+
+    /**
+     * setStreamVolumeWithAttribution(streamType, index, flags, callingPackage,
+     * attributionTag): AudioManager.setStreamVolume's call.
+     */
+    public void setStreamVolumeWithAttribution(Parcel data, Parcel reply) {
+        setStreamVolume(data, reply);
     }
 
     /** adjustStreamVolume(streamType, direction, flags, callingPackage). */
@@ -378,6 +580,7 @@ public final class AudioService extends Binder {
                             || (direction == AudioManager.ADJUST_TOGGLE_MUTE
                                     && !AudioSystem.getMasterMute());
                     AudioSystem.setMasterMute(mute);
+                    checkMusic();
                 }
                 return;  // the other streams are not muted here
             default:
@@ -522,12 +725,20 @@ public final class AudioService extends Binder {
         final IBinder mClient;
         final IAudioFocusDispatcher mDispatcher;
         final int mGain;
+        final int mUid;
+        /** The holder is ducked by the system (not by itself). */
+        boolean mDucked;
+        /** It may be ducked: it did not ask to pause, and it plays no speech. */
+        final boolean mDuckable;
 
-        FocusHolder(String clientId, IBinder client, IAudioFocusDispatcher d, int gain) {
+        FocusHolder(String clientId, IBinder client, IAudioFocusDispatcher d, int gain, int uid,
+                boolean duckable) {
             mClientId = clientId;
             mClient = client;
             mDispatcher = d;
             mGain = gain;
+            mUid = uid;
+            mDuckable = duckable;
         }
 
         @Override
@@ -535,6 +746,7 @@ public final class AudioService extends Binder {
             synchronized (mFocus) {
                 removeFocus(mClientId, true);
             }
+            applyGains();
         }
 
         void dispatch(int change) {
@@ -575,7 +787,9 @@ public final class AudioService extends Binder {
                     // Not linked.
                 }
                 if (top && restore && !mFocus.isEmpty()) {
-                    mFocus.get(mFocus.size() - 1).dispatch(AudioManager.AUDIOFOCUS_GAIN);
+                    FocusHolder next = mFocus.get(mFocus.size() - 1);
+                    next.mDucked = false;
+                    next.dispatch(AudioManager.AUDIOFOCUS_GAIN);
                 }
                 return;
             }
@@ -587,17 +801,23 @@ public final class AudioService extends Binder {
      * attributionTag, flags, pcb, sdk, focusEnvToken).
      */
     public void requestAudioFocus(Parcel data, Parcel reply) {
-        data.readTypedObject(AudioAttributes.CREATOR);
+        AudioAttributes aa = data.readTypedObject(AudioAttributes.CREATOR);
         int gain = data.readInt();
         IBinder cb = data.readStrongBinder();
         IAudioFocusDispatcher fd = IAudioFocusDispatcher.Stub.asInterface(data.readStrongBinder());
         String clientId = data.readString();
+        data.readString();  // callingPackageName
+        data.readString();  // attributionTag
+        int flags = data.readInt();
+        boolean duckable = (flags & AudioManager.AUDIOFOCUS_FLAG_PAUSES_ON_DUCKABLE_LOSS) == 0
+                && (aa == null || aa.getContentType() != AudioAttributes.CONTENT_TYPE_SPEECH);
         if (cb == null || clientId == null || gain < AudioManager.AUDIOFOCUS_GAIN
                 || gain > AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE) {
             returnInt(reply, AudioManager.AUDIOFOCUS_REQUEST_FAILED);
             return;
         }
-        FocusHolder h = new FocusHolder(clientId, cb, fd, gain);
+        FocusHolder h = new FocusHolder(clientId, cb, fd, gain, Binder.getCallingUid(),
+                duckable);
         try {
             cb.linkToDeath(h, 0);
         } catch (RemoteException e) {
@@ -612,10 +832,14 @@ public final class AudioService extends Binder {
                 top.dispatch(loss);
                 if (loss == AudioManager.AUDIOFOCUS_LOSS) {
                     removeFocus(top.mClientId, false);
+                } else if (loss == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK
+                        && top.mDuckable && top.mUid != h.mUid) {
+                    top.mDucked = true;
                 }
             }
             mFocus.add(h);
         }
+        applyGains();
         returnInt(reply, AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
     }
 
@@ -628,6 +852,7 @@ public final class AudioService extends Binder {
                 removeFocus(clientId, true);
             }
         }
+        applyGains();
         returnInt(reply, AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
     }
 

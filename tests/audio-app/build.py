@@ -4,7 +4,9 @@ lib/x86_64/libaudiotest.so: src/jni/audio_test.c compiled with
 llvm-mingw's clang against the guest sysroot and the framework stage's
 libaaudio.so and libOpenSLES.so (cargo xtask stage-dev or guest-dev
 framework). The APK is
-committed so crates/andruna-sysd/tests/audio_app.rs needs no SDK; rerun
+committed so crates/andruna-sysd/tests/audio_app.rs needs no SDK; the
+files of src/assets (an MP3 and an Ogg Vorbis tone, made with FFmpeg) go
+in uncompressed. Rerun
 this script only to change the app.
 
 usage: python tests/audio-app/build.py
@@ -54,8 +56,10 @@ def main():
     os.makedirs(scratch, exist_ok=True)
     work = tempfile.mkdtemp(prefix="jni-", dir=scratch)
     lib = native_lib(work)
+    assets = [(f"assets/{n}", os.path.join(HERE, "src", "assets", n))
+              for n in sorted(os.listdir(os.path.join(HERE, "src", "assets")))]
     b.build(os.path.join(HERE, "src"), os.path.join(HERE, "audio.apk"), "audio-app",
-            extra=[("lib/x86_64/libaudiotest.so", lib)])
+            extra=[("lib/x86_64/libaudiotest.so", lib)] + assets)
 
 
 if __name__ == "__main__":

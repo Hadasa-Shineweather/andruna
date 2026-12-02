@@ -2,7 +2,9 @@
 //! `andruna-audio` tool (andruna-media) plays a tone through WASAPI in the
 //! container, with no capability beyond the runtime one, and the test
 //! process captures the default output by loopback and checks the tone's
-//! frequency. Also: the container's session volume is readable.
+//! frequency. Also: the container's session volume is readable, and what
+//! the container does not stop: it captures another process's sound by
+//! loopback and opens the microphone (ADR 0114).
 //!
 //! Needs `andruna-audio.exe` (`cargo build -p andruna-media`) next to the
 //! test's target directory and an active audio output; skipped without
@@ -145,4 +147,41 @@ fn a_contained_process_plays_through_wasapi() {
     let (code, stdout, _) = run(&pkg, &exe, &["volume"]);
     assert_eq!(code, Some(0));
     assert!(stdout.contains("session Some("), "{stdout}");
+
+    // What the container does not stop (ADR 0114, "Capture and the
+    // container"): with no capability beyond the runtime one, a contained
+    // process captures what another process plays (loopback of the default
+    // output) and opens the default microphone. Andruna's host functions
+    // refuse capture to guest code for this reason; this check records the
+    // Windows behavior the ADR's analysis rests on, so that a change in it
+    // (a Windows update, a token change) is noticed.
+    let player = std::thread::spawn(|| {
+        let s = andruna_media::Stream::open(andruna_media::Config {
+            direction: andruna_media::Direction::Output,
+            rate: 48_000,
+            channels: 1,
+            encoding: andruna_media::Encoding::Pcm16,
+            capacity_frames: 0,
+            low_latency: false,
+            disconnect_on_change: false,
+        })
+        .unwrap();
+        let pcm = analysis::sine_i16(770.0, 48_000, 0.05, 48_000 * 3, 1);
+        let b: Vec<u8> = pcm.iter().flat_map(|v| v.to_le_bytes()).collect();
+        s.start();
+        s.write(&b, None).unwrap();
+        s.stop();
+        std::thread::sleep(Duration::from_millis(500));
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let (code, out, _) = run(&pkg, &exe, &["record", "--ms", "1500"]);
+    assert_eq!(code, Some(0));
+    assert!(
+        out.contains("Some(770.0) Hz"),
+        "the container did not capture another process's sound: {out}"
+    );
+    let (code, out, _) = run(&pkg, &exe, &["capture", "--ms", "500"]);
+    assert_eq!(code, Some(0), "the microphone did not open: {out}");
+    assert!(out.contains("capture: 24000 frames"), "{out}");
+    player.join().unwrap();
 }

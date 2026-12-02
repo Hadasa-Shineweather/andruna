@@ -1,8 +1,10 @@
 //! Compressed audio to PCM with Media Foundation's decoders (SoundPool's
 //! and MediaPlayer's sounds, ADR 0114): WAV, MP3, AAC (ADTS and MP4),
 //! FLAC, and Ogg Vorbis or Opus where Windows has the decoder (the Web
-//! Media Extensions, which Windows 11 ships). The whole file is decoded to
-//! interleaved 16-bit PCM at its own rate and channel count.
+//! Media Extensions). The whole file is decoded to interleaved 16-bit PCM
+//! at its own rate and channel count. A recognized format without a
+//! decoder fails with `EOPNOTSUPP`, data of no known format with
+//! `EINVAL`.
 //!
 //! Decoding runs on a multithreaded-apartment thread of its own per call
 //! (guest threads never call COM).
@@ -75,9 +77,16 @@ pub fn decode(data: Vec<u8>, max_frames: u64) -> Result<Pcm, i32> {
 
 fn run(data: &[u8], max_frames: u64) -> Result<Pcm, i32> {
     let mime = sniff(data);
+    // A format recognized by its first bytes that no decoder of this
+    // Windows takes (Ogg without the Web Media Extensions, for example):
+    // EOPNOTSUPP; data that is not a known format: EINVAL.
     let fail = |e: windows::core::Error| {
         crate::log(false, format_args!("decode ({mime:?}): {e}"));
-        errno::EINVAL
+        if mime.is_some() {
+            errno::EOPNOTSUPP
+        } else {
+            errno::EINVAL
+        }
     };
     // SAFETY: COM and Media Foundation calls on this MTA thread with valid
     // arguments; the sample buffers are read between Lock and Unlock only.

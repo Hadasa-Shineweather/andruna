@@ -6,7 +6,8 @@
 //              the pool's loader thread (Media Foundation on the host: WAV,
 //              MP3, AAC, FLAC, Ogg where Windows has the decoder), then
 //              reports SAMPLE_LOADED with status 0, or with a failure
-//              status for data no decoder takes, through
+//              status (-EOPNOTSUPP: a format this Windows cannot decode,
+//              -EINVAL: not a sound), through
 //              postEventFromNative, as Android does
 //   _play      starts a stream of a loaded sound: volume, loop (-1 for
 //              ever), rate (0.5 to 2.0, by linear interpolation) and
@@ -49,7 +50,6 @@ namespace {
 constexpr const char* kTag = "SoundPool-JNI";
 constexpr jint kSampleLoaded = 1;  // SoundPool.SAMPLE_LOADED
 constexpr jint kNoInit = -ENODEV;  // status_t NO_INIT
-constexpr jint kBadValue = -EINVAL;
 // The longest sound a pool keeps: 60 s at 48 kHz stereo (Android limits a
 // sound to its shared memory).
 constexpr uint64_t kMaxFrames = 48000 * 60;
@@ -66,6 +66,10 @@ struct Sound {
     uint32_t channels = 0;
     uint64_t frames = 0;
     bool loaded = false;
+    // Why the load failed: a negative errno (EOPNOTSUPP: a format this
+    // Windows has no decoder for; EINVAL: not a sound), reported as the
+    // load's status.
+    int32_t status = -EIO;
 };
 
 struct Voice {
@@ -139,7 +143,11 @@ std::shared_ptr<Sound> decodeFd(const Load& l) {
     pcm.size = sizeof(pcm);
     int32_t r = andruna_audio_decode(bytes.data(), bytes.size(), kMaxFrames, &pcm);
     if (r != 0) {
-        __android_log_print(ANDROID_LOG_WARN, kTag, "sound %d: no decoder for the data (%d)", l.id, r);
+        __android_log_print(ANDROID_LOG_WARN, kTag, "sound %d not loaded: %s (%d)", l.id,
+                            r == -EOPNOTSUPP ? "Windows has no decoder for its format"
+                                             : "not a sound file",
+                            r);
+        s->status = r;
         return s;
     }
     s->rate = pcm.sample_rate;
@@ -148,6 +156,7 @@ std::shared_ptr<Sound> decodeFd(const Load& l) {
     s->pcm.assign(pcm.data, pcm.data + pcm.frames * pcm.channels);
     andruna_audio_pcm_free(pcm.token);
     s->loaded = s->frames > 0;
+    s->status = s->loaded ? 0 : -EINVAL;
     return s;
 }
 
@@ -168,13 +177,14 @@ void* loaderMain(void* arg) {
         std::shared_ptr<Sound> s = decodeFd(l);
         close(l.fd);
         bool ok = s->loaded;
+        int32_t status = s->status;
         {
             std::lock_guard<std::mutex> g(p->mu);
             auto it = p->sounds.find(l.id);
             if (it == p->sounds.end()) continue;  // unloaded meanwhile
             it->second = s;
         }
-        post(env, p, l.id, ok ? 0 : kBadValue);
+        post(env, p, l.id, ok ? 0 : status);
     }
     gVm->DetachCurrentThread();
     return nullptr;
