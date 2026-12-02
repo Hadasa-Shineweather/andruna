@@ -51,14 +51,15 @@ const BACKGROUND_CONFIGURED: (u8, u8, u8) = (0x00, 0x69, 0x5C);
 const PACKAGE_SOFTWARE: &str = "org.andruna.window.software";
 const PACKAGE_SURFACES: &str = "org.andruna.window.surfaces";
 const PACKAGE_GL: &str = "org.andruna.window.gl";
+const PACKAGE_TEXTURE: &str = "org.andruna.window.texture";
 /// SurfacesActivity's colors: the GLSurfaceView's clear color, the
 /// lockCanvas SurfaceView's, and the software layer (white at half alpha
 /// over the background).
 const GL_COLOR: (u8, u8, u8) = (0xE9, 0x1E, 0x63);
 const CPU_COLOR: (u8, u8, u8) = (0x3F, 0x51, 0xB5);
 const LAYER_BLEND: (u8, u8, u8) = (0x80, 0xC4, 0xBD);
-#[allow(dead_code)]
 const TEXTURE_COLOR: (u8, u8, u8) = (0xFF, 0x98, 0x00);
+const TEXTURE_GL_COLOR: (u8, u8, u8) = (0x4C, 0xAF, 0x50);
 
 fn framework_missing(what: &str) -> bool {
     if std::env::var_os("ANDRUNA_REQUIRE_FRAMEWORK").is_some() {
@@ -682,6 +683,24 @@ fn an_activity_draws_into_its_task_window() {
         ms(t_gl.elapsed())
     );
 
+    // A TextureView (ADR 0120): its SurfaceTexture's buffer queue in the
+    // app, drawn with lockCanvas through a Surface on the queue, and shown
+    // by HWUI's texture layer in the window's own frame.
+    let t_texture = Instant::now();
+    let (_, shot) = start_and_wait(
+        &supervisor,
+        &store,
+        "window_texture.apk",
+        PACKAGE_TEXTURE,
+        &root,
+        |shot| surfaces_shown(shot, caption, false, true).is_ok(),
+    );
+    write_png(&root.join("texture.png"), &shot);
+    println!(
+        "window activity texture: start to both TextureViews' frames (lockCanvas and EGL14) on screen {:.1} ms",
+        ms(t_texture.elapsed())
+    );
+
     supervisor.shutdown();
     drop(_inputd);
     drop(sm);
@@ -732,7 +751,8 @@ fn start_and_wait(
 /// SurfacesActivity's picture: below the caption, a strip with the
 /// software layer (a quarter of the content), then the columns: with `gl`
 /// the GLSurfaceView's color, the lockCanvas SurfaceView's, and with
-/// `texture` the TextureView's. Each color is looked for in the middle of
+/// `texture` those of a TextureView drawn with lockCanvas and one drawn
+/// through EGL14. Each color is looked for in the middle of
 /// its column.
 fn surfaces_shown(img: &Image, caption: u32, gl: bool, texture: bool) -> Result<(), String> {
     let (w, h) = (img.width, img.height);
@@ -746,7 +766,8 @@ fn surfaces_shown(img: &Image, caption: u32, gl: bool, texture: bool) -> Result<
     }
     columns.push((CPU_COLOR, "lockCanvas SurfaceView"));
     if texture {
-        columns.push((TEXTURE_COLOR, "TextureView"));
+        columns.push((TEXTURE_COLOR, "lockCanvas TextureView"));
+        columns.push((TEXTURE_GL_COLOR, "EGL14 TextureView"));
     }
     let n = columns.len() as u32;
     for (i, (c, what)) in columns.into_iter().enumerate() {

@@ -124,19 +124,24 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   z order; color layers (a SurfaceView's background), corner radius, blur
   and stretch are dropped, and an opaque surface's alpha below 1 also
   fades its black backing. Transactions apply when applied, not with the
-  frame they were merged into. Proper: a compositor-side layer tree with
-  color and effect visuals, transactions applied at the frame's present.
-  (p3-surfaceview, ADR 0120)
+  frame they were merged into, and their commit listeners run then;
+  completed listeners (behind a disabled flag in this framework) and
+  trusted presentation callbacks are not called. A SurfaceView's color
+  layer is black below everything, which the window's backing already
+  shows, and SurfaceView only scales its layer, so neither was needed for
+  it. Proper: a compositor-side layer tree with color and effect visuals,
+  transactions applied at the frame's present. (p3-surfaceview,
+  p3-textureview, ADR 0120)
 - **CPU drawing into windows** - Surface.lockCanvas posts the whole buffer
   (an upload of width x height x 4 bytes per frame, rows reversed) on a
   Direct3D 11 device per window, whatever the dirty rectangle. Proper:
   upload the dirty rectangle into a persistent texture and copy it into
   the back buffer, on a shared device. (p3-surfaceview, ADR 0120)
-- **TextureView** - android.graphics.SurfaceTexture's natives are not
-  built (an app using a TextureView throws UnsatisfiedLinkError);
-  `eglCreateWindowSurface` on a SurfaceTexture fails. Proper: the
-  SurfaceTexture JNI on libgui's BufferQueue and GLConsumer, a Surface over
-  its producer, HWUI's texture layer. (p3-surfaceview, ADR 0120)
+- **TextureView frames** - a SurfaceTexture's buffers are gralloc
+  textures in the app process; HWUI imports each frame as an EGL image.
+  `setOnFrameAvailableListener` works (TextureView needs it); frame rate
+  hints (`onSetFrameRate`) reach nothing. Proper: forward frame rate hints
+  to the compositor's display mode choice. (p3-textureview, ADR 0120)
 
 ## Performance
 
