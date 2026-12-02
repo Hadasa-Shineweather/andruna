@@ -153,5 +153,9 @@ fn guest_functions_passed_to_the_host_become_entry_stubs() {
     assert_eq!(r, 42);
     // SAFETY: written by the host function above, on this thread.
     let seen = unsafe { CALLBACK_SEEN };
-    assert_eq!(seen, andruna_xlate::entry_stub(add), "the host got the stub");
+    assert_eq!(
+        seen,
+        andruna_xlate::entry_stub(add),
+        "the host got the stub"
+    );
 }
