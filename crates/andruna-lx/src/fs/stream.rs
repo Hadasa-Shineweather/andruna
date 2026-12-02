@@ -13,7 +13,8 @@ use windows::Win32::Storage::FileSystem::{
     FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType, ReadFile, WriteFile,
 };
 use windows::Win32::System::Console::{
-    GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    GetConsoleWindow, GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE,
+    STD_OUTPUT_HANDLE,
 };
 
 use crate::errno::{Errno, SysResult};
@@ -21,6 +22,15 @@ use crate::fd::{FDS, FileOps, OpenFile};
 use crate::linux::fcntl::{O_RDONLY, O_WRONLY};
 use crate::linux::stat::{S_IFCHR, S_IFIFO, S_IFREG, StatData};
 use crate::util::UserBuf;
+
+/// Whether this process has a console window. Host processes started by
+/// sysd must not: sysd has no console, so a console program it starts
+/// without `CREATE_NO_WINDOW` gets a new, visible one, and closing that
+/// window ends the process (`STATUS_CONTROL_C_EXIT`).
+pub fn has_console_window() -> bool {
+    // SAFETY: no arguments; returns this process's console window or null.
+    !unsafe { GetConsoleWindow() }.is_invalid()
+}
 
 /// A stream on a borrowed Windows handle.
 #[derive(Debug)]
