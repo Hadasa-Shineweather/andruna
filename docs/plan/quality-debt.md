@@ -290,6 +290,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Performance
 
+- **One ANGLE lock for every GL call** - ANGLE is built with
+  `angle_force_context_check_every_call` (aosp/angle/CMakeLists.txt): GL
+  calls of all threads of a process are serialized and a context switch
+  between threads dirties the D3D11 back end's state, because that back
+  end keeps one device state per display and Android apps draw from HWUI's
+  render thread and their own GL threads at once (Flowit faulted in ANGLE
+  without it). Proper: per-context device state in the back end (or
+  ANGLE's Vulkan back end on D3D-capable drivers), measured against a game
+  with a busy GL thread. (fix-egl-terminate)
+
 - **Binder without spinning** - p50 about 21 us against the 20 us target;
   adaptive spinning is the default to meet it. Proper: fewer cross-process
   wake-ups (shared-memory futex-like wait, priority hints). (ADR 0102)

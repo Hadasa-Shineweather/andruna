@@ -83,11 +83,18 @@ target_compile_definitions(angle_flags INTERFACE
   UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
   _WIN32_WINNT=0x0A00 WINVER=0x0A00 NTDDI_VERSION=NTDDI_WIN10_RS4
   _CRT_SECURE_NO_DEPRECATE _SCL_SECURE_NO_DEPRECATE
-  # internal_config for is_win, angle_enable_share_context_lock and
-  # angle_enable_context_mutex (the Windows defaults).
+  # internal_config for is_win and angle_enable_share_context_lock (the
+  # Windows default), with angle_force_context_check_every_call, which
+  # leaves out angle_enable_context_mutex as ANGLE's BUILD.gn does: every
+  # GL call takes the global lock and makes its context the display's
+  # current one. Android apps render from several threads on one display
+  # (HWUI's render thread and a GLSurfaceView's or a game's GL thread), and
+  # the D3D11 back end keeps its device state per display, which a context
+  # switch between threads must refresh; without it a thread draws with
+  # another context's state and ANGLE faults.
   ANGLE_IS_WIN
   ANGLE_ENABLE_SHARE_CONTEXT_LOCK=1
-  ANGLE_ENABLE_CONTEXT_MUTEX=1
+  ANGLE_FORCE_CONTEXT_CHECK_EVERY_CALL
   ANGLE_OUTSIDE_WEBKIT
   # angle_backend_config and the D3D11 back end.
   ANGLE_ENABLE_D3D11
