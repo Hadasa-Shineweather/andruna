@@ -15,7 +15,10 @@ window_surfaces.apk (org.andruna.window.surfaces: SurfacesActivity, a
 SurfaceView drawn with lockCanvas and a software layer), window_gl.apk
 (org.andruna.window.gl: the same with a GLSurfaceView) and
 window_texture.apk (org.andruna.window.texture: the same with a
-TextureView).
+TextureView), and window_glbench.apk (org.andruna.window.glbench:
+GlBenchActivity, a GL thread drawing continuously beside HWUI, for the
+frame time measurement in crates/andruna-sysd/tests/native_graphics.rs;
+window_glbench_solo.apk the same with the view drawn once).
 
 usage: python tests/window-activity/build.py
        (needs ANDROID_HOME or %LOCALAPPDATA%\\Android\\Sdk with build-tools
@@ -56,7 +59,9 @@ def main():
                           ("AndroidManifest-software.xml", "window_software.apk"),
                           ("AndroidManifest-surfaces.xml", "window_surfaces.apk"),
                           ("AndroidManifest-gl.xml", "window_gl.apk"),
-                          ("AndroidManifest-texture.xml", "window_texture.apk")):
+                          ("AndroidManifest-texture.xml", "window_texture.apk"),
+                          ("AndroidManifest-glbench.xml", "window_glbench.apk"),
+                          ("AndroidManifest-glbench-solo.xml", "window_glbench_solo.apk")):
         build(os.path.join(SRC, manifest), os.path.join(HERE, apk))
 
 

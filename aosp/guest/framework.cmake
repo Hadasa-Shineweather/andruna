@@ -114,6 +114,13 @@ if(_fw_input)
   set_target_properties(nativewindow_link_only PROPERTIES OUTPUT_NAME "libnativewindow.so"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/link-only")
   guest_shared(nativewindow_link_only libnativewindow.so)
+  # Likewise libnativedisplay.so (the hwui stage's): the NDK's
+  # AChoreographer_* and ASurfaceTexture_* are its own exports, found
+  # through libandroid.so as on Android (docs/decisions/0121).
+  add_library(nativedisplay_link_only SHARED "${_empty}")
+  set_target_properties(nativedisplay_link_only PROPERTIES OUTPUT_NAME "libnativedisplay.so"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/link-only")
+  guest_shared(nativedisplay_link_only libnativedisplay.so)
 
   add_library(android_ndk_so SHARED
     "${_na}/asset_manager.cpp" "${_na}/configuration.cpp" "${_na}/input.cpp"
@@ -132,7 +139,7 @@ if(_fw_input)
   set_target_properties(android_ndk_so PROPERTIES CXX_STANDARD 23 OUTPUT_NAME libandroid.so)
   target_link_libraries(android_ndk_so PRIVATE aosp_android android_runtime_so androidfw_so
     system_root_input system_root_binder system_root_utils system_root_cutils
-    art_root_log art_root_nativehelper nativewindow_link_only -ldl)
+    art_root_log art_root_nativehelper nativewindow_link_only nativedisplay_link_only -ldl)
   target_link_options(android_ndk_so PRIVATE -Wl,--no-as-needed -Wl,--no-undefined
     "-Wl,--version-script,${_na}/libandroid.map.txt" -Wl,--undefined-version)
   guest_shared(android_ndk_so libandroid.so)
@@ -142,6 +149,35 @@ else()
   set(_fw_ndk)
   set(_fw_ndk_target)
 endif()
+
+# --- libjnigraphics.so: the NDK's bitmap functions (docs/decisions/0121) ------
+# AOSP's bitmap.cpp (AndroidBitmap_getInfo, lockPixels, unlockPixels,
+# getDataSpace, compress, getHardwareBuffer) on libhwui's ABitmap API, as on
+# Android. libhwui.so is the hwui stage's, named here by a link-only
+# placeholder with its soname; its ABitmap_* functions are bound when the
+# library loads (libhwui is already in every app process). AImageDecoder
+# (imagedecoder.cpp, on libhwui's ImageDecoder and Skia) is not built yet:
+# its functions are absent (--undefined-version).
+add_library(hwui_link_only SHARED "${_empty}")
+set_target_properties(hwui_link_only PROPERTIES OUTPUT_NAME "libhwui.so"
+  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/link-only")
+guest_shared(hwui_link_only libhwui.so)
+set(_ng "${AOSP}/frameworks/base/native/graphics/jni")
+add_library(jnigraphics_so SHARED "${_ng}/bitmap.cpp")
+target_include_directories(jnigraphics_so PRIVATE
+  "${AOSP}/frameworks/base/libs/hwui/apex/include" "${AOSP}/frameworks/native/include"
+  "${AOSP}/frameworks/native/libs/nativewindow/include"
+  "${AOSP}/frameworks/native/libs/nativebase/include" "${AOSP}/libnativehelper/include_jni"
+  "${AOSP}/system/core/libcutils/include" "${AOSP}/system/core/libutils/include"
+  "${AOSP}/system/logging/liblog/include")
+target_link_libraries(jnigraphics_so PRIVATE aosp_android hwui_link_only)
+set_target_properties(jnigraphics_so PROPERTIES OUTPUT_NAME libjnigraphics.so)
+guest_shared(jnigraphics_so libjnigraphics.so)
+# Not --no-undefined: libhwui's ABitmap_* come from the placeholder's soname.
+target_link_options(jnigraphics_so PRIVATE -Wl,--no-as-needed
+  "-Wl,--version-script,${_ng}/libjnigraphics.map.txt" -Wl,--undefined-version)
+list(APPEND _fw_ndk $<TARGET_FILE:jnigraphics_so>)
+list(APPEND _fw_ndk_target jnigraphics_so)
 
 # TrafficStats' natives, loaded by framework-connectivity-t.jar.
 set(ANDRUNA_FRAMEWORK_OUT "${ANDRUNA_ROOT}/out/framework" CACHE PATH "aosp/framework/build.py's output")
