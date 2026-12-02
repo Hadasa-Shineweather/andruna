@@ -126,7 +126,7 @@ Crash dialog and report: ui/README.md "Crash dialog", "Diagnostics". -->
 | Video in media players | Android's media player plays audio files, not video or streams from the internet. | Phase 6 |
 | **Web views** | Apps that show web pages inside the app (Android's WebView) stop when they try. | Phase 6 |
 | Camera, location, sensors, Bluetooth | Not available. | Phase 6 |
-| Alarms while the PC sleeps or Andruna is closed | An alarm does not wake a sleeping PC; one that came due while the PC slept goes off when it wakes. Alarms set by apps are kept only while Andruna's service runs: they are lost when it stops, for example when you sign out or restart the PC. | Later |
+| Alarms while the PC sleeps or Andruna is closed | An alarm does not wake a sleeping PC; one that came due while the PC slept goes off when it wakes. Alarms set by apps are kept only while Andruna's service runs: they are lost when it stops, which it does by itself 45 seconds after the last app and the Andruna app were closed, and when you sign out or restart the PC. | Later |
 | Graphics processor choice | The app page shows "Not available yet in this preview". | Later |
 | Install progress | The install dialog shows no progress bar; it says the install can take a minute. | Later |
 | Updating Andruna | No automatic updates. Install a newer version over the current one; your apps and data stay. | Phase 8 |
@@ -145,7 +145,8 @@ Microphone and video: ADR 0114 "Not covered here".
 WebView: app-sweep.md (Diary: "no WebView"); p6-webview2 not merged at the
 time of writing.
 Devices: roadmap phase 6.
-Alarms: ADR 0105 ("No wakeups"); docs/plan/quality-debt.md.
+Alarms: ADR 0105 ("No wakeups"); ADR 0132 (idle stop after 45 s);
+docs/plan/quality-debt.md.
 GPU choice: ui/README.md "App page".
 Install progress: pkg.md "Not done / next".
 Updates: roadmap phase 8. Reinstall: e2e.md "Not done / not verified".

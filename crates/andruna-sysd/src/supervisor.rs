@@ -172,6 +172,13 @@ impl FrameworkRuntime {
     }
 }
 
+/// Whether a host process of `package` keeps sysd running
+/// ([`crate::Activity`]): every app does; the system server does not, so sysd
+/// stops the idle timeout after the last app ends (ADR 0132).
+fn counts_as_activity(package: &str) -> bool {
+    package != framework::SYSTEM_PACKAGE
+}
+
 impl Supervisor {
     /// A supervisor that starts `host_exe` with the ART root next to it
     /// (`art\`), packages from the [`RecordStore`] of `layout`.
@@ -1223,8 +1230,13 @@ impl Supervisor {
             icon: presentation.icon.as_deref(),
         };
         // Counted before the process exists, so its exit (which may come
-        // at any time) is never counted first.
-        self.activity.host_started();
+        // at any time) is never counted first. The system server is not
+        // an app: it serves the apps and stops with sysd, so it does not
+        // keep sysd running after the last app (ADR 0132).
+        let counted = counts_as_activity(package);
+        if counted {
+            self.activity.host_started();
+        }
         let this = Arc::clone(self);
         let on_exit = Box::new(move |h: &Arc<HostProcess>, r: ExitReport| {
             if let Some(f) = on_closed {
@@ -1237,7 +1249,7 @@ impl Supervisor {
             Err(e) => {
                 // A host that was created ends through `ended`, which
                 // balances the count; one that never existed does not.
-                if matches!(e, StartError::Launch(_)) {
+                if counted && matches!(e, StartError::Launch(_)) {
                     self.activity.host_exited();
                 }
                 if let Some(t) = &task {
@@ -1362,7 +1374,9 @@ impl Supervisor {
             .unwrap_or_else(|e| e.into_inner())
             .insert(r.package.clone(), r);
         self.exited.notify_all();
-        self.activity.host_exited();
+        if counts_as_activity(&h.package) {
+            self.activity.host_exited();
+        }
     }
 
     /// How process `pid` of `package` ended, waiting up to `timeout` for

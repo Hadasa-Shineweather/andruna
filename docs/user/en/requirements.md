@@ -13,10 +13,11 @@
 | Internet | Andruna itself does not need a connection. Apps you install may. |
 | Languages | English and Hebrew. Andruna follows the Windows display language, or the language you choose in Settings. |
 
-Nothing of Andruna runs until you open Andruna or an app. Once an Android
-app has been opened, Andruna's service and Android's system services keep
-running in the background, also after you close the app, until you sign
-out or restart the PC.
+Nothing of Andruna runs until you open Andruna or an app. After you close
+the last Android app and the Andruna app, Andruna's service and Android's
+system services keep running for 45 seconds, so an app you open again
+starts fast, and then stop by themselves. While they are stopped, alarms
+that apps set do not go off.
 
 <!-- Windows 11 check: installer/andruna.nsi (${AtLeastBuild} 22000,
 NeedsWindows11). Processor: installer/README.md ("Refuses to run ... when it
@@ -35,9 +36,10 @@ compositor, servicemanager 8.6, andruna_inputd 10.0, system server 127.4,
 Notally 169.6, 2048 200.6; one app 345 to 377 MiB in all, commit about
 0.86 to 0.9 GB). 8 GB minimum and 16 GB recommended are proposals from
 that measurement, not tested minimums (preview checklist R16 and open
-question 3).
+question 3, now decided).
 Graphics: ADR 0029 (ANGLE on Direct3D 11), ADR 0085.
 Internet: no network client in ui/src or crates/andruna-sysd; see privacy.md.
-Background: crates/andruna-sysd/src/activity.rs (sysd stops 30 s after
-its last connection and host process end) and supervisor.rs (the system
-server is a host process and is not stopped when the last app ends). -->
+Background: ADR 0132 (sysd stops 45 s after the last app process and
+client connection end; the system server does not count as activity and
+stops with sysd), crates/andruna-sysd/src/activity.rs, supervisor.rs;
+alarms: ADR 0105 "No wakeups". -->

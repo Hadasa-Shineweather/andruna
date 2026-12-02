@@ -8,7 +8,7 @@ and **Settings**.
 
 Andruna's work is done by a background service, the Andruna service. It
 starts when you open the Andruna app or an Android app, and stops by itself
-when neither has been open for 30 seconds. If the service is not running or
+45 seconds after the last of them was closed. If the service is not running or
 does not answer, the pages say so instead of showing an empty list.
 
 ## Library
