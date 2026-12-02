@@ -35,6 +35,7 @@ pub mod documents;
 
 pub mod cacerts;
 pub mod events;
+pub mod features;
 pub mod framework;
 pub mod host;
 pub mod input;

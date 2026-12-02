@@ -65,6 +65,13 @@ public class MainActivity extends Activity {
         PackageManager pm = getPackageManager();
         report("features bluetooth=" + pm.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH)
                 + " le=" + pm.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE));
+        // The PC's other hardware (ADR 0138).
+        report("hardware pc=" + pm.hasSystemFeature("android.hardware.type.pc")
+                + " touchscreen=" + pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+                + " faketouch=" + pm.hasSystemFeature(PackageManager.FEATURE_FAKETOUCH)
+                + " microphone=" + pm.hasSystemFeature(PackageManager.FEATURE_MICROPHONE)
+                + " gps=" + pm.hasSystemFeature(PackageManager.FEATURE_LOCATION_GPS)
+                + " camera=" + pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY));
         BluetoothAdapter a = adapter();
         if (a == null) {
             report("adapter null");

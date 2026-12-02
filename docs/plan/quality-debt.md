@@ -204,6 +204,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   listeners are not called. Proper: camera, contacts and the rest as
   their brokers come, revocation on the app page (it stops the app, as
   Android's does). (ADR 0134, ADR 0135)
+- **No camera, no game controllers** - the PC's camera and connected
+  controllers do not reach apps: there is no camera service and no gamepad
+  input, so `android.hardware.camera*` and `android.hardware.gamepad` are
+  not declared even when the PC has them. Proper: a camera service on
+  Media Foundation (front and back, as decided) and controller input
+  (XInput / Windows.Gaming.Input as `SOURCE_GAMEPAD` devices), each
+  declaring its feature. (ADR 0138)
 - **Bluetooth gaps** - on the PC's radio (ADR 0135) these are not done:
   classic discovery (`startDiscovery` false), RFCOMM and L2CAP sockets
   (`createRfcommSocketToServiceRecord` has no socket manager), pairing
