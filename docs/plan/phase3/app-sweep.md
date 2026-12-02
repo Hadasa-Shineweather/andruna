@@ -521,10 +521,10 @@ sweep is run 4; 2048 and FOSDEM were rerun after their last changes.
 | Editor | type and save | no | the text field | only the first, shifted letter and the spaces arrive ("A  "); not diagnosed |
 | ArityCalc | 2+3 = 5 | no | the result list | its first-run dialog takes no touch (see dialogs below) |
 | Activity Launcher | open a package's activities | no | an app's label in the list | its disclaimer dialog takes no touch |
-| Currency | convert 2 euros | no | the amount field | the tap on the amount field opens the currency choice instead (the field is placed wrong, or the tap lands under it) |
+| Currency | convert 2 euros | **yes** (branch `p3-usable-currency-fosdem`) | the amount field | - (its rates update too, "Updated: Dec 1, 2026") |
 | 2048 | swipe the tiles | no | the menu is replaced by the game | "Start New Game" calls `startActivities`, which is not implemented |
 | Coffee | toggle on | no | the status text | its service now starts, then throws: there is no `power` service (wake locks) |
-| FOSDEM | load the schedule, open an item | no | "No data available." gone | the update does not start; no network request is seen; not diagnosed |
+| FOSDEM | load the schedule, open an item | no | "No data available." gone | the download works now; fosdem.org answers 404 for the 2027 schedule, which is not published yet |
 | Teyin | open a folder | no | the Download folder | no shared storage (`/storage/emulated/0`, spec D-19) |
 | Flowit | start a level | no | - | `GLUtils.native_texImage2D` is not registered: the GL thread throws before the first frame |
 | AnDraw | - | no script | - | it draws only over an image picked through the document picker, which the harness does not drive |
@@ -574,9 +574,42 @@ defaults are ADR 0122):
 - **GLUtils natives** (GL bindings, ADR 0120): Flowit.
 - **Shared storage** (D-19): Teyin.
 - **Not diagnosed:**
-  - Editor's typing;
-  - Currency's tap target;
-  - FOSDEM's update.
+  - Editor's typing.
+
+### Currency and FOSDEM (2026-12-02, branch `p3-usable-currency-fosdem`)
+
+Both were three Andruna bugs, none in the harness (ADR 0126):
+- **Currency's tap target.** The view dump was right: the app's content
+  was laid out under the action bar (`id/content` at y=0), so the amount
+  field's center was the action bar's "Add" (it opens the currency
+  choice).
+  - The cause: the system server sent no disabled compatibility changes
+    in `bindApplication`, so every app got every change. Among them was
+    `DISABLE_OPT_OUT_EDGE_TO_EDGE`, which Android enables only from SDK
+    36; it overrode Currency's opt-out of edge-to-edge (its theme sets
+    `windowOptOutEdgeToEdgeEnforcement`, and it targets 35).
+  - The system server now computes each app's disabled changes from its
+    target SDK, with a table read from the framework's classes at build
+    time (`java/services/tools/gen_compat.py`).
+  - After the fix the content starts at y=132, and the script converts 2
+    euros.
+- **FOSDEM's update.** It started (the tap reached the button); the
+  download failed, and the app logged only "Error while attempting to
+  download the new schedule". A probe app (`tests/net-app`,
+  `crates/andruna-sysd/tests/java_network.rs`) showed why, in two layers:
+  - **Name lookups.** No app could look a name up (`android_getaddrinfo`
+    timed out, `EAI_NODATA`). bionic reaches lx's DNS proxy only through
+    `libnetd_client.so`, which Andruna did not have; the framework stage
+    now builds one.
+  - **HTTPS.** Every chain failed ("Trust anchor for certification path
+    not found"): there was no system CA store. sysd now writes Windows'
+    trusted roots as Android's store and mounts it into every app.
+
+  FOSDEM now downloads; fosdem.org answers 404 for
+  `https://fosdem.org/2027/schedule/xml` (the app logs "Server returned
+  response code: 404"), as a phone gets today. Its script can pass once
+  the schedule is published, or with a script that checks the error.
+  Currency's rates also update now; before, it showed "Updating" forever.
 
 ### Processes
 

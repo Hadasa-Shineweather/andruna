@@ -399,7 +399,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                     CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO, null /* services */,
                     new Bundle() /* coreSettings */, Build.UNKNOWN /* buildSerial */,
                     null /* autofillOptions */, null /* contentCaptureOptions */,
-                    new long[0], new long[0], new long[0], false /* logChangeChecksToStatsD */,
+                    Compat.disabledFor(ai.targetSdkVersion), new long[0], new long[0],
+                    false /* logChangeChecksToStatsD */,
                     null /* serializedSystemFontMap */, mSharedMemoryFd,
                     SystemClock.elapsedRealtime(), SystemClock.uptimeMillis());
             // Launched right after the bind, as with

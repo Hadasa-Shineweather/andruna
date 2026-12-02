@@ -12,6 +12,8 @@
 #   andruna_app_process     AndroidRuntime::start() for one main class
 #   libframework-connectivity-jni.so
 #                           NetworkUtils' natives without netd
+#   libnetd_client.so       bionic's way to netd's DNS proxy, which lx
+#                           answers (netd_client_proxy.cpp)
 #   libstats_jni.so         StatsLog.writeImpl (framework-statsd): no
 #                           statsd, atoms are dropped
 #   libframework-connectivity-tiramisu-jni.so
@@ -121,6 +123,15 @@ set_target_properties(connectivity_jni PROPERTIES OUTPUT_NAME "libframework-conn
 guest_shared(connectivity_jni libframework-connectivity-jni.so)
 target_link_options(connectivity_jni PRIVATE -Wl,--no-undefined)
 
+# netd's client (libnetd_client.so, loaded by libc at start): name lookups
+# go to the DNS proxy lx answers at /dev/socket/dnsproxyd.
+add_library(netd_client SHARED "${CMAKE_CURRENT_SOURCE_DIR}/netd_client_proxy.cpp")
+target_link_libraries(netd_client PRIVATE aosp_android)
+target_compile_options(netd_client PRIVATE -fvisibility=hidden)
+set_target_properties(netd_client PROPERTIES OUTPUT_NAME "libnetd_client.so")
+guest_shared(netd_client libnetd_client.so)
+target_link_options(netd_client PRIVATE -Wl,--no-undefined)
+
 # StatsLog's natives (libstats_jni.so, loaded by framework-statsd's
 # android.util.StatsLog): no statsd, atoms are dropped.
 add_library(stats_jni SHARED "${CMAKE_CURRENT_SOURCE_DIR}/stats_jni_dropped.cpp")
@@ -195,7 +206,8 @@ add_custom_target(framework_install ALL
     $<TARGET_FILE:androidfw_so> $<TARGET_FILE:android_runtime_so>
     $<TARGET_FILE:andruna_app_process> $<TARGET_FILE:connectivity_t_jni>
     $<TARGET_FILE:stats_jni> $<TARGET_FILE:connectivity_jni> $<TARGET_FILE:soundpool_none>
-    $<TARGET_FILE:media_jni_none> $<TARGET_FILE:aaudio> $<TARGET_FILE:OpenSLES> "${FW_OUT}"
+    $<TARGET_FILE:media_jni_none> $<TARGET_FILE:aaudio> $<TARGET_FILE:OpenSLES>
+    $<TARGET_FILE:netd_client> "${FW_OUT}"
   DEPENDS androidfw_so android_runtime_so andruna_app_process connectivity_t_jni stats_jni
-    connectivity_jni soundpool_none media_jni_none aaudio OpenSLES
+    connectivity_jni soundpool_none media_jni_none aaudio OpenSLES netd_client
   VERBATIM)

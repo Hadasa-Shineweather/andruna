@@ -9,6 +9,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
+- **Trusted roots and compat overrides** - apps get Windows' trusted roots
+  as written when sysd started its first app (a root added later reaches
+  apps after sysd restarts); CA certificates added inside Android
+  (KeyChain) and per-app compatibility change overrides (`platform_compat`)
+  are not supported. Proper: refresh the store when Windows' root store
+  changes (a registry or store change notification); implement KeyChain's
+  user store and `platform_compat`. (ADR 0126)
+
 - **Keystore operations of a dead app** - the system server's keystore
   service aborts an app's unfinished operation when its operation object
   is garbage collected (after the app's process dies and Binder drops the

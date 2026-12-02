@@ -32,6 +32,7 @@ pub mod diagnostics;
 pub mod dialogs;
 pub mod documents;
 
+pub mod cacerts;
 pub mod events;
 pub mod framework;
 pub mod host;
