@@ -179,6 +179,18 @@ function Test-NoToolchainDlls([string] $LlvmMingw, [string[]] $Files) {
     }
 }
 
+# WebView2Loader.dll for an architecture, from the webview2-com-sys package
+# cargo fetched (its x64 and arm64 directories carry Microsoft's loader).
+function Resolve-WebView2Loader([string] $A) {
+    $meta = & cargo metadata --format-version 1 --manifest-path (Join-Path $Repo 'crates\andruna-webview\Cargo.toml') | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed' }
+    $pkg = $meta.packages | Where-Object { $_.name -eq 'webview2-com-sys' } | Select-Object -First 1
+    if (-not $pkg) { throw 'webview2-com-sys is not among the dependencies' }
+    $dll = Join-Path (Split-Path -Parent $pkg.manifest_path) "$A\WebView2Loader.dll"
+    if (-not (Test-Path $dll)) { throw "$dll does not exist" }
+    $dll
+}
+
 function Get-Version {
     $props = [xml](Get-Content (Join-Path $Repo 'ui\Directory.Build.props') -Raw)
     $v = $props.Project.PropertyGroup.Version | Select-Object -First 1
@@ -671,6 +683,14 @@ foreach ($a in $Arch) {
     }
     # Signed already (or signed below): archived as they ship, not stripped.
     Add-Symbols $symDir $stage @($rustFiles | ForEach-Object { Join-Path $stage (Split-Path -Leaf $_) })
+    if ($RustBinaries -contains 'andruna-app.exe') {
+        # Microsoft's WebView2 loader (BSD-3-Clause, signed by Microsoft)
+        # beside andruna-app.exe: the GNU targets open it when an app shows
+        # its first WebView (crates/andruna-webview/src/loader.rs, ADR 0116).
+        $loader = Resolve-WebView2Loader $a
+        Copy-Item $loader $stage
+        Write-Host "  WebView2Loader.dll ($a): $loader"
+    }
 
     if (-not $NoRuntime) {
         $src = $artRoots[$a]
