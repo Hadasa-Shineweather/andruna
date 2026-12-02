@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.andruna.nativeapp">
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <application android:label="Native" android:hasCode="true"
         android:extractNativeLibs="${EXTRACT}">
         <activity android:name="org.andruna.nativeapp.MainActivity" android:exported="true"

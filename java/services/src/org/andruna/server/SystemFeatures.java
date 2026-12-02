@@ -13,16 +13,37 @@ import android.util.ArrayMap;
  * <ul>
  *   <li>{@code android.software.webview}: WebView on WebView2
  *       (docs/decisions/0116).
+ *   <li>{@code android.hardware.wifi}: when the PC has a Wi-Fi adapter
+ *       (sysd's {@code wifi} line; the wifi service, ADR 0124). Without
+ *       one it is not declared, as on a device without Wi-Fi (WifiManager
+ *       is then null, as the framework's initializer answers).
  * </ul>
  */
 final class SystemFeatures {
     private SystemFeatures() {}
 
-    private static final String[] DECLARED = {PackageManager.FEATURE_WEBVIEW};
+    private static final String[] ALWAYS = {PackageManager.FEATURE_WEBVIEW};
+
+    private static volatile Control sControl;
+
+    /** Reads the hardware the PC has from sysd's lines. */
+    static void init(Control control) {
+        sControl = control;
+    }
+
+    private static java.util.List<String> names() {
+        java.util.List<String> names = new java.util.ArrayList<>(java.util.Arrays.asList(ALWAYS));
+        Control c = sControl;
+        Control.WifiSpec w = c != null ? c.wifi() : null;
+        if (w != null && !w.link.equals("absent")) {
+            names.add(PackageManager.FEATURE_WIFI);
+        }
+        return names;
+    }
 
     static ArrayMap<String, FeatureInfo> declared() {
         ArrayMap<String, FeatureInfo> m = new ArrayMap<>();
-        for (String name : DECLARED) {
+        for (String name : names()) {
             FeatureInfo f = new FeatureInfo();
             f.name = name;
             f.version = 0;
@@ -32,7 +53,7 @@ final class SystemFeatures {
     }
 
     static boolean has(String name, int version) {
-        for (String d : DECLARED) {
+        for (String d : names()) {
             if (d.equals(name)) return version <= 0;
         }
         return false;

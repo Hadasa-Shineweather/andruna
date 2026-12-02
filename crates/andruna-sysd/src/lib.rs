@@ -48,6 +48,7 @@ pub mod runtime;
 pub mod server;
 pub mod supervisor;
 mod sys;
+pub mod wifi;
 pub mod wm;
 
 use std::path::PathBuf;

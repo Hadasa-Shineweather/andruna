@@ -45,6 +45,7 @@ public final class SystemServer {
         s.put(ConnectivityService.NAME, new ConnectivityService(control));
         s.put(PowerManagerService.NAME, new PowerManagerService(control));
         s.put(ThermalService.NAME, new ThermalService());
+        s.put(WifiService.NAME, new WifiService(control));
         ShortcutService shortcuts = new ShortcutService(packages);
         control.addPackageListener(shortcuts::forgetPackage);
         s.put(ShortcutService.NAME, shortcuts);
@@ -107,6 +108,7 @@ public final class SystemServer {
         control.startReader();
         Missing.start(control);
         Permissions.init(control);
+        SystemFeatures.init(control);
         Map<String, Binder> services = createServices(control);
         int registered = 0;
         for (Map.Entry<String, Binder> e : services.entrySet()) {

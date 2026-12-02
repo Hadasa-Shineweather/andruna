@@ -70,6 +70,18 @@ public class MainActivity extends Activity {
         event("wake lock held " + wl.isHeld());
         wl.release();
         event("wake lock released");
+        // The wifi service (ADR 0124): the PC's adapter, and a Wi-Fi lock.
+        android.net.wifi.WifiManager wm =
+                getSystemService(android.net.wifi.WifiManager.class);
+        int ip = wm.getConnectionInfo().getIpAddress();
+        event("wifi state " + wm.getWifiState() + " ip " + (ip & 0xff) + "."
+                + (ip >> 8 & 0xff) + "." + (ip >> 16 & 0xff) + "." + (ip >>> 24));
+        android.net.wifi.WifiManager.WifiLock lock = wm.createWifiLock(
+                android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "nativeapp:test");
+        lock.acquire();
+        event("wifi lock held " + lock.isHeld());
+        lock.release();
+        event("wifi lock released " + !lock.isHeld());
         event("checks done");
         startActivity(new Intent(this, NativeActivity.class));
         finish();

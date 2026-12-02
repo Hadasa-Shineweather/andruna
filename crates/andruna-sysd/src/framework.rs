@@ -13,6 +13,7 @@
 //! display <width> <height> <dpi> <refresh Hz>         the PC's primary monitor
 //! network <none|local|internet> <metered|unmetered> <roaming|home> <wifi|ethernet|other|->
 //! power <ac|battery|unknown> <percent|-> <saver|normal>   the PC's power state (ADR 0123)
+//! wifi <absent|disconnected|connected> <ipv4|->     the PC's Wi-Fi adapter (ADR 0124)
 //! package <name> <uid> <permission,...|->             a package and its granted permissions
 //! launch <seq> <package> <uid> <activity|->           before the app's process starts
 //! broker <handle>                                     the broker channel's end (ADR 0073, ADR 0089)
@@ -841,6 +842,9 @@ impl SystemServer {
             saver = p.saver
         );
         s.send(&crate::power::line(&p))?;
+        let wifi = crate::wifi::state();
+        crate::info!("wifi", link = format!("{:?}", wifi.link).to_lowercase());
+        s.send(&crate::wifi::line(&wifi))?;
         Ok(s)
     }
 
@@ -1378,8 +1382,8 @@ mod tests {
     use super::*;
 
     /// The lines the system server gets at its start: andruna-system,
-    /// display, network, power.
-    const START_LINES: usize = 4;
+    /// display, network, power, wifi.
+    const START_LINES: usize = 5;
     use std::sync::Arc;
 
     #[test]
