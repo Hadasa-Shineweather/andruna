@@ -28,6 +28,9 @@ pub struct Context {
     pub started: Instant,
     /// `--test-dialogs`: clients may queue dialogs with `RequestDialog`.
     pub test_dialogs: bool,
+    /// A development or test instance (`--root`): the app sweep's
+    /// automation (`InjectTouch`, `DumpViews`) is answered.
+    pub test_automation: bool,
 }
 
 impl Context {
@@ -92,6 +95,54 @@ impl Context {
                 after,
                 Duration::from_millis(u64::from(timeout_ms.min(proto::MAX_WAIT_MS))),
             ),
+            Request::InjectTouch {
+                package,
+                action,
+                x,
+                y,
+            } => {
+                if !self.test_automation {
+                    return Response::error(
+                        ErrorCode::NotPermitted,
+                        "test automation is answered by a development or test instance only",
+                    );
+                }
+                let wm = self.supervisor.windows();
+                let Some(window) = wm.window_of(&package) else {
+                    return Response::error(
+                        ErrorCode::NotRunning,
+                        format!("{package} has no task window"),
+                    );
+                };
+                match wm
+                    .compositor()
+                    .and_then(|c| c.inject_touch(window, action, x as f32, y as f32))
+                {
+                    Ok(()) => Response::Injected,
+                    Err(e) => Response::error(ErrorCode::Internal, e.to_string()),
+                }
+            }
+            Request::DumpViews { package } => {
+                if !self.test_automation {
+                    return Response::error(
+                        ErrorCode::NotPermitted,
+                        "test automation is answered by a development or test instance only",
+                    );
+                }
+                let Some(server) = self.supervisor.system_server() else {
+                    return Response::error(
+                        ErrorCode::NotRunning,
+                        "the system server does not run",
+                    );
+                };
+                match server.dump_views(&package, Duration::from_secs(10)) {
+                    Ok(mut text) => {
+                        text.truncate(proto::MAX_FRAME - 64);
+                        Response::Views { text }
+                    }
+                    Err(e) => Response::error(ErrorCode::NotRunning, e),
+                }
+            }
             Request::GetMissingFunctions { package } => {
                 if !andruna_ipc::is_valid_package_name(&package) {
                     return Response::error(

@@ -1,0 +1,213 @@
+//! The app sweep's per-app scripts (`--stage use`): one real task in each
+//! app, done through the app's own window (touches through the compositor,
+//! keys and text through the window's input) and checked by what the app
+//! shows (its view hierarchy, `DumpViews`) or by its window's pixels.
+//!
+//! Views are found by text, content description or resource id, never by
+//! fixed coordinates, except in apps that draw everything themselves (a
+//! game board on a canvas), where a place in the window is given as a
+//! fraction of its size.
+
+use crate::app_views::Find;
+
+/// One step of a script.
+#[derive(Clone, Copy, Debug)]
+pub enum Act {
+    /// Tap the middle of a view; the step fails when it is not shown.
+    Tap(Find<'static>),
+    /// Tap a view when it is shown (a first-run dialog), else go on.
+    TapIf(Find<'static>),
+    /// Tap a place given as fractions of the activity window's size.
+    TapAt(f32, f32),
+    /// A stroke from one place to another (fractions of the window).
+    Swipe(f32, f32, f32, f32),
+    /// Text as typed on a keyboard (into the focused field).
+    Type(&'static str),
+    /// A key: Windows virtual-key code and scan code.
+    Key(u16, u16),
+    /// Ctrl together with a key (virtual-key code, scan code).
+    Ctrl(u16, u16),
+    /// Wait (milliseconds).
+    Wait(u64),
+    /// Remember the window's pixels for [`Act::ExpectChanged`].
+    Snapshot,
+    /// A view matching this is shown (waits up to the given milliseconds).
+    Expect(Find<'static>, u64),
+    /// The view matching the first is not shown any more.
+    ExpectGone(Find<'static>, u64),
+    /// The window's pixels differ from the last [`Act::Snapshot`].
+    ExpectChanged,
+}
+
+use Act::*;
+use Find::*;
+
+pub const VK_RETURN: (u16, u16) = (0x0D, 0x1C);
+pub const VK_ESCAPE: (u16, u16) = (0x1B, 0x01);
+pub const VK_A: (u16, u16) = (0x41, 0x1E);
+pub const VK_S: (u16, u16) = (0x53, 0x1F);
+
+/// The task and the script of a package, or None when it has none.
+pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
+    Some(match package {
+        "org.billthefarmer.editor" => (
+            "type text and save the file",
+            &[
+                Tap(Id("id/text")),
+                Type("Andruna saved this"),
+                Expect(TextContains("Andruna saved this"), 3000),
+                Ctrl(VK_S.0, VK_S.1),
+                Wait(1500),
+                ExpectGone(TextContains("Andruna saved this*"), 1000),
+            ],
+        ),
+        "com.omgodse.notally" => (
+            "create a note",
+            &[
+                Tap(Text("Take note")),
+                Wait(1500),
+                Type("Andruna note"),
+                Expect(TextContains("Andruna note"), 3000),
+                Key(VK_ESCAPE.0, VK_ESCAPE.1),
+                Wait(1500),
+                Expect(TextContains("Andruna note"), 3000),
+            ],
+        ),
+        "org.woheller69.arity" => (
+            "compute 2+3 and read 5",
+            &[
+                TapIf(Text("OK")),
+                Wait(500),
+                Tap(Id("id/input")),
+                // The field starts with an example expression.
+                Ctrl(VK_A.0, VK_A.1),
+                Type("2+3"),
+                Key(VK_RETURN.0, VK_RETURN.1),
+                Expect(Text("5"), 3000),
+            ],
+        ),
+        "com.bytehamster.flowitgame" => (
+            "start a level",
+            &[Snapshot, TapAt(0.5, 0.45), Wait(1500), ExpectChanged],
+        ),
+        "org.secuso.privacyfriendly2048" => (
+            "a swipe moves the tiles",
+            &[
+                // A fresh install starts with the tutorial.
+                TapIf(Id("id/btn_skip")),
+                Wait(1500),
+                Tap(Text("Start New Game")),
+                // The game replaces the menu (whose board previews also move
+                // on a swipe).
+                ExpectGone(Text("Start New Game"), 5000),
+                Wait(1500),
+                Snapshot,
+                Swipe(0.8, 0.55, 0.2, 0.55),
+                Wait(800),
+                Swipe(0.5, 0.35, 0.5, 0.75),
+                Wait(800),
+                ExpectChanged,
+            ],
+        ),
+        // AnDraw draws only over an image the user picks (its start screen
+        // is "Pick image"), through the document picker, which the harness
+        // does not drive: no script.
+        "org.catrobat.paintroid" => (
+            "draw a stroke and see it",
+            &[
+                Snapshot,
+                Swipe(0.2, 0.4, 0.8, 0.45),
+                Wait(800),
+                ExpectChanged,
+            ],
+        ),
+        "de.szalkowski.activitylauncher" => (
+            "open the list of a package's activities",
+            &[
+                TapIf(Text("OK")),
+                // The package list: an installed app's label.
+                Expect(Text("Coffee"), 10000),
+                Snapshot,
+                Tap(Text("Coffee")),
+                Wait(1500),
+                ExpectChanged,
+            ],
+        ),
+        "com.github.muellerma.coffee" => (
+            "toggle Coffee on",
+            &[
+                Expect(Text("Turned off"), 2000),
+                Tap(Text("Toggle Coffee")),
+                ExpectGone(Text("Turned off"), 3000),
+            ],
+        ),
+        "be.digitalia.fosdem" => (
+            "load the schedule and open a list item",
+            &[
+                Tap(Text("Update sessions database")),
+                ExpectGone(Text("No data available."), 30000),
+                Snapshot,
+                TapAt(0.5, 0.2),
+                Wait(1500),
+                ExpectChanged,
+            ],
+        ),
+        "org.billthefarmer.currency" => (
+            "convert 2 euros",
+            &[
+                Expect(Text("1.000"), 2000),
+                Tap(Id("id/edit")),
+                Ctrl(VK_A.0, VK_A.1),
+                Type("2"),
+                ExpectGone(Text("1.000"), 3000),
+                Expect(Text("2"), 1000),
+            ],
+        ),
+        "omegacentauri.mobi.simplestopwatch" => (
+            "start and stop the stopwatch",
+            &[
+                Key(VK_ESCAPE.0, VK_ESCAPE.1),
+                Wait(800),
+                Tap(Text("Start")),
+                Wait(1500),
+                Expect(Text("Stop"), 2000),
+                Tap(Text("Stop")),
+                // Stopped: the button continues, the other one resets.
+                Expect(Text("Continue"), 2000),
+                Expect(Text("Reset"), 1000),
+            ],
+        ),
+        "com.rama.teyin" => (
+            "open a folder",
+            &[
+                // Shared storage holds the standard folders.
+                Expect(Text("Download"), 5000),
+                Tap(Text("Download")),
+                Expect(Text("Download"), 3000),
+                ExpectGone(Text("Storage"), 3000),
+            ],
+        ),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_app_with_a_launcher_has_a_script() {
+        let m = crate::app_sweep::Manifest::load(
+            &crate::util::repo_root().join(crate::app_sweep::APPS_FILE),
+        )
+        .unwrap();
+        for a in &m.apps {
+            if a.package == "org.billthefarmer.diary" || a.package == "se.constructions.andraw" {
+                // Diary: no WebView yet, the app does not start. AnDraw:
+                // its task needs a picked image (see above).
+                continue;
+            }
+            assert!(script(&a.package).is_some(), "{} has no script", a.package);
+        }
+    }
+}

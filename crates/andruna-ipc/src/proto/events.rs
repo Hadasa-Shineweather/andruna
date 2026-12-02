@@ -335,6 +335,14 @@ mod tests {
             }],
         };
         assert_eq!(Response::decode(&resp.encode(5)), Ok((5, resp)));
+        for resp in [
+            Response::Injected,
+            Response::Views {
+                text: b"v".to_vec(),
+            },
+        ] {
+            assert_eq!(Response::decode(&resp.encode(7)), Ok((7, resp)));
+        }
         for req in [
             Request::WaitEvents {
                 epoch: 1,
@@ -345,6 +353,15 @@ mod tests {
                 package: "a.b".into(),
             },
             Request::ReportMissingFunctions { entries: vec![] },
+            Request::InjectTouch {
+                package: "a.b".into(),
+                action: 2,
+                x: -3,
+                y: 1200,
+            },
+            Request::DumpViews {
+                package: "a.b".into(),
+            },
             Request::StartActivity {
                 package: "a.b".into(),
                 activity: ".Main".into(),

@@ -274,6 +274,70 @@ public final class Packages {
         return null;
     }
 
+    /** The names of the packages sysd announced (every installed one). */
+    public List<String> names() {
+        return mControl.packageNames();
+    }
+
+    /**
+     * The activities of every announced package whose intent filters
+     * match {@code intent} (with CATEGORY_DEFAULT unless the caller asked
+     * for MATCH_DEFAULT_ONLY off: launcher queries name their category), or
+     * the explicit component.
+     */
+    public List<android.content.pm.ResolveInfo> queryActivities(Intent intent, int flags) {
+        List<android.content.pm.ResolveInfo> out = new ArrayList<>();
+        if (intent == null) {
+            return out;
+        }
+        ComponentName cn = intent.getComponent();
+        if (cn != null) {
+            ActivityInfo ai = activityInfo(cn, flags);
+            if (ai != null) {
+                android.content.pm.ResolveInfo ri = new android.content.pm.ResolveInfo();
+                ri.activityInfo = ai;
+                out.add(ri);
+            }
+            return out;
+        }
+        java.util.Set<String> categories = new java.util.HashSet<>();
+        if (intent.getCategories() != null) {
+            categories.addAll(intent.getCategories());
+        }
+        if ((flags & android.content.pm.PackageManager.MATCH_DEFAULT_ONLY) != 0) {
+            categories.add(Intent.CATEGORY_DEFAULT);
+        }
+        for (String name : names()) {
+            if (intent.getPackage() != null && !intent.getPackage().equals(name)) {
+                continue;
+            }
+            PackageParser.Package p = get(name);
+            if (p == null) {
+                continue;
+            }
+            for (PackageParser.Activity a : p.activities) {
+                for (PackageParser.ActivityIntentInfo f : a.intents) {
+                    int m = f.match(intent.getAction(), intent.getType(), intent.getScheme(),
+                            intent.getData(), categories, TAG);
+                    if (m >= 0) {
+                        ActivityInfo ai = activityInfo(new ComponentName(name, a.info.name), flags);
+                        if (ai != null) {
+                            android.content.pm.ResolveInfo ri =
+                                    new android.content.pm.ResolveInfo();
+                            ri.activityInfo = ai;
+                            ri.match = m;
+                            ri.priority = f.getPriority();
+                            ri.isDefault = f.hasCategory(Intent.CATEGORY_DEFAULT);
+                            ri.filter = new android.content.IntentFilter(f);
+                            out.add(ri);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        return out;
+    }
     /** The service of {@code component}, with Andruna's paths, or null. */
     public android.content.pm.ServiceInfo serviceInfo(ComponentName component, int flags) {
         PackageParser.Package p = get(component.getPackageName());
