@@ -373,10 +373,14 @@ impl Cpu {
         // Guest functions passed as arguments (callbacks: comparators,
         // thread routines, destructors, frame callbacks) become entry
         // stubs, so that the host calls them without the execute fault.
+        // Not for functions that use the address itself (dladdr: which
+        // library holds it).
         let mut stubbed = *c;
-        for x in stubbed.x.iter_mut() {
-            if registry::is_function_start(*x) {
-                *x = crate::stubs::entry_stub(*x);
+        if !crate::overrides::keeps_addresses(f) {
+            for x in stubbed.x.iter_mut() {
+                if registry::is_function_start(*x) {
+                    *x = crate::stubs::entry_stub(*x);
+                }
             }
         }
         let c = &stubbed;

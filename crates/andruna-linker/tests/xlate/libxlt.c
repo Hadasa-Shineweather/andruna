@@ -4,6 +4,7 @@
  * for x86_64 (run natively). xlt_host loads one of them and calls the
  * functions below; both runs must print the same lines.
  */
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -50,6 +51,14 @@ void xlt_qsort(void) {
     int* found = bsearch(&key, v, 257, sizeof(int), cmp_int);
     printf("qsort first=%d last=%d hash=%016llx found=%d\n", v[0], v[256], (unsigned long long)h,
            found ? *found == key : -1);
+}
+
+/* dladdr of a static function: the library's path, not a stub's. */
+void xlt_dladdr(void) {
+    Dl_info info;
+    int ok = dladdr((void*)cmp_int, &info);
+    const char* base = ok && info.dli_fname ? strrchr(info.dli_fname, '/') : NULL;
+    printf("dladdr %d %s\n", ok, base ? base + 1 : "(none)");
 }
 
 /* ---- printf with many arguments (registers and stack) ---- */
