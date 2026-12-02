@@ -52,7 +52,7 @@ as an ADR and listed here.
 | Loopback reaches only the app's own package; other apps and Windows programs are not reachable on `127.0.0.1` (Windows AppContainer isolation, no exemption) | Accepted ([ADR 0101](../decisions/0101-loopback-stays-within-the-package.md)) |
 | No audio output or input until phase 6: the device behaves as one without an audio HAL (tracks uninitialized, loads and data sources fail, focus not granted) | Proposed ([ADR 0106](../decisions/0106-no-audio-output-until-phase-6.md)) |
 | Keystore keys in the TPM report `TRUSTED_ENVIRONMENT`, all others `SOFTWARE`; no StrongBox; key attestation unavailable (`ATTESTATION_KEYS_NOT_PROVISIONED`) | Accepted ([ADR 0091](../decisions/0091-android-keystore-backed-by-the-tpm.md)) |
-| The device is interactive while Andruna runs; power save mode is Windows' battery saver; wake locks keep the PC (and, for screen locks, the display) awake; no proximity wake locks | Proposed ([ADR 0121](../decisions/0121-power-service.md)) |
+| The device is interactive while Andruna runs; power save mode is Windows' battery saver; wake locks keep the PC (and, for screen locks, the display) awake; no proximity wake locks | Proposed ([ADR 0123](../decisions/0123-power-service.md)) |
 
 ## Review
 

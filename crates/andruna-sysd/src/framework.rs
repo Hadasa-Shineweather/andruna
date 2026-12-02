@@ -12,7 +12,7 @@
 //! andruna-system 1                                    first line, protocol version
 //! display <width> <height> <dpi> <refresh Hz>         the PC's primary monitor
 //! network <none|local|internet> <metered|unmetered> <roaming|home> <wifi|ethernet|other|->
-//! power <ac|battery|unknown> <percent|-> <saver|normal>   the PC's power state (ADR 0121)
+//! power <ac|battery|unknown> <percent|-> <saver|normal>   the PC's power state (ADR 0123)
 //! package <name> <uid> <permission,...|->             a package and its granted permissions
 //! launch <seq> <package> <uid> <activity|->           before the app's process starts
 //! broker <handle>                                     the broker channel's end (ADR 0073, ADR 0089)
@@ -56,7 +56,7 @@
 //! @andruna failed <package> <reason...>               a launch could not be done
 //! @andruna missing <package> <name> <calls>           unimplemented service methods called
 //! @andruna drawn <package>                            a window of the package finished drawing
-//! @andruna awake <none|system|display>              the strongest wake lock apps hold (ADR 0121)
+//! @andruna awake <none|system|display>              the strongest wake lock apps hold (ADR 0123)
 //! @andruna input-channel <token> <package>            the package's window wants its InputChannel
 //! @andruna activity <package> <resizeable> <minW|-> <minH|-> <orientation> <sdk> <minAspect|-> <maxAspect|->
 //!                                                     the launched activity's window attributes
@@ -155,7 +155,7 @@ pub enum Reply {
     Drawn {
         package: String,
     },
-    /// The strongest wake lock apps hold (ADR 0121).
+    /// The strongest wake lock apps hold (ADR 0123).
     Awake(crate::power::Wake),
     /// A request about another window's surface (ADR 0108).
     Window(Request),
@@ -726,7 +726,7 @@ pub struct SystemServer {
     on_toast: Mutex<Option<ToastHandler>>,
     /// Activity starts go here (the supervisor).
     on_start: Mutex<Option<StartHandler>>,
-    /// Keeps the PC awake for the apps' wake locks (ADR 0121).
+    /// Keeps the PC awake for the apps' wake locks (ADR 0123).
     awake: crate::power::Awake,
 }
 

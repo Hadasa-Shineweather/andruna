@@ -1,5 +1,5 @@
 //! The PC's power state for the system server's `power` service, and the
-//! wake locks apps hold (ADR 0121).
+//! wake locks apps hold (ADR 0123).
 //!
 //! - [`state`] reads `GetSystemPowerStatus`: AC or battery, the battery
 //!   level, and whether Windows' battery saver (energy saver) is on. sysd
