@@ -23,9 +23,9 @@ const DYNARMIC_TREE: &str = "ae26cd080b5d5345edbb0dcbb81d00e155882f67";
 /// How long the fetch may take before the build gives up.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// The static libraries of a build, in link order.
+/// The static libraries of the cached dynarmic build, in link order (after
+/// the C interface, which build.rs compiles itself).
 const LIBS: &[(&str, &str)] = &[
-    ("", "andruna_xlate_jit"),
     ("dynarmic/src/dynarmic", "dynarmic"),
     ("dynarmic/externals/mcl/src", "mcl"),
     ("dynarmic/externals/fmt", "fmt"),
@@ -100,10 +100,9 @@ fn main() {
     for p in &patches {
         key.add(&fs::read(p).expect("read patch"));
     }
-    for f in sorted_files(&manifest.join("cpp"), "") {
-        key.add(f.file_name().unwrap().to_string_lossy().as_bytes());
-        key.add(&fs::read(&f).expect("read cpp source"));
-    }
+    // The C interface (cpp/xlate_jit.cpp) is not in the key: it is compiled
+    // per build below, so changing it does not rebuild dynarmic.
+    key.add(&fs::read(manifest.join("cpp").join("CMakeLists.txt")).expect("read CMakeLists.txt"));
     let key = format!("{:016x}", key.0);
 
     let root = cache_root(&manifest);
@@ -125,6 +124,37 @@ fn main() {
             fs::write(&done, b"ok").expect("write done marker");
         }
     }
+
+    // The C interface, against the cached build's dynarmic headers.
+    let out = PathBuf::from(env("OUT_DIR"));
+    let obj = out.join("xlate_jit.o");
+    let st = Command::new(&cxx)
+        .args(["-std=c++20", "-O2", "-c"])
+        .arg(format!(
+            "-I{}",
+            slash(&dir.join("dynarmic-src").join("src"))
+        ))
+        .arg(manifest.join("cpp").join("xlate_jit.cpp"))
+        .arg("-o")
+        .arg(&obj)
+        .status()
+        .unwrap_or_else(|e| fail(&format!("cannot run {}: {e}", cxx.display())));
+    if !st.success() {
+        fail("compiling cpp/xlate_jit.cpp failed");
+    }
+    let lib = out.join("libandruna_xlate_jit.a");
+    let _ = fs::remove_file(&lib);
+    let st = Command::new(bin.join("llvm-ar.exe"))
+        .arg("rcs")
+        .arg(&lib)
+        .arg(&obj)
+        .status()
+        .unwrap_or_else(|e| fail(&format!("cannot run llvm-ar: {e}")));
+    if !st.success() {
+        fail("archiving the C interface failed");
+    }
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=andruna_xlate_jit");
 
     let build_dir = dir.join("build");
     for (sub, name) in LIBS {
@@ -273,7 +303,7 @@ fn build(
         .env("PATH", &path)
         .arg("--build")
         .arg(&build)
-        .args(["--target", "andruna_xlate_jit", "dynarmic", "-j", &jobs])
+        .args(["--target", "dynarmic", "-j", &jobs])
         .status()
         .unwrap_or_else(|e| fail(&format!("cannot run CMake: {e}")));
     if !st.success() {

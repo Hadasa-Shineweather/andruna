@@ -39,6 +39,8 @@ mod jni;
 #[cfg(xlate_jit)]
 mod overrides;
 #[cfg(xlate_jit)]
+mod profile;
+#[cfg(xlate_jit)]
 mod registry;
 #[cfg(xlate_jit)]
 mod signal;
@@ -278,5 +280,8 @@ pub fn install_handler() {
 /// Saves the translation cache's records (at process exit).
 pub fn flush_cache() {
     #[cfg(xlate_jit)]
-    cache::flush();
+    {
+        cache::flush();
+        profile::report();
+    }
 }

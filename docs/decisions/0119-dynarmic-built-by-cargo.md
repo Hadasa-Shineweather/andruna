@@ -26,10 +26,14 @@ last commit, 2024-03-03, still builds the A64 frontend and x64 backend).
   (fmt's consteval checks, a libc++ internal header, an integer sequence
   specialization in mcl, missing includes) and adds
   `Jit::GetCodeRange` (the exception hook needs the JIT's code region).
-  Catch2, oaknut and biscuit are not built.
+  Catch2, oaknut and biscuit are not built. `0002-perf-vector-element-
+  in-xmm.patch` keeps vector element 0 in a vector register (ADR 0118,
+  amendment on performance); further patches are numbered after it.
 - The build is cached outside the target directory, in `out/xlate/<key>`
   of the main checkout (shared by its worktrees, like ADR 0103), keyed by
-  the commit, the patches, the C++ sources and the compiler version; a
+  the commit, the patches, `cpp/CMakeLists.txt` and the compiler version
+  (the C interface, `cpp/xlate_jit.cpp`, is compiled by build.rs on every
+  build against the cached headers, so changing it rebuilds no dynarmic); a
   lock file serializes builds of one key. `ANDRUNA_XLATE_CACHE` moves it.
   CI keeps that directory in the Actions cache, keyed on build.rs (the
   pin), the patches, the C interface and the toolchain, and builds with

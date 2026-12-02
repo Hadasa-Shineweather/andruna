@@ -2,7 +2,8 @@
 //! cache invalidation), processor slots of the exclusive monitor, and the
 //! hooks the loader installs.
 
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use crate::ffi;
 
@@ -58,29 +59,41 @@ pub fn is_code(addr: u64) -> bool {
 
 // ---- function entry points -------------------------------------------------
 
-static FUNCTIONS: RwLock<Vec<u64>> = RwLock::new(Vec::new());
+/// Known guest function entry points, sorted; replaced as a whole, so a
+/// thread can keep a snapshot (an Arc) and only check the generation.
+static FUNCTIONS: RwLock<Option<Arc<Vec<u64>>>> = RwLock::new(None);
+/// Changes with every change of FUNCTIONS.
+pub static FUNCTION_GENERATION: AtomicU64 = AtomicU64::new(0);
+/// Changes with every change of the host symbols (override table).
+pub static HOST_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn update_functions(f: impl FnOnce(&mut Vec<u64>)) {
+    let mut g = FUNCTIONS.write().unwrap_or_else(|e| e.into_inner());
+    let mut v = g.as_deref().cloned().unwrap_or_default();
+    f(&mut v);
+    *g = Some(Arc::new(v));
+    FUNCTION_GENERATION.fetch_add(1, Ordering::Release);
+}
 
 pub fn register_functions(starts: &[u64]) {
-    let mut v = FUNCTIONS.write().unwrap_or_else(|e| e.into_inner());
-    v.extend_from_slice(starts);
-    v.sort_unstable();
-    v.dedup();
+    update_functions(|v| {
+        v.extend_from_slice(starts);
+        v.sort_unstable();
+        v.dedup();
+    });
 }
 
 pub fn unregister_functions(start: u64, end: u64) {
-    FUNCTIONS
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .retain(|a| !(start..end).contains(a));
+    update_functions(|v| v.retain(|a| !(start..end).contains(a)));
 }
 
-/// True when `addr` is the entry point of a known guest function.
-pub fn is_function_start(addr: u64) -> bool {
+/// The current function entry points (a snapshot).
+pub fn functions() -> Arc<Vec<u64>> {
     FUNCTIONS
         .read()
         .unwrap_or_else(|e| e.into_inner())
-        .binary_search(&addr)
-        .is_ok()
+        .clone()
+        .unwrap_or_default()
 }
 
 // ---- live JITs -----------------------------------------------------------
@@ -109,6 +122,20 @@ pub fn add_jit(j: *mut core::ffi::c_void) {
 /// Host code regions of the JITs (read by the exception hook, which must
 /// not wait for the JIT list lock held around invalidations).
 static JIT_RANGES: RwLock<Vec<(u64, u64)>> = RwLock::new(Vec::new());
+
+/// The first JIT and the start of its code region (profiling).
+pub fn first_jit() -> Option<(*mut core::ffi::c_void, u64)> {
+    JITS.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .first()
+        .map(|j| (j.0, j.1))
+}
+
+/// The start of the JIT code region holding `rip`.
+pub fn jit_code_start(rip: u64) -> Option<u64> {
+    let v = JIT_RANGES.read().unwrap_or_else(|e| e.into_inner());
+    v.iter().find(|&&(s, e)| (s..e).contains(&rip)).map(|r| r.0)
+}
 
 /// True when `rip` lies in a JIT's generated code.
 pub fn in_jit_code(rip: u64) -> bool {

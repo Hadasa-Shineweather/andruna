@@ -124,3 +124,48 @@ of time, and that translations are cached and shared.
   app calls needs them (NDK C APIs pass structures by pointer; `div`-like
   results fit in registers alike on both sides), so no signature table is
   added; the generic mapping stays.
+
+## Amendment (2026-12-02): where the time goes, and three changes
+Profiled with `ANDRUNA_XLATE_PROFILE=1` (a sampler of the translated
+threads' instruction pointers; `ANDRUNA_XLATE_PROFILE_DUMP=1` disassembles
+the translated blocks). On the compute benchmark 90 to 94% of the samples
+are in translated blocks, none in the dispatcher (blocks are linked: 4 JIT
+runs for the whole benchmark), and memory accesses are direct (fastmem at
+base 0, no callbacks). The block code itself costs the time: scalar
+floating point moved each operand from a vector register to a general one
+and back; NZCV goes through memory (`lahf`/`sahf`) at every conditional
+branch; guest registers are stored at block ends. Host calls (libc from
+guest code) cost about 270 ns each, mostly lock traffic and leaving and
+re-entering the JIT.
+
+Changes, each measured on the benchmark (`benchmark_translated_against_
+native`, median thread CPU time of 5 runs, a loaded laptop; parts: hash,
+insertion sort, Mandelbrot, a loop of 400 libc calls per round):
+
+| | hash | sort | Mandelbrot | libc calls | compute total |
+| --- | --- | --- | --- | --- | --- |
+| before | 2.1x | 4.9x | 8.8x | 69x | 5.5x |
+| 1. dynarmic patch 0002 | 2.0x | 4.9x | 3.8x | (same) | 3.8x |
+| 2. no locks on host calls | (same) | (same) | (same) | 38x | (same) |
+| 3. host calls inside the JIT | (same) | (same) | (same) | 19x | (same) |
+
+1. `dynarmic/0002-perf-vector-element-in-xmm.patch`: element 0 of a vector
+   register stays in a vector register (dynarmic's own TODO); scalar
+   floating-point operands no longer round-trip through general
+   registers. Mandelbrot 2.3x faster.
+2. The host-call path takes no lock: per-thread caches of each host
+   address's handling and of the function entry points (a snapshot
+   replaced as a whole, checked by a generation counter); stack arguments
+   copied directly from the guest stack. 270 to 150 ns per call.
+3. Plain host calls run from the JIT's `svc` callback (guest registers and
+   PC are stored before it) instead of stopping the JIT and entering it
+   again; a guest call made by such a host function runs in another JIT
+   of the thread, as the first is still running. Intrinsics, overrides and
+   JNI conversions keep the run loop. 150 to 74 ns per call. A JNI call
+   from Java into arm64 code: 300 to 241 ns.
+
+Tried and dropped (no measurable change): `Unsafe_InaccurateNaN` (the NaN
+checks are predicted branches) and links without halt checks for forward
+branches. What remains (flags through memory, register write-back at
+block ends) is dynarmic's design; ahead-of-time code with function-wide
+register allocation is the step that removes it.
