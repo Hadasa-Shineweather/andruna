@@ -20,8 +20,10 @@
 //                          channels and operation parameters fail
 //   AudioSystem            the constant limits its static initializer
 //                          reads (FCC_LIMIT, SAMPLE_RATE_HZ_MIN/MAX of
-//                          system/audio.h); the rest of the class is not
-//                          registered
+//                          system/audio.h); no primary output (its rate,
+//                          frame count and latency answer 0, as when
+//                          AudioSystem cannot reach one); the rest of the
+//                          class is not registered
 //
 // @CriticalNative methods take no JNIEnv or jclass; the others do.
 
@@ -139,6 +141,16 @@ jint audioMaxSampleRate(JNIEnv*, jclass) {
 jint audioMinSampleRate(JNIEnv*, jclass) {
     return kSampleRateHzMin;
 }
+// No audio output yet (audio arrives with WASAPI, phase 6): the primary
+// output's rate, buffer size and latency answer 0, what AudioSystem gives
+// when it cannot reach an output, so AudioManager.getProperty reports the
+// property as unavailable (null).
+jint audioNoOutput(JNIEnv*, jclass) {
+    return 0;
+}
+jint audioNoOutput_i(JNIEnv*, jclass, jint) {
+    return 0;
+}
 
 #define M(name, sig, fn) {name, sig, reinterpret_cast<void*>(fn)}
 
@@ -211,6 +223,9 @@ const JNINativeMethod gAudioSystem[] = {
         M("native_getMaxChannelCount", "()I", audioMaxChannelCount),
         M("native_getMaxSampleRate", "()I", audioMaxSampleRate),
         M("native_getMinSampleRate", "()I", audioMinSampleRate),
+        M("getPrimaryOutputSamplingRate", "()I", audioNoOutput),
+        M("getPrimaryOutputFrameCount", "()I", audioNoOutput),
+        M("getOutputLatency", "(I)I", audioNoOutput_i),
 };
 
 #undef M
