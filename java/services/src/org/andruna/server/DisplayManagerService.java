@@ -7,6 +7,7 @@ import android.hardware.OverlayProperties;
 import android.hardware.display.DisplayManagerGlobal;
 import android.hardware.display.IDisplayManager;
 import android.hardware.display.IDisplayManagerCallback;
+import android.hardware.display.WifiDisplayStatus;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.LocaleList;
@@ -191,6 +192,15 @@ public final class DisplayManagerService extends UnsupportedIDisplayManager
         c.windowConfiguration.setDisplayRotation(Surface.ROTATION_0);
         c.seq = 1;
         return c;
+    }
+
+    /**
+     * No Wi-Fi display support (MediaRouter reads it at start, ADR 0139):
+     * the feature is unavailable and there are no displays.
+     */
+    @Override
+    public WifiDisplayStatus getWifiDisplayStatus() {
+        return new WifiDisplayStatus();
     }
 
     @Override

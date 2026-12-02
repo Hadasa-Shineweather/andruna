@@ -93,13 +93,26 @@ public final class TaskConfig {
             throw new NumberFormatException("task-config needs 19 values");
         }
         int i = at;
-        return new TaskConfig(Integer.parseInt(w[i++]), Integer.parseInt(w[i++]),
+        TaskConfig c = new TaskConfig(Integer.parseInt(w[i++]), Integer.parseInt(w[i++]),
                 Integer.parseInt(w[i++]), Integer.parseInt(w[i++]), Integer.parseInt(w[i++]),
                 Integer.parseInt(w[i++]), Integer.parseInt(w[i++]), Integer.parseInt(w[i++]),
                 Integer.parseInt(w[i++]), Integer.parseInt(w[i++]), Integer.parseInt(w[i++]),
                 Integer.parseInt(w[i++]), Integer.parseInt(w[i++]), Integer.parseInt(w[i++]),
                 Float.parseFloat(w[i++]), rect(w[i++]), rect(w[i++]), rect(w[i++]),
                 Integer.parseInt(w[i]));
+        sLastUiMode = c.uiMode;
+        return c;
+    }
+
+    private static volatile int sLastUiMode =
+            Configuration.UI_MODE_TYPE_NORMAL | Configuration.UI_MODE_NIGHT_NO;
+
+    /**
+     * The {@code uiMode} of the last task configuration sysd sent: its night
+     * bits follow Windows' app theme (the {@code uimode} service, ADR 0139).
+     */
+    static int lastUiMode() {
+        return sLastUiMode;
     }
 
     /**

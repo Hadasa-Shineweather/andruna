@@ -24,6 +24,40 @@ fn usage() -> ! {
     std::process::exit(2);
 }
 
+/// Managers apps get from `getSystemService` by a name no binder service
+/// has: the app's own code (SystemServiceRegistry) builds them over the
+/// binder services listed (none: over settings or the app's own state).
+/// Such a name is served when those binder services are registered
+/// (ADR 0139).
+const CLIENT_SIDE: &[(&str, &[&str])] = &[
+    ("layout_inflater", &[]),
+    // Captioning reads the secure settings.
+    ("captioning", &[]),
+    // SystemSensorManager lists the sensors of the native sensor service;
+    // without it the list is empty, as on a device without sensors.
+    ("sensor", &[]),
+    // DownloadManager talks to the `downloads` provider (DownloadsProvider).
+    ("download", &[]),
+    // CameraManager asks the native camera service, which does not run:
+    // the camera list is empty, as on a device without cameras.
+    ("camera", &[]),
+    ("storage", &["mount"]),
+    ("keyguard", &["trust", "window"]),
+    ("vibrator", &["vibrator_manager"]),
+    ("batterymanager", &["batterystats", "batteryproperties"]),
+];
+
+/// The names `services` serve: themselves, and the client-side managers
+/// whose binder services are among them.
+fn with_client_side(mut services: BTreeSet<String>) -> BTreeSet<String> {
+    for (name, needs) in CLIENT_SIDE {
+        if needs.iter().all(|n| services.contains(*n)) {
+            services.insert((*name).to_string());
+        }
+    }
+    services
+}
+
 /// The services the system server registers: the `NAME = "..."` constants
 /// of its sources.
 fn registered_services(dir: &Path) -> BTreeSet<String> {
@@ -87,6 +121,11 @@ fn main() {
         }
     }
     let Some(art_root) = art_root else { usage() };
+    let services = if services.is_empty() {
+        services
+    } else {
+        with_client_side(services)
+    };
     let platform = match Platform::load(&art_root, &native_dirs, features, services) {
         Ok(p) => match sdk_jar {
             Some(j) => match std::fs::read(&j)

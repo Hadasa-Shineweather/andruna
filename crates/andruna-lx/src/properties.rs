@@ -76,6 +76,12 @@ pub fn defaults() -> Vec<(String, String)> {
         ("ro.product.name", "andruna"),
         ("ro.product.device", "andruna"),
         ("ro.hardware", "andruna"),
+        // The vendor API level of a device that declares each telephony
+        // sub-feature itself (Android's VENDOR_API_2024_Q2 and later):
+        // TelephonyManager then reads the declared features (none: no
+        // telephony on a PC) rather than the framework's legacy
+        // voice- and data-capable resources (ADR 0139).
+        ("ro.vendor.api_level", "202604"),
     ]
     .iter()
     .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
