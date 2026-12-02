@@ -216,8 +216,10 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
                 keep_data = keep_data,
                 ms = format!("{:.1}", started.elapsed().as_secs_f64() * 1000.0)
             );
-            // Android revokes an uninstalled app's URI grants.
+            // Android revokes an uninstalled app's URI grants, and drops
+            // what the system services held for it.
             ctx.supervisor.documents().forget_package(package);
+            ctx.supervisor.reset_package_in_framework(package, true);
             // Its keystore keys go with its data (kept with the data, so
             // a reinstall can still decrypt what the app encrypted), and
             // so do its window size choices (ADR 0109).
@@ -395,6 +397,7 @@ pub fn clear_data(ctx: &Context, package: &str, cache_only: bool) -> Response {
         }
         let r = empty_dir(&data);
         ctx.supervisor.documents().forget_package(package);
+        ctx.supervisor.reset_package_in_framework(package, false);
         let ks = ctx.supervisor.keystore().clone();
         let p = package.to_string();
         let _ = std::thread::Builder::new()

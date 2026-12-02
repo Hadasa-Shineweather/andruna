@@ -43,7 +43,9 @@ public final class SystemServer {
         s.put(ContentService.NAME, new ContentService());
         s.put(StorageManagerService.NAME, new StorageManagerService(packages));
         s.put(ConnectivityService.NAME, new ConnectivityService(control));
-        s.put(ShortcutService.NAME, new ShortcutService(packages));
+        ShortcutService shortcuts = new ShortcutService(packages);
+        control.addPackageListener(shortcuts::forgetPackage);
+        s.put(ShortcutService.NAME, shortcuts);
         s.put(DisplayManagerService.NAME, new DisplayManagerService(control));
         s.put(WindowManagerService.NAME, new WindowManagerService(display, control));
         s.put(InputMethodManagerService.NAME, new InputMethodManagerService());
@@ -58,13 +60,21 @@ public final class SystemServer {
                 new ActivityManagerService(control, packages, atm, new SettingsProvider());
         AppServices appServices = new AppServices(packages);
         am.setAppServices(appServices);
-        s.put(JobSchedulerService.NAME, new JobSchedulerService(control, packages, appServices));
+        JobSchedulerService jobs = new JobSchedulerService(control, packages, appServices);
+        control.addPackageListener(jobs::forgetPackage);
+        s.put(JobSchedulerService.NAME, jobs);
         am.addProvider(new BrokerProvider(BrokerCodec.DOCUMENTS_AUTHORITY, control));
         am.addProvider(new BrokerProvider(BrokerCodec.CLIPBOARD_AUTHORITY, control));
         s.put(ActivityManagerService.NAME, am);
-        s.put(NotificationManagerService.NAME,
-                new NotificationManagerService(control, packages, am.intentSenders()));
-        s.put(AlarmManagerService.NAME, new AlarmManagerService(control, packages));
+        control.addPackageListener(am.intentSenders()::forgetPackage);
+        control.addPackageListener(am.broadcasts()::forgetPackage);
+        NotificationManagerService notifications =
+                new NotificationManagerService(control, packages, am.intentSenders());
+        control.addPackageListener(notifications::forgetPackage);
+        s.put(NotificationManagerService.NAME, notifications);
+        AlarmManagerService alarms = new AlarmManagerService(control, packages);
+        control.addPackageListener(alarms::forgetPackage);
+        s.put(AlarmManagerService.NAME, alarms);
         return s;
     }
 

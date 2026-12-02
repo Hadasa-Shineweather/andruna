@@ -209,11 +209,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   runs is overwritten by the next move of its window. (ADR 0109)
 - **Letterbox input** - pointer input over the backdrop of a letterboxed
   window (ADR 0110) is not filtered out; not tested.
-- **Clear data** - stops the app and empties its data directory, keystore
-  keys and URI grants, but its notifications, alarms and jobs held by the
-  system server stay until the system server restarts. Android cancels
-  them. Proper: sysd tells the system server to forget the package, as on
-  uninstall. (p4-manager-real-apps)
 
 ## Tests and CI
 
@@ -229,12 +224,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   on CI runners. Proper: a hardware runner for timing tests.
 - **Local-only end-to-end tests** - headless, window, clipboard and
   notification tests run locally, not in CI; ARM64 not run.
-- **Manager end to end** - the manager against a private sysd with a real
-  app (install dialog, library, app page, clear, window size, uninstall)
-  was driven by a UI Automation script kept outside the repository; only
-  its pieces are tested in the repository (view models against the fake
-  sysd, `app_data.rs` against the real one). Proper: an opt-in xUnit test
-  that stages the runtime and drives the manager the same way.
-  (p4-manager-real-apps)
+- **Manager end to end in CI** - `tests/manager-e2e/run.ps1` runs in CI
+  without the guest, so Open and uninstalling a running app are checked
+  only locally (`-Launch`); it uses the committed test app, not a real
+  one. Proper: the guest on the CI runner (farm artifacts) and `-Launch`
+  there. (p4-clear-data-followups)
 - **Window reference image** - one reference screenshot with a tolerant
   comparison. Proper: per-DPI references and a pixel-diff policy.

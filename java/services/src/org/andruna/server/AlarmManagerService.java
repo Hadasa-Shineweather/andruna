@@ -199,6 +199,11 @@ public final class AlarmManagerService extends UnsupportedIAlarmManager {
                 && (uid < Process.FIRST_APPLICATION_UID || a.uid == uid));
     }
 
+    /** {@code package-reset}: the package's alarms go. */
+    public java.util.Map<String, Integer> forgetPackage(String packageName) {
+        return java.util.Map.of("alarms", mQueue.removeIf(a -> a.packageName.equals(packageName)));
+    }
+
     @Override
     public void removeAll(String packageName) {
         int uid = Binder.getCallingUid();

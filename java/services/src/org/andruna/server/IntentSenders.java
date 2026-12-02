@@ -169,6 +169,26 @@ public final class IntentSenders {
     }
 
     /**
+     * {@code package-reset}: the package's pending intents are cancelled
+     * (Android cancels a stopped or removed package's PendingIntentRecords).
+     */
+    public java.util.Map<String, Integer> forgetPackage(String packageName) {
+        List<Sender> gone = new ArrayList<>();
+        synchronized (this) {
+            for (Sender s : new ArrayList<>(mSenders)) {
+                if (s.packageName.equals(packageName)) {
+                    mSenders.remove(s);
+                    gone.add(s);
+                }
+            }
+        }
+        for (Sender s : gone) {
+            s.cancel();
+        }
+        return java.util.Map.of("pending_intents", gone.size());
+    }
+
+    /**
      * {@code getIntentSenderWithFeature}: the token for a request, or null
      * ({@code FLAG_NO_CREATE} with none, or no intent).
      */
