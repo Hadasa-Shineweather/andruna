@@ -49,16 +49,6 @@ public final class Packages {
         return Build.SUPPORTED_64_BIT_ABIS.length > 0 ? Build.SUPPORTED_64_BIT_ABIS[0] : "x86_64";
     }
 
-    /**
-     * The ABIs whose native code an app may ship, most preferred first, as
-     * andruna-pkg chooses at install (ADR 0028): on x64 x86_64, then
-     * arm64-v8a (recorded for translation); on ARM64 arm64-v8a.
-     */
-    static String[] installableAbis() {
-        return "x86_64".equals(abi()) ? new String[] {"x86_64", "arm64-v8a"}
-                : new String[] {abi()};
-    }
-
     /** Cached primary ABIs ("" for a package without native code). */
     private final Map<String, String> mAbis = new HashMap<>();
 
@@ -78,38 +68,11 @@ public final class Packages {
         if (ai.splitSourceDirs != null) {
             Collections.addAll(apks, ai.splitSourceDirs);
         }
-        String found = "";
-        for (String abi : installableAbis()) {
-            for (String apk : apks) {
-                if (hasLibraries(apk, abi)) {
-                    found = abi;
-                    break;
-                }
-            }
-            if (!found.isEmpty()) {
-                break;
-            }
-        }
+        String primary = NativeAbi.primary(apks, abi(),
+                (apk, e) -> Slog.w(TAG, "cannot read " + apk, e));
+        String found = primary != null ? primary : "";
         mAbis.put(name, found);
         return found.isEmpty() ? null : found;
-    }
-
-    /** Whether {@code apk} has {@code lib/<abi>/*.so}. */
-    static boolean hasLibraries(String apk, String abi) {
-        String prefix = "lib/" + abi + "/";
-        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(apk)) {
-            java.util.Enumeration<? extends java.util.zip.ZipEntry> e = z.entries();
-            while (e.hasMoreElements()) {
-                String n = e.nextElement().getName();
-                if (n.startsWith(prefix) && n.endsWith(".so")
-                        && n.indexOf('/', prefix.length()) < 0) {
-                    return true;
-                }
-            }
-        } catch (java.io.IOException ex) {
-            Slog.w(TAG, "cannot read " + apk, ex);
-        }
-        return false;
     }
 
     /** The parsed package, or null when it is not known or not parsable. */
@@ -177,7 +140,7 @@ public final class Packages {
         ai.primaryCpuAbi = primary;
         ai.nativeLibraryRootDir = code + "/lib";
         ai.nativeLibraryDir = code + "/lib/"
-                + dalvik.system.VMRuntime.getInstructionSet(primary != null ? primary : abi());
+                + NativeAbi.instructionSet(primary != null ? primary : abi());
         ai.dataDir = "/data/user/" + USER + "/" + name;
         ai.credentialProtectedDataDir = ai.dataDir;
         ai.deviceProtectedDataDir = "/data/user_de/" + USER + "/" + name;
