@@ -323,16 +323,27 @@ fn injected_input_reaches_the_app_with_android_semantics() {
     post(WM_KEYUP, 0x12, inject::key_lparam(0x38, false));
     let mut got = Vec::new();
     let mut first_delivery = None;
+    // Committed text goes to the editor's input connection (the input
+    // services), not to the window's input channel: it comes as
+    // `Event::ImeCommit` after the key events typed before it, and the key
+    // events typed after it wait until the editor took it.
     wait_for(&rx, Duration::from_secs(3), |e| {
-        if let Event::Input {
-            event,
-            delivered_ns,
-            ..
-        } = e
-            && !matches!(event, InputEvent::Focus { .. })
-        {
-            first_delivery.get_or_insert(*delivered_ns);
-            got.push(event.clone());
+        match e {
+            Event::Input {
+                event,
+                delivered_ns,
+                ..
+            } if !matches!(event, InputEvent::Focus { .. }) => {
+                first_delivery.get_or_insert(*delivered_ns);
+                got.push(event.clone());
+            }
+            Event::ImeCommit { window, id, text } if *window == w => {
+                got.push(InputEvent::Ime(
+                    andruna_compositor::input::ImeEvent::Commit { text: text.clone() },
+                ));
+                c.ime_committed(*id).unwrap();
+            }
+            _ => {}
         }
         (got.len() >= 7).then_some(())
     });
@@ -634,14 +645,22 @@ fn input_channel_carries_input_messages() {
                 reply: Reply::Finished { handled: true, .. },
                 ..
             } => finished += 1,
-            Event::Input {
-                event: InputEvent::Ime(i),
-                ..
-            } => ime = Some(i.clone()),
+            // Committed text goes to the editor's input connection, not
+            // to the window's input channel, once the keys before it are
+            // finished.
+            Event::ImeCommit { window, id, text } if *window == w => {
+                assert_eq!(finished, 2, "commit before the keys finished");
+                ime = Some(andruna_compositor::input::ImeEvent::Commit { text: text.clone() });
+                c.ime_committed(*id).unwrap();
+            }
             _ => {}
         }
         (finished >= 2 && ime.is_some()).then_some(())
     });
+    assert!(
+        app.recv(Some(Duration::from_millis(200))).is_err(),
+        "committed text on the window's input channel"
+    );
     assert_eq!(finished, 2);
     assert_eq!(
         ime,
