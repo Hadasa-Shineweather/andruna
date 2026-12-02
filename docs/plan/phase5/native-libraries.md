@@ -102,6 +102,17 @@ stage:
   EGL at 1008 ms. Install of `native.apk` (21 KB, three libraries
   extracted) 55 to 270 ms.
 
+### The native sweep after the blockers (2026-12-02)
+
+`cargo xtask app-sweep --native --stage window` on p5-bluetooth (farm
+outputs of run 46824048037): all five apps reach their first frame and
+survive. RetroArch and GLXY open their libraries through their class
+loaders; Sipdroid, KeePassDX and Port Authority do not reach theirs in the
+sweep. What it took: the `power` service (ADR 0123), the Java EGL and
+GLES bindings (graphics), the Wi-Fi classes and `wifi` service (ADR 0124),
+Bluetooth's classes without an adapter (ADR 0131) and SQLite's file locks
+(lx).
+
 ### The native sweep with the namespaces
 
 `cargo xtask app-sweep --native --stage window` (art of run 46784099889,

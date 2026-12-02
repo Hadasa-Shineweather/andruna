@@ -82,6 +82,17 @@ public class MainActivity extends Activity {
         event("wifi lock held " + lock.isHeld());
         lock.release();
         event("wifi lock released " + !lock.isHeld());
+        // Bluetooth (ADR 0131): the classes link; no adapter, as on a device
+        // without Bluetooth.
+        android.bluetooth.BluetoothManager bm =
+                getSystemService(android.bluetooth.BluetoothManager.class);
+        android.content.pm.PackageManager pkm = getPackageManager();
+        event("bluetooth default adapter " + android.bluetooth.BluetoothAdapter.getDefaultAdapter()
+                + " manager " + (bm != null) + " adapter " + (bm != null ? bm.getAdapter() : null)
+                + " feature " + pkm.hasSystemFeature(
+                        android.content.pm.PackageManager.FEATURE_BLUETOOTH)
+                + " le " + pkm.hasSystemFeature(
+                        android.content.pm.PackageManager.FEATURE_BLUETOOTH_LE));
         event("checks done");
         startActivity(new Intent(this, NativeActivity.class));
         finish();
