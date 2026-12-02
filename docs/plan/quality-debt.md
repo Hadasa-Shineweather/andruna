@@ -149,6 +149,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   runs is overwritten by the next move of its window. (ADR 0109)
 - **Letterbox input** - pointer input over the backdrop of a letterboxed
   window (ADR 0110) is not filtered out; not tested.
+- **Absent device features** (ADR 0121) - `location` reports location
+  off with no providers until Windows' location service is connected;
+  `appwidget` has no widget host; `search` indexes no searchable
+  activities; `launcherapps` keeps change listeners but never calls them;
+  wake locks of `power` do not keep Windows from sleeping.
 
 ## Tests and CI
 

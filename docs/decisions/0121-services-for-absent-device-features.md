@@ -7,9 +7,10 @@ may need renumbering at merge)
 The wide app sweep (docs/plan/phase3/app-sweep.md) found apps that end at
 start because `getSystemService` returned null for a service the system
 server does not register: `appwidget`, `location`, `search`,
-`wallpaper`, `launcherapps` and `device_policy`. Android devices do lack
-some of these features, and Android has an answer for each absence
-(no providers, location off, wallpaper not supported). Apps handle those
+`wallpaper`, `launcherapps`, `device_policy`, `power`, `thermalservice`
+and `deviceidle`. Android devices do lack some of these features, and
+Android has an answer for each absence (no providers, location off,
+wallpaper not supported). Apps handle those
 answers; they do not handle a null manager. Returning made-up data
 instead (a fake position, a widget host that shows nothing) would break
 the compatibility policy's honesty rule.
@@ -33,6 +34,20 @@ device that has the service but not the feature:
 - `device_policy`: an unmanaged device: no admins, no device or profile
   owner, no policies; `lockNow` is refused as for a caller that is not an
   admin; storage encryption is inactive (ADR 0092).
+- `power`: the PC is in use: interactive, no battery saver, no doze, no
+  low-power standby. Wake locks are accepted and kept, but do not keep
+  Windows from sleeping yet (when Windows sleeps, the apps are suspended
+  with it); recorded in docs/plan/quality-debt.md.
+- `thermalservice`: no throttling, no temperatures, no headroom forecast
+  (NaN); PowerManager needs the service to exist.
+- `deviceidle`: there is no doze or app standby, so every app is
+  answered as exempt from battery optimizations
+  (`isIgnoringBatteryOptimizations` is true).
+
+The package manager also answers `queryIntentServices`, `resolveService`
+and `queryIntentActivities` from the intent filters of the installed
+packages' manifests (Media3 finds an app's own media session service
+this way).
 Every other method of these interfaces takes Android's unsupported path
 and is counted as a missing function.
 
