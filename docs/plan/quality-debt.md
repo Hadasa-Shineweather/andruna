@@ -9,6 +9,45 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
+- **Class loader namespaces** - libnativeloader's host variant with
+  Andruna's namespaces (`nativeloader_andruna.cpp`): the class loader's
+  `uses-native-library` libraries (sonameList) are not linked, the public
+  library list is a constant (Android reads public.libraries.txt and the
+  partitions' lists), and ClassLoaderFactory still reports no namespace
+  (patch 0006 of frameworks/base), so the namespace is made on the first
+  library and is never "shared" for system class loaders. Proper: build
+  the target variant's library_namespaces against an Andruna linker
+  configuration, link the uses-native-library libraries, and let
+  ClassLoaderFactory call CreateClassLoaderNamespace. (p5-native-libs,
+  ADR 0112)
+- **Default namespace global group** - in the default namespace every
+  library the executable needs stays in the global group (Andruna's
+  earlier behavior); bionic's global group is the executable, its
+  `LD_PRELOAD` and `DF_1_GLOBAL` libraries. Application namespaces follow
+  bionic. Proper: bionic's rule in the default namespace too, after
+  checking the framework processes. (p5-native-libs, ADR 0112)
+- **libandroid coverage** - libandroid.so builds the native activity,
+  input, looper, asset, configuration and trace functions and Andruna's
+  window conversions; AChoreographer, ASurfaceControl, ASurfaceTexture,
+  AStorageManager, AObb, AThermal, APerformanceHint, ASharedMemory, AFont,
+  AActivityManager and APermissionManager are absent (an app that needs
+  one fails to load). libandroid.so needs libnativewindow.so through a
+  link-only placeholder instead of holding it. Proper: build the rest of
+  libandroid on the hwui stage's libraries (one stage with the framework's
+  natives), libnativewindow folded in as on Android. (p5-native-libs,
+  ADR 0113)
+- **Sensors** - the NDK sensor manager reports no sensors until phase 6
+  reads the PC's (the Java SensorManager is unchanged). (p5-native-libs,
+  ADR 0113)
+- **Missing public libraries** - libjnigraphics, libmediandk,
+  libvulkan, libsync and libamidi are not shipped; an app that needs one
+  fails to load with "library not found". Proper: libjnigraphics on libhwui
+  (hwui stage: AOSP's bitmap.cpp links against libhwui's ABitmap API as
+  is; collecting it means adding it to build_guest.py's HWUI_LIBRARIES,
+  which is in the sysroot stage's key and rebuilds every stage, so it waits
+  for the next change there); libmediandk on Media Foundation (phase 6). libstdc++.so needs libc++.so.1 (the guest
+  link default); bionic's needs only libc. (p5-native-libs, ADR 0112,
+  ADR 0113)
 - **Started services and activity stacks** - an app may start, stop and
   `stopSelf` only its own services in its running process, and
   `startActivities` starts only its own activities: the top one is

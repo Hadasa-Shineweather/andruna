@@ -1,0 +1,58 @@
+libnativeloader: class loader namespaces in the host variant under ANDRUNA.
+
+Andruna builds libnativeloader's host variant (no linker configuration,
+APEX layout or partition library lists). Under ANDRUNA, OpenNativeLibrary
+for a class loader other than the boot class loader, and
+CreateClassLoaderNamespace, use Andruna's class loader namespaces
+(aosp/overlay/art-gen/src/nativeloader_andruna.cpp, ADR 0112): an isolated
+linker namespace per class loader with its library path, linked to the
+default namespace with the public libraries, as the target variant creates
+for an app on the data partition. Without ANDRUNA nothing changes.
+
+--- a/libnativeloader/native_loader.cpp
++++ b/libnativeloader/native_loader.cpp
+@@ -49,6 +49,18 @@
+ 
+ namespace android {
+ 
++#if defined(ANDRUNA) && !defined(ART_TARGET_ANDROID)
++// Andruna's class loader namespaces (nativeloader_andruna.cpp).
++namespace andruna {
++void* OpenClassLoaderLibrary(JNIEnv* env, int32_t target_sdk_version, const char* path,
++                             jobject class_loader, jstring library_path_j,
++                             bool* needs_native_bridge, char** error_msg);
++jstring CreateClassLoaderNamespace(JNIEnv* env, int32_t target_sdk_version, jobject class_loader,
++                                   bool is_shared, jstring library_path_j,
++                                   jstring permitted_path_j);
++}  // namespace andruna
++#endif
++
+ namespace {
+ 
+ #if defined(ART_TARGET_ANDROID)
+@@ -262,6 +274,11 @@
+     return env->NewStringUTF(ns.error().message().c_str());
+   }
+ 
++#elif defined(ANDRUNA)
++  // Andruna: class loader namespaces on Andruna's linker (ADR 0112).
++  UNUSED(dex_path_j, uses_library_list_j);
++  return andruna::CreateClassLoaderNamespace(env, target_sdk_version, class_loader, is_shared,
++                                             library_path_j, permitted_path_j);
+ #else
+   UNUSED(env,
+          target_sdk_version,
+@@ -468,6 +485,13 @@
+   return handle.value();
+ 
+ #else   // !ART_TARGET_ANDROID
++#if defined(ANDRUNA)
++  // Andruna: class loader namespaces on Andruna's linker (ADR 0112).
++  if (class_loader != nullptr) {
++    return andruna::OpenClassLoaderLibrary(env, target_sdk_version, path, class_loader,
++                                           library_path_j, needs_native_bridge, error_msg);
++  }
++#endif
+   UNUSED(env, target_sdk_version, class_loader, caller_location);
+ 
+   // Do some best effort to emulate library-path support. It will not

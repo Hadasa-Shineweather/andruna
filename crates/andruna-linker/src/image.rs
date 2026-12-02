@@ -47,6 +47,12 @@ pub trait SegmentSource {
     fn lx_fd(&self) -> Option<i32> {
         None
     }
+
+    /// Where offset 0 of the object is in the file of [`Self::lx_fd`]
+    /// (an archive entry's data offset, page aligned).
+    fn file_offset(&self) -> u64 {
+        0
+    }
 }
 
 /// A mapped object image.
@@ -158,7 +164,7 @@ impl Image {
                     PROT_READ | PROT_WRITE,
                     MAP_PRIVATE | MAP_FIXED,
                     fd,
-                    page_down(p.p_offset) as i64,
+                    (src.file_offset() + page_down(p.p_offset)) as i64,
                 ) {
                     Ok(_) => {
                         let tail = self.bias + p.p_vaddr + p.p_filesz;

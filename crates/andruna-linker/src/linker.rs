@@ -28,9 +28,18 @@ use crate::bridge::Bridge;
 use crate::elf::*;
 use crate::error::{Error, Result};
 use crate::image::{HostFile, Image, PAGE, SegmentSource};
+use crate::namespace::{self, Link, Namespace, NsId};
 use crate::object::*;
 use crate::reloc::{decode_aps2, decode_relr};
 use crate::tls::{self, BuiltinLayout};
+
+/// How a library name resolved in a namespace.
+enum Found {
+    /// An object already loaded (in that namespace or a linked one).
+    Loaded(ObjectId),
+    /// A file to map into namespace `.0`.
+    New(NsId, Origin),
+}
 
 /// A guest function called with `(argc, argv, envp)`: initializers.
 pub type InitFn = gty!(fn(i32, *const *const u8, *const *const u8));
@@ -132,6 +141,8 @@ pub struct Linker {
     /// The initial process stack block (argc, argv, envp, auxv) when the
     /// linker starts a program; the bridge reads it.
     pub startup: Option<crate::process::Startup>,
+    /// Linker namespaces; [`namespace::DEFAULT`] first.
+    namespaces: Vec<Namespace>,
 }
 
 /// What `load` produced: the root and the objects to initialize, in order.
@@ -159,6 +170,10 @@ impl Linker {
             hwcap: 0,
             hwcap2: 0,
             startup: None,
+            namespaces: vec![Namespace {
+                name: "default".into(),
+                ..Namespace::default()
+            }],
         }
     }
 
@@ -230,17 +245,224 @@ impl Linker {
     // Loading
     // ---------------------------------------------------------------
 
-    /// Finds the file for `name`, requested by `by`.
+    // ---------------------------------------------------------------
+    // Namespaces (see crate::namespace)
+    // ---------------------------------------------------------------
+
+    /// The namespace of a loaded object.
+    pub fn ns_of(&self, id: ObjectId) -> NsId {
+        self.get(id).map_or(namespace::DEFAULT, |o| o.ns)
+    }
+
+    pub fn namespace(&self, ns: NsId) -> Option<&Namespace> {
+        self.namespaces.get(ns)
+    }
+
+    /// `android_create_namespace`: a namespace with its own library paths,
+    /// child of `parent`.
+    pub fn create_namespace(
+        &mut self,
+        name: &str,
+        ld_library_path: &str,
+        default_library_path: &str,
+        ty: u64,
+        permitted_paths: &str,
+        parent: NsId,
+    ) -> Result<NsId> {
+        let p = self
+            .namespaces
+            .get(parent)
+            .ok_or_else(|| Error::new("android_create_namespace: unknown parent namespace"))?
+            .clone();
+        let mut ns = Namespace {
+            name: name.to_string(),
+            isolated: ty & namespace::ty::ISOLATED != 0,
+            exempt_list: ty & namespace::ty::EXEMPT_LIST_ENABLED != 0,
+            ld_library_paths: namespace::split_paths(ld_library_path),
+            default_library_paths: namespace::split_paths(default_library_path),
+            permitted_paths: namespace::split_paths(permitted_paths),
+            ..Namespace::default()
+        };
+        // The parent's shared group: the executable and its RTLD_GLOBAL
+        // (or DF_1_GLOBAL) libraries.
+        let shared_group: Vec<ObjectId> = self
+            .objects()
+            .filter(|o| self.visible_in(parent, o.id))
+            .filter(|o| o.is_main || o.dlopen_global || o.dynamic.flags_1 & DF_1_GLOBAL != 0)
+            .map(|o| o.id)
+            .collect();
+        if ty & namespace::ty::SHARED != 0 {
+            // A shared namespace starts as a copy of its parent.
+            ns.ld_library_paths
+                .extend(p.ld_library_paths.iter().cloned());
+            ns.default_library_paths
+                .extend(p.default_library_paths.iter().cloned());
+            ns.permitted_paths.extend(p.permitted_paths.iter().cloned());
+            if parent == namespace::DEFAULT {
+                let d = |v: &[PathBuf]| {
+                    v.iter()
+                        .map(|d| d.display().to_string())
+                        .collect::<Vec<_>>()
+                };
+                ns.ld_library_paths.extend(d(&self.config.ld_library_path));
+                ns.default_library_paths.extend(d(&self.config.search));
+            }
+            ns.links = p.links.clone();
+            ns.shared = self
+                .objects()
+                .filter(|o| self.visible_in(parent, o.id))
+                .map(|o| o.id)
+                .collect();
+        } else {
+            ns.shared = shared_group.clone();
+        }
+        ns.global = shared_group;
+        self.namespaces.push(ns);
+        Ok(self.namespaces.len() - 1)
+    }
+
+    /// `android_link_namespaces` (`libs`: `None` shares every library).
+    pub fn link_namespaces(&mut self, from: NsId, to: NsId, libs: Option<&str>) -> Result<()> {
+        if from >= self.namespaces.len() || to >= self.namespaces.len() {
+            return Err(Error::new("error linking namespaces: unknown namespace"));
+        }
+        let libs = match libs {
+            None => None,
+            Some(s) => {
+                let set: std::collections::BTreeSet<String> = s
+                    .split(':')
+                    .filter(|x| !x.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                if set.is_empty() {
+                    return Err(Error::new(format!(
+                        "error linking namespaces \"{}\"->\"{}\": the list of shared libraries is empty.",
+                        self.namespaces[from].name, self.namespaces[to].name
+                    )));
+                }
+                Some(set)
+            }
+        };
+        self.namespaces[from].links.push(Link { target: to, libs });
+        Ok(())
+    }
+
+    /// Whether object `id` is loaded in namespace `ns`.
+    fn visible_in(&self, ns: NsId, id: ObjectId) -> bool {
+        self.get(id).is_some_and(|o| o.ns == ns)
+            || self
+                .namespaces
+                .get(ns)
+                .is_some_and(|n| n.shared.contains(&id))
+    }
+
+    /// An object loaded in `ns` under `name` (a name, soname or path).
+    pub fn find_loaded(&self, ns: NsId, name: &str) -> Option<ObjectId> {
+        let by_name =
+            |o: &&Object| o.name == name || o.soname.as_deref() == Some(name) || o.path == name;
+        // Objects of the namespace first (an application's library shadows
+        // a shared one of the same name), then the shared ones.
+        self.objects()
+            .filter(|o| o.ns == ns)
+            .find(by_name)
+            .or_else(|| {
+                self.namespaces
+                    .get(ns)?
+                    .shared
+                    .iter()
+                    .filter_map(|&i| self.get(i))
+                    .find(by_name)
+            })
+            .map(|o| o.id)
+    }
+
+    /// Resolves `name` in `ns` (see crate::namespace for the order).
+    fn resolve_library(
+        &self,
+        ns: NsId,
+        name: &str,
+        by: Option<ObjectId>,
+        links: bool,
+    ) -> Result<Found> {
+        if let Some(id) = self.find_loaded(ns, name) {
+            return Ok(Found::Loaded(id));
+        }
+        let n = &self.namespaces[ns];
+        let is_path = name.contains('/') || Path::new(name).is_absolute();
+        let inaccessible = is_path && !n.is_accessible(name);
+        let mut err = if inaccessible {
+            Error::new(format!(
+                "library \"{name}\" needed or dlopened by \"{}\" is not accessible for the namespace \"{}\"",
+                by.and_then(|b| self.get(b))
+                    .map_or("(unknown)", |o| o.path.as_str()),
+                n.name
+            ))
+        } else {
+            match self.locate_in(ns, name, by) {
+                Ok(origin) => return Ok(Found::New(ns, origin)),
+                Err(e) => e,
+            }
+        };
+        // A name is looked up in linked namespaces; a path only when this
+        // namespace may not open it, by its file name (a public library
+        // named by its system path).
+        if links && (!is_path || inaccessible) {
+            let key = namespace::base_name(name);
+            for l in &n.links {
+                if l.allows(name)
+                    && let Ok(f) = self.resolve_library(l.target, key, None, false)
+                {
+                    return Ok(f);
+                }
+            }
+            if n.exempt_list
+                && namespace::EXEMPT_LIBS.contains(&key)
+                && let Ok(f) = self.resolve_library(namespace::DEFAULT, key, None, false)
+            {
+                return Ok(f);
+            }
+        }
+        if ns != namespace::DEFAULT && !inaccessible {
+            err = Error::new(format!("{err} in namespace \"{}\"", n.name));
+        }
+        Err(err)
+    }
+
+    /// Finds the file for `name` in `ns`, requested by `by`.
+    fn locate_in(&self, ns: NsId, name: &str, by: Option<ObjectId>) -> Result<Origin> {
+        if ns == namespace::DEFAULT {
+            return self.locate(name, by);
+        }
+        if name.contains('/') || Path::new(name).is_absolute() {
+            return origin_of(name).ok_or_else(|| Error::not_found(name));
+        }
+        let n = &self.namespaces[ns];
+        // DT_RUNPATH of the object that needs the library, when it is in
+        // this namespace (not of a caller that names another namespace).
+        let runpath: Vec<String> = by
+            .map(|b| self.obj(b))
+            .filter(|o| o.ns == ns)
+            .map(|o| o.runpath.clone())
+            .unwrap_or_default();
+        for d in n
+            .ld_library_paths
+            .iter()
+            .chain(runpath.iter())
+            .chain(n.default_library_paths.iter())
+        {
+            let p = format!("{}/{name}", d.trim_end_matches(['/', '\\']));
+            if let Some(o) = origin_of(&p) {
+                return Ok(o);
+            }
+        }
+        Err(Error::not_found(name))
+    }
+
+    /// Finds the file for `name` in the default namespace, requested by
+    /// `by`.
     fn locate(&self, name: &str, by: Option<ObjectId>) -> Result<Origin> {
         if name.contains('/') || Path::new(name).is_absolute() {
-            let p = Path::new(name);
-            if p.is_file() {
-                return Ok(Origin::Host(p.to_path_buf()));
-            }
-            if name.starts_with('/') && crate::guestfs::exists(name) {
-                return Ok(Origin::Guest(name.to_string()));
-            }
-            return Err(Error::not_found(name));
+            return origin_of(name).ok_or_else(|| Error::not_found(name));
         }
         let runpath: Vec<PathBuf> = by
             .map(|b| self.obj(b).runpath.iter().map(PathBuf::from).collect())
@@ -256,6 +478,13 @@ impl Linker {
             if p.is_file() {
                 return Ok(Origin::Host(p));
             }
+            if let Some(o) = p
+                .to_str()
+                .filter(|s| s.contains(crate::archive::SEPARATOR))
+                .and_then(origin_of)
+            {
+                return Ok(o);
+            }
         }
         Err(Error::not_found(name))
     }
@@ -264,11 +493,10 @@ impl Linker {
     fn map_object(&mut self, name: &str, origin: Origin) -> Result<ObjectId> {
         let (path, mut file): (String, Box<dyn SegmentSource>) = match &origin {
             Origin::Host(p) => {
-                let f = std::fs::File::open(p)
-                    .map_err(|e| Error::new(format!("cannot open \"{}\": {e}", p.display())))?;
-                (p.display().to_string(), Box::new(HostFile { file: f }))
+                let s = p.display().to_string();
+                (s.clone(), open_source(&s, true)?)
             }
-            Origin::Guest(p) => (p.clone(), Box::new(crate::guestfs::GuestFile::open(p)?)),
+            Origin::Guest(p) => (p.clone(), open_source(p, false)?),
             Origin::Memory => return Err(Error::new("map_object: memory objects use map_bytes")),
         };
         let head = read_head(&mut *file, name)?;
@@ -356,6 +584,8 @@ impl Linker {
             tls: None,
             is_main: false,
             global: false,
+            dlopen_global: false,
+            ns: namespace::DEFAULT,
             nodelete: false,
             refcount: 0,
             linked: false,
@@ -459,26 +689,46 @@ impl Linker {
     /// root and the initializer order; the caller runs [`Self::init_fns`]
     /// without holding the linker lock.
     pub fn load(&mut self, name: &str, by: Option<ObjectId>, flags: i32) -> Result<Loaded> {
+        let ns = by.map_or(namespace::DEFAULT, |b| self.ns_of(b));
+        self.load_in(ns, name, by, flags)
+    }
+
+    /// [`Self::load`] in namespace `ns` (`android_dlopen_ext` with
+    /// `ANDROID_DLEXT_USE_NAMESPACE`).
+    pub fn load_in(
+        &mut self,
+        ns: NsId,
+        name: &str,
+        by: Option<ObjectId>,
+        flags: i32,
+    ) -> Result<Loaded> {
         let t0 = Instant::now();
-        if let Some(id) = self.find_by_name(name) {
-            self.obj_mut(id).refcount += 1;
-            if flags & rtld::GLOBAL != 0 {
-                self.make_global(id);
-            }
-            if flags & rtld::NODELETE != 0 {
-                self.obj_mut(id).nodelete = true;
-            }
-            return Ok(Loaded {
-                root: id,
-                init_order: vec![],
-            });
+        if ns >= self.namespaces.len() {
+            return Err(Error::new("unknown linker namespace"));
         }
-        if flags & rtld::NOLOAD != 0 {
-            return Err(Error::not_found(name));
-        }
+        let origin = match self.resolve_library(ns, name, by, true) {
+            Ok(Found::Loaded(id)) => {
+                self.obj_mut(id).refcount += 1;
+                if flags & rtld::GLOBAL != 0 {
+                    self.make_global(id, ns, true);
+                }
+                if flags & rtld::NODELETE != 0 {
+                    self.obj_mut(id).nodelete = true;
+                }
+                return Ok(Loaded {
+                    root: id,
+                    init_order: vec![],
+                });
+            }
+            Ok(Found::New(..)) if flags & rtld::NOLOAD != 0 => {
+                return Err(Error::not_found(name));
+            }
+            Ok(Found::New(tns, origin)) => (tns, origin),
+            Err(e) => return Err(e),
+        };
         let first_new = self.objects.len();
         let is_main = self.objects().next().is_none();
-        let r = self.load_tree(name, by, is_main, flags);
+        let r = self.load_tree(name, origin, is_main, flags);
         let new: Vec<ObjectId> = (first_new..self.objects.len())
             .filter(|&i| self.get(i).is_some())
             .collect();
@@ -501,24 +751,35 @@ impl Linker {
         }
     }
 
-    fn make_global(&mut self, root: ObjectId) {
+    /// Adds `root`'s local group to the global group of `ns` (`dlopen`:
+    /// opened with `RTLD_GLOBAL`, shared with namespaces created later).
+    fn make_global(&mut self, root: ObjectId, ns: NsId, dlopen: bool) {
         for id in self.local_group(root) {
-            if !self.obj(id).global {
-                self.obj_mut(id).global = true;
-                self.global.push(id);
+            if dlopen {
+                self.obj_mut(id).dlopen_global = true;
+            }
+            if ns == namespace::DEFAULT {
+                if !self.obj(id).global {
+                    self.obj_mut(id).global = true;
+                    self.global.push(id);
+                }
+            } else if !self.namespaces[ns].global.contains(&id) {
+                self.namespaces[ns].global.push(id);
             }
         }
     }
 
-    /// Breadth-first mapping of `name` and its dependencies.
+    /// Breadth-first mapping of `name` (found at `origin`, in namespace
+    /// `origin.0`) and its dependencies, each resolved in the namespace of
+    /// the object that needs it.
     fn load_tree(
         &mut self,
         name: &str,
-        by: Option<ObjectId>,
+        origin: (NsId, Origin),
         is_main: bool,
         flags: i32,
     ) -> Result<ObjectId> {
-        let origin = self.locate(name, by)?;
+        let (ns, origin) = origin;
         let short = Path::new(name)
             .file_name()
             .map(|f| f.to_string_lossy().into_owned())
@@ -529,20 +790,24 @@ impl Linker {
             o.is_main = is_main;
             o.refcount = 1;
             o.nodelete |= flags & rtld::NODELETE != 0;
+            o.ns = ns;
         }
         let mut queue = VecDeque::from([root]);
         while let Some(id) = queue.pop_front() {
             let needed = self.obj(id).needed.clone();
+            let dns = self.obj(id).ns;
             let mut deps = Vec::with_capacity(needed.len());
             for n in needed.iter().filter(|n| *n != crate::host::HOST_LIBRARY) {
-                let dep = match self.find_by_name(n) {
-                    Some(d) => d,
-                    None => {
-                        let origin = self.locate(n, Some(id)).map_err(|e| {
-                            Error::new(format!("{e} needed by \"{}\"", self.obj(id).name))
-                        })?;
+                let found = self
+                    .resolve_library(dns, n, Some(id), true)
+                    .map_err(|e| Error::new(format!("{e} needed by \"{}\"", self.obj(id).name)))?;
+                let dep = match found {
+                    Found::Loaded(d) => d,
+                    Found::New(tns, origin) => {
                         let d = self.map_object(n, origin)?;
-                        self.obj_mut(d).group_root = root;
+                        let o = self.obj_mut(d);
+                        o.group_root = root;
+                        o.ns = tns;
                         queue.push_back(d);
                         d
                     }
@@ -554,7 +819,7 @@ impl Linker {
         }
         self.obj_mut(root).group_root = root;
         if is_main || flags & rtld::GLOBAL != 0 {
-            self.make_global(root);
+            self.make_global(root, ns, !is_main);
         }
         Ok(root)
     }
@@ -719,7 +984,7 @@ impl Linker {
         if o.dynamic.symbolic {
             v.push(id);
         }
-        v.extend(self.global.iter().copied());
+        v.extend(self.global_scope_of(o.ns));
         for g in self.local_group(o.group_root) {
             if !v.contains(&g) {
                 v.push(g);
@@ -810,6 +1075,17 @@ impl Linker {
 
     pub fn global_scope(&self) -> Vec<ObjectId> {
         self.global.clone()
+    }
+
+    /// The global group of namespace `ns`.
+    pub fn global_scope_of(&self, ns: NsId) -> Vec<ObjectId> {
+        if ns == namespace::DEFAULT {
+            return self.global.clone();
+        }
+        self.namespaces
+            .get(ns)
+            .map(|n| n.global.clone())
+            .unwrap_or_default()
     }
 
     pub fn host_symbol(&self, name: &str) -> Option<u64> {
@@ -1240,6 +1516,10 @@ impl Linker {
         }
         if let Some(mut o) = self.objects[id].take() {
             self.global.retain(|&g| g != id);
+            for n in &mut self.namespaces {
+                n.global.retain(|&g| g != id);
+                n.shared.retain(|&g| g != id);
+            }
             self.tlsdesc_args.remove(&id);
             crate::unwind::unregister(&o);
             o.image.unmap();
@@ -1371,6 +1651,98 @@ fn read_fn_array(o: &Object, a: u64, sz: u64) -> Result<Vec<u64>> {
 }
 
 /// Reads the start of a file: at least the header and the program headers.
+/// Where the file at `path` is (a Windows path, a guest path, or an entry
+/// of an archive on either, `archive!/entry`); `None` when there is no
+/// such file. An archive entry that exists is returned even when it cannot
+/// be mapped (compressed, not page aligned): mapping reports why.
+fn origin_of(path: &str) -> Option<Origin> {
+    if let Some((zip, entry)) = crate::archive::split(path) {
+        let host = Path::new(zip).is_file();
+        let guest = zip.starts_with('/') && crate::guestfs::exists(zip);
+        if !host && !guest {
+            return None;
+        }
+        let mut src = open_file(zip, host).ok()?;
+        let size = src.size().ok()?;
+        return match crate::archive::find(&mut *src, size, entry, path) {
+            Ok(None) => None,
+            _ if host => Some(Origin::Host(PathBuf::from(path))),
+            _ => Some(Origin::Guest(path.to_string())),
+        };
+    }
+    if Path::new(path).is_file() {
+        return Some(Origin::Host(PathBuf::from(path)));
+    }
+    if path.starts_with('/') && crate::guestfs::exists(path) {
+        return Some(Origin::Guest(path.to_string()));
+    }
+    None
+}
+
+/// A file to read objects from, with its size.
+trait SizedSource: SegmentSource {
+    fn size(&self) -> Result<u64>;
+}
+
+impl SizedSource for HostFile {
+    fn size(&self) -> Result<u64> {
+        self.file
+            .metadata()
+            .map(|m| m.len())
+            .map_err(|e| Error::new(format!("cannot read the file size: {e}")))
+    }
+}
+
+impl SizedSource for crate::guestfs::GuestFile {
+    fn size(&self) -> Result<u64> {
+        crate::guestfs::GuestFile::size(self)
+    }
+}
+
+fn open_file(path: &str, host: bool) -> Result<Box<dyn SizedSource>> {
+    if host {
+        let f = std::fs::File::open(path)
+            .map_err(|e| Error::new(format!("cannot open \"{path}\": {e}")))?;
+        Ok(Box::new(HostFile { file: f }))
+    } else {
+        Ok(Box::new(crate::guestfs::GuestFile::open(path)?))
+    }
+}
+
+/// Opens an object's file: the file itself, or its entry in an archive.
+fn open_source(path: &str, host: bool) -> Result<Box<dyn SegmentSource>> {
+    let Some((zip, entry)) = crate::archive::split(path) else {
+        let f = open_file(path, host)?;
+        return Ok(Box::new(Unsized(f)));
+    };
+    let mut src = open_file(zip, host)?;
+    let size = src.size()?;
+    let e = crate::archive::find(&mut *src, size, entry, path)?
+        .ok_or_else(|| Error::not_found(path))?;
+    Ok(Box::new(crate::archive::EntrySource {
+        inner: Box::new(Unsized(src)),
+        entry: e,
+    }))
+}
+
+/// A [`SizedSource`] used as a plain [`SegmentSource`].
+struct Unsized(Box<dyn SizedSource>);
+
+impl SegmentSource for Unsized {
+    unsafe fn copy_to(&mut self, off: u64, len: u64, dst: *mut u8) -> Result<()> {
+        // SAFETY: forwarded caller contract.
+        unsafe { self.0.copy_to(off, len, dst) }
+    }
+
+    fn lx_fd(&self) -> Option<i32> {
+        self.0.lx_fd()
+    }
+
+    fn file_offset(&self) -> u64 {
+        self.0.file_offset()
+    }
+}
+
 fn read_head(src: &mut dyn SegmentSource, name: &str) -> Result<Vec<u8>> {
     let mut head = vec![0u8; 64];
     // SAFETY: `head` is writable for 64 bytes.

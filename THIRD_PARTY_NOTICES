@@ -48,7 +48,7 @@ libdl.so, ld-android.so), libc++.so, liblog.so, libbase.so,
 libnativehelper.so, libsigchain.so, libart.so, dalvikvm, dex2oat,
 libicuuc.so, libicui18n.so, libicu.so, libicu_jni.so, libexpat.so,
 libandroidio.so, libjavacore.so, libopenjdkjvm.so, libopenjdk.so,
-libjavacrypto.so, libcrypto.so, libssl.so, the boot class path jars
+libjavacrypto.so, libcrypto.so, libssl.so, libz.so, libstdc++.so, the boot class path jars
 core-oj.jar, core-libart.jar, core-icu4j.jar, conscrypt.jar, okhttp.jar and
 bouncycastle.jar, ICU's data file and the time zone data (tzdata\). Each
 license file named is in the fetched project (third_party/aosp/<path>);
@@ -205,7 +205,7 @@ they ship.
 - libutils (RefBase, String8, Looper, Threads), libvndksupport -
   platform/system/core - Apache-2.0 - libutils/NOTICE, file headers
 - Android framework (framework.jar, framework-location.jar,
-  framework-telecom.jar, framework-res.apk; libandroidfw.so,
+  framework-telecom.jar, framework-res.apk; libandroidfw.so, libandroid.so,
   libandroid_runtime.so) - platform/frameworks/base - Apache-2.0 - NOTICE.
   Compiled into framework.jar with it (aosp/framework/sources.toml, Soong's
   static libraries): platform/frameworks/libs/modules-utils (Apache-2.0),

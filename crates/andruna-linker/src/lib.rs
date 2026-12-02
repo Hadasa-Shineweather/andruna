@@ -51,6 +51,7 @@ macro_rules! gfn {
     };
 }
 
+pub mod archive;
 pub mod bridge;
 pub mod debug;
 pub mod dl;
@@ -62,6 +63,7 @@ pub mod icu;
 pub mod image;
 pub mod linker;
 pub mod logd;
+pub mod namespace;
 pub mod object;
 pub mod process;
 pub mod profile;

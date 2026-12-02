@@ -177,3 +177,113 @@ fn link_only_other_architecture() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// A zip archive with the given entries, stored, each one's data page
+/// aligned (as an APK with `extractNativeLibs="false"`).
+fn stored_zip(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let mut z = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let off = z.len();
+        let pad = (4096 - (off + 30 + name.len()) % 4096) % 4096;
+        let mut crc = 0xffff_ffffu32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        let crc = !crc;
+        let len = data.len() as u32;
+        z.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        z.extend_from_slice(&[10, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        z.extend_from_slice(&crc.to_le_bytes());
+        z.extend_from_slice(&len.to_le_bytes());
+        z.extend_from_slice(&len.to_le_bytes());
+        z.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        z.extend_from_slice(&(pad as u16).to_le_bytes());
+        z.extend_from_slice(name.as_bytes());
+        z.extend(std::iter::repeat_n(0u8, pad));
+        z.extend_from_slice(data);
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&[10, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&len.to_le_bytes());
+        central.extend_from_slice(&len.to_le_bytes());
+        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        central.extend_from_slice(&[0; 12]);
+        central.extend_from_slice(&(off as u32).to_le_bytes());
+        central.extend_from_slice(name.as_bytes());
+    }
+    let cd = z.len();
+    z.extend_from_slice(&central);
+    z.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    z.extend_from_slice(&[0, 0, 0, 0]);
+    z.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    z.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    z.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    z.extend_from_slice(&(cd as u32).to_le_bytes());
+    z.extend_from_slice(&[0, 0]);
+    z
+}
+
+/// Linker namespaces (ADR 0112): the same library name in two namespaces,
+/// dependencies from the namespace's own directory, isolation from the
+/// default namespace's libraries except those shared through a link, the
+/// namespace's global group, `dlopen` in the caller's namespace and a
+/// library path inside an archive.
+#[test]
+fn namespaces_on_bionic() {
+    let Some(exe) = object(arch(), "namespace_test") else {
+        return;
+    };
+    let built = exe.parent().unwrap().to_path_buf();
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("namespaces");
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (a, b) = (tmp.join("a"), tmp.join("b"));
+    for d in [&a, &b] {
+        std::fs::create_dir_all(d).unwrap();
+        std::fs::copy(built.join("libnsdep.so"), d.join("libnsdep.so")).unwrap();
+    }
+    std::fs::copy(built.join("libnsone.so"), a.join("libnsdup.so")).unwrap();
+    std::fs::copy(built.join("libnstwo.so"), b.join("libnsdup.so")).unwrap();
+    let zip = tmp.join("app.apk");
+    std::fs::write(
+        &zip,
+        stored_zip(&[
+            (
+                "lib/libnsdup.so",
+                std::fs::read(built.join("libnsone.so")).unwrap(),
+            ),
+            (
+                "lib/libnsdep.so",
+                std::fs::read(built.join("libnsdep.so")).unwrap(),
+            ),
+        ]),
+    )
+    .unwrap();
+    let g = guest_dir(arch());
+    let out = Command::new(env!("CARGO_BIN_EXE_andruna-elf"))
+        .arg("run")
+        .arg(&exe)
+        .arg(&a)
+        .arg(&b)
+        .arg(&zip)
+        .arg(built.join("libltdep.so"))
+        .env("ANDRUNA_LIB_PATH", lib_dirs(&g))
+        .output()
+        .expect("spawn andruna-elf");
+    let (code, so, se) = (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        code == 0 && so.contains("namespace_test passed"),
+        "exit {code}\nstdout:\n{so}\nstderr:\n{se}"
+    );
+}

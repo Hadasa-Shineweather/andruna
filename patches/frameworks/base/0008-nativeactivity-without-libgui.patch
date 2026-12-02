@@ -1,0 +1,42 @@
+NativeActivity: the native window without libgui's headers.
+
+Under ANDRUNA, android_app_NativeActivity.cpp does not include libgui's
+Surface.h, android_view_Surface.h or InputTransport.h: it uses only
+ANativeWindow, which Andruna's view natives give it through
+android_view_Surface_getNativeWindow (aosp/guest/jni/native_activity_surface.cpp,
+ADR 0113), and the framework's natives are built without libgui. Without
+ANDRUNA nothing changes.
+
+--- a/core/jni/android_app_NativeActivity.cpp
++++ b/core/jni/android_app_NativeActivity.cpp
+@@ -25,11 +25,19 @@
+ 
+ #include <android_runtime/android_app_NativeActivity.h>
+ #include <android_runtime/android_util_AssetManager.h>
++#if defined(ANDRUNA)
++// Andruna: the window comes from Andruna's view natives
++// (aosp/guest/jni/native_activity_surface.cpp); libgui is not part of the
++// framework's natives, and only ANativeWindow is used here.
++#include <android_runtime/AndroidRuntime.h>
++#include <utils/StrongPointer.h>
++#else
+ #include <android_runtime/android_view_Surface.h>
+ #include <android_runtime/AndroidRuntime.h>
+ #include <input/InputTransport.h>
+ 
+ #include <gui/Surface.h>
++#endif
+ 
+ #include <system/window.h>
+ 
+@@ -54,6 +62,10 @@
+ namespace android
+ {
+ 
++#if defined(ANDRUNA)
++sp<ANativeWindow> android_view_Surface_getNativeWindow(JNIEnv* env, jobject surfaceObj);
++#endif
++
+ static const bool kLogTrace = false;
+ 
+ static struct {

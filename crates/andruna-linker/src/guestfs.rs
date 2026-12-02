@@ -27,6 +27,13 @@ impl GuestFile {
             .map_err(|e| Error::new(format!("cannot open \"{path}\": errno {}", e.0)))?;
         Ok(Self { fd })
     }
+
+    /// The file's size in bytes.
+    pub fn size(&self) -> Result<u64> {
+        andruna_lx::fs::fstat(self.fd)
+            .map(|s| s.size.max(0) as u64)
+            .map_err(|e| Error::new(format!("cannot read the file size: errno {}", e.0)))
+    }
 }
 
 impl Drop for GuestFile {
