@@ -19,7 +19,7 @@
 //! written into the test's root as the candidate.
 //!
 //! Needs everything `tests/headless.rs` needs, the hwui stage's outputs
-//! with libandruna_view.so and libandroid.so, the guest GLES libraries and
+//! with libandruna_view.so (libandroid.so is the framework stage's), the guest GLES libraries and
 //! ANGLE (`ANDRUNA_ANGLE_DIR`, default `out/angle/x64/bin`). Missing pieces
 //! skip the test unless `ANDRUNA_REQUIRE_FRAMEWORK=1`. `ANDRUNA_GLES_DEVICE=warp`
 //! selects WARP (CI).
@@ -107,7 +107,6 @@ fn stage_graphics(system: &Path, app_exe: &Path) -> Result<(), String> {
         "libnativedisplay.so",
         "libandruna_overlay.so",
         "libandruna_view.so",
-        "libandroid.so",
     ] {
         if !hwui.join(f).is_file() {
             return Err(format!(

@@ -27,6 +27,10 @@ use crate::util::{Context, Error, Result};
 /// The apps file, relative to the repository root.
 pub const APPS_FILE: &str = "tests/app-sweep/apps.toml";
 
+/// The native section's apps file (`--native`, ADR 0112): apps that ship
+/// native libraries.
+pub const NATIVE_APPS_FILE: &str = "tests/app-sweep/native-apps.toml";
+
 /// Licenses accepted for sweep apps: OSI-approved, as SPDX identifiers.
 pub const OSI_LICENSES: &[&str] = &[
     "Apache-2.0",
@@ -79,6 +83,13 @@ pub struct App {
     pub anti_features: Vec<String>,
     pub patterns: Vec<String>,
     pub why: String,
+    /// The native section: the app's x86_64 libraries (file names); the
+    /// report shows which of them its class loader opened in the run.
+    #[serde(default)]
+    pub native_libs: Vec<String>,
+    /// The native section: the app's launcher activity is a NativeActivity.
+    #[serde(default)]
+    pub native_activity: bool,
 }
 
 impl Manifest {
@@ -277,6 +288,76 @@ pub struct AppResult {
     /// The app's lines of sysd's log, relative to the output directory.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
+    /// The native section (`--native`): what happened to the app's native
+    /// libraries.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native: Option<NativeResult>,
+}
+
+/// The native libraries of one app (`--native`).
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct NativeResult {
+    /// The ABI sysd selected at install (`x86_64`, or `arm64-v8a` recorded
+    /// for translation).
+    pub abi: String,
+    /// The libraries apps.toml expects the class loader to open.
+    pub expected: Vec<String>,
+    /// The libraries the class loader opened (libnativeloader's
+    /// `Load <path> using class loader ns: ok`).
+    pub loaded: Vec<String>,
+    /// Failed loads: libnativeloader's errors and UnsatisfiedLinkError.
+    pub errors: Vec<String>,
+    pub native_activity: bool,
+}
+
+impl NativeResult {
+    /// Reads the app's output lines.
+    pub fn from_output(app: &App, abi: &str, out: &[&str]) -> Self {
+        let mut n = Self {
+            abi: abi.to_string(),
+            expected: app.native_libs.clone(),
+            native_activity: app.native_activity,
+            ..Self::default()
+        };
+        for l in out {
+            if l.contains("nativeloader")
+                && let Some(i) = l.find("Load ")
+            {
+                let rest = &l[i + 5..];
+                let path = rest.split(" using ").next().unwrap_or("");
+                let file = path.rsplit('/').next().unwrap_or(path).to_string();
+                if rest.trim_end().ends_with(": ok") {
+                    if !n.loaded.contains(&file) {
+                        n.loaded.push(file);
+                    }
+                } else if let Some((_, e)) = rest.split_once(": ") {
+                    let e = format!("{file}: {}", e.trim_end());
+                    if !n.errors.contains(&e) {
+                        n.errors.push(e);
+                    }
+                }
+            } else if let Some(i) = l.find("java.lang.UnsatisfiedLinkError")
+                // A library that did not load, not a native method that is
+                // not registered ("No implementation found for ...").
+                && (l.contains("dlopen failed") || l.contains("couldn't find"))
+            {
+                let e = l[i..].trim().to_string();
+                if !n.errors.contains(&e) {
+                    n.errors.push(e);
+                }
+            }
+        }
+        n
+    }
+
+    /// The expected libraries the class loader did not open.
+    pub fn missing(&self) -> Vec<&str> {
+        self.expected
+            .iter()
+            .filter(|e| !self.loaded.contains(e))
+            .map(String::as_str)
+            .collect()
+    }
 }
 
 impl AppResult {
@@ -295,6 +376,7 @@ impl AppResult {
             issues: vec![],
             first_failure: None,
             log: None,
+            native: None,
         }
     }
 
@@ -489,6 +571,42 @@ impl Report {
                     apps.len(),
                     md(k),
                     md(&apps.join(", "))
+                );
+            }
+        }
+        let native: Vec<(&AppResult, &NativeResult)> = self
+            .apps
+            .iter()
+            .filter_map(|a| a.native.as_ref().map(|n| (a, n)))
+            .collect();
+        if !native.is_empty() {
+            s.push_str(
+                "\n## Native libraries\n\n| App | ABI | Opened by the class loader | Not opened | Errors |\n|---|---|---|---|---|\n",
+            );
+            for (a, n) in native {
+                let list = |v: Vec<&str>| {
+                    if v.is_empty() {
+                        "-".to_string()
+                    } else {
+                        v.join(", ")
+                    }
+                };
+                let _ = writeln!(
+                    s,
+                    "| {}{} | {} | {} | {} | {} |",
+                    md(&a.name),
+                    if n.native_activity {
+                        " (NativeActivity)"
+                    } else {
+                        ""
+                    },
+                    if n.abi.is_empty() { "-" } else { &n.abi },
+                    md(&list(n.loaded.iter().map(String::as_str).collect())),
+                    md(&list(n.missing())),
+                    md(&short(
+                        &list(n.errors.iter().map(String::as_str).collect()),
+                        300
+                    ))
                 );
             }
         }
@@ -1338,6 +1456,9 @@ pub struct Options {
     /// Fail the command when an app does not reach every step of this
     /// stage.
     pub require: Option<Stage>,
+    /// The native section: tests/app-sweep/native-apps.toml, with the
+    /// apps' libnativeloader lines (ANDRUNA_LOG_PRIORITY=I) read back.
+    pub native: bool,
 }
 
 /// The steps an app must reach for `--require <stage>`.
@@ -1391,12 +1512,17 @@ pub fn differences(app: &App, i: &Inspected, package: &str) -> Vec<String> {
 }
 
 pub fn run(o: &Options) -> Result<()> {
-    let manifest = Manifest::load(&crate::util::repo_root().join(APPS_FILE))?;
+    let file = if o.native {
+        NATIVE_APPS_FILE
+    } else {
+        APPS_FILE
+    };
+    let manifest = Manifest::load(&crate::util::repo_root().join(file))?;
     let mut apps: Vec<App> = manifest.apps.clone();
     if !o.apps.is_empty() {
         for want in &o.apps {
             if !apps.iter().any(|a| &a.package == want) {
-                return Err(Error::msg(format!("--app {want}: not in {APPS_FILE}")));
+                return Err(Error::msg(format!("--app {want}: not in {file}")));
             }
         }
         apps.retain(|a| o.apps.contains(&a.package));
@@ -1442,7 +1568,7 @@ mod imp {
     }
 
     impl Sysd {
-        fn start(runtime: &Path, root: &Path) -> Result<Self> {
+        fn start(runtime: &Path, root: &Path, native: bool) -> Result<Self> {
             let exe = runtime.join("andruna-sysd.exe");
             let instance = instance(root);
             let endpoint = Endpoint::for_current_user(&instance)?;
@@ -1460,13 +1586,18 @@ mod imp {
                 // of an activity whose window cannot be added yet.
                 // More entries from the harness's own ANDRUNA_APP_ENV (for
                 // example RUST_BACKTRACE=1 or ANDRUNA_LOG_PRIORITY=I).
-                .env(
-                    "ANDRUNA_APP_ENV",
+                // The native section reads libnativeloader's info lines.
+                .env("ANDRUNA_APP_ENV", {
+                    let base = if native {
+                        "ANDRUNA_LOG_EVENTS=1;ANDRUNA_LOG_PRIORITY=I"
+                    } else {
+                        "ANDRUNA_LOG_EVENTS=1"
+                    };
                     match std::env::var("ANDRUNA_APP_ENV") {
-                        Ok(more) if !more.is_empty() => format!("ANDRUNA_LOG_EVENTS=1;{more}"),
-                        _ => "ANDRUNA_LOG_EVENTS=1".into(),
-                    },
-                )
+                        Ok(more) if !more.is_empty() => format!("{base};{more}"),
+                        _ => base.to_string(),
+                    }
+                })
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -1573,7 +1704,7 @@ mod imp {
             apps.len(),
             o.stage.name()
         );
-        let mut sysd = Sysd::start(&runtime, &root)?;
+        let mut sysd = Sysd::start(&runtime, &root, o.native)?;
         let mut results = vec![];
         for app in apps {
             println!("app-sweep: {} {}", app.package, app.version_name);
@@ -1850,6 +1981,21 @@ mod imp {
             logs_out.join(format!("{}.system-server.log", app.package)),
             server_lines,
         );
+
+        if o.native {
+            let out: Vec<&str> = obs
+                .lines
+                .iter()
+                .filter(|l| l.event() == "app_output")
+                .filter_map(|l| l.get("line"))
+                .collect();
+            let abi = r
+                .inspected
+                .as_ref()
+                .map(|i| i.selected_abi.clone())
+                .unwrap_or_default();
+            r.native = Some(NativeResult::from_output(app, &abi, &out));
+        }
 
         // A native crash: symbolize the app's lines.
         let lines: String = obs.lines.iter().map(|l| format!("{}\n", l.raw)).collect();
@@ -2360,7 +2506,6 @@ mod imp {
         "libhwui.so",
         "libandruna_overlay.so",
         "libandruna_view.so",
-        "libandroid.so",
         "libgui.so",
         "libui.so",
         "libnativewindow.so",
@@ -2543,6 +2688,51 @@ mod tests {
         }
         let text = std::fs::read_to_string(crate::util::repo_root().join(APPS_FILE)).unwrap();
         assert!(!text.contains(['\u{2013}', '\u{2014}']), "en or em dash");
+    }
+
+    /// The native section: every app ships x86_64 libraries, lists the
+    /// ones its class loader opens, and follows the same rules.
+    #[test]
+    fn the_native_apps_file_follows_its_rules() {
+        let path = crate::util::repo_root().join(NATIVE_APPS_FILE);
+        let m = Manifest::load(&path).unwrap();
+        assert!((3..=8).contains(&m.apps.len()), "{} apps", m.apps.len());
+        for a in &m.apps {
+            assert!(
+                a.abis.iter().any(|x| x == "x86_64"),
+                "{}: no x86_64",
+                a.package
+            );
+            assert!(!a.native_libs.is_empty(), "{}: native_libs", a.package);
+        }
+        assert!(
+            m.apps.iter().any(|a| a.native_activity),
+            "no NativeActivity app"
+        );
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(!text.contains(['\u{2013}', '\u{2014}']), "en or em dash");
+    }
+
+    #[test]
+    fn native_results_from_the_app_output() {
+        let app = App {
+            native_libs: vec!["liba.so".into(), "libb.so".into()],
+            native_activity: true,
+            ..manifest().apps[0].clone()
+        };
+        let out = [
+            "I/nativeloader(12): Load /data/app/p/lib/x86_64/liba.so using class loader ns: ok",
+            "W/nativeloader(12): Load /data/app/p/lib/x86_64/libb.so using class loader ns: dlopen failed: library \"libc++_shared.so\" not found",
+            "E/AndroidRuntime(12): java.lang.UnsatisfiedLinkError: dlopen failed: x",
+            "E/AndroidRuntime(12): java.lang.UnsatisfiedLinkError: No implementation found for void a.B.c()",
+            "I/other(12): Load something else",
+        ];
+        let n = NativeResult::from_output(&app, "x86_64", &out);
+        assert_eq!(n.loaded, vec!["liba.so"]);
+        assert_eq!(n.missing(), vec!["libb.so"]);
+        assert_eq!(n.errors.len(), 2, "{:?}", n.errors);
+        assert!(n.errors[0].starts_with("libb.so: dlopen failed"));
+        assert!(n.native_activity);
     }
 
     #[test]

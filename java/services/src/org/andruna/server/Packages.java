@@ -49,6 +49,32 @@ public final class Packages {
         return Build.SUPPORTED_64_BIT_ABIS.length > 0 ? Build.SUPPORTED_64_BIT_ABIS[0] : "x86_64";
     }
 
+    /** Cached primary ABIs ("" for a package without native code). */
+    private final Map<String, String> mAbis = new HashMap<>();
+
+    /**
+     * The ABI of the package's native libraries, the one andruna-pkg
+     * installed: the first installable ABI with libraries under
+     * {@code lib/<abi>/} in the base APK or a split; null without native
+     * code.
+     */
+    synchronized String primaryAbi(String name, ApplicationInfo ai) {
+        String cached = mAbis.get(name);
+        if (cached != null) {
+            return cached.isEmpty() ? null : cached;
+        }
+        List<String> apks = new ArrayList<>();
+        apks.add(ai.sourceDir);
+        if (ai.splitSourceDirs != null) {
+            Collections.addAll(apks, ai.splitSourceDirs);
+        }
+        String primary = NativeAbi.primary(apks, abi(),
+                (apk, e) -> Slog.w(TAG, "cannot read " + apk, e));
+        String found = primary != null ? primary : "";
+        mAbis.put(name, found);
+        return found.isEmpty() ? null : found;
+    }
+
     /** The parsed package, or null when it is not known or not parsable. */
     public synchronized PackageParser.Package get(String name) {
         PackageParser.Package p = mParsed.get(name);
@@ -106,9 +132,15 @@ public final class Packages {
             }
             ai.splitPublicSourceDirs = ai.splitSourceDirs;
         }
+        // As Android's package manager: the native library directory is
+        // lib/<instruction set> of the app's ABI (extracted there when
+        // extractNativeLibs is true; otherwise the class loader also loads
+        // from <apk>!/lib/<abi>), primaryCpuAbi null without native code.
+        String primary = primaryAbi(name, ai);
+        ai.primaryCpuAbi = primary;
         ai.nativeLibraryRootDir = code + "/lib";
-        ai.nativeLibraryDir = code + "/lib/" + abi();
-        ai.primaryCpuAbi = abi();
+        ai.nativeLibraryDir = code + "/lib/"
+                + NativeAbi.instructionSet(primary != null ? primary : abi());
         ai.dataDir = "/data/user/" + USER + "/" + name;
         ai.credentialProtectedDataDir = ai.dataDir;
         ai.deviceProtectedDataDir = "/data/user_de/" + USER + "/" + name;

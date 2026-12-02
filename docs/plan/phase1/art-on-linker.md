@@ -363,8 +363,9 @@ patcher source in dex2oat (S1 round 5), and lx's arm64 signal frames.
 - `aosp/guest/unwindstack_unavailable.cpp`: a `libunwindstack.so` that
   reports every unwind as unsupported (libart and libsigchain link it for
   native stack dumps; AOSP's needs libzstd and a Rust demangler).
-- `aosp/overlay/art-gen/src/nativeloader_no_namespaces.cpp`: the two
-  namespace queries libart calls, for the host variant of libnativeloader.
+- `aosp/overlay/art-gen/src/nativeloader_andruna.cpp`: the two
+  namespace queries libart calls, for the host variant of libnativeloader
+  (since ADR 0112 also the class loader namespaces).
 - `patches/bionic/0007`: `inline_raise` (abort, fdsan) used a raw
   `syscall`/`svc` instruction, which enters the Windows kernel; under
   `ANDRUNA` it calls `syscall()`.

@@ -1,0 +1,21 @@
+package org.andruna.nativeapp;
+
+/** The natives of libnativetest.so (jni/nativetest.c). */
+final class Native {
+    private Native() {}
+
+    /** How often JNI_OnLoad ran. Registered by JNI_OnLoad (RegisterNatives). */
+    static native int onLoadCount();
+
+    /** a + b. Registered by JNI_OnLoad. */
+    static native int add(int a, int b);
+
+    /** dlopen from the library: "ok" or "refused: <dlerror>". Registered. */
+    static native String probe(String name);
+
+    /** The path of libnativetest.so (dladdr). Registered. */
+    static native String where();
+
+    /** libnativedep.so's value: found by name (Java_..._depValue). */
+    static native int depValue();
+}

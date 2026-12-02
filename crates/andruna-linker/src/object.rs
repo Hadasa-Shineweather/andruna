@@ -235,6 +235,11 @@ pub struct Object {
     pub is_main: bool,
     /// In the global group (main executable tree, `RTLD_GLOBAL`).
     pub global: bool,
+    /// Opened with `RTLD_GLOBAL` (or marked `DF_1_GLOBAL`): shared with
+    /// namespaces created afterwards (see [`crate::namespace`]).
+    pub dlopen_global: bool,
+    /// The linker namespace the object was loaded in.
+    pub ns: crate::namespace::NsId,
     pub nodelete: bool,
     pub refcount: usize,
     pub linked: bool,

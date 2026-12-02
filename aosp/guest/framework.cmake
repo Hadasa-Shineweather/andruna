@@ -10,6 +10,8 @@
 #                           aosp/modules/framework_natives.cmake, with
 #                           libcutils and server_configurable_flags folded in
 #   andruna_app_process     AndroidRuntime::start() for one main class
+#   libandroid.so           the NDK's libandroid (with the input natives;
+#                           ADR 0113)
 #   libframework-connectivity-jni.so
 #                           NetworkUtils' natives without netd
 #   libstats_jni.so         StatsLog.writeImpl (framework-statsd): no
@@ -85,10 +87,58 @@ fw_so(android_runtime_so libandroid_runtime.so androidfw_so system_root_binder "
 target_link_libraries(android_runtime_so PRIVATE -ldl)
 # The input natives link stage input's libinput.so when the system root
 # has it (the same condition as in aosp/modules/framework_natives.cmake).
+set(_fw_input OFF)
 if(EXISTS "${ANDRUNA_SYSTEM_ROOT}/lib64/libinput.so" AND EXISTS "${ANDRUNA_INPUT_HEADERS}/android/os/InputChannelCore.h")
+  set(_fw_input ON)
   add_library(system_root_input SHARED IMPORTED)
   set_target_properties(system_root_input PROPERTIES IMPORTED_LOCATION "${ANDRUNA_SYSTEM_ROOT}/lib64/libinput.so")
   target_link_libraries(android_runtime_so PRIVATE system_root_input)
+endif()
+
+# --- libandroid.so: the NDK's libandroid (ADR 0113) ----------------------------
+# AOSP's sources for the native activity (ANativeActivity_*), input
+# (AInputQueue, AInputEvent, AKeyEvent, AMotionEvent), the looper
+# (ALooper), assets (AAssetManager, AAsset), configuration (AConfiguration)
+# and tracing (ATrace), on libandroid_runtime, libinput and libandroidfw as
+# on Android; Andruna's window conversions (on the view natives) and
+# sensors (none yet). Exported through AOSP's libandroid.map.txt; the
+# functions not built yet are not defined (--undefined-version). On Android
+# libandroid.so holds libnativewindow, so the NDK's ANativeWindow_*
+# functions are found through it: here it needs the hwui stage's
+# libnativewindow.so, named by a link-only placeholder with that soname.
+if(_fw_input)
+  set(_na "${AOSP}/frameworks/base/native/android")
+  add_library(nativewindow_link_only SHARED "${_empty}")
+  set_target_properties(nativewindow_link_only PROPERTIES OUTPUT_NAME "libnativewindow.so"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/link-only")
+  guest_shared(nativewindow_link_only libnativewindow.so)
+
+  add_library(android_ndk_so SHARED
+    "${_na}/asset_manager.cpp" "${_na}/configuration.cpp" "${_na}/input.cpp"
+    "${_na}/looper.cpp" "${_na}/native_activity.cpp" "${_na}/trace.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/jni/libandroid_window.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/jni/sensor_none.cpp")
+  foreach(lib libandroid_runtime_jni libutils_framework)
+    target_include_directories(android_ndk_so PRIVATE
+      $<TARGET_PROPERTY:${lib},INCLUDE_DIRECTORIES>)
+  endforeach()
+  target_include_directories(android_ndk_so PRIVATE "${_na}/include_platform")
+  target_compile_definitions(android_ndk_so PRIVATE
+    $<TARGET_PROPERTY:libandroid_runtime_jni,COMPILE_DEFINITIONS>)
+  target_compile_options(android_ndk_so PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>
+    "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include andruna/libcxx_compat.h>")
+  set_target_properties(android_ndk_so PROPERTIES CXX_STANDARD 23 OUTPUT_NAME libandroid.so)
+  target_link_libraries(android_ndk_so PRIVATE aosp_android android_runtime_so androidfw_so
+    system_root_input system_root_binder system_root_utils system_root_cutils
+    art_root_log art_root_nativehelper nativewindow_link_only -ldl)
+  target_link_options(android_ndk_so PRIVATE -Wl,--no-as-needed -Wl,--no-undefined
+    "-Wl,--version-script,${_na}/libandroid.map.txt" -Wl,--undefined-version)
+  guest_shared(android_ndk_so libandroid.so)
+  set(_fw_ndk $<TARGET_FILE:android_ndk_so>)
+  set(_fw_ndk_target android_ndk_so)
+else()
+  set(_fw_ndk)
+  set(_fw_ndk_target)
 endif()
 
 # TrafficStats' natives, loaded by framework-connectivity-t.jar.
@@ -195,7 +245,8 @@ add_custom_target(framework_install ALL
     $<TARGET_FILE:androidfw_so> $<TARGET_FILE:android_runtime_so>
     $<TARGET_FILE:andruna_app_process> $<TARGET_FILE:connectivity_t_jni>
     $<TARGET_FILE:stats_jni> $<TARGET_FILE:connectivity_jni> $<TARGET_FILE:soundpool_none>
-    $<TARGET_FILE:media_jni_none> $<TARGET_FILE:aaudio> $<TARGET_FILE:OpenSLES> "${FW_OUT}"
+    $<TARGET_FILE:media_jni_none> $<TARGET_FILE:aaudio> $<TARGET_FILE:OpenSLES> ${_fw_ndk}
+    "${FW_OUT}"
   DEPENDS androidfw_so android_runtime_so andruna_app_process connectivity_t_jni stats_jni
-    connectivity_jni soundpool_none media_jni_none aaudio OpenSLES
+    connectivity_jni soundpool_none media_jni_none aaudio OpenSLES ${_fw_ndk_target}
   VERBATIM)
