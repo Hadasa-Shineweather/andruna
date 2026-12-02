@@ -9,6 +9,44 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
+- **Commit charge of the managed heap** - lx commits a writable private
+  mapping when it is created, so ART's region space (twice the heap size)
+  is charged in full at start: with the 256 MB heap of ADR 0140 an app
+  process commits about 1.1 to 1.4 GB while its working set is 160 to
+  520 MB (16 MB heap: 0.4 to 0.6 GB). The heap limits are below those of
+  current phones (512 MB, growth limit 256 MB) for this reason. Proper:
+  reserve writable private mappings and commit pages on first touch in
+  the access violation handler, as Linux overcommits, then raise the
+  limits. (crates/andruna-lx/src/mem.rs, fix-framework-public-classes,
+  ADR 0140)
+
+- **Public API classes not built** - the framework build fails when a
+  public SDK class is missing from the boot class path
+  (`aosp/framework/api_check.py`), except the classes listed in
+  `aosp/framework/api-absent.txt`: the AdServices, SDK sandbox and
+  on-device personalization modules and Cronet's `android.net.http`
+  (HttpEngine). Modules compiled with all their public classes but
+  without their service (role, appsearch, health connect, device lock,
+  profiling, NFC, UWB, ranging, VCN) answer null from `getSystemService`.
+  PdfRenderer's natives (libpdfclient with pdfium, BSD-3-Clause) are not
+  built: opening a document throws IOException("PDF rendering is not
+  available yet"); librtp_jni is not built: AudioStream and AudioGroup
+  throw as on a device without RTP support (the `rewrite` entries of
+  `sources.toml`). MediaParser is built without ExoPlayer's extractors
+  (external/exoplayer, not fetched): its parsing methods throw the repair
+  step's "not built" exception. Proper: build pdfium and libpdfclient,
+  librtp_jni and ExoPlayer's extractor library.
+  The check covers classes only; public members that the repair step
+  removed are not checked. Proper: build those modules (Cronet's natives
+  included) and check members against the API signature files too.
+  org.apache.http.legacy is the only shared library: it goes into
+  `ApplicationInfo.sharedLibraryFiles` (no `SharedLibraryInfo`, no
+  `getSharedLibraries` answer), and andruna-pkg's dexopt class loader
+  context does not name it, so ART does not use the app's odex for such an
+  app. Proper: shared libraries as Android's package manager keeps them
+  (SharedLibraryInfo, the platform's library list) and the matching class
+  loader context. (fix-framework-public-classes)
+
 - **Typed order of keys and committed text** - committed text is
   acknowledged by a `getTextBeforeCursor` probe on the editor's
   connection. An editor that does not answer holds the key events typed

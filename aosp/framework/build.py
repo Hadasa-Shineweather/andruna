@@ -340,7 +340,10 @@ def gen_aconfig(gen):
     decls = []
     for proj in ACONFIG_PROJECTS:
         decls += [d for d in sorted(proj.rglob("*.aconfig")) if "/tests/" not in d.as_posix()]
-    run([sys.executable, "-I", HERE / "gen_aconfig.py", out] + decls, stdout=subprocess.DEVNULL)
+    listing = gen / "aconfig-files.txt"
+    listing.write_text("".join(f"{d}\n" for d in decls), encoding="utf-8")
+    run([sys.executable, "-I", HERE / "gen_aconfig.py", out, f"@{listing}"],
+        stdout=subprocess.DEVNULL)
     return out
 
 
@@ -895,6 +898,21 @@ def fetch_sources(entries):
                         target.parent.mkdir(parents=True, exist_ok=True)
                         target.write_bytes(tf.extractfile(m).read())
             stamp.write_text(e["commit"], encoding="utf-8")
+        apply_rewrites(e)
+
+
+def apply_rewrites(e):
+    """An entry's `rewrite` list on its fetched files: each `old` text is
+    replaced by `new` (projects outside aosp.lock have no patches/). A file
+    already rewritten is left as it is; an `old` that is not found fails the
+    build, since the upstream file changed."""
+    for r in e.get("rewrite", []):
+        path = DEPS / e["project"] / r["file"]
+        text = path.read_text(encoding="utf-8")
+        if r["old"] in text:
+            path.write_text(text.replace(r["old"], r["new"], 1), encoding="utf-8", newline="\n")
+        elif r["new"] not in text:
+            raise SystemExit(f"rewrite of {path}: the text to replace is not there")
 
 
 def renamed_root(e, root):
@@ -1103,8 +1121,8 @@ def absent_modules(explicit, origin, report):
     import absent
     if ABSENT.is_dir():
         shutil.rmtree(ABSENT)
-    report["absent_modules"] = []
-    names = [q.rsplit(".", 1)[1] for q, _ in absent.QUERIES]
+    report.setdefault("absent_modules", [])
+    names =[q.rsplit(".", 1)[1] for q, _ in absent.QUERIES]
 
     def is_absent(q):
         return origin.get(q.replace(".", "/") + ".java") is None
@@ -1160,6 +1178,7 @@ def module_services(sources, report):
     Andruna runs (`services`): their registrations of other services are
     left out (absent.keep_registrations, ADR 0075)."""
     import absent
+    report.setdefault("absent_modules", [])
     if MODULE_SERVICES.is_dir():
         shutil.rmtree(MODULE_SERVICES)
     MODULE_SERVICES.mkdir(parents=True)
@@ -1180,6 +1199,47 @@ def module_services(sources, report):
                     report["absent_modules"].append({"class": key[:-5].replace("/", "."),
                                                      "call": desc, "reason": why})
     return MODULE_SERVICES
+
+
+def api_roots(implicit_roots, explicit, services_root, report):
+    """The source files of the implicit roots whose top-level class is a
+    public API class (api.toml) and that are not compiled already: the
+    copy of module_services where it made one."""
+    import api_check
+    public = set()
+    for f in api_check.api_files():
+        public.update(c.split("$", 1)[0] for c in api_check.api_classes(f))
+    have = {source_key(f) for f in explicit}
+    out = []
+    for root, _ in implicit_roots:
+        for f in sorted(root.rglob("*.java")):
+            key = source_key(f)
+            if key in have or key[:-len(".java")] not in public:
+                continue
+            have.add(key)
+            copy = services_root / key
+            out.append(copy if copy.is_file() else f)
+    report["api_roots"] = len(out)
+    log(f"api roots: {len(out)} public classes of modules compiled when referenced")
+    return out
+
+
+def check_api(jars, report):
+    """api_check.py on the jars just built and the core libraries: every
+    public API class is on the boot class path, or listed in
+    api-absent.txt."""
+    out = OUT / "api-check.json"
+    r = subprocess.run([sys.executable, "-I", HERE / "api_check.py", "--report", out]
+                       + [a for j in jars + BOOT_JARS + PROVIDER_JARS for a in ("--jar", j)],
+                       capture_output=True, text=True)
+    print(r.stdout, end="", flush=True)
+    res = json.loads(out.read_text(encoding="utf-8"))
+    report["api_check"] = {"api_classes": res["api_classes"], "missing": len(res["missing"]),
+                           "unexpected": res["unexpected"]}
+    if r.returncode != 0:
+        raise SystemExit(f"public API classes missing from the boot class path "
+                         f"({len(res['unexpected'])}; {out}): build them or list them in "
+                         f"aosp/framework/api-absent.txt with the reason")
 
 
 REPAIRED = OUT / "repaired"
@@ -1438,12 +1498,17 @@ def main():
         origin[source_key(f)] = "framework"
         explicit.append(f)
     explicit += [f for f, jar in dep_java.items()]
+    services_root = module_services(sources, report)
+    # Every public API class of a module compiled when referenced
+    # (implicit) is compiled: apps name public classes that nothing in the
+    # framework references (MediaParser, CaptivePortal).
+    explicit += api_roots(implicit_roots, explicit, services_root, report)
     # Calls into mainline modules that are not built (compile-only stubs or
     # not fetched): their service registrations are left out (ADR 0075).
     explicit = absent_modules(explicit, origin, report)
     # The framework's own static libraries (modules-utils) and the
     # compile-only stubs come in through the source path when referenced.
-    sourcepath = ([module_services(sources, report), MODULES_UTILS / "java", aidl_out]
+    sourcepath = ([services_root, MODULES_UTILS / "java", aidl_out]
                   + [r for r, _ in implicit_roots] + stub_roots)
     (OUT / "origin.json").write_text(json.dumps(origin, indent=0, sort_keys=True), encoding="utf-8")
 
@@ -1502,6 +1567,8 @@ def main():
         "javac_seconds": round(secs),
         "seconds": round(time.time() - t0),
     })
+    (OUT / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+    check_api([OUT / f"{name}.jar" for name in built], report)
     (OUT / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     for name, b in built.items():
         log(f"wrote {OUT / (name + '.jar')}: {b['classes']} classes, {b['bytes']} bytes")

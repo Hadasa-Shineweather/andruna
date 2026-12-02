@@ -166,6 +166,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                ["org/andruna/server/AlarmQueue.java", "org/andruna/server/ExactAlarms.java"],
                None),
               ("org.andruna.server.NativeAbiTest", ["org/andruna/server/NativeAbi.java"], None),
+              ("org.andruna.server.SharedLibrariesTest", ["org/andruna/server/SharedLibraries.java"],
+               None),
               ("org.andruna.server.BluetoothWireTest", ["org/andruna/server/BluetoothWire.java"],
                ROOT / "crates" / "andruna-bluetooth" / "tests" / "golden" / "v1-bluetooth.txt")]
 

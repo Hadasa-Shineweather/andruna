@@ -39,6 +39,10 @@
 #                   left out (ADR 0075)
 #   device_protos   aconfig_device_paths_java: DeviceProtos.java from its
 #                   template ({dir, template, paths})
+#   rewrite         changes to fetched files ({file, old, new}: `old`
+#                   replaced by `new`, the build fails when `old` is not
+#                   found), for an Andruna behavior where the project has
+#                   no patches/ (it is not in aosp.lock); each one says why
 #   resources       Java resources put into the jar after d8 ({dir, files,
 #                   prefix, format}; "" is the project's root; format
 #                   "mime.types" or "vendor.mime.types" minimizes the file
@@ -122,12 +126,13 @@ services = ["BLUETOOTH_SERVICE"]
 [[source]]
 project = "packages/modules/Permission"
 commit = "1093eca7407576c72e51b1a88550ee0667a6e5dc"
-purpose = "android.app.role, android.permission, android.safetycenter (framework-permission, framework-permission-s), their own jars on Android's boot class path: compiled into framework.jar when referenced, since apps that name RoleManager otherwise end with NoClassDefFoundError. Its role AIDL (IRoleManager, IOnRoleHoldersChangedListener, IRoleController). Of its initializers' registrations only ROLE_SERVICE's is kept: the role service runs with no role holders (ADR 0139)"
+purpose = "android.app.role, android.permission, android.safetycenter (framework-permission, framework-permission-s), their own jars on Android's boot class path: compiled into framework.jar when referenced, with every public API class, since apps that name RoleManager otherwise end with NoClassDefFoundError. Its role AIDL (IRoleManager, IOnRoleHoldersChangedListener, IRoleController). Of its initializers' registrations only ROLE_SERVICE's is kept: the role service runs with no role holders (ADR 0139); getSystemService answers null for safety center"
 jar = "framework"
 implicit = ["framework/java", "framework-s/java"]
 aidl_files = [
   { dir = "framework-s/java", files = ["android/app/role/*.aidl"] },
 ]
+aconfig = ["flags"]
 services = ["ROLE_SERVICE"]
 
 [[source]]
@@ -144,23 +149,199 @@ services = ["WIFI_SERVICE"]
 [[source]]
 project = "packages/modules/AppSearch"
 commit = "85ee215beafd0236559a12b8764d6f78421db215"
-purpose = "android.app.appsearch (framework-appsearch)"
-jar = "stub"
-java = ["framework/java"]
+purpose = "android.app.appsearch (framework-appsearch), its own jar on Android's boot class path: compiled into framework.jar when referenced, with every public API class. No appsearch service runs: getSystemService answers null for it"
+jar = "framework"
+implicit = ["framework/java", "framework/java/external"]
+aidl = ["framework/java"]
+aconfig = ["flags"]
+services = []
 
 [[source]]
 project = "packages/modules/IPsec"
 commit = "5c58f82cc230a9a4e22c80d6eaec62dffaec4444"
-purpose = "android.net.ipsec.ike (android.net.ipsec.ike)"
-jar = "stub"
-java = ["src/java"]
+purpose = "android.net.ipsec.ike, android.net.eap (android.net.ipsec.ike), its own jar on Android's boot class path: compiled into framework.jar when referenced, with every public API class"
+jar = "framework"
+implicit = ["src/java"]
+aconfig = ["flags"]
 
 [[source]]
 project = "packages/modules/HealthFitness"
 commit = "a292a16a8ac82667b65d763c00fa935cc44e9925"
-purpose = "android.health.connect (framework-healthfitness)"
-jar = "stub"
-java = ["framework/java"]
+purpose = "android.health.connect (framework-healthfitness), its own jar on Android's boot class path: compiled into framework.jar when referenced, with every public API class. No health connect service runs: getSystemService answers null for it"
+jar = "framework"
+implicit = ["framework/java"]
+aidl = ["framework/java"]
+aconfig = ["flags"]
+services = []
+
+[[source]]
+project = "packages/modules/DeviceLock"
+commit = "4a67922f3276adcdd46642957ba6e53114a3625a"
+purpose = "android.devicelock (framework-devicelock), its own jar on Android's boot class path: compiled into framework.jar when referenced, with every public API class. No device lock service runs: getSystemService answers null for it"
+jar = "framework"
+implicit = ["framework/java"]
+aidl = ["framework/java"]
+aconfig = ["flags"]
+services = []
+
+[[source]]
+project = "packages/modules/Profiling"
+commit = "8b3abe8eebc0e97890977d9658038f4966aa7df6"
+purpose = "android.os.ProfilingManager (framework-profiling), its own jar on Android's boot class path: compiled into framework.jar when referenced, with every public API class. No profiling service runs: getSystemService answers null for it"
+jar = "framework"
+implicit = ["framework/java"]
+aidl = ["framework/java"]
+aconfig = ["flags", "anomaly-detector/flags"]
+services = []
+
+[[source]]
+project = "packages/modules/Nfc"
+commit = "940212c440f57032a19cf0f90c7faa8eca48d546"
+purpose = "android.nfc (framework-nfc), its own jar on Android's boot class path: compiled into framework.jar when referenced, with every public API class. No NFC service runs and FEATURE_NFC is not declared: NfcAdapter.getDefaultAdapter answers null, as on a device without NFC"
+jar = "framework"
+implicit = ["framework/java"]
+aidl = ["framework/java"]
+aconfig = ["flags"]
+services = []
+
+[[source]]
+project = "packages/modules/Uwb"
+commit = "7c9e03046ff41cc28cf794cc2eda306fbc40279e"
+purpose = "android.uwb and android.ranging (framework-uwb, framework-ranging), their own jars on Android's boot class path: compiled into framework.jar when referenced, with every public API class. No UWB or ranging service runs: getSystemService answers null for them"
+jar = "framework"
+implicit = ["framework/java", "ranging/framework/java"]
+aidl = ["framework/java", "ranging/framework/java"]
+aconfig = ["flags", "ranging/flags"]
+services = []
+
+[[source]]
+project = "packages/modules/Connectivity"
+commit = "347fbd34b368d19f0d87e908ea101eed3601a731"
+purpose = "android.net.vcn (framework-connectivity-b), its own jar on Android's boot class path: compiled into framework.jar when referenced, with every public API class. No VCN service runs: getSystemService answers null for it"
+jar = "framework"
+implicit = ["Vcn/framework-b/src"]
+aidl = ["Vcn/framework-b/src"]
+aidl_include = ["framework/aidl-export"]
+aconfig = ["Vcn/flags"]
+services = []
+
+[[source]]
+project = "packages/providers/MediaProvider"
+commit = "773ea53100eeb1e97c223826ca59054a58cd74ff"
+purpose = "android.graphics.pdf (framework-pdf, framework-pdf-v) and android.widget.photopicker (framework-photopicker), their own jars on Android's boot class path: compiled into framework.jar when referenced, with every public API class"
+jar = "framework"
+implicit = ["pdf/framework/java", "pdf/framework-v/java", "photopicker/framework/java"]
+aidl = ["photopicker/framework/java"]
+aconfig = ["pdf/framework"]
+services = []
+# statslog-pdf-java-gen, which PdfProcessor reports its loads with.
+statslog = [{ module = "mediaprovider", package = "android.graphics.pdf", class = "PdfStatsLog" }]
+# PdfRenderer's natives (libpdfclient, pdfium) are not built: opening a
+# document fails with the IOException PdfRenderer reports for a document it
+# cannot open, instead of an UnsatisfiedLinkError from the constructor.
+[[source.rewrite]]
+file = "pdf/framework/java/android/graphics/pdf/PdfProcessor.java"
+old = """
+    public PdfProcessor() {
+        PdfDocumentProxy.loadLibPdf();
+"""
+new = """
+    public PdfProcessor() {
+        // Andruna: libpdfclient is not built; create() fails instead.
+"""
+[[source.rewrite]]
+file = "pdf/framework/java/android/graphics/pdf/PdfProcessor.java"
+old = """
+        Preconditions.checkNotNull(fileDescriptor, "Input FD cannot be null");
+        ensurePdfDestroyed();
+"""
+new = """
+        Preconditions.checkNotNull(fileDescriptor, "Input FD cannot be null");
+        if (true) {
+            // Andruna: libpdfclient (pdfium) is not built.
+            throw new IOException("PDF rendering is not available yet");
+        }
+        ensurePdfDestroyed();
+"""
+
+[[source]]
+project = "frameworks/opt/net/voip"
+commit = "cf87c6f8a075fc7544a7e3bae57f992c1db243ff"
+purpose = "android.net.sip and android.net.rtp (opt-net-voip-srcs, part of framework-non-updatable-sources; its SIP service, com.android.server.sip, needs javax.sip and no SIP service runs). FEATURE_SIP is not declared: SipManager.newInstance answers null"
+jar = "framework"
+java_files = [{ dir = "src/java", files = ["android/net/rtp/*.java", "android/net/sip/*.java"] }]
+aidl_files = [{ dir = "src/java", files = ["**/I*.aidl"] }]
+# librtp_jni is not built: the classes load, and making an RTP stream or
+# an audio group fails as a device without RTP support would (a
+# SocketException from AudioStream's constructor, an
+# UnsupportedOperationException from AudioGroup's), instead of an
+# UnsatisfiedLinkError that leaves the classes unusable.
+[[source.rewrite]]
+file = "src/java/android/net/rtp/RtpStream.java"
+old = """
+    static {
+        System.loadLibrary("rtp_jni");
+    }
+"""
+new = """
+    // Andruna: librtp_jni is not built.
+    static final boolean NATIVE = loadNative();
+
+    static boolean loadNative() {
+        try {
+            System.loadLibrary("rtp_jni");
+            return true;
+        } catch (UnsatisfiedLinkError e) {
+            return false;
+        }
+    }
+"""
+[[source.rewrite]]
+file = "src/java/android/net/rtp/RtpStream.java"
+old = """
+    RtpStream(InetAddress address) throws SocketException {
+        mLocalPort"""
+new = """
+    RtpStream(InetAddress address) throws SocketException {
+        if (!NATIVE) {
+            throw new SocketException("RTP is not supported on this device");
+        }
+        mLocalPort"""
+[[source.rewrite]]
+file = "src/java/android/net/rtp/AudioGroup.java"
+old = """
+    static {
+        System.loadLibrary("rtp_jni");
+    }
+"""
+new = """
+    // Andruna: librtp_jni is not built (RtpStream.NATIVE).
+"""
+[[source.rewrite]]
+file = "src/java/android/net/rtp/AudioGroup.java"
+old = """
+    public AudioGroup(@NonNull Context context) {
+        mContext = context;"""
+new = """
+    public AudioGroup(@NonNull Context context) {
+        if (!RtpStream.NATIVE) {
+            throw new UnsupportedOperationException("RTP is not supported on this device");
+        }
+        mContext = context;"""
+
+[[source]]
+project = "external/apache-http"
+commit = "bc93e03486b05decf4ebd030563a9d0b23999a0d"
+purpose = "org.apache.http.legacy, the shared library /system/framework/org.apache.http.legacy.jar (not on the boot class path): the package manager puts it on the class path of an app that asks for it (uses-library) or targets an API level below 28, as Android does"
+jar = "org.apache.http.legacy"
+java = ["src", "android/src"]
+
+[[source]]
+project = "frameworks/opt/telephony"
+commit = "aef289516bea6118d88cd45c63742cd4abe2c596"
+purpose = "android.telephony.gsm (the deprecated SmsManager and SmsMessage of the telephony sources), part of framework-non-updatable-sources"
+jar = "framework"
+java_files = [{ dir = "src/java", files = ["android/telephony/gsm/*.java"] }]
 
 [[source]]
 project = "packages/providers/MediaProvider"
@@ -363,11 +544,11 @@ jar = "framework"
 implicit = ["packages/NetworkSecurityConfig/platform/src"]
 
 [[source]]
-project = "packages/modules/AppSearch"
-commit = "85ee215beafd0236559a12b8764d6f78421db215"
-purpose = "android.app.appsearch, the parts in framework/java/external (framework-appsearch)"
-jar = "stub"
-java = ["framework/java/external"]
+project = "frameworks/base"
+local = true
+purpose = "framework-graphics (android.graphics.ColorMatrix), its own jar on Android's boot class path"
+jar = "framework"
+java = ["libs/hwui/apex/java"]
 
 # --- Protocol buffer (nano) static libraries ----------------------------------------
 

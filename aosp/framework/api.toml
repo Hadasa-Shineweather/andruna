@@ -1,0 +1,160 @@
+# API signature files of the public SDK (the bootclasspath list of
+# frameworks/base/api/Android.bp, `combined_apis`), at the commit the pinned
+# tag (aosp/aosp.lock: android-17.0.0_r1) resolves to in each project.
+# aosp/framework/api_check.py reads these (frameworks/base and libcore from
+# third_party/aosp; the others from gitiles into out/framework/api) and
+# checks that every public class is on the guest's boot class path.
+#
+# Keys: project, commit (empty for a project of aosp.lock, read from
+# third_party/aosp), module (the API's Soong module), files.
+
+[[api]]
+project = "frameworks/base"
+module = "framework, framework-graphics, framework-location, framework-crashrecovery (part)"
+files = ["core/api/current.txt", "libs/hwui/api/current.txt", "location/api/current.txt"]
+
+[[api]]
+project = "libcore"
+module = "art.module.public.api"
+commit = "4ebfb391ee0109d16abe6e2bc965724b940928c5"
+files = ["api/current.txt"]
+
+[[api]]
+project = "external/icu"
+module = "i18n.module.public.api"
+commit = "00c713278f65a4db343c388f0c4f8501f70387b9"
+files = ["android_icu4j/api/public/current.txt"]
+
+[[api]]
+project = "external/conscrypt"
+module = "conscrypt.module.public.api"
+commit = "fd1a430323b5ab9945a15fce6c4a824aeffff685"
+files = ["api/platform/current.txt"]
+
+[[api]]
+project = "packages/modules/IPsec"
+module = "android.net.ipsec.ike"
+commit = "5c58f82cc230a9a4e22c80d6eaec62dffaec4444"
+files = ["api/current.txt"]
+
+[[api]]
+project = "packages/modules/AdServices"
+module = "framework-adservices, framework-sdksandbox"
+commit = "4bf3dbecdfbe7a8d7b1f9721aae72565bed1dedd"
+files = ["adservices/framework/api/current.txt", "sdksandbox/framework/api/current.txt"]
+
+[[api]]
+project = "packages/modules/AppSearch"
+module = "framework-appsearch"
+commit = "85ee215beafd0236559a12b8764d6f78421db215"
+files = ["framework/api/current.txt"]
+
+[[api]]
+project = "packages/modules/Bluetooth"
+module = "framework-bluetooth"
+commit = "c77db469de80f86660bc053bec4dee0c5d4b947c"
+files = ["framework/api/current.txt"]
+
+[[api]]
+project = "packages/modules/ConfigInfrastructure"
+module = "framework-configinfrastructure"
+commit = "333bc8067efc529ef4d197fec2f4f2cae1ad2ece"
+files = ["framework/api/current.txt"]
+
+[[api]]
+project = "packages/modules/Connectivity"
+module = "framework-connectivity, framework-connectivity-t, framework-connectivity-b, framework-tethering"
+commit = "347fbd34b368d19f0d87e908ea101eed3601a731"
+files = ["framework/api/current.txt", "framework-t/api/current.txt", "Vcn/framework-b/api/current.txt",
+         "Tethering/common/TetheringLib/api/current.txt"]
+
+[[api]]
+project = "packages/modules/CrashRecovery"
+module = "framework-crashrecovery"
+commit = "02451209cebd4648fd54ad3757f1a85ee9cd628b"
+files = ["framework/api/current.txt"]
+
+[[api]]
+project = "packages/modules/DeviceLock"
+module = "framework-devicelock"
+commit = "4a67922f3276adcdd46642957ba6e53114a3625a"
+files = ["framework/api/current.txt"]
+
+[[api]]
+project = "packages/modules/HealthFitness"
+module = "framework-healthfitness"
+commit = "a292a16a8ac82667b65d763c00fa935cc44e9925"
+files = ["framework/api/current.txt"]
+
+[[api]]
+project = "packages/modules/Media"
+module = "framework-media"
+commit = "efe6c6621fe6a6faee106a1230b010c32cb30c35"
+files = ["apex/framework/api/current.txt"]
+
+[[api]]
+project = "packages/providers/MediaProvider"
+module = "framework-mediaprovider, framework-pdf, framework-pdf-v, framework-photopicker"
+commit = "773ea53100eeb1e97c223826ca59054a58cd74ff"
+files = ["apex/framework/api/current.txt", "pdf/framework/api/current.txt",
+         "pdf/framework-v/api/current.txt", "photopicker/framework/api/current.txt"]
+
+[[api]]
+project = "packages/modules/Nfc"
+module = "framework-nfc"
+commit = "940212c440f57032a19cf0f90c7faa8eca48d546"
+files = ["framework/api/current.txt"]
+
+[[api]]
+project = "packages/modules/OnDevicePersonalization"
+module = "framework-ondevicepersonalization"
+commit = "cc93f1e4164d0a4bb76dd277abc221f4eaf32efb"
+files = ["framework/api/current.txt"]
+
+[[api]]
+project = "packages/modules/Permission"
+module = "framework-permission, framework-permission-s"
+commit = "1093eca7407576c72e51b1a88550ee0667a6e5dc"
+files = ["framework/api/current.txt", "framework-s/api/current.txt"]
+
+[[api]]
+project = "packages/modules/Profiling"
+module = "framework-profiling"
+commit = "8b3abe8eebc0e97890977d9658038f4966aa7df6"
+files = ["framework/api/current.txt"]
+
+[[api]]
+project = "packages/modules/Scheduling"
+module = "framework-scheduling"
+commit = "5ff13b504b9c011408cbb7bdf044e9595267a3e0"
+files = ["framework/api/current.txt"]
+
+[[api]]
+project = "packages/modules/SdkExtensions"
+module = "framework-sdkextensions"
+commit = "3d78a2fea79f2a17831e6fad8c257deaeb8dee85"
+files = ["java/android/os/ext/api/current.txt"]
+
+[[api]]
+project = "packages/modules/StatsD"
+module = "framework-statsd"
+commit = "8129a553528b0ef83e87e00c9f2604ed8afb2949"
+files = ["framework/api/current.txt"]
+
+[[api]]
+project = "packages/modules/Uwb"
+module = "framework-uwb, framework-ranging"
+commit = "7c9e03046ff41cc28cf794cc2eda306fbc40279e"
+files = ["framework/api/current.txt", "ranging/framework/api/current.txt"]
+
+[[api]]
+project = "packages/modules/Virtualization"
+module = "framework-virtualization"
+commit = "22f1c9ee92b146e10c8f5e71338618f77ab1631e"
+files = ["libs/framework-virtualization/api/current.txt"]
+
+[[api]]
+project = "packages/modules/Wifi"
+module = "framework-wifi"
+commit = "67beff9acf0e91046d2a9a36a68cb06ef263d1f1"
+files = ["framework/api/current.txt"]

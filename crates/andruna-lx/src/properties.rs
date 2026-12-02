@@ -76,6 +76,16 @@ pub fn defaults() -> Vec<(String, String)> {
         ("ro.product.name", "andruna"),
         ("ro.product.device", "andruna"),
         ("ro.hardware", "andruna"),
+        // The managed heap (ADR 0140): AndroidRuntime passes these to ART
+        // (-Xmx, -XX:HeapGrowthLimit, -Xms, ...); without them every app
+        // gets the 16 MB default. A largeHeap app gets heapsize, every other
+        // app heapgrowthlimit (ActivityManager.getMemoryClass: 192).
+        ("dalvik.vm.heapsize", "256m"),
+        ("dalvik.vm.heapgrowthlimit", "192m"),
+        ("dalvik.vm.heapstartsize", "8m"),
+        ("dalvik.vm.heapminfree", "512k"),
+        ("dalvik.vm.heapmaxfree", "8m"),
+        ("dalvik.vm.heaptargetutilization", "0.75"),
         // The vendor API level of a device that declares each telephony
         // sub-feature itself (Android's VENDOR_API_2024_Q2 and later):
         // TelephonyManager then reads the declared features (none: no
@@ -288,5 +298,18 @@ mod tests {
         let a = area();
         assert_eq!(find(a, "ro.build.version.sdk").as_deref(), Some("37"));
         assert!(find(a, "ro.product.cpu.abi").is_some());
+        // The managed heap's limits (ADR 0140).
+        assert_eq!(find(a, "dalvik.vm.heapsize").as_deref(), Some("256m"));
+        assert_eq!(
+            find(a, "dalvik.vm.heapgrowthlimit").as_deref(),
+            Some("192m")
+        );
+        assert_eq!(find(a, "dalvik.vm.heapstartsize").as_deref(), Some("8m"));
+        assert_eq!(find(a, "dalvik.vm.heapminfree").as_deref(), Some("512k"));
+        assert_eq!(find(a, "dalvik.vm.heapmaxfree").as_deref(), Some("8m"));
+        assert_eq!(
+            find(a, "dalvik.vm.heaptargetutilization").as_deref(),
+            Some("0.75")
+        );
     }
 }

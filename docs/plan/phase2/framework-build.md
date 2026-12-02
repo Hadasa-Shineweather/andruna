@@ -105,10 +105,14 @@ the test starts in `crates/andruna-app/tests/run.rs`.
 
 ## Not built (stubs and left-out parts)
 
-- Module APIs (DeviceConfig, Connectivity except framework-t, Bluetooth, Wi-Fi, Permission,
-  AppSearch, IKE, HealthFitness, MediaProvider, Media, StatsD) are
-  compile-only stubs from their sources; their classes are not on the boot
-  class path, so code that uses them fails with NoClassDefFoundError.
+- Module APIs: the modules of `sources.toml` with `implicit` roots are
+  compiled into framework.jar when referenced, and every public API class
+  of theirs is compiled ("api roots"). After the jars are written,
+  `api_check.py` compares the public SDK API (the API signature files of
+  `api.toml`: every module on the public SDK's boot class path) with the
+  classes of the jars and the core libraries, and the build fails on a
+  missing public class that `api-absent.txt` does not list with its
+  reason (`out/framework/api-check.json`).
 - `repair.py` lists in `out/framework/report.json` ("not_built") every
   method, field initializer, member or type it left out because a
   dependency is missing; such methods throw

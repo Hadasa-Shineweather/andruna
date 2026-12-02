@@ -405,7 +405,8 @@ FRAMEWORK_SYSTEM_LIBS = ("libutils.so", "libcutils.so", "libbinder.so", "libvndk
 # Stage input's library, linked by the input natives when it was built.
 FRAMEWORK_INPUT_LIBS = ("libinput.so",)
 FRAMEWORK_FILES = ("framework.jar", "framework-location.jar", "framework-telecom.jar",
-                   "framework-connectivity-t.jar", "framework-res.apk")
+                   "framework-connectivity-t.jar", "framework-res.apk",
+                   "org.apache.http.legacy.jar")
 
 
 def step_framework(arch, out):
