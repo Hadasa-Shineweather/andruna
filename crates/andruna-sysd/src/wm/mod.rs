@@ -511,6 +511,12 @@ impl WindowManager {
         self.compositor()?.remove_child_input(window, id)
     }
 
+    /// A further window is hidden: its channel takes no input until it is
+    /// placed again.
+    pub fn unplace_child_input(self: &Arc<Self>, window: WindowId, id: u64) -> io::Result<()> {
+        self.compositor()?.unplace_child_input(window, id)
+    }
+
     /// Adds a surface for another window of the task window's app (a
     /// dialog, a popup; ADR 0108) at z order `z` (above the main surface's
     /// 0) and `rect` relative to the task window's frame, and hands it to

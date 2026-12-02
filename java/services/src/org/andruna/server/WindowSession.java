@@ -150,15 +150,38 @@ public final class WindowSession extends UnsupportedIWindowSession
      * (its frame's corner on the display). Null when the package has no
      * window.
      */
+    /** Whether a dump file ends with ViewDebug's "DONE." line. */
+    private static boolean endsWithDone(java.io.File f) {
+        try (java.io.RandomAccessFile r = new java.io.RandomAccessFile(f, "r")) {
+            long n = r.length();
+            if (n < 6) {
+                return false;
+            }
+            byte[] b = new byte[(int) Math.min(16, n)];
+            r.seek(n - b.length);
+            r.readFully(b);
+            return new String(b, java.nio.charset.StandardCharsets.US_ASCII).trim()
+                    .endsWith("DONE.");
+        } catch (java.io.IOException e) {
+            return false;
+        }
+    }
     static String dumpViews(String packageName, long timeoutMs) {
         java.util.List<State> windows = new java.util.ArrayList<>();
         synchronized (mStates) {
             for (State s : mStates.values()) {
-                if (packageName.equals(s.packageName) && s.window != null) {
+                // Shown windows only: a hidden dialog's views are not on
+                // screen and take no touches.
+                if (packageName.equals(s.packageName) && s.window != null
+                        && (s.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION
+                                || s.child >= 0)) {
                     windows.add(s);
                 }
             }
         }
+        // In drawing order, bottom first: the activity's window, then the
+        // further windows by their z order.
+        windows.sort(java.util.Comparator.comparingInt(s -> s.child >= 0 ? s.z : -1));
         if (windows.isEmpty()) {
             return null;
         }
@@ -187,15 +210,24 @@ public final class WindowSession extends UnsupportedIWindowSession
                 long end = System.currentTimeMillis() + timeoutMs;
                 long last = -1;
                 long stableSince = System.currentTimeMillis();
+                // ViewDebug ends a complete dump with "DONE."; a window
+                // whose thread is busy writes it late. Without it the
+                // window's part is marked incomplete for the harness.
+                boolean complete = false;
                 while (System.currentTimeMillis() < end) {
                     long len = f.length();
                     if (len != last) {
                         last = len;
                         stableSince = System.currentTimeMillis();
-                    } else if (len > 0 && System.currentTimeMillis() - stableSince > 400) {
+                    } else if (len > 0 && System.currentTimeMillis() - stableSince > 100
+                            && endsWithDone(f)) {
+                        complete = true;
                         break;
                     }
                     Thread.sleep(50);
+                }
+                if (!complete) {
+                    out.append("#incomplete\n");
                 }
                 out.append(new String(java.nio.file.Files.readAllBytes(f.toPath()),
                         java.nio.charset.StandardCharsets.UTF_8));            } catch (Exception e) {
@@ -315,6 +347,10 @@ public final class WindowSession extends UnsupportedIWindowSession
                 try {
                     InputChannel ch = InputChannels.fromHandle(name, channel[1], null);
                     ch.copyTo(out);
+                    // The app holds its copy; this one would keep the
+                    // channel open after the app's window is gone, and the
+                    // compositor sees a window go by its channel closing.
+                    ch.dispose();
                     s.input = channel[0];
                     return;
                 } catch (Throwable e) {
@@ -328,6 +364,10 @@ public final class WindowSession extends UnsupportedIWindowSession
                 try {
                     InputChannel ch = InputChannels.fromHandle(name, handle, null);
                     ch.copyTo(out);
+                    // The app holds its copy; this one would keep the
+                    // channel open after the app's window is gone, and the
+                    // compositor sees a window go by its channel closing.
+                    ch.dispose();
                     return;
                 } catch (Throwable e) {
                     // The InputChannel natives may not be built yet.
@@ -472,6 +512,14 @@ public final class WindowSession extends UnsupportedIWindowSession
                 mWindows.removeSurface(s.packageName, s.child);
                 s.child = -1;
                 s.childFrame = null;
+            }
+            // A hidden window takes no input, as Android's dispatcher skips
+            // windows that are not visible, until it is shown and placed
+            // again. A hidden dialog otherwise kept every touch.
+            if (s.input >= 0 && s.inputFrame != null) {
+                mWindows.hideChildInput(s.packageName, s.input);
+                s.inputFrame = null;
+                s.inputFlags = 0;
             }
             s.surface = -1;
             return 0;

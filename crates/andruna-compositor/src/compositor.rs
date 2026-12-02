@@ -206,6 +206,7 @@ enum Cmd {
         flags: crate::child_input::ChildFlags,
     },
     RemoveChildInput(WindowId, u64),
+    UnplaceChildInput(WindowId, u64),
     SetClientSize(WindowId, Size),
     Maximize(WindowId, bool),
     Close(WindowId),
@@ -491,6 +492,13 @@ impl Compositor {
         self.send(Cmd::RemoveChildInput(window, id))
     }
 
+    /// Takes a further window's channel out of input while the window is
+    /// hidden: it gets no touches, keys or focus until it is placed again
+    /// ([`Compositor::bind_child_input`]).
+    pub fn unplace_child_input(&self, window: WindowId, id: u64) -> io::Result<()> {
+        self.send(Cmd::UnplaceChildInput(window, id))
+    }
+
     /// Delivers the window's input through a channel instead of
     /// [`Event::Input`]. The channel also carries the window's
     /// configuration and the surface handshake ([`crate::producer`]): the
@@ -585,6 +593,11 @@ struct Win {
     /// The window's `InputChannel` (ADR 0053); takes key, motion and focus
     /// events from the window channel when set.
     input_channel: Option<Box<crate::input_channel::InputChannelPublisher>>,
+    /// The main channels of the activities below the current one (an
+    /// activity started over another one takes the main channel): when
+    /// the current one's app end closes (its window is gone), input goes
+    /// back to the latest of these that is still open.
+    earlier_channels: Vec<crate::input_channel::InputChannelPublisher>,
     /// Wakes the compositor thread when the app sends on the channel.
     watch: Option<EventWatch>,
     /// The InputChannels of the task's further windows (ADR 0108).
@@ -1049,6 +1062,17 @@ fn command(c: Cmd) {
                     .unwrap_or(1);
                 if let Some(c) = w.children.iter_mut().find(|c| c.id == id) {
                     c.placement = Some(crate::child_input::Placement { frame, z, flags });
+                }
+                refocus(s, w);
+            });
+        }
+        Cmd::UnplaceChildInput(window, id) => {
+            with_window(window, |s, w| {
+                if let Some(c) = w.children.iter_mut().find(|c| c.id == id) {
+                    c.placement = None;
+                }
+                if w.gesture == crate::child_input::Target::Child(id) {
+                    w.gesture = crate::child_input::Target::Main;
                 }
                 refocus(s, w);
             });
@@ -1539,6 +1563,7 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
                 composing: false,
                 publisher: None,
                 input_channel: None,
+                earlier_channels: Vec::new(),
                 watch: None,
                 children: Vec::new(),
                 next_child: 1,
@@ -1798,8 +1823,10 @@ fn drain_channels() {
 /// Reads finished replies and surface messages from the window's app.
 fn drain_channel(s: &mut State, w: &mut Win) {
     let now = clock::uptime_ns();
+    let mut closed = false;
     if let Some(c) = w.input_channel.as_mut() {
         for reply in c.take_replies() {
+            closed |= matches!(reply, crate::input_channel::Reply::Closed);
             emit(
                 s,
                 Event::InputReply {
@@ -1808,6 +1835,9 @@ fn drain_channel(s: &mut State, w: &mut Win) {
                 },
             );
         }
+    }
+    if closed {
+        reopen_earlier_channel(w);
     }
     for c in w.children.iter_mut() {
         for reply in c.publisher.take_replies() {
@@ -2043,10 +2073,31 @@ fn new_input_channel(window: WindowId) -> io::Result<andruna_seqpacket::SeqPacke
         if win.has_focus && win.focus == crate::child_input::Target::Main {
             let _ = p.publish(&InputEvent::Focus { has_focus: true }, clock::uptime_ns());
         }
-        win.input_channel = Some(Box::new(p));
+        if let Some(old) = win.input_channel.replace(Box::new(p)) {
+            win.earlier_channels.push(*old);
+        }
     })
     .ok_or_else(|| io::Error::other("no such window"))?;
     Ok(app)
+}
+
+/// The current main channel closed (its activity's window is gone): the
+/// latest earlier one that is still open takes input again, with the
+/// window's focus, as the activity below gets it back on Android.
+fn reopen_earlier_channel(w: &mut Win) {
+    while let Some(mut c) = w.earlier_channels.pop() {
+        if c.take_replies()
+            .iter()
+            .any(|r| matches!(r, crate::input_channel::Reply::Closed))
+        {
+            continue;
+        }
+        if w.has_focus && w.focus == crate::child_input::Target::Main {
+            let _ = c.publish(&InputEvent::Focus { has_focus: true }, clock::uptime_ns());
+        }
+        w.input_channel = Some(Box::new(c));
+        return;
+    }
 }
 
 /// A further window's channel (ADR 0108).

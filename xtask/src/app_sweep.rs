@@ -2617,7 +2617,10 @@ mod imp {
             let end = Instant::now() + Duration::from_millis(ms);
             loop {
                 let v = views(sysd, &pkg)?;
-                if find(&v, f).is_some() == present {
+                // A dump without the activity's window (its thread did not
+                // answer) says nothing about what is gone.
+                let complete = v.iter().any(|v| v.main_window) && crate::app_views::complete(&v);
+                if find(&v, f).is_some() == present && (present || complete) {
                     return Ok(());
                 }
                 if Instant::now() >= end {

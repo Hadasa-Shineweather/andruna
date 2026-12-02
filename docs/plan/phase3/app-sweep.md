@@ -929,6 +929,74 @@ looked at the before and after pictures myself.
   (`stage-dev --drop-local`).
 - andruna-services.jar was built locally.
 
+### Activities over activities, hidden dialogs, Loop and Markor (2026-12-02, branch `p3-relaunch-and-loop`)
+
+**Loop Habit Tracker: Add habit did nothing.** The cause was the task
+window's input, not the app.
+- Its intro activity opened over the main activity and took the task
+  window's main InputChannel. The compositor kept one main channel and
+  replaced the previous one.
+- When the intro finished, input still went to the intro's closed
+  channel, so the main activity got no touches or keys.
+- **Fix in the compositor.** It keeps the earlier main channels. When the
+  current one's app end closes (the activity's window is gone), the latest
+  earlier channel that is still open takes input again, with the window's
+  focus.
+- **Fix in the window service.** It releases its copy of each channel
+  after handing it to the app, so the close is seen.
+- Two other shapes were tried and dropped:
+  - giving later activities channels of their own as further windows
+    broke typing in dialogs over them;
+  - keeping only one main surface owner broke Todo List and Notes.
+
+**Markor: taps went nowhere after its changelog.** The changelog dialog was
+hidden (its relayout made it invisible), but its channel stayed placed and
+touch-modal, so it took every touch.
+- **Fix.** A hidden further window's channel is unplaced
+  (`child-input-hide`, compositor `unplace_child_input`), as Android's
+  dispatcher skips windows that are not visible. It is placed again when
+  shown.
+- **The view dump.** It now lists only shown further windows, in z order,
+  so "topmost" matches the screen.
+
+**Markor: its new-file dialog ended the app.** `KeyguardManager` was null
+because there was no `trust` service.
+- **Fix: a `trust` service without an Android lock screen (ADR 0134).**
+  `isDeviceSecure` and `isDeviceLocked` are false, and listeners are
+  accepted.
+
+**Track Work Time: not usable, partly diagnosed.** The window service
+removes windows correctly: the trace of window adds and removes showed
+each removal arriving.
+- The app recreates its activity at start (a local relaunch) and shows its
+  storage dialog again.
+- The second dialog draws, but its view dump holds only an empty
+  decoration (the dump completes), and taps on its buttons do nothing.
+  Twice in five runs the tap did dismiss it.
+- A script passed on the dump while the pictures showed the dialog, so it
+  was dropped.
+- Next step: look at the second dialog's view tree after the relaunch,
+  whose content view may be the first dialog's.
+
+**Harness:**
+- `ExpectGone` trusts only a complete dump, one that has the activity's
+  window and no window still writing. The window service now waits for
+  ViewDebug's `DONE.` and marks a window it did not get as
+  `#incomplete`.
+- Currency's check no longer uses a fixed rate: the app now downloads the
+  day's rates. The check is the amount, and the list changing in the
+  pictures.
+
+**Run.** `--stage use`, x64, main at caeff8a plus this branch, farm
+outputs, andruna-services.jar built locally. Usable:
+- Editor, Notally, 2048, AnDraw, Pocket Paint, Activity Launcher, Diary;
+- Currency, Giant Stopwatch, Simple Counter, Todo List, Clock, Notes;
+- **Markor** (a file created, typed and saved, then listed);
+- **Loop Habit Tracker** (a habit created and listed).
+
+Clock and Loop were also checked in their pictures. `window_activity`
+passes.
+
 ### Processes
 
 servicemanager and andruna_inputd (andruna-elf processes) were plain
