@@ -256,8 +256,17 @@ impl Layout {
             .map_err(|e| e.to_string())?;
         std::fs::create_dir_all(self.art.javalib().join(ISA)).map_err(|e| e.to_string())?;
         if self.art.framework().is_dir() {
-            // Where the boot image extension is written.
-            std::fs::create_dir_all(self.art.framework().join(ISA)).map_err(|e| e.to_string())?;
+            // Where the boot image extension is written (`--compile-boot`,
+            // outside any container). An app in its AppContainer only reads
+            // the ART root, so a root staged without the extension (the
+            // development default, ADR 0103) cannot get the directory
+            // there: the framework then runs from its jars, as it does
+            // when the directory is empty.
+            if let Err(e) = std::fs::create_dir_all(self.art.framework().join(ISA))
+                && e.kind() != std::io::ErrorKind::PermissionDenied
+            {
+                return Err(e.to_string());
+            }
         }
         // An ART root staged without time zone data still mounts (every
         // zone is then GMT).
