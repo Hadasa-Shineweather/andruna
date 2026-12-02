@@ -21,7 +21,9 @@
 //!
 //! A window drawn through EGL has its own swap chain on the same handle;
 //! locking it fails (`-EINVAL`), as Android refuses a CPU connection to a
-//! queue EGL is connected to.
+//! queue EGL is connected to. A window that is not one of andruna-gles'
+//! (a libgui Surface on a buffer queue) fails with `-ENODEV`: its caller
+//! locks it through the queue.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -47,6 +49,7 @@ use crate::window::WindowTarget;
 
 const EINVAL: i32 = 22;
 const EBUSY: i32 = 16;
+const ENODEV: i32 = 19;
 /// `AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM` (`WINDOW_FORMAT_RGBA_8888`).
 const FORMAT_RGBA_8888: i32 = 1;
 
@@ -187,7 +190,7 @@ fn clamp((w, h): (u32, u32)) -> (u32, u32) {
 /// Locks window `win`'s CPU buffer: its address, size and stride. The
 /// buffer is (re)made at the window's current size.
 pub fn lock(win: usize) -> Result<GuestBuffer, i32> {
-    let w = crate::native_window::lookup(win).ok_or(-EINVAL)?;
+    let w = crate::native_window::lookup(win).ok_or(-ENODEV)?;
     if !w.target.is_open() {
         return Err(-EINVAL);
     }

@@ -44,6 +44,11 @@
 
 #include <android/native_window.h>
 #include <android/rect.h>
+#include <android_runtime/AndroidRuntime.h>
+#include <android_runtime/android_graphics_SurfaceTexture.h>
+#include <com_android_graphics_libgui_flags.h>
+#include <gui/IGraphicBufferProducer.h>
+#include <gui/Surface.h>
 #include <binder/Binder.h>
 #include <binder/IBinder.h>
 #include <binder/Parcel.h>
@@ -65,6 +70,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -537,6 +543,83 @@ struct LayerOp {
 std::mutex gOpsLock;
 std::map<const Transaction*, std::vector<LayerOp>> gOps;
 
+// Listeners a transaction calls once applied (global references): its
+// commit (SurfaceControl.TransactionCommittedListener) and the window
+// infos report (a Runnable). Nothing is latched or presented later, so both
+// mean "applied" here.
+struct Listener {
+    enum Kind { Committed, WindowInfos } kind;
+    jobject object;
+};
+std::map<const Transaction*, std::vector<Listener>> gListeners;
+
+struct {
+    jmethodID onTransactionCommitted;  // TransactionCommittedListener
+    jmethodID run;                     // Runnable
+} gListenerMethods;
+
+JNIEnv* attachedEnv(bool* attached) {
+    *attached = false;
+    JavaVM* vm = android::AndroidRuntime::getJavaVM();
+    if (vm == nullptr) return nullptr;
+    JNIEnv* env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_4) == JNI_OK) return env;
+    JavaVMAttachArgs args = {JNI_VERSION_1_4, "AndrunaTransactionCallbacks", nullptr};
+    if (vm->AttachCurrentThreadAsDaemon(&env, &args) != JNI_OK) return nullptr;
+    *attached = true;
+    return env;
+}
+
+void deleteListeners(std::vector<Listener> listeners) {
+    if (listeners.empty()) return;
+    bool attached = false;
+    JNIEnv* env = attachedEnv(&attached);
+    if (env == nullptr) return;
+    for (Listener& l : listeners) env->DeleteGlobalRef(l.object);
+    if (attached) android::AndroidRuntime::getJavaVM()->DetachCurrentThread();
+}
+
+// Calls an applied transaction's listeners on a thread of their own, as
+// SurfaceFlinger's callbacks arrive on a Binder thread: the listeners post
+// to their executors, which may run inline.
+void callListeners(std::vector<Listener> listeners) {
+    if (listeners.empty()) return;
+    std::thread([listeners = std::move(listeners)] {
+        bool attached = false;
+        JNIEnv* env = attachedEnv(&attached);
+        if (env == nullptr) return;
+        for (const Listener& l : listeners) {
+            jmethodID m = l.kind == Listener::Committed ? gListenerMethods.onTransactionCommitted
+                                                        : gListenerMethods.run;
+            if (m != nullptr) env->CallVoidMethod(l.object, m);
+            if (env->ExceptionCheck()) {
+                ALOGE("a transaction listener threw");
+                env->ExceptionDescribe();
+                env->ExceptionClear();
+            }
+            env->DeleteGlobalRef(l.object);
+        }
+        if (attached) android::AndroidRuntime::getJavaVM()->DetachCurrentThread();
+    }).detach();
+}
+
+std::vector<Listener> takeListeners(const Transaction* t) {
+    std::lock_guard<std::mutex> l(gOpsLock);
+    auto it = gListeners.find(t);
+    if (it == gListeners.end()) return {};
+    std::vector<Listener> v = std::move(it->second);
+    gListeners.erase(it);
+    return v;
+}
+
+void addListener(JNIEnv* env, jlong t, jobject listener, Listener::Kind kind) {
+    auto* tr = reinterpret_cast<Transaction*>(t);
+    if (tr == nullptr || listener == nullptr) return;
+    jobject g = env->NewGlobalRef(listener);
+    std::lock_guard<std::mutex> l(gOpsLock);
+    gListeners[tr].push_back({kind, g});
+}
+
 void recordOp(jlong t, jlong sc, LayerOp op) {
     auto* tr = reinterpret_cast<Transaction*>(t);
     auto* control = reinterpret_cast<SurfaceControl*>(sc);
@@ -558,6 +641,7 @@ std::vector<LayerOp> takeOps(const Transaction* t) {
 // Applies a transaction's recorded setters to the layer tree and sends
 // what changed to the compositor.
 void applyOps(const Transaction* t) {
+    callListeners(takeListeners(t));
     std::vector<LayerOp> ops = takeOps(t);
     if (ops.empty()) return;
     std::lock_guard<std::mutex> l(gLayersLock);
@@ -607,12 +691,19 @@ void applyOps(const Transaction* t) {
 }
 
 void dropOps(const Transaction* t) {
+    deleteListeners(takeListeners(t));
     std::lock_guard<std::mutex> l(gOpsLock);
     gOps.erase(t);
 }
 
 void mergeOps(const Transaction* into, const Transaction* from) {
     std::lock_guard<std::mutex> l(gOpsLock);
+    if (auto li = gListeners.find(from); li != gListeners.end()) {
+        std::vector<Listener> moved = std::move(li->second);
+        gListeners.erase(li);
+        auto& dst = gListeners[into];
+        dst.insert(dst.end(), moved.begin(), moved.end());
+    }
     auto it = gOps.find(from);
     if (it == gOps.end()) return;
     std::vector<LayerOp> ops = std::move(it->second);
@@ -632,6 +723,27 @@ void setLayerSize(const SurfaceControl* sc, uint32_t w, uint32_t h) {
 }
 
 // --- android.view.Surface -----------------------------------------------------
+
+// Surface(SurfaceTexture): a libgui Surface on the SurfaceTexture's buffer
+// queue (a TextureView's, in this process, docs/decisions/0120). It is an
+// ANativeWindow like the compositor's: EGL renders into it and lockCanvas
+// locks its buffers.
+jlong Surface_createFromSurfaceTexture(JNIEnv* env, jclass, jobject st) {
+#if COM_ANDROID_GRAPHICS_LIBGUI_FLAGS(WB_SURFACETEXTURE)
+    sp<android::Surface> surface = android::SurfaceTexture_getSurface(env, st);
+#else
+    sp<android::IGraphicBufferProducer> producer = android::SurfaceTexture_getProducer(env, st);
+    sp<android::Surface> surface =
+            producer != nullptr ? sp<android::Surface>::make(producer, true) : nullptr;
+#endif
+    if (surface == nullptr) {
+        env->ThrowNew(gJava.illegalArgument, "SurfaceTexture has already been released");
+        return 0;
+    }
+    ANativeWindow* w = surface.get();
+    w->common.incRef(&w->common);
+    return reinterpret_cast<jlong>(w);
+}
 
 jlong Surface_createFromSurfaceControl(JNIEnv*, jclass, jlong sc) {
     return reinterpret_cast<jlong>(acquireWindow(surfaceIdOf(reinterpret_cast<SurfaceControl*>(sc))));
@@ -729,6 +841,19 @@ struct {
     jfieldID left, top, right, bottom;  // android.graphics.Rect
 } gRect;
 
+// Windows locked through their libgui buffer queue (not the compositor's).
+std::mutex gQueueLockedLock;
+std::set<ANativeWindow*> gQueueLocked;
+
+int postBuffer(ANativeWindow* w) {
+    {
+        std::lock_guard<std::mutex> l(gQueueLockedLock);
+        if (gQueueLocked.erase(w) != 0) return ANativeWindow_unlockAndPost(w);
+    }
+    const CpuDrawing& d = cpuDrawing();
+    return d.post != nullptr ? d.post(w) : -EINVAL;
+}
+
 // Surface.lockCanvas: the window's CPU buffer, kept between frames so the
 // pixels outside the dirty rectangle stay (as Android copies them back),
 // as the canvas's bitmap. Returns the window with one more reference,
@@ -751,13 +876,22 @@ jlong Surface_lockCanvas(JNIEnv* env, jclass, jlong ptr, jobject canvasObj, jobj
     }
     ANativeWindow_Buffer buffer{};
     int err = d.lock(w, &buffer, dirtyPtr);
+    if (err == -ENODEV) {
+        // Not a compositor surface: a libgui Surface (a SurfaceTexture's),
+        // whose buffers are locked through its queue.
+        err = ANativeWindow_lock(w, &buffer, dirtyPtr);
+        if (err == 0) {
+            std::lock_guard<std::mutex> l(gQueueLockedLock);
+            gQueueLocked.insert(w);
+        }
+    }
     if (err != 0) {
         env->ThrowNew(gJava.illegalArgument, "Andruna: the surface's CPU buffer is not available");
         return 0;
     }
     ACanvas* canvas = d.canvas(env, canvasObj);
     if (canvas == nullptr || !d.setBuffer(canvas, &buffer, 0 /* ADATASPACE_UNKNOWN */)) {
-        d.post(w);
+        postBuffer(w);
         env->ThrowNew(gJava.illegalArgument, "Andruna: no canvas for the CPU buffer");
         return 0;
     }
@@ -776,11 +910,11 @@ jlong Surface_lockCanvas(JNIEnv* env, jclass, jlong ptr, jobject canvasObj, jobj
 void Surface_unlockCanvasAndPost(JNIEnv* env, jclass, jlong ptr, jobject canvasObj) {
     auto* w = reinterpret_cast<ANativeWindow*>(ptr);
     const CpuDrawing& d = cpuDrawing();
-    if (w == nullptr || d.post == nullptr) return;
+    if (w == nullptr) return;
     if (d.canvas != nullptr && d.setBuffer != nullptr) {
         if (ACanvas* canvas = d.canvas(env, canvasObj)) d.setBuffer(canvas, nullptr, 0);
     }
-    int err = d.post(w);
+    int err = postBuffer(w);
     if (err != 0) ALOGW("unlockCanvasAndPost: %d", err);
 }
 
@@ -814,6 +948,8 @@ jlong Surface_getNextFrameNumber(JNIEnv*, jclass, jlong) {
 
 const JNINativeMethod kSurfaceMethods[] = {
         {"nativeCreateFromSurfaceControl", "(J)J", (void*)Surface_createFromSurfaceControl},
+        {"nativeCreateFromSurfaceTexture", "(Landroid/graphics/SurfaceTexture;)J",
+         (void*)Surface_createFromSurfaceTexture},
         {"nativeGetFromSurfaceControl", "(JJ)J", (void*)Surface_getFromSurfaceControl},
         {"nativeGetFromBlastBufferQueue", "(JJ)J", (void*)Surface_getFromBlastBufferQueue},
         {"nativeRelease", "(J)V", (void*)Surface_release},
@@ -1135,6 +1271,15 @@ void Transaction_setCrop(JNIEnv*, jclass, jlong t, jlong sc, jfloat l, jfloat to
     recordOp(t, sc, std::move(op));
 }
 
+void Transaction_addCommittedListener(JNIEnv* env, jclass, jlong t, jobject listener) {
+    addListener(env, t, listener, Listener::Committed);
+}
+
+void Transaction_addWindowInfosReportedListener(JNIEnv* env, jclass, jlong t,
+                                                jobject listener) {
+    addListener(env, t, listener, Listener::WindowInfos);
+}
+
 void Transaction_reparent(JNIEnv*, jclass, jlong t, jlong sc, jlong newParent) {
     LayerOp op{LayerOp::Reparent};
     if (auto* p = reinterpret_cast<SurfaceControl*>(newParent)) op.other = p->getHandle();
@@ -1199,6 +1344,11 @@ const JNINativeMethod kSurfaceControlMethods[] = {
         {"nativeSetWindowCrop", "(JJIIII)V", (void*)Transaction_setWindowCrop},
         {"nativeSetCrop", "(JJFFFF)V", (void*)Transaction_setCrop},
         {"nativeReparent", "(JJJ)V", (void*)Transaction_reparent},
+        {"nativeAddTransactionCommittedListener",
+         "(JLandroid/view/SurfaceControl$TransactionCommittedListener;)V",
+         (void*)Transaction_addCommittedListener},
+        {"nativeAddWindowInfosReportedListener", "(JLjava/lang/Runnable;)V",
+         (void*)Transaction_addWindowInfosReportedListener},
 };
 
 // --- android.view.SurfaceSession ----------------------------------------------
@@ -1529,6 +1679,16 @@ ANDRUNA_VIEW_EXPORT int andruna_view_register(JNIEnv* env) {
     // initializers of Surface and SurfaceControl.Transaction call their
     // natives (the transaction finalizer): only after the registration.
     gJava.surfaceCtor = env->GetMethodID(gJava.surface, "<init>", "(J)V");
+    if (jclass c = env->FindClass("android/view/SurfaceControl$TransactionCommittedListener")) {
+        gListenerMethods.onTransactionCommitted =
+                env->GetMethodID(c, "onTransactionCommitted", "()V");
+        env->DeleteLocalRef(c);
+    }
+    if (jclass c = env->FindClass("java/lang/Runnable")) {
+        gListenerMethods.run = env->GetMethodID(c, "run", "()V");
+        env->DeleteLocalRef(c);
+    }
+    env->ExceptionClear();
     gJava.transactionCtor = env->GetMethodID(gJava.transaction, "<init>", "(J)V");
     if (gJava.surfaceCtor == nullptr || gJava.transactionCtor == nullptr) {
         env->ExceptionClear();
