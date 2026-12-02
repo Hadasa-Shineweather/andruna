@@ -38,9 +38,13 @@ output needs no capability and no broker.
   `aosp/guest/jni/audio_wasapi.cpp` (AudioTrack, AudioSystem's output
   facts and device ports, AudioPortEventHandler, ToneGenerator; registered
   over audio_none.cpp's natives when the host has audio),
-  `aosp/guest/media/aaudio.cpp` (the NDK's `libaaudio.so`), `aosp/guest/jni/soundpool.cpp` (`libsoundpool.so`, a
-  mixer of its own on one low-latency stream). The NDK libraries are built
-  by the framework stage and installed in the ART root's `lib64`.
+  `aosp/guest/media/aaudio.cpp` (the NDK's `libaaudio.so`),
+  `aosp/guest/media/opensles.cpp` (the NDK's `libOpenSLES.so`: engine,
+  output mix, buffer queue and file players), `aosp/guest/jni/soundpool.cpp`
+  (`libsoundpool.so`, a mixer of its own on one low-latency stream) and
+  `aosp/guest/jni/media_player.cpp` (`libmedia_jni.so`'s MediaPlayer, for
+  audio files). The NDK libraries are built by the framework stage and
+  installed in the ART root's `lib64`.
 - **Low latency by demand.** On a low-latency stream the render thread
   keeps one period in the endpoint buffer and, when it needs data, wakes
   the writer and gives it a moment to deliver; a callback client (AAudio's
@@ -53,16 +57,26 @@ output needs no capability and no broker.
   all an output consumes its frames in real time so writers never hang.
   Device ids are a hash of the Windows endpoint id, the same in every
   process; kinds come from the endpoint's form factor and bus.
-- **Decoding.** SoundPool's sounds are decoded on the host with Media
-  Foundation (WAV, MP3, AAC, FLAC; Ogg where Windows has the decoder).
+- **Decoding.** SoundPool's sounds, MediaPlayer's and OpenSL ES file
+  players' audio files are decoded whole on the host with Media Foundation
+  (WAV, MP3, AAC, FLAC; Ogg where Windows has the decoder). The component
+  spec routes MediaPlayer through MediaCodec; until MediaCodec exists this
+  is the audio-only path, recorded in the quality debt.
 - **The volume mixer.** All streams of a process share Windows' default
   session; sysd passes the app's label and icon, so the mixer shows one
   entry per app under its name.
-- **Not covered here:** capture (AudioRecord, AAudio input, the
-  microphone capability and privacy: the host side exists, the Android
-  side still reports no input), OpenSL ES, MediaPlayer, effects, offload,
-  direct and encoded formats, playback rate changes on AudioTrack. They
-  are listed in `docs/plan/quality-debt.md`.
+- **Not covered here:** capture (AudioRecord, AAudio and OpenSL ES input,
+  RECORD_AUDIO and Windows' microphone consent: the host side exists, the
+  Android side still reports no input), video and streaming in
+  MediaPlayer, effects, offload, direct and encoded formats, playback rate
+  changes on AudioTrack. They are listed in `docs/plan/quality-debt.md`.
+- **Microphone and the container.** Measured: a process in a package's
+  AppContainer without the `microphone` capability opens a WASAPI capture
+  stream and receives frames (on the test machine the microphone gives
+  digital silence even outside the container, so whether sound would
+  reach it was not verified). The container alone may not keep an app
+  from the microphone; capture must not be enabled before that is
+  settled (04-security.md says RECORD_AUDIO is brokered by sysd).
 
 ## Measurements
 x64 laptop, Cirrus Logic speakers through Intel Smart Sound, 48 kHz,
@@ -83,9 +97,10 @@ timestamps give 23 ms, a streaming AudioTrack with a 4x minimum buffer
 119 ms.
 
 ## Consequences
-- Apps play sound; AudioTrack, AAudio, ToneGenerator and SoundPool are
-  checked on the production path by `crates/andruna-sysd/tests/audio_app.rs`
-  (tone frequencies and lengths in a loopback capture).
+- Apps play sound; AudioTrack (streaming and static), AAudio, ToneGenerator,
+  SoundPool, OpenSL ES and MediaPlayer are checked on the production path
+  by `crates/andruna-sysd/tests/audio_app.rs` (tone frequencies and
+  lengths in a loopback capture).
 - The 20 ms target is met by the stream clock on low-latency streams with
   a 10 ms engine period; drivers with smaller periods give less.
 - Audio sessions are per process: Windows' volume mixer is the per-app

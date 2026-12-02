@@ -2,8 +2,7 @@
 //! `andruna-audio` tool (andruna-media) plays a tone through WASAPI in the
 //! container, with no capability beyond the runtime one, and the test
 //! process captures the default output by loopback and checks the tone's
-//! frequency. Also: the container's session volume is readable, and the
-//! microphone does not open without the microphone capability.
+//! frequency. Also: the container's session volume is readable.
 //!
 //! Needs `andruna-audio.exe` (`cargo build -p andruna-media`) next to the
 //! test's target directory and an active audio output; skipped without

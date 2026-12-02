@@ -7,6 +7,7 @@
 //! andruna-audio latency [--rounds 10] [--rate 0] [--normal]
 //! andruna-audio volume
 //! andruna-audio record [--ms 10000]
+//! andruna-audio capture [--ms 500]
 //! ```
 //!
 //! `tone --check` captures the default output by loopback while playing
@@ -15,7 +16,8 @@
 //! period whenever one period of room opens) and measures, by loopback,
 //! the time from the write to the click in Windows' mix. `record` captures
 //! the default output by loopback and lists the sounds it heard (start,
-//! length, frequency), for checking what an app plays.
+//! length, frequency), for checking what an app plays. `capture` opens the
+//! default microphone and prints the level it heard, or the error.
 
 use std::time::{Duration, Instant};
 
@@ -50,6 +52,7 @@ fn main() {
         Some("tone") => tone(&args),
         Some("latency") => latency(&args),
         Some("record") => record(&args),
+        Some("capture") => capture(&args),
         Some("volume") => {
             println!("master {:?}", devices::master(None, None));
             println!("session {:?}", devices::session(None));
@@ -63,6 +66,37 @@ fn main() {
         }
     };
     std::process::exit(code);
+}
+
+fn capture(args: &[String]) -> i32 {
+    let ms: u64 = arg(args, "--ms", 500);
+    let s = match Stream::open(Config {
+        direction: Direction::Input,
+        rate: 48_000,
+        channels: 1,
+        encoding: Encoding::Pcm16,
+        capacity_frames: 48_000,
+        low_latency: false,
+        disconnect_on_change: false,
+    }) {
+        Ok(s) => s,
+        Err(e) => {
+            println!("capture: error {e}");
+            return 3;
+        }
+    };
+    s.start();
+    let frames = (48 * ms) as usize;
+    let mut b = vec![0u8; frames * 2];
+    let n = s
+        .read(&mut b, Some(Duration::from_millis(ms + 1000)))
+        .unwrap_or(0);
+    let v: Vec<f32> = b[..n * 2]
+        .chunks_exact(2)
+        .map(|c| f32::from(i16::from_le_bytes([c[0], c[1]])) / 32768.0)
+        .collect();
+    println!("capture: {n} frames, rms {:.5}", analysis::rms(&v));
+    0
 }
 
 fn record(args: &[String]) -> i32 {

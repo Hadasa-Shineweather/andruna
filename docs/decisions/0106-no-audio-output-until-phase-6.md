@@ -1,6 +1,9 @@
 # 0106 - No audio output until phase 6: the device behaves as one without an audio HAL
 
-**Status:** proposed, 2026-12-01
+**Status:** proposed, 2026-12-01; the output part superseded by
+[ADR 0114](0114-audio-on-wasapi-in-the-app-process.md) and
+[ADR 0115](0115-stream-volume-and-audio-focus.md) (2026-12-02), the input
+part still in force
 
 ## Context
 Audio output (WASAPI) is phase 6 work. Until then the framework's audio
