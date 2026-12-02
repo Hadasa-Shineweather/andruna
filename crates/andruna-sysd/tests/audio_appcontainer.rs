@@ -98,7 +98,8 @@ fn a_contained_process_plays_through_wasapi() {
     }
     let name = format!("org.andruna.test.audio.p{}", std::process::id());
     // Inside the build tree, never outside the repository.
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("andruna-audio-ac-{}", std::process::id()));
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("andruna-audio-ac-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let layout = Layout::new(root.clone());
@@ -117,7 +118,13 @@ fn a_contained_process_plays_through_wasapi() {
     appcontainer::grant_runtime(&install).unwrap();
 
     let mut lb = Loopback::start().expect("loopback capture of the default output");
-    let (code, stdout, _) = run(&pkg, &exe, &["tone", "--hz", "660", "--ms", "700", "--amp", "0.05", "--rate", "48000"]);
+    let (code, stdout, _) = run(
+        &pkg,
+        &exe,
+        &[
+            "tone", "--hz", "660", "--ms", "700", "--amp", "0.05", "--rate", "48000",
+        ],
+    );
     lb.record(Duration::from_millis(200));
     assert_eq!(code, Some(0));
     assert!(stdout.contains("played 33600 frames"), "{stdout}");

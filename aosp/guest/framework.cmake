@@ -22,6 +22,8 @@
 #                           loads fail (jni/soundpool_none.cpp)
 #   libmedia_jni.so         MediaPlayer's natives without media playback:
 #                           setDataSource fails (jni/media_player_none.cpp)
+#   libaaudio.so            the NDK's AAudio on the host's WASAPI streams
+#                           (media/aaudio.cpp, ADR 0114)
 
 set(ANDRUNA_ART_ROOT "" CACHE PATH "The ART root of the art stage (out/guest/<arch>/art-root)")
 if(NOT EXISTS "${ANDRUNA_ART_ROOT}/lib64/libnativehelper.so")
@@ -149,6 +151,17 @@ foreach(t soundpool media_jni)
   target_link_options(${t}_none PRIVATE -Wl,--no-undefined)
 endforeach()
 
+# The NDK's audio libraries on the host's WASAPI streams (ADR 0114;
+# aosp/guest/media/andruna_audio.h). Their host functions are weak: the
+# libraries load without the host and report no audio service.
+add_library(aaudio SHARED "${CMAKE_CURRENT_SOURCE_DIR}/media/aaudio.cpp")
+target_include_directories(aaudio PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/media")
+target_link_libraries(aaudio PRIVATE aosp_android)
+target_compile_options(aaudio PRIVATE -fvisibility=hidden)
+set_target_properties(aaudio PROPERTIES OUTPUT_NAME "libaaudio.so")
+guest_shared(aaudio libaaudio.so)
+target_link_options(aaudio PRIVATE -Wl,--no-undefined)
+
 add_executable(andruna_app_process "${CMAKE_CURRENT_SOURCE_DIR}/andruna_app_process.cpp")
 # Only the headers of the static libraries: their code is in the .so files.
 foreach(lib libandroid_runtime_jni libutils_framework)
@@ -174,7 +187,7 @@ add_custom_target(framework_install ALL
     $<TARGET_FILE:androidfw_so> $<TARGET_FILE:android_runtime_so>
     $<TARGET_FILE:andruna_app_process> $<TARGET_FILE:connectivity_t_jni>
     $<TARGET_FILE:stats_jni> $<TARGET_FILE:connectivity_jni> $<TARGET_FILE:soundpool_none>
-    $<TARGET_FILE:media_jni_none> "${FW_OUT}"
+    $<TARGET_FILE:media_jni_none> $<TARGET_FILE:aaudio> "${FW_OUT}"
   DEPENDS androidfw_so android_runtime_so andruna_app_process connectivity_t_jni stats_jni
-    connectivity_jni soundpool_none media_jni_none
+    connectivity_jni soundpool_none media_jni_none aaudio
   VERBATIM)

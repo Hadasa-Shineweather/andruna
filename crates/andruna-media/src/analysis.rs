@@ -8,8 +8,13 @@ use crate::format::Encoding;
 use crate::stream::{Config, Direction, Stream};
 
 /// A running loopback capture of the default output, mono float.
+///
+/// Windows delivers loopback packets only while something renders, so the
+/// capture keeps a silent output stream of its own running: quiet stretches
+/// between sounds are then captured as silence instead of being left out.
 pub struct Loopback {
     stream: Stream,
+    _keep: Option<Stream>,
     pub rate: u32,
     samples: Vec<f32>,
     /// (sample index, `CLOCK_MONOTONIC` ns of that sample).
@@ -29,9 +34,24 @@ impl Loopback {
             disconnect_on_change: false,
         })?;
         let rate = stream.info().rate;
+        // Started with nothing queued: the endpoint renders silence for it.
+        let keep = Stream::open(Config {
+            direction: Direction::Output,
+            rate: 0,
+            channels: 1,
+            encoding: Encoding::Float,
+            capacity_frames: 0,
+            low_latency: false,
+            disconnect_on_change: false,
+        })
+        .ok();
+        if let Some(k) = &keep {
+            k.start();
+        }
         stream.start();
         Ok(Loopback {
             stream,
+            _keep: keep,
             rate,
             samples: Vec::new(),
             anchors: Vec::new(),
@@ -156,6 +176,40 @@ pub fn onset(s: &[f32], threshold: f32) -> Option<usize> {
     s.iter().position(|v| v.abs() > threshold)
 }
 
+/// The sounding stretches of `s`: (first, last + 1) sample ranges whose
+/// 5 ms windows are above `threshold` RMS, separated by at least `gap_ms`
+/// of quiet; stretches shorter than 20 ms are left out.
+pub fn segments(s: &[f32], rate: u32, threshold: f32, gap_ms: u32) -> Vec<(usize, usize)> {
+    let w = (rate as usize / 200).max(1);
+    let gap = (gap_ms as usize * rate as usize / 1000 / w).max(1);
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    let mut cur: Option<(usize, usize)> = None;
+    let mut quiet = 0usize;
+    for (k, win) in s.chunks(w).enumerate() {
+        let loud = rms(win) > threshold;
+        match (&mut cur, loud) {
+            (None, true) => {
+                cur = Some((k * w, k * w + win.len()));
+                quiet = 0;
+            }
+            (Some(c), true) => {
+                c.1 = k * w + win.len();
+                quiet = 0;
+            }
+            (Some(_), false) => {
+                quiet += 1;
+                if quiet >= gap {
+                    out.extend(cur.take());
+                }
+            }
+            (None, false) => {}
+        }
+    }
+    out.extend(cur);
+    out.retain(|(a, b)| b - a >= rate as usize / 50);
+    out
+}
+
 /// A sine tone, `frames` frames of `channels` interleaved 16-bit samples.
 pub fn sine_i16(freq: f64, rate: u32, amplitude: f32, frames: usize, channels: usize) -> Vec<i16> {
     let mut v = Vec::with_capacity(frames * channels);
@@ -188,5 +242,10 @@ mod tests {
         let mut z = vec![0f32; 100];
         z.extend_from_slice(&s);
         assert_eq!(onset(&z, 0.01), Some(101));
+        z.extend(std::iter::repeat_n(0.0, 24_000));
+        z.extend_from_slice(&s[..4800]);
+        let seg = segments(&z, rate, 0.01, 100);
+        assert_eq!(seg.len(), 2, "{seg:?}");
+        assert!(seg[0].0 <= 240 && seg[0].1 >= 24_000);
     }
 }

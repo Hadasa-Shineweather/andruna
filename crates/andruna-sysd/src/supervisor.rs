@@ -1020,6 +1020,8 @@ impl Supervisor {
             on_missing: self.missing_sink(),
             window: task.as_ref(),
             framework: fw,
+            label: presentation.label.as_deref(),
+            icon: presentation.icon.as_deref(),
         };
         // Counted before the process exists, so its exit (which may come
         // at any time) is never counted first.

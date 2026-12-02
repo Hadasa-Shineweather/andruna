@@ -496,6 +496,7 @@ pub const STAGES: &[Stage] = &[
             Out::File("out/guest/{arch}/art-root/lib64/libstats_jni.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libsoundpool.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libmedia_jni.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libaaudio.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libutils.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libcutils.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libbinder.so"),

@@ -20,6 +20,8 @@ andruna-compositor = { path = "../andruna-compositor", features = ["gles"] }
 andruna-gles = { path = "../andruna-gles" }
 andruna-ipc = { path = "../andruna-ipc" }
 andruna-linker = { path = "../andruna-linker" }
+# Audio output and input for the guest (ADR 0114).
+andruna-media = { path = "../andruna-media" }
 andruna-lx = { path = "../andruna-lx" }
 
 [dev-dependencies]

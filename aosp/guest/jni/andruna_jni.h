@@ -40,3 +40,5 @@ int register_andruna_os_Debug(JNIEnv* env);
 int register_andruna_features_unavailable(JNIEnv* env);
 // audio_none.cpp
 int register_andruna_audio_none(JNIEnv* env);
+// audio_wasapi.cpp
+int register_andruna_audio_wasapi(JNIEnv* env);

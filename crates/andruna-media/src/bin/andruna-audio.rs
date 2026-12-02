@@ -169,7 +169,8 @@ fn latency(args: &[String]) -> i32 {
     };
     let info = s.info();
     let burst = info.burst_frames.max(1);
-    // A callback client: one period may be queued ahead of the endpoint.
+    // The buffer size (AAudio's): one period queues nothing beyond the
+    // endpoint's demand on a low-latency stream.
     let q: u32 = arg(args, "--queue", 1);
     let set = s.set_threshold(q * burst);
     println!(
@@ -182,7 +183,6 @@ fn latency(args: &[String]) -> i32 {
     );
     lb.record(Duration::from_millis(200));
     s.start();
-    let silence = vec![0u8; burst as usize * 8];
     let click: Vec<u8> = (0..burst as usize)
         .flat_map(|n| {
             let x = (2.0 * std::f32::consts::PI * 1000.0 * n as f32 / info.rate as f32).sin() * 0.2;
@@ -197,19 +197,29 @@ fn latency(args: &[String]) -> i32 {
     let mut clock: Vec<(u64, i64)> = Vec::new();
     let begin = Instant::now();
     let mut next = Instant::now() + Duration::from_millis(300);
-    while writes.len() < rounds {
-        if s.wait(burst, Duration::from_millis(100)).unwrap_or(0) < burst {
+    // As AAudio's callback thread does: wait for any room (the endpoint's
+    // demand on a low-latency stream), fill exactly that.
+    let mut click_left = 0usize;
+    while writes.len() < rounds || click_left > 0 {
+        let n = s.wait(1, Duration::from_millis(100)).unwrap_or(0) as usize;
+        if n == 0 {
             continue;
         }
-        if Instant::now() >= next {
-            let t = andruna_lx::time::monotonic_ns() as i64;
+        let n = n.min(burst as usize * 4);
+        if click_left == 0 && Instant::now() >= next && writes.len() < rounds {
+            writes.push(andruna_lx::time::monotonic_ns() as i64);
             click_frames.push(s.status().written);
-            s.write(&click, Some(Duration::ZERO)).ok();
-            writes.push(t);
+            click_left = burst as usize;
             next = Instant::now() + Duration::from_millis(250);
-        } else {
-            s.write(&silence, Some(Duration::ZERO)).ok();
         }
+        let mut buf = vec![0u8; n * 8];
+        if click_left > 0 {
+            let k = click_left.min(n);
+            let off = (burst as usize - click_left) * 8;
+            buf[..k * 8].copy_from_slice(&click[off..off + k * 8]);
+            click_left -= k;
+        }
+        s.write(&buf, Some(Duration::ZERO)).ok();
         lb.poll();
         let st = s.status();
         if st.position_ns != 0 {
