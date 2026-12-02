@@ -383,6 +383,10 @@ mod tests {
         assert_eq!(ioctl(r, FIONREAD, 0), Err(Errno::EFAULT));
         fs::close(r).unwrap();
         fs::close(w).unwrap();
-        assert_eq!(ioctl(r, FIONREAD, np), Err(Errno::EBADF));
+        // A closed descriptor. Not `r`: a test running in parallel may get
+        // its number for a new descriptor; the table's last slot is never
+        // used by the tests.
+        let closed = crate::fd::NOFILE_MAX as i32 - 1;
+        assert_eq!(ioctl(closed, FIONREAD, np), Err(Errno::EBADF));
     }
 }

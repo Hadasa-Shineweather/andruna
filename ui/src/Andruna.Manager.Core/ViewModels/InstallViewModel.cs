@@ -111,7 +111,7 @@ public sealed class InstallViewModel : ObservableObject
     /// <summary>"Install" or "Update".</summary>
     public string ActionText => _strings.Get(Details is { InstalledVersionCode: > 0 } ? "InstallActionUpdate" : "InstallActionInstall");
 
-    public IReadOnlyList<PermissionItem> PermissionList => Details is { } d ? Permissions.Describe(d.Permissions, _strings) : [];
+    public IReadOnlyList<PermissionItem> PermissionList => Details is { } d ? Permissions.Describe(d.Permissions, _strings, d.Package) : [];
 
     public InstallOutcome? Outcome
     {

@@ -68,7 +68,7 @@ Uninstall: installer/README.md; e2e.md steps 8 and 9. -->
 | **Apps with native code** | Apps that carry native libraries for your processor can be installed, but their native code is not run yet. An app whose native code is only for other processors (for example only 32-bit ARM) is refused at install. | Phase 5 |
 | Sound, camera, location, sensors, Bluetooth, web views | Not available. | Phase 6 |
 | Install progress | The install dialog shows no progress bar; it says the install can take a minute. | Later |
-| App page: Clear data, Window size, Graphics processor | Shown as "Not available yet in this preview". | Later |
+| App page: Graphics processor | Shown as "Not available yet in this preview". | Later |
 | Updating Andruna | No automatic updates. Install a newer version over the current one; your apps and data stay. | Phase 8 |
 | Reinstalling over kept data | If you uninstall Andruna, keep your apps, and install Andruna again, the apps' Start menu entries are not recreated. | Later |
 | Developer tools (`adb`) | Not available. | Later |

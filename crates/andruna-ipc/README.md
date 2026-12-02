@@ -53,9 +53,10 @@ stays open.
 | ListPackages | 0x0005 | - | Packages (0x8005): `u32` count, `str` each, sorted |
 | InspectPackage | 0x0006 | `strs` APK paths, `str` locale | PackageDetails (0x8006), below |
 | InstallPackage | 0x0007 | `strs` APK paths | Installed (0x8007), below |
-| UninstallPackage | 0x0008 | `str` package, `bool` keep data | Uninstalled (0x8008) |
+| UninstallPackage | 0x0008 | `str` package, `bool` keep data | Uninstalled (0x8008); a running app is stopped first |
 | ListPackageInfo | 0x0009 | `str` locale | PackageInfos (0x8009): `u32` count, PackageInfo each, sorted by package |
 | StartActivity | 0x000A | `str` package, `str` activity | Started (0x8003), as StartPackage |
+| ClearPackageData | 0x000B | `str` package, `bool` cache only | DataCleared (0x800B): `u64` bytes deleted. Cache only: the contents of `cache` and `code_cache` (credential and device protected) and the external cache; the app may run. Otherwise the app is stopped and its data directory emptied, its keystore keys and URI grants deleted |
 | WaitEvents | 0x0010 | `u64` epoch, `u64` after, `u32` timeout ms | Events (0x8010): `u64` epoch, `u64` next, `bool` missed, `u32` count, events |
 | GetMissingFunctions | 0x0011 | `str` package | MissingFunctions (0x8011): `u64` updated ms, `u32` count, (`str` name, `u64` calls) each, most-called first |
 | ReportMissingFunctions | 0x0012 | `u32` count, (`str` name, `u64` calls) each | Reported (0x8012) |
@@ -91,7 +92,7 @@ Error codes: 1 UnsupportedVersion, 2 Malformed, 3 UnknownRequest,
 48 NoDialogHost, 49 UnknownDialog, 50 InvalidChoice, 51 DialogTimedOut.
 Clients treat unknown codes as failures.
 
-The package manager messages (0x0006 to 0x000A) have their golden payloads
+The package manager messages (0x0006 to 0x000B) have their golden payloads
 in `tests/golden/v1-pkg.txt`. Install and inspect run synchronously on the
 connection's thread and can take seconds (dex2oat); clients use a generous
 timeout.

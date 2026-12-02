@@ -65,14 +65,16 @@ public partial class App : Application
     /// </summary>
     public static ServiceConnection Service { get; } = new(
         new SysdClient(PipeName),
-        new InstalledServiceHost(AppContext.BaseDirectory));
+        new InstalledServiceHost(AppContext.BaseDirectory, DebugOverrides.InstanceArguments));
 
     /// <summary>The data tree, <c>%LOCALAPPDATA%\Andruna</c>.</summary>
     public static AndrunaPaths Paths { get; } = DebugOverrides.DataRoot is { } root ? new AndrunaPaths(root) : AndrunaPaths.ForCurrentUser();
 
-    public static IAppLauncher Launcher { get; } = new LaunchExecutable(AppContext.BaseDirectory);
+    public static IAppLauncher Launcher { get; } = new LaunchExecutable(AppContext.BaseDirectory, DebugOverrides.InstanceArguments);
 
-    public static StartMenu StartMenu { get; } = StartMenu.ForCurrentUser(AppContext.BaseDirectory);
+    public static StartMenu StartMenu { get; } = DebugOverrides.DataRoot is { } devRoot
+        ? new StartMenu(Path.Combine(devRoot, "start-menu"), Path.Combine(AppContext.BaseDirectory, LaunchExecutable.ExecutableName), DebugOverrides.InstanceArguments)
+        : StartMenu.ForCurrentUser(AppContext.BaseDirectory);
 
     public static AppPageServices AppPageServices => new(Paths, Launcher, StartMenu, Language);
 
@@ -109,7 +111,7 @@ public partial class App : Application
         CultureInfo.CurrentUICulture = culture;
 
         // andruna-launch checks this mutex to see whether the manager runs.
-        _runningMutex = new Mutex(false, $@"Local\Andruna.Manager.{SysdEndpoint.CurrentUserSid().Value}");
+        _runningMutex = new Mutex(false, $@"Local\Andruna.Manager.{SysdEndpoint.CurrentUserSid().Value}{DebugOverrides.InstanceSuffix}");
 
         _toasts = new ToastPresenter(Language);
         _toasts.Invoked += (_, arguments) => _dispatcher.TryEnqueue(() => OpenFromNotification(arguments));

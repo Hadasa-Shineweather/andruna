@@ -147,9 +147,23 @@ fn parse(buf: &[u64], len: usize) -> Vec<Change> {
     let mut out = Vec::new();
     let mut at = 0usize;
     while at + name_off <= len {
-        // SAFETY: Windows wrote whole, 8-byte aligned records into the
-        // first `len` bytes; the record at `at` lies inside them.
-        let rec = unsafe { &*(base.add(at) as *const FILE_NOTIFY_EXTENDED_INFORMATION) };
+        // SAFETY: Windows wrote whole records into the first `len` bytes;
+        // the record at `at` lies inside them. Records are only DWORD
+        // aligned while the struct has 8-byte fields (LARGE_INTEGER): it
+        // is copied out unaligned, never referenced in place.
+        // The struct ends in a one-character name and padding, which may
+        // reach past the buffer for the last record: only the bytes inside
+        // it are copied.
+        let rec = unsafe {
+            let mut r = FILE_NOTIFY_EXTENDED_INFORMATION::default();
+            let n = size_of::<FILE_NOTIFY_EXTENDED_INFORMATION>().min(size_of_val(buf) - at);
+            core::ptr::copy_nonoverlapping(
+                base.add(at),
+                (&mut r as *mut FILE_NOTIFY_EXTENDED_INFORMATION).cast::<u8>(),
+                n,
+            );
+            r
+        };
         let nbytes = rec.FileNameLength as usize;
         if at + name_off + nbytes > len {
             break;

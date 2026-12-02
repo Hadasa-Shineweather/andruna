@@ -12,6 +12,13 @@ namespace Andruna.Manager;
 /// <item><c>ANDRUNA_MANAGER_ROOT</c>: the data tree (as <c>andruna-sysd --root</c>).</item>
 /// <item><c>ANDRUNA_MANAGER_SETTINGS</c>: the settings file.</item>
 /// </list>
+/// Everything the manager starts follows them: andruna-launch (Open), sysd
+/// when it does not answer and the Start menu shortcuts get <c>--instance</c>
+/// and <c>--root</c>; shortcuts go to <c>start-menu</c> in the data tree, as
+/// sysd puts them for a <c>--root</c>. The single-instance key and the
+/// running mutex include the instance, so a development manager neither
+/// hands its command line to the user's manager nor hides it from
+/// andruna-launch.
 /// </summary>
 internal static class DebugOverrides
 {
@@ -23,11 +30,38 @@ internal static class DebugOverrides
     public static string? DataRoot => Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_ROOT") is { Length: > 0 } r ? r : null;
 
     public static string? SettingsPath => Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_SETTINGS") is { Length: > 0 } s ? s : null;
+
+    public static string? Instance => Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_INSTANCE") is { Length: > 0 } i ? i : null;
 #else
     public static string? PipeName => null;
 
     public static string? DataRoot => null;
 
     public static string? SettingsPath => null;
+
+    public static string? Instance => null;
 #endif
+
+    /// <summary><c>--instance</c> and <c>--root</c> for what the manager starts, or empty.</summary>
+    public static IReadOnlyList<string> InstanceArguments
+    {
+        get
+        {
+            var args = new List<string>();
+            if (Instance is { } i)
+            {
+                args.AddRange(["--instance", i]);
+            }
+
+            if (DataRoot is { } r)
+            {
+                args.AddRange(["--root", r]);
+            }
+
+            return args;
+        }
+    }
+
+    /// <summary>Appended to the single-instance key and the running mutex: empty in the product.</summary>
+    public static string InstanceSuffix => Instance is { } i ? "." + i : DataRoot is not null ? ".dev" : string.Empty;
 }

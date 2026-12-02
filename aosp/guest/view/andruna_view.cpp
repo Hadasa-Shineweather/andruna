@@ -16,12 +16,24 @@
 //   here without a SurfaceComposerClient (HWUI's renderer takes it as one);
 //   it travels in libgui's parcel layout with a null client binder.
 // - SurfaceControl.Transaction's native object is a real libgui
-//   Transaction; its setters are not applied anywhere (libgui's apply drops
-//   a transaction under ANDRUNA, patches/frameworks/native/0003).
+//   Transaction (libgui's apply drops a transaction under ANDRUNA,
+//   patches/frameworks/native/0003). The setters of the layer properties
+//   the compositor shows (position, z order, relative z order, visibility,
+//   alpha, scale, crop, parent) are recorded here per transaction and
+//   applied to this process's layer tree when the transaction is applied
+//   or merged into a frame (docs/decisions/0120).
+// - The layer tree: every control of the process is a layer. The window
+//   service's controls are roots (the window's compositor surface); a
+//   buffer layer made under a root (a SurfaceView's) gets a child surface
+//   of the root's surface from the compositor (__andruna_child_surface in
+//   andruna-app), and its position, order, crop and visibility, computed
+//   down the tree as SurfaceFlinger does, go to the compositor whenever an
+//   applied transaction changes them.
 // - BLASTBufferQueue's native object is Andruna's (the renderer gets none,
 //   patches/frameworks/base/0004); Surface's native object is the
 //   ANativeWindow itself, so libandroid's ANativeWindow_fromSurface and
-//   HWUI find it.
+//   HWUI find it. Surface.lockCanvas draws into a CPU buffer of the window
+//   that andruna-gles presents at unlockCanvasAndPost.
 // - Every other native method of these classes is registered with a default
 //   that does nothing and returns 0, false or null (logged once per method),
 //   instead of throwing UnsatisfiedLinkError: they set layer properties
@@ -30,6 +42,13 @@
 
 #include "andruna_view.h"
 
+#include <android/native_window.h>
+#include <android/rect.h>
+#include <android_runtime/AndroidRuntime.h>
+#include <android_runtime/android_graphics_SurfaceTexture.h>
+#include <com_android_graphics_libgui_flags.h>
+#include <gui/IGraphicBufferProducer.h>
+#include <gui/Surface.h>
 #include <binder/Binder.h>
 #include <binder/IBinder.h>
 #include <binder/Parcel.h>
@@ -40,16 +59,55 @@
 #include <log/log.h>
 #include <system/window.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <iterator>
 #include <map>
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
+
+// Host functions of andruna-app (crates/andruna-app/src/surfaces.rs,
+// docs/decisions/0120): child surfaces of the window's compositor surfaces
+// on the window channel. Weak: absent outside an app process.
+struct AndrunaChildGeometry {
+    uint64_t surface;
+    int32_t x;
+    int32_t y;
+    float scaleX;
+    float scaleY;
+    int32_t subZ;
+    uint32_t flags;  // kChildVisible, kChildCropped
+    float alpha;
+    int32_t crop[4];  // left, top, right, bottom (buffer pixels)
+    uint32_t width;
+    uint32_t height;
+};
+static_assert(sizeof(AndrunaChildGeometry) == 64, "layout shared with andruna-app");
+static_assert(offsetof(AndrunaChildGeometry, subZ) == 24, "layout shared with andruna-app");
+static_assert(offsetof(AndrunaChildGeometry, crop) == 36, "layout shared with andruna-app");
+static_assert(offsetof(AndrunaChildGeometry, width) == 52, "layout shared with andruna-app");
+extern "C" uint64_t __andruna_child_surface(uint64_t parent, uint32_t width, uint32_t height,
+                                            uint32_t flags) __attribute__((weak));
+extern "C" int __andruna_child_place(const AndrunaChildGeometry* g) __attribute__((weak));
+extern "C" int __andruna_child_remove(uint64_t surface) __attribute__((weak));
+// andruna-gles' resolver (the guest GLES stubs bind through it): the CPU
+// buffers of windows (andruna_window_lock, andruna_window_unlock_and_post).
+extern "C" void* __andruna_gles_resolve(const char* name) __attribute__((weak));
+// opengl_register.cpp
+int andruna_opengl_register(JNIEnv* env);
+// libgui under ANDRUNA (patches/frameworks/native/0006): called when any
+// transaction of the process is applied, merged or cleared.
+extern "C" void andruna_libgui_transaction_hooks(void (*applied)(void*),
+                                                 void (*merged)(void*, void*),
+                                                 void (*cleared)(void*)) __attribute__((weak));
 
 #undef LOG_TAG
 #define LOG_TAG "AndrunaView"
@@ -194,7 +252,498 @@ ControlInfo controlInfo(const SurfaceControl* sc) {
     return it != gControls.end() ? it->second : ControlInfo{0, 0, 0};
 }
 
+// --- the layer tree (docs/decisions/0120) ---------------------------------------
+
+// ISurfaceComposerClient's creation flags (android/gui/ISurfaceComposerClient.aidl).
+constexpr uint32_t kCreateHidden = 0x00000004;
+constexpr uint32_t kCreateOpaque = 0x00000400;
+constexpr uint32_t kFxMask = 0x000F0000;
+constexpr uint32_t kFxBufferQueue = 0x00000000;
+constexpr uint32_t kFxBufferState = 0x00040000;
+// layer_state_t's flags (Transaction.setFlags).
+constexpr uint32_t kLayerHidden = 0x01;
+constexpr uint32_t kLayerOpaque = 0x02;
+// AndrunaChildGeometry::flags
+constexpr uint32_t kChildVisible = 0x1;
+constexpr uint32_t kChildCropped = 0x2;
+// __andruna_child_surface's flags
+constexpr uint32_t kChildOpaque = 0x1;
+
+// A layer: what SurfaceFlinger would keep for a SurfaceControl's handle.
+struct Layer {
+    sp<IBinder> handle;
+    // The parent and the layer the z order is relative to (by handle; the
+    // references keep the handles, and so the keys, unique).
+    sp<IBinder> parent;
+    sp<IBinder> relative;
+    bool hasRelative = false;
+    int32_t z = 0;
+    float x = 0, y = 0;    // position in the parent
+    float sx = 1, sy = 1;  // the matrix's scale (rotation and skew are not shown)
+    float alpha = 1;
+    bool hidden = false;
+    bool hasCrop = false;
+    float crop[4] = {0, 0, 0, 0};  // in the layer's own space
+    bool buffer = false;           // a buffer layer (BLAST)
+    bool opaque = false;
+    bool root = false;      // a window's surface, named by the window service
+    uint64_t surface = 0;   // the compositor surface (root or child)
+    uint32_t width = 0, height = 0;  // the buffer size
+    int refs = 0;           // the Java SurfaceControl objects of the handle
+    bool sent = false;
+    AndrunaChildGeometry last{};
+};
+
+std::mutex gLayersLock;
+std::map<IBinder*, Layer> gLayers;
+
+Layer* layerLocked(IBinder* h) {
+    auto it = gLayers.find(h);
+    return it != gLayers.end() ? &it->second : nullptr;
+}
+
+IBinder* keyOf(const SurfaceControl* sc) {
+    return sc != nullptr ? sc->getHandle().get() : nullptr;
+}
+
+// The root above `l` (following parents), or null when the layer is not
+// under a window's surface.
+const Layer* rootOfLocked(const Layer* l) {
+    for (int depth = 0; l != nullptr && depth < 64; depth++) {
+        if (l->root) return l;
+        l = l->parent != nullptr ? layerLocked(l->parent.get()) : nullptr;
+    }
+    return nullptr;
+}
+
+// A layer's place in the z order under its root: the z values from the
+// root down, following relative layers (SurfaceFlinger's relative z).
+// False when the chain does not reach a root.
+bool zPathLocked(const Layer* l, std::vector<int32_t>* out) {
+    std::vector<int32_t> rev;
+    for (int depth = 0; l != nullptr && depth < 64; depth++) {
+        if (l->root) {
+            out->assign(rev.rbegin(), rev.rend());
+            return true;
+        }
+        rev.push_back(l->z);
+        const sp<IBinder>& next = l->hasRelative ? l->relative : l->parent;
+        l = next != nullptr ? layerLocked(next.get()) : nullptr;
+    }
+    return false;
+}
+
+// SurfaceFlinger's order of two z paths under one root: a layer's
+// children with negative z are drawn below it, the others above.
+bool zBelow(const std::vector<int32_t>& a, const std::vector<int32_t>& b) {
+    size_t n = std::min(a.size(), b.size());
+    for (size_t i = 0; i < n; i++) {
+        if (a[i] != b[i]) return a[i] < b[i];
+    }
+    if (a.size() == b.size()) return false;
+    // One is the other's ancestor in the z tree.
+    return a.size() > b.size() ? a[n] < 0 : b[n] >= 0;
+}
+
+// Where a child surface's buffer goes in its root's surface: position,
+// scale, alpha, visibility and crop, combined down the tree.
+AndrunaChildGeometry geometryLocked(const Layer& b, int32_t subZ) {
+    AndrunaChildGeometry g{};
+    g.surface = b.surface;
+    g.subZ = subZ;
+    g.width = b.width > 0 ? b.width : 1;
+    g.height = b.height > 0 ? b.height : 1;
+    // Buffer space to the current layer's parent space: p -> o + s * p.
+    float ox = 0, oy = 0, s_x = 1, s_y = 1, alpha = 1;
+    bool visible = true;
+    // The crop in buffer space.
+    float c[4] = {-1e9f, -1e9f, 1e9f, 1e9f};
+    const Layer* l = &b;
+    bool reached = false;
+    for (int depth = 0; l != nullptr && depth < 64; depth++) {
+        if (l->root) {
+            reached = true;
+            break;
+        }
+        if (l->hasCrop && s_x != 0 && s_y != 0) {
+            // The layer's crop is in its own space, where buffer points
+            // are at o + s * p (before this layer's own position).
+            float lc[4] = {(l->crop[0] - ox) / s_x, (l->crop[1] - oy) / s_y,
+                           (l->crop[2] - ox) / s_x, (l->crop[3] - oy) / s_y};
+            c[0] = std::max(c[0], std::min(lc[0], lc[2]));
+            c[1] = std::max(c[1], std::min(lc[1], lc[3]));
+            c[2] = std::min(c[2], std::max(lc[0], lc[2]));
+            c[3] = std::min(c[3], std::max(lc[1], lc[3]));
+        }
+        ox = l->x + l->sx * ox;
+        oy = l->y + l->sy * oy;
+        s_x *= l->sx;
+        s_y *= l->sy;
+        alpha *= l->alpha;
+        visible = visible && !l->hidden;
+        l = l->parent != nullptr ? layerLocked(l->parent.get()) : nullptr;
+    }
+    g.x = int32_t(std::lround(ox));
+    g.y = int32_t(std::lround(oy));
+    g.scaleX = s_x;
+    g.scaleY = s_y;
+    g.alpha = alpha;
+    bool cropped = c[0] > -1e9f || c[1] > -1e9f || c[2] < 1e9f || c[3] < 1e9f;
+    if (cropped) {
+        g.crop[0] = int32_t(std::floor(std::max(c[0], 0.f)));
+        g.crop[1] = int32_t(std::floor(std::max(c[1], 0.f)));
+        g.crop[2] = int32_t(std::ceil(std::min(c[2], float(g.width))));
+        g.crop[3] = int32_t(std::ceil(std::min(c[3], float(g.height))));
+        if (g.crop[2] <= g.crop[0] || g.crop[3] <= g.crop[1]) visible = false;
+    }
+    g.flags = (reached && visible && alpha > 0 ? kChildVisible : 0) |
+              (cropped ? kChildCropped : 0);
+    return g;
+}
+
+bool sameGeometry(const AndrunaChildGeometry& a, const AndrunaChildGeometry& b) {
+    return std::memcmp(&a, &b, sizeof(a)) == 0;
+}
+
+// Sends the geometry of every child surface that changed. Called with the
+// lock held after the tree changed; the host function does not block.
+void flushLocked() {
+    if (__andruna_child_place == nullptr) return;
+    // The child surfaces of each root surface, in z order.
+    std::map<uint64_t, std::vector<std::pair<std::vector<int32_t>, Layer*>>> byRoot;
+    for (auto& [key, l] : gLayers) {
+        if (l.root || !l.buffer || l.surface == 0) continue;
+        const Layer* r = rootOfLocked(&l);
+        std::vector<int32_t> path;
+        if (r == nullptr || !zPathLocked(&l, &path)) {
+            // Detached: hidden, wherever it was.
+            AndrunaChildGeometry g = l.sent ? l.last : geometryLocked(l, 0);
+            g.flags &= ~kChildVisible;
+            if (!l.sent || !sameGeometry(g, l.last)) {
+                __andruna_child_place(&g);
+                l.last = g;
+                l.sent = true;
+            }
+            continue;
+        }
+        byRoot[r->surface].emplace_back(std::move(path), &l);
+    }
+    for (auto& [root, kids] : byRoot) {
+        std::stable_sort(kids.begin(), kids.end(),
+                         [](const auto& a, const auto& b) { return zBelow(a.first, b.first); });
+        // Below the root's own content: -n..-1; above it: 1..m.
+        int32_t below = 0;
+        for (auto& k : kids) {
+            if (zBelow(k.first, {})) below++;
+        }
+        int32_t next = -below;
+        for (auto& [path, l] : kids) {
+            int32_t subZ = next++;
+            if (subZ >= 0) subZ++;
+            AndrunaChildGeometry g = geometryLocked(*l, subZ);
+            if (!l->sent || !sameGeometry(g, l->last)) {
+                if (!l->sent || (g.flags ^ l->last.flags) & kChildVisible) {
+                    ALOGI("child surface %llu: %s at %d,%d %ux%u z %d", (unsigned long long)g.surface,
+                          (g.flags & kChildVisible) ? "shown" : "hidden", g.x, g.y, g.width,
+                          g.height, g.subZ);
+                }
+                __andruna_child_place(&g);
+                l->last = g;
+                l->sent = true;
+            }
+        }
+    }
+}
+
+// The layer of a control made or read in this process: a new one, or one
+// more reference to its handle's.
+void addLayer(const sp<SurfaceControl>& sc, Layer init) {
+    IBinder* key = keyOf(sc.get());
+    if (key == nullptr) return;
+    std::lock_guard<std::mutex> l(gLayersLock);
+    Layer* existing = layerLocked(key);
+    if (existing != nullptr) {
+        existing->refs++;
+        return;
+    }
+    init.handle = sc->getHandle();
+    init.refs = 1;
+    gLayers.emplace(key, std::move(init));
+}
+
+void retainLayer(const SurfaceControl* sc) {
+    std::lock_guard<std::mutex> l(gLayersLock);
+    if (Layer* layer = layerLocked(keyOf(sc))) layer->refs++;
+}
+
+// Drops layers no control and no other layer refers to; a removed child
+// surface goes from the compositor. Called with the lock held.
+void collectLocked() {
+    for (bool again = true; again;) {
+        again = false;
+        std::set<IBinder*> referenced;
+        for (auto& [key, l] : gLayers) {
+            if (l.parent != nullptr) referenced.insert(l.parent.get());
+            if (l.relative != nullptr) referenced.insert(l.relative.get());
+        }
+        for (auto it = gLayers.begin(); it != gLayers.end();) {
+            Layer& l = it->second;
+            if (l.refs > 0 || referenced.count(it->first) != 0) {
+                ++it;
+                continue;
+            }
+            if (!l.root && l.surface != 0 && __andruna_child_remove != nullptr) {
+                __andruna_child_remove(l.surface);
+            }
+            it = gLayers.erase(it);
+            again = true;
+        }
+    }
+}
+
+void releaseLayer(const SurfaceControl* sc) {
+    std::lock_guard<std::mutex> l(gLayersLock);
+    Layer* layer = layerLocked(keyOf(sc));
+    if (layer == nullptr) return;
+    if (--layer->refs <= 0) {
+        layer->refs = 0;
+        collectLocked();
+        flushLocked();
+    }
+}
+
+// The compositor surface of the root above `parent`, 0 when none.
+uint64_t rootSurfaceOf(const SurfaceControl* parent) {
+    std::lock_guard<std::mutex> l(gLayersLock);
+    const Layer* r = rootOfLocked(layerLocked(keyOf(parent)));
+    return r != nullptr ? r->surface : 0;
+}
+
+bool opaqueFormat(int32_t format) {
+    switch (format) {
+        case -1:  // PixelFormat.OPAQUE
+        case 2:   // RGBX_8888
+        case 3:   // RGB_888
+        case 4:   // RGB_565
+            return true;
+        default:
+            return false;
+    }
+}
+
+// A recorded transaction setter (applied when the transaction is).
+struct LayerOp {
+    enum Kind { Position, Z, RelativeZ, Flags, Alpha, Matrix, Crop, Reparent } kind;
+    sp<IBinder> layer;
+    sp<IBinder> other;  // RelativeZ: relative to; Reparent: the new parent
+    float f[4] = {0, 0, 0, 0};
+    int32_t i[2] = {0, 0};
+};
+
+std::mutex gOpsLock;
+std::map<const Transaction*, std::vector<LayerOp>> gOps;
+
+// Listeners a transaction calls once applied (global references): its
+// commit (SurfaceControl.TransactionCommittedListener) and the window
+// infos report (a Runnable). Nothing is latched or presented later, so both
+// mean "applied" here.
+struct Listener {
+    enum Kind { Committed, WindowInfos } kind;
+    jobject object;
+};
+std::map<const Transaction*, std::vector<Listener>> gListeners;
+
+struct {
+    jmethodID onTransactionCommitted;  // TransactionCommittedListener
+    jmethodID run;                     // Runnable
+} gListenerMethods;
+
+JNIEnv* attachedEnv(bool* attached) {
+    *attached = false;
+    JavaVM* vm = android::AndroidRuntime::getJavaVM();
+    if (vm == nullptr) return nullptr;
+    JNIEnv* env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_4) == JNI_OK) return env;
+    JavaVMAttachArgs args = {JNI_VERSION_1_4, "AndrunaTransactionCallbacks", nullptr};
+    if (vm->AttachCurrentThreadAsDaemon(&env, &args) != JNI_OK) return nullptr;
+    *attached = true;
+    return env;
+}
+
+void deleteListeners(std::vector<Listener> listeners) {
+    if (listeners.empty()) return;
+    bool attached = false;
+    JNIEnv* env = attachedEnv(&attached);
+    if (env == nullptr) return;
+    for (Listener& l : listeners) env->DeleteGlobalRef(l.object);
+    if (attached) android::AndroidRuntime::getJavaVM()->DetachCurrentThread();
+}
+
+// Calls an applied transaction's listeners on a thread of their own, as
+// SurfaceFlinger's callbacks arrive on a Binder thread: the listeners post
+// to their executors, which may run inline.
+void callListeners(std::vector<Listener> listeners) {
+    if (listeners.empty()) return;
+    std::thread([listeners = std::move(listeners)] {
+        bool attached = false;
+        JNIEnv* env = attachedEnv(&attached);
+        if (env == nullptr) return;
+        for (const Listener& l : listeners) {
+            jmethodID m = l.kind == Listener::Committed ? gListenerMethods.onTransactionCommitted
+                                                        : gListenerMethods.run;
+            if (m != nullptr) env->CallVoidMethod(l.object, m);
+            if (env->ExceptionCheck()) {
+                ALOGE("a transaction listener threw");
+                env->ExceptionDescribe();
+                env->ExceptionClear();
+            }
+            env->DeleteGlobalRef(l.object);
+        }
+        if (attached) android::AndroidRuntime::getJavaVM()->DetachCurrentThread();
+    }).detach();
+}
+
+std::vector<Listener> takeListeners(const Transaction* t) {
+    std::lock_guard<std::mutex> l(gOpsLock);
+    auto it = gListeners.find(t);
+    if (it == gListeners.end()) return {};
+    std::vector<Listener> v = std::move(it->second);
+    gListeners.erase(it);
+    return v;
+}
+
+void addListener(JNIEnv* env, jlong t, jobject listener, Listener::Kind kind) {
+    auto* tr = reinterpret_cast<Transaction*>(t);
+    if (tr == nullptr || listener == nullptr) return;
+    jobject g = env->NewGlobalRef(listener);
+    std::lock_guard<std::mutex> l(gOpsLock);
+    gListeners[tr].push_back({kind, g});
+}
+
+void recordOp(jlong t, jlong sc, LayerOp op) {
+    auto* tr = reinterpret_cast<Transaction*>(t);
+    auto* control = reinterpret_cast<SurfaceControl*>(sc);
+    if (tr == nullptr || control == nullptr) return;
+    op.layer = control->getHandle();
+    std::lock_guard<std::mutex> l(gOpsLock);
+    gOps[tr].push_back(std::move(op));
+}
+
+std::vector<LayerOp> takeOps(const Transaction* t) {
+    std::lock_guard<std::mutex> l(gOpsLock);
+    auto it = gOps.find(t);
+    if (it == gOps.end()) return {};
+    std::vector<LayerOp> ops = std::move(it->second);
+    gOps.erase(it);
+    return ops;
+}
+
+// Applies a transaction's recorded setters to the layer tree and sends
+// what changed to the compositor.
+void applyOps(const Transaction* t) {
+    callListeners(takeListeners(t));
+    std::vector<LayerOp> ops = takeOps(t);
+    if (ops.empty()) return;
+    std::lock_guard<std::mutex> l(gLayersLock);
+    for (LayerOp& op : ops) {
+        Layer* layer = layerLocked(op.layer.get());
+        if (layer == nullptr) continue;
+        switch (op.kind) {
+            case LayerOp::Position:
+                layer->x = op.f[0];
+                layer->y = op.f[1];
+                break;
+            case LayerOp::Z:
+                layer->z = op.i[0];
+                layer->hasRelative = false;
+                layer->relative = nullptr;
+                break;
+            case LayerOp::RelativeZ:
+                layer->z = op.i[0];
+                layer->hasRelative = op.other != nullptr;
+                layer->relative = op.other;
+                break;
+            case LayerOp::Flags: {
+                uint32_t flags = uint32_t(op.i[0]), mask = uint32_t(op.i[1]);
+                if (mask & kLayerHidden) layer->hidden = (flags & kLayerHidden) != 0;
+                if (mask & kLayerOpaque) layer->opaque = (flags & kLayerOpaque) != 0;
+                break;
+            }
+            case LayerOp::Alpha:
+                layer->alpha = op.f[0];
+                break;
+            case LayerOp::Matrix:
+                layer->sx = op.f[0];
+                layer->sy = op.f[1];
+                break;
+            case LayerOp::Crop:
+                // An invalid rectangle (right < left) removes the crop.
+                layer->hasCrop = op.f[2] >= op.f[0] && op.f[3] >= op.f[1];
+                std::copy(op.f, op.f + 4, layer->crop);
+                break;
+            case LayerOp::Reparent:
+                layer->parent = op.other;
+                break;
+        }
+    }
+    collectLocked();
+    flushLocked();
+}
+
+void dropOps(const Transaction* t) {
+    deleteListeners(takeListeners(t));
+    std::lock_guard<std::mutex> l(gOpsLock);
+    gOps.erase(t);
+}
+
+void mergeOps(const Transaction* into, const Transaction* from) {
+    std::lock_guard<std::mutex> l(gOpsLock);
+    if (auto li = gListeners.find(from); li != gListeners.end()) {
+        std::vector<Listener> moved = std::move(li->second);
+        gListeners.erase(li);
+        auto& dst = gListeners[into];
+        dst.insert(dst.end(), moved.begin(), moved.end());
+    }
+    auto it = gOps.find(from);
+    if (it == gOps.end()) return;
+    std::vector<LayerOp> ops = std::move(it->second);
+    gOps.erase(it);
+    auto& dst = gOps[into];
+    for (LayerOp& op : ops) dst.push_back(std::move(op));
+}
+
+// The buffer size of a layer (BLASTBufferQueue.update, setBufferSize).
+void setLayerSize(const SurfaceControl* sc, uint32_t w, uint32_t h) {
+    std::lock_guard<std::mutex> l(gLayersLock);
+    Layer* layer = layerLocked(keyOf(sc));
+    if (layer == nullptr || (layer->width == w && layer->height == h)) return;
+    layer->width = w;
+    layer->height = h;
+    if (!layer->root) flushLocked();
+}
+
 // --- android.view.Surface -----------------------------------------------------
+
+// Surface(SurfaceTexture): a libgui Surface on the SurfaceTexture's buffer
+// queue (a TextureView's, in this process, docs/decisions/0120). It is an
+// ANativeWindow like the compositor's: EGL renders into it and lockCanvas
+// locks its buffers.
+jlong Surface_createFromSurfaceTexture(JNIEnv* env, jclass, jobject st) {
+#if COM_ANDROID_GRAPHICS_LIBGUI_FLAGS(WB_SURFACETEXTURE)
+    sp<android::Surface> surface = android::SurfaceTexture_getSurface(env, st);
+#else
+    sp<android::IGraphicBufferProducer> producer = android::SurfaceTexture_getProducer(env, st);
+    sp<android::Surface> surface =
+            producer != nullptr ? sp<android::Surface>::make(producer, true) : nullptr;
+#endif
+    if (surface == nullptr) {
+        env->ThrowNew(gJava.illegalArgument, "SurfaceTexture has already been released");
+        return 0;
+    }
+    ANativeWindow* w = surface.get();
+    w->common.incRef(&w->common);
+    return reinterpret_cast<jlong>(w);
+}
 
 jlong Surface_createFromSurfaceControl(JNIEnv*, jclass, jlong sc) {
     return reinterpret_cast<jlong>(acquireWindow(surfaceIdOf(reinterpret_cast<SurfaceControl*>(sc))));
@@ -246,12 +795,127 @@ jint Surface_getHeight(JNIEnv*, jclass, jlong ptr) {
     return Surface_query(ptr, NATIVE_WINDOW_HEIGHT);
 }
 
-jlong Surface_lockCanvas(JNIEnv* env, jclass, jlong, jobject, jobject) {
-    // Window surfaces are composition swap chains rendered through EGL; a
-    // CPU lock fails as Android's does when the buffer cannot be dequeued.
-    env->ThrowNew(gJava.illegalArgument,
-                  "Andruna: window surfaces have no CPU buffers (lockHardwareCanvas works)");
-    return 0;
+// --- CPU drawing (Surface.lockCanvas, docs/decisions/0120) ---
+
+using LockFn = int (*)(ANativeWindow*, ANativeWindow_Buffer*, ARect*);
+using PostFn = int (*)(ANativeWindow*);
+// libhwui's ACanvas (android/graphics/canvas.h).
+struct ACanvas;
+using CanvasFromJavaFn = ACanvas* (*)(JNIEnv*, jobject);
+using CanvasSetBufferFn = bool (*)(ACanvas*, const ANativeWindow_Buffer*, int32_t);
+using CanvasClipRectFn = void (*)(ACanvas*, const ARect*, bool);
+
+struct CpuDrawing {
+    LockFn lock = nullptr;
+    PostFn post = nullptr;
+    CanvasFromJavaFn canvas = nullptr;
+    CanvasSetBufferFn setBuffer = nullptr;
+    CanvasClipRectFn clipRect = nullptr;
+};
+
+const CpuDrawing& cpuDrawing() {
+    static CpuDrawing d = [] {
+        CpuDrawing c;
+        if (__andruna_gles_resolve != nullptr) {
+            c.lock = reinterpret_cast<LockFn>(__andruna_gles_resolve("andruna_window_lock"));
+            c.post = reinterpret_cast<PostFn>(
+                    __andruna_gles_resolve("andruna_window_unlock_and_post"));
+        }
+        void* hwui = dlopen("libhwui.so", RTLD_NOW);
+        if (hwui != nullptr) {
+            c.canvas = reinterpret_cast<CanvasFromJavaFn>(
+                    dlsym(hwui, "ACanvas_getNativeHandleFromJava"));
+            c.setBuffer = reinterpret_cast<CanvasSetBufferFn>(dlsym(hwui, "ACanvas_setBuffer"));
+            c.clipRect = reinterpret_cast<CanvasClipRectFn>(dlsym(hwui, "ACanvas_clipRect"));
+        }
+        if (c.lock == nullptr || c.post == nullptr || c.canvas == nullptr ||
+            c.setBuffer == nullptr || c.clipRect == nullptr) {
+            ALOGW("no CPU drawing into windows (andruna-gles or libhwui lacks it)");
+        }
+        return c;
+    }();
+    return d;
+}
+
+struct {
+    jfieldID left, top, right, bottom;  // android.graphics.Rect
+} gRect;
+
+// Windows locked through their libgui buffer queue (not the compositor's).
+std::mutex gQueueLockedLock;
+std::set<ANativeWindow*> gQueueLocked;
+
+int postBuffer(ANativeWindow* w) {
+    {
+        std::lock_guard<std::mutex> l(gQueueLockedLock);
+        if (gQueueLocked.erase(w) != 0) return ANativeWindow_unlockAndPost(w);
+    }
+    const CpuDrawing& d = cpuDrawing();
+    return d.post != nullptr ? d.post(w) : -EINVAL;
+}
+
+// Surface.lockCanvas: the window's CPU buffer, kept between frames so the
+// pixels outside the dirty rectangle stay (as Android copies them back),
+// as the canvas's bitmap. Returns the window with one more reference,
+// which unlockCanvasAndPost gets and Surface releases.
+jlong Surface_lockCanvas(JNIEnv* env, jclass, jlong ptr, jobject canvasObj, jobject dirtyObj) {
+    auto* w = reinterpret_cast<ANativeWindow*>(ptr);
+    const CpuDrawing& d = cpuDrawing();
+    if (w == nullptr || d.lock == nullptr || d.canvas == nullptr || d.setBuffer == nullptr) {
+        env->ThrowNew(gJava.illegalArgument, "Andruna: the surface has no CPU buffer");
+        return 0;
+    }
+    ARect dirty{};
+    ARect* dirtyPtr = nullptr;
+    if (dirtyObj != nullptr && gRect.left != nullptr) {
+        dirty.left = env->GetIntField(dirtyObj, gRect.left);
+        dirty.top = env->GetIntField(dirtyObj, gRect.top);
+        dirty.right = env->GetIntField(dirtyObj, gRect.right);
+        dirty.bottom = env->GetIntField(dirtyObj, gRect.bottom);
+        if (dirty.right > dirty.left && dirty.bottom > dirty.top) dirtyPtr = &dirty;
+    }
+    ANativeWindow_Buffer buffer{};
+    int err = d.lock(w, &buffer, dirtyPtr);
+    if (err == -ENODEV) {
+        // Not a compositor surface: a libgui Surface (a SurfaceTexture's),
+        // whose buffers are locked through its queue.
+        err = ANativeWindow_lock(w, &buffer, dirtyPtr);
+        if (err == 0) {
+            std::lock_guard<std::mutex> l(gQueueLockedLock);
+            gQueueLocked.insert(w);
+        }
+    }
+    if (err != 0) {
+        env->ThrowNew(gJava.illegalArgument, "Andruna: the surface's CPU buffer is not available");
+        return 0;
+    }
+    ACanvas* canvas = d.canvas(env, canvasObj);
+    if (canvas == nullptr || !d.setBuffer(canvas, &buffer, 0 /* ADATASPACE_UNKNOWN */)) {
+        postBuffer(w);
+        env->ThrowNew(gJava.illegalArgument, "Andruna: no canvas for the CPU buffer");
+        return 0;
+    }
+    if (dirtyPtr != nullptr && d.clipRect != nullptr) d.clipRect(canvas, dirtyPtr, false);
+    if (dirtyObj != nullptr && gRect.left != nullptr) {
+        ARect out = dirtyPtr != nullptr ? dirty : ARect{0, 0, buffer.width, buffer.height};
+        env->SetIntField(dirtyObj, gRect.left, out.left);
+        env->SetIntField(dirtyObj, gRect.top, out.top);
+        env->SetIntField(dirtyObj, gRect.right, out.right);
+        env->SetIntField(dirtyObj, gRect.bottom, out.bottom);
+    }
+    w->common.incRef(&w->common);
+    return ptr;
+}
+
+void Surface_unlockCanvasAndPost(JNIEnv* env, jclass, jlong ptr, jobject canvasObj) {
+    auto* w = reinterpret_cast<ANativeWindow*>(ptr);
+    const CpuDrawing& d = cpuDrawing();
+    if (w == nullptr) return;
+    if (d.canvas != nullptr && d.setBuffer != nullptr) {
+        if (ACanvas* canvas = d.canvas(env, canvasObj)) d.setBuffer(canvas, nullptr, 0);
+    }
+    int err = postBuffer(w);
+    if (err != 0) ALOGW("unlockCanvasAndPost: %d", err);
 }
 
 // A Surface in a parcel: the window is this process's own, so another
@@ -284,6 +948,8 @@ jlong Surface_getNextFrameNumber(JNIEnv*, jclass, jlong) {
 
 const JNINativeMethod kSurfaceMethods[] = {
         {"nativeCreateFromSurfaceControl", "(J)J", (void*)Surface_createFromSurfaceControl},
+        {"nativeCreateFromSurfaceTexture", "(Landroid/graphics/SurfaceTexture;)J",
+         (void*)Surface_createFromSurfaceTexture},
         {"nativeGetFromSurfaceControl", "(JJ)J", (void*)Surface_getFromSurfaceControl},
         {"nativeGetFromBlastBufferQueue", "(JJ)J", (void*)Surface_getFromBlastBufferQueue},
         {"nativeRelease", "(J)V", (void*)Surface_release},
@@ -293,6 +959,8 @@ const JNINativeMethod kSurfaceMethods[] = {
         {"nativeGetHeight", "(J)I", (void*)Surface_getHeight},
         {"nativeLockCanvas", "(JLandroid/graphics/Canvas;Landroid/graphics/Rect;)J",
          (void*)Surface_lockCanvas},
+        {"nativeUnlockCanvasAndPost", "(JLandroid/graphics/Canvas;)V",
+         (void*)Surface_unlockCanvasAndPost},
         {"nativeReadFromParcel", "(JLandroid/os/Parcel;)J", (void*)Surface_readFromParcel},
         {"nativeWriteToParcel", "(JLandroid/os/Parcel;)V", (void*)Surface_writeToParcel},
         {"nativeSetScalingMode", "(JI)I", (void*)Surface_setScalingMode},
@@ -328,7 +996,7 @@ uint64_t surfaceIdFromMetadata(Parcel* p) {
 }
 
 jlong SurfaceControl_create(JNIEnv* env, jclass, jobject /*session*/, jstring jname, jint w,
-                            jint h, jint format, jint flags, jlong /*parent*/,
+                            jint h, jint format, jint flags, jlong parentPtr,
                             jobject metadata) {
     std::string name;
     if (jname != nullptr) {
@@ -343,6 +1011,39 @@ jlong SurfaceControl_create(JNIEnv* env, jclass, jobject /*session*/, jstring jn
         ALOGE("compositor surface id %llu does not fit a layer id", (unsigned long long)id);
         id = 0;
     }
+    auto* parent = reinterpret_cast<SurfaceControl*>(parentPtr);
+    Layer layer;
+    layer.root = id != 0;
+    layer.surface = id;
+    layer.hidden = !layer.root && (uint32_t(flags) & kCreateHidden) != 0;
+    layer.opaque = (uint32_t(flags) & kCreateOpaque) != 0 || opaqueFormat(format);
+    uint32_t fx = uint32_t(flags) & kFxMask;
+    layer.buffer = fx == kFxBufferQueue || fx == kFxBufferState;
+    layer.width = uint32_t(std::max(w, 0));
+    layer.height = uint32_t(std::max(h, 0));
+    if (!layer.root && parent != nullptr) {
+        layer.parent = parent->getHandle();
+        // A buffer layer under a window's surface (a SurfaceView's) gets a
+        // child surface of it (docs/decisions/0120), hidden until an
+        // applied transaction shows it.
+        uint64_t root = layer.buffer ? rootSurfaceOf(parent) : 0;
+        if (root != 0 && __andruna_child_surface != nullptr) {
+            id = __andruna_child_surface(root, std::max(layer.width, 1u),
+                                         std::max(layer.height, 1u),
+                                         layer.opaque ? kChildOpaque : 0);
+            if (id == 0 || id > uint64_t(INT32_MAX)) {
+                ALOGW("%s: no child surface of surface %llu", name.c_str(),
+                      (unsigned long long)root);
+                id = 0;
+            }
+            layer.surface = id;
+            ALOGI("%s: child surface %llu of surface %llu, %dx%d", name.c_str(),
+                  (unsigned long long)id, (unsigned long long)root, w, h);
+        } else if (layer.buffer) {
+            ALOGI("%s: no child surface (root %llu, host function %s)", name.c_str(),
+                  (unsigned long long)root, __andruna_child_surface != nullptr ? "yes" : "no");
+        }
+    }
     // A layer without a compositor surface (0) has no buffers: a Surface
     // made from it is not valid.
     sp<SurfaceControl> sc =
@@ -350,6 +1051,7 @@ jlong SurfaceControl_create(JNIEnv* env, jclass, jobject /*session*/, jstring jn
                                      int32_t(id), name, uint32_t(w), uint32_t(h),
                                      android::PixelFormat(format), 0u, uint32_t(flags));
     noteControl(sc.get(), {uint32_t(w), uint32_t(h), uint32_t(format)});
+    addLayer(sc, std::move(layer));
     return holdControl(sc);
 }
 
@@ -389,6 +1091,16 @@ jlong SurfaceControl_readFromParcel(JNIEnv* env, jclass, jobject parcel) {
                                                      layerId, name, w, h,
                                                      android::PixelFormat(format), hint);
     noteControl(sc.get(), {w, h, format});
+    // A control from another process naming a compositor surface is a
+    // window's (the window service's relayout); one of this process's
+    // own handles is the same layer.
+    Layer layer;
+    layer.root = layerId > 0;
+    layer.surface = layerId > 0 ? uint64_t(layerId) : 0;
+    layer.buffer = true;
+    layer.width = w;
+    layer.height = h;
+    addLayer(sc, std::move(layer));
     return holdControl(sc);
 }
 
@@ -397,11 +1109,13 @@ jlong SurfaceControl_copy(JNIEnv*, jclass, jlong ptr) {
     auto* from = reinterpret_cast<SurfaceControl*>(ptr);
     sp<SurfaceControl> sc = sp<SurfaceControl>::make(sp<SurfaceControl>::fromExisting(from));
     noteControl(sc.get(), controlInfo(from));
+    retainLayer(sc.get());
     return holdControl(sc);
 }
 
 void releaseControl(SurfaceControl* sc) {
     if (sc == nullptr) return;
+    releaseLayer(sc);
     if (sc->getStrongCount() == 1) {
         std::lock_guard<std::mutex> l(gControlsLock);
         gControls.erase(sc);
@@ -421,6 +1135,15 @@ void SurfaceControl_disconnect(JNIEnv*, jclass, jlong) {
 void SurfaceControl_updateDefaultBufferSize(JNIEnv*, jclass, jlong ptr, jint w, jint h) {
     if (auto* sc = reinterpret_cast<SurfaceControl*>(ptr)) {
         sc->updateDefaultBufferSize(uint32_t(w), uint32_t(h));
+        {
+            std::lock_guard<std::mutex> l(gControlsLock);
+            auto it = gControls.find(sc);
+            if (it != gControls.end()) {
+                it->second.width = uint32_t(w);
+                it->second.height = uint32_t(h);
+            }
+        }
+        setLayerSize(sc, uint32_t(std::max(w, 0)), uint32_t(std::max(h, 0)));
     }
 }
 
@@ -454,6 +1177,7 @@ jlong Transaction_create(JNIEnv*, jclass) {
 }
 
 void deleteTransaction(Transaction* t) {
+    dropOps(t);
     delete t;
 }
 
@@ -462,17 +1186,104 @@ jlong Transaction_getFinalizer(JNIEnv*, jclass) {
 }
 
 void Transaction_apply(JNIEnv*, jclass, jlong t, jboolean sync, jboolean oneWay) {
-    if (auto* tr = reinterpret_cast<Transaction*>(t)) tr->apply(sync, oneWay);
+    if (auto* tr = reinterpret_cast<Transaction*>(t)) {
+        applyOps(tr);
+        tr->apply(sync, oneWay);
+    }
 }
 
 void Transaction_merge(JNIEnv*, jclass, jlong t, jlong other) {
     auto* a = reinterpret_cast<Transaction*>(t);
     auto* b = reinterpret_cast<Transaction*>(other);
-    if (a != nullptr && b != nullptr) a->merge(std::move(*b));
+    if (a != nullptr && b != nullptr) {
+        mergeOps(a, b);
+        a->merge(std::move(*b));
+    }
 }
 
 void Transaction_clear(JNIEnv*, jclass, jlong t) {
-    if (auto* tr = reinterpret_cast<Transaction*>(t)) tr->clear();
+    if (auto* tr = reinterpret_cast<Transaction*>(t)) {
+        dropOps(tr);
+        tr->clear();
+    }
+}
+
+// The layer properties the compositor shows (docs/decisions/0120).
+void Transaction_setPosition(JNIEnv*, jclass, jlong t, jlong sc, jfloat x, jfloat y) {
+    LayerOp op{LayerOp::Position};
+    op.f[0] = x;
+    op.f[1] = y;
+    recordOp(t, sc, std::move(op));
+}
+
+void Transaction_setLayer(JNIEnv*, jclass, jlong t, jlong sc, jint z) {
+    LayerOp op{LayerOp::Z};
+    op.i[0] = z;
+    recordOp(t, sc, std::move(op));
+}
+
+void Transaction_setRelativeLayer(JNIEnv*, jclass, jlong t, jlong sc, jlong relativeTo,
+                                  jint z) {
+    LayerOp op{LayerOp::RelativeZ};
+    op.i[0] = z;
+    if (auto* r = reinterpret_cast<SurfaceControl*>(relativeTo)) op.other = r->getHandle();
+    recordOp(t, sc, std::move(op));
+}
+
+void Transaction_setFlags(JNIEnv*, jclass, jlong t, jlong sc, jint flags, jint mask) {
+    LayerOp op{LayerOp::Flags};
+    op.i[0] = flags;
+    op.i[1] = mask;
+    recordOp(t, sc, std::move(op));
+}
+
+void Transaction_setAlpha(JNIEnv*, jclass, jlong t, jlong sc, jfloat alpha) {
+    LayerOp op{LayerOp::Alpha};
+    op.f[0] = alpha;
+    recordOp(t, sc, std::move(op));
+}
+
+void Transaction_setMatrix(JNIEnv*, jclass, jlong t, jlong sc, jfloat dsdx, jfloat /*dtdx*/,
+                           jfloat /*dtdy*/, jfloat dsdy) {
+    LayerOp op{LayerOp::Matrix};
+    op.f[0] = dsdx;
+    op.f[1] = dsdy;
+    recordOp(t, sc, std::move(op));
+}
+
+void Transaction_setWindowCrop(JNIEnv*, jclass, jlong t, jlong sc, jint l, jint top, jint r,
+                               jint b) {
+    LayerOp op{LayerOp::Crop};
+    op.f[0] = float(l);
+    op.f[1] = float(top);
+    op.f[2] = float(r);
+    op.f[3] = float(b);
+    recordOp(t, sc, std::move(op));
+}
+
+void Transaction_setCrop(JNIEnv*, jclass, jlong t, jlong sc, jfloat l, jfloat top, jfloat r,
+                         jfloat b) {
+    LayerOp op{LayerOp::Crop};
+    op.f[0] = l;
+    op.f[1] = top;
+    op.f[2] = r;
+    op.f[3] = b;
+    recordOp(t, sc, std::move(op));
+}
+
+void Transaction_addCommittedListener(JNIEnv* env, jclass, jlong t, jobject listener) {
+    addListener(env, t, listener, Listener::Committed);
+}
+
+void Transaction_addWindowInfosReportedListener(JNIEnv* env, jclass, jlong t,
+                                                jobject listener) {
+    addListener(env, t, listener, Listener::WindowInfos);
+}
+
+void Transaction_reparent(JNIEnv*, jclass, jlong t, jlong sc, jlong newParent) {
+    LayerOp op{LayerOp::Reparent};
+    if (auto* p = reinterpret_cast<SurfaceControl*>(newParent)) op.other = p->getHandle();
+    recordOp(t, sc, std::move(op));
 }
 
 jlong Transaction_getId(JNIEnv*, jclass, jlong t) {
@@ -524,6 +1335,20 @@ const JNINativeMethod kSurfaceControlMethods[] = {
         {"nativeWriteTransactionToParcel", "(JLandroid/os/Parcel;)V",
          (void*)Transaction_writeToParcel},
         {"nativeSanitize", "(JII)V", (void*)Transaction_sanitize},
+        {"nativeSetPosition", "(JJFF)V", (void*)Transaction_setPosition},
+        {"nativeSetLayer", "(JJI)V", (void*)Transaction_setLayer},
+        {"nativeSetRelativeLayer", "(JJJI)V", (void*)Transaction_setRelativeLayer},
+        {"nativeSetFlags", "(JJII)V", (void*)Transaction_setFlags},
+        {"nativeSetAlpha", "(JJF)V", (void*)Transaction_setAlpha},
+        {"nativeSetMatrix", "(JJFFFF)V", (void*)Transaction_setMatrix},
+        {"nativeSetWindowCrop", "(JJIIII)V", (void*)Transaction_setWindowCrop},
+        {"nativeSetCrop", "(JJFFFF)V", (void*)Transaction_setCrop},
+        {"nativeReparent", "(JJJ)V", (void*)Transaction_reparent},
+        {"nativeAddTransactionCommittedListener",
+         "(JLandroid/view/SurfaceControl$TransactionCommittedListener;)V",
+         (void*)Transaction_addCommittedListener},
+        {"nativeAddWindowInfosReportedListener", "(JLjava/lang/Runnable;)V",
+         (void*)Transaction_addWindowInfosReportedListener},
 };
 
 // --- android.view.SurfaceSession ----------------------------------------------
@@ -560,11 +1385,16 @@ void Bbq_destroy(JNIEnv*, jclass, jlong ptr) {
     delete reinterpret_cast<Bbq*>(ptr);
 }
 
-void Bbq_update(JNIEnv*, jclass, jlong ptr, jlong sc, jlong, jlong, jint) {
+void Bbq_update(JNIEnv*, jclass, jlong ptr, jlong sc, jlong w, jlong h, jint) {
     auto* q = reinterpret_cast<Bbq*>(ptr);
     if (q == nullptr) return;
-    std::lock_guard<std::mutex> l(q->lock);
-    q->sc = sp<SurfaceControl>::fromExisting(reinterpret_cast<SurfaceControl*>(sc));
+    auto* control = reinterpret_cast<SurfaceControl*>(sc);
+    {
+        std::lock_guard<std::mutex> l(q->lock);
+        q->sc = sp<SurfaceControl>::fromExisting(control);
+    }
+    // The buffer size a child surface's producer renders at.
+    if (control != nullptr && w > 0 && h > 0) setLayerSize(control, uint32_t(w), uint32_t(h));
 }
 
 jobject Bbq_getSurface(JNIEnv* env, jclass, jlong ptr, jboolean) {
@@ -591,7 +1421,13 @@ jboolean Bbq_syncNextTransaction(JNIEnv*, jclass, jlong, jobject, jboolean) {
 }
 
 void Bbq_mergeWithNextTransaction(JNIEnv*, jclass, jlong, jlong t, jlong) {
-    if (auto* tr = reinterpret_cast<Transaction*>(t)) tr->apply();
+    // Applied now: the window's frame is presented by its swap chain, with
+    // no transaction to carry this one (a SurfaceView's position from the
+    // render thread).
+    if (auto* tr = reinterpret_cast<Transaction*>(t)) {
+        applyOps(tr);
+        tr->apply();
+    }
 }
 
 jobject Bbq_gatherPendingTransactions(JNIEnv* env, jclass, jlong, jlong) {
@@ -813,6 +1649,17 @@ ANDRUNA_VIEW_EXPORT int andruna_view_register(JNIEnv* env) {
     gJava.surface = globalClass(env, "android/view/Surface");
     gJava.transaction = globalClass(env, "android/view/SurfaceControl$Transaction");
     gJava.illegalArgument = globalClass(env, "java/lang/IllegalArgumentException");
+    if (jclass rect = env->FindClass("android/graphics/Rect")) {
+        gRect.left = env->GetFieldID(rect, "left", "I");
+        gRect.top = env->GetFieldID(rect, "top", "I");
+        gRect.right = env->GetFieldID(rect, "right", "I");
+        gRect.bottom = env->GetFieldID(rect, "bottom", "I");
+        env->DeleteLocalRef(rect);
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        gRect.left = nullptr;
+    }
     if (gJava.nativePtr == nullptr || gJava.surface == nullptr || gJava.transaction == nullptr ||
         gJava.illegalArgument == nullptr) {
         env->ExceptionClear();
@@ -832,12 +1679,37 @@ ANDRUNA_VIEW_EXPORT int andruna_view_register(JNIEnv* env) {
     // initializers of Surface and SurfaceControl.Transaction call their
     // natives (the transaction finalizer): only after the registration.
     gJava.surfaceCtor = env->GetMethodID(gJava.surface, "<init>", "(J)V");
+    if (jclass c = env->FindClass("android/view/SurfaceControl$TransactionCommittedListener")) {
+        gListenerMethods.onTransactionCommitted =
+                env->GetMethodID(c, "onTransactionCommitted", "()V");
+        env->DeleteLocalRef(c);
+    }
+    if (jclass c = env->FindClass("java/lang/Runnable")) {
+        gListenerMethods.run = env->GetMethodID(c, "run", "()V");
+        env->DeleteLocalRef(c);
+    }
+    env->ExceptionClear();
     gJava.transactionCtor = env->GetMethodID(gJava.transaction, "<init>", "(J)V");
     if (gJava.surfaceCtor == nullptr || gJava.transactionCtor == nullptr) {
         env->ExceptionClear();
         ALOGE("Surface or SurfaceControl.Transaction cannot be initialized");
         return -1;
     }
+    // Transactions applied anywhere in the process (HWUI's render thread
+    // applies the ones merged into a frame) reach the layer tree.
+    if (andruna_libgui_transaction_hooks != nullptr) {
+        andruna_libgui_transaction_hooks(
+                [](void* t) { applyOps(static_cast<Transaction*>(t)); },
+                [](void* into, void* from) {
+                    mergeOps(static_cast<Transaction*>(into), static_cast<Transaction*>(from));
+                },
+                [](void* t) { dropOps(static_cast<Transaction*>(t)); });
+    } else {
+        ALOGW("libgui has no transaction hooks: transactions HWUI applies are not seen");
+    }
+    // GL for Java code (GLSurfaceView, EGL14, GLES20): a class that cannot
+    // be registered is logged and left out.
+    andruna_opengl_register(env);
     return 0;
 }
 

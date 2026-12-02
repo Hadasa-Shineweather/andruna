@@ -26,6 +26,8 @@ public class ProductGoldenTests
         { "request.uninstall_package", SysdRequest.UninstallPackage("com.example.app", true) },
         { "request.list_package_info", SysdRequest.ListPackageInfo("en-US") },
         { "request.start_activity", SysdRequest.StartActivity("com.example.app", "com.example.app.Second") },
+        { "request.clear_package_data", SysdRequest.ClearPackageData("com.example.app", false) },
+        { "request.clear_package_cache", SysdRequest.ClearPackageData("com.example.app", true) },
         { "request.wait_events", SysdRequest.WaitEvents(0x0102030405060708, 41, 25_000) },
         { "request.wait_events_now", SysdRequest.WaitEvents(0, ulong.MaxValue, 0) },
         { "request.get_missing_functions", SysdRequest.GetMissingFunctions("com.example.app") },
@@ -41,6 +43,7 @@ public class ProductGoldenTests
         },
         { "response.installed", new SysdResponse.Installed(new InstallOutcome("com.example.app", 7, "1.0", false, CompileStatus.Unavailable, "andruna-app.exe not found", 1)) },
         { "response.uninstalled", new SysdResponse.Uninstalled() },
+        { "response.data_cleared", new SysdResponse.DataCleared(5_000_000_123) },
         {
             "response.package_infos", new SysdResponse.PackageInfos([new PackageInfo(
                 "com.example.app", "Example", 7, "1.0", @"C:\a\icon.ico", @"C:\a\icon.png", ["com.example.app.Main"],

@@ -137,8 +137,27 @@ builds, loaded by other agents' builds.
   test resizes both a relaunching activity (`window.apk`) and one that
   handles size changes (`window_cc.apk`, onConfigurationChanged changes
   its background) and checks each picture at the new size.
-- Layer properties, transaction callbacks, child surfaces (`SurfaceView`)
-  and CPU rendering into windows (ADR 0085).
+- ~~Child surfaces (`SurfaceView`) and CPU rendering into windows~~: done
+  on `p3-surfaceview` (ADR 0120): child surfaces on the window channel,
+  the view natives' layer tree fed by every applied transaction (libgui
+  hooks, `patches/frameworks/native/0006`), opaque backings so a window
+  shows what is below its transparent pixels, `Surface.lockCanvas` on a
+  CPU buffer of the window, and the framework's OpenGL natives
+  (`android.opengl`, `com.google.android.gles_jni`) in
+  `libandruna_view.so`. The window test checks a CPU-drawn window
+  (`window_software.apk`), a lockCanvas `SurfaceView` with a software
+  layer (`window_surfaces.apk`) and a `GLSurfaceView` (`window_gl.apk`).
+- ~~`TextureView` and transaction callbacks~~: done on `p3-textureview`.
+  `android.graphics.SurfaceTexture`'s and `android.view.TextureView`'s
+  natives are built into `libandruna_view.so`; `Surface(SurfaceTexture)`
+  is a libgui `Surface` on the SurfaceTexture's queue (EGL draws into it
+  through andruna-gles' queue surfaces, ADR 0072; lockCanvas locks its
+  gralloc buffers), and HWUI's texture layer shows the frames. Commit
+  listeners and window infos listeners of transactions are called when
+  the transaction is applied. `window_texture.apk` (a TextureView drawn
+  with lockCanvas, one cleared through EGL14) and the commit listener (the
+  software layer strip of SurfacesActivity gets its color from it) are in
+  the window test.
 - More than one window per task (dialogs, popups): only the first window
   shown gets the task window's surface; the others lay out without one
   (logged) until the compositor gives them surfaces of their own.

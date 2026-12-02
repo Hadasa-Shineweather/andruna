@@ -79,6 +79,10 @@ impl Context {
                 pkg::uninstall(self, &package, keep_data)
             }
             Request::ListPackageInfo { locale } => pkg::list_info(&self.store, &locale),
+            Request::ClearPackageData {
+                package,
+                cache_only,
+            } => pkg::clear_data(self, &package, cache_only),
             Request::WaitEvents {
                 epoch,
                 after,

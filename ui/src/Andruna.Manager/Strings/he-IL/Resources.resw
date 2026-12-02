@@ -786,4 +786,61 @@
   <data name="PickerTypeAll" xml:space="preserve">
     <value>כל הקבצים</value>
   </data>
+  <data name="AppClearDataConfirmTitle" xml:space="preserve">
+    <value>למחוק את הנתונים של {0}?</value>
+  </data>
+  <data name="AppClearDataConfirmMessage" xml:space="preserve">
+    <value>האפליקציה תיסגר, והקבצים, ההגדרות, החשבונות והמפתחות השמורים שלה יימחקו מהמחשב. היא תיפתח כאילו הותקנה עכשיו. אי אפשר לבטל את הפעולה.</value>
+  </data>
+  <data name="AppCacheClearedTitle" xml:space="preserve">
+    <value>המטמון נוקה</value>
+  </data>
+  <data name="AppCacheClearedMessage" xml:space="preserve">
+    <value>נמחקו {1} של קבצים זמניים של {0}.</value>
+  </data>
+  <data name="AppDataClearedTitle" xml:space="preserve">
+    <value>הנתונים נמחקו</value>
+  </data>
+  <data name="AppDataClearedMessage" xml:space="preserve">
+    <value>הנתונים של {0} נמחקו ({1}). האפליקציה תיפתח כאילו הותקנה עכשיו.</value>
+  </data>
+  <data name="AppClearCacheFailedTitle" xml:space="preserve">
+    <value>המטמון לא נוקה</value>
+  </data>
+  <data name="AppClearDataFailedTitle" xml:space="preserve">
+    <value>הנתונים לא נמחקו</value>
+  </data>
+  <data name="AppClearUnavailableTitle" xml:space="preserve">
+    <value>מחיקת נתונים עדיין לא זמינה</value>
+  </data>
+  <data name="AppClearUnavailableMessage" xml:space="preserve">
+    <value>הגרסה הזו של שירות Andruna עדיין לא יכולה למחוק נתונים של אפליקציה. שום דבר לא נמחק.</value>
+  </data>
+  <data name="Perm_SCHEDULE_EXACT_ALARM" xml:space="preserve">
+    <value>הגדרת התראות ותזכורות לשעה מדויקת</value>
+  </data>
+  <data name="Perm_USE_EXACT_ALARM" xml:space="preserve">
+    <value>הגדרת התראות ותזכורות לשעה מדויקת</value>
+  </data>
+  <data name="Perm_MANAGE_EXTERNAL_STORAGE" xml:space="preserve">
+    <value>קריאה ושינוי של כל הקבצים באחסון המשותף</value>
+  </data>
+  <data name="Perm_ACCESS_MEDIA_LOCATION" xml:space="preserve">
+    <value>קריאת המיקומים השמורים בתמונות</value>
+  </data>
+  <data name="Perm_READ_CALENDAR" xml:space="preserve">
+    <value>קריאת היומן</value>
+  </data>
+  <data name="Perm_WRITE_CALENDAR" xml:space="preserve">
+    <value>הוספה או שינוי של אירועים ביומן</value>
+  </data>
+  <data name="Perm_WRITE_SETTINGS" xml:space="preserve">
+    <value>שינוי הגדרות מערכת</value>
+  </data>
+  <data name="Perm_QUERY_ALL_PACKAGES" xml:space="preserve">
+    <value>צפייה באפליקציות האחרות שמותקנות</value>
+  </data>
+  <data name="Perm_INSTALL_SHORTCUT" xml:space="preserve">
+    <value>הוספת קיצורי דרך</value>
+  </data>
 </root>
