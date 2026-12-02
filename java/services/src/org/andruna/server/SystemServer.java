@@ -50,6 +50,8 @@ public final class SystemServer {
         s.put(SearchManagerService.NAME, new SearchManagerService());
         s.put(WallpaperManagerService.NAME, new WallpaperManagerService());
         s.put(LauncherAppsService.NAME, new LauncherAppsService(control, packages));
+        s.put(PowerManagerService.NAME, new PowerManagerService());
+        s.put(ThermalManagerService.NAME, new ThermalManagerService());
         s.put(DisplayManagerService.NAME, new DisplayManagerService(control));
         s.put(WindowManagerService.NAME, new WindowManagerService(display, control));
         s.put(InputMethodManagerService.NAME, new InputMethodManagerService());

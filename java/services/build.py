@@ -62,6 +62,8 @@ INTERFACES = [
     "android.app.ISearchManager",
     "android.app.IWallpaperManager",
     "android.content.pm.ILauncherApps",
+    "android.os.IPowerManager",
+    "android.os.IThermalService",
     "android.app.job.IJobScheduler",
     "android.content.IClipboard",
     "android.app.IUriGrantsManager",
