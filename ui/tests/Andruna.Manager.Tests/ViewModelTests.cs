@@ -464,6 +464,13 @@ public sealed class SettingsTests : IDisposable
         await Eventually("AboutServiceRunningFormat:0.1.0");
         await first.DisposeAsync();
         await Eventually("ServiceNotRunningTitle");
+        // The title and the detail are set one after the other; wait for both.
+        var detailDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (vm.ServiceDetail != "ServiceNotRunningMessage" && DateTime.UtcNow < detailDeadline)
+        {
+            await Task.Delay(20);
+        }
+
         Assert.Equal("ServiceNotRunningMessage", vm.ServiceDetail);
         Assert.Equal(0, host.StartCalls);
 

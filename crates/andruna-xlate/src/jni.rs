@@ -78,17 +78,18 @@ fn classify(f: u64, x0: u64) -> Option<usize> {
         .find(|&i| load64(table + i as u64 * 8) == Some(f))
 }
 
-/// Runs the conversion if `f` is a JNI `V` function; false otherwise.
-pub fn run(cpu: &mut Cpu, f: u64, c: &XlCallRegs) -> bool {
+/// The JNI function index of host function `f` called with first argument
+/// `x0`, if it is one the translator converts.
+pub fn index(f: u64, x0: u64) -> Option<usize> {
     let known = KNOWN
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .and_then(|m| m.get(&f).copied());
-    let idx = match known {
+    match known {
         Some(v) => v,
         None => {
-            let v = classify(f, c.x[0]);
+            let v = classify(f, x0);
             KNOWN
                 .write()
                 .unwrap_or_else(|e| e.into_inner())
@@ -96,8 +97,12 @@ pub fn run(cpu: &mut Cpu, f: u64, c: &XlCallRegs) -> bool {
                 .insert(f, v);
             v
         }
-    };
-    let Some(idx) = idx else { return false };
+    }
+}
+
+/// Runs the conversion of JNI function `idx` (from `index`); false when
+/// the table is not a VM's and the generic mapping applies.
+pub fn run_index(cpu: &mut Cpu, f: u64, idx: usize, c: &XlCallRegs) -> bool {
     if idx == REGISTER_NATIVES {
         register_natives(cpu, f, c);
         return true;

@@ -31,6 +31,8 @@ loads arm64 objects and hands them to this crate.
 | `ANDRUNA_XLATE_WARM=0` | no translation ahead from the block lists |
 | `ANDRUNA_XLATE_WARM_POOL` | spare JITs translated ahead (default 1) |
 | `ANDRUNA_XLATE_TRACE=1` | translation ahead and translated blocks on stderr |
+| `ANDRUNA_XLATE_PROFILE=1` | where translated threads spend their time, on stderr at exit |
+| `ANDRUNA_XLATE_PROFILE_DUMP=1` | with the profile: the translated blocks' x64 code on stdout |
 
 Build: `ANDRUNA_XLATE_CACHE` (where the built JIT library is kept),
 `ANDRUNA_XLATE_JOBS` (default 2), `ANDRUNA_XLATE_SKIP` (build without it).

@@ -53,6 +53,7 @@ as an ADR and listed here.
 | No audio input yet: capture answers as a device without an audio input (ADR 0106); audio output is real (ADR 0114) | Proposed ([ADR 0106](../decisions/0106-no-audio-output-until-phase-6.md), [ADR 0114](../decisions/0114-audio-on-wasapi-in-the-app-process.md)) |
 | The media stream volume is the PC's output volume; the other stream volumes are kept but not applied; audio focus is granted at once, one stack across apps, without ducking | Proposed ([ADR 0115](../decisions/0115-stream-volume-and-audio-focus.md)) |
 | Keystore keys in the TPM report `TRUSTED_ENVIRONMENT`, all others `SOFTWARE`; no StrongBox; key attestation unavailable (`ATTESTATION_KEYS_NOT_PROVISIONED`) | Accepted ([ADR 0091](../decisions/0091-android-keystore-backed-by-the-tpm.md)) |
+| The device is interactive while Andruna runs; power save mode is Windows' battery saver; wake locks keep the PC (and, for screen locks, the display) awake; no proximity wake locks | Proposed ([ADR 0123](../decisions/0123-power-service.md)) |
 
 ## Review
 

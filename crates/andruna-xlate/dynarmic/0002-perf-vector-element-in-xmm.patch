@@ -1,0 +1,19 @@
+diff --git a/src/dynarmic/backend/x64/emit_x64_vector.cpp b/src/dynarmic/backend/x64/emit_x64_vector.cpp
+index 5d5ea17..6403261 100644
+--- a/src/dynarmic/backend/x64/emit_x64_vector.cpp
++++ b/src/dynarmic/backend/x64/emit_x64_vector.cpp
+@@ -256,9 +256,12 @@ void EmitX64::EmitVectorGetElement64(EmitContext& ctx, IR::Inst* inst) {
+     const u8 index = args[1].GetImmediateU8();
+ 
+     if (index == 0) {
+-        // TODO: DefineValue directly on Argument for index == 0
+-        const Xbyak::Reg64 dest = ctx.reg_alloc.ScratchGpr().cvt64();
++        // The element stays in a vector register (upper lane zeroed, as a
++        // value moved there from a general register would be): scalar
++        // floating-point users, the common case, then need no round trip
++        // through a general register.
+         const Xbyak::Xmm source = ctx.reg_alloc.UseXmm(args[0]);
++        const Xbyak::Xmm dest = ctx.reg_alloc.ScratchXmm();
+         code.movq(dest, source);
+         ctx.reg_alloc.DefineValue(inst, dest);
+         return;

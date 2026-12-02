@@ -53,8 +53,9 @@ libraries in the APK, and the class loader's path names
   first, arm64-v8a on x64 recorded for translation; null without native
   code) and `nativeLibraryDir`, so LoadedApk puts the extracted directory
   and `<apk>!/lib/<abi>` on the class loader's path. arm64 libraries on x64
-  fail to load with the linker's error (wrong machine) until translation
-  lands; no native bridge is reported.
+  load in the class loader's namespace like any other and run through the
+  arm64 translator (ADR 0118: the linker hands aarch64 objects to
+  andruna-xlate); no native bridge is reported, none is needed.
 
 ## Consequences
 - An app's JNI libraries load with their dependencies, isolated from the

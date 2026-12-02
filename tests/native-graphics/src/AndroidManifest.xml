@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A NativeActivity drawing with the NDK's graphics paths (ADR 0121);
+     ${MODE} is cpu or egl. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.nativegraphics">
+    <application android:label="Native graphics" android:hasCode="false">
+        <activity android:name="android.app.NativeActivity" android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden">
+            <meta-data android:name="android.app.lib_name" android:value="nativegraphics" />
+            <meta-data android:name="org.andruna.native.mode" android:value="${MODE}" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

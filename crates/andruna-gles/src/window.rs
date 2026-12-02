@@ -70,6 +70,15 @@ pub trait WindowTarget: Send + Sync {
     /// and commits its composition changes if this size changed.
     fn presented(&self, width: u32, height: u32);
 
+    /// [`WindowTarget::presented`] for a buffer the producer sized itself
+    /// (`ANativeWindow_setBuffersGeometry`): with `scale_to_window` the
+    /// target stretches it to its size, as SurfaceFlinger does with the
+    /// scale-to-window scaling mode.
+    fn presented_scaled(&self, width: u32, height: u32, scale_to_window: bool) {
+        let _ = scale_to_window;
+        self.presented(width, height);
+    }
+
     /// False once the window was closed by the user.
     fn is_open(&self) -> bool {
         true
@@ -283,7 +292,7 @@ impl WindowSurface {
                 let _ = mt.SetMultithreadProtected(true);
             }
         }
-        let (width, height) = clamp_size(w.target.size());
+        let (width, height) = clamp_size(w.buffer_size());
         let mut last = EglError::BadMatch;
         // ANGLE accepts the back buffer when its format matches the
         // config's (RGBA8 or BGRA8 configs).
@@ -377,10 +386,20 @@ impl WindowSurface {
         }
         self.presents = self.presents.saturating_add(1);
         self.rebind_after_present();
-        self.target.presented(self.width, self.height);
+        // The producer's buffer size (the window's unless it set one) and
+        // whether the compositor stretches it to the window.
+        let (size, scale) =
+            crate::native_window::lookup(self.window).map_or((self.target.size(), false), |nw| {
+                (
+                    nw.buffer_size(),
+                    nw.scale_to_window
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                )
+            });
+        self.target.presented_scaled(self.width, self.height, scale);
         let tp = qpc();
         let np = monotonic_ns();
-        let (w, h) = clamp_size(self.target.size());
+        let (w, h) = clamp_size(size);
         if (w, h) != (self.width, self.height) {
             self.resize(w, h)?;
         } else {

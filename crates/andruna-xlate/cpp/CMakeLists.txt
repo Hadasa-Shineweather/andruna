@@ -1,5 +1,6 @@
-# The JIT library of andruna-xlate: dynarmic (A64 frontend, x64 backend)
-# and the C interface in xlate_jit.cpp. build.rs configures and builds it.
+# dynarmic (A64 frontend, x64 backend) for andruna-xlate. build.rs
+# configures and builds it (target dynarmic) once per pinned commit and
+# patch set, and compiles the C interface (xlate_jit.cpp) itself.
 cmake_minimum_required(VERSION 3.16)
 project(andruna_xlate_jit C CXX)
 
@@ -15,5 +16,3 @@ set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
 add_subdirectory(${DYNARMIC_SOURCE_DIR} dynarmic EXCLUDE_FROM_ALL)
 
-add_library(andruna_xlate_jit STATIC xlate_jit.cpp)
-target_link_libraries(andruna_xlate_jit PRIVATE dynarmic)

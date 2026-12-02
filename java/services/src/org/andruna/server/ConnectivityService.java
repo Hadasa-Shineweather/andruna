@@ -2,12 +2,22 @@ package org.andruna.server;
 
 import android.net.ConnectivityManager;
 import android.net.IConnectivityManager;
+import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkInfo;
+import android.net.NetworkRequest;
 import android.net.ProxyInfo;
+import android.os.Bundle;
+import android.os.IBinder;
+import android.os.Message;
+import android.os.Messenger;
 import android.os.Parcel;
 import android.os.RemoteException;
+import android.util.Slog;
+
+import java.util.HashMap;
+import java.util.Map;
 
 import org.andruna.server.gen.UnsupportedIConnectivityManager;
 
@@ -25,8 +35,14 @@ import org.andruna.server.gen.UnsupportedIConnectivityManager;
  * getActiveNetworkInfo, getActiveNetworkInfoForUid, getNetworkInfo,
  * getNetworkInfoForUid, getAllNetworkInfo, getNetworkForType,
  * getAllNetworks, isNetworkSupported, getNetworkCapabilities,
- * isActiveNetworkMetered, getProxyForNetwork. Network callbacks
- * (requestNetwork, listenForNetwork) and every other method: Android's
+ * isActiveNetworkMetered, getProxyForNetwork, and network callbacks:
+ * requestNetwork, listenForNetwork, releaseNetworkRequest. A callback is
+ * registered as on Android (the request is returned and kept until it is
+ * released or its app's binder dies); when the default network satisfies
+ * it, the app gets {@code onAvailable} with the network's capabilities
+ * at once, as ConnectivityService answers a request it can satisfy.
+ * Changes are not followed (the network is the one at the system server's
+ * start), so no later callback comes. Every other method: Android's
  * unsupported path.
  */
 public final class ConnectivityService extends UnsupportedIConnectivityManager {
@@ -36,6 +52,9 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
 
     private final Control mControl;
     private final Coverage mCoverage;
+    /** Registered callbacks by request id. */
+    private final Map<Integer, NetworkRequest> mRequests = new HashMap<>();
+    private int mNextRequestId = 1;
 
     public ConnectivityService(Control control) {
         mControl = control;
@@ -173,6 +192,76 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
             b.addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING);
         }
         return b.build();
+    }
+
+    @Override
+    public NetworkRequest requestNetwork(int asUid, NetworkCapabilities need, int reqType,
+            Messenger messenger, int timeoutMs, IBinder binder, int legacyType, int callbackFlags,
+            String callingPackageName, String callingAttributionTag, int declaredMethodsFlag) {
+        return register(need, NetworkRequest.Type.values()[reqType], legacyType, messenger, binder);
+    }
+
+    @Override
+    public NetworkRequest listenForNetwork(NetworkCapabilities need, Messenger messenger,
+            IBinder binder, int callbackFlags, String callingPackageName,
+            String callingAttributionTag, int declaredMethodsFlag) {
+        return register(need, NetworkRequest.Type.LISTEN, ConnectivityManager.TYPE_NONE,
+                messenger, binder);
+    }
+
+    @Override
+    public void releaseNetworkRequest(NetworkRequest request) {
+        if (request == null) {
+            throw new NullPointerException("request");
+        }
+        synchronized (mRequests) {
+            mRequests.remove(request.requestId);
+        }
+    }
+
+    private NetworkRequest register(NetworkCapabilities need, NetworkRequest.Type type,
+            int legacyType, Messenger messenger, IBinder binder) {
+        NetworkRequest request;
+        synchronized (mRequests) {
+            int id = mNextRequestId++;
+            request = new NetworkRequest(
+                    need != null ? new NetworkCapabilities(need) : new NetworkCapabilities(),
+                    legacyType, id, type);
+            mRequests.put(id, request);
+        }
+        if (binder != null) {
+            try {
+                binder.linkToDeath(() -> releaseNetworkRequest(request), 0);
+            } catch (RemoteException e) {
+                releaseNetworkRequest(request);
+                return request;
+            }
+        }
+        // The default network, when it satisfies the request (a default
+        // request's capabilities are the default network's).
+        Network network = getActiveNetwork();
+        NetworkCapabilities caps = network != null
+                ? getNetworkCapabilities(network, null, null) : null;
+        boolean wantsDefault = type == NetworkRequest.Type.TRACK_DEFAULT
+                || type == NetworkRequest.Type.TRACK_SYSTEM_DEFAULT;
+        if (caps != null && messenger != null
+                && (wantsDefault || need == null || need.satisfiedByNetworkCapabilities(caps))) {
+            Bundle b = new Bundle();
+            b.putParcelable(NetworkRequest.class.getSimpleName(), request);
+            b.putParcelable(Network.class.getSimpleName(), network);
+            b.putParcelable(NetworkCapabilities.class.getSimpleName(), caps);
+            b.putParcelable(LinkProperties.class.getSimpleName(), new LinkProperties());
+            Message m = Message.obtain();
+            m.what = ConnectivityManager.CALLBACK_AVAILABLE;
+            m.arg1 = 0; // not blocked
+            m.setData(b);
+            try {
+                messenger.send(m);
+            } catch (RemoteException e) {
+                Slog.w("AndrunaConnectivity", "the app is gone before its callback: " + e);
+            }
+        }
+        return request;
     }
 
     @Override

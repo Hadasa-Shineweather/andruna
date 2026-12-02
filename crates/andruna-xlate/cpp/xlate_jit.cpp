@@ -15,6 +15,7 @@
 #include <dynarmic/interface/A64/config.h>
 #include <dynarmic/interface/exclusive_monitor.h>
 
+
 using Dynarmic::HaltReason;
 using Dynarmic::A64::Vector;
 
@@ -47,6 +48,10 @@ struct XlCallbacks {
     uint64_t (*counter)(void* ctx);
     /// A block starting at `pc` was translated.
     void (*block_translated)(void* ctx, uint64_t pc);
+    /// A call of a host function (the `svc` the JIT sees at a non-guest
+    /// address; `pc` is after it), made right away from the JIT's callback;
+    /// false when it needs the run loop (the JIT then stops).
+    bool (*host_call)(void* ctx, uint64_t pc);
 };
 
 struct XlConfig {
@@ -148,6 +153,12 @@ public:
     }
 
     void CallSVC(std::uint32_t swi) override {
+        // Guest registers and the PC are stored before the call (it ends
+        // the block), so the host call can run here, without leaving the
+        // JIT, when the Rust side can do it.
+        if (swi == 0xA64E && cb.host_call(cb.ctx, jit->GetPC())) {
+            return;
+        }
         event.svc = swi;
         jit->HaltExecution(kHaltSvc);
     }
@@ -365,6 +376,11 @@ void xl_jit_set_reg(void* p, uint32_t i, uint64_t v) {
     } else {
         jit.SetRegister(i, v);
     }
+}
+
+/// Prints the JIT's translated blocks to stdout (profiling).
+void xl_jit_dump_all(void* p) {
+    static_cast<XlJit*>(p)->jit->DumpDisassembly();
 }
 
 /// Translates the block at `pc` without running it.
