@@ -23,6 +23,8 @@ pub struct View {
     /// It and every parent are VISIBLE.
     pub visible: bool,
     pub clickable: bool,
+    /// It has the focus (in its window).
+    pub focused: bool,
     /// The window it is in (index in dump order) and whether that window
     /// is the activity's (main) one.
     pub window: usize,
@@ -134,6 +136,7 @@ pub fn parse(text: &str) -> Vec<View> {
             height: num(p.get("layout:getHeight()")),
             visible,
             clickable: p.get("isClickable()").is_some_and(|v| v == "true"),
+            focused: p.get("focus:isFocused()").is_some_and(|v| v == "true"),
             window,
             main_window: main,
         });
@@ -165,6 +168,8 @@ pub enum Find<'a> {
     TextContains(&'a str),
     /// A view with this resource id (`id/name`).
     Id(&'a str),
+    /// The focused view, with this resource id.
+    Focused(&'a str),
 }
 
 /// The topmost (last in window order, then drawing order) visible view of
@@ -178,6 +183,7 @@ pub fn find<'v>(views: &'v [View], f: Find) -> Option<&'v View> {
                 Find::Text(t) => v.text == t || v.content_description == t,
                 Find::TextContains(t) => v.text.contains(t) || v.content_description.contains(t),
                 Find::Id(id) => v.id == id,
+                Find::Focused(id) => v.focused && v.id == id,
             }
     })
 }

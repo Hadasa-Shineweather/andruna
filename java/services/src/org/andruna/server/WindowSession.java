@@ -489,6 +489,15 @@ public final class WindowSession extends UnsupportedIWindowSession
             return 0;
         }
         s.frame = frame;
+        // Insets are the system bars over the window: the task window's
+        // caption bar gives a window below it (a centered dialog) none. As
+        // given, a floating DecorView moved its content down by the
+        // caption's height, drew it there and took touches 48 px above it.
+        int captionId = InsetsSource.createId(null, 0, WindowInsets.Type.captionBar());
+        InsetsSource caption = insets.peekSource(captionId);
+        if (caption != null && !Rect.intersects(caption.getFrame(), frame)) {
+            insets.removeSource(captionId);
+        }
         Slog.i(TAG, "child window " + s.title + " requested " + requestedWidth + "x"
                 + requestedHeight + " frame " + frame + " insets " + attrs.surfaceInsets);
         // The surface holds the window's surface insets around its frame

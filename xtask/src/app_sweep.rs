@@ -2516,6 +2516,9 @@ mod imp {
             })();
             if let Ok(v) = views(sysd, &pkg) {
                 for view in v.iter().filter(|v| v.visible && v.width > 0.0) {
+                    if view.focused {
+                        let _ = writeln!(log, "  focused: {} {}", view.class, view.id);
+                    }
                     if !view.text.is_empty()
                         || !view.id.is_empty()
                         || !view.content_description.is_empty()

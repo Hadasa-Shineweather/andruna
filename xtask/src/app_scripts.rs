@@ -46,6 +46,7 @@ pub const VK_RETURN: (u16, u16) = (0x0D, 0x1C);
 pub const VK_ESCAPE: (u16, u16) = (0x1B, 0x01);
 pub const VK_A: (u16, u16) = (0x41, 0x1E);
 pub const VK_S: (u16, u16) = (0x53, 0x1F);
+pub const VK_TAB: (u16, u16) = (0x09, 0x0F);
 
 /// The task and the script of a package, or None when it has none.
 pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
@@ -56,9 +57,11 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
                 Tap(Id("id/text")),
                 Type("Andruna saved this"),
                 Expect(TextContains("Andruna saved this"), 3000),
+                // Unsaved changes show the Save action; once saved, New file.
+                Expect(Id("id/save"), 2000),
                 Ctrl(VK_S.0, VK_S.1),
-                Wait(1500),
-                ExpectGone(TextContains("Andruna saved this*"), 1000),
+                ExpectGone(Id("id/save"), 5000),
+                Expect(Id("id/newFile"), 1000),
             ],
         ),
         "com.omgodse.notally" => (
@@ -84,6 +87,8 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
                 Type("2+3"),
                 Key(VK_RETURN.0, VK_RETURN.1),
                 Expect(Text("5"), 3000),
+                // The expression went to the history.
+                Expect(Text("2+3"), 1000),
             ],
         ),
         "com.bytehamster.flowitgame" => (
@@ -125,10 +130,14 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
             "open the list of a package's activities",
             &[
                 TapIf(Text("OK")),
-                // The package list: an installed app's label.
-                Expect(Text("Coffee"), 10000),
+                // The package list (every installed app; the sweep installs
+                // one at a time): its own row, then its activities (class
+                // names relative to the package).
+                Expect(Text("Activity Launcher"), 10000),
                 Snapshot,
-                Tap(Text("Coffee")),
+                Tap(Text("Activity Launcher")),
+                Expect(Text("Activities"), 5000),
+                Expect(Text(".MainActivity"), 3000),
                 Wait(1500),
                 ExpectChanged,
             ],
@@ -156,11 +165,24 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
             "convert 2 euros",
             &[
                 Expect(Text("1.000"), 2000),
-                Tap(Id("id/edit")),
+                // The amount field lies under the action bar (the app targets
+                // API 35, edge to edge, and does not apply the insets), so it
+                // cannot be tapped. A tap on the date line gives the window
+                // the focus, and Tab moves it to the field, as with a keyboard.
+                Tap(Id("id/date")),
+                // The first Tab only leaves touch mode, as on Android; then
+                // the focus goes flag, name, symbol, amount.
+                Key(VK_TAB.0, VK_TAB.1),
+                Key(VK_TAB.0, VK_TAB.1),
+                Key(VK_TAB.0, VK_TAB.1),
+                Key(VK_TAB.0, VK_TAB.1),
+                Expect(Focused("id/edit"), 1000),
                 Ctrl(VK_A.0, VK_A.1),
                 Type("2"),
-                ExpectGone(Text("1.000"), 3000),
-                Expect(Text("2"), 1000),
+                // The converted values follow (1 EUR = 1.190 USD at the
+                // app's built-in rates).
+                Expect(Text("2"), 3000),
+                Expect(Text("2.380"), 3000),
             ],
         ),
         "omegacentauri.mobi.simplestopwatch" => (
