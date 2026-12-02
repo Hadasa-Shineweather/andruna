@@ -385,8 +385,33 @@ fn futex_wait_is_interrupted() {
 /// it, not every one a sender woke: the bionic test
 /// `time.timer_create_SIGEV_SIGNAL` saw its `usleep` end at once with no
 /// handler run when another thread took the timer's signal.
+///
+/// A process-directed signal may go to any thread of the process that does
+/// not block it, as on Linux; in this test binary other tests' threads
+/// sleep in lx too and took it now and then. So the test runs alone, in a
+/// copy of this test process.
 #[test]
 fn process_signal_interrupts_one_sleeping_thread() {
+    const CHILD: &str = "ANDRUNA_LX_TEST_ALONE";
+    if std::env::var_os(CHILD).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "signal::tests::process_signal_interrupts_one_sleeping_thread",
+                "--exact",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        return;
+    }
     let _g = serial();
     let old = set_action(SIGUSR1, usr_count as usize, 0);
     USR_COUNT.store(0, Ordering::SeqCst);
@@ -656,8 +681,9 @@ fn faults_in_madvise_windows_are_not_signals() {
     TRANSIENT_SEGVS.store(0, Ordering::SeqCst);
     let page = anon(PAGE_SIZE, PROT_READ | PROT_WRITE);
     let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let count = std::sync::Arc::new(AtomicU64::new(0));
     let writer = {
-        let stop = stop.clone();
+        let (stop, count) = (stop.clone(), count.clone());
         std::thread::spawn(move || {
             let mut n = 0u64;
             while !stop.load(Ordering::Relaxed) {
@@ -665,16 +691,32 @@ fn faults_in_madvise_windows_are_not_signals() {
                 // thread is joined.
                 unsafe { core::ptr::write_volatile((page + 64) as *mut u64, n) };
                 n += 1;
+                count.store(n, Ordering::Relaxed);
             }
             n
         })
     };
-    for _ in 0..20_000 {
+    // The writer must run while the pages are discarded. Under load it may
+    // not be scheduled before the discards start, or get no time slice
+    // during them: both are waited for (bounded), instead of assuming.
+    let t = std::time::Instant::now();
+    while count.load(Ordering::Relaxed) == 0 && t.elapsed().as_secs() < 30 {
+        std::thread::yield_now();
+    }
+    let before = count.load(Ordering::Relaxed);
+    let mut discards = 0u64;
+    while discards < 20_000
+        || (count.load(Ordering::Relaxed) < before + 1_000 && t.elapsed().as_secs() < 30)
+    {
         crate::mem::madvise(page, PAGE_SIZE, MADV_DONTNEED).unwrap();
+        discards += 1;
     }
     stop.store(true, Ordering::SeqCst);
     let writes = writer.join().unwrap();
-    assert!(writes > 0);
+    assert!(
+        writes >= before + 1_000,
+        "{writes} writes ({before} before the {discards} discards)"
+    );
     assert_eq!(TRANSIENT_SEGVS.load(Ordering::SeqCst), 0);
     crate::mem::munmap(page, PAGE_SIZE).unwrap();
     restore(SIGSEGV, old);
