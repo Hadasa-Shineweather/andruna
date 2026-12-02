@@ -110,6 +110,14 @@ fn hello_runs_in_its_container_and_its_exit_is_reported() {
     let log = env.log();
     assert!(log.contains("Hello, Andruna"), "{log}");
     assert!(log.contains("event=host_created"), "{log}");
+    // Started without a console window (the host says so in the log when
+    // it has one). This catches a missing CREATE_NO_WINDOW only when the
+    // test itself has a console window; idle_stop.rs runs sysd without a
+    // console, as in the product, and always catches it.
+    assert!(
+        !log.contains("this host process has a console window"),
+        "{log}"
+    );
     for l in log.lines().filter(|l| l.contains("boot image view")) {
         eprintln!("{l}");
     }

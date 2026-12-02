@@ -3,7 +3,14 @@
 //! (the system server first), and when the app's process ends sysd keeps
 //! running for the idle timeout, then stops the system server,
 //! servicemanager and andruna_inputd and exits. A sysd started again
-//! starts the app again, with a new system server.
+//! starts the app again, with a new system server, also after its data
+//! directory was left as an older version made it (no package access, no
+//! guest directories).
+//!
+//! sysd runs here as in the product: a windows-subsystem process without a
+//! console, so the hosts it starts must not get a console window of their
+//! own (each host says so in the log when it has one), and the framework's
+//! boot image extension, when the ART root has it, must map.
 //!
 //! Needs what `headless.rs` needs (the ART root with the framework and
 //! `andruna-services.jar`, andruna-app, the system root with servicemanager
@@ -22,6 +29,12 @@ const SYSD: &str = env!("CARGO_BIN_EXE_andruna-sysd");
 const PACKAGE: &str = "org.andruna.headless";
 /// Short enough for a test, long enough to see that sysd waits.
 const IDLE: Duration = Duration::from_secs(6);
+/// The instruction set directory of the boot image extension.
+const EXT_DIR: &str = if cfg!(target_arch = "x86_64") {
+    "x86_64"
+} else {
+    "arm64"
+};
 
 fn framework_missing(what: &str) {
     if std::env::var_os("ANDRUNA_REQUIRE_FRAMEWORK").is_some() {
@@ -294,6 +307,21 @@ fn stops_after_the_last_app_and_starts_again() {
         );
     }
 
+    // The app's data directory as an older version left it: the guest
+    // directories absent, the package's access gone, no layout marker. The
+    // app process cannot create them itself any more.
+    let data = root.join("data").join(PACKAGE);
+    let _ = std::fs::remove_dir_all(data.join("data"));
+    let _ = std::fs::remove_file(root.join("app").join(PACKAGE).join("dirs-layout"));
+    let user = andruna_sysd::appcontainer::current_user_sid()
+        .unwrap()
+        .to_string_sid();
+    andruna_sysd::appcontainer::set_descriptor(
+        &data,
+        &format!("D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)"),
+    )
+    .unwrap();
+
     // Second run: the first app start after the stop works, with a new
     // system server.
     let mut second = sysd.spawn(&job);
@@ -309,6 +337,33 @@ fn stops_after_the_last_app_and_starts_again() {
     let server2 = sysd.wait_event("host_started", Some("android"), 1, Duration::from_secs(5));
     assert_ne!(server2, server, "a new system server");
     assert_ne!(pid2, app_pid);
+    let log = sysd.log();
+    assert!(
+        log.contains(&format!(
+            "event=appcontainer_dirs_upgraded package={PACKAGE} "
+        )),
+        "{log}"
+    );
+    assert!(data.join(r"data\system").is_dir());
+    // No host had a console window (sysd has none, as in the product).
+    assert!(
+        !log.contains("this host process has a console window"),
+        "{log}"
+    );
+    // The framework's boot image extension maps inside the boot image view.
+    if art
+        .join("framework")
+        .join(EXT_DIR)
+        .join("boot-framework.art")
+        .is_file()
+    {
+        assert!(
+            !log.contains("Failed to load boot image extension"),
+            "{log}"
+        );
+    } else {
+        eprintln!("no boot image extension in the ART root: its mapping not checked");
+    }
 
     // Uninstall (removes the AppContainer profile), then end sysd.
     let r = sysd.client().request(&Request::UninstallPackage {

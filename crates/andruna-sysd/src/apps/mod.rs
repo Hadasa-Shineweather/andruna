@@ -376,6 +376,19 @@ fn attach_for(
     }
 }
 
+/// The guest directories a framework process needs in its data
+/// directory, as andruna-app's `framework::prepare` lists them
+/// (`/data/system`, `/data/misc`, and for an app `/data/user/0/<package>`
+/// and `/data/user_de/0/<package>`).
+pub fn framework_guest_dirs(package: &str, system: bool) -> Vec<String> {
+    let mut d = vec!["data/system".to_string(), "data/misc".to_string()];
+    if !system {
+        d.push(format!("data/user/0/{package}"));
+        d.push(format!("data/user_de/0/{package}"));
+    }
+    d
+}
+
 /// Starts the host of `pkg` and waits until the app runs. `on_exit` is
 /// called once, from a sysd thread, when the process has ended.
 pub fn start_host(
@@ -394,6 +407,14 @@ pub fn start_host(
     } else {
         appcontainer::install(layout, &pkg.name, &pkg.salt).map_err(launch_error)?
     };
+    // The directories the guest needs, made by sysd with the package's
+    // access (and an older layout upgraded), not by the contained process.
+    let guest_dirs = if ctx.framework.is_some() {
+        framework_guest_dirs(&pkg.name, matches!(pkg.launch, Launchable::System))
+    } else {
+        vec![]
+    };
+    appcontainer::prepare_for_start(layout, &sandbox, &guest_dirs).map_err(launch_error)?;
     let (_, temp) = data_dirs(layout, &pkg.name);
     std::fs::create_dir_all(&temp)
         .map_err(|e| StartError::Launch(format!("cannot create {}: {e}", temp.display())))?;
