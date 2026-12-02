@@ -17,7 +17,7 @@ crates live in `crates/`, C# projects in `ui/`, AOSP build glue in `aosp/`.
 | `andruna-pkg` | sysd module | Rust + framework parser | 2 |
 | `andruna-keystore` | sysd module (Android Keystore on the TPM, ADR 0091) | Rust | 4 |
 | `andruna-xlat` | Library + worker exe | Rust | 5 |
-| `andruna-media` | sysd module + app library | Rust | 6 |
+| `andruna-media` | app library (andruna-app's audio host functions, ADR 0114) | Rust | 6 |
 | `andruna-devices` | sysd module | Rust | 6 |
 | `andruna-adbd` | sysd module | Rust | later |
 | `Andruna.Manager` | WinUI 3 app | C# | 4 |
@@ -194,10 +194,10 @@ On WoA this crate is not used: arm64 code runs natively.
 
 | Android API | Windows backend |
 | --- | --- |
-| AudioTrack, AAudio, OpenSL ES | WASAPI shared mode, `IAudioClient3` low-latency periods |
+| AudioTrack, AAudio, OpenSL ES, SoundPool, ToneGenerator | WASAPI shared mode, `IAudioClient3` low-latency periods, in the app process ([ADR 0114](../decisions/0114-audio-on-wasapi-in-the-app-process.md)) |
 | AudioRecord | WASAPI capture, with Windows microphone privacy |
 | MediaCodec / NDK AMediaCodec | Media Foundation hardware decoders and encoders into D3D11 textures; software codecs from AOSP where MF lacks one |
-| MediaPlayer, ExoPlayer paths | Through MediaCodec as on Android |
+| MediaPlayer, ExoPlayer paths | Through MediaCodec as on Android (until MediaCodec exists, MediaPlayer plays audio files decoded by Media Foundation, ADR 0114) |
 | Camera2 / CameraX | Media Foundation capture (`IMFCaptureEngine`/frame server), real characteristics of the real camera |
 | Location | `Windows.Devices.Geolocation` |
 | Sensors | `Windows.Devices.Sensors` (only sensors the PC really has) |

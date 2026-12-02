@@ -60,14 +60,36 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Wide colour** - HWUI's wide colour type is fixed to RGBA8888 under
   ANDRUNA instead of asking the display. Proper: report the monitor's real
   capabilities (HDR, P3) through the compositor. (frameworks/base patch 0007)
-- **No audio** - no audio output or input: the audio natives answer as a
-  device without an audio HAL (AudioTrack and AudioRecord uninitialized,
-  SoundPool loads fail, MediaPlayer.setDataSource fails, ToneGenerator
-  init fails), the `audio` service (a hand-written Binder: IAudioService
-  names BluetoothDevice, missing from the boot class path) keeps volumes as
-  settings and never grants focus; AudioEffect and the other `media_jni`
-  classes are unregistered. Proper: WASAPI output and input, Media Foundation decoders,
-  the real audio policy (phase 6). (ADR 0106)
+- **No audio input** - AudioRecord, AAudio and OpenSL ES input still
+  answer as a device without input (ADR 0106), although andruna-media's
+  capture streams work. A process in an AppContainer without the
+  `microphone` capability can open WASAPI capture (ADR 0114), so the
+  container alone may not guard the microphone. Proper: RECORD_AUDIO
+  brokered or enforced as 04-security.md says, with Windows' microphone
+  consent, then the Android side on the capture streams. (ADR 0114)
+- **Audio output gaps** - not implemented on the WASAPI output (ADR 0114):
+  AudioTrack playback rate and parameters other than the track's own,
+  volume shapers, aux effects and `AudioEffect`, offload, direct and
+  encoded formats, routing to a non-default device (`setPreferredDevice`
+  is refused, streams follow the default output), OpenSL ES markers and
+  position updates, recorders, MIDI, 3D and effects; ToneGenerator has
+  the DTMF, supervisory and common proprietary tones only. Proper: each
+  as an app needs it. (ADR 0114)
+- **MediaPlayer without MediaCodec** - MediaPlayer, SoundPool and OpenSL ES
+  file players decode whole files on the host with Media Foundation
+  (memory for long files, no streaming, no video, no network sources).
+  Proper: MediaCodec and MediaExtractor on Media Foundation, MediaPlayer
+  on them as on Android. (ADR 0114)
+- **Stream volumes** - only the media stream maps to Windows (the output's
+  master volume); the other streams' indexes are kept and not applied, and
+  no VOLUME_CHANGED_ACTION is sent when Windows' volume changes. Audio
+  focus has no automatic ducking and no delayed focus. Proper: per-usage
+  gains in the app processes, volume change notifications. (ADR 0115)
+- **Audio latency on 10 ms engines** - the low-latency path keeps one
+  engine period in the endpoint buffer; with a 10 ms engine period the
+  stream clock gives 19.8 ms from write to presentation, at the 20 ms
+  target with no margin. Proper: exclusive mode or smaller periods where
+  the driver offers them, measured on more machines. (ADR 0114)
 - **IME tracker** - `getImeTrackerService` answers null in
   `andruna_inputd` and the Java `input_method`, so ImeTracker events are
   dropped on the client. Proper: a tracker when IME show/hide requests are

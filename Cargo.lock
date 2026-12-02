@@ -19,6 +19,7 @@ dependencies = [
  "andruna-ipc",
  "andruna-linker",
  "andruna-lx",
+ "andruna-media",
  "andruna-seqpacket",
 ]
 
@@ -100,6 +101,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "andruna-media"
+version = "0.1.0"
+dependencies = [
+ "andruna-linker",
+ "andruna-lx",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "andruna-pkg"
 version = "0.1.0"
 dependencies = [
@@ -136,6 +147,7 @@ dependencies = [
  "andruna-ipc",
  "andruna-keystore",
  "andruna-lx",
+ "andruna-media",
  "andruna-pkg",
  "andruna-seqpacket",
  "png",

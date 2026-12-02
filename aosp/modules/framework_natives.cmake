@@ -170,6 +170,9 @@ set(ANDRUNA_LOCAL_JNI
   "debug_partial.cpp"           register_andruna_os_Debug
   "features_unavailable.cpp"    register_andruna_features_unavailable
   "audio_none.cpp"              register_andruna_audio_none
+  # After audio_none.cpp: replaces its output natives when the host has
+  # audio (WASAPI, ADR 0114).
+  "audio_wasapi.cpp"            register_andruna_audio_wasapi
 )
 list(LENGTH ANDRUNA_LOCAL_JNI _n)
 math(EXPR _last "${_n} - 1")
@@ -211,6 +214,8 @@ aconfig_cc_library(android_core_jni_flags_lib "${_jni}/flags.aconfig")
 target_include_directories(libandroid_runtime_jni PUBLIC "${_jni}" "${_jni}/include")
 target_include_directories(libandroid_runtime_jni PRIVATE
   "${_inc}" "${_aj}"
+  # andruna_audio.h, the host's audio interface (ADR 0114).
+  "${CMAKE_CURRENT_LIST_DIR}/../guest/media"
   "${AOSP}/frameworks/native/libs/tracing_perfetto/include"
   "${AOSP}/frameworks/native/libs/graphicsenv/include"
   "${AOSP}/art/libnativeloader/include"
