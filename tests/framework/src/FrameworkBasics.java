@@ -15,9 +15,8 @@ import java.util.List;
  * The framework basics an app process needs before anything else, run by
  * andruna-app --framework (andruna_app_process, AndroidRuntime::start):
  * Looper, Handler, Message, SystemClock, android.util.Log, SystemProperties,
- * the system Resources from framework-res.apk and the audio classes on a
- * device without audio output. Prints one line per check
- * and exits with the number of failed checks.
+ * the system Resources from framework-res.apk and the audio classes. Prints
+ * one line per check and exits with the number of failed checks.
  */
 public class FrameworkBasics {
     private static final String TAG = "FrameworkBasics";
@@ -152,10 +151,13 @@ public class FrameworkBasics {
             check("ApplicationSharedMemory", false, e);
         }
 
-        // Audio on a device without audio output (ADR 0106): AOSP's stream
-        // to usage table, no buffer size, a failing tone generator. (An
-        // AudioTrack needs the app's AttributionSource, which this process
-        // without an application does not have: the app sweep covers it.)
+        // Audio (ADR 0106, ADR 0114): AOSP's stream to usage table; with an
+        // audio output a buffer size and a tone generator that plays, without
+        // one (a machine with no output endpoint) no buffer size and a tone
+        // generator that fails to initialize. (An AudioTrack needs the app's
+        // AttributionSource, which this process without an application does
+        // not have: tests/audio-app covers it.)
+        boolean output = false;
         try {
             android.media.AudioAttributes alarm = new android.media.AudioAttributes.Builder()
                     .setLegacyStreamType(android.media.AudioManager.STREAM_ALARM).build();
@@ -167,17 +169,22 @@ public class FrameworkBasics {
             int min = android.media.AudioTrack.getMinBufferSize(22050,
                     android.media.AudioFormat.CHANNEL_OUT_MONO,
                     android.media.AudioFormat.ENCODING_PCM_16BIT);
-            check("AudioTrack.getMinBufferSize", min == android.media.AudioTrack.ERROR, min);
+            output = min > 0;
+            check("AudioTrack.getMinBufferSize", min > 0 || min == android.media.AudioTrack.ERROR,
+                    min);
         } catch (Throwable e) {
             check("AudioTrack.getMinBufferSize", false, e);
         }
         try {
-            new android.media.ToneGenerator(android.media.AudioManager.STREAM_SYSTEM, 50);
-            check("ToneGenerator without audio output", false, "created");
+            android.media.ToneGenerator g =
+                    new android.media.ToneGenerator(android.media.AudioManager.STREAM_SYSTEM, 10);
+            boolean started = g.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 30);
+            g.release();
+            check("ToneGenerator", output && started, "created, started " + started);
         } catch (RuntimeException e) {
-            check("ToneGenerator without audio output", "Init failed".equals(e.getMessage()), e);
+            check("ToneGenerator", !output && "Init failed".equals(e.getMessage()), e);
         } catch (Throwable e) {
-            check("ToneGenerator without audio output", false, e);
+            check("ToneGenerator", false, e);
         }
 
         // Where the framework's code runs from: the file holding the AOT code

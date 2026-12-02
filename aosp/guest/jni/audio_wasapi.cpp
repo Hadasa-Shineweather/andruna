@@ -747,6 +747,8 @@ jint atOutputSampleRate(JNIEnv*, jclass, jint) {
 jint atMinBufferSize(JNIEnv*, jclass, jint rate, jint channels, jint format) {
     uint32_t enc = hostEncoding(format);
     if (enc == 0 || channels < 1 || channels > 8 || rate <= 0) return ERROR;
+    // No output to query: AudioTrack.ERROR, as Android answers.
+    if (defaultOutput().rate == 0) return ERROR;
     // Two engine periods (10 ms each) at the track's rate.
     int frames = std::max(rate / 50, 256);
     return frames * channels * bytesPerSample(enc);
