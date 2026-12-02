@@ -54,6 +54,22 @@ public final class SystemServer {
         s.put(StatusBarService.NAME, new StatusBarService());
         s.put(TrustService.NAME, new TrustService());
         s.put(MediaSessionService.NAME, new MediaSessionService(control));
+        // The services apps ask for by name (ADR 0138).
+        s.put(UiModeManagerService.NAME, new UiModeManagerService());
+        LocaleManagerService locales = new LocaleManagerService(control);
+        control.addPackageListener(locales::forgetPackage);
+        s.put(LocaleManagerService.NAME, locales);
+        s.put(AccessibilityManagerService.NAME, new AccessibilityManagerService());
+        s.put(PrintManagerService.NAME, new PrintManagerService());
+        s.put(VibratorManagerService.NAME, new VibratorManagerService());
+        BatteryService battery = new BatteryService(control);
+        s.put(BatteryService.Properties.NAME, battery.properties());
+        s.put(BatteryService.Stats.NAME, battery.stats());
+        Broadcasts.setBatteryState(battery::stickyIntent);
+        s.put(MediaRouterService.NAME, new MediaRouterService());
+        s.put(UsageStatsService.NAME, new UsageStatsService());
+        s.put(TelephonyService.NAME, new TelephonyService());
+        s.put(RoleService.NAME, new RoleService());
         LocationManagerService location = new LocationManagerService(control);
         control.addPackageListener(location::forgetPackage);
         s.put(LocationManagerService.NAME, location);
@@ -83,6 +99,9 @@ public final class SystemServer {
         am.addProvider(new BrokerProvider(BrokerCodec.DOCUMENTS_AUTHORITY, control));
         am.addProvider(new BrokerProvider(BrokerCodec.CLIPBOARD_AUTHORITY, control));
         am.addProvider(new MediaStoreProvider());
+        DownloadsProvider downloads = new DownloadsProvider();
+        downloads.setBroadcaster(am::sendSystemBroadcast);
+        am.addProvider(downloads);
         s.put(ActivityManagerService.NAME, am);
         // Volume change broadcasts (ADR 0115).
         audio.setBroadcaster(am::sendSystemBroadcast);

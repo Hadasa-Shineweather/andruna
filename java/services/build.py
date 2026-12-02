@@ -81,6 +81,17 @@ INTERFACES = [
     "android.bluetooth.IBluetooth",
     "android.bluetooth.IBluetoothScan",
     "android.bluetooth.IBluetoothGatt",
+    # The services apps ask for by name (ADR 0138).
+    "android.app.IUiModeManager",
+    "android.app.ILocaleManager",
+    "android.view.accessibility.IAccessibilityManager",
+    "android.print.IPrintManager",
+    "android.os.IVibratorManagerService",
+    "android.os.IBatteryPropertiesRegistrar",
+    "com.android.internal.app.IBatteryStats",
+    "android.media.IMediaRouterService",
+    "android.app.usage.IUsageStatsManager",
+    "com.android.internal.telephony.ITelephony",
 ]
 # The phase 1 outputs (d8 and the boot jars); ANDRUNA_S1_OUT points to
 # another checkout's out/s1.

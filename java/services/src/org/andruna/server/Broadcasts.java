@@ -51,8 +51,10 @@ import java.util.concurrent.Executors;
  *   <li>Every broadcast is delivered on one thread, in the order sent.</li>
  * </ul>
  *
- * <p>Not kept: sticky broadcasts (registerReceiver returns no sticky
- * intent), protected broadcast actions (an app may send a system action),
+ * <p>Sticky broadcasts: only {@code ACTION_BATTERY_CHANGED}, the
+ * battery's current state (ADR 0138), which registerReceiver returns for a
+ * filter that names it (with no receiver too); others are not kept.
+ * Not kept either: protected broadcast actions (an app may send a system action),
  * the background and foreground queues, delivery groups and the broadcast
  * options' policies.
  */
@@ -140,11 +142,30 @@ public final class Broadcasts {
         mProcesses = processes;
     }
 
-    /** registerReceiver: adds {@code filter} for {@code receiver}; no sticky intent. */
+    private static volatile java.util.function.Supplier<Intent> sBattery;
+
+    /** The source of the sticky {@code ACTION_BATTERY_CHANGED} intent. */
+    static void setBatteryState(java.util.function.Supplier<Intent> battery) {
+        sBattery = battery;
+    }
+
+    /** The sticky intent {@code filter} matches, or null. */
+    private static Intent sticky(IntentFilter filter) {
+        java.util.function.Supplier<Intent> b = sBattery;
+        if (filter != null && b != null && filter.hasAction(Intent.ACTION_BATTERY_CHANGED)) {
+            return b.get();
+        }
+        return null;
+    }
+
+    /**
+     * registerReceiver: adds {@code filter} for {@code receiver}; returns
+     * the sticky intent the filter matches (the battery's), or null.
+     */
     public Intent register(Proc proc, IIntentReceiver receiver, IntentFilter filter,
             String permission, int flags) {
         if (receiver == null || filter == null) {
-            return null;
+            return sticky(filter);
         }
         // RECEIVER_NOT_EXPORTED; ContextImpl already requires one of the
         // two flags from apps targeting API 34 or higher.
@@ -164,7 +185,7 @@ public final class Broadcasts {
             }
             r.filters.add(new IntentFilter(filter));
         }
-        return null;
+        return sticky(filter);
     }
 
     public synchronized void unregister(IIntentReceiver receiver) {
