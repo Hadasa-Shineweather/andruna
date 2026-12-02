@@ -210,9 +210,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Binder without spinning** - p50 about 21 us against the 20 us target;
   adaptive spinning is the default to meet it. Proper: fewer cross-process
   wake-ups (shared-memory futex-like wait, priority hints). (ADR 0102)
-- **Memory per app** - about 173 MiB private working set for a headless
-  app; target is 60 MB beyond the app's own use. Not measured with a
-  window yet. (docs/plan/phase4/memory.md)
+- **Memory per app** - about 170 to 200 MiB private working set for an
+  app with its window (Notally, 2048), 173 MiB headless; target is 60 MB
+  beyond the app's own use. (docs/plan/phase4/memory.md)
 - **App start** - 1.4 to 3 s to onResume or first frame in development
   runs; no optimisation done yet.
 - **arm64 translation speed** - JIT only (dynarmic): about 6x native x64

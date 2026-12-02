@@ -81,15 +81,49 @@ Compared with phase 2's Hello World app process ([app-lifecycle.md](../phase2/ap
 the framework has about twice the private working set but less than half
 the commit.
 
+## Apps with a window
+
+Date 2026-12-02. The x64 payload of the first release candidate (built
+from `2498431`, `out\installer\stage\x64`, copied to a scratch folder as
+the installer lays it out), driven by `cargo xtask app-sweep --runtime
+<folder> --stage window --survive 45 --app com.omgodse.notally --app
+org.secuso.privacyfriendly2048` from main at `581a49f`. The sweep starts
+the release `andruna-sysd.exe` of the payload with its own instance and a
+private root; sysd prepares the runtime, starts servicemanager,
+andruna_inputd and the system server, and each app opens its window (618
+by about 1400 pixels, the phone portrait default) and stays 45 s; the
+apps ran one after the other, the system server stayed. A sampler read,
+every 2 to 3 s, every process whose executable lies in the folder
+(`Win32_Process`, `Win32_PerfRawData_PerfProc_Process`). Same machine as
+above, loaded by other agents' builds.
+
+Values in MiB, the last sample of each process (the first in brackets):
+
+| Process | Private working set | Working set | Commit (private bytes) |
+| --- | ---: | ---: | ---: |
+| andruna-sysd.exe (release, with the compositor and its windows) | 30.3 (29.4 after start) | 73 | 51.6 |
+| servicemanager | 8.6 | 15 | 23.1 |
+| andruna_inputd | 10.0 | 16 | 28.8 |
+| System server | 127.4 (125.3) | 151 | 348.1 |
+| Notally 6.2 with its window | 169.6 (181.1) | 234 | 410.2 |
+| 2048 1.4.2 with its window | 200.6 (195.6) | 268 | 444.9 |
+
+Totals: sysd, servicemanager, andruna_inputd and the system server about
+176 MiB private working set (452 MiB commit); with one app 345 (Notally)
+to 377 MiB (2048) private working set, 0.86 to 0.9 GB commit. Each
+further app adds its own process, about 170 to 200 MiB for these two.
+The system server is smaller than in the headless run (127 against 170
+MiB): a release sysd, and framework and services of a later commit.
+Notally reached its first frame 4.6 s after the start, 2048 1.9 s.
+
+Not in these numbers: graphics memory (the apps' and the compositor's
+Direct3D buffers live in the GPU's dedicated or shared memory, which the
+private working set does not count), two apps open at the same time, the
+manager app, ARM64, and apps heavier than these two.
+
 ## What this does not cover
 
-- **Apps with a window.** The test activity draws nothing. An app with a
-  window adds HWUI, its render thread, ANGLE and its Direct3D 11 device,
-  graphics buffers shared with the compositor, the compositor's own
-  window in sysd and a larger Java heap. Activities with a window are not
-  on main (branch `p3-window-surfaces-rebuilt`); measure again when they
-  are, with the app sweep's apps.
-- `andruna-sysd.exe` itself (release), the manager app (.NET and Windows
+- `andruna-sysd.exe` itself (release) in the headless run, the manager app (.NET and Windows
   App SDK) and `andruna-launch`.
 - ARM64.
 - Memory pressure: no run with little free RAM; how ART's heap and the
@@ -98,14 +132,14 @@ the commit.
 ## Proposal for the user docs
 
 - **Minimum 8 GB of RAM.** Windows 11 itself asks for 4 GB and uses
-  several GB on a typical PC. Andruna with one app that draws nothing
-  needs about 0.4 GB of private memory and 1 GB of commit; an app with a
-  window will need more (not measured). 8 GB leaves room for a few apps
+  several GB on a typical PC. Andruna with one app in its window needs
+  about 0.35 to 0.4 GB of private memory and 0.9 GB of commit, plus
+  graphics memory. 8 GB leaves room for a few apps
   next to a browser.
 - **Recommended 16 GB** for several apps at once next to other programs.
 
-Both are proposals from a measurement with one app and no window, not
-tested minimums; the requirements page says so.
+Both are proposals from measurements with one app at a time, not tested
+minimums; the requirements page says so.
 
 ## Reproducing
 
