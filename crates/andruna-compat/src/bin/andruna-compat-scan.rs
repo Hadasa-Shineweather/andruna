@@ -38,6 +38,9 @@ const CLIENT_SIDE: &[(&str, &[&str])] = &[
     ("sensor", &[]),
     // DownloadManager talks to the `downloads` provider (DownloadsProvider).
     ("download", &[]),
+    // CameraManager asks the native camera service, which does not run:
+    // the camera list is empty, as on a device without cameras.
+    ("camera", &[]),
     ("storage", &["mount"]),
     ("keyguard", &["trust", "window"]),
     ("vibrator", &["vibrator_manager"]),
