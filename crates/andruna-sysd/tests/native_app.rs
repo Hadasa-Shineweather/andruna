@@ -250,7 +250,11 @@ fn run_case(case: &Case, art: &Path, system: &Path, sm_cfg: &ServiceManagerConfi
             !log.contains(&format!("event=app_crashed package={}", case.package)),
             "the app crashed; events {seen:#?}"
         );
-        if seen.iter().any(|e| e.starts_with("native-app: load failed")) {
+        // A failed load ends the wait once the NativeActivity (started
+        // anyway) had its time.
+        if seen.iter().any(|e| e.starts_with("native-app: load failed"))
+            && t.elapsed() > Duration::from_secs(45)
+        {
             break;
         }
         std::thread::sleep(Duration::from_millis(200));

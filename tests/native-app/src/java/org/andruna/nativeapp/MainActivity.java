@@ -37,6 +37,8 @@ public class MainActivity extends Activity {
             event("loaded");
         } catch (UnsatisfiedLinkError e) {
             event("load failed " + e.getMessage());
+            // The NativeActivity is checked on its own.
+            startActivity(new Intent(this, NativeActivity.class));
             finish();
             return;
         }
