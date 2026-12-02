@@ -7,6 +7,7 @@ mod app_scripts;
 mod app_sweep;
 mod app_views;
 mod build_cmd;
+mod compat_scan;
 mod farm;
 mod farm_runs;
 mod guest_check;
@@ -141,6 +142,20 @@ Commands:
         in $ANDRUNA_SIGN_THUMBPRINT. Without files, signs the shipped
         executables of `build` for that arch and profile. signtool is
         $ANDRUNA_SIGNTOOL, else the newest Windows SDK's.
+  compat-scan [--sweep [--fetch]] [--arch x64|arm64] [--out <dir>] [--sdk-jar <android.jar>]
+              [--baseline [<file>]] [--write-baseline [<file>]] [<apk or dir>]...
+        Scan APKs statically before they run (crates/andruna-compat): the
+        framework types, methods and fields their dex code references,
+        resolved against the staged boot class path and judged against the
+        SDK's public API (platforms/android-36/android.jar, pinned); their
+        native libraries (x86_64, else arm64-v8a) against the guest's
+        libraries; manifest features and libraries; system services asked
+        for by name. --sweep scans the pinned sweep apps (apps.toml,
+        native-apps.toml) from the app-sweep cache. Writes
+        <out>/compat-scan.md and .json (default out/compat-scan): the gaps
+        ranked by how many apps hit them, then each app. --baseline (default
+        tests/app-sweep/compat-baseline.json) fails when an app gained a
+        gap; --write-baseline records the current gaps.
   symbolize <report> [--symbols <zip-or-dir>]...
         Print function, file and line for every frame of the andruna-linker
         crash reports in <report> (standard error, sysd.log, or a problem
@@ -179,6 +194,9 @@ fn run(args: &[String]) -> Result<()> {
         print!("{USAGE}");
         return Ok(());
     };
+    if command == "compat-scan" {
+        return compat_scan::command(rest);
+    }
     if command == "sign" {
         // `sign` takes file names, which the option parser does not.
         let (mut flags, mut files) = (Vec::new(), Vec::new());
