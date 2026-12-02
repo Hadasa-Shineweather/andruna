@@ -2,7 +2,8 @@
 (aapt2, javac, d8, zipalign, apksigner with a key made for the run), plus
 lib/x86_64/libaudiotest.so: src/jni/audio_test.c compiled with
 llvm-mingw's clang against the guest sysroot and the framework stage's
-libaaudio.so (cargo xtask stage-dev or guest-dev framework). The APK is
+libaaudio.so and libOpenSLES.so (cargo xtask stage-dev or guest-dev
+framework). The APK is
 committed so crates/andruna-sysd/tests/audio_app.rs needs no SDK; rerun
 this script only to change the app.
 
@@ -35,7 +36,7 @@ def native_lib(work):
     cmd = [os.path.join(LLVM_MINGW, "bin", "clang.exe"), "--target=x86_64-linux-android26",
            f"--sysroot={sysroot}", "-shared", "-fPIC", "-O2", "-I", jni,
            os.path.join(HERE, "src", "jni", "audio_test.c"),
-           "-L" + os.path.join(guest, "art-root", "lib64"), "-laaudio", "-lm",
+           "-L" + os.path.join(guest, "art-root", "lib64"), "-laaudio", "-lOpenSLES", "-lm",
            "-Wl,-soname,libaudiotest.so", "-Wl,--no-undefined", "-nostdlib",
            os.path.join(lib, "crtbegin_so.o"), "-lc", "-ldl", builtins,
            os.path.join(lib, "crtend_so.o"), "-fuse-ld=lld", "-s", "-o", out]

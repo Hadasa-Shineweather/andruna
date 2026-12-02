@@ -2,7 +2,8 @@
 //! (tests/audio-app) plays a 440 Hz tone on a streaming AudioTrack, an
 //! 880 Hz tone on a static AudioTrack, a 660 Hz tone on a low-latency
 //! AAudio stream with a data callback (its native library), DTMF 5 on a
-//! ToneGenerator and a 990 Hz WAV file on a SoundPool, in an AppContainer through andruna-media's WASAPI
+//! ToneGenerator, a 990 Hz WAV file on a SoundPool and a 1210 Hz tone on an
+//! OpenSL ES buffer queue player, in an AppContainer through andruna-media's WASAPI
 //! streams. The test captures the default output by loopback and checks
 //! each tone's frequency and length in order, and the app's reports:
 //! AudioManager's output facts and devices, positions, and the latency
@@ -209,6 +210,8 @@ fn the_app_plays_through_audio_track_aaudio_and_tone_generator() {
         "{sp}"
     );
     assert!(!sp.ends_with("stream 0"), "{sp}");
+    let sl = find("opensl ");
+    assert!(sl.starts_with("opensl play 0 callbacks "), "{sl}");
 
     // The tones that reached Windows' mix, in order.
     let s = lb.samples();
@@ -263,6 +266,16 @@ fn the_app_plays_through_audio_track_aaudio_and_tone_generator() {
         (len_ms - 400.0).abs() < 60.0,
         "the SoundPool sound lasted {len_ms:.0} ms"
     );
+    // The OpenSL ES player: 600 ms of 1210 Hz.
+    let j = (i + 1..stretches.len())
+        .find(|&j| stretches[j].0.is_some_and(|f| (f - 1210.0).abs() < 12.0))
+        .expect("no 1210 Hz OpenSL ES tone in the loopback capture");
+    let len_ms = stretches[j].2 as f64 * 1000.0 / f64::from(lb.rate);
+    assert!(
+        (len_ms - 600.0).abs() < 60.0,
+        "the OpenSL ES tone lasted {len_ms:.0} ms"
+    );
+    assert!(analysis::tone_ratio(&stretches[j].1, lb.rate, 1210.0) > 0.8);
 
     supervisor.shutdown();
     drop(_inputd);

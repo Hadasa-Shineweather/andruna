@@ -38,7 +38,9 @@ import java.util.concurrent.TimeUnit;
  *       latency its timestamps give;</li>
  *   <li>DTMF 5 on a ToneGenerator;</li>
  *   <li>a 990 Hz tone from a WAV file (written to the cache directory) on a
- *       SoundPool, reporting its load status.</li>
+ *       SoundPool, reporting its load status;</li>
+ *   <li>a 1210 Hz tone on an OpenSL ES buffer queue player (libaudiotest.so),
+ *       reporting its buffer callbacks and position.</li>
  * </ol>
  *
  * Each event is logged as a warning ("audio-app: ..."), which sysd's log
@@ -55,6 +57,9 @@ public class MainActivity extends Activity {
 
     /** Plays `hz` for `ms` on AAudio; returns a summary line. */
     static native String aaudioTone(int hz, int ms);
+
+    /** Plays `hz` for `ms` on an OpenSL ES buffer queue player. */
+    static native String openslTone(int hz, int ms);
 
     static void report(String what) {
         Log.w(TAG, "audio-app: " + what + " at " + SystemClock.elapsedRealtime() + " ms");
@@ -232,6 +237,10 @@ public class MainActivity extends Activity {
         } catch (IOException | InterruptedException e) {
             report("soundpool failed " + e);
         }
+        sleep(400);
+
+        // 6. OpenSL ES.
+        report("opensl " + openslTone(1210, 600));
         report("abandon " + am.abandonAudioFocusRequest(request));
         report("done");
     }
