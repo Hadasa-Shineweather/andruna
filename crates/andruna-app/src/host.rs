@@ -95,6 +95,34 @@ pub fn parse_channel(v: &str) -> Result<(usize, usize), String> {
     Ok((p(a)?, p(b)?))
 }
 
+/// The capture channels sysd passed (ADR 0134): the control channel is the
+/// value at the position `ANDRUNA_CAPTURE_CHANNEL` names among
+/// `ANDRUNA_HOST_CHANNEL`'s, the data channel the next one.
+pub fn capture_channels() -> Option<(File, File)> {
+    let at: usize = std::env::var("ANDRUNA_CAPTURE_CHANNEL")
+        .ok()?
+        .parse()
+        .ok()?;
+    let v = std::env::var(CHANNEL_ENV).ok()?;
+    let values: Vec<usize> = v
+        .split(';')
+        .skip(at)
+        .take(2)
+        .map(|s| s.trim().parse::<usize>().ok().filter(|h| *h != 0))
+        .collect::<Option<_>>()?;
+    let [control, data] = values[..] else {
+        return None;
+    };
+    // SAFETY: sysd passes these handles in the process's handle list for
+    // this process alone; nothing else takes them, and this runs once.
+    Some(unsafe {
+        (
+            File::from(OwnedHandle::from_raw_handle(control as RawHandle)),
+            File::from(OwnedHandle::from_raw_handle(data as RawHandle)),
+        )
+    })
+}
+
 fn open_channel() -> Result<(File, File), String> {
     let v = std::env::var(CHANNEL_ENV)
         .map_err(|_| format!("{CHANNEL_ENV} is not set; --host is started by sysd"))?;

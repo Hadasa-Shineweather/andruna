@@ -15,7 +15,101 @@ use andruna_linker::host::guard;
 
 use crate::errno;
 use crate::format::Encoding;
-use crate::stream::{Config, Direction, Stream};
+use crate::remote::RemoteStream;
+use crate::stream::{Config, Direction, Info, Status, Stream};
+
+/// A stream of guest code: output in this process, capture through sysd
+/// ([`crate::remote`]).
+pub enum AnyStream {
+    Local(Stream),
+    Remote(RemoteStream),
+}
+
+impl AnyStream {
+    pub fn info(&self) -> Info {
+        match self {
+            Self::Local(s) => s.info(),
+            Self::Remote(s) => s.info(),
+        }
+    }
+    pub fn frame_bytes(&self) -> usize {
+        match self {
+            Self::Local(s) => s.frame_bytes(),
+            Self::Remote(s) => s.frame_bytes(),
+        }
+    }
+    pub fn start(&self) -> i32 {
+        match self {
+            Self::Local(s) => s.start(),
+            Self::Remote(s) => s.start(),
+        }
+    }
+    pub fn pause(&self) {
+        match self {
+            Self::Local(s) => s.pause(),
+            Self::Remote(s) => s.stop(),
+        }
+    }
+    pub fn stop(&self) {
+        match self {
+            Self::Local(s) => s.stop(),
+            Self::Remote(s) => s.stop(),
+        }
+    }
+    pub fn stop_now(&self) {
+        match self {
+            Self::Local(s) => s.stop_now(),
+            Self::Remote(s) => s.stop(),
+        }
+    }
+    pub fn flush(&self) -> i32 {
+        match self {
+            Self::Local(s) => s.flush(),
+            Self::Remote(s) => s.flush(),
+        }
+    }
+    pub fn set_gain(&self, left: f32, right: f32) {
+        if let Self::Local(s) = self {
+            s.set_gain(left, right);
+        }
+    }
+    pub fn set_threshold(&self, frames: u32) -> u32 {
+        match self {
+            Self::Local(s) => s.set_threshold(frames),
+            Self::Remote(s) => s.set_threshold(frames),
+        }
+    }
+    pub fn status(&self) -> Status {
+        match self {
+            Self::Local(s) => s.status(),
+            Self::Remote(s) => s.status(),
+        }
+    }
+    pub fn write(&self, src: &[u8], timeout: Option<Duration>) -> Result<usize, i32> {
+        match self {
+            Self::Local(s) => s.write(src, timeout),
+            Self::Remote(_) => Err(errno::EINVAL),
+        }
+    }
+    pub fn read(&self, dst: &mut [u8], timeout: Option<Duration>) -> Result<usize, i32> {
+        match self {
+            Self::Local(s) => s.read(dst, timeout),
+            Self::Remote(s) => s.read(dst, timeout),
+        }
+    }
+    pub fn wait(&self, frames: u32, timeout: Duration) -> Result<u32, i32> {
+        match self {
+            Self::Local(s) => s.wait(frames, timeout),
+            Self::Remote(s) => s.wait(frames, timeout),
+        }
+    }
+    pub fn shutdown(&self) {
+        match self {
+            Self::Local(s) => s.shutdown(),
+            Self::Remote(s) => s.shutdown(),
+        }
+    }
+}
 
 /// `struct andruna_audio_config`.
 #[repr(C)]
@@ -109,9 +203,9 @@ const _: () = {
 };
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
-static STREAMS: Mutex<Option<HashMap<u64, Arc<Stream>>>> = Mutex::new(None);
+static STREAMS: Mutex<Option<HashMap<u64, Arc<AnyStream>>>> = Mutex::new(None);
 
-fn get(h: u64) -> Option<Arc<Stream>> {
+fn get(h: u64) -> Option<Arc<AnyStream>> {
     STREAMS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -128,14 +222,15 @@ fn timeout(ns: i64) -> Option<Duration> {
 pub fn open(c: &AudioConfig) -> Result<(u64, AudioInfo), i32> {
     let direction = match c.direction {
         0 => Direction::Output,
-        // Capture is not given to guest code: no RECORD_AUDIO check exists
-        // yet, and the container does not keep a process from capturing
-        // (ADR 0114). Loopback (other apps' sound) never is.
-        1 | 2 => return Err(errno::EACCES),
+        // Capture runs in sysd, after the RECORD_AUDIO check (ADR 0134):
+        // the container does not keep a process from capturing (ADR 0114).
+        1 => Direction::Input,
+        // Loopback (what other programs play) is never given.
+        2 => return Err(errno::EACCES),
         _ => return Err(errno::EINVAL),
     };
     let encoding = Encoding::from_u32(c.encoding).ok_or(errno::EINVAL)?;
-    let s = Stream::open(Config {
+    let cfg = Config {
         direction,
         rate: c.sample_rate,
         channels: c.channels,
@@ -143,7 +238,11 @@ pub fn open(c: &AudioConfig) -> Result<(u64, AudioInfo), i32> {
         capacity_frames: c.capacity_frames,
         low_latency: c.flags & FLAG_LOW_LATENCY != 0,
         disconnect_on_change: c.flags & FLAG_DISCONNECT != 0,
-    })?;
+    };
+    let s = match direction {
+        Direction::Input => AnyStream::Remote(RemoteStream::open(&cfg)?),
+        _ => AnyStream::Local(Stream::open(cfg)?),
+    };
     let i = s.info();
     let info = AudioInfo {
         size: size_of::<AudioInfo>() as u32,
@@ -615,7 +714,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn guest_capture_is_refused() {
+    /// Without sysd's capture channel input is refused, and loopback
+    /// always is.
+    fn guest_capture_without_the_channel_is_refused() {
         for d in [1, 2] {
             let c = AudioConfig {
                 size: size_of::<AudioConfig>() as u32,

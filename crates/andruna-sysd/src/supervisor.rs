@@ -427,7 +427,8 @@ impl Supervisor {
                 if let Err(e) = crate::appcontainer::grant_system(&code) {
                     warn!("grant_system_failed", dir = code.display(), error = e);
                 }
-                let _ = server.announce(&p.name, uid, &p.permissions);
+                let rationale = crate::permissions::rationale(&*self.store, &p.name);
+                let _ = server.announce(&p.name, uid, &p.permissions, &rationale);
             }
         }
         // The launched activity's window attributes go to its task window;
@@ -991,7 +992,12 @@ impl Supervisor {
         };
         if let Ok(Some(p)) = self.store.get(package)
             && let Some(uid) = p.uid
-            && let Err(e) = server.announce(&p.name, uid, &p.permissions)
+            && let Err(e) = server.announce(
+                &p.name,
+                uid,
+                &p.permissions,
+                &crate::permissions::rationale(&*self.store, &p.name),
+            )
         {
             warn!("announce_failed", package = package, error = e);
         }
@@ -1195,7 +1201,12 @@ impl Supervisor {
         }
         let seq = fw.next_seq.fetch_add(1, Ordering::SeqCst);
         server
-            .announce(&pkg.name, uid, &pkg.permissions)
+            .announce(
+                &pkg.name,
+                uid,
+                &pkg.permissions,
+                &crate::permissions::rationale(&*self.store, &pkg.name),
+            )
             .and_then(|_| server.launch(seq, &pkg.name, uid, activity))
             .map_err(|e| fail(format!("cannot reach the system server: {e}")))?;
         let fs = FrameworkStart {
@@ -1274,6 +1285,19 @@ impl Supervisor {
             None
         };
         let layout = self.layout.clone();
+        // Apps capture through sysd, after the RECORD_AUDIO check (ADR
+        // 0134); the system server does not capture.
+        let capture: Option<crate::apps::CaptureCheck> = if matches!(pkg.launch, Launchable::System)
+        {
+            None
+        } else {
+            let me = Arc::downgrade(self);
+            let name = pkg.name.clone();
+            Some(Arc::new(move || {
+                me.upgrade()
+                    .is_some_and(|s| s.may_use(&name, crate::permissions::RECORD_AUDIO))
+            }))
+        };
         let ctx = StartContext {
             layout: &layout,
             config: &self.config,
@@ -1284,6 +1308,7 @@ impl Supervisor {
             framework: fw,
             label: presentation.label.as_deref(),
             icon: presentation.icon.as_deref(),
+            capture,
         };
         // Counted before the process exists, so its exit (which may come
         // at any time) is never counted first.

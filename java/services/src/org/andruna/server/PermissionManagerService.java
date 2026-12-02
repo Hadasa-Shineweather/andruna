@@ -54,6 +54,17 @@ public final class PermissionManagerService extends UnsupportedIPermissionManage
         return Permissions.check(permissionName, uid);
     }
 
+    /**
+     * Whether the app should explain before asking again: the user denied
+     * the runtime permission once (not twice, "don't ask again"), as sysd
+     * reports (ADR 0134).
+     */
+    @Override
+    public boolean shouldShowRequestPermissionRationale(String packageName,
+            String permissionName, int deviceId, int userId) {
+        return Permissions.rationale(packageName, permissionName);
+    }
+
     /** A split-permission entry without targetSdk applies to every app. */
     private static final int ALL = Build.VERSION_CODES.CUR_DEVELOPMENT + 1;
 

@@ -308,7 +308,10 @@ fn lpac_capture_measurement() {
         if mic {
             caps.push(Capability::Named("microphone"));
         }
-        for args in [&["record", "--ms", "300"][..], &["capture", "--ms", "300"][..]] {
+        for args in [
+            &["record", "--ms", "300"][..],
+            &["capture", "--ms", "300"][..],
+        ] {
             let (code, out, err) = run_as(&pkg, &exe, args, &caps, Some(true));
             println!(
                 "lpac, microphone capability {mic}, {}: {code:?} {} {}",

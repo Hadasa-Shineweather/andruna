@@ -1,4 +1,4 @@
-// Andruna: the audio output natives of libandroid_runtime on the host's
+// Andruna: the audio natives of libandroid_runtime on the host's
 // WASAPI streams (ADR 0114; the host interface is
 // aosp/guest/media/andruna_audio.h, implemented by andruna-media).
 //
@@ -31,6 +31,16 @@
 //                          change (polled every second while registered).
 //   ToneGenerator          DTMF and the common supervisory and
 //                          proprietary tones on a track of its own.
+//   AudioRecord            the default microphone, captured by sysd after
+//                          the RECORD_AUDIO check (ADR 0134): blocking
+//                          and non-blocking reads into arrays and direct
+//                          buffers, start, stop, timestamps, the routed
+//                          device, the minimum buffer size. Not supported:
+//                          marker and periodic position events (the
+//                          values are kept, no event is sent), a
+//                          preferred device other than the default,
+//                          microphone direction and zoom, shared capture
+//                          history, the active microphones' details.
 
 #include <errno.h>
 #include <jni.h>
@@ -1298,6 +1308,310 @@ jint toneSession(JNIEnv* env, jobject thiz) {
     return t->session;
 }
 
+
+// ---- android.media.AudioRecord
+//
+// The default microphone, captured by sysd after the package's
+// RECORD_AUDIO check (ADR 0134): without the permission the host refuses
+// the open and native_setup fails as Android's does when the record
+// cannot be created (STATE_UNINITIALIZED).
+
+constexpr const char* kRecordTag = "AudioRecord-JNI";
+constexpr jint TIMEBASE_BOOTTIME = 1;
+
+struct Record {
+    uint64_t h = 0;
+    andruna_audio_info info{};
+    jobject weakRef = nullptr;  // global: the WeakReference<AudioRecord>
+    int frameBytes = 0;
+    std::atomic<int32_t> marker{0};
+    std::atomic<int32_t> period{0};
+    // Frames read before the last start: the record's position counts
+    // from its creation.
+    uint64_t posBase = 0;
+};
+
+jfieldID gRecordField;    // AudioRecord.mNativeAudioRecordHandle
+jfieldID gTsFrame;        // AudioTimestamp.framePosition
+jfieldID gTsTime;         // AudioTimestamp.nanoTime
+
+Record* recordOf(JNIEnv* env, jobject thiz) {
+    return reinterpret_cast<Record*>(env->GetLongField(thiz, gRecordField));
+}
+
+Record* needRecord(JNIEnv* env, jobject thiz) {
+    Record* r = recordOf(env, thiz);
+    if (!r) {
+        jniThrowException(env, "java/lang/IllegalStateException",
+                          "Unable to retrieve AudioRecord pointer");
+    }
+    return r;
+}
+
+struct andruna_audio_status recordStatus(Record* r) {
+    struct andruna_audio_status s{};
+    s.size = sizeof(s);
+    if (andruna_audio_status(r->h, &s) != 0) memset(&s, 0, sizeof(s));
+    return s;
+}
+
+jint arSetup(JNIEnv* env, jobject thiz, jobject weakThis, jobject, jintArray jRate,
+             jobject channelMasks, jint audioFormat, jint bufferBytes, jintArray jSession,
+             jobject, jlong nativeRecord, jint, jint) {
+    if (nativeRecord != 0) {
+        __android_log_print(ANDROID_LOG_WARN, kRecordTag, "native-record records are not supported");
+        return SETUP_NATIVEINITFAILED;
+    }
+    uint32_t enc = hostEncoding(audioFormat);
+    if (enc == 0) return SETUP_INVALIDFORMAT;
+    int channels = channelMasks ? env->GetIntField(channelMasks, gMasksCount) : 0;
+    if (channels < 1 || channels > 8) return SETUP_INVALIDCHANNELMASK;
+    if (jRate == nullptr || env->GetArrayLength(jRate) < 1 || jSession == nullptr ||
+        env->GetArrayLength(jSession) < 1) {
+        return SETUP_NATIVEINITFAILED;
+    }
+    jint rate = 0;
+    env->GetIntArrayRegion(jRate, 0, 1, &rate);
+    int frameBytes = channels * bytesPerSample(enc);
+    Record* r = new Record();
+    r->frameBytes = frameBytes;
+    andruna_audio_config c{};
+    c.size = sizeof(c);
+    c.direction = ANDRUNA_AUDIO_INPUT;
+    c.sample_rate = uint32_t(rate > 0 ? rate : 0);
+    c.channels = uint32_t(channels);
+    c.encoding = enc;
+    c.capacity_frames = bufferBytes > 0 ? uint32_t(bufferBytes / frameBytes) : 0;
+    r->info.size = sizeof(r->info);
+    int32_t e = andruna_audio_open(&c, &r->info, &r->h);
+    if (e != 0) {
+        __android_log_print(ANDROID_LOG_WARN, kRecordTag, "cannot open the audio input (error %d%s)",
+                            e, e == -EACCES ? ": RECORD_AUDIO not granted" : "");
+        delete r;
+        return SETUP_NATIVEINITFAILED;
+    }
+    r->weakRef = env->NewGlobalRef(weakThis);
+    jint actual = jint(r->info.sample_rate);
+    env->SetIntArrayRegion(jRate, 0, 1, &actual);
+    jint session = 0;
+    env->GetIntArrayRegion(jSession, 0, 1, &session);
+    if (session <= 0) {
+        session = newSessionId();
+        env->SetIntArrayRegion(jSession, 0, 1, &session);
+    }
+    env->SetLongField(thiz, gRecordField, reinterpret_cast<jlong>(r));
+    return SUCCESS;
+}
+
+void arRelease(JNIEnv* env, jobject thiz) {
+    Record* r = recordOf(env, thiz);
+    if (!r) return;
+    env->SetLongField(thiz, gRecordField, 0);
+    andruna_audio_close(r->h);
+    if (r->weakRef) env->DeleteGlobalRef(r->weakRef);
+    delete r;
+}
+
+jint arStart(JNIEnv* env, jobject thiz, jint, jint) {
+    Record* r = needRecord(env, thiz);
+    if (!r) return ERROR;
+    int32_t e = andruna_audio_start(r->h);
+    if (e == -ENODEV) return ERROR_DEAD_OBJECT;
+    return e == 0 ? SUCCESS : ERROR;
+}
+
+void arStop(JNIEnv* env, jobject thiz) {
+    Record* r = needRecord(env, thiz);
+    if (r) andruna_audio_stop(r->h);
+}
+
+// Reads up to `bytes` bytes (whole frames) into `dst`; returns the bytes
+// read or an AudioRecord error.
+jint readBytes(Record* r, uint8_t* dst, size_t bytes, bool blocking) {
+    size_t frames = bytes / size_t(r->frameBytes);
+    if (frames == 0) return 0;
+    int64_t n = andruna_audio_read(r->h, dst, uint32_t(frames), blocking ? -1 : 0);
+    if (n < 0) return n == -ENODEV ? ERROR_DEAD_OBJECT : ERROR_INVALID_OPERATION;
+    return jint(n * r->frameBytes);
+}
+
+template <typename Put>
+jint readArray(JNIEnv* env, Record* r, size_t elemSize, jint offset, jint count, bool blocking,
+               Put put) {
+    if (offset < 0 || count < 0) return ERROR_BAD_VALUE;
+    size_t chunkFrames = std::max<size_t>(1, 16384 / size_t(r->frameBytes));
+    size_t frameElems = size_t(r->frameBytes) / elemSize;
+    std::vector<uint8_t> buf(chunkFrames * size_t(r->frameBytes));
+    size_t done = 0;
+    size_t total = size_t(count) / frameElems * frameElems;
+    while (done < total) {
+        size_t elems = std::min(total - done, chunkFrames * frameElems);
+        jint got = readBytes(r, buf.data(), elems * elemSize, blocking);
+        if (got < 0) return done > 0 ? jint(done) : got;
+        put(buf.data(), offset + jint(done), jint(size_t(got) / elemSize));
+        if (env->ExceptionCheck()) return ERROR_BAD_VALUE;
+        done += size_t(got) / elemSize;
+        if (size_t(got) < elems * elemSize) break;
+    }
+    return jint(done);
+}
+
+jint arReadBytes(JNIEnv* env, jobject thiz, jbyteArray data, jint offset, jint size,
+                 jboolean blocking) {
+    Record* r = recordOf(env, thiz);
+    if (!r) return ERROR_INVALID_OPERATION;
+    if (!data) return ERROR_BAD_VALUE;
+    return readArray(env, r, 1, offset, size, blocking, [&](uint8_t* src, jint off, jint n) {
+        env->SetByteArrayRegion(data, off, n, reinterpret_cast<jbyte*>(src));
+    });
+}
+
+jint arReadShorts(JNIEnv* env, jobject thiz, jshortArray data, jint offset, jint size,
+                  jboolean blocking) {
+    Record* r = recordOf(env, thiz);
+    if (!r) return ERROR_INVALID_OPERATION;
+    if (!data) return ERROR_BAD_VALUE;
+    return readArray(env, r, 2, offset, size, blocking, [&](uint8_t* src, jint off, jint n) {
+        env->SetShortArrayRegion(data, off, n, reinterpret_cast<jshort*>(src));
+    });
+}
+
+jint arReadFloats(JNIEnv* env, jobject thiz, jfloatArray data, jint offset, jint size,
+                  jboolean blocking) {
+    Record* r = recordOf(env, thiz);
+    if (!r) return ERROR_INVALID_OPERATION;
+    if (!data) return ERROR_BAD_VALUE;
+    return readArray(env, r, 4, offset, size, blocking, [&](uint8_t* src, jint off, jint n) {
+        env->SetFloatArrayRegion(data, off, n, reinterpret_cast<jfloat*>(src));
+    });
+}
+
+jint arReadBuffer(JNIEnv* env, jobject thiz, jobject buffer, jint size, jboolean blocking) {
+    Record* r = recordOf(env, thiz);
+    if (!r) return ERROR_INVALID_OPERATION;
+    auto* p = static_cast<uint8_t*>(env->GetDirectBufferAddress(buffer));
+    jlong cap = env->GetDirectBufferCapacity(buffer);
+    if (!p || size < 0 || cap < 0) return ERROR_BAD_VALUE;
+    return readBytes(r, p, std::min<size_t>(size_t(size), size_t(cap)), blocking);
+}
+
+jint arBufferSize(JNIEnv* env, jobject thiz) {
+    Record* r = needRecord(env, thiz);
+    return r ? jint(r->info.capacity_frames) : ERROR;
+}
+
+jint arSetMarker(JNIEnv* env, jobject thiz, jint m) {
+    Record* r = needRecord(env, thiz);
+    if (!r) return ERROR;
+    r->marker = m;
+    return SUCCESS;
+}
+
+jint arGetMarker(JNIEnv* env, jobject thiz) {
+    Record* r = needRecord(env, thiz);
+    return r ? r->marker.load() : ERROR;
+}
+
+jint arSetPeriod(JNIEnv* env, jobject thiz, jint p) {
+    Record* r = needRecord(env, thiz);
+    if (!r) return ERROR;
+    r->period = p;
+    return SUCCESS;
+}
+
+jint arGetPeriod(JNIEnv* env, jobject thiz) {
+    Record* r = needRecord(env, thiz);
+    return r ? r->period.load() : ERROR;
+}
+
+// The default input's rate (0 when there is none).
+uint32_t defaultInputRate() {
+    andruna_audio_device d[16];
+    int n = andruna_audio_devices(d, 16);
+    for (int i = 0; i < n && i < 16; i++) {
+        if (d[i].input && d[i].is_default) return d[i].sample_rate;
+    }
+    return 0;
+}
+
+jint arMinBufferSize(JNIEnv*, jclass, jint rate, jint channels, jint format) {
+    uint32_t enc = hostEncoding(format);
+    if (enc == 0 || channels < 1 || channels > 8 || rate < 4000 || rate > 192000) {
+        return ERROR_BAD_VALUE;
+    }
+    if (defaultInputRate() == 0) return ERROR;  // no input
+    // Two 10 ms periods, as a shared-mode capture needs.
+    return jint(uint32_t(rate) / 50 * uint32_t(channels) * uint32_t(bytesPerSample(enc)));
+}
+
+jboolean arSetInputDevice(JNIEnv* env, jobject thiz, jint id) {
+    Record* r = needRecord(env, thiz);
+    // Only the default input (streams follow it).
+    return r && (id == 0 || uint32_t(id) == r->info.device_id) ? JNI_TRUE : JNI_FALSE;
+}
+
+jintArray arRoutedDevices(JNIEnv* env, jobject thiz) {
+    Record* r = recordOf(env, thiz);
+    struct andruna_audio_status s{};
+    if (r) s = recordStatus(r);
+    jint id = jint(s.device_id ? s.device_id : (r ? r->info.device_id : 0));
+    jintArray a = env->NewIntArray(id ? 1 : 0);
+    if (a && id) env->SetIntArrayRegion(a, 0, 1, &id);
+    return a;
+}
+
+void arDeviceCallback(JNIEnv*, jobject) {}
+
+jint arTimestamp(JNIEnv* env, jobject thiz, jobject out, jint timebase) {
+    Record* r = needRecord(env, thiz);
+    if (!r) return ERROR;
+    if (!out) return ERROR_BAD_VALUE;
+    struct andruna_audio_status s = recordStatus(r);
+    if (s.position_ns == 0) return ERROR_INVALID_OPERATION;
+    int64_t t = s.position_ns;
+    if (timebase == TIMEBASE_BOOTTIME) {
+        timespec b, m;
+        clock_gettime(CLOCK_BOOTTIME, &b);
+        clock_gettime(CLOCK_MONOTONIC, &m);
+        t += (int64_t(b.tv_sec) - m.tv_sec) * 1000000000 + (b.tv_nsec - m.tv_nsec);
+    }
+    env->SetLongField(out, gTsFrame, jlong(s.position));
+    env->SetLongField(out, gTsTime, jlong(t));
+    return SUCCESS;
+}
+
+jint arActiveMicrophones(JNIEnv* env, jobject thiz, jobject) {
+    // No microphone characteristics are known: the list stays empty.
+    return needRecord(env, thiz) ? SUCCESS : ERROR;
+}
+
+jint arPortId(JNIEnv* env, jobject thiz) {
+    Record* r = needRecord(env, thiz);
+    return r ? jint(r->h & 0x7fffffff) : 0;
+}
+
+jint arMicDirection(JNIEnv* env, jobject thiz, jint) {
+    // Windows offers no microphone direction or zoom.
+    return needRecord(env, thiz) ? ERROR_INVALID_OPERATION : ERROR;
+}
+
+jint arMicZoom(JNIEnv* env, jobject thiz, jfloat) {
+    return needRecord(env, thiz) ? ERROR_INVALID_OPERATION : ERROR;
+}
+
+void arLogSession(JNIEnv*, jobject, jstring) {}
+
+jint arShareHistory(JNIEnv*, jobject, jstring, jlong) {
+    return ERROR_INVALID_OPERATION;  // no shared capture history
+}
+
+jobject arMetrics(JNIEnv* env, jobject) {
+    jclass c = env->FindClass("android/os/PersistableBundle");
+    if (!c) return nullptr;
+    jmethodID ctor = env->GetMethodID(c, "<init>", "()V");
+    return ctor ? env->NewObject(c, ctor) : nullptr;
+}
+
 #define M(name, sig, fn) MAKE_JNI_NATIVE_METHOD(name, sig, fn)
 
 const JNINativeMethod gAudioTrack[] = {
@@ -1368,6 +1682,38 @@ const JNINativeMethod gAudioTrack[] = {
           atFlushFromFrameSupport),
 };
 
+const JNINativeMethod gAudioRecord[] = {
+        M("native_start", "(II)I", arStart),
+        M("native_stop", "()V", arStop),
+        M("native_setup",
+          "(Ljava/lang/Object;Ljava/lang/Object;[ILjava/lang/Object;II[ILandroid/os/Parcel;JII)I",
+          arSetup),
+        M("native_finalize", "()V", arRelease),
+        M("native_release", "()V", arRelease),
+        M("native_read_in_byte_array", "([BIIZ)I", arReadBytes),
+        M("native_read_in_short_array", "([SIIZ)I", arReadShorts),
+        M("native_read_in_float_array", "([FIIZ)I", arReadFloats),
+        M("native_read_in_direct_buffer", "(Ljava/lang/Object;IZ)I", arReadBuffer),
+        M("native_get_buffer_size_in_frames", "()I", arBufferSize),
+        M("native_set_marker_pos", "(I)I", arSetMarker),
+        M("native_get_marker_pos", "()I", arGetMarker),
+        M("native_set_pos_update_period", "(I)I", arSetPeriod),
+        M("native_get_pos_update_period", "()I", arGetPeriod),
+        M("native_get_min_buff_size", "(III)I", arMinBufferSize),
+        M("native_getMetrics", "()Landroid/os/PersistableBundle;", arMetrics),
+        M("native_setInputDevice", "(I)Z", arSetInputDevice),
+        M("native_getRoutedDeviceIds", "()[I", arRoutedDevices),
+        M("native_enableDeviceCallback", "()V", arDeviceCallback),
+        M("native_disableDeviceCallback", "()V", arDeviceCallback),
+        M("native_get_timestamp", "(Landroid/media/AudioTimestamp;I)I", arTimestamp),
+        M("native_get_active_microphones", "(Ljava/util/ArrayList;)I", arActiveMicrophones),
+        M("native_getPortId", "()I", arPortId),
+        M("native_set_preferred_microphone_direction", "(I)I", arMicDirection),
+        M("native_set_preferred_microphone_field_dimension", "(F)I", arMicZoom),
+        M("native_setLogSessionId", "(Ljava/lang/String;)V", arLogSession),
+        M("native_shareAudioHistory", "(Ljava/lang/String;J)I", arShareHistory),
+};
+
 const JNINativeMethod gAudioSystem[] = {
         M("getPrimaryOutputSamplingRate", "()I", asPrimaryRate),
         M("getParameters", "(Ljava/lang/String;)Ljava/lang/String;", asGetParameters),
@@ -1406,7 +1752,9 @@ bool lookups(JNIEnv* env) {
     jclass attrs = env->FindClass("android/media/AudioAttributes");
     jclass ports = env->FindClass("android/media/AudioPortEventHandler");
     jclass tone = env->FindClass("android/media/ToneGenerator");
-    if (!track || !masks || !attrs || !ports || !tone) {
+    jclass record = env->FindClass("android/media/AudioRecord");
+    jclass ts = env->FindClass("android/media/AudioTimestamp");
+    if (!track || !masks || !attrs || !ports || !tone || !record || !ts) {
         env->ExceptionClear();
         return false;
     }
@@ -1420,8 +1768,11 @@ bool lookups(JNIEnv* env) {
     gPortPost = env->GetStaticMethodID(ports, "postEventFromNative",
                                        "(Ljava/lang/Object;IIILjava/lang/Object;)V");
     gToneField = env->GetFieldID(tone, "mNativeContext", "J");
+    gRecordField = env->GetFieldID(record, "mNativeAudioRecordHandle", "J");
+    gTsFrame = env->GetFieldID(ts, "framePosition", "J");
+    gTsTime = env->GetFieldID(ts, "nanoTime", "J");
     if (env->ExceptionCheck() || !gTrackField || !gTrackPost || !gMasksCount || !gAttrFlags ||
-        !gPortPost || !gToneField) {
+        !gPortPost || !gToneField || !gRecordField || !gTsFrame || !gTsTime) {
         env->ExceptionClear();
         return false;
     }
@@ -1437,6 +1788,7 @@ struct Table {
 #define T(cls, arr) {cls, arr, static_cast<int>(sizeof(arr) / sizeof(arr[0]))}
 const Table gTables[] = {
         T("android/media/AudioTrack", gAudioTrack),
+        T("android/media/AudioRecord", gAudioRecord),
         T("android/media/AudioSystem", gAudioSystem),
         T("android/media/AudioPortEventHandler", gPortEventsM),
         T("android/media/ToneGenerator", gToneGenerator),

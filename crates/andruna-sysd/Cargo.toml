@@ -27,11 +27,11 @@ andruna-pkg = { path = "../andruna-pkg" }
 andruna-keystore = { path = "../andruna-keystore" }
 # The IME channel to andruna_inputd (ADR 0053, 0054).
 andruna-seqpacket = { path = "../andruna-seqpacket" }
+# Capture brokered for apps (ADR 0134): sysd opens the microphone and
+# serves the app's capture channel (andruna-media's `remote`).
+andruna-media = { path = "../andruna-media" }
 
 [dev-dependencies]
-# tests/audio_appcontainer.rs: loopback capture of what a contained
-# process plays (ADR 0114).
-andruna-media = { path = "../andruna-media" }
 andruna-pkg = { path = "../andruna-pkg", features = ["testkit"] }
 # tests/input_services.rs: the compositor's devices, key character map
 # and IME messages, and the IME channel (ADR 0053, 0054).

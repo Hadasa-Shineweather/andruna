@@ -726,6 +726,10 @@ pub fn execute(plan: Plan) -> Result<std::convert::Infallible, String> {
         let icon = std::env::var("ANDRUNA_AUDIO_SESSION_ICON").ok();
         andruna_media::set_session_name(&name, icon.as_deref());
     }
+    // The channels sysd captures over (ADR 0134).
+    if let Some((control, data)) = host::capture_channels() {
+        andruna_media::remote::set_channels(control, data);
+    }
     let _ = andruna_lx::fs::set_cwd("/data/local/tmp");
     let config = andruna_linker::Config {
         search: plan.search,

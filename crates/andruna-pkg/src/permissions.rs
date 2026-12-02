@@ -83,7 +83,11 @@ impl RuntimeState {
     pub fn grant(&mut self, name: &str, once: bool) {
         self.revoke(name);
         self.denials.retain(|(p, _)| p != name);
-        let list = if once { &mut self.once } else { &mut self.granted };
+        let list = if once {
+            &mut self.once
+        } else {
+            &mut self.granted
+        };
         list.push(name.to_string());
     }
 

@@ -21,9 +21,17 @@
 //                       a file URI (decoded on the host with Media
 //                       Foundation): Play (head-at-end events), Seek (loop
 //                       and position), PrefetchStatus, Volume
-// Not implemented: recorders (no audio input yet), MIDI, 3D, LED, vibra,
-// metadata, effects; creating them fails with FEATURE_UNSUPPORTED or
-// CONTENT_UNSUPPORTED.
+//   audio recorder      the default microphone (an IO device source) to an
+//                       Android simple buffer queue (8, 16, 24 and 32-bit
+//                       integer and float samples, 1 to 8 channels),
+//                       captured by sysd after the RECORD_AUDIO check
+//                       (ADR 0134; without it creation answers
+//                       PERMISSION_DENIED): Record (state, duration
+//                       limit, position), AndroidSimpleBufferQueue,
+//                       AndroidConfiguration (accepted)
+// Not implemented: MIDI, 3D, LED, vibra, metadata, effects, recorder and
+// player markers and position updates; creating them fails with
+// FEATURE_UNSUPPORTED or CONTENT_UNSUPPORTED.
 //
 // Each player has one host output stream (low latency) and a thread that
 // writes its buffers in order; a buffer's callback runs when the stream has
@@ -224,6 +232,24 @@ struct SLOutputMixItf_ {
     SLresult (*ReRoute)(SLOutputMixItf, SLint32, SLuint32*);
 };
 
+struct SLRecordItf_;
+typedef const struct SLRecordItf_* const* SLRecordItf;
+typedef void (*slRecordCallback)(SLRecordItf caller, void* pContext, SLuint32 event);
+struct SLRecordItf_ {
+    SLresult (*SetRecordState)(SLRecordItf, SLuint32);
+    SLresult (*GetRecordState)(SLRecordItf, SLuint32*);
+    SLresult (*SetDurationLimit)(SLRecordItf, SLmillisecond);
+    SLresult (*GetPosition)(SLRecordItf, SLmillisecond*);
+    SLresult (*RegisterCallback)(SLRecordItf, slRecordCallback, void*);
+    SLresult (*SetCallbackEventsMask)(SLRecordItf, SLuint32);
+    SLresult (*GetCallbackEventsMask)(SLRecordItf, SLuint32*);
+    SLresult (*SetMarkerPosition)(SLRecordItf, SLmillisecond);
+    SLresult (*ClearMarkerPosition)(SLRecordItf);
+    SLresult (*GetMarkerPosition)(SLRecordItf, SLmillisecond*);
+    SLresult (*SetPositionUpdatePeriod)(SLRecordItf, SLmillisecond);
+    SLresult (*GetPositionUpdatePeriod)(SLRecordItf, SLmillisecond*);
+};
+
 struct SLAndroidConfigurationItf_;
 typedef const struct SLAndroidConfigurationItf_* const* SLAndroidConfigurationItf;
 struct SLAndroidConfigurationItf_ {
@@ -390,7 +416,7 @@ struct Itf {
     Obj* owner;
 };
 
-enum class Kind { Engine, OutputMix, Player };
+enum class Kind { Engine, OutputMix, Player, Recorder };
 
 struct Obj {
     Itf object;
@@ -500,6 +526,9 @@ bool supported(Kind k, SLInterfaceID iid, bool fromFile) {
             }
             if (fromFile) return same(iid, SL_IID_SEEK) || same(iid, SL_IID_PREFETCHSTATUS);
             return same(iid, SL_IID_BUFFERQUEUE) || same(iid, SL_IID_ANDROIDSIMPLEBUFFERQUEUE);
+        case Kind::Recorder:
+            return same(iid, SL_IID_RECORD) || same(iid, SL_IID_ANDROIDSIMPLEBUFFERQUEUE) ||
+                   same(iid, SL_IID_ANDROIDCONFIGURATION);
     }
     return false;
 }
@@ -1209,6 +1238,347 @@ SLresult createPlayer(SLObjectItf* out, SLDataSource* src, SLDataSink* sink, SLu
     return SL_RESULT_SUCCESS;
 }
 
+
+// ---- Audio recorder
+//
+// The default microphone (an IO device source) to an Android simple
+// buffer queue: the host captures through sysd after the package's
+// RECORD_AUDIO check (ADR 0134). A thread fills the queued buffers in
+// order and runs the queue's callback when one is full.
+
+constexpr SLresult SL_RESULT_PERMISSION_DENIED = 11;
+constexpr SLuint32 SL_RECORDSTATE_STOPPED = 1;
+constexpr SLuint32 SL_RECORDSTATE_PAUSED = 2;
+constexpr SLuint32 SL_RECORDSTATE_RECORDING = 3;
+constexpr SLuint32 SL_RECORDEVENT_HEADATLIMIT = 0x1;
+constexpr SLuint32 SL_DATALOCATOR_IODEVICE = 3;
+constexpr SLuint32 SL_IODEVICE_AUDIOINPUT = 1;
+
+struct LocatorIODevice {
+    SLuint32 type;
+    SLuint32 deviceType;
+    SLuint32 deviceID;
+    SLObjectItf device;
+};
+
+struct RecBuffer {
+    uint8_t* data;
+    SLuint32 size;
+};
+
+struct Recorder : Obj {
+    Itf record;
+    Itf queue;
+    Itf config;
+    uint32_t rate = 0;
+    uint32_t channels = 0;
+    int frameBytes = 0;
+    SLuint32 numBuffers = 0;
+    uint64_t h = 0;
+    andruna_audio_info info{};
+
+    std::mutex mu;
+    std::condition_variable cv;
+    SLuint32 state = SL_RECORDSTATE_STOPPED;
+    std::deque<RecBuffer> buffers;
+    SLuint32 frontDone = 0;
+    SLuint32 index = 0;
+    slBufferQueueCallback qcb = nullptr;
+    void* qctx = nullptr;
+    slRecordCallback rcb = nullptr;
+    void* rctx = nullptr;
+    SLuint32 mask = 0;
+    SLmillisecond limit = 0;  // 0: none
+    bool limitReached = false;
+    uint64_t recorded = 0;    // frames since the last start from stopped
+    bool quit = false;
+    pthread_t thread{};
+    bool threadRunning = false;
+
+    Recorder();
+    ~Recorder() override;
+    void* itf(SLInterfaceID iid) override {
+        if (same(iid, SL_IID_RECORD)) return &record;
+        if (same(iid, SL_IID_ANDROIDSIMPLEBUFFERQUEUE)) return &queue;
+        if (same(iid, SL_IID_ANDROIDCONFIGURATION)) return &config;
+        return nullptr;
+    }
+};
+
+Recorder* recorderOf(const void* self) {
+    return static_cast<Recorder*>(reinterpret_cast<const Itf*>(self)->owner);
+}
+
+void* recordMain(void* arg) {
+    Recorder* r = static_cast<Recorder*>(arg);
+    std::unique_lock<std::mutex> g(r->mu);
+    while (!r->quit) {
+        if (r->state != SL_RECORDSTATE_RECORDING || r->buffers.empty()) {
+            r->cv.wait(g);
+            continue;
+        }
+        RecBuffer b = r->buffers.front();
+        const SLuint32 frames = b.size / SLuint32(r->frameBytes);
+        SLuint32 done = r->frontDone;
+        g.unlock();
+        int64_t n = andruna_audio_read(r->h, b.data + size_t(done) * r->frameBytes, frames - done,
+                                       20000000);
+        if (n < 0) usleep(10000);
+        g.lock();
+        if (r->buffers.empty() || r->buffers.front().data != b.data || r->frontDone != done) {
+            continue;  // cleared or stopped meanwhile
+        }
+        if (n > 0) {
+            r->frontDone = done + SLuint32(n);
+            r->recorded += uint64_t(n);
+        }
+        if (r->frontDone < frames) continue;
+        r->frontDone = 0;
+        r->buffers.pop_front();
+        r->index++;
+        slBufferQueueCallback cb = r->qcb;
+        void* ctx = r->qctx;
+        if (cb) {
+            g.unlock();
+            cb(reinterpret_cast<SLBufferQueueItf>(&r->queue), ctx);
+            g.lock();
+        }
+        if (r->limit > 0 && !r->limitReached &&
+            r->recorded * 1000 / std::max<uint32_t>(1, r->rate) >= r->limit) {
+            // The duration limit: recording stops, as the specification says.
+            r->limitReached = true;
+            r->state = SL_RECORDSTATE_STOPPED;
+            andruna_audio_stop(r->h);
+            if (r->rcb && (r->mask & SL_RECORDEVENT_HEADATLIMIT)) {
+                slRecordCallback rcb = r->rcb;
+                void* rctx = r->rctx;
+                g.unlock();
+                rcb(reinterpret_cast<SLRecordItf>(&r->record), rctx, SL_RECORDEVENT_HEADATLIMIT);
+                g.lock();
+            }
+        }
+    }
+    return nullptr;
+}
+
+SLresult recSetState(SLRecordItf self, SLuint32 state) {
+    Recorder* r = recorderOf(self);
+    if (state < SL_RECORDSTATE_STOPPED || state > SL_RECORDSTATE_RECORDING) {
+        return SL_RESULT_PARAMETER_INVALID;
+    }
+    std::lock_guard<std::mutex> g(r->mu);
+    if (state == r->state) return SL_RESULT_SUCCESS;
+    if (state == SL_RECORDSTATE_RECORDING) {
+        if (r->state == SL_RECORDSTATE_STOPPED) {
+            r->recorded = 0;
+            r->limitReached = false;
+        }
+        if (andruna_audio_start(r->h) != 0) return SL_RESULT_RESOURCE_ERROR;
+    } else {
+        // Capture has no pause: paused and stopped both stop the stream;
+        // the queue is kept, the buffer being filled starts again.
+        andruna_audio_stop(r->h);
+        r->frontDone = 0;
+    }
+    r->state = state;
+    r->cv.notify_all();
+    return SL_RESULT_SUCCESS;
+}
+
+SLresult recGetState(SLRecordItf self, SLuint32* s) {
+    if (!s) return SL_RESULT_PARAMETER_INVALID;
+    Recorder* r = recorderOf(self);
+    std::lock_guard<std::mutex> g(r->mu);
+    *s = r->state;
+    return SL_RESULT_SUCCESS;
+}
+
+SLresult recSetLimit(SLRecordItf self, SLmillisecond ms) {
+    Recorder* r = recorderOf(self);
+    std::lock_guard<std::mutex> g(r->mu);
+    r->limit = ms == SL_TIME_UNKNOWN ? 0 : ms;
+    return SL_RESULT_SUCCESS;
+}
+
+SLresult recGetPosition(SLRecordItf self, SLmillisecond* ms) {
+    if (!ms) return SL_RESULT_PARAMETER_INVALID;
+    Recorder* r = recorderOf(self);
+    std::lock_guard<std::mutex> g(r->mu);
+    *ms = SLmillisecond(r->recorded * 1000 / std::max<uint32_t>(1, r->rate));
+    return SL_RESULT_SUCCESS;
+}
+
+SLresult recRegister(SLRecordItf self, slRecordCallback cb, void* ctx) {
+    Recorder* r = recorderOf(self);
+    std::lock_guard<std::mutex> g(r->mu);
+    r->rcb = cb;
+    r->rctx = ctx;
+    return SL_RESULT_SUCCESS;
+}
+
+SLresult recSetMask(SLRecordItf self, SLuint32 mask) {
+    Recorder* r = recorderOf(self);
+    std::lock_guard<std::mutex> g(r->mu);
+    r->mask = mask;
+    return SL_RESULT_SUCCESS;
+}
+
+SLresult recGetMask(SLRecordItf self, SLuint32* mask) {
+    if (!mask) return SL_RESULT_PARAMETER_INVALID;
+    *mask = recorderOf(self)->mask;
+    return SL_RESULT_SUCCESS;
+}
+
+// Markers and position updates: accepted, not delivered (quality debt).
+SLresult recSetMarker(SLRecordItf, SLmillisecond) { return SL_RESULT_SUCCESS; }
+SLresult recClearMarker(SLRecordItf) { return SL_RESULT_SUCCESS; }
+SLresult recGetMarker(SLRecordItf, SLmillisecond* m) {
+    if (!m) return SL_RESULT_PARAMETER_INVALID;
+    *m = SL_TIME_UNKNOWN;
+    return SL_RESULT_PRECONDITIONS_VIOLATED;
+}
+SLresult recSetPeriod(SLRecordItf, SLmillisecond) { return SL_RESULT_SUCCESS; }
+SLresult recGetPeriod(SLRecordItf, SLmillisecond* m) {
+    if (!m) return SL_RESULT_PARAMETER_INVALID;
+    *m = 1000;
+    return SL_RESULT_SUCCESS;
+}
+
+const SLRecordItf_ kRecord = {recSetState, recGetState, recSetLimit,   recGetPosition,
+                              recRegister, recSetMask,  recGetMask,    recSetMarker,
+                              recClearMarker, recGetMarker, recSetPeriod, recGetPeriod};
+
+SLresult rqEnqueue(SLBufferQueueItf self, const void* data, SLuint32 size) {
+    Recorder* r = recorderOf(self);
+    if (!data || size == 0 || size % SLuint32(r->frameBytes) != 0) {
+        return SL_RESULT_PARAMETER_INVALID;
+    }
+    std::lock_guard<std::mutex> g(r->mu);
+    if (r->buffers.size() >= r->numBuffers) return SL_RESULT_BUFFER_INSUFFICIENT;
+    // The app's buffer is filled: the queue holds it writable.
+    r->buffers.push_back(RecBuffer{static_cast<uint8_t*>(const_cast<void*>(data)), size});
+    r->cv.notify_all();
+    return SL_RESULT_SUCCESS;
+}
+
+SLresult rqClear(SLBufferQueueItf self) {
+    Recorder* r = recorderOf(self);
+    std::lock_guard<std::mutex> g(r->mu);
+    r->buffers.clear();
+    r->frontDone = 0;
+    r->index = 0;
+    return SL_RESULT_SUCCESS;
+}
+
+SLresult rqGetState(SLBufferQueueItf self, SLBufferQueueState* st) {
+    if (!st) return SL_RESULT_PARAMETER_INVALID;
+    Recorder* r = recorderOf(self);
+    std::lock_guard<std::mutex> g(r->mu);
+    st->count = SLuint32(r->buffers.size());
+    st->playIndex = r->index;
+    return SL_RESULT_SUCCESS;
+}
+
+SLresult rqRegister(SLBufferQueueItf self, slBufferQueueCallback cb, void* ctx) {
+    Recorder* r = recorderOf(self);
+    std::lock_guard<std::mutex> g(r->mu);
+    if (r->state != SL_RECORDSTATE_STOPPED) return SL_RESULT_PRECONDITIONS_VIOLATED;
+    r->qcb = cb;
+    r->qctx = ctx;
+    return SL_RESULT_SUCCESS;
+}
+
+const SLBufferQueueItf_ kRecQueue = {rqEnqueue, rqClear, rqGetState, rqRegister};
+
+// The recording preset (SL_ANDROID_KEY_RECORDING_PRESET) and the like are
+// accepted: the default microphone is captured as Windows processes it.
+SLresult rcfgSet(SLAndroidConfigurationItf, const SLchar*, const void*, SLuint32) {
+    return SL_RESULT_SUCCESS;
+}
+
+const SLAndroidConfigurationItf_ kRecConfig = {rcfgSet, cfgGet, cfgAcquire, cfgRelease};
+
+Recorder::Recorder()
+    : Obj(Kind::Recorder),
+      record{&kRecord, this},
+      queue{&kRecQueue, this},
+      config{&kRecConfig, this} {}
+
+Recorder::~Recorder() {
+    {
+        std::lock_guard<std::mutex> g(mu);
+        quit = true;
+        cv.notify_all();
+    }
+    if (h) andruna_audio_stop(h);
+    if (threadRunning) pthread_join(thread, nullptr);
+    if (h) andruna_audio_close(h);
+}
+
+SLresult createRecorder(SLObjectItf* out, SLDataSource* src, SLDataSink* sink, SLuint32 n,
+                        const SLInterfaceID* ids, const SLboolean* req) {
+    if (!out || !src || !src->pLocator || !sink || !sink->pLocator) {
+        return SL_RESULT_PARAMETER_INVALID;
+    }
+    auto* dev = static_cast<LocatorIODevice*>(src->pLocator);
+    if (dev->type != SL_DATALOCATOR_IODEVICE || dev->deviceType != SL_IODEVICE_AUDIOINPUT) {
+        return SL_RESULT_FEATURE_UNSUPPORTED;
+    }
+    if (static_cast<LocatorType*>(sink->pLocator)->type != SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE) {
+        return SL_RESULT_FEATURE_UNSUPPORTED;
+    }
+    SLresult res = checkRequired(Kind::Recorder, false, n, ids, req);
+    if (res != SL_RESULT_SUCCESS) return res;
+    if (!andruna_audio_available()) return SL_RESULT_RESOURCE_ERROR;
+    auto* f = static_cast<FormatPcm*>(sink->pFormat);
+    if (!f || (f->formatType != SL_DATAFORMAT_PCM && f->formatType != SL_ANDROID_DATAFORMAT_PCM_EX)) {
+        return SL_RESULT_CONTENT_UNSUPPORTED;
+    }
+    bool isFloat = f->formatType == SL_ANDROID_DATAFORMAT_PCM_EX &&
+                   f->representation == SL_ANDROID_PCM_REPRESENTATION_FLOAT;
+    if (f->numChannels < 1 || f->numChannels > 8 || f->endianness == SL_BYTEORDER_BIGENDIAN ||
+        f->containerSize != f->bitsPerSample) {
+        return SL_RESULT_CONTENT_UNSUPPORTED;
+    }
+    uint32_t enc = 0;
+    switch (f->containerSize) {
+        case 8: enc = ANDRUNA_AUDIO_PCM_8; break;
+        case 16: enc = ANDRUNA_AUDIO_PCM_16; break;
+        case 24: enc = ANDRUNA_AUDIO_PCM_24_PACKED; break;
+        case 32: enc = isFloat ? ANDRUNA_AUDIO_PCM_FLOAT : ANDRUNA_AUDIO_PCM_32; break;
+        default: return SL_RESULT_CONTENT_UNSUPPORTED;
+    }
+    SLuint32 numBuffers = static_cast<LocatorBufferQueue*>(sink->pLocator)->numBuffers;
+    if (numBuffers == 0) return SL_RESULT_PARAMETER_INVALID;
+    auto* r = new (std::nothrow) Recorder();
+    if (!r) return SL_RESULT_MEMORY_FAILURE;
+    r->rate = f->samplesPerSec / 1000;
+    r->channels = f->numChannels;
+    r->frameBytes = int(f->numChannels * (f->containerSize / 8));
+    r->numBuffers = numBuffers;
+    andruna_audio_config c{};
+    c.size = sizeof(c);
+    c.direction = ANDRUNA_AUDIO_INPUT;
+    c.sample_rate = r->rate;
+    c.channels = r->channels;
+    c.encoding = enc;
+    r->info.size = sizeof(r->info);
+    int32_t e = andruna_audio_open(&c, &r->info, &r->h);
+    if (e != 0) {
+        r->h = 0;
+        delete r;
+        // Without RECORD_AUDIO, as Android's engine answers.
+        return e == -EACCES ? SL_RESULT_PERMISSION_DENIED : SL_RESULT_RESOURCE_ERROR;
+    }
+    if (pthread_create(&r->thread, nullptr, recordMain, r) != 0) {
+        delete r;
+        return SL_RESULT_RESOURCE_ERROR;
+    }
+    r->threadRunning = true;
+    *out = reinterpret_cast<SLObjectItf>(&r->object);
+    return SL_RESULT_SUCCESS;
+}
+
 // Registers a realized player with the audio service.
 void realizePlayer(Obj* o) {
     Player* p = static_cast<Player*>(o);
@@ -1231,9 +1601,9 @@ SLresult engCreatePlayer(SLEngineItf, SLObjectItf* out, SLDataSource* src, SLDat
     return createPlayer(out, src, sink, n, ids, req);
 }
 
-SLresult engCreateRecorder(SLEngineItf, SLObjectItf*, SLDataSource*, SLDataSink*, SLuint32,
-                           const SLInterfaceID*, const SLboolean*) {
-    return SL_RESULT_FEATURE_UNSUPPORTED;  // no audio input yet
+SLresult engCreateRecorder(SLEngineItf, SLObjectItf* out, SLDataSource* src, SLDataSink* sink,
+                           SLuint32 n, const SLInterfaceID* ids, const SLboolean* req) {
+    return createRecorder(out, src, sink, n, ids, req);
 }
 
 SLresult engCreateMidi(SLEngineItf, SLObjectItf*, SLDataSource*, SLDataSource*, SLDataSink*,
@@ -1351,8 +1721,11 @@ struct Engine : Obj {
 };
 
 const SLInterfaceID* engineObjectIds(SLuint32 objectId, SLuint32* n) {
-    // SL_OBJECTID_ENGINE 0x1001, OUTPUTMIX 0x1007, AUDIOPLAYER 0x1004.
-    static SLInterfaceID e[3], m[2], p[6];
+    // SL_OBJECTID_ENGINE 0x1001, OUTPUTMIX 0x1007, AUDIOPLAYER 0x1004,
+    // AUDIORECORDER 0x1005.
+    static SLInterfaceID e[3], m[2], p[6], r[4];
+    r[0] = SL_IID_OBJECT, r[1] = SL_IID_RECORD, r[2] = SL_IID_ANDROIDSIMPLEBUFFERQUEUE,
+    r[3] = SL_IID_ANDROIDCONFIGURATION;
     e[0] = SL_IID_OBJECT, e[1] = SL_IID_ENGINE, e[2] = SL_IID_ENGINECAPABILITIES;
     m[0] = SL_IID_OBJECT, m[1] = SL_IID_OUTPUTMIX;
     p[0] = SL_IID_OBJECT, p[1] = SL_IID_PLAY, p[2] = SL_IID_VOLUME,
@@ -1368,6 +1741,9 @@ const SLInterfaceID* engineObjectIds(SLuint32 objectId, SLuint32* n) {
         case 0x1004:
             *n = 6;
             return p;
+        case 0x1005:
+            *n = 4;
+            return r;
         default:
             *n = 0;
             return nullptr;

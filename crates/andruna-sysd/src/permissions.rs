@@ -28,6 +28,9 @@ use crate::apps::store::{PackageStore, RuntimeInfo};
 use crate::dialogs::{Dialogs, RequestError};
 use crate::{info, warn};
 
+/// The microphone's permission (sysd brokers capture, ADR 0134).
+pub const RECORD_AUDIO: &str = "android.permission.RECORD_AUDIO";
+
 /// How long a permission dialog may wait for the user.
 pub const DIALOG_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -183,9 +186,7 @@ pub fn request(
         }
     }
     for (p, names) in groups {
-        let one_time = rt::RUNTIME
-            .iter()
-            .any(|q| q.group == p.group && q.one_time);
+        let one_time = rt::RUNTIME.iter().any(|q| q.group == p.group && q.one_time);
         let answer = ask(dialogs, package, p.group, names.clone(), one_time, timeout);
         changed |= record(store, package, &names, answer);
     }
@@ -264,6 +265,24 @@ pub fn may_use(
     }
 }
 
+/// The runtime permissions `package` should show a rationale for before
+/// asking again (`shouldShowRequestPermissionRationale`): requested, not
+/// held, denied once (not twice, which is "don't ask again").
+pub fn rationale(store: &dyn PackageStore, package: &str) -> Vec<String> {
+    let Some(info) = store.runtime(package) else {
+        return Vec::new();
+    };
+    if !info.asks_at_runtime {
+        return Vec::new();
+    }
+    info.requested
+        .iter()
+        .filter(|p| rt::runtime(p).is_some())
+        .filter(|p| !info.state.is_granted(p) && info.state.denials(p) == 1)
+        .cloned()
+        .collect()
+}
+
 /// Drops `package`'s "only this time" grants (its process ended);
 /// whether any was dropped.
 pub fn end_once(store: &dyn PackageStore, package: &str) -> bool {
@@ -284,8 +303,8 @@ pub fn end_once(store: &dyn PackageStore, package: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::apps::store::{InstalledPackage, Launchable, RuntimeState};
     use crate::appcontainer::Salt;
+    use crate::apps::store::{InstalledPackage, Launchable, RuntimeState};
     use std::io;
     use std::sync::{Arc, Mutex};
 
@@ -363,7 +382,13 @@ mod tests {
     }
 
     fn ask_mic(s: &Fake, d: &Dialogs) -> Requested {
-        request(s, d, "org.example.a", &[MIC.into(), NET.into(), "x.Y".into()], Duration::from_secs(5))
+        request(
+            s,
+            d,
+            "org.example.a",
+            &[MIC.into(), NET.into(), "x.Y".into()],
+            Duration::from_secs(5),
+        )
     }
 
     #[test]
@@ -389,12 +414,19 @@ mod tests {
         let d = dialogs();
         let (n, t) = manager(&d, choice::DENY);
         for _ in 0..3 {
-            let r = request(&s, &d, "org.example.a", &[MIC.into()], Duration::from_secs(5));
+            let r = request(
+                &s,
+                &d,
+                "org.example.a",
+                &[MIC.into()],
+                Duration::from_secs(5),
+            );
             assert_eq!(r.results, vec![false]);
         }
         t.join().unwrap();
         assert_eq!(*n.lock().unwrap(), 2);
         assert!(s.state().is_fixed(MIC));
+        assert!(rationale(&s, "org.example.a").is_empty());
         assert!(!may_use(&s, &d, "org.example.a", MIC, Duration::from_secs(1)).allowed);
     }
 
@@ -403,7 +435,13 @@ mod tests {
         let s = Fake::new(true, &[MIC]);
         let d = dialogs();
         let (_, t) = manager(&d, choice::ALLOW_ONCE);
-        let r = request(&s, &d, "org.example.a", &[MIC.into()], Duration::from_secs(5));
+        let r = request(
+            &s,
+            &d,
+            "org.example.a",
+            &[MIC.into()],
+            Duration::from_secs(5),
+        );
         t.join().unwrap();
         assert_eq!(r.results, vec![true]);
         assert_eq!(s.state().once, vec![MIC]);
@@ -419,7 +457,13 @@ mod tests {
         assert_eq!(ask_mic(&s, &d).results, vec![false, true, false]);
         let s = Fake::new(true, &[MIC]);
         // Nobody polls: the request gives up.
-        let r = request(&s, &d, "org.example.a", &[MIC.into()], Duration::from_millis(200));
+        let r = request(
+            &s,
+            &d,
+            "org.example.a",
+            &[MIC.into()],
+            Duration::from_millis(200),
+        );
         assert_eq!(r.results, vec![false]);
         assert_eq!(s.state(), RuntimeState::default());
     }
@@ -429,7 +473,14 @@ mod tests {
         let s = Fake::new(false, &[MIC]);
         let d = dialogs();
         assert_eq!(
-            request(&s, &d, "org.example.a", &[MIC.into()], Duration::from_secs(1)).results,
+            request(
+                &s,
+                &d,
+                "org.example.a",
+                &[MIC.into()],
+                Duration::from_secs(1)
+            )
+            .results,
             vec![true]
         );
         let (n, t) = manager(&d, choice::ALLOW);

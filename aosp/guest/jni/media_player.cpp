@@ -657,15 +657,9 @@ extern "C" jint JNI_OnLoad(JavaVM* vm, void*) {
         return JNI_ERR;
     }
     gClass = static_cast<jclass>(env->NewGlobalRef(cls));
-    gNativeContext = env->GetFieldID(cls, "mNativeContext", "J");
-    gDescriptor = env->GetFieldID(fdClass, "descriptor", "I");
-    gPost = env->GetStaticMethodID(cls, "postEventFromNative",
-                                   "(Ljava/lang/Object;IIILjava/lang/Object;)V");
-    if (!gNativeContext || !gDescriptor || !gPost) {
-        env->ExceptionClear();
-        __android_log_print(ANDROID_LOG_ERROR, kTag, "MediaPlayer's fields changed");
-        return JNI_ERR;
-    }
+    // The natives first: looking up a static method initializes the class,
+    // whose static block calls native_init (the library may be loaded by
+    // another class first, MediaRecorder's for an AudioRecord).
     // One method at a time: a method the framework jar does not have is
     // logged and left out.
     for (const JNINativeMethod& m : kMethods) {
@@ -675,6 +669,28 @@ extern "C" jint JNI_OnLoad(JavaVM* vm, void*) {
                                 m.signature);
         }
     }
+    gNativeContext = env->GetFieldID(cls, "mNativeContext", "J");
+    gDescriptor = env->GetFieldID(fdClass, "descriptor", "I");
+    gPost = env->GetStaticMethodID(cls, "postEventFromNative",
+                                   "(Ljava/lang/Object;IIILjava/lang/Object;)V");
+    if (!gNativeContext || !gDescriptor || !gPost) {
+        env->ExceptionClear();
+        __android_log_print(ANDROID_LOG_ERROR, kTag, "MediaPlayer's fields changed");
+        return JNI_ERR;
+    }
     env->DeleteLocalRef(cls);
+    // MediaRecorder's static block loads this library and calls its
+    // native_init; AudioRecord uses MediaRecorder's constants and checks.
+    // Recording to a file is not implemented (no encoders): its other
+    // natives are not registered (docs/plan/quality-debt.md).
+    if (jclass rec = env->FindClass("android/media/MediaRecorder")) {
+        static const JNINativeMethod kInit[] = {
+                {"native_init", "()V", reinterpret_cast<void*>(+[](JNIEnv*, jclass) {})},
+        };
+        if (env->RegisterNatives(rec, kInit, 1) < 0) env->ExceptionClear();
+        env->DeleteLocalRef(rec);
+    } else {
+        env->ExceptionClear();
+    }
     return JNI_VERSION_1_4;
 }

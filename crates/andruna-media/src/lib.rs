@@ -52,6 +52,7 @@ pub mod devices;
 pub mod format;
 pub mod host;
 pub mod oggdec;
+pub mod remote;
 pub mod ring;
 pub mod stream;
 mod wasapi;

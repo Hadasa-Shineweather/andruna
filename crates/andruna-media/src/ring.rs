@@ -19,6 +19,10 @@ impl Ring {
         }
     }
 
+    pub fn frame_bytes(&self) -> usize {
+        self.frame
+    }
+
     pub fn capacity(&self) -> usize {
         self.buf.len() / self.frame
     }
