@@ -16,7 +16,8 @@ Outputs (checked in, regenerate after an ANGLE update):
       the guest stub libraries (libEGL.so, libGLESv1_CM.so, libGLESv2.so,
       libGLESv3.so, libandruna_window.so): each exported function jumps
       through a slot that the library's constructor fills by name with
-      `__andruna_gles_resolve`, a host function.
+      `__andruna_gles_resolve`, a host function. An alias (an ES 1.x OES
+      name of an ES 2.0 core function) is filled with its core function.
 
 Usage: python crates/andruna-gles/tools/gen_gles.py [--angle <dir>]
 """
@@ -194,11 +195,25 @@ def generate(angle):
                 libs["GLESv1_CM"].append(n)
             elif title.startswith("OpenGL ES"):
                 libs["GLESv2"].append(n)
+                # ANGLE lists the functions ES 1.x shares with ES 2.0
+                # (glClear, glDrawArrays, glBlendFunc, ...) under ES 2.0;
+                # GLES/gl.h declares them, so libGLESv1_CM.so exports them.
+                if "GLES/gl.h" in headers:
+                    libs["GLESv1_CM"].append(n)
             else:
                 if "GLES/glext.h" in headers or "GLES/gl.h" in headers:
                     libs["GLESv1_CM"].append(n)
                 if any(h.startswith(("GLES2/", "GLES3/")) for h in headers):
                     libs["GLESv2"].append(n)
+    # ES 1.x extensions whose functions became ES 2.0 core functions
+    # (OES_blend_func_separate, OES_blend_equation_separate, ...): ANGLE
+    # exports only the core names, so libGLESv1_CM.so exports the OES names
+    # bound to them, where the signatures are the same.
+    for n, (params, result, headers) in sorted(protos.items()):
+        core = n[:-3]
+        if ("GLES/glext.h" in headers and n.endswith("OES") and n not in seen
+                and core in seen and protos[core][:2] == (params, result)):
+            libs["GLESv1_CM"].append((n, core))
     # Android's libEGL also exports eglBeginFrame, a platform-only function
     # with C++ linkage (eglApi.cpp) that HWUI calls; a host function.
     libs["EGL"].extend(EGL_PLATFORM)
@@ -283,11 +298,13 @@ def write_stubs(libs):
     d = CRATE / "guest"
     d.mkdir(exist_ok=True)
     for lib, names in libs.items():
-        names = list(dict.fromkeys(names))
+        # (exported name, the name its slot is filled with)
+        pairs = list({e: (e, r) for e, r in
+                      ((n, n) if isinstance(n, str) else n for n in names)}.values())
         text = STUB_C.format(
-            soname=f"lib{lib}.so", what=WHAT[lib], n=len(names),
-            names="\n".join(f'    "{n}",' for n in names),
-            stubs="\n".join(f"STUB({i}, {n})" for i, n in enumerate(names)))
+            soname=f"lib{lib}.so", what=WHAT[lib], n=len(pairs),
+            names="\n".join(f'    "{r}",' for _e, r in pairs),
+            stubs="\n".join(f"STUB({i}, {e})" for i, (e, _r) in enumerate(pairs)))
         (d / f"lib{lib}.c").write_text(text, newline="\n")
 
 
@@ -298,7 +315,9 @@ def main():
     entries, libs, skipped = generate(a.angle)
     write_rust(entries)
     write_stubs(libs)
-    print(f"{len(entries)} entry points; " + ", ".join(f"lib{k}.so {len(set(v))}" for k, v in libs.items()))
+    print(f"{len(entries)} entry points; " + ", ".join(
+        f"lib{k}.so {len(set(n if isinstance(n, str) else n[0] for n in v))}"
+        for k, v in libs.items()))
     if skipped:
         print(f"{len(skipped)} exported functions without a Khronos prototype (not exposed): {' '.join(skipped)}")
 
