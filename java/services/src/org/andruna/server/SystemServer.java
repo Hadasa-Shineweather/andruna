@@ -48,6 +48,7 @@ public final class SystemServer {
         s.put(WindowManagerService.NAME, new WindowManagerService(display, control));
         s.put(InputMethodManagerService.NAME, new InputMethodManagerService());
         s.put(ClipboardService.NAME, new ClipboardService(control));
+        s.put(KeystoreService.NAME, new KeystoreService(control));
         s.put(UriGrantsManagerService.NAME, new UriGrantsManagerService(control));
         atm.setPickers(new Pickers(control, atm));
         atm.setPackages(packages);
