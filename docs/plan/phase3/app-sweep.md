@@ -898,11 +898,11 @@ looked at the before and after pictures myself.
 | Todo List (PFA) | list | add a task | **yes** | "No tasks available" gone, the task in the list |
 | Clock | timer | start the stopwatch | **yes** | the button reads Pause; the time runs in the pictures |
 | Notes (PFA) | notes | write a text note | **yes** | the note's title and text in the list |
-| Markor | notes / files | - | after the farm run | its main view ended on `FileObserver` (fixed here) |
+| Markor | notes / files | - | no script yet | its main view runs since the `FileObserver` fix (farm outputs); a changelog dialog and the file list come first, so a script needs more rounds |
 | Loop Habit Tracker | habits | add a habit | no | the Add habit action does nothing (no dialog, no error); not diagnosed |
-| Track Work Time | time tracking | start tracking | no | after the activity relaunches at start, its storage dialog takes no tap; not diagnosed |
+| Track Work Time | time tracking | start tracking | no | the activity relaunches twice at start. The second relaunch does not remove the second storage dialog, which stays on screen until the process ends: the app never calls `remove` for it. Taps then reach the new activity, and the view dump no longer lists the dialog. A first script passed on the dump only; the pictures showed the dialog, so the script was dropped. The leak is not diagnosed (activity relaunch). |
 | Password Generator (PFA) | preferences | - | no script | a card opens a second tutorial and a master password setup, which is longer than one task |
-| Pile | Compose | - | no | `ClassNotFoundException: android.provider.MediaStore` after its first screen (framework build, as Metro) |
+| Pile | Compose | - | no | with MediaStore on main, it gets further. ART then aborts in the GC ("tried to mark invalid reference", a class's static field) while ViewDebug's dump reflects over its views (runtime; reproduced once) |
 
 **Harness changes:**
 - **DPI awareness.** The harness is now DPI aware. On a scaled display it
@@ -924,10 +924,10 @@ looked at the before and after pictures myself.
   listening, and `StatusBarManager` calls the service without a null
   check.
 
-**Run.** `--stage use`, x64, main at ec5ca5f plus this branch. The guest
-stages came from the farm (`stage-dev`) and andruna-services.jar was
-built locally. The framework outputs from the farm predate the
-FileObserver change.
+**Run.** `--stage use`, x64, main at 63476dc plus this branch.
+- Guest stages: the farm's, run 46818684423 with the FileObserver change
+  (`stage-dev --drop-local`).
+- andruna-services.jar was built locally.
 
 ### Processes
 
