@@ -131,3 +131,31 @@ fn entry_stub_calls_guest_code_without_the_fault() {
     let f: extern "sysv64" fn(u64, u64) -> u64 = unsafe { core::mem::transmute(stub as usize) };
     assert_eq!(f(40, 2), 42);
 }
+
+static mut CALLBACK_SEEN: u64 = 0;
+
+/// Receives a guest function as its first argument and calls it.
+extern "sysv64" fn host_calls_its_argument(cb: u64, a: u64) -> u64 {
+    // SAFETY: written before any reader runs (one test uses it).
+    unsafe { CALLBACK_SEEN = cb };
+    // SAFETY: a guest function (or its entry stub), System V convention.
+    let f: extern "sysv64" fn(u64, u64) -> u64 = unsafe { core::mem::transmute(cb as usize) };
+    f(a, 5)
+}
+
+#[test]
+fn guest_functions_passed_to_the_host_become_entry_stubs() {
+    andruna_xlate::install_handler();
+    let add = guest(&[0x8b010000, RET]);
+    andruna_xlate::register_functions(&[add]);
+    let g = guest_calls_x2();
+    let r = call(g, &[add, 37, host_calls_its_argument as usize as u64]);
+    assert_eq!(r, 42);
+    // SAFETY: written by the host function above, on this thread.
+    let seen = unsafe { CALLBACK_SEEN };
+    assert_eq!(
+        seen,
+        andruna_xlate::entry_stub(add),
+        "the host got the stub"
+    );
+}

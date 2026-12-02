@@ -334,3 +334,951 @@ permissions = [
 ]
 patterns = ["file-manager", "lists", "storage"]
 why = "A small file manager: directory lists on shared storage and the all-files access request (MANAGE_EXTERNAL_STORAGE, which Android grants on a system settings screen)."
+
+# The wider set (2026-12-02): pinned from F-Droid's index-v1.jar (index-v2 is
+# blocked by the local network filter). The jar's signature was checked: the
+# repository key, SHA-256 fingerprint 43238D51...A9C9CCAB, signs the digest
+# of index-v1.json. Each entry is the suggested build of the app.
+
+[[app]]
+package = "net.gsantner.markor"
+name = "Markor"
+version_name = "2026.10.0"
+version_code = 164
+license = "Apache-2.0"
+source = "https://github.com/gsantner/markor"
+file = "net.gsantner.markor_164.apk"
+size = 11849016
+sha256 = "c29412e02d03e4f0511746a1bcef48c6b73fc1f70c1024fbf04903b0b3f4c485"
+min_sdk = 21
+target_sdk = 35
+abis = []
+permissions = [
+    "android.permission.INTERNET",
+    "android.permission.MANAGE_EXTERNAL_STORAGE",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.REQUEST_INSTALL_PACKAGES",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "com.android.launcher.permission.INSTALL_SHORTCUT",
+    "net.gsantner.markor.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["text-input", "file-manager", "tabs", "open-document", "settings", "sharing"]
+why = "A Markdown and todo.txt editor (Java): bottom navigation with a file browser, a large editor, a preferences screen, share and open-with intents."
+
+[[app]]
+package = "app.olauncher"
+name = "Olauncher"
+version_name = "v6.10.27"
+version_code = 114
+license = "GPL-3.0-only"
+source = "https://github.com/tanujnotes/Olauncher"
+file = "app.olauncher_114.apk"
+size = 2481163
+sha256 = "27d02910287065256f2e4df8cbf28fc7cbfa6c865294d5773158b633f250bdb8"
+min_sdk = 24
+target_sdk = 36
+abis = []
+permissions = [
+    "android.permission.ACCESS_HIDDEN_PROFILES",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.EXPAND_STATUS_BAR",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.INTERNET",
+    "android.permission.PACKAGE_USAGE_STATS",
+    "android.permission.QUERY_ALL_PACKAGES",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.REQUEST_DELETE_PACKAGES",
+    "android.permission.SET_WALLPAPER",
+    "android.permission.WAKE_LOCK",
+    "app.olauncher.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+    "com.android.alarm.permission.SET_ALARM",
+]
+patterns = ["launcher", "lists", "gestures", "settings", "package-manager"]
+why = "A minimal home screen (Kotlin): the installed apps through the package manager, a filtered app list, swipe gestures and a settings page."
+
+[[app]]
+package = "com.forrestguice.suntimeswidget"
+name = "Suntimes"
+version_name = "0.17.6"
+version_code = 136
+license = "GPL-3.0-or-later"
+source = "https://github.com/forrestguice/SuntimesWidget"
+file = "com.forrestguice.suntimeswidget_136.apk"
+size = 11782481
+sha256 = "e740195eb74ff087e258660e0dab4430cb4fe5e4895c86c0c0a305e7e6073a69"
+min_sdk = 14
+target_sdk = 30
+abis = []
+permissions = [
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_LOCATION_EXTRA_COMMANDS",
+    "android.permission.ACCESS_NOTIFICATION_POLICY",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+    "android.permission.SCHEDULE_EXACT_ALARM",
+    "android.permission.USE_FULL_SCREEN_INTENT",
+    "android.permission.VIBRATE",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "com.android.alarm.permission.SET_ALARM",
+    "org.codeaurora.permission.POWER_OFF_ALARM",
+    "suntimes.permission.READ_CALCULATOR",
+]
+patterns = ["lists", "dialogs", "date-time", "settings", "widgets"]
+why = "Sun and moon times (Java): card lists, date and time picker dialogs, many preference screens, app widgets and alarms."
+
+[[app]]
+package = "org.secuso.privacyfriendlynotes"
+name = "Notes (Privacy Friendly)"
+version_name = "2.2.2"
+version_code = 105
+license = "GPL-3.0-or-later"
+source = "https://github.com/SecUSo/privacy-friendly-notes"
+file = "org.secuso.privacyfriendlynotes_105.apk"
+size = 8483558
+sha256 = "71e874f45fa4655f14296fce13791a82f994ea9bc26699f433383f0b4d334037"
+min_sdk = 21
+target_sdk = 34
+abis = []
+permissions = [
+    "android.permission.CAMERA",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.SCHEDULE_EXACT_ALARM",
+    "org.secuso.privacyfriendlynotes.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["notes", "lists", "navigation-drawer", "dialogs", "text-input"]
+why = "Notes with categories (Java and Kotlin): a navigation drawer, RecyclerView lists, text, checklist and sketch notes, Room database."
+
+[[app]]
+package = "org.secuso.privacyfriendlytodolist"
+name = "Todo List (Privacy Friendly)"
+version_name = "3.4.0"
+version_code = 103
+license = "GPL-3.0-or-later"
+source = "https://github.com/SecUSo/privacy-friendly-todo-list"
+file = "org.secuso.privacyfriendlytodolist_103.apk"
+size = 8758556
+sha256 = "80c6f68ec94a561157ad8db4d335003d2b2c8aeba2b649ab9f446b44743fc0af"
+min_sdk = 21
+target_sdk = 36
+abis = []
+permissions = [
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.SCHEDULE_EXACT_ALARM",
+    "android.permission.WAKE_LOCK",
+    "org.secuso.privacyfriendlyproductivitytimer.TODO_RE_PERMISSION",
+    "org.secuso.privacyfriendlytodolist.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+    "org.secuso.privacyfriendlytodolist.TODO_PERMISSION",
+]
+patterns = ["lists", "navigation-drawer", "dialogs", "date-time", "notifications"]
+why = "A todo list (Kotlin): a navigation drawer, expandable lists, date pickers and reminders through notifications and alarms."
+
+[[app]]
+package = "org.isoron.uhabits"
+name = "Loop Habit Tracker"
+version_name = "2.3.2"
+version_code = 20302
+license = "GPL-3.0-only"
+source = "https://github.com/iSoron/uhabits"
+file = "org.isoron.uhabits_20302.apk"
+size = 10757869
+sha256 = "8a702f85afe83385d5fb61cbcf40536411376f64bbb1712910d4ed00182b8303"
+min_sdk = 28
+target_sdk = 36
+abis = []
+permissions = [
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.SCHEDULE_EXACT_ALARM",
+    "android.permission.USE_EXACT_ALARM",
+    "android.permission.VIBRATE",
+    "org.isoron.uhabits.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["lists", "charts", "dialogs", "settings", "widgets"]
+why = "A habit tracker (Kotlin): a Material toolbar over a scrolling list of checkmarks, charts drawn on canvas, dialogs, preferences and widgets."
+
+[[app]]
+package = "com.best.deskclock"
+name = "Clock"
+version_name = "2.35"
+version_code = 2039
+license = "GPL-3.0-only"
+source = "https://github.com/BlackyHawky/Clock"
+file = "com.best.deskclock_2039.apk"
+size = 7331281
+sha256 = "2593a1d317aae96b17810b32749a35e7d8fe2658a4c44d5057ce058036b9d1f5"
+min_sdk = 23
+target_sdk = 37
+abis = []
+permissions = [
+    "android.permission.ACCESS_NOTIFICATION_POLICY",
+    "android.permission.FLASHLIGHT",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+    "android.permission.MODIFY_AUDIO_SETTINGS",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.POST_PROMOTED_NOTIFICATIONS",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+    "android.permission.SCHEDULE_EXACT_ALARM",
+    "android.permission.TURN_SCREEN_ON",
+    "android.permission.USE_EXACT_ALARM",
+    "android.permission.USE_FULL_SCREEN_INTENT",
+    "android.permission.VIBRATE",
+    "android.permission.WAKE_LOCK",
+    "com.best.deskclock.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+    "org.codeaurora.permission.POWER_OFF_ALARM",
+]
+patterns = ["tabs", "view-pager", "timer", "notifications", "settings"]
+why = "A clock app (Java): alarm, clock, timer and stopwatch tabs in a ViewPager with bottom navigation, the alarm service, notifications and large settings screens."
+
+[[app]]
+package = "com.vrem.wifianalyzer"
+name = "WiFiAnalyzer"
+version_name = "3.3.1"
+version_code = 72
+license = "GPL-3.0-only"
+source = "https://github.com/VREMSoftwareDevelopment/WifiAnalyzer"
+file = "com.vrem.wifianalyzer_72.apk"
+size = 2119103
+sha256 = "282a06fcc5ce5d889799113a1c6edf5e408b0902acc542308ad21051a2a7cc2b"
+min_sdk = 24
+target_sdk = 36
+abis = []
+permissions = [
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_WIFI_STATE",
+    "android.permission.CHANGE_WIFI_STATE",
+    "android.permission.NEARBY_WIFI_DEVICES",
+    "com.vrem.wifianalyzer.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["navigation-drawer", "charts", "lists", "networking", "settings"]
+why = "A Wi-Fi analyzer (Kotlin): a navigation drawer, graphs of channels, lists of networks from WifiManager scan results."
+
+[[app]]
+package = "com.github.gotify"
+name = "Gotify"
+version_name = "2.10.1"
+version_code = 36
+license = "MIT"
+source = "https://github.com/gotify/android"
+file = "com.github.gotify_36.apk"
+size = 6837902
+sha256 = "26d9e6b4175586024545e5a18f57ecb4cc5acb9bae9a643c07110fc183871e6e"
+min_sdk = 26
+target_sdk = 36
+abis = []
+permissions = [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+    "android.permission.INTERNET",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.SCHEDULE_EXACT_ALARM",
+    "android.permission.SYSTEM_ALERT_WINDOW",
+    "com.github.gotify.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["networking", "lists", "notifications", "dialogs", "text-input"]
+why = "A push notification client (Kotlin): a login form, a WebSocket connection, a message list and a foreground service with notifications."
+
+[[app]]
+package = "de.dennisguse.opentracks"
+name = "OpenTracks"
+version_name = "v4.29.0irreproducible"
+version_code = 6766
+license = "Apache-2.0"
+source = "https://codeberg.org/OpenTracksApp/OpenTracks"
+file = "de.dennisguse.opentracks_6766.apk"
+size = 10934525
+sha256 = "f63ed60e2a4f1b3d878671bfde2150ceaa89e484618b91390500e1a583694cc1"
+min_sdk = 26
+target_sdk = 37
+abis = []
+permissions = [
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.BLUETOOTH",
+    "android.permission.BLUETOOTH_ADMIN",
+    "android.permission.BLUETOOTH_CONNECT",
+    "android.permission.BLUETOOTH_SCAN",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE",
+    "android.permission.FOREGROUND_SERVICE_LOCATION",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.VIBRATE",
+    "android.permission.WAKE_LOCK",
+    "android.permission.health.WRITE_DISTANCE",
+    "android.permission.health.WRITE_ELEVATION_GAINED",
+    "android.permission.health.WRITE_EXERCISE",
+    "android.permission.health.WRITE_EXERCISE_ROUTE",
+    "android.permission.health.WRITE_SPEED",
+    "de.dennisguse.opentracks.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["location", "lists", "tabs", "settings", "sharing"]
+why = "A sport tracker (Java): GPS recording through the location service, track lists, tabbed statistics, preferences and export through the file picker."
+
+[[app]]
+package = "org.woheller69.gpscockpit"
+name = "GPS Cockpit"
+version_name = "3.0"
+version_code = 300
+license = "AGPL-3.0-or-later"
+source = "https://github.com/woheller69/gpscockpit"
+file = "org.woheller69.gpscockpit_300.apk"
+size = 2274249
+sha256 = "5f78f6f9f2434626e29931c975f5bceb7838be7a32d710b04894b0b1dcb77816"
+min_sdk = 24
+target_sdk = 35
+abis = []
+permissions = [
+    "android.permission.ACCESS_BACKGROUND_LOCATION",
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_LOCATION_EXTRA_COMMANDS",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_LOCATION",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+    "android.permission.WAKE_LOCK",
+    "org.woheller69.gpscockpit.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["location", "canvas", "settings"]
+why = "A GPS dashboard (Java): location updates, gauges drawn on canvas, a small settings screen."
+
+[[app]]
+package = "com.github.ashutoshgngwr.noice"
+name = "Noice"
+version_name = "2.5.7"
+version_code = 72
+license = "GPL-3.0-only"
+source = "https://github.com/trynoice/android-app"
+file = "com.github.ashutoshgngwr.noice_72.apk"
+size = 5100016
+sha256 = "8e11b3136977e9f5dc897de85c26add9a219ea61884feabcbcd4e33566d5d2ca"
+min_sdk = 21
+target_sdk = 34
+abis = []
+permissions = [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+    "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+    "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+    "android.permission.INTERNET",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.SCHEDULE_EXACT_ALARM",
+    "android.permission.USE_FULL_SCREEN_INTENT",
+    "android.permission.VIBRATE",
+    "android.permission.WAKE_LOCK",
+    "com.android.launcher.permission.INSTALL_SHORTCUT",
+    "com.github.ashutoshgngwr.noice.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+anti_features = ["NonFreeNet"]
+patterns = ["audio", "lists", "tabs", "settings", "networking"]
+why = "Ambient sound mixer (Kotlin): bottom navigation, sound library lists with sliders, media playback through a media session and a foreground service."
+
+[[app]]
+package = "com.github.libretube"
+name = "LibreTube"
+version_name = "32.1"
+version_code = 72
+license = "GPL-3.0-or-later"
+source = "https://github.com/libre-tube/LibreTube"
+file = "com.github.libretube_72.apk"
+size = 9253519
+sha256 = "792b1e37e7bd6a26d8da1c826a68677465c333633cb2198224cc96c84257d615"
+min_sdk = 26
+target_sdk = 36
+abis = []
+permissions = [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+    "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+    "android.permission.INTERNET",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.WAKE_LOCK",
+    "com.github.libretube.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+anti_features = ["NonFreeNet"]
+patterns = ["networking", "lists", "tabs", "media", "settings"]
+why = "A video front end (Kotlin, Material 3): bottom navigation, image-heavy RecyclerView lists loaded over HTTPS, a video player and many preference screens."
+
+[[app]]
+package = "org.liberty.android.fantastischmemo"
+name = "AnyMemo"
+version_name = "10.12.2"
+version_code = 241
+license = "GPL-2.0-only"
+source = "https://github.com/helloworld1/AnyMemo"
+file = "org.liberty.android.fantastischmemo_241.apk"
+size = 8955073
+sha256 = "9d7d65fd66dda20f8c26e72d710248a015b5f10f412653765e7914e9b5c05c8f"
+min_sdk = 23
+target_sdk = 36
+abis = []
+permissions = [
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+    "android.permission.INTERNET",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "org.liberty.android.fantastischmemo.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["lists", "navigation-drawer", "open-document", "dialogs", "settings"]
+why = "A flashcard trainer (Java): a navigation drawer, card lists, file import through the file picker, SQLite databases, preference screens."
+
+[[app]]
+package = "org.ligi.passandroid"
+name = "PassAndroid"
+version_name = "3.7.3"
+version_code = 373
+license = "GPL-3.0-only"
+source = "https://github.com/ligi/PassAndroid"
+file = "org.ligi.passandroid_373.apk"
+size = 3663282
+sha256 = "1b2f35f99dff9c26812c3650b6c2754dabd85b024dcd692e6f2c3aea698b8bda"
+min_sdk = 14
+target_sdk = 33
+abis = []
+permissions = [
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.INTERNET",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "com.android.launcher.permission.INSTALL_SHORTCUT",
+    "org.ligi.passandroid.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["lists", "open-document", "sharing", "dialogs"]
+why = "A boarding pass and ticket viewer (Kotlin): pass lists with swipe actions, import of .pkpass files through the document picker, barcodes drawn on canvas."
+
+[[app]]
+package = "org.y20k.transistor"
+name = "Transistor"
+version_name = "4.3.11"
+version_code = 118
+license = "MIT"
+source = "https://codeberg.org/y20k/transistor"
+file = "org.y20k.transistor_118.apk"
+size = 3459359
+sha256 = "569b2b701722485b88ac798e05ea9c27512f439a29ca96a98f273280567e92c6"
+min_sdk = 25
+target_sdk = 37
+abis = []
+permissions = [
+    "android.permission.ACCESS_LOCAL_NETWORK",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.ACCESS_WIFI_STATE",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+    "android.permission.INTERNET",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.VIBRATE",
+    "android.permission.WAKE_LOCK",
+    "org.y20k.transistor.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["audio", "lists", "dialogs", "networking"]
+why = "A radio app (Kotlin): a station list, an add-station dialog with search over the network, streaming playback through Media3."
+
+[[app]]
+package = "com.github.muellerma.tabletoptools"
+name = "Tabletop Tools"
+version_name = "1.29"
+version_code = 30
+license = "Apache-2.0"
+source = "https://github.com/mueller-ma/TabletopTools"
+file = "com.github.muellerma.tabletoptools_30.apk"
+size = 6831779
+sha256 = "e855cc58c733c24851059a88c90123577e50da2c7a3cefb9fd2f4817574d5a75"
+min_sdk = 21
+target_sdk = 34
+abis = []
+permissions = [
+    "android.permission.VIBRATE",
+    "com.github.muellerma.tabletoptools.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["tabs", "touch", "canvas", "timer"]
+why = "Dice, counters and timers for board games (Kotlin): bottom navigation between tools, touch input, simple animations."
+
+[[app]]
+package = "org.secuso.privacyfriendlysudoku"
+name = "Sudoku (Privacy Friendly)"
+version_name = "3.2.6"
+version_code = 101
+license = "GPL-3.0-only"
+source = "https://github.com/SecUSo/privacy-friendly-sudoku"
+file = "org.secuso.privacyfriendlysudoku_101.apk"
+size = 5192839
+sha256 = "1aff917f4ac9952bd956f2b19589787b015decc23b4c13268d19f1437c68b5b3"
+min_sdk = 17
+target_sdk = 34
+abis = []
+permissions = [
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+    "android.permission.WAKE_LOCK",
+    "org.secuso.privacyfriendlysudoku.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["game", "touch", "navigation-drawer", "dialogs", "settings"]
+why = "A sudoku game (Java): a grid of custom views, a navigation drawer, dialogs and a settings screen."
+
+[[app]]
+package = "org.secuso.privacyfriendlymemory"
+name = "Memo Game (Privacy Friendly)"
+version_name = "1.1.3-google"
+version_code = 100
+license = "GPL-3.0-only"
+source = "https://github.com/SecUSo/privacy-friendly-memo-game"
+file = "org.secuso.privacyfriendlymemory_100.apk"
+size = 8638470
+sha256 = "82f83d9ea572240acabe45bcff9809f724d26f474896b150dcfd49d84037d8c6"
+min_sdk = 17
+target_sdk = 34
+abis = []
+permissions = []
+patterns = ["game", "touch", "view-pager", "dialogs"]
+why = "A memory card game (Java): a ViewPager to pick the mode, a grid of cards with animations, statistics dialogs."
+
+[[app]]
+package = "org.secuso.privacyfriendlyactivitytracker"
+name = "Pedometer (Privacy Friendly)"
+version_name = "3.1.2"
+version_code = 100
+license = "GPL-3.0-or-later"
+source = "https://github.com/SecUSo/privacy-friendly-pedometer"
+file = "org.secuso.privacyfriendlyactivitytracker_100.apk"
+size = 9952634
+sha256 = "e4041cb724f97f4830ff0ae3e250cb5fd71a834bd72c4507f09cb7149fbf9047"
+min_sdk = 17
+target_sdk = 34
+abis = []
+permissions = [
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACTIVITY_RECOGNITION",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_HEALTH",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.REORDER_TASKS",
+    "android.permission.SCHEDULE_EXACT_ALARM",
+    "android.permission.USE_EXACT_ALARM",
+    "android.permission.WAKE_LOCK",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "org.secuso.privacyfriendlyactivitytracker.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["sensors", "charts", "tabs", "notifications", "settings"]
+why = "A step counter (Java): the step sensor, charts in tabs, a foreground service with a notification."
+
+[[app]]
+package = "org.secuso.privacyfriendlypasswordgenerator"
+name = "Password Generator (Privacy Friendly)"
+version_name = "1.3.3"
+version_code = 100
+license = "GPL-3.0-only"
+source = "https://github.com/SecUSo/privacy-friendly-passwordgenerator"
+file = "org.secuso.privacyfriendlypasswordgenerator_100.apk"
+size = 8364222
+sha256 = "ac6f106229cf23b20aef9d0654eea6d0969a2cd20e702904d2640618dbb67187"
+min_sdk = 21
+target_sdk = 34
+abis = []
+permissions = [
+    "org.secuso.privacyfriendlypasswordgenerator.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["lists", "dialogs", "text-input", "clipboard"]
+why = "A password generator (Java): a list of metadata entries, add and edit dialogs, copying the result to the clipboard."
+
+[[app]]
+package = "org.woheller69.omweather"
+name = "Cirrus"
+version_name = "5.0"
+version_code = 50
+license = "GPL-3.0-only"
+source = "https://github.com/woheller69/omweather"
+file = "org.woheller69.omweather_50.apk"
+size = 11421115
+sha256 = "05bca980edcb78035afd8c92597ddfbf149bf3441b9f2c797e82e4f54b7eabc7"
+min_sdk = 21
+target_sdk = 35
+abis = []
+permissions = [
+    "android.permission.ACCESS_BACKGROUND_LOCATION",
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.INTERNET",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+    "android.permission.WAKE_LOCK",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "org.woheller69.omweather.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+anti_features = ["TetheredNet"]
+patterns = ["networking", "view-pager", "lists", "location", "settings"]
+why = "A weather app (Java): city pages in a ViewPager, forecast lists fetched over HTTPS, a city search, location."
+
+[[app]]
+package = "org.woheller69.level"
+name = "Bubble"
+version_name = "3.5"
+version_code = 35
+license = "GPL-3.0-or-later"
+source = "https://github.com/woheller69/level"
+file = "org.woheller69.level_35.apk"
+size = 1342270
+sha256 = "fbe2fa19b05adc4d1335f7a2456c138b8483b643746c45dee6c6fb14ca7a6db8"
+min_sdk = 15
+target_sdk = 35
+abis = []
+permissions = [
+    "android.permission.WAKE_LOCK",
+    "org.woheller69.level.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["sensors", "canvas"]
+why = "A spirit level (Java): the accelerometer and a canvas view."
+
+[[app]]
+package = "org.woheller69.eggtimer"
+name = "Smart EggTimer"
+version_name = "3.2"
+version_code = 32
+license = "GPL-3.0-only"
+source = "https://github.com/woheller69/eggtimer"
+file = "org.woheller69.eggtimer_32.apk"
+size = 5945493
+sha256 = "846f8bf2edffcd999bdc8f7312dd62c19139c6c207cdd1356d6713d2e45d05c8"
+min_sdk = 21
+target_sdk = 35
+abis = []
+permissions = [
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.SCHEDULE_EXACT_ALARM",
+    "android.permission.USE_EXACT_ALARM",
+    "org.woheller69.eggtimer.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["timer", "notifications", "dialogs"]
+why = "An egg timer (Java): spinners and number inputs, a countdown with a notification and a sound."
+
+[[app]]
+package = "org.billthefarmer.crossword"
+name = "Crossword"
+version_name = "1.26"
+version_code = 126
+license = "GPL-3.0-only"
+source = "https://github.com/billthefarmer/crossword"
+file = "org.billthefarmer.crossword_126.apk"
+size = 518368
+sha256 = "3f6c953a3113dc31f3f2f399f8b475513b9b0d7a7b992532bef91118ac1763e3"
+min_sdk = 21
+target_sdk = 35
+abis = []
+permissions = [
+    "android.permission.INTERNET",
+]
+patterns = ["game", "text-input", "dialogs"]
+why = "A crossword solving aid (Java, no libraries): a word pattern input, results in a list, dialogs."
+
+[[app]]
+package = "org.zephyrsoft.trackworktime"
+name = "Track Work Time"
+version_name = "1.1.27"
+version_code = 72
+license = "GPL-3.0-only"
+source = "https://codeberg.org/mathisdt/trackworktime"
+file = "org.zephyrsoft.trackworktime_72.apk"
+size = 8638752
+sha256 = "e70ae4a5dff464df9276e22bcad2bce7ab7fa238530c1ba76964ed4954379b1f"
+min_sdk = 23
+target_sdk = 36
+abis = []
+permissions = [
+    "android.permission.ACCESS_BACKGROUND_LOCATION",
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_WIFI_STATE",
+    "android.permission.CHANGE_WIFI_STATE",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_LOCATION",
+    "android.permission.INTERNET",
+    "android.permission.NEARBY_WIFI_DEVICES",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+    "android.permission.VIBRATE",
+    "org.zephyrsoft.trackworktime.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["lists", "date-time", "dialogs", "settings", "notifications"]
+why = "A work time tracker (Java): event lists per week, date and time pickers, a large preference screen, notifications."
+
+[[app]]
+package = "io.github.domi04151309.alwayson"
+name = "AlwaysOn"
+version_name = "3.10.0"
+version_code = 3100
+license = "GPL-3.0-only"
+source = "https://github.com/Domi04151309/AlwaysOn"
+file = "io.github.domi04151309.alwayson_3100.apk"
+size = 3355878
+sha256 = "3c252fc8293ea9dc6df1f7f07263983f57e64dbac648ac18c1f9e3eb984c5aee"
+min_sdk = 24
+target_sdk = 34
+abis = []
+permissions = [
+    "android.permission.ACCESS_NOTIFICATION_POLICY",
+    "android.permission.ACCESS_SUPERUSER",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+    "android.permission.INTERNET",
+    "android.permission.QUERY_ALL_PACKAGES",
+    "android.permission.READ_CALENDAR",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.READ_MEDIA_IMAGES",
+    "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.REORDER_TASKS",
+    "android.permission.REQUEST_DELETE_PACKAGES",
+    "android.permission.SYSTEM_ALERT_WINDOW",
+    "android.permission.USES_POLICY_FORCE_LOCK",
+    "android.permission.VIBRATE",
+    "io.github.domi04151309.alwayson.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["settings", "services", "canvas"]
+why = "An always-on display (Kotlin): many nested preference screens, a full-screen canvas activity, a background service."
+
+[[app]]
+package = "org.quicksc0p3r.simplecounter"
+name = "Simple Counter"
+version_name = "1.3"
+version_code = 1003000
+license = "Apache-2.0"
+source = "https://github.com/quicksc0p3r/simplecounter"
+file = "org.quicksc0p3r.simplecounter_1003000.apk"
+size = 2439414
+sha256 = "7d92998af06b728880cd0541e71dcf176aba28e9df33825cc2ed5e174f5f890c"
+min_sdk = 21
+target_sdk = 35
+abis = []
+permissions = [
+    "org.quicksc0p3r.simplecounter.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["compose", "lists", "dialogs"]
+why = "A counter app written with Jetpack Compose (Kotlin, Material 3): a Compose list of counters and Compose dialogs."
+
+[[app]]
+package = "es.pile"
+name = "Pile"
+version_name = "1.2.11"
+version_code = 23
+license = "Apache-2.0"
+source = "https://github.com/rubenalfon/Pile"
+file = "es.pile_23.apk"
+size = 4964253
+sha256 = "925b8f33dd7cacf18f5e97ba1bc5846097ece4d12099b8e70939ab58f91df294"
+min_sdk = 28
+target_sdk = 37
+abis = []
+permissions = [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.INTERNET",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.USE_BIOMETRIC",
+    "android.permission.USE_FINGERPRINT",
+    "android.permission.WAKE_LOCK",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "es.pile.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["compose", "lists", "text-input"]
+why = "A task list written with Jetpack Compose (Kotlin): Compose lists, text fields and animations."
+
+[[app]]
+package = "com.serwylo.lexica"
+name = "Lexica"
+version_name = "3.13.1"
+version_code = 30018
+license = "GPL-3.0-only"
+source = "https://github.com/lexica/lexica"
+file = "com.serwylo.lexica_30018.apk"
+size = 14282556
+sha256 = "255d26352ab1247c42736402af15e3ad4ec33951ac385817666a67dcc5c0f858"
+min_sdk = 18
+target_sdk = 34
+abis = []
+permissions = []
+patterns = ["game", "touch", "dialogs", "settings"]
+why = "A word game (Java): a letter grid driven by touch, timers, dialogs and preferences."
+
+[[app]]
+package = "de.rampro.activitydiary"
+name = "Activity Diary"
+version_name = "1.4.2"
+version_code = 136
+license = "GPL-3.0-or-later"
+source = "https://github.com/ramack/ActivityDiary"
+file = "de.rampro.activitydiary_136.apk"
+size = 5387191
+sha256 = "9523b54582c144a97e6bcf4a446659d10c3dd5479f329dd45e314786f19e741f"
+min_sdk = 21
+target_sdk = 30
+abis = []
+permissions = [
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.ACCESS_WIFI_STATE",
+    "android.permission.INTERNET",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+]
+patterns = ["lists", "navigation-drawer", "dialogs", "settings", "date-time"]
+why = "An activity diary (Java): a navigation drawer, a grid of activities, a diary list with images, date pickers, preferences."
+
+[[app]]
+package = "org.openhab.habdroid"
+name = "openHAB"
+version_name = "3.21.1"
+version_code = 599
+license = "EPL-2.0"
+source = "https://github.com/openhab/openhab-android"
+file = "org.openhab.habdroid_599.apk"
+size = 8301732
+sha256 = "15465bc845560bd14bee0e47fc59dc4ed70fa522dc7c94306e2ba4fd89bf40a1"
+min_sdk = 21
+target_sdk = 35
+abis = []
+permissions = [
+    "android.permission.ACCESS_BACKGROUND_LOCATION",
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.ACCESS_WIFI_STATE",
+    "android.permission.BLUETOOTH",
+    "android.permission.BLUETOOTH_CONNECT",
+    "android.permission.CAMERA",
+    "android.permission.CHANGE_WIFI_MULTICAST_STATE",
+    "android.permission.CHANGE_WIFI_STATE",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.INTERNET",
+    "android.permission.MODIFY_AUDIO_SETTINGS",
+    "android.permission.NFC",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.QUERY_ALL_PACKAGES",
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.USE_BIOMETRIC",
+    "android.permission.USE_FINGERPRINT",
+    "android.permission.WAKE_LOCK",
+    "com.android.launcher.permission.INSTALL_SHORTCUT",
+    "org.openhab.habdroid.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["networking", "lists", "navigation-drawer", "webview", "settings"]
+why = "A home automation client (Kotlin): a navigation drawer, server lists over HTTPS, sitemaps as RecyclerView widgets, preference screens."
+
+[[app]]
+package = "io.github.muntashirakon.Music"
+name = "Metro"
+version_name = "6.1.0"
+version_code = 10603
+license = "GPL-3.0-only"
+source = "https://github.com/MuntashirAkon/Metro"
+file = "io.github.muntashirakon.Music_10603.apk"
+size = 8905806
+sha256 = "8af44ab270b9a75d88b0933af5d508311858d02c7df41bf39c7c8b52f582f556"
+min_sdk = 21
+target_sdk = 33
+abis = []
+permissions = [
+    "android.permission.BLUETOOTH",
+    "android.permission.BLUETOOTH_CONNECT",
+    "android.permission.BROADCAST_STICKY",
+    "android.permission.DISABLE_KEYGUARD",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.READ_MEDIA_AUDIO",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.SCHEDULE_EXACT_ALARM",
+    "android.permission.USE_FULL_SCREEN_INTENT",
+    "android.permission.VIBRATE",
+    "android.permission.WAKE_LOCK",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "android.permission.WRITE_SETTINGS",
+    "io.github.muntashirakon.Music.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["audio", "media", "tabs", "lists", "settings"]
+why = "A music player (Kotlin): tabs of the media library from MediaStore, playback through a media session and notification, settings."
+
+[[app]]
+package = "net.sourceforge.opencamera"
+name = "Open Camera"
+version_name = "1.56.2"
+version_code = 96
+license = "GPL-3.0-or-later"
+source = "https://sourceforge.net/p/opencamera/code"
+file = "net.sourceforge.opencamera_96.apk"
+size = 4973923
+sha256 = "ca5672ca8c7174554ca0b07b5b26e505817a05142f571cf2abe67e790c30249c"
+min_sdk = 23
+target_sdk = 36
+abis = []
+permissions = [
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.BLUETOOTH_CONNECT",
+    "android.permission.BLUETOOTH_SCAN",
+    "android.permission.CAMERA",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "net.sourceforge.opencamera.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["camera", "settings", "dialogs"]
+why = "A camera app (Java): the camera2 API and a preview surface, on-screen controls, a large settings screen."
+
+[[app]]
+package = "org.secuso.privacyfriendlydicer"
+name = "Dicer (Privacy Friendly)"
+version_name = "2.0.0"
+version_code = 101
+license = "GPL-3.0-only"
+source = "https://github.com/SecUSo/privacy-friendly-dicer"
+file = "org.secuso.privacyfriendlydicer_101.apk"
+size = 2901531
+sha256 = "f2b4d3f021c3a6207c3c9e75a75fa325b88847bd46b4f99e41e28dc3be8fae7f"
+min_sdk = 17
+target_sdk = 34
+abis = []
+permissions = [
+    "android.permission.VIBRATE",
+    "org.secuso.privacyfriendlydicer.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+]
+patterns = ["game", "sensors", "navigation-drawer", "dialogs"]
+why = "Dice (Java): a navigation drawer, shake detection through the accelerometer, dialogs."

@@ -17,6 +17,14 @@ public class XltMain {
 
     static native int viaVaList(int a);
 
+    static native double manyArgs();
+
+    static double weigh(double a, int b, double c, long d, double e, double f, int g, double h,
+            double i, int j, double k, double l, long m, double n, float o, int p) {
+        return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + 10 * j + 11 * k
+                + 12 * l + 13 * m + 14 * n + 15 * o + 16 * p;
+    }
+
     static int scale(int a, int b) {
         return a * b;
     }
@@ -31,6 +39,7 @@ public class XltMain {
         System.out.println("xlt greet " + greet("andruna"));
         System.out.println("xlt twice " + twice(21));
         System.out.println("xlt valist " + viaVaList(1));
+        System.out.println("xlt many " + manyArgs());
         System.out.println("xlt mixed " + mixed(1, 2L, 3.5f, 4.25, 5, 6L, 7.5f, 8.125, 9, 10L,
                 11.5f, 12.75));
         Thread[] t = new Thread[3];

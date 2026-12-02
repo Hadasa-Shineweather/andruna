@@ -181,6 +181,9 @@ enum Cmd {
     SetActivity(WindowId, ActivitySpec),
     SetAppProcess(WindowId, usize),
     SetTitle(WindowId, String),
+    /// A synthetic touch (test automation): action 0 down, 1 move, 2 up,
+    /// at the app's window coordinates in pixels.
+    InjectTouch(WindowId, u8, f32, f32),
     FirstFrame(WindowId),
     SetImeCaret(WindowId, Rect),
     FinishComposition(WindowId),
@@ -394,6 +397,20 @@ impl Compositor {
         self.send(Cmd::SetCaptionColor(w, rgb))
     }
 
+    /// One synthetic touch for `w`'s app (sysd's test automation): it goes
+    /// through the window's touch tracking and InputChannel as Windows'
+    /// touch input does, without the window having to be in front.
+    /// `action` is 0 down, 1 move, 2 up; `x`, `y` are the app's window
+    /// coordinates in pixels.
+    pub fn inject_touch(&self, w: WindowId, action: u8, x: f32, y: f32) -> io::Result<()> {
+        if action > 2 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "action is 0, 1 or 2",
+            ));
+        }
+        self.send(Cmd::InjectTouch(w, action, x, y))
+    }
     pub fn set_title(&self, w: WindowId, title: &str) -> io::Result<()> {
         self.send(Cmd::SetTitle(w, title.to_owned()))
     }
@@ -892,6 +909,32 @@ fn command(c: Cmd) {
                 win::style_frame(h, dark, c);
                 relayout(h);
             }
+        }
+        Cmd::InjectTouch(w, action, x, y) => {
+            with_window(w, |s, win| {
+                let frame = PointerFrame {
+                    time_ns: clock::uptime_ns(),
+                    pointers: vec![PointerSample {
+                        id: SYNTHETIC_TOUCH_ID,
+                        x,
+                        y,
+                        in_contact: action != 2,
+                        in_range: action != 2,
+                        ..Default::default()
+                    }],
+                };
+                // A tap focuses the window it lands on, as clicking a window
+                // does: the app gets window focus (and its IME connection)
+                // although Windows' focus stays where the user has it.
+                if !win.has_focus && action == 0 {
+                    deliver(s, win, InputEvent::Focus { has_focus: true });
+                }
+                let meta = win.keys.meta_state(win::locks());
+                let events = win.touch.process(&[frame], meta);
+                for e in events {
+                    deliver(s, win, e);
+                }
+            });
         }
         Cmd::SetTitle(w, t) => {
             if let Some(h) = with_window(w, |_, win| {
@@ -1943,6 +1986,9 @@ fn presented(s: &State, w: &mut Win, sid: SurfaceId, width: u32, height: u32, bo
     );
 }
 
+/// The pointer id of synthetic touches (no Windows pointer has it).
+const SYNTHETIC_TOUCH_ID: u32 = 0xFFFF_0001;
+
 fn current_process() -> *mut core::ffi::c_void {
     // The pseudo handle of this process (GetCurrentProcess).
     -1isize as *mut core::ffi::c_void
@@ -1958,6 +2004,13 @@ fn new_input_channel(window: WindowId) -> io::Result<andruna_seqpacket::SeqPacke
     });
     let p = crate::input_channel::InputChannelPublisher::new(disp, Some(waker))?;
     with_window(window, |_, win| {
+        let mut p = p;
+        // The window may have taken the focus before the app had its
+        // channel (the task window is shown, then the activity attaches):
+        // the app is told now, or it never starts its input connection.
+        if win.has_focus && win.focus == crate::child_input::Target::Main {
+            let _ = p.publish(&InputEvent::Focus { has_focus: true }, clock::uptime_ns());
+        }
         win.input_channel = Some(Box::new(p));
     })
     .ok_or_else(|| io::Error::other("no such window"))?;

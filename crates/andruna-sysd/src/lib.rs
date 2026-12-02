@@ -32,6 +32,7 @@ pub mod diagnostics;
 pub mod dialogs;
 pub mod documents;
 
+pub mod cacerts;
 pub mod events;
 pub mod framework;
 pub mod host;
@@ -583,6 +584,7 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         store,
         started: Instant::now(),
         test_dialogs: cfg.test_dialogs,
+        test_automation: cfg.root.is_some(),
     });
     supervisor
         .dialogs()

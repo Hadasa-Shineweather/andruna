@@ -275,3 +275,43 @@ fn benchmark_translated_against_native() {
     }
     assert_eq!(ln.split(' ').nth(1), lt.split(' ').nth(1), "same result");
 }
+
+/// The second run of a library translates the blocks of the first one
+/// ahead, in the background (warm.rs): a first call made after the
+/// library has been loaded for a while does not wait for the JIT.
+#[test]
+fn second_run_translates_ahead() {
+    let Some(b) = build() else { return };
+    let cache = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("xlate-warm-cache");
+    let _ = std::fs::remove_dir_all(&cache);
+    let cache_s = cache.display().to_string();
+    let first_call = |env: &[(&str, &str)]| -> f64 {
+        let mut e = vec![("ANDRUNA_XLATE_CACHE_DIR", cache_s.as_str())];
+        e.extend_from_slice(env);
+        let (c, o, err) = run(&b, &b.arm64, &["firstcall", "500"], &e);
+        assert_eq!(c, 0, "{o}\n{err}");
+        let line = o
+            .lines()
+            .find(|l| l.starts_with("firstcall"))
+            .expect("firstcall line");
+        line.rsplit('=').next().unwrap().parse().unwrap()
+    };
+    let cold = first_call(&[]);
+    let blocks = std::fs::read_dir(&cache)
+        .unwrap()
+        .flatten()
+        .map(|d| d.path().join("blocks"))
+        .find(|p| p.is_file())
+        .expect("a blocks record");
+    let n = std::fs::read_to_string(&blocks).unwrap().lines().count() - 1;
+    let warm = first_call(&[]);
+    let off = first_call(&[("ANDRUNA_XLATE_WARM", "0")]);
+    println!(
+        "first call: first run {:.3} ms, second run {:.3} ms, second run without translation ahead {:.3} ms ({n} blocks recorded)",
+        cold * 1e3,
+        warm * 1e3,
+        off * 1e3
+    );
+    assert!(n > 10, "blocks recorded: {n}");
+    assert!(warm < cold / 2.0, "cold {cold} warm {warm}");
+}
