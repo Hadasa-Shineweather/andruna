@@ -3136,21 +3136,28 @@ mod tests {
         assert!(!text.contains(['\u{2013}', '\u{2014}']), "en or em dash");
     }
 
-    /// The native section: every app ships x86_64 libraries, lists the
-    /// ones its class loader opens, and follows the same rules.
+    /// The native section: every app ships x86_64 or arm64-v8a libraries
+    /// (arm64-only apps run through the translator on x64), and follows the
+    /// same rules. Apps whose libraries load lazily list none at start.
     #[test]
     fn the_native_apps_file_follows_its_rules() {
         let path = crate::util::repo_root().join(NATIVE_APPS_FILE);
         let m = Manifest::load(&path).unwrap();
-        assert!((3..=8).contains(&m.apps.len()), "{} apps", m.apps.len());
+        assert!((3..=16).contains(&m.apps.len()), "{} apps", m.apps.len());
         for a in &m.apps {
             assert!(
-                a.abis.iter().any(|x| x == "x86_64"),
-                "{}: no x86_64",
+                a.abis.iter().any(|x| x == "x86_64" || x == "arm64-v8a"),
+                "{}: neither x86_64 nor arm64-v8a",
                 a.package
             );
-            assert!(!a.native_libs.is_empty(), "{}: native_libs", a.package);
         }
+        assert!(
+            m.apps
+                .iter()
+                .filter(|a| a.abis.iter().any(|x| x == "x86_64"))
+                .all(|a| !a.native_libs.is_empty()),
+            "an x86_64 app without native_libs"
+        );
         assert!(
             m.apps.iter().any(|a| a.native_activity),
             "no NativeActivity app"
