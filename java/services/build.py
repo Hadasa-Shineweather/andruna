@@ -61,6 +61,8 @@ INTERFACES = [
     "android.app.IUriGrantsManager",
     "android.app.INotificationManager",
     "android.app.IAlarmManager",
+    "android.os.IPowerManager",
+    "android.os.IThermalService",
     "android.system.keystore2.IKeystoreService",
     "android.system.keystore2.IKeystoreSecurityLevel",
     "android.system.keystore2.IKeystoreOperation",

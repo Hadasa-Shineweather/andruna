@@ -12,6 +12,7 @@
 //! andruna-system 1                                    first line, protocol version
 //! display <width> <height> <dpi> <refresh Hz>         the PC's primary monitor
 //! network <none|local|internet> <metered|unmetered> <roaming|home> <wifi|ethernet|other|->
+//! power <ac|battery|unknown> <percent|-> <saver|normal>   the PC's power state (ADR 0114)
 //! package <name> <uid> <permission,...|->             a package and its granted permissions
 //! launch <seq> <package> <uid> <activity|->           before the app's process starts
 //! broker <handle>                                     the broker channel's end (ADR 0073, ADR 0089)
@@ -55,6 +56,7 @@
 //! @andruna failed <package> <reason...>               a launch could not be done
 //! @andruna missing <package> <name> <calls>           unimplemented service methods called
 //! @andruna drawn <package>                            a window of the package finished drawing
+//! @andruna awake <none|system|display>              the strongest wake lock apps hold (ADR 0114)
 //! @andruna input-channel <token> <package>            the package's window wants its InputChannel
 //! @andruna activity <package> <resizeable> <minW|-> <minH|-> <orientation> <sdk> <minAspect|-> <maxAspect|->
 //!                                                     the launched activity's window attributes
@@ -153,6 +155,8 @@ pub enum Reply {
     Drawn {
         package: String,
     },
+    /// The strongest wake lock apps hold (ADR 0114).
+    Awake(crate::power::Wake),
     /// A request about another window's surface (ADR 0108).
     Window(Request),
     InputChannel {
@@ -409,6 +413,7 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
         "drawn" => Reply::Drawn {
             package: w.next()?.to_string(),
         },
+        "awake" => Reply::Awake(crate::power::Wake::parse(w.next()?)?),
         "surface" => {
             let token = w.next()?.parse().ok()?;
             let package = w.next()?.to_string();
@@ -721,6 +726,8 @@ pub struct SystemServer {
     on_toast: Mutex<Option<ToastHandler>>,
     /// Activity starts go here (the supervisor).
     on_start: Mutex<Option<StartHandler>>,
+    /// Keeps the PC awake for the apps' wake locks (ADR 0114).
+    awake: crate::power::Awake,
 }
 
 impl SystemServer {
@@ -735,6 +742,7 @@ impl SystemServer {
             on_notification: Mutex::new(None),
             on_toast: Mutex::new(None),
             on_start: Mutex::new(None),
+            awake: crate::power::Awake::start(),
         };
         s.send(&hello_line())?;
         let (w, h, dpi, hz) = crate::sys::primary_display().unwrap_or((1920, 1080, 96, 60));
@@ -749,6 +757,14 @@ impl SystemServer {
             transport = n.transport
         );
         s.send(&network_line(&n))?;
+        let p = crate::power::state();
+        crate::info!(
+            "power",
+            ac = format!("{:?}", p.ac),
+            battery = format!("{:?}", p.battery),
+            saver = p.saver
+        );
+        s.send(&crate::power::line(&p))?;
         Ok(s)
     }
 
@@ -821,6 +837,7 @@ impl SystemServer {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         match r {
             Reply::InputChannel { .. } | Reply::Window(_) => unreachable!("handled above"),
+            Reply::Awake(w) => self.awake.set(w),
             Reply::Drawn { package } => {
                 if let std::collections::hash_map::Entry::Vacant(e) = s.drawn.entry(package) {
                     crate::info!("window_drawn", package = e.key());

@@ -238,6 +238,9 @@ fn run_case(
         "native-app: public ok",
         "native-app: absent refused",
         "native-app: onload again 1",
+        "native-app: power interactive true partial supported true proximity supported false",
+        "native-app: wake lock held true",
+        "native-app: wake lock released",
         "native-app: checks done",
         "native-activity: asset hello from the assets (22 bytes)",
         "native-activity: onStart",
@@ -373,6 +376,18 @@ fn run_case(
 
     // The JNI library's part.
     assert!(done, "{}: missing events; seen {seen:#?}", case.apk);
+    // The app's partial wake lock kept the PC awake while it was held
+    // (ADR 0114): sysd set the execution state, then cleared it.
+    let log = std::fs::read_to_string(log_file).unwrap_or_default();
+    let awake: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("event=power_awake"))
+        .collect();
+    assert!(
+        awake.iter().any(|l| l.contains("wake=system"))
+            && awake.iter().any(|l| l.contains("wake=none")),
+        "power_awake events: {awake:#?}"
+    );
     // The private library's error names it.
     let private = seen
         .iter()

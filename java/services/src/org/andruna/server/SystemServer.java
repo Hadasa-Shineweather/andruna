@@ -43,6 +43,8 @@ public final class SystemServer {
         s.put(ContentService.NAME, new ContentService());
         s.put(StorageManagerService.NAME, new StorageManagerService(packages));
         s.put(ConnectivityService.NAME, new ConnectivityService(control));
+        s.put(PowerManagerService.NAME, new PowerManagerService(control));
+        s.put(ThermalService.NAME, new ThermalService());
         s.put(ShortcutService.NAME, new ShortcutService(packages));
         s.put(DisplayManagerService.NAME, new DisplayManagerService(control));
         s.put(WindowManagerService.NAME, new WindowManagerService(display, control));
