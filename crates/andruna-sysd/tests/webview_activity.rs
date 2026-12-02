@@ -324,8 +324,19 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
     assert_eq!(r.wait("cookie ", t), "flavor=mint");
     r.wait("all-done", t);
 
-    // A larger window: the WebView follows its new frame.
+    // Keys: characters reach the page's focused field through WebView2's
+    // own window (a child of the task window, in the app's process).
+    assert_eq!(r.wait("focused ", t), "\"field\"");
     let hwnd = win::Hwnd(supervisor.windows().native_window(window).expect("hwnd"));
+    let widget = win::find_descendant(hwnd, "Chrome_RenderWidgetHostHWND")
+        .expect("the WebView's window is a child of the task window");
+    const WM_CHAR: u32 = 0x102;
+    for c in "hi".chars() {
+        andruna_compositor::sys::inject::post(win::Hwnd(widget), WM_CHAR, c as usize, 1).unwrap();
+    }
+    assert_eq!(r.wait("js-done typed hi", t), "");
+
+    // A larger window: the WebView follows its new frame.
     let before = win::window_rect(hwnd);
     win::set_window_rect(
         hwnd,

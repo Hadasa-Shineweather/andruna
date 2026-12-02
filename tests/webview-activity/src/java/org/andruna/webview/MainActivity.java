@@ -135,7 +135,9 @@ public class MainActivity extends Activity {
             report("back-done");
             mWeb.loadDataWithBaseURL("file:///android_asset/",
                     "<html><head><title>Data page</title><link rel=stylesheet href=style.css>"
-                            + "</head><body><p id=greeting>data</p></body></html>",
+                            + "</head><body><p id=greeting>data</p>"
+                            + "<input id=field oninput=\"Android.done('typed ' + this.value)\">"
+                            + "</body></html>",
                     "text/html", "utf-8", null);
         } else if (url.equals("file:///android_asset/")) {
             CookieManager cm = CookieManager.getInstance();
@@ -143,6 +145,9 @@ public class MainActivity extends Activity {
                 report("cookie-set " + ok);
                 report("cookie " + cm.getCookie("https://example.invalid/page"));
                 report("all-done");
+                // Keys typed into the page go to its focused field.
+                mWeb.evaluateJavascript("document.getElementById('field').focus(); "
+                        + "document.activeElement.id", v -> report("focused " + v));
             });
         }
     }

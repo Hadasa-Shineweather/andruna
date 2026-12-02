@@ -761,3 +761,39 @@ pub fn focus_from_children(h: Hwnd) {
         }
     }
 }
+
+/// The first child window (at any depth) of `parent` whose class name is
+/// `class` (tests: the window of an app's WebView).
+pub fn find_descendant(parent: Hwnd, class: &str) -> Option<isize> {
+    struct Find {
+        class: Vec<u16>,
+        found: isize,
+    }
+    extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
+        // SAFETY: `lp` is the `Find` of the enumeration below, alive for
+        // its duration; the buffer is as large as the length passed.
+        unsafe {
+            let f = &mut *(lp.0 as *mut Find);
+            let mut buf = [0u16; 256];
+            let n = GetClassNameW(h, &mut buf) as usize;
+            if buf[..n] == f.class[..] {
+                f.found = h.0 as isize;
+                return BOOL(0);
+            }
+        }
+        BOOL(1)
+    }
+    let mut f = Find {
+        class: class.encode_utf16().collect(),
+        found: 0,
+    };
+    // SAFETY: the callback only uses `f`, which outlives the call.
+    unsafe {
+        let _ = EnumChildWindows(
+            Some(parent.raw()),
+            Some(each),
+            LPARAM(&mut f as *mut Find as isize),
+        );
+    }
+    (f.found != 0).then_some(f.found)
+}
