@@ -86,6 +86,19 @@ SurfaceFlinger layer does, so a hole would have shown nothing either.
   functions the guest libraries lack forward to the core functions
   (`opengl_es1.cpp`).
 
+- **TextureView (amendment, 2026-12-02).** The natives of
+  `android.graphics.SurfaceTexture` and `android.view.TextureView` (their
+  AOSP sources) are built into `libandruna_view.so` beside the OpenGL ones.
+  `Surface(SurfaceTexture)` is a libgui `Surface` on the SurfaceTexture's
+  buffer queue in the app process: EGL renders into it as into any queue
+  surface (ADR 0072), `lockCanvas` locks its gralloc buffers through the
+  queue (andruna-gles answers `-ENODEV` for a window that is not one of its
+  own), and HWUI's texture layer imports each frame as an EGL image. No
+  compositor surface is involved: the frame is part of the window's.
+- **Transaction callbacks (amendment, 2026-12-02).** Commit listeners
+  (`addTransactionCommittedListener`) and window infos listeners of a
+  transaction are called, on a thread of their own, when it is applied.
+
 ## Consequences
 - The window service keeps one `SurfaceControl` per window surface, so
   ViewRootImpl no longer recreates its `BLASTBufferQueue` at every relayout.
@@ -100,7 +113,4 @@ SurfaceFlinger layer does, so a hole would have shown nothing either.
   1 on an opaque surface blends its backing too (darker than on Android);
   layers outside a window's tree (an app's own root `SurfaceControl`s);
   `SurfaceControlViewHost` packages from other processes.
-- `TextureView` needs `android.graphics.SurfaceTexture`'s natives in
-  libandroid_runtime and a `Surface` over a libgui buffer queue
-  (`nativeCreateFromSurfaceTexture`); see docs/plan/phase3/window-surfaces.md.
 - The window channel's messages change; both sides ship together.

@@ -74,6 +74,9 @@ use crate::input::InputEvent;
 use crate::sys::shm::Handle;
 use crate::wire::{ChildGeometry, Message, SurfaceMessage, WireConfiguration};
 
+/// Receives the task's occluder rectangles (ADR 0116).
+pub type OccluderHandler = Box<dyn Fn(Vec<[i32; 4]>) + Send>;
+
 /// Decides whether an input event was handled (the finished reply).
 pub type InputHandler = Box<dyn FnMut(&InputEvent) -> bool + Send>;
 
@@ -92,6 +95,12 @@ struct State {
     display_events: HashMap<u32, Option<std::os::windows::io::OwnedHandle>>,
     /// Child surfaces the compositor answered, by request (0: refused).
     children: HashMap<u32, u64>,
+    /// Answers to [`Connection::adopt_child`], by request.
+    adopted: HashMap<u32, bool>,
+    /// The task's surfaces above its main surface (ADR 0116), and who
+    /// wants them.
+    occluders: Vec<[i32; 4]>,
+    occluder_handler: Option<OccluderHandler>,
     next_request: u32,
     /// The channel failed (corrupted or closed); nothing more arrives.
     broken: bool,
@@ -195,13 +204,25 @@ impl Inner {
             Message::Surface(SurfaceMessage::ChildCreated { request, surface }) => {
                 self.lock().children.insert(request, surface);
             }
+            Message::Surface(SurfaceMessage::ChildAdopted { request, ok }) => {
+                self.lock().adopted.insert(request, ok);
+            }
+            Message::Surface(SurfaceMessage::Occluders { count, rects }) => {
+                let n = (count as usize).min(rects.len());
+                let mut st = self.lock();
+                st.occluders = rects[..n].to_vec();
+                if let Some(h) = st.occluder_handler.as_ref() {
+                    h(st.occluders.clone());
+                }
+            }
             // Sent by apps, not to them.
             Message::Surface(
                 SurfaceMessage::Presented { .. }
                 | SurfaceMessage::OpenDisplayEvents { .. }
                 | SurfaceMessage::CreateChild { .. }
                 | SurfaceMessage::ChildGeometry(_)
-                | SurfaceMessage::RemoveChild { .. },
+                | SurfaceMessage::RemoveChild { .. }
+                | SurfaceMessage::AdoptChild { .. },
             )
             | Message::Finished { .. } => {}
             Message::Event { seq, event } => {
@@ -252,6 +273,9 @@ impl Connection {
                 input_channel: None,
                 display_events: HashMap::new(),
                 children: HashMap::new(),
+                adopted: HashMap::new(),
+                occluders: Vec::new(),
+                occluder_handler: None,
                 next_request: 1,
                 broken: false,
             }),
@@ -491,6 +515,57 @@ impl Connection {
     pub fn remove_child(&self, surface: u64) -> Result<(), ChannelError> {
         self.inner
             .send(&Message::Surface(SurfaceMessage::RemoveChild { surface }))
+    }
+
+    /// Asks the compositor to make `hwnd`, a top-level window of this
+    /// process, a child window of the task window (ADR 0116), and waits up
+    /// to `timeout` for the answer. The compositor reparents the window
+    /// and so sends it messages: the window's thread must keep pumping
+    /// messages while another thread waits here.
+    pub fn adopt_child(&self, hwnd: isize, timeout: Duration) -> bool {
+        let request = {
+            let mut st = self.inner.lock();
+            let r = st.next_request;
+            st.next_request = st.next_request.wrapping_add(1).max(1);
+            r
+        };
+        if self
+            .inner
+            .send(&Message::Surface(SurfaceMessage::AdoptChild {
+                request,
+                hwnd: hwnd as u64,
+            }))
+            .is_err()
+        {
+            return false;
+        }
+        let end = Instant::now() + timeout;
+        let mut st = self.inner.lock();
+        loop {
+            if let Some(ok) = st.adopted.remove(&request) {
+                return ok;
+            }
+            let Some(left) = end.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            if st.broken {
+                return false;
+            }
+            st = self
+                .inner
+                .changed
+                .wait_timeout(st, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+    /// Gets the task's occluder rectangles now and on every change: the
+    /// rectangles, in client pixels, of its surfaces drawn above the main
+    /// surface, which the app's WebView windows must not cover (ADR 0116).
+    pub fn set_occluder_handler(&self, h: OccluderHandler) {
+        let mut st = self.inner.lock();
+        h(st.occluders.clone());
+        st.occluder_handler = Some(h);
     }
 
     /// False once the channel failed (the compositor went away or the

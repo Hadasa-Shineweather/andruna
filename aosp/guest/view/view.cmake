@@ -23,7 +23,11 @@ aosp_sources(andruna_view_so "${AOSP}/frameworks/base/core/jni"
   android_opengl_GLES10.cpp android_opengl_GLES10Ext.cpp android_opengl_GLES11.cpp
   android_opengl_GLES11Ext.cpp android_opengl_GLES20.cpp android_opengl_GLES30.cpp
   android_opengl_GLES31.cpp android_opengl_GLES31Ext.cpp android_opengl_GLES32.cpp
-  com_google_android_gles_jni_EGLImpl.cpp com_google_android_gles_jni_GLImpl.cpp)
+  com_google_android_gles_jni_EGLImpl.cpp com_google_android_gles_jni_GLImpl.cpp
+  android_graphics_SurfaceTexture.cpp android_view_TextureView.cpp
+  android/opengl/util.cpp android/opengl/poly_clip.cpp)
+# android.opengl.GLUtils' ETC1 functions (and the ETC1 class).
+target_sources(andruna_view_so PRIVATE "${AOSP}/frameworks/native/opengl/libs/ETC1/etc1.cpp")
 # libnativehelper's platform functions (jniThrowException, the NIO buffer
 # helpers) looked up in libnativehelper.so when first called, as libhwui
 # does.
@@ -33,12 +37,14 @@ target_compile_options(andruna_view_so PRIVATE -fvisibility=hidden -Wno-unused-p
   -Wno-unused-variable -Wno-unused-function -Wno-sign-compare)
 target_compile_definitions(andruna_view_so PRIVATE GL_GLEXT_PROTOTYPES EGL_EGLEXT_PROTOTYPES)
 target_include_directories(andruna_view_so PRIVATE "${CMAKE_CURRENT_LIST_DIR}"
-  "${AOSP}/frameworks/base/core/jni/include"
+  "${AOSP}/frameworks/base/core/jni" "${AOSP}/frameworks/base/core/jni/include"
   "${AOSP}/frameworks/native/opengl/include"
   "${AOSP}/frameworks/native/opengl/libs/EGL/include"
+  "${AOSP}/frameworks/base/libs/hwui/apex/include"
   "${AOSP}/libnativehelper/include" "${AOSP}/libnativehelper/include_platform"
   "${AOSP}/libnativehelper/include_platform_header_only")
 target_link_libraries(andruna_view_so PRIVATE graphics_gui_so graphics_ui_so graphics_gui_aidl
+  graphics_nativedisplay_so graphics_nativewindow_so hwui_so
   binder_so graphics_core -ldl "${ANDRUNA_GLES_DIR}/libEGL.so"
   "${ANDRUNA_GLES_DIR}/libGLESv1_CM.so" "${ANDRUNA_GLES_DIR}/libGLESv2.so"
   "${ANDRUNA_GLES_DIR}/libGLESv3.so")

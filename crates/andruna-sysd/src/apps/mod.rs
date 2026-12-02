@@ -277,7 +277,15 @@ pub struct StartContext<'a> {
     /// Set for a framework process (an app with the framework entry, or
     /// the system server; ADR 0051).
     pub framework: Option<FrameworkStart<'a>>,
+    /// The app's label and icon, for its entry in the Windows volume mixer
+    /// (andruna-media's audio session, ADR 0114).
+    pub label: Option<&'a str>,
+    pub icon: Option<&'a Path>,
 }
+
+/// The environment entries that name the app's audio session.
+pub const AUDIO_SESSION_NAME_ENV: &str = "ANDRUNA_AUDIO_SESSION_NAME";
+pub const AUDIO_SESSION_ICON_ENV: &str = "ANDRUNA_AUDIO_SESSION_ICON";
 
 /// Called with each line a host writes to standard output (after it is
 /// logged).
@@ -381,6 +389,13 @@ pub fn start_host(
     let caps = appcontainer::capabilities_for(&pkg.permissions);
     let mut env = appcontainer::container_environment(&temp);
     env.extend(ctx.config.environment.iter().cloned());
+    env.push(format!(
+        "{AUDIO_SESSION_NAME_ENV}={}",
+        ctx.label.unwrap_or(&pkg.name)
+    ));
+    if let Some(i) = ctx.icon {
+        env.push(format!("{AUDIO_SESSION_ICON_ENV}={}", i.display()));
+    }
 
     let pipe = || io::pipe().map_err(|e| StartError::Launch(format!("cannot create a pipe: {e}")));
     let (host_in_r, host_in_w) = pipe()?;

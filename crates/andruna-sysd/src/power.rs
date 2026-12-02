@@ -38,7 +38,12 @@ pub fn state() -> PowerState {
             saver: false,
         };
     }
-    from_status(s.ACLineStatus, s.BatteryFlag, s.BatteryLifePercent, s.SystemStatusFlag)
+    from_status(
+        s.ACLineStatus,
+        s.BatteryFlag,
+        s.BatteryLifePercent,
+        s.SystemStatusFlag,
+    )
 }
 
 /// [`PowerState`] of `SYSTEM_POWER_STATUS` fields.
@@ -154,7 +159,10 @@ mod tests {
         assert_eq!(line(&from_status(0, 0, 47, 1)), "power battery 47 saver\n");
         // A desktop without a battery.
         assert_eq!(line(&from_status(1, 128, 255, 0)), "power ac - normal\n");
-        assert_eq!(line(&from_status(255, 255, 255, 0)), "power unknown - normal\n");
+        assert_eq!(
+            line(&from_status(255, 255, 255, 0)),
+            "power unknown - normal\n"
+        );
         assert!(state().battery.is_none_or(|p| p <= 100));
     }
 

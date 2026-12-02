@@ -1,0 +1,1635 @@
+/*
+ * One android.webkit.WebView on a WebView2 view of the host (ADR 0116).
+ */
+package org.andruna.webkit;
+
+import android.content.Context;
+import android.content.Intent;
+import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Picture;
+import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
+import android.net.Uri;
+import android.net.http.SslCertificate;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Message;
+import android.print.PrintDocumentAdapter;
+import android.util.Log;
+import android.view.DragEvent;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityNodeProvider;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.webkit.ConsoleMessage;
+import android.webkit.DownloadListener;
+import android.webkit.JavascriptInterface;
+import android.webkit.MimeTypeMap;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.ValueCallback;
+import android.webkit.WebBackForwardList;
+import android.webkit.WebChromeClient;
+import android.webkit.WebMessage;
+import android.webkit.WebMessagePort;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.webkit.WebViewProvider;
+import android.webkit.WebViewRenderProcess;
+import android.webkit.WebViewRenderProcessClient;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.BufferedWriter;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+
+/**
+ * The view's window is a WebView2 view in a host window that sysd's
+ * compositor made a child of the task window; this class keeps it at the
+ * View's place (location in its window, size, visible part) and turns the
+ * host's events into WebViewClient and WebChromeClient calls. Input,
+ * focus, IME, scrolling and drawing happen in WebView2: the View itself
+ * draws nothing and sees no input.
+ */
+final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate,
+        WebViewProvider.ScrollDelegate {
+    private static final String TAG = HostBridge.TAG;
+
+    private final Provider mProvider;
+    private final WebView mWebView;
+    private final WebView.PrivateAccess mPrivate;
+    private final Context mContext;
+    private final int mId;
+    private final Settings mSettings;
+    private final Map<String, Object> mInterfaces = new ConcurrentHashMap<>();
+    private final boolean mRequireAnnotation;
+
+    private WebViewClient mClient = new WebViewClient();
+    private WebChromeClient mChrome;
+    private DownloadListener mDownloads;
+    private WebViewRenderProcessClient mRenderClient;
+    private boolean mAskOverride;
+
+    private volatile String mUrl;
+    private volatile String mOriginalUrl;
+    private volatile String mTitle;
+    private volatile boolean mCanGoBack;
+    private volatile boolean mCanGoForward;
+    private volatile int mProgress = 100;
+    private boolean mPaused;
+    private boolean mDestroyed;
+    private boolean mWindowVisible = true;
+
+    private final int[] mLocation = new int[2];
+    private final Rect mVisible = new Rect();
+    private String mLastBounds = "";
+
+    private final ViewTreeObserver.OnPreDrawListener mPreDraw = () -> {
+        updateBounds();
+        return true;
+    };
+    private final ViewTreeObserver.OnScrollChangedListener mScrolled = this::updateBounds;
+    private final ViewTreeObserver.OnGlobalLayoutListener mLayout = this::updateBounds;
+
+    WebViewImpl(Provider provider, WebView webView, WebView.PrivateAccess privateAccess) {
+        mProvider = provider;
+        mWebView = webView;
+        mPrivate = privateAccess;
+        mContext = webView.getContext();
+        mId = HostBridge.newViewId();
+        mSettings = new Settings(mContext, this::settingsChanged);
+        int target = mContext.getApplicationInfo() == null ? Build.VERSION_CODES.CUR_DEVELOPMENT
+                : mContext.getApplicationInfo().targetSdkVersion;
+        mRequireAnnotation = target >= Build.VERSION_CODES.JELLY_BEAN_MR1;
+    }
+
+    // --- commands -------------------------------------------------------------------
+
+    private JSONObject command(String op) {
+        JSONObject c = HostBridge.op(op);
+        put(c, "id", mId);
+        return c;
+    }
+
+    private static void put(JSONObject o, String k, Object v) {
+        try {
+            o.put(k, v);
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private void send(JSONObject c) {
+        send(c, null);
+    }
+
+    private void send(JSONObject c, byte[] data) {
+        if (mDestroyed) return;
+        HostBridge.send(c, data);
+    }
+
+    private JSONObject settingsJson() {
+        JSONObject s = new JSONObject();
+        put(s, "javascript", mSettings.getJavaScriptEnabled());
+        put(s, "userAgent", mSettings.getUserAgentString());
+        put(s, "scale", (double) mContext.getResources().getDisplayMetrics().density);
+        put(s, "zoom", mSettings.zoomEnabled());
+        put(s, "debugging", Provider.sDebugging);
+        put(s, "multipleWindows", mSettings.supportMultipleWindows());
+        return s;
+    }
+
+    void settingsChanged() {
+        JSONObject c = command("settings");
+        put(c, "settings", settingsJson());
+        send(c);
+    }
+
+    private JSONObject boundsJson(int x, int y, int w, int h, boolean visible, Rect clip) {
+        JSONObject b = new JSONObject();
+        put(b, "x", x);
+        put(b, "y", y);
+        put(b, "width", w);
+        put(b, "height", h);
+        put(b, "visible", visible);
+        put(b, "main", inMainWindow());
+        if (clip != null) {
+            JSONArray a = new JSONArray();
+            a.put(clip.left).put(clip.top).put(clip.right).put(clip.bottom);
+            put(b, "clip", a);
+        }
+        return b;
+    }
+
+    /** Whether the view is in its activity's main window (not a dialog or
+     *  popup window): the task's other surfaces are drawn above it. */
+    private boolean inMainWindow() {
+        ViewGroup.LayoutParams lp = mWebView.getRootView().getLayoutParams();
+        return !(lp instanceof android.view.WindowManager.LayoutParams)
+                || ((android.view.WindowManager.LayoutParams) lp).type
+                        == android.view.WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
+    }
+
+    /** Sends the view's frame when it changed. */
+    void updateBounds() {
+        if (mDestroyed) return;
+        int w = mWebView.getWidth();
+        int h = mWebView.getHeight();
+        boolean visible = mWebView.isAttachedToWindow() && mWebView.isShown() && mWindowVisible
+                && w > 0 && h > 0;
+        Rect clip = null;
+        if (visible) {
+            mWebView.getLocationInWindow(mLocation);
+            if (!mWebView.getLocalVisibleRect(mVisible)) {
+                visible = false;
+            } else if (mVisible.left != 0 || mVisible.top != 0 || mVisible.right != w
+                    || mVisible.bottom != h) {
+                clip = new Rect(mVisible);
+            }
+        }
+        String key = mLocation[0] + "," + mLocation[1] + "," + w + "," + h + "," + visible + ","
+                + clip;
+        if (key.equals(mLastBounds)) return;
+        mLastBounds = key;
+        JSONObject c = command("bounds");
+        put(c, "bounds", boundsJson(mLocation[0], mLocation[1], w, h, visible, clip));
+        send(c);
+    }
+
+    // --- WebViewProvider --------------------------------------------------------------
+
+    @Override
+    public void init(Map<String, Object> javaScriptInterfaces, boolean privateBrowsing) {
+        HostBridge.register(mId, this);
+        // Keys reach a focused WebView through Android's input path too.
+        mWebView.setFocusable(true);
+        mWebView.setFocusableInTouchMode(true);
+        JSONObject c = command("create");
+        put(c, "bounds", boundsJson(0, 0, 0, 0, false, null));
+        put(c, "settings", settingsJson());
+        put(c, "language", java.util.Locale.getDefault().toLanguageTag());
+        send(c);
+        if (javaScriptInterfaces != null) {
+            for (Map.Entry<String, Object> e : javaScriptInterfaces.entrySet()) {
+                addJavascriptInterface(e.getValue(), e.getKey());
+            }
+        }
+    }
+
+    @Override
+    public void setHorizontalScrollbarOverlay(boolean overlay) {}
+
+    @Override
+    public void setVerticalScrollbarOverlay(boolean overlay) {}
+
+    @Override
+    public boolean overlayHorizontalScrollbar() {
+        return true;
+    }
+
+    @Override
+    public boolean overlayVerticalScrollbar() {
+        return true;
+    }
+
+    @Override
+    public int getVisibleTitleHeight() {
+        return 0;
+    }
+
+    @Override
+    public SslCertificate getCertificate() {
+        return null;
+    }
+
+    @Override
+    public void setCertificate(SslCertificate certificate) {}
+
+    @Override
+    public void savePassword(String host, String username, String password) {}
+
+    @Override
+    public void setHttpAuthUsernamePassword(String host, String realm, String username,
+            String password) {}
+
+    @Override
+    public String[] getHttpAuthUsernamePassword(String host, String realm) {
+        return null;
+    }
+
+    @Override
+    public void destroy() {
+        if (mDestroyed) return;
+        send(command("destroy"));
+        mDestroyed = true;
+        HostBridge.unregister(mId);
+    }
+
+    @Override
+    public void setNetworkAvailable(boolean networkUp) {}
+
+    @Override
+    public WebBackForwardList saveState(Bundle outState) {
+        return null;
+    }
+
+    @Override
+    public boolean savePicture(Bundle b, File dest) {
+        return false;
+    }
+
+    @Override
+    public boolean restorePicture(Bundle b, File src) {
+        return false;
+    }
+
+    @Override
+    public WebBackForwardList restoreState(Bundle inState) {
+        return null;
+    }
+
+    @Override
+    public void loadUrl(String url, Map<String, String> additionalHttpHeaders) {
+        if (url == null) return;
+        if (url.startsWith("javascript:")) {
+            String script = url.substring("javascript:".length());
+            try {
+                script = Uri.decode(script);
+            } catch (RuntimeException e) {
+                // as given
+            }
+            evaluateJavaScript(script, null);
+            return;
+        }
+        mUrl = url;
+        mOriginalUrl = url;
+        JSONObject c = command("load");
+        put(c, "url", url);
+        if (additionalHttpHeaders != null && !additionalHttpHeaders.isEmpty()) {
+            JSONArray h = new JSONArray();
+            for (Map.Entry<String, String> e : additionalHttpHeaders.entrySet()) {
+                h.put(new JSONArray().put(e.getKey()).put(e.getValue()));
+            }
+            put(c, "headers", h);
+        }
+        send(c);
+    }
+
+    @Override
+    public void loadUrl(String url) {
+        loadUrl(url, null);
+    }
+
+    @Override
+    public void postUrl(String url, byte[] postData) {
+        // A POST navigation is not supported yet: the URL is loaded with GET.
+        Log.w(TAG, "postUrl: loaded without its POST body");
+        loadUrl(url, null);
+    }
+
+    @Override
+    public void loadData(String data, String mimeType, String encoding) {
+        String mime = mimeType == null || mimeType.isEmpty() ? "text/html" : mimeType;
+        boolean base64 = "base64".equalsIgnoreCase(encoding);
+        loadUrl("data:" + mime + (base64 ? ";base64," : ",") + (data == null ? "" : data), null);
+    }
+
+    @Override
+    public void loadDataWithBaseURL(String baseUrl, String data, String mimeType, String encoding,
+            String historyUrl) {
+        String mime = mimeType == null || mimeType.isEmpty() ? "text/html" : mimeType;
+        byte[] body;
+        if ("base64".equalsIgnoreCase(encoding)) {
+            body = android.util.Base64.decode(data == null ? "" : data, android.util.Base64.DEFAULT);
+        } else {
+            body = (data == null ? "" : data).getBytes(StandardCharsets.UTF_8);
+        }
+        String base = baseUrl == null || baseUrl.startsWith("data:") ? null : baseUrl;
+        mUrl = base != null ? base : "about:blank";
+        mOriginalUrl = mUrl;
+        JSONObject c = command("loadData");
+        put(c, "baseUrl", base == null ? JSONObject.NULL : base);
+        put(c, "mime", mime);
+        if (historyUrl != null) put(c, "historyUrl", historyUrl);
+        send(c, body);
+    }
+
+    @Override
+    public void evaluateJavaScript(String script, ValueCallback<String> resultCallback) {
+        JSONObject c = command("eval");
+        put(c, "script", script == null ? "" : script);
+        HostBridge.sendWithAnswer(c, r -> {
+            if (resultCallback != null) {
+                String v = r.optString("result", "null");
+                HostBridge.main().post(() -> resultCallback.onReceiveValue(v));
+            }
+        });
+    }
+
+    @Override
+    public void saveWebArchive(String filename) {}
+
+    @Override
+    public void saveWebArchive(String basename, boolean autoname, ValueCallback<String> callback) {
+        if (callback != null) HostBridge.main().post(() -> callback.onReceiveValue(null));
+    }
+
+    @Override
+    public void stopLoading() {
+        send(command("stop"));
+    }
+
+    @Override
+    public void reload() {
+        send(command("reload"));
+    }
+
+    @Override
+    public boolean canGoBack() {
+        return mCanGoBack;
+    }
+
+    @Override
+    public void goBack() {
+        send(command("back"));
+    }
+
+    @Override
+    public boolean canGoForward() {
+        return mCanGoForward;
+    }
+
+    @Override
+    public void goForward() {
+        send(command("forward"));
+    }
+
+    @Override
+    public boolean canGoBackOrForward(int steps) {
+        if (steps == 0) return true;
+        return steps < 0 ? mCanGoBack : mCanGoForward;
+    }
+
+    @Override
+    public void goBackOrForward(int steps) {
+        for (int i = 0; i < Math.abs(steps); i++) {
+            send(command(steps < 0 ? "back" : "forward"));
+        }
+    }
+
+    @Override
+    public boolean isPrivateBrowsingEnabled() {
+        return false;
+    }
+
+    @Override
+    public boolean pageUp(boolean top) {
+        evaluateJavaScript(top ? "window.scrollTo(0,0)" : "window.scrollBy(0,-window.innerHeight)",
+                null);
+        return true;
+    }
+
+    @Override
+    public boolean pageDown(boolean bottom) {
+        evaluateJavaScript(bottom ? "window.scrollTo(0,document.body.scrollHeight)"
+                : "window.scrollBy(0,window.innerHeight)", null);
+        return true;
+    }
+
+    @Override
+    public void insertVisualStateCallback(long requestId, WebView.VisualStateCallback callback) {
+        // The next frame is WebView2's; answered after the queued commands ran.
+        evaluateJavaScript("0", v -> {
+            if (callback != null) callback.onComplete(requestId);
+        });
+    }
+
+    @Override
+    public void clearView() {}
+
+    @Override
+    public Picture capturePicture() {
+        return new Picture();
+    }
+
+    @Override
+    public PrintDocumentAdapter createPrintDocumentAdapter(String documentName) {
+        return null;
+    }
+
+    @Override
+    public float getScale() {
+        return mContext.getResources().getDisplayMetrics().density;
+    }
+
+    @Override
+    public void setInitialScale(int scaleInPercent) {}
+
+    @Override
+    public void invokeZoomPicker() {}
+
+    @Override
+    public WebView.HitTestResult getHitTestResult() {
+        return new WebView.HitTestResult();
+    }
+
+    @Override
+    public void requestFocusNodeHref(Message hrefMsg) {
+        if (hrefMsg != null) hrefMsg.sendToTarget();
+    }
+
+    @Override
+    public void requestImageRef(Message msg) {
+        if (msg != null) msg.sendToTarget();
+    }
+
+    @Override
+    public String getUrl() {
+        return mUrl;
+    }
+
+    @Override
+    public String getOriginalUrl() {
+        return mOriginalUrl;
+    }
+
+    @Override
+    public String getTitle() {
+        return mTitle;
+    }
+
+    @Override
+    public Bitmap getFavicon() {
+        return null;
+    }
+
+    @Override
+    public String getTouchIconUrl() {
+        return null;
+    }
+
+    @Override
+    public int getProgress() {
+        return mProgress;
+    }
+
+    @Override
+    public int getContentHeight() {
+        float d = mContext.getResources().getDisplayMetrics().density;
+        return Math.round(mWebView.getHeight() / d);
+    }
+
+    @Override
+    public int getContentWidth() {
+        float d = mContext.getResources().getDisplayMetrics().density;
+        return Math.round(mWebView.getWidth() / d);
+    }
+
+    @Override
+    public void pauseTimers() {}
+
+    @Override
+    public void resumeTimers() {}
+
+    @Override
+    public void onPause() {
+        mPaused = true;
+    }
+
+    @Override
+    public void onResume() {
+        mPaused = false;
+    }
+
+    @Override
+    public boolean isPaused() {
+        return mPaused;
+    }
+
+    @Override
+    public void freeMemory() {}
+
+    @Override
+    public void clearCache(boolean includeDiskFiles) {}
+
+    @Override
+    public void clearFormData() {}
+
+    @Override
+    public void clearHistory() {}
+
+    @Override
+    public void clearSslPreferences() {}
+
+    @Override
+    public WebBackForwardList copyBackForwardList() {
+        return null;
+    }
+
+    @Override
+    public void setFindListener(WebView.FindListener listener) {}
+
+    @Override
+    public void findNext(boolean forward) {}
+
+    @Override
+    public int findAll(String find) {
+        return 0;
+    }
+
+    @Override
+    public void findAllAsync(String find) {}
+
+    @Override
+    public boolean showFindDialog(String text, boolean showIme) {
+        return false;
+    }
+
+    @Override
+    public void clearMatches() {}
+
+    @Override
+    public void documentHasImages(Message response) {
+        if (response != null) response.sendToTarget();
+    }
+
+    @Override
+    public void setWebViewClient(WebViewClient client) {
+        mClient = client == null ? new WebViewClient() : client;
+        updateOverride();
+    }
+
+    @Override
+    public WebViewClient getWebViewClient() {
+        return mClient;
+    }
+
+    @Override
+    public WebViewRenderProcess getWebViewRenderProcess() {
+        return null;
+    }
+
+    @Override
+    public void setWebViewRenderProcessClient(Executor executor,
+            WebViewRenderProcessClient client) {
+        mRenderClient = client;
+    }
+
+    @Override
+    public WebViewRenderProcessClient getWebViewRenderProcessClient() {
+        return mRenderClient;
+    }
+
+    @Override
+    public void setDownloadListener(DownloadListener listener) {
+        mDownloads = listener;
+    }
+
+    @Override
+    public void setWebChromeClient(WebChromeClient client) {
+        mChrome = client;
+    }
+
+    @Override
+    public WebChromeClient getWebChromeClient() {
+        return mChrome;
+    }
+
+    @Override
+    public void setPictureListener(WebView.PictureListener listener) {}
+
+    /** The public methods a page may call on an interface object. */
+    private List<String> exposedMethods(Object obj) {
+        List<String> names = new ArrayList<>();
+        for (Method m : obj.getClass().getMethods()) {
+            if (m.getDeclaringClass() == Object.class) continue;
+            if (Modifier.isStatic(m.getModifiers())) continue;
+            if (mRequireAnnotation && !m.isAnnotationPresent(JavascriptInterface.class)) continue;
+            if (!names.contains(m.getName())) names.add(m.getName());
+        }
+        Collections.sort(names);
+        return names;
+    }
+
+    @Override
+    public void addJavascriptInterface(Object obj, String interfaceName) {
+        if (obj == null || interfaceName == null) return;
+        mInterfaces.put(interfaceName, obj);
+        JSONObject c = command("addInterface");
+        put(c, "name", interfaceName);
+        put(c, "methods", new JSONArray(exposedMethods(obj)));
+        send(c);
+    }
+
+    @Override
+    public void removeJavascriptInterface(String interfaceName) {
+        if (interfaceName == null) return;
+        mInterfaces.remove(interfaceName);
+        JSONObject c = command("removeInterface");
+        put(c, "name", interfaceName);
+        send(c);
+    }
+
+    @Override
+    public WebMessagePort[] createWebMessageChannel() {
+        throw new UnsupportedOperationException("WebMessagePort is not supported by Andruna yet");
+    }
+
+    @Override
+    public void postMessageToMainFrame(WebMessage message, Uri targetOrigin) {
+        if (message == null) return;
+        String data = JSONObject.quote(message.getData() == null ? "" : message.getData());
+        String origin = targetOrigin == null || "*".equals(targetOrigin.toString()) ? "'*'"
+                : JSONObject.quote(targetOrigin.toString());
+        evaluateJavaScript("window.postMessage(" + data + "," + origin + ")", null);
+    }
+
+    @Override
+    public WebSettings getSettings() {
+        return mSettings;
+    }
+
+    @Override
+    public void setMapTrackballToArrowKeys(boolean setMap) {}
+
+    @Override
+    public void flingScroll(int vx, int vy) {}
+
+    @Override
+    public View getZoomControls() {
+        return null;
+    }
+
+    @Override
+    public boolean canZoomIn() {
+        return false;
+    }
+
+    @Override
+    public boolean canZoomOut() {
+        return false;
+    }
+
+    @Override
+    public boolean zoomBy(float zoomFactor) {
+        return false;
+    }
+
+    @Override
+    public boolean zoomIn() {
+        return false;
+    }
+
+    @Override
+    public boolean zoomOut() {
+        return false;
+    }
+
+    @Override
+    public void dumpViewHierarchyWithProperties(BufferedWriter out, int level) {}
+
+    @Override
+    public View findHierarchyView(String className, int hashCode) {
+        return null;
+    }
+
+    @Override
+    public void setRendererPriorityPolicy(int rendererRequestedPriority,
+            boolean waivedWhenNotVisible) {}
+
+    @Override
+    public int getRendererRequestedPriority() {
+        return WebView.RENDERER_PRIORITY_IMPORTANT;
+    }
+
+    @Override
+    public boolean getRendererPriorityWaivedWhenNotVisible() {
+        return false;
+    }
+
+    @Override
+    public ViewDelegate getViewDelegate() {
+        return this;
+    }
+
+    @Override
+    public ScrollDelegate getScrollDelegate() {
+        return this;
+    }
+
+    @Override
+    public void notifyFindDialogDismissed() {}
+
+    // --- ViewDelegate ----------------------------------------------------------------
+
+    @Override
+    public boolean shouldDelayChildPressedState() {
+        return true;
+    }
+
+    @Override
+    public void onProvideVirtualStructure(android.view.ViewStructure structure) {}
+
+    @Override
+    public AccessibilityNodeProvider getAccessibilityNodeProvider() {
+        return null;
+    }
+
+    @Override
+    public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {}
+
+    @Override
+    public void onInitializeAccessibilityEvent(AccessibilityEvent event) {}
+
+    @Override
+    public boolean performAccessibilityAction(int action, Bundle arguments) {
+        return mPrivate.super_performAccessibilityAction(action, arguments);
+    }
+
+    @Override
+    public void setOverScrollMode(int mode) {}
+
+    @Override
+    public void setScrollBarStyle(int style) {}
+
+    @Override
+    public void onDrawVerticalScrollBar(Canvas canvas, Drawable scrollBar, int l, int t, int r,
+            int b) {}
+
+    @Override
+    public void onOverScrolled(int scrollX, int scrollY, boolean clampedX, boolean clampedY) {}
+
+    @Override
+    public void onWindowVisibilityChanged(int visibility) {
+        mWindowVisible = visibility == View.VISIBLE;
+        updateBounds();
+    }
+
+    @Override
+    public void onDraw(Canvas canvas) {
+        // WebView2 draws the page in its own window above this View.
+    }
+
+    @Override
+    public void setLayoutParams(ViewGroup.LayoutParams layoutParams) {
+        mPrivate.super_setLayoutParams(layoutParams);
+    }
+
+    @Override
+    public boolean performLongClick() {
+        return mPrivate.super_performLongClick();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        settingsChanged();
+        updateBounds();
+    }
+
+    @Override
+    public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+        // The page decides what is editable; the IME gets plain text.
+        outAttrs.inputType = android.text.InputType.TYPE_CLASS_TEXT;
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN;
+        return new WebInput(mWebView, this);
+    }
+
+    @Override
+    public boolean onCheckIsTextEditor() {
+        return true;
+    }
+
+    /** A DevTools Input method with its parameters (the IME path). */
+    void input(String method, JSONObject params) {
+        JSONObject c = command("input");
+        put(c, "method", method);
+        put(c, "params", params.toString());
+        send(c);
+    }
+
+    @Override
+    public boolean onDragEvent(DragEvent event) {
+        return false;
+    }
+
+    @Override
+    public boolean onKeyMultiple(int keyCode, int repeatCount, KeyEvent event) {
+        return false;
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        return false;
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        return false;
+    }
+
+    @Override
+    public void onAttachedToWindow() {
+        ViewTreeObserver o = mWebView.getViewTreeObserver();
+        o.addOnPreDrawListener(mPreDraw);
+        o.addOnScrollChangedListener(mScrolled);
+        o.addOnGlobalLayoutListener(mLayout);
+        updateBounds();
+    }
+
+    @Override
+    public void onDetachedFromWindow() {
+        ViewTreeObserver o = mWebView.getViewTreeObserver();
+        o.removeOnPreDrawListener(mPreDraw);
+        o.removeOnScrollChangedListener(mScrolled);
+        o.removeOnGlobalLayoutListener(mLayout);
+        // Hidden: no window shows it now.
+        mLastBounds = "";
+        JSONObject c = command("bounds");
+        put(c, "bounds", boundsJson(0, 0, 0, 0, false, null));
+        send(c);
+    }
+
+    @Override
+    public void onVisibilityChanged(View changedView, int visibility) {
+        updateBounds();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasWindowFocus) {}
+
+    @Override
+    public void onFocusChanged(boolean focused, int direction, Rect previouslyFocusedRect) {
+        if (focused) send(command("focus"));
+    }
+
+    @Override
+    public boolean setFrame(int left, int top, int right, int bottom) {
+        boolean changed = mPrivate.super_setFrame(left, top, right, bottom);
+        updateBounds();
+        return changed;
+    }
+
+    @Override
+    public void onSizeChanged(int w, int h, int ow, int oh) {
+        updateBounds();
+    }
+
+    @Override
+    public void onScrollChanged(int l, int t, int oldl, int oldt) {}
+
+    /**
+     * A key Android's input path delivers to this focused WebView (the
+     * task window had Windows' keyboard focus): the page gets it as the
+     * browser's own key event. Keys typed while the WebView's own window
+     * has the focus go to WebView2 directly and never come here. System
+     * keys (back, menu, volume) stay with the app.
+     */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        JSONObject k = domKey(event);
+        if (k == null || mDestroyed) return mPrivate.super_dispatchKeyEvent(event);
+        if (event.getAction() == KeyEvent.ACTION_MULTIPLE) return true;
+        JSONObject c = command("key");
+        put(c, "down", event.getAction() == KeyEvent.ACTION_DOWN);
+        for (java.util.Iterator<String> it = k.keys(); it.hasNext();) {
+            String n = it.next();
+            put(c, n, k.opt(n));
+        }
+        int m = 0;
+        if (event.isAltPressed()) m |= 1;
+        if (event.isCtrlPressed()) m |= 2;
+        if (event.isMetaPressed()) m |= 4;
+        if (event.isShiftPressed()) m |= 8;
+        put(c, "modifiers", m);
+        send(c);
+        return true;
+    }
+
+    /** DOM key, code, text and Windows key code of an Android key, or null
+     *  for a key the WebView does not take. */
+    static JSONObject domKey(KeyEvent e) {
+        int kc = e.getKeyCode();
+        String key;
+        String code = "";
+        String text = "";
+        int vk;
+        switch (kc) {
+            case KeyEvent.KEYCODE_DEL: key = "Backspace"; code = key; vk = 8; break;
+            case KeyEvent.KEYCODE_FORWARD_DEL: key = "Delete"; code = key; vk = 46; break;
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER: key = "Enter"; code = key; vk = 13; text = "\r"; break;
+            case KeyEvent.KEYCODE_TAB: key = "Tab"; code = key; vk = 9; break;
+            case KeyEvent.KEYCODE_ESCAPE: key = "Escape"; code = key; vk = 27; break;
+            case KeyEvent.KEYCODE_DPAD_LEFT: key = "ArrowLeft"; code = key; vk = 37; break;
+            case KeyEvent.KEYCODE_DPAD_UP: key = "ArrowUp"; code = key; vk = 38; break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: key = "ArrowRight"; code = key; vk = 39; break;
+            case KeyEvent.KEYCODE_DPAD_DOWN: key = "ArrowDown"; code = key; vk = 40; break;
+            case KeyEvent.KEYCODE_MOVE_HOME: key = "Home"; code = key; vk = 36; break;
+            case KeyEvent.KEYCODE_MOVE_END: key = "End"; code = key; vk = 35; break;
+            case KeyEvent.KEYCODE_PAGE_UP: key = "PageUp"; code = key; vk = 33; break;
+            case KeyEvent.KEYCODE_PAGE_DOWN: key = "PageDown"; code = key; vk = 34; break;
+            default: {
+                if (KeyEvent.isModifierKey(kc) || e.isSystem()) return null;
+                int uc = e.getUnicodeChar(e.getMetaState());
+                if (uc == 0 || (uc & android.view.KeyCharacterMap.COMBINING_ACCENT) != 0) return null;
+                text = new String(Character.toChars(uc));
+                key = text;
+                if (kc >= KeyEvent.KEYCODE_A && kc <= KeyEvent.KEYCODE_Z) {
+                    char l = (char) ('A' + kc - KeyEvent.KEYCODE_A);
+                    code = "Key" + l;
+                    vk = l;
+                } else if (kc >= KeyEvent.KEYCODE_0 && kc <= KeyEvent.KEYCODE_9) {
+                    code = "Digit" + (kc - KeyEvent.KEYCODE_0);
+                    vk = '0' + kc - KeyEvent.KEYCODE_0;
+                } else if (kc == KeyEvent.KEYCODE_SPACE) {
+                    code = "Space";
+                    vk = 32;
+                } else {
+                    vk = 0;
+                }
+                break;
+            }
+        }
+        JSONObject o = new JSONObject();
+        put(o, "key", key);
+        put(o, "code", code);
+        put(o, "text", text);
+        put(o, "windowsKey", vk);
+        return o;
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent ev) {
+        return false;
+    }
+
+    @Override
+    public boolean onHoverEvent(MotionEvent event) {
+        return false;
+    }
+
+    @Override
+    public boolean onGenericMotionEvent(MotionEvent event) {
+        return mPrivate.super_onGenericMotionEvent(event);
+    }
+
+    @Override
+    public boolean onTrackballEvent(MotionEvent ev) {
+        return false;
+    }
+
+    @Override
+    public boolean requestFocus(int direction, Rect previouslyFocusedRect) {
+        return mPrivate.super_requestFocus(direction, previouslyFocusedRect);
+    }
+
+    @Override
+    public void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        // View's own measurement (WebView.onMeasure ran it): the page's
+        // content size is not known here.
+    }
+
+    @Override
+    public boolean requestChildRectangleOnScreen(View child, Rect rect, boolean immediate) {
+        return false;
+    }
+
+    @Override
+    public void setBackgroundColor(int color) {}
+
+    @Override
+    public void setLayerType(int layerType, Paint paint) {}
+
+    @Override
+    public void preDispatchDraw(Canvas canvas) {}
+
+    @Override
+    public void onStartTemporaryDetach() {}
+
+    @Override
+    public void onFinishTemporaryDetach() {}
+
+    @Override
+    public void onActivityResult(int requestCode, int resultCode, Intent data) {}
+
+    @Override
+    public Handler getHandler(Handler originalHandler) {
+        return originalHandler;
+    }
+
+    @Override
+    public View findFocus(View originalFocusedView) {
+        return originalFocusedView;
+    }
+
+    // --- ScrollDelegate --------------------------------------------------------------
+
+    @Override
+    public int computeHorizontalScrollRange() {
+        return mWebView.getWidth();
+    }
+
+    @Override
+    public int computeHorizontalScrollOffset() {
+        return 0;
+    }
+
+    @Override
+    public int computeVerticalScrollRange() {
+        return mWebView.getHeight();
+    }
+
+    @Override
+    public int computeVerticalScrollOffset() {
+        return 0;
+    }
+
+    @Override
+    public int computeVerticalScrollExtent() {
+        return mWebView.getHeight();
+    }
+
+    @Override
+    public void computeScroll() {}
+
+    // --- events (main thread) ----------------------------------------------------------
+
+    /** Whether a navigation the page starts is offered to the app first. */
+    private void updateOverride() {
+        boolean ask = overrides(mClient.getClass());
+        if (ask == mAskOverride) return;
+        mAskOverride = ask;
+        JSONObject c = command("override");
+        put(c, "ask", ask);
+        send(c);
+    }
+
+    private static boolean overrides(Class<?> c) {
+        for (Class<?> k = c; k != null && k != WebViewClient.class; k = k.getSuperclass()) {
+            for (Method m : k.getDeclaredMethods()) {
+                if (m.getName().equals("shouldOverrideUrlLoading")) return true;
+            }
+        }
+        return false;
+    }
+
+    private static final class Request implements WebResourceRequest {
+        private final Uri mUrl;
+        private final boolean mRedirect;
+        private final boolean mGesture;
+
+        Request(String url, boolean redirect, boolean gesture) {
+            mUrl = Uri.parse(url == null ? "" : url);
+            mRedirect = redirect;
+            mGesture = gesture;
+        }
+
+        @Override
+        public Uri getUrl() {
+            return mUrl;
+        }
+
+        @Override
+        public boolean isForMainFrame() {
+            return true;
+        }
+
+        @Override
+        public boolean isRedirect() {
+            return mRedirect;
+        }
+
+        @Override
+        public boolean hasGesture() {
+            return mGesture;
+        }
+
+        @Override
+        public String getMethod() {
+            return "GET";
+        }
+
+        @Override
+        public Map<String, String> getRequestHeaders() {
+            return Collections.emptyMap();
+        }
+    }
+
+    private static final class Error extends WebResourceError {
+        private final int mCode;
+        private final String mDescription;
+
+        Error(int code, String description) {
+            mCode = code;
+            mDescription = description;
+        }
+
+        @Override
+        public int getErrorCode() {
+            return mCode;
+        }
+
+        @Override
+        public CharSequence getDescription() {
+            return mDescription;
+        }
+    }
+
+    private static ConsoleMessage.MessageLevel level(String l) {
+        switch (l) {
+            case "WARNING":
+                return ConsoleMessage.MessageLevel.WARNING;
+            case "ERROR":
+                return ConsoleMessage.MessageLevel.ERROR;
+            case "DEBUG":
+                return ConsoleMessage.MessageLevel.DEBUG;
+            default:
+                return ConsoleMessage.MessageLevel.LOG;
+        }
+    }
+
+    void onEvent(JSONObject e) {
+        if (mDestroyed) return;
+        String url = e.optString("url", null);
+        switch (e.optString("ev")) {
+            case "created":
+                if (!e.optBoolean("ok")) {
+                    Log.e(TAG, "WebView2 view not created: " + e.optString("error"));
+                }
+                break;
+            case "pageStarted":
+                mUrl = url;
+                mProgress = 10;
+                mClient.onPageStarted(mWebView, url, null);
+                if (mChrome != null) mChrome.onProgressChanged(mWebView, 10);
+                break;
+            case "pageFinished":
+                mProgress = 100;
+                if (mChrome != null) mChrome.onProgressChanged(mWebView, 100);
+                mClient.onPageFinished(mWebView, url);
+                break;
+            case "title":
+                mTitle = e.optString("title");
+                if (mChrome != null) mChrome.onReceivedTitle(mWebView, mTitle);
+                break;
+            case "history":
+                mCanGoBack = e.optBoolean("back");
+                mCanGoForward = e.optBoolean("forward");
+                if (url != null) mUrl = url;
+                mClient.doUpdateVisitedHistory(mWebView, url, false);
+                break;
+            case "error":
+                mClient.onReceivedError(mWebView, new Request(url, false, false),
+                        new Error(e.optInt("code", WebViewClient.ERROR_UNKNOWN),
+                                e.optString("description")));
+                break;
+            case "httpError": {
+                int status = e.optInt("status");
+                mClient.onReceivedHttpError(mWebView, new Request(url, false, false),
+                        new WebResourceResponse(null, null, status, "Error", null, null));
+                break;
+            }
+            case "override":
+                shouldOverride(url, e.optBoolean("redirect"), e.optBoolean("gesture"));
+                break;
+            case "console": {
+                ConsoleMessage m = new ConsoleMessage(e.optString("message"),
+                        e.optString("source"), e.optInt("line"), level(e.optString("level")));
+                if (mChrome == null || !mChrome.onConsoleMessage(m)) {
+                    Log.i("chromium", "[INFO:CONSOLE(" + m.lineNumber() + ")] \"" + m.message()
+                            + "\", source: " + m.sourceId() + " (" + m.lineNumber() + ")");
+                }
+                break;
+            }
+            case "download":
+                if (mDownloads != null) {
+                    mDownloads.onDownloadStart(url, mSettings.getUserAgentString(), "",
+                            e.optString("mime"), e.optLong("length"));
+                }
+                break;
+            case "newWindow":
+                createWindow(e.optLong("token"), e.optBoolean("gesture"));
+                break;
+            case "closeWindow":
+                if (mChrome != null) mChrome.onCloseWindow(mWebView);
+                break;
+            case "backKey":
+                backKey();
+                break;
+            case "processFailed":
+                mClient.onRenderProcessGone(mWebView, new RenderProcessGoneDetail() {
+                    @Override
+                    public boolean didCrash() {
+                        return true;
+                    }
+
+                    @Override
+                    public int rendererPriorityAtExit() {
+                        return WebView.RENDERER_PRIORITY_IMPORTANT;
+                    }
+                });
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void shouldOverride(String url, boolean redirect, boolean gesture) {
+        boolean handled;
+        try {
+            handled = mClient.shouldOverrideUrlLoading(mWebView,
+                    new Request(url, redirect, gesture));
+        } catch (RuntimeException x) {
+            Log.e(TAG, "shouldOverrideUrlLoading threw", x);
+            throw x;
+        }
+        if (!handled) {
+            JSONObject c = command("navigate");
+            put(c, "url", url);
+            send(c);
+        }
+    }
+
+    // --- requests (JavaBridge thread) --------------------------------------------------
+
+    private static String mimeOf(String path) {
+        int dot = path.lastIndexOf('.');
+        String ext = dot < 0 ? "" : path.substring(dot + 1).toLowerCase(java.util.Locale.ROOT);
+        switch (ext) {
+            case "html":
+            case "htm":
+                return "text/html";
+            case "js":
+            case "mjs":
+                return "text/javascript";
+            case "css":
+                return "text/css";
+            case "svg":
+                return "image/svg+xml";
+            case "json":
+                return "application/json";
+            default:
+                break;
+        }
+        String m = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+        return m == null ? "application/octet-stream" : m;
+    }
+
+    private static byte[] readAll(InputStream in) throws IOException {
+        try (InputStream s = in) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = s.read(buf)) > 0) out.write(buf, 0, n);
+            return out.toByteArray();
+        }
+    }
+
+    /** A file:// request: the APK's assets, or the app's files when file
+     *  access is allowed. */
+    void serveResource(JSONObject e) {
+        String path = e.optString("path");
+        int status = 200;
+        byte[] body = new byte[0];
+        String mime = mimeOf(path);
+        try {
+            if (path.startsWith("/android_asset/")) {
+                body = readAll(mContext.getAssets().open(path.substring("/android_asset/".length())));
+            } else if (path.startsWith("/android_res/")) {
+                status = 404;
+            } else if (mSettings.getAllowFileAccess()) {
+                body = readAll(new FileInputStream(path));
+            } else {
+                status = 404;
+            }
+        } catch (IOException | RuntimeException x) {
+            status = 404;
+        }
+        if (status != 200) {
+            body = new byte[0];
+            mime = "text/plain";
+        }
+        JSONObject c = HostBridge.op("resource");
+        put(c, "token", e.optLong("token"));
+        put(c, "status", status);
+        put(c, "mime", mime);
+        HostBridge.send(c, body);
+    }
+
+    private static Object convert(Object v, Class<?> t) {
+        boolean nul = v == null || v == JSONObject.NULL;
+        if (t == String.class) {
+            return nul ? null : String.valueOf(v);
+        }
+        if (t == boolean.class || t == Boolean.class) {
+            return !nul && v instanceof Boolean && (Boolean) v;
+        }
+        Number n = v instanceof Number ? (Number) v : null;
+        if (n == null && v instanceof String) {
+            try {
+                n = Double.valueOf((String) v);
+            } catch (NumberFormatException x) {
+                n = null;
+            }
+        }
+        if (n == null) n = 0;
+        if (t == int.class || t == Integer.class) return n.intValue();
+        if (t == long.class || t == Long.class) return n.longValue();
+        if (t == double.class || t == Double.class) return n.doubleValue();
+        if (t == float.class || t == Float.class) return n.floatValue();
+        if (t == short.class || t == Short.class) return n.shortValue();
+        if (t == byte.class || t == Byte.class) return n.byteValue();
+        if (t == char.class || t == Character.class) return (char) n.intValue();
+        return nul ? null : v;
+    }
+
+    /** A JavaScript interface call; the page waits for the answer. */
+    void callInterface(JSONObject e) {
+        JSONObject result = new JSONObject();
+        try {
+            if ("__andruna".equals(e.optString("object"))) {
+                internalCall(e);
+                return;
+            }
+            Object obj = mInterfaces.get(e.optString("object"));
+            JSONArray args = new JSONArray(e.optString("args", "[]"));
+            Method target = null;
+            if (obj != null) {
+                for (Method m : obj.getClass().getMethods()) {
+                    if (!m.getName().equals(e.optString("method"))) continue;
+                    if (m.getDeclaringClass() == Object.class) continue;
+                    if (mRequireAnnotation && !m.isAnnotationPresent(JavascriptInterface.class)) {
+                        continue;
+                    }
+                    if (m.getParameterCount() == args.length()) {
+                        target = m;
+                        break;
+                    }
+                }
+            }
+            if (target == null) {
+                put(result, "error", "Method not found");
+            } else {
+                Class<?>[] types = target.getParameterTypes();
+                Object[] values = new Object[types.length];
+                for (int i = 0; i < types.length; i++) {
+                    values[i] = convert(args.opt(i), types[i]);
+                }
+                Object r = target.invoke(obj, values);
+                if (target.getReturnType() != void.class) {
+                    if (r == null) {
+                        put(result, "value", JSONObject.NULL);
+                    } else if (r instanceof String || r instanceof Number || r instanceof Boolean) {
+                        put(result, "value", r);
+                    } else if (r instanceof Character) {
+                        put(result, "value", r.toString());
+                    } else {
+                        // Objects returned to the page are not injected.
+                        put(result, "value", JSONObject.NULL);
+                    }
+                }
+            }
+        } catch (InvocationTargetException x) {
+            Log.e(TAG, "JavaScript interface method threw", x.getCause());
+            result = new JSONObject();
+            put(result, "error", "Java exception was raised during method invocation");
+        } catch (JSONException | IllegalAccessException | RuntimeException x) {
+            result = new JSONObject();
+            put(result, "error", String.valueOf(x));
+        }
+        JSONObject c = HostBridge.op("jsReply");
+        put(c, "token", e.optLong("token"));
+        put(c, "result", result.toString());
+        HostBridge.send(c, null);
+    }
+
+    // --- new windows, the back key, the file chooser -----------------------------------
+
+    /** window.open with multiple windows: the app's onCreateWindow gives a
+     *  WebView (through WebViewTransport) or declines. */
+    private void createWindow(long token, boolean gesture) {
+        boolean handled = false;
+        if (mChrome != null) {
+            final WebView.WebViewTransport transport = mWebView.new WebViewTransport();
+            Handler h = new Handler(android.os.Looper.getMainLooper(), m -> {
+                answerNewWindow(token, transport.getWebView());
+                return true;
+            });
+            handled = mChrome.onCreateWindow(mWebView, false, gesture,
+                    Message.obtain(h, 0, transport));
+        }
+        if (!handled) answerNewWindow(token, null);
+    }
+
+    private void answerNewWindow(long token, WebView child) {
+        JSONObject c = HostBridge.op("newWindow");
+        put(c, "token", token);
+        if (child != null && child.getWebViewProvider() instanceof WebViewImpl) {
+            put(c, "view", ((WebViewImpl) child.getWebViewProvider()).mId);
+        }
+        HostBridge.send(c, null);
+    }
+
+    /** Alt+Left in the WebView's own window: Android's back key, through
+     *  the window's input pipeline as the task window sends it. */
+    private void backKey() {
+        android.view.ViewRootImpl root = mWebView.getViewRootImpl();
+        if (root == null) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+            root.dispatchInputEvent(new KeyEvent(now, now, action, KeyEvent.KEYCODE_BACK, 0, 0,
+                    android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+                    KeyEvent.FLAG_FROM_SYSTEM | KeyEvent.FLAG_VIRTUAL_HARD_KEY,
+                    android.view.InputDevice.SOURCE_KEYBOARD));
+        }
+    }
+
+    private static final class ChooserParams extends WebChromeClient.FileChooserParams {
+        private final String[] mAccept;
+        private final boolean mMultiple;
+        private final boolean mCapture;
+
+        ChooserParams(String accept, boolean multiple, boolean capture) {
+            List<String> a = new ArrayList<>();
+            for (String s : accept.split(",")) {
+                if (!s.trim().isEmpty()) a.add(s.trim());
+            }
+            mAccept = a.toArray(new String[0]);
+            mMultiple = multiple;
+            mCapture = capture;
+        }
+
+        @Override
+        public int getMode() {
+            return mMultiple ? MODE_OPEN_MULTIPLE : MODE_OPEN;
+        }
+
+        @Override
+        public String[] getAcceptTypes() {
+            return mAccept.length == 0 ? new String[] {""} : mAccept.clone();
+        }
+
+        @Override
+        public boolean isCaptureEnabled() {
+            return mCapture;
+        }
+
+        @Override
+        public CharSequence getTitle() {
+            return null;
+        }
+
+        @Override
+        public String getFilenameHint() {
+            return null;
+        }
+
+        @Override
+        public Intent createIntent() {
+            Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            String type = mAccept.length == 1 && mAccept[0].contains("/") ? mAccept[0] : "*/*";
+            i.setType(type);
+            if (mMultiple) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            return i;
+        }
+    }
+
+    /** Calls of the provider's own page scripts (object __andruna). */
+    private void internalCall(JSONObject e) {
+        long token = e.optLong("token");
+        if (!"chooseFile".equals(e.optString("method"))) {
+            replyJs(token, "{\"error\":\"unknown\"}");
+            return;
+        }
+        JSONArray args;
+        try {
+            args = new JSONArray(e.optString("args", "[]"));
+        } catch (JSONException x) {
+            args = new JSONArray();
+        }
+        ChooserParams params = new ChooserParams(args.optString(0, ""), args.optBoolean(1),
+                args.optString(2, "").length() > 0);
+        HostBridge.main().post(() -> {
+            boolean shown = false;
+            if (mChrome != null && !mDestroyed) {
+                shown = mChrome.onShowFileChooser(mWebView,
+                        uris -> HostBridge.javaBridge().post(() -> replyFiles(token, uris)),
+                        params);
+            }
+            if (!shown) replyFiles(token, null);
+        });
+    }
+
+    private void replyJs(long token, String result) {
+        JSONObject c = HostBridge.op("jsReply");
+        put(c, "token", token);
+        put(c, "result", result);
+        HostBridge.send(c, null);
+    }
+
+    /** The chosen files' names, types and bytes for the page. */
+    private void replyFiles(long token, Uri[] uris) {
+        JSONArray files = new JSONArray();
+        if (uris != null) {
+            for (Uri u : uris) {
+                if (u == null) continue;
+                try {
+                    String name = u.getLastPathSegment();
+                    if ("content".equals(u.getScheme())) {
+                        try (android.database.Cursor cur = mContext.getContentResolver().query(u,
+                                new String[] {android.provider.OpenableColumns.DISPLAY_NAME},
+                                null, null, null)) {
+                            if (cur != null && cur.moveToFirst() && !cur.isNull(0)) {
+                                name = cur.getString(0);
+                            }
+                        }
+                    }
+                    String mime = mContext.getContentResolver().getType(u);
+                    if (mime == null) mime = mimeOf(name == null ? "" : name);
+                    byte[] data = readAll(mContext.getContentResolver().openInputStream(u));
+                    JSONObject f = new JSONObject();
+                    put(f, "name", name == null ? "file" : name);
+                    put(f, "mime", mime);
+                    put(f, "data", android.util.Base64.encodeToString(data,
+                            android.util.Base64.NO_WRAP));
+                    files.put(f);
+                } catch (IOException | RuntimeException x) {
+                    Log.w(TAG, "chosen file not readable: " + u, x);
+                }
+            }
+        }
+        JSONObject r = new JSONObject();
+        put(r, "value", files);
+        replyJs(token, r.toString());
+    }
+}

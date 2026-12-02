@@ -147,9 +147,17 @@ builds, loaded by other agents' builds.
   `libandruna_view.so`. The window test checks a CPU-drawn window
   (`window_software.apk`), a lockCanvas `SurfaceView` with a software
   layer (`window_surfaces.apk`) and a `GLSurfaceView` (`window_gl.apk`).
-  Transaction callbacks are still not called.
-- `TextureView`: `android.graphics.SurfaceTexture`'s natives are not built
-  (see quality-debt.md); `window_texture.apk` is built but not tested.
+- ~~`TextureView` and transaction callbacks~~: done on `p3-textureview`.
+  `android.graphics.SurfaceTexture`'s and `android.view.TextureView`'s
+  natives are built into `libandruna_view.so`; `Surface(SurfaceTexture)`
+  is a libgui `Surface` on the SurfaceTexture's queue (EGL draws into it
+  through andruna-gles' queue surfaces, ADR 0072; lockCanvas locks its
+  gralloc buffers), and HWUI's texture layer shows the frames. Commit
+  listeners and window infos listeners of transactions are called when
+  the transaction is applied. `window_texture.apk` (a TextureView drawn
+  with lockCanvas, one cleared through EGL14) and the commit listener (the
+  software layer strip of SurfacesActivity gets its color from it) are in
+  the window test.
 - More than one window per task (dialogs, popups): only the first window
   shown gets the task window's surface; the others lay out without one
   (logged) until the compositor gives them surfaces of their own.

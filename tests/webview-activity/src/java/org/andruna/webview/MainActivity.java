@@ -1,0 +1,281 @@
+package org.andruna.webview;
+
+import android.app.Activity;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Message;
+import android.util.Log;
+import android.view.Gravity;
+import android.webkit.ConsoleMessage;
+import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+
+/**
+ * A header and a WebView below it. The WebView loads a page from the
+ * APK's assets that calls a JavaScript interface, logs to the console and
+ * styles itself from an asset; then the activity walks through
+ * evaluateJavascript, a link the page follows (shouldOverrideUrlLoading),
+ * back, loadDataWithBaseURL and cookies. Every callback is reported at
+ * warning level ("webview: ..."), which sysd logs; the WebView test
+ * (crates/andruna-sysd/tests/webview_activity.rs) reads the reports.
+ */
+public class MainActivity extends Activity {
+    /** The header's color; the page's background is in style.css. */
+    static final int HEADER = 0xFF00897B;
+
+    private WebView mWeb;
+    private WebView mChild;
+    private LinearLayout mRoot;
+    private int mFinished;
+    /** Set when the back key went back from the data page. */
+    private boolean mBackKey;
+
+    static void report(String s) {
+        Log.w("WebViewTest", "webview: " + s);
+    }
+
+    /** The page's interface object ("Android"). */
+    public static final class Bridge {
+        @JavascriptInterface
+        public String greet(String who, int times) {
+            report("js-call greet " + who + " " + times + " on " + Thread.currentThread().getName());
+            return "Hello " + who + " x" + times;
+        }
+
+        @JavascriptInterface
+        public void done(String what) {
+            report("js-done " + what);
+        }
+
+        /** Not annotated: invisible to the page. */
+        public String hidden() {
+            return "hidden";
+        }
+    }
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        LinearLayout root = new LinearLayout(this);
+        mRoot = root;
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setFitsSystemWindows(true);
+        TextView header = new TextView(this);
+        header.setText("WebView test");
+        header.setTextColor(Color.WHITE);
+        header.setTextSize(20);
+        header.setGravity(Gravity.CENTER);
+        header.setBackgroundColor(HEADER);
+        int h = (int) (64 * getResources().getDisplayMetrics().density);
+        root.addView(header, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, h));
+        mWeb = new WebView(this);
+        root.addView(mWeb, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        setContentView(root);
+
+        mWeb.getSettings().setJavaScriptEnabled(true);
+        mWeb.getSettings().setDomStorageEnabled(true);
+        mWeb.getSettings().setSupportMultipleWindows(true);
+        mWeb.getSettings().setJavaScriptCanOpenWindowsAutomatically(true);
+        mWeb.setDownloadListener((url, ua, disposition, mime, length) ->
+                report("download " + url + " " + mime));
+        mWeb.addJavascriptInterface(new Bridge(), "Android");
+        report("user-agent " + mWeb.getSettings().getUserAgentString());
+        mWeb.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage m) {
+                report("console " + m.messageLevel() + " " + m.message() + " @" + m.lineNumber());
+                return true;
+            }
+
+            @Override
+            public void onReceivedTitle(WebView view, String title) {
+                report("title " + title);
+            }
+
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                    FileChooserParams params) {
+                report("chooser " + String.join(",", params.getAcceptTypes()) + " mode "
+                        + params.getMode());
+                File f = new File(getFilesDir(), "pick.txt");
+                try (FileOutputStream out = new FileOutputStream(f)) {
+                    out.write("picked text".getBytes(StandardCharsets.UTF_8));
+                } catch (IOException e) {
+                    report("chooser write failed " + e);
+                }
+                callback.onReceiveValue(new Uri[] {Uri.fromFile(f)});
+                return true;
+            }
+
+            @Override
+            public boolean onCreateWindow(WebView view, boolean dialog, boolean gesture,
+                    Message result) {
+                report("create-window gesture=" + gesture);
+                mChild = new WebView(MainActivity.this);
+                mChild.getSettings().setJavaScriptEnabled(true);
+                mChild.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public void onPageFinished(WebView v, String url) {
+                        report("child finished " + url + " title=" + v.getTitle());
+                        mWeb.evaluateJavascript("window.popup.close(); 1", null);
+                    }
+                });
+                mChild.setWebChromeClient(new WebChromeClient() {
+                    @Override
+                    public void onCloseWindow(WebView window) {
+                        report("close-window " + (window == mChild));
+                        mRoot.removeView(mChild);
+                        mChild.destroy();
+                        mChild = null;
+                        showDialog();
+                    }
+                });
+                mRoot.addView(mChild, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, 200));
+                ((WebView.WebViewTransport) result.obj).setWebView(mChild);
+                result.sendToTarget();
+                return true;
+            }
+        });
+        mWeb.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+                report("started " + url);
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                report("finished " + url + " title=" + view.getTitle());
+                next(url);
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                report("override " + request.getUrl());
+                return false;
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request,
+                    WebResourceError error) {
+                report("error " + error.getErrorCode() + " " + request.getUrl());
+            }
+        });
+        mWeb.loadUrl("file:///android_asset/index.html");
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
+        }
+    }
+
+    private void next(String url) {
+        mFinished++;
+        if (url.equals("file:///android_asset/index.html") && mFinished == 1) {
+            mWeb.evaluateJavascript(
+                    "document.getElementById('greeting').textContent + '|' + "
+                            + "getComputedStyle(document.body).backgroundColor + '|' + "
+                            + "typeof Android.hidden",
+                    v -> {
+                        report("eval " + v);
+                        // A link the page follows.
+                        mWeb.evaluateJavascript("document.getElementById('next').click()", null);
+                    });
+        } else if (url.equals("file:///android_asset/second.html")) {
+            report("can-go-back " + mWeb.canGoBack());
+            mWeb.goBack();
+        } else if (url.equals("file:///android_asset/index.html") && mBackKey) {
+            mBackKey = false;
+            report("back-key-done");
+            mWeb.loadUrl("file:///android_asset/features.html");
+        } else if (url.equals("file:///android_asset/features.html")) {
+            // A file input, a download link, a popup.
+            mWeb.evaluateJavascript("document.getElementById('file').click(); 1", v ->
+                    mWeb.evaluateJavascript("document.getElementById('dl').click(); 1", w ->
+                            mWeb.evaluateJavascript("window.popup = window.open('popup.html'); 1",
+                                    null)));
+        } else if (url.equals("file:///android_asset/index.html")) {
+            report("back-done");
+            mWeb.loadDataWithBaseURL("file:///android_asset/",
+                    "<html><head><title>Data page</title><link rel=stylesheet href=style.css>"
+                            + "</head><body><p id=greeting>data</p>"
+                            + "<input id=field oninput=\"Android.done('typed ' + this.value); "
+                            + "var p = document.getElementById('mirror'); "
+                            + "p.textContent = this.value.replace(/[A-Za-z]/g, ''); "
+                            + "if (p.textContent) Android.done('rtl ' + p.matches(':dir(rtl)') + ' ' "
+                            + "+ getComputedStyle(p).direction)\">"
+                            + "<p id=mirror dir=auto></p>"
+                            + "</body></html>",
+                    "text/html", "utf-8", null);
+        } else if (url.equals("file:///android_asset/")) {
+            CookieManager cm = CookieManager.getInstance();
+            cm.setCookie("https://example.invalid/", "flavor=mint", ok -> {
+                report("cookie-set " + ok);
+                report("cookie " + cm.getCookie("https://example.invalid/page"));
+                report("all-done");
+                // Keys typed into the page go to its focused field.
+                mWeb.evaluateJavascript("var f = document.getElementById('field'); f.focus(); "
+                        + "var r = f.getBoundingClientRect(); "
+                        + "document.activeElement.id + ' ' + Math.round((r.left + r.width / 2) "
+                        + "* devicePixelRatio) + ' ' + Math.round((r.top + r.height / 2) "
+                        + "* devicePixelRatio)", v -> {
+                            report("focused " + v);
+                            // Android's focus too: keys of the task window reach the page.
+                            report("android-focus " + mWeb.requestFocus());
+                        });
+            });
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focus) {
+        report("window-focus " + (focus ? 1 : 0));
+    }
+
+    /** A dialog over the WebView: its surface is drawn above the main
+     *  window's, so the WebView's window is cut where the dialog is. */
+    private void showDialog() {
+        android.app.AlertDialog d = new android.app.AlertDialog.Builder(this)
+                .setTitle("Over the WebView")
+                .setMessage("A dialog drawn above the page.")
+                .create();
+        d.setOnShowListener(x -> report("dialog shown"));
+        d.setOnDismissListener(x -> report("dialog dismissed"));
+        d.show();
+    }
+
+    /** The back key: back in the WebView's history (as browsers do). */
+    private void back() {
+        report("back-key " + mWeb.canGoBack());
+        if (mWeb.canGoBack()) {
+            mBackKey = true;
+            mWeb.goBack();
+        } else {
+            finish();
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        back();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (mWeb != null) mWeb.destroy();
+        super.onDestroy();
+    }
+}

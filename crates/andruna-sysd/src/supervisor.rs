@@ -340,6 +340,18 @@ impl Supervisor {
         self.host_pid(framework::SYSTEM_PACKAGE).map(|_| s)
     }
 
+    /// Tells the system server, when it runs, to forget `package`'s
+    /// notifications, alarms, jobs, shortcuts, pending intents and
+    /// receivers: its data was cleared, or it was uninstalled (`removed`).
+    /// Without a system server there is nothing to forget.
+    pub fn reset_package_in_framework(&self, package: &str, removed: bool) {
+        if let Some(s) = self.system_server()
+            && let Err(e) = s.reset_package(package, removed)
+        {
+            warn!("package_reset_failed", package = package, error = e);
+        }
+    }
+
     /// Waits until an activity of `package` resumed after its last start.
     pub fn wait_resumed(&self, package: &str, timeout: Duration) -> Result<Resumed, String> {
         self.system_server()
@@ -1156,6 +1168,8 @@ impl Supervisor {
             on_missing: self.missing_sink(),
             window: task.as_ref(),
             framework: fw,
+            label: presentation.label.as_deref(),
+            icon: presentation.icon.as_deref(),
         };
         // Counted before the process exists, so its exit (which may come
         // at any time) is never counted first.

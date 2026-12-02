@@ -303,12 +303,20 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         cancelWhere(j -> j.uid == uid && Objects.equals(j.namespace, namespace));
     }
 
-    private void cancelWhere(java.util.function.Predicate<Job> which) {
+    /** {@code package-reset}: the package's jobs are cancelled. */
+    public java.util.Map<String, Integer> forgetPackage(String packageName) {
+        return java.util.Map.of("jobs", cancelWhere(j -> j.packageName.equals(packageName)));
+    }
+
+    /** Cancels the jobs that match; their number. */
+    private int cancelWhere(java.util.function.Predicate<Job> which) {
         List<Running> stop = new ArrayList<>();
+        int n = 0;
         synchronized (this) {
             for (Job j : new ArrayList<>(mJobs)) {
                 if (which.test(j)) {
                     mJobs.remove(j);
+                    n++;
                     if (j.running != null) {
                         stop.add(j.running);
                     }
@@ -318,6 +326,7 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         for (Running r : stop) {
             mHandler.post(() -> stop(r, JobParameters.STOP_REASON_CANCELLED_BY_APP));
         }
+        return n;
     }
 
     @Override
