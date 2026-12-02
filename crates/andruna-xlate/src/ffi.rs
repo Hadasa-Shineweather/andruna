@@ -23,6 +23,7 @@ pub struct XlCallbacks {
     pub icache_invalidate: unsafe extern "C" fn(*mut c_void, u64),
     pub counter: unsafe extern "C" fn(*mut c_void) -> u64,
     pub block_translated: unsafe extern "C" fn(*mut c_void, u64),
+    pub host_call: unsafe extern "C" fn(*mut c_void, u64) -> bool,
 }
 
 #[repr(C)]
@@ -116,6 +117,7 @@ unsafe extern "C" {
     );
     pub fn xl_jit_get_reg(j: *mut c_void, i: u32) -> u64;
     pub fn xl_jit_set_reg(j: *mut c_void, i: u32, v: u64);
+    pub fn xl_jit_dump_all(j: *mut c_void);
     pub fn xl_jit_precompile(j: *mut c_void, pc: u64);
     pub fn xl_jit_code_range(j: *mut c_void, start: *mut u64, size: *mut u64);
     pub fn xl_jit_get_pc(j: *mut c_void) -> u64;

@@ -308,9 +308,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   beyond the app's own use. (docs/plan/phase4/memory.md)
 - **App start** - 1.4 to 3 s to onResume or first frame in development
   runs; no optimisation done yet.
-- **arm64 translation speed** - JIT only (dynarmic): about 6x native x64
+- **arm64 translation speed** - JIT only (dynarmic): about 3.8x native x64
   time on the compute benchmark (hash 2x, insertion sort 5x, Mandelbrot
-  10x); a JNI call into arm64 code costs about 300 ns, a callback whose
+  4x), a host (libc) call about 74 ns; a JNI call into arm64 code costs
+  about 240 ns, a callback whose
   address is not a known function start an exception dispatch (2.7 us).
   Blocks are translated ahead from the cache in the background, but the
   translation is redone each run (dynarmic's code cannot be saved).
@@ -348,9 +349,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   is compiled by the test itself with llvm-mingw's clang against the farm's
   x64 and arm64 sysroots. Proper: a farm stage that builds both and a CI
   job that runs the test. (p5-arm64-xlate)
-- **JIT library rebuilds** - any change to `cpp/xlate_jit.cpp` changes the
-  cache key and rebuilds all of dynarmic (several minutes at -j2). Proper:
-  key dynarmic and the C interface separately. (ADR 0119)
 
 - **Timing test tolerance** - `display_events` uses the slow-adapter bound
   on CI runners. Proper: a hardware runner for timing tests.

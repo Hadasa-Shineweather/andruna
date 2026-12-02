@@ -20,4 +20,4 @@ runs:
       uses: actions/cache@v4
       with:
         path: out/xlate
-        key: xlate-jit-${{ hashFiles('crates/andruna-xlate/build.rs', 'crates/andruna-xlate/dynarmic/**', 'crates/andruna-xlate/cpp/**', 'xtask/src/toolchain.rs') }}
+        key: xlate-jit-${{ hashFiles('crates/andruna-xlate/build.rs', 'crates/andruna-xlate/dynarmic/**', 'crates/andruna-xlate/cpp/CMakeLists.txt', 'xtask/src/toolchain.rs') }}

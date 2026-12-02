@@ -129,6 +129,12 @@ static double now(void) {
     return ts.tv_sec + ts.tv_nsec * 1e-9;
 }
 
+static double cpu_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     if (argc < 2) {
@@ -163,10 +169,11 @@ int main(int argc, char** argv) {
         bench(1, parts);
         double c2 = now();
         printf("warmup first=%.6f second=%.6f\n", c1 - c0, c2 - c1);
-        double t0 = now();
+        double t0 = now(), u0 = cpu_now();
         long r = bench(rounds, parts);
-        double t1 = now();
-        printf("bench result=%ld seconds=%.6f\n", r, t1 - t0);
+        double t1 = now(), u1 = cpu_now();
+        /* cpu= is the thread's CPU time: steadier on a loaded machine. */
+        printf("bench result=%ld cpu=%.6f seconds=%.6f\n", r, u1 - u0, t1 - t0);
         return 0;
     }
     static const char* plain[] = {"xlt_qsort", "xlt_printf", "xlt_varargs", "xlt_math", "xlt_neon",

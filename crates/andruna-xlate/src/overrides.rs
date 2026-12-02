@@ -119,6 +119,7 @@ static TABLE: RwLock<Option<Table>> = RwLock::new(None);
 
 /// Rebuilds the table from the host symbols the loader resolved.
 pub fn rebuild() {
+    registry::HOST_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
     if let Some(a) = registry::host_symbol("dladdr") {
         DLADDR.store(a, std::sync::atomic::Ordering::Relaxed);
     }
@@ -131,7 +132,7 @@ pub fn rebuild() {
     *TABLE.write().unwrap_or_else(|e| e.into_inner()) = Some(t);
 }
 
-fn lookup(f: u64) -> Option<(Handler, &'static str)> {
+pub fn lookup(f: u64) -> Option<(Handler, &'static str)> {
     TABLE
         .read()
         .unwrap_or_else(|e| e.into_inner())
@@ -306,14 +307,10 @@ thread_local! {
 }
 
 /// Runs the override for host address `f`, recording its name.
-pub fn run(cpu: &mut Cpu, f: u64, c: &XlCallRegs) -> bool {
-    let Some((h, name)) = lookup(f) else {
-        return false;
-    };
+pub fn run_handler(cpu: &mut Cpu, h: Handler, name: &'static str, c: &XlCallRegs) {
     let prev = CURRENT.with(|n| n.replace(Some(name)));
     h(cpu, c);
     CURRENT.with(|n| n.set(prev));
-    true
 }
 
 fn stat_at1(cpu: &mut Cpu, c: &XlCallRegs) {

@@ -72,6 +72,7 @@ impl JitParts {
             icache_invalidate: cb_icache,
             counter: cb_counter,
             block_translated: cb_block_translated,
+            host_call: cb_host_call,
         };
         let cfg = ffi::XlConfig {
             processor_id: slot as u64,
@@ -110,6 +111,12 @@ pub struct Cpu {
     stack_alloc: u64,
     stack_top: u64,
     pub(crate) depth: u32,
+    /// Host calls in progress inside the JIT (`cb_host_call`): the JIT is
+    /// running, so a guest call made meanwhile uses another JIT.
+    inline_depth: u32,
+    /// JITs of such nested guest calls: the parked outer ones, and spares.
+    parked: Vec<JitParts>,
+    spares: Vec<JitParts>,
     /// The guest frame of the host call in progress (setjmp needs the
     /// caller's callee-saved registers).
     pub(crate) last_event: XlEvent,
@@ -166,6 +173,7 @@ pub fn current() -> &'static mut Cpu {
 impl Cpu {
     fn new() -> Box<Cpu> {
         let parts = crate::warm::take().unwrap_or_else(JitParts::new);
+        crate::profile::thread_started();
         let size = stack_size();
         let total = size + GUARD;
         // SAFETY: a fresh private mapping, freed in Drop.
@@ -189,6 +197,9 @@ impl Cpu {
             stack_alloc: base as u64,
             stack_top: base as u64 + total - STACK_TOP_PAD,
             depth: 0,
+            inline_depth: 0,
+            parked: Vec::new(),
+            spares: Vec::new(),
             last_event: XlEvent::default(),
         })
     }
@@ -272,13 +283,22 @@ impl Cpu {
             // No guest state is live: a warmer JIT may take over.
             crate::warm::refresh(&mut self.parts);
         }
-        let saved = (self.depth > 0).then(|| self.state());
+        // Below the interrupted guest frame (no red zone in AAPCS64, but
+        // signal frames may sit there).
+        let below = (self.depth > 0).then(|| self.reg(31).saturating_sub(128));
+        // Called from a host function the JIT is running (cb_host_call):
+        // that JIT cannot run again until it returns, so this call runs in
+        // another one.
+        let nested = self.inline_depth > 0;
+        if nested {
+            let spare = self.spares.pop().unwrap_or_else(JitParts::new);
+            self.parked.push(core::mem::replace(&mut self.parts, spare));
+        }
+        let saved = (self.depth > 0 && !nested).then(|| self.state());
         let mut st = saved.unwrap_or_default();
-        let mut sp = match (top, &saved) {
+        let mut sp = match (top, below) {
             (Some(t), _) => t,
-            // Below the interrupted guest frame (no red zone in AAPCS64,
-            // but signal frames may sit there).
-            (None, Some(s)) => s.sp.saturating_sub(128),
+            (None, Some(b)) => b,
             (None, None) => self.stack_top,
         };
         sp -= (stack.len() as u64 * 8 + 15) & !15;
@@ -319,6 +339,11 @@ impl Cpu {
         if let Some(s) = saved {
             self.set_state(&s);
         }
+        if nested {
+            let outer = self.parked.pop().expect("parked JIT");
+            let spare = core::mem::replace(&mut self.parts, outer);
+            self.spares.push(spare);
+        }
         ret
     }
 
@@ -328,6 +353,7 @@ impl Cpu {
             let mut ev = XlEvent::default();
             // SAFETY: a live JIT owned by this thread, not running.
             let r = unsafe { ffi::xl_jit_run(self.parts.jit, &mut ev) };
+            crate::profile::RUNS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             self.last_event = ev;
             if r & ffi::HALT_FAULT != 0 {
                 signal::guest_fault(self, ev.fault_addr, ev.fault_write == 1);
@@ -360,9 +386,19 @@ impl Cpu {
     /// x0-x5 to rdi..r9, x6, x7 and the guest's stack words to the stack,
     /// v0-v7 to xmm0-xmm7; results from rax, rdx, xmm0, xmm1.
     fn host_call(&mut self, f: u64) {
+        crate::profile::HOST_CALLS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         let c = self.call_regs();
-        if crate::overrides::run(self, f, &c) || crate::jni::run(self, f, &c) {
-            return;
+        match target(f, c.x[0]) {
+            Target::Override(h, name) => {
+                crate::overrides::run_handler(self, h, name, &c);
+                return;
+            }
+            Target::Jni(idx) => {
+                if crate::jni::run_index(self, f, idx, &c) {
+                    return;
+                }
+            }
+            Target::Plain => {}
         }
         let ret = self.call_host_with(f, &c);
         self.set_return(&ret, c.lr);
@@ -377,20 +413,34 @@ impl Cpu {
         // library holds it).
         let mut stubbed = *c;
         if !crate::overrides::keeps_addresses(f) {
-            for x in stubbed.x.iter_mut() {
-                if registry::is_function_start(*x) {
-                    *x = crate::stubs::entry_stub(*x);
+            with_functions(|starts| {
+                let (lo, hi) = match (starts.first(), starts.last()) {
+                    (Some(&lo), Some(&hi)) => (lo, hi),
+                    _ => return,
+                };
+                for x in stubbed.x.iter_mut() {
+                    if (lo..=hi).contains(x) && starts.binary_search(x).is_ok() {
+                        *x = crate::stubs::entry_stub(*x);
+                    }
                 }
-            }
+            });
         }
         let c = &stubbed;
         let mut words = [0u64; 2 + HOST_STACK_WORDS];
         words[0] = c.x[6];
         words[1] = c.x[7];
-        for (i, w) in words[2..].iter_mut().enumerate() {
-            let mut b = [0u8; 8];
-            if asm::load(c.sp + i as u64 * 8, &mut b) {
-                *w = u64::from_ne_bytes(b);
+        let need = HOST_STACK_WORDS as u64 * 8;
+        if c.sp >= self.stack_alloc + GUARD && c.sp + need <= self.stack_top + STACK_TOP_PAD {
+            // SAFETY: the words lie inside this thread's guest stack
+            // mapping (checked above), which stays mapped while it runs.
+            let src = unsafe { core::slice::from_raw_parts(c.sp as *const u64, HOST_STACK_WORDS) };
+            words[2..].copy_from_slice(src);
+        } else {
+            for (i, w) in words[2..].iter_mut().enumerate() {
+                let mut b = [0u8; 8];
+                if asm::load(c.sp + i as u64 * 8, &mut b) {
+                    *w = u64::from_ne_bytes(b);
+                }
             }
         }
         let mut xmm = [[0u64; 2]; 8];
@@ -416,6 +466,61 @@ impl Cpu {
             v1: hf.xmm1,
         }
     }
+}
+
+/// What a call to a host address runs.
+#[derive(Clone, Copy)]
+enum Target {
+    Override(crate::intrinsics::Handler, &'static str),
+    Jni(usize),
+    Plain,
+}
+
+thread_local! {
+    /// Per thread, so that host calls take no lock: (host generation,
+    /// targets by host address).
+    static TARGETS: core::cell::RefCell<(u64, std::collections::HashMap<u64, Target>)> =
+        core::cell::RefCell::new((u64::MAX, std::collections::HashMap::new()));
+    /// (function generation, entry points snapshot).
+    static FUNCTIONS: core::cell::RefCell<(u64, std::sync::Arc<Vec<u64>>)> =
+        core::cell::RefCell::new((u64::MAX, std::sync::Arc::new(Vec::new())));
+}
+
+/// The target of a call to host address `f` with first argument `x0`.
+fn target(f: u64, x0: u64) -> Target {
+    let generation = registry::HOST_GENERATION.load(core::sync::atomic::Ordering::Acquire);
+    let cached = TARGETS.with(|t| {
+        let mut t = t.borrow_mut();
+        if t.0 != generation {
+            t.0 = generation;
+            t.1.clear();
+        }
+        t.1.get(&f).copied()
+    });
+    if let Some(t) = cached {
+        return t;
+    }
+    let t = if let Some((h, name)) = crate::overrides::lookup(f) {
+        Target::Override(h, name)
+    } else if let Some(idx) = crate::jni::index(f, x0) {
+        Target::Jni(idx)
+    } else {
+        Target::Plain
+    };
+    TARGETS.with(|c| c.borrow_mut().1.insert(f, t));
+    t
+}
+
+/// Runs `f` with this thread's snapshot of the function entry points.
+fn with_functions<R>(f: impl FnOnce(&[u64]) -> R) -> R {
+    let generation = registry::FUNCTION_GENERATION.load(core::sync::atomic::Ordering::Acquire);
+    FUNCTIONS.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.0 != generation {
+            *s = (generation, registry::functions());
+        }
+        f(&s.1)
+    })
 }
 
 /// Calls host function `f` with System V integer arguments.
@@ -521,6 +626,33 @@ unsafe extern "C" fn cb_icache(_: *mut c_void, va: u64) {
         registry::invalidate_all(0, 0);
     } else {
         registry::invalidate_all(va & !63, 64);
+    }
+}
+
+/// A host call from inside the JIT (see `XlCallbacks::host_call`): plain
+/// host functions run here; intrinsics, overrides, JNI conversions and the
+/// return of an entry need the run loop.
+unsafe extern "C" fn cb_host_call(_: *mut c_void, pc: u64) -> bool {
+    let site = pc.wrapping_sub(4);
+    if site == intrinsics::return_address() || intrinsics::at(site).is_some() {
+        return false;
+    }
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let cpu = current();
+        let c = cpu.call_regs();
+        if !matches!(target(site, c.x[0]), Target::Plain) {
+            return false;
+        }
+        crate::profile::HOST_CALLS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        cpu.inline_depth += 1;
+        let ret = cpu.call_host_with(site, &c);
+        cpu.inline_depth -= 1;
+        cpu.set_return(&ret, c.lr);
+        true
+    }));
+    match r {
+        Ok(done) => done,
+        Err(_) => std::process::abort(),
     }
 }
 
