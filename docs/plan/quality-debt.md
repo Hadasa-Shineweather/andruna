@@ -43,7 +43,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   libvulkan, libsync and libamidi are not shipped; an app that needs one
   fails to load with "library not found". libOpenSLES.so loads but has no
   audio engine (slCreateEngine fails). Proper: libjnigraphics on libhwui
-  (hwui stage); libOpenSLES and libaaudio on WASAPI and libmediandk on
+  (hwui stage: AOSP's bitmap.cpp links against libhwui's ABitmap API as
+  is; collecting it means adding it to build_guest.py's HWUI_LIBRARIES,
+  which is in the sysroot stage's key and rebuilds every stage, so it waits
+  for the next change there); libOpenSLES and libaaudio on WASAPI and libmediandk on
   Media Foundation (phase 6). libstdc++.so needs libc++.so.1 (the guest
   link default); bionic's needs only libc. (p5-native-libs, ADR 0112,
   ADR 0113)
