@@ -2560,10 +2560,12 @@ mod imp {
             return Err(format!("a dialog that is not a picker: {:?}", d.body));
         }
         let ask = |host: &mut Client, req: &Request| {
-            host.request(req).map_err(|e| format!("sysd: {e}")).and_then(|r| match r {
-                Response::Error { message, .. } => Err(message),
-                _ => Ok(()),
-            })
+            host.request(req)
+                .map_err(|e| format!("sysd: {e}"))
+                .and_then(|r| match r {
+                    Response::Error { message, .. } => Err(message),
+                    _ => Ok(()),
+                })
         };
         ask(&mut host, &Request::DialogShown { id: d.id })?;
         ask(

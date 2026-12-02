@@ -23,6 +23,10 @@ pub enum Act {
     Swipe(f32, f32, f32, f32),
     /// Text as typed on a keyboard (into the focused field).
     Type(&'static str),
+    /// Answers the app's document picker with a picture the harness makes
+    /// (a black square and bar on white), as the manager does when the
+    /// user picks a file.
+    PickImage,
     /// A key: Windows virtual-key code and scan code.
     Key(u16, u16),
     /// Ctrl together with a key (virtual-key code, scan code).
@@ -117,9 +121,18 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
                 ExpectChanged,
             ],
         ),
-        // AnDraw draws only over an image the user picks (its start screen
-        // is "Pick image"), through the document picker, which the harness
-        // does not drive: no script.
+        "se.constructions.andraw" => (
+            "pick an image to trace and see it",
+            &[
+                // The image comes through the document picker, which the
+                // harness answers as the manager does.
+                Snapshot,
+                Tap(Text("Pick image")),
+                PickImage,
+                Wait(2500),
+                ExpectChanged,
+            ],
+        ),
         "org.catrobat.paintroid" => (
             "draw a stroke and see it",
             &[
@@ -222,6 +235,86 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
                 Expect(Text("Reset"), 1000),
             ],
         ),
+        "org.quicksc0p3r.simplecounter" => (
+            "create a counter",
+            &[
+                // A Compose app: no views in the dump, so places come from
+                // its pictures and the result is checked in them.
+                Snapshot,
+                TapAt(0.89, 0.95),
+                Wait(1500),
+                // The sheet's name field, then Create.
+                TapAt(0.5, 0.693),
+                Type("2026"),
+                Wait(500),
+                TapAt(0.86, 0.968),
+                Wait(2000),
+                ExpectChanged,
+            ],
+        ),
+        "org.secuso.privacyfriendlytodolist" => (
+            "add a task",
+            &[
+                TapIf(Id("id/btn_skip")),
+                Wait(2000),
+                Expect(Text("No tasks available"), 3000),
+                Tap(Id("id/fab_new_task")),
+                Tap(Id("id/et_task_name")),
+                Type("2026 12 02"),
+                Expect(Text("2026 12 02"), 3000),
+                Tap(Id("id/bt_process_task_ok")),
+                // The task is in the list.
+                ExpectGone(Id("id/bt_process_task_ok"), 3000),
+                ExpectGone(Text("No tasks available"), 3000),
+                Expect(Text("2026 12 02"), 3000),
+            ],
+        ),
+        "com.best.deskclock" => (
+            "start the stopwatch",
+            &[
+                // The first-launch page (its buttons below the fold) and a
+                // notice dialog.
+                Swipe(0.5, 0.8, 0.5, 0.2),
+                Wait(800),
+                TapIf(Text("Later")),
+                Wait(1500),
+                TapIf(Text("OK")),
+                Wait(1500),
+                Tap(Text("Stopwatch")),
+                Expect(Text("Start"), 3000),
+                Snapshot,
+                Tap(Text("Start")),
+                Expect(Text("Pause"), 3000),
+                Wait(1500),
+                // The time moved.
+                ExpectChanged,
+            ],
+        ),
+        "org.secuso.privacyfriendlynotes" => (
+            "write a text note",
+            &[
+                TapIf(Id("id/btn_skip")),
+                Wait(2000),
+                Tap(Id("id/fab")),
+                Tap(Text("New text")),
+                Tap(Id("id/etName")),
+                Type("2026"),
+                Tap(Id("id/etContent")),
+                Type("12 02"),
+                Expect(Text("12 02"), 3000),
+                Tap(Id("id/action_save")),
+                // The note is in the list below the editor.
+                Expect(Id("id/text_view_title"), 5000),
+                Expect(
+                    Text(
+                        "12 02
+
+",
+                    ),
+                    1000,
+                ),
+            ],
+        ),
         "com.rama.teyin" => (
             "open a folder",
             &[
@@ -240,11 +333,15 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
 mod tests {
     use super::*;
 
-    /// The apps of the first sweep, which have scripts (the wide sweep's
-    /// apps, ADR 0125, do not yet). AnDraw's task needs a picked image
-    /// (see above).
-    const SCRIPTED: [&str; 13] = [
+    /// The apps with scripts: the first sweep's and some of the wide
+    /// sweep's (ADR 0125).
+    const SCRIPTED: [&str; 18] = [
         "org.billthefarmer.diary",
+        "se.constructions.andraw",
+        "org.quicksc0p3r.simplecounter",
+        "org.secuso.privacyfriendlytodolist",
+        "com.best.deskclock",
+        "org.secuso.privacyfriendlynotes",
         "org.billthefarmer.editor",
         "com.omgodse.notally",
         "org.woheller69.arity",
