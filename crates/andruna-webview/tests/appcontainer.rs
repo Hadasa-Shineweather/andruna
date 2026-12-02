@@ -106,6 +106,7 @@ fn start(
         handle_env: None,
         current_dir: Some(&pkg.data()),
         suspended: false,
+        less_privileged: None,
     })
     .unwrap();
     drop(out_w);
