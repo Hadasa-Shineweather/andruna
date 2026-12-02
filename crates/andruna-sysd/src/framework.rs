@@ -12,6 +12,7 @@
 //! andruna-system 1                                    first line, protocol version
 //! display <width> <height> <dpi> <refresh Hz>         the PC's primary monitor
 //! network <none|local|internet> <metered|unmetered> <roaming|home> <wifi|ethernet|other|->
+//! power <ac|battery|unknown> <percent|-> <saver|normal>   the PC's power state (ADR 0123)
 //! package <name> <uid> <permission,...|->             a package and its granted permissions
 //! launch <seq> <package> <uid> <activity|->           before the app's process starts
 //! broker <handle>                                     the broker channel's end (ADR 0073, ADR 0089)
@@ -55,6 +56,7 @@
 //! @andruna failed <package> <reason...>               a launch could not be done
 //! @andruna missing <package> <name> <calls>           unimplemented service methods called
 //! @andruna drawn <package>                            a window of the package finished drawing
+//! @andruna awake <none|system|display>              the strongest wake lock apps hold (ADR 0123)
 //! @andruna input-channel <token> <package>            the package's window wants its InputChannel
 //! @andruna activity <package> <resizeable> <minW|-> <minH|-> <orientation> <sdk> <minAspect|-> <maxAspect|->
 //!                                                     the launched activity's window attributes
@@ -153,6 +155,8 @@ pub enum Reply {
     Drawn {
         package: String,
     },
+    /// The strongest wake lock apps hold (ADR 0123).
+    Awake(crate::power::Wake),
     /// A request about another window's surface (ADR 0108).
     Window(Request),
     InputChannel {
@@ -453,6 +457,7 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
         "drawn" => Reply::Drawn {
             package: w.next()?.to_string(),
         },
+        "awake" => Reply::Awake(crate::power::Wake::parse(w.next()?)?),
         "package-reset" => {
             let package = w.next()?.to_string();
             let dropped = w.collect::<Vec<_>>().join(" ");
@@ -797,6 +802,8 @@ pub struct SystemServer {
     on_toast: Mutex<Option<ToastHandler>>,
     /// Activity starts go here (the supervisor).
     on_start: Mutex<Option<StartHandler>>,
+    /// Keeps the PC awake for the apps' wake locks (ADR 0123).
+    awake: crate::power::Awake,
 }
 
 impl SystemServer {
@@ -811,6 +818,7 @@ impl SystemServer {
             on_notification: Mutex::new(None),
             on_toast: Mutex::new(None),
             on_start: Mutex::new(None),
+            awake: crate::power::Awake::start(),
         };
         s.send(&hello_line())?;
         let (w, h, dpi, hz) = crate::sys::primary_display().unwrap_or((1920, 1080, 96, 60));
@@ -825,6 +833,14 @@ impl SystemServer {
             transport = n.transport
         );
         s.send(&network_line(&n))?;
+        let p = crate::power::state();
+        crate::info!(
+            "power",
+            ac = format!("{:?}", p.ac),
+            battery = format!("{:?}", p.battery),
+            saver = p.saver
+        );
+        s.send(&crate::power::line(&p))?;
         Ok(s)
     }
 
@@ -930,6 +946,7 @@ impl SystemServer {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         match r {
             Reply::InputChannel { .. } | Reply::Window(_) => unreachable!("handled above"),
+            Reply::Awake(w) => self.awake.set(w),
             Reply::Views {
                 seq,
                 index,
@@ -1359,6 +1376,10 @@ impl SystemServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lines the system server gets at its start: andruna-system,
+    /// display, network, power.
+    const START_LINES: usize = 4;
     use std::sync::Arc;
 
     #[test]
@@ -1648,10 +1669,9 @@ mod tests {
             io::BufRead::read_line(reader, &mut line).unwrap();
             line
         };
-        // andruna-system, display, network.
-        next(&mut reader);
-        next(&mut reader);
-        next(&mut reader);
+        for _ in 0..START_LINES {
+            next(&mut reader);
+        }
         // Without a handler a request is answered as failed.
         s.on_line("@andruna input-channel 4 com.example.app");
         assert_eq!(next(&mut reader), "input-channel 4 -\n");
@@ -1792,8 +1812,7 @@ mod tests {
         .unwrap();
         let mut reader = io::BufReader::new(r);
         let mut line = String::new();
-        // andruna-system, display, network.
-        for _ in 0..3 {
+        for _ in 0..START_LINES {
             line.clear();
             io::BufRead::read_line(&mut reader, &mut line).unwrap();
         }
@@ -1836,7 +1855,7 @@ mod tests {
             .unwrap();
         let mut text = String::new();
         let mut reader = io::BufReader::new(r);
-        for _ in 0..4 {
+        for _ in 0..START_LINES + 1 {
             io::BufRead::read_line(&mut reader, &mut text).unwrap();
         }
         assert!(text.starts_with("andruna-system 1\ndisplay "), "{text}");

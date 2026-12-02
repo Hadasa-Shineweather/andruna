@@ -338,9 +338,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Absent device features** (ADR 0125) - `location` reports location
   off with no providers until Windows' location service is connected;
   `appwidget` has no widget host; `search` indexes no searchable
-  activities; `launcherapps` keeps change listeners but never calls them;
-  wake locks of `power` do not keep Windows from sleeping (ADR 0123
-  replaces the power and thermal services).
+  activities; `launcherapps` keeps change listeners but never calls them.
+  (`power` and `thermalservice` are ADR 0123's.)
 
 ## Tests and CI
 

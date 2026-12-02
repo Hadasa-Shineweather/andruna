@@ -43,6 +43,8 @@ public final class SystemServer {
         s.put(ContentService.NAME, new ContentService());
         s.put(StorageManagerService.NAME, new StorageManagerService(packages));
         s.put(ConnectivityService.NAME, new ConnectivityService(control));
+        s.put(PowerManagerService.NAME, new PowerManagerService(control));
+        s.put(ThermalService.NAME, new ThermalService());
         ShortcutService shortcuts = new ShortcutService(packages);
         control.addPackageListener(shortcuts::forgetPackage);
         s.put(ShortcutService.NAME, shortcuts);
@@ -52,8 +54,6 @@ public final class SystemServer {
         s.put(SearchManagerService.NAME, new SearchManagerService());
         s.put(WallpaperManagerService.NAME, new WallpaperManagerService());
         s.put(LauncherAppsService.NAME, new LauncherAppsService(control, packages));
-        s.put(PowerManagerService.NAME, new PowerManagerService());
-        s.put(ThermalManagerService.NAME, new ThermalManagerService());
         s.put(DeviceIdleControllerService.NAME, new DeviceIdleControllerService());
         s.put(DisplayManagerService.NAME, new DisplayManagerService(control));
         s.put(WindowManagerService.NAME, new WindowManagerService(display, control));

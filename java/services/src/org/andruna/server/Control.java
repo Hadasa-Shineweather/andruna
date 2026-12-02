@@ -73,6 +73,29 @@ public final class Control {
     public synchronized NetworkSpec network() {
         return mNetwork;
     }
+
+    /** The PC's power state (sysd's {@code power} line, ADR 0123). */
+    public static final class PowerSpec {
+        /** On AC power; false on battery or unknown. */
+        public final boolean ac;
+        /** Battery level in percent, -1 without a battery or unknown. */
+        public final int batteryPercent;
+        /** Windows' battery saver is on. */
+        public final boolean saver;
+
+        public PowerSpec(boolean ac, int batteryPercent, boolean saver) {
+            this.ac = ac;
+            this.batteryPercent = batteryPercent;
+            this.saver = saver;
+        }
+    }
+
+    private PowerSpec mPower;
+
+    /** The power state sysd reported, or null before its line. */
+    public synchronized PowerSpec power() {
+        return mPower;
+    }
     /** A launch sysd announced before it started the app's process. */
     public static final class Launch {
         public final long seq;
@@ -306,6 +329,13 @@ public final class Control {
                     }
                     mNetwork = new NetworkSpec(w[1], w[2].equals("metered"),
                             w[3].equals("roaming"), w[4]);
+                    return true;
+                case "power":
+                    if (w.length != 4) {
+                        return false;
+                    }
+                    mPower = new PowerSpec(w[1].equals("ac"),
+                            w[2].equals("-") ? -1 : Integer.parseInt(w[2]), w[3].equals("saver"));
                     return true;                case "package": {
                     if (w.length != 4) {
                         return false;

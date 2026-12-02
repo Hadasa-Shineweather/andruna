@@ -42,6 +42,7 @@ pub mod l10n;
 pub mod log;
 pub mod packages;
 pub mod pkg;
+pub mod power;
 pub mod protection;
 pub mod runtime;
 pub mod server;
