@@ -50,6 +50,7 @@ public final class SystemServer {
         s.put(ShortcutService.NAME, shortcuts);
         s.put(DevicePolicyManagerService.NAME, new DevicePolicyManagerService());
         s.put(AppWidgetService.NAME, new AppWidgetService());
+        s.put(MediaSessionService.NAME, new MediaSessionService(control));
         s.put(LocationManagerService.NAME, new LocationManagerService());
         s.put(SearchManagerService.NAME, new SearchManagerService());
         s.put(WallpaperManagerService.NAME, new WallpaperManagerService());
@@ -75,6 +76,7 @@ public final class SystemServer {
         s.put(JobSchedulerService.NAME, jobs);
         am.addProvider(new BrokerProvider(BrokerCodec.DOCUMENTS_AUTHORITY, control));
         am.addProvider(new BrokerProvider(BrokerCodec.CLIPBOARD_AUTHORITY, control));
+        am.addProvider(new MediaStoreProvider());
         s.put(ActivityManagerService.NAME, am);
         // Volume change broadcasts (ADR 0115).
         audio.setBroadcaster(am::sendSystemBroadcast);

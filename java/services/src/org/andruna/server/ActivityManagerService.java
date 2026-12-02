@@ -64,7 +64,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     private final Packages mPackages;
     private final ActivityTaskManagerService mAtm;
     private final SettingsProvider mSettings;
-    private final Map<String, BrokerProvider> mBrokerProviders = new HashMap<>();
+    private final Map<String, SystemProvider> mBrokerProviders = new HashMap<>();
     private final Coverage mCoverage;
     private final FileDescriptor mSharedMemoryFd;
     /** Bound applications by start sequence, until finishAttachApplication. */
@@ -143,7 +143,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     }
 
     /** Serves {@code p} for its authority. */
-    public void addProvider(BrokerProvider p) {
+    public void addProvider(SystemProvider p) {
         mBrokerProviders.put(p.authority(), p);
     }
 
@@ -551,7 +551,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         if (SettingsProvider.AUTHORITY.equals(name)) {
             return mSettings.holder();
         }
-        BrokerProvider p = mBrokerProviders.get(name);
+        SystemProvider p = mBrokerProviders.get(name);
         if (p != null) {
             return p.holder();
         }
