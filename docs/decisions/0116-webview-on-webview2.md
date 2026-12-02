@@ -1,0 +1,96 @@
+# 0116 - WebView on WebView2: the controller in the app process, its window in the task window
+
+**Status:** proposed, 2026-12-02
+
+## Context
+`android.webkit.WebView` is backed by WebView2 (spec 03, ADR 0002: the
+Evergreen runtime is on every Windows 11). Three questions decide the
+shape: where the WebView2 controller lives, how its pixels reach the task
+window that sysd's compositor draws with DirectComposition, and how the
+Java WebView API talks to it.
+
+Measured on this machine (`crates/andruna-webview/tests/appcontainer.rs`):
+
+- WebView2 runs inside a package's AppContainer (an unpackaged
+  AppContainer profile as sysd creates them): the environment, the
+  controller, navigation and script work; the runtime's files are readable
+  by `ALL APPLICATION PACKAGES`. The browser processes inherit the
+  container's capabilities: without `internetClient` a page fails with
+  `HOST_NAME_NOT_RESOLVED`, with it the same page loads.
+- An AppContainer process may not create a child window of a window of a
+  higher integrity level (`CreateWindowEx` fails with access denied), but
+  the higher-integrity process may make the contained process's top-level
+  window its child (`SetParent`); WebView2 then draws in it and
+  `PrintWindow` with full content shows the page inside the parent.
+- A DirectComposition visual cannot be shared with another process, so a
+  composition controller in the app process cannot put its visual into
+  sysd's tree; a controller in sysd would run every app's web content with
+  sysd's token (all files, all network), outside the app's sandbox.
+
+## Decision
+- **The controller lives in the app process**, in its AppContainer
+  (`crates/andruna-webview`, linked into andruna-app). One WebView2
+  environment per process; its user data folder is
+  `<package data>\webview2`, so each package has its own profile (cookies,
+  storage, cache), removed with the package's data. Network access follows
+  the app's `INTERNET` permission through the container's capabilities
+  (ADR 0100), with no WebView-specific rule.
+- **Windowed hosting, adopted by the compositor.** Each WebView is a
+  controller in a host window of its own, created by the app as a hidden
+  popup. The app asks the compositor over its window channel to adopt it
+  (`AdoptChild`, answered by `ChildAdopted`); the compositor checks that
+  the window is a top-level window of the app's process and that its
+  thread answers, then makes it a child of the task window
+  (`andruna_compositor::sys::win::adopt_child`). The app positions it at
+  the View's frame (its location in its window, its size and visible
+  part, as a window region). The task window's DirectComposition target is
+  no longer topmost, so child windows show above the composed content.
+  WebView2 then handles input, keyboard focus, IME, scrolling and drawing
+  in its own window, and a resize moves it with the View.
+- **Focus.** Keys typed into a WebView go to its window; the compositor
+  does not tell the app that its window lost focus when the focus moves to
+  a child of the task window, and takes the focus back when the user
+  clicks the task window's own content.
+- **The Java side** is `org.andruna.webkit` in
+  `/system/framework/andruna-webkit.jar` (`java/webkit`), a
+  `WebViewFactoryProvider`. `WebViewFactory.getProviderClass` loads it when
+  that jar exists (`patches/frameworks/base/0008`), with a class loader
+  whose library directory is `/system/lib64/andruna` (andruna-app mounts
+  the guest GLES library directory there). `android.software.webview` is
+  declared. The provider talks to the host through two natives of
+  `HostBridge` in `libandruna_webview.so`, built with andruna-gles's guest
+  stubs, which forward to host functions of andruna-webview: JSON commands
+  in, JSON events out (`crates/andruna-webview/src/proto.rs`).
+- **No thread waits for an app thread.** The WebView2 thread never waits
+  for Java: `shouldOverrideUrlLoading` is a cancelled navigation that the
+  app continues (`navigate`) when it does not override it; resources and
+  JavaScript interface calls are deferred WebView2 requests completed by
+  the app's answer. JavaScript interface calls are synchronous requests
+  from the page to a reserved origin, answered on the app's `JavaBridge`
+  thread, as Android runs them. App files: `file://` URLs load as
+  `https://file.andruna.invalid/<path>` and are served from the APK's
+  assets or, with `setAllowFileAccess`, the app's files; the app sees its
+  `file://` URLs in every callback.
+- The WebView2 SDK is used through `webview2-com` (MIT), which links
+  Microsoft's WebView2 loader from the WebView2 SDK (BSD-3-Clause,
+  `THIRD_PARTY_NOTICES`). The runtime itself is the system's.
+
+## Consequences
+- A page runs with exactly the app's rights: its container, its
+  capabilities, its profile. Other packages and sysd are not reachable
+  through it.
+- The app's WebView window and sysd's task window share an input queue
+  (cross-process parent and child): a WebView thread that stops pumping
+  messages can delay input of that task window. The host thread never
+  blocks on the app, and adoption is refused when the app's window does
+  not answer within a second; sysd's thread does not wait for app threads
+  otherwise.
+- A WebView is above all of its window's composed content: a dialog or
+  popup of the same task that overlaps it is drawn below it (quality
+  debt). Letterboxed windows (size compatibility scaling) place it without
+  the content offset and scale (quality debt).
+- Pages see an `https` origin for app files, so `file://` links written
+  in a page are blocked by WebView2; relative links work.
+- New dependency `webview2-com` (and `webview2-com-sys`,
+  `webview2-com-macros`, `thiserror`); the gles farm stage builds
+  `libandruna_webview.so`; framework.jar carries patch 0008.

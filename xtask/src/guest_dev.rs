@@ -1137,6 +1137,9 @@ fn services(arch: &str, verbose: bool) -> Result<bool> {
     walk(&wt.join("java/services/src"), &mut inputs)?;
     walk(&wt.join("java/services/tools"), &mut inputs)?;
     inputs.push(wt.join("java/services/build.py"));
+    // The WebView provider (ADR 0116), built the same way.
+    walk(&wt.join("java/webkit/src"), &mut inputs)?;
+    inputs.push(wt.join("java/webkit/build.py"));
     inputs.extend(
         fs::read_dir(wt.join("out/framework"))?
             .flatten()
@@ -1161,6 +1164,10 @@ fn services(arch: &str, verbose: bool) -> Result<bool> {
     if jar.is_file() && fs::read_to_string(&stamp).is_ok_and(|s| s.trim() == digest) {
         if root.join("framework").is_dir() {
             sync_file(&jar, &staged)?;
+            let webkit = wt.join("out/webkit/andruna-webkit.jar");
+            if webkit.is_file() {
+                sync_file(&webkit, &root.join("framework/andruna-webkit.jar"))?;
+            }
         }
         if verbose {
             println!(
@@ -1175,6 +1182,12 @@ fn services(arch: &str, verbose: bool) -> Result<bool> {
     seed_build_tools(&wt)?;
     let mut c = python();
     c.arg(wt.join("java/services/build.py")).current_dir(&wt);
+    if root.join("framework").is_dir() {
+        c.arg("--stage").arg(&root);
+    }
+    util::run(&mut c)?;
+    let mut c = python();
+    c.arg(wt.join("java/webkit/build.py")).current_dir(&wt);
     if root.join("framework").is_dir() {
         c.arg("--stage").arg(&root);
     }

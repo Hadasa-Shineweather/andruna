@@ -593,6 +593,57 @@ andruna-pkg dependencies (Rust crates)
 
   3. This notice may not be removed or altered from any source distribution.
 
+andruna-webview dependencies (WebView2, ADR 0116)
+  Linked into: andruna-app (through andruna-webview)
+
+  webview2-com 0.39.1, webview2-com-sys 0.39.1, webview2-com-macros 0.8.1
+  Source: https://crates.io/crates/webview2-com
+  License: MIT, with the MIT text given above for the windows crates
+  Copyright (c) Bill Avery.
+
+  thiserror 2.0.21, thiserror-impl 2.0.21 (build and compile time of
+  webview2-com-sys)
+  Source: https://crates.io/crates/thiserror
+  License: MIT OR Apache-2.0 (used under MIT), with the MIT text given
+  above for the windows crates
+  Copyright (c) David Tolnay.
+
+  WebView2 loader (WebView2LoaderStatic.lib of the WebView2 SDK, linked
+  statically through webview2-com-sys)
+  Version: Microsoft.Web.WebView2 1.0.3800.47 (as carried by
+  webview2-com-sys 0.39.1)
+  Source: https://www.nuget.org/packages/Microsoft.Web.WebView2
+  License: BSD-3-Clause
+  The WebView2 runtime itself is not shipped: it is the Evergreen runtime
+  of Windows.
+
+  Copyright (C) Microsoft Corporation. All rights reserved.
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions are
+  met:
+
+     * Redistributions of source code must retain the above copyright
+  notice, this list of conditions and the following disclaimer.
+     * Redistributions in binary form must reproduce the above
+  copyright notice, this list of conditions and the following disclaimer
+  in the documentation and/or other materials provided with the
+  distribution.
+     * The name of Microsoft Corporation, or the names of its contributors
+  may not be used to endorse or promote products derived from this
+  software without specific prior written permission.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+  A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+  OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+  SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+  LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+  DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+  THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+  (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+  OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 License texts of the runtime
 ----------------------------
 

@@ -119,7 +119,31 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   apps targeting API 34+ counts as granted when sysd granted it at
   install; there is no "Alarms and reminders" switch. Proper: a per-app
   switch in the manager. (ADR 0105)
-
+- **WebView z-order and placement** - a WebView is a child window of the
+  task window above all composed content: a dialog or popup of the same
+  task that overlaps it is drawn below it, and a WebView in a dialog or
+  in a letterboxed (size-compatibility) window is placed in window
+  coordinates without the surface offset and content scale. Proper: the
+  compositor places each adopted window from the surface it belongs to
+  (offset, scale) and hides or clips it under later windows, or hosts the
+  WebView2 visual in the composition tree once a cross-process visual is
+  available. (p6-webview2, ADR 0116)
+- **WebView API gaps** - not backed by WebView2 yet: `postUrl` bodies
+  (loaded with GET), `shouldInterceptRequest` and `onLoadResource`, web
+  message ports, saved state and `copyBackForwardList`, find in page,
+  printing, `capturePicture`, `goBackOrForward` beyond single steps (sent
+  as repeated back or forward), DOM storage and database switches, text
+  zoom, `clearCache` and `clearHistory` (no-ops), `onPermissionRequest`
+  (requests are denied), HTTP authentication and SSL error callbacks
+  (WebView2 shows its own), objects returned from JavaScript interface
+  methods (null), `file://` links written in pages (blocked: app files
+  load from an https origin). Proper: implement each on the matching
+  WebView2 API (WebResourceRequested for interception, PostWebMessage,
+  CallDevToolsProtocolMethod for find and state, ClearBrowsingData).
+  (p6-webview2, ADR 0117)
+- **WebView user agent version** - the default user agent carries the
+  installed WebView2's version, queried once per process. Proper: follow
+  runtime updates (NewBrowserVersionAvailable). (p6-webview2, ADR 0117)
 ## Performance
 
 - **Binder without spinning** - p50 about 21 us against the 20 us target;
