@@ -76,7 +76,10 @@ pub struct Service {
 pub enum Event {
     Connected(bool),
     /// A notification or indication.
-    Value { handle: u16, value: Vec<u8> },
+    Value {
+        handle: u16,
+        value: Vec<u8>,
+    },
 }
 
 enum Attribute {
@@ -123,9 +126,23 @@ impl Client {
         } else {
             BluetoothAddressType::Public
         };
-        let device = BluetoothLEDevice::FromBluetoothAddressWithBluetoothAddressTypeAsync(address, kind)?
-            .join()
-            .map_err(|_| Error(format!("no LE device {}", crate::format_address(address))))?;
+        // A paired device is listed by its address without its type: the
+        // other type is tried too.
+        let other = if random {
+            BluetoothAddressType::Public
+        } else {
+            BluetoothAddressType::Random
+        };
+        let device =
+            BluetoothLEDevice::FromBluetoothAddressWithBluetoothAddressTypeAsync(address, kind)?
+                .join()
+                .or_else(|_| {
+                    BluetoothLEDevice::FromBluetoothAddressWithBluetoothAddressTypeAsync(
+                        address, other,
+                    )?
+                    .join()
+                })
+                .map_err(|_| Error(format!("no LE device {}", crate::format_address(address))))?;
         let on_event: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(on_event);
         let cb = on_event.clone();
         let status_token = device.ConnectionStatusChanged(&TypedEventHandler::new(
@@ -170,7 +187,10 @@ impl Client {
             .GetGattServicesWithCacheModeAsync(BluetoothCacheMode::Uncached)?
             .join()?;
         if r.Status()? != GattCommunicationStatus::Success {
-            return Err(Error(format!("service discovery failed: {:?}", r.Status()?)));
+            return Err(Error(format!(
+                "service discovery failed: {:?}",
+                r.Status()?
+            )));
         }
         let mut out = Vec::new();
         let mut attrs = HashMap::new();
@@ -243,8 +263,12 @@ impl Client {
             Attribute::Descriptor(d, _) => Which::D(d.clone()),
         })?;
         let r = match w {
-            Which::C(c) => c.ReadValueWithCacheModeAsync(BluetoothCacheMode::Uncached)?.join()?,
-            Which::D(d) => d.ReadValueWithCacheModeAsync(BluetoothCacheMode::Uncached)?.join()?,
+            Which::C(c) => c
+                .ReadValueWithCacheModeAsync(BluetoothCacheMode::Uncached)?
+                .join()?,
+            Which::D(d) => d
+                .ReadValueWithCacheModeAsync(BluetoothCacheMode::Uncached)?
+                .join()?,
         };
         let protocol = r.ProtocolError().ok().and_then(|p| p.Value().ok());
         let status = status_of(r.Status()?, protocol, false);

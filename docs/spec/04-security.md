@@ -46,7 +46,8 @@ user or as administrator.
 | `INTERNET` | `internetClient` and `privateNetworkClientServer` (internet and local network; see [Network access](#network-access)) |
 | `CAMERA` | Brokered by sysd: the app never opens the camera device itself |
 | `RECORD_AUDIO` | Brokered by sysd: sysd captures the default microphone after the permission check and passes the frames; never loopback (see [Audio capture](#audio-capture)) |
-| `ACCESS_*_LOCATION` | Brokered by sysd |
+| `ACCESS_*_LOCATION` | Brokered by sysd; runtime permissions (ADR 0134), needed for Bluetooth scanning before API 31 |
+| `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT` | Brokered by sysd: the system server checks them (runtime permissions, group NEARBY_DEVICES) and sysd uses the PC's radio; the app process never opens it ([ADR 0135](../decisions/0135-bluetooth-on-the-pcs-radio.md)) |
 | Storage / media | Brokered: Storage Access Framework and MediaStore are served by sysd, which runs a Windows file picker outside the container |
 
 - Brokered access also checks Windows privacy settings for Andruna, so both

@@ -143,15 +143,17 @@ impl Service {
                 }
                 let sink = self.sink.clone();
                 match Scanner::start(move |a| {
-                    sink(Event::Advertisement {
-                        address: a.address,
-                        random: a.random,
-                        rssi: a.rssi,
-                        tx_power: a.tx_power.unwrap_or(i16::MIN),
-                        connectable: a.connectable,
-                        record: a.record,
-                    }
-                    .encode())
+                    sink(
+                        Event::Advertisement {
+                            address: a.address,
+                            random: a.random,
+                            rssi: a.rssi,
+                            tx_power: a.tx_power.unwrap_or(i16::MIN),
+                            connectable: a.connectable,
+                            record: a.record,
+                        }
+                        .encode(),
+                    )
                 }) {
                     Ok(s) => {
                         *g = Some(s);
@@ -205,11 +207,13 @@ impl Service {
                 match c {
                     Some(c) => {
                         drop(c);
-                        (self.sink)(Event::Connection {
-                            conn,
-                            connected: false,
-                        }
-                        .encode());
+                        (self.sink)(
+                            Event::Connection {
+                                conn,
+                                connected: false,
+                            }
+                            .encode(),
+                        );
                         Response::Status(0)
                     }
                     None => Response::Status(ENOTCONN),

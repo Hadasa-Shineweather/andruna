@@ -181,13 +181,25 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   MediaRecorder on the brokered capture and Media Foundation's encoders,
   failing honestly (`prepare` throws `IOException`) for formats without
   one. (aosp/guest/jni/media_player.cpp, ADR 0134)
-- **Runtime permissions only for the microphone** - `RUNTIME` lists
-  `RECORD_AUDIO` only; the other dangerous permissions an app requests
-  are still granted at install, and the manager's app page cannot revoke
-  a grant yet; permission change listeners are not called. Proper: add
-  location (next), camera, contacts and the rest as their brokers come,
-  revocation on the app page (it stops the app, as Android's does).
-  (ADR 0134)
+- **Runtime permissions only for some groups** - `RUNTIME` lists the
+  microphone, nearby devices and location; the other dangerous
+  permissions an app requests are still granted at install, and the
+  manager's app page cannot revoke a grant yet; permission change
+  listeners are not called. Proper: camera, contacts and the rest as
+  their brokers come, revocation on the app page (it stops the app, as
+  Android's does). (ADR 0134, ADR 0135)
+- **Bluetooth gaps** - on the PC's radio (ADR 0135) these are not done:
+  classic discovery (`startDiscovery` false), RFCOMM and L2CAP sockets
+  (`createRfcommSocketToServiceRecord` has no socket manager), pairing
+  from an app (`createBond` false), LE advertising and the GATT server
+  role, scans for a PendingIntent, `CALLBACK_TYPE_MATCH_LOST`, periodic
+  advertising, profiles (A2DP, headset, HID: Windows uses those devices
+  itself), the remote RSSI of a connection, PHY and connection priority
+  choices, the remote device's SDP UUIDs and battery level, turning the
+  radio on or off from an app (Android's enable dialog). Proper: classic
+  discovery on `DeviceWatcher` and RFCOMM on `StreamSocket` first (serial
+  apps), then advertising on `BluetoothLEAdvertisementPublisher`. (ADR
+  0135)
 - **Audio output gaps** - not implemented on the WASAPI output (ADR 0114):
   AudioTrack playback rate and parameters other than the track's own,
   volume shapers, aux effects and `AudioEffect`, offload, direct and

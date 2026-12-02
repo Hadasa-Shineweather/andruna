@@ -1,6 +1,7 @@
 # 0131 - Bluetooth's classes without a Bluetooth adapter
 
-**Status:** proposed, 2026-12-02
+**Status:** proposed, 2026-12-02; the adapter on a PC with a Bluetooth
+radio: [ADR 0135](0135-bluetooth-on-the-pcs-radio.md)
 
 ## Context
 framework-bluetooth (android.bluetooth) is its own jar on Android's boot

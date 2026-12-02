@@ -14,9 +14,9 @@
 //! thread; events arrive on Windows' threads and go to the callbacks given.
 
 pub mod gatt;
-pub mod wire;
 mod scan;
 pub mod service;
+pub mod wire;
 
 pub use scan::{Advertisement, Scanner};
 

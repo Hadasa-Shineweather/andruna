@@ -84,7 +84,10 @@ fn main() {
                             a.rssi,
                             a.connectable,
                             n,
-                            a.record.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                            a.record
+                                .iter()
+                                .map(|b| format!("{b:02x}"))
+                                .collect::<String>()
                         );
                     }
                     0
@@ -96,7 +99,9 @@ fn main() {
             }
         }
         Some("gatt") => {
-            let addr = args.get(1).and_then(|a| andruna_bluetooth::parse_address(a));
+            let addr = args
+                .get(1)
+                .and_then(|a| andruna_bluetooth::parse_address(a));
             let random = args.iter().any(|a| a == "--random");
             match addr {
                 None => {

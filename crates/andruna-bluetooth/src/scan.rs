@@ -57,7 +57,9 @@ pub struct Scanner {
 
 impl Scanner {
     /// Starts an active scan; `on_advertisement` runs on Windows' threads.
-    pub fn start(on_advertisement: impl Fn(Advertisement) + Send + Sync + 'static) -> Result<Scanner> {
+    pub fn start(
+        on_advertisement: impl Fn(Advertisement) + Send + Sync + 'static,
+    ) -> Result<Scanner> {
         let cb: Callback = Arc::new(on_advertisement);
         let watcher = BluetoothLEAdvertisementWatcher::new()?;
         watcher.SetScanningMode(BluetoothLEScanningMode::Active)?;
@@ -84,10 +86,7 @@ impl Drop for Scanner {
     }
 }
 
-fn convert(
-    a: &BluetoothLEAdvertisementReceivedEventArgs,
-    last: &Last,
-) -> Result<Advertisement> {
+fn convert(a: &BluetoothLEAdvertisementReceivedEventArgs, last: &Last) -> Result<Advertisement> {
     let address = a.BluetoothAddress()?;
     let adv = a.Advertisement()?;
     let list = adv.DataSections()?;
@@ -134,7 +133,11 @@ mod tests {
 
     #[test]
     fn ad_structures() {
-        let r = record_of(&[(0x01, vec![0x06]), (0x09, b"Mx".to_vec()), (0xff, vec![0x4c, 0, 1])]);
+        let r = record_of(&[
+            (0x01, vec![0x06]),
+            (0x09, b"Mx".to_vec()),
+            (0xff, vec![0x4c, 0, 1]),
+        ]);
         assert_eq!(r, vec![2, 1, 6, 3, 9, b'M', b'x', 4, 0xff, 0x4c, 0, 1]);
     }
 }

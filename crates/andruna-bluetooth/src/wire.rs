@@ -17,15 +17,28 @@ pub enum Request {
     /// [`Response::Bonded`].
     Bonded,
     /// LE scanning for the system server's scanners: on while any runs.
-    Scan { on: bool },
+    Scan {
+        on: bool,
+    },
     /// Connects connection `conn` (the system server's number) to an LE
     /// device; [`Event::Connection`] follows.
-    Connect { conn: u32, address: u64, random: bool },
-    Disconnect { conn: u32 },
+    Connect {
+        conn: u32,
+        address: u64,
+        random: bool,
+    },
+    Disconnect {
+        conn: u32,
+    },
     /// [`Response::Services`].
-    Discover { conn: u32 },
+    Discover {
+        conn: u32,
+    },
     /// [`Response::Read`].
-    Read { conn: u32, handle: u16 },
+    Read {
+        conn: u32,
+        handle: u16,
+    },
     /// [`Response::Write`].
     Write {
         conn: u32,
@@ -34,7 +47,9 @@ pub enum Request {
         value: Vec<u8>,
     },
     /// [`Response::Mtu`].
-    Mtu { conn: u32 },
+    Mtu {
+        conn: u32,
+    },
 }
 
 /// The adapter's state.
@@ -86,8 +101,13 @@ pub enum Response {
     Bonded(Vec<BondedDevice>),
     Services(Vec<WireService>),
     /// The GATT status and the value.
-    Read { gatt_status: i32, value: Vec<u8> },
-    Write { gatt_status: i32 },
+    Read {
+        gatt_status: i32,
+        value: Vec<u8>,
+    },
+    Write {
+        gatt_status: i32,
+    },
     Mtu(u16),
 }
 
@@ -103,9 +123,18 @@ pub enum Event {
         connectable: bool,
         record: Vec<u8>,
     },
-    Connection { conn: u32, connected: bool },
-    Value { conn: u32, handle: u16, value: Vec<u8> },
-    Adapter { state: u8 },
+    Connection {
+        conn: u32,
+        connected: bool,
+    },
+    Value {
+        conn: u32,
+        handle: u16,
+        value: Vec<u8>,
+    },
+    Adapter {
+        state: u8,
+    },
 }
 
 #[derive(Default)]
@@ -198,7 +227,11 @@ impl R<'_> {
         Ok(n)
     }
     fn end(&self) -> Result<(), Malformed> {
-        if self.0.is_empty() { Ok(()) } else { Err(Malformed) }
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(Malformed)
+        }
     }
 }
 
@@ -491,9 +524,19 @@ pub fn golden() -> Vec<(&'static str, Vec<u8>)> {
             }
             .encode(),
         ),
-        ("request.disconnect", Request::Disconnect { conn: 7 }.encode()),
+        (
+            "request.disconnect",
+            Request::Disconnect { conn: 7 }.encode(),
+        ),
         ("request.discover", Request::Discover { conn: 7 }.encode()),
-        ("request.read", Request::Read { conn: 7, handle: 13 }.encode()),
+        (
+            "request.read",
+            Request::Read {
+                conn: 7,
+                handle: 13,
+            }
+            .encode(),
+        ),
         (
             "request.write",
             Request::Write {
@@ -537,7 +580,10 @@ pub fn golden() -> Vec<(&'static str, Vec<u8>)> {
             }
             .encode(),
         ),
-        ("response.write", Response::Write { gatt_status: 3 }.encode()),
+        (
+            "response.write",
+            Response::Write { gatt_status: 3 }.encode(),
+        ),
         ("response.mtu", Response::Mtu(247).encode()),
         (
             "event.advertisement",
