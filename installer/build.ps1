@@ -124,7 +124,7 @@ $ElfMachine = @{ x64 = 62; arm64 = 183 }
 # the time zone data).
 $ArtRequired = @('lib64\libart.so', 'lib64\libc.so', 'bin\dalvikvm', 'bin\dex2oat',
     'javalib\core-oj.jar', 'javalib\core-libart.jar', 'javalib\core-icu4j.jar', 'javalib\bouncycastle.jar',
-    'javalib\conscrypt.jar', 'lib64\libjavacrypto.so', 'tzdata\etc\tz\tzdata')
+    'javalib\conscrypt.jar', 'javalib\okhttp.jar', 'lib64\libjavacrypto.so', 'tzdata\etc\tz\tzdata')
 # What sysd needs in the ART root to start framework packages
 # (andruna_sysd::framework_files), andruna-services.jar aside, which the
 # build adds.

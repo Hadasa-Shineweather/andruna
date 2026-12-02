@@ -1,0 +1,146 @@
+using System.Runtime.CompilerServices;
+using Andruna.Manager.Core.Localization;
+using Andruna.Manager.Core.Platform;
+using Andruna.Manager.Core.Settings;
+using Andruna.Manager.Core.Sysd;
+using Andruna.Manager.Core.ViewModels;
+
+namespace Andruna.Manager.Tests;
+
+/// <summary>
+/// Window sizes (ADR 0109): the global default and "Remember last size per
+/// app" in Settings, the per-app choice and "Reset saved size" on the app
+/// page, written where sysd reads them (system\window-settings.txt, checked
+/// against the golden file crates/andruna-sysd reads in its own tests).
+/// </summary>
+public sealed class WindowSizeTests : IDisposable
+{
+    private static readonly KeyStrings Strings = new();
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "andruna-tests-" + Guid.NewGuid().ToString("N"));
+
+    private AndrunaPaths Paths => new(_dir);
+
+    private WindowSizeStore Store => new(Paths.System);
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_dir))
+        {
+            Directory.Delete(_dir, recursive: true);
+        }
+    }
+
+    private static string Golden([CallerFilePath] string here = "") => File.ReadAllText(Path.GetFullPath(Path.Combine(
+        Path.GetDirectoryName(here)!, "..", "..", "..", "crates", "andruna-sysd", "tests", "golden", "window-settings.txt"))).Replace("\r\n", "\n");
+
+    private SettingsViewModel Settings()
+    {
+        var store = new SettingsStore(Path.Combine(_dir, "system", "manager.json"));
+        return new SettingsViewModel(store, store.Load(), AppLanguage.System, new AppIdentity("1.0", "x64"),
+            new ServiceConnection(new SysdClient("andruna-tests-none-" + Guid.NewGuid().ToString("N")), new FakeHost(false)), Strings, Store);
+    }
+
+    private AppPageViewModel AppPage(string package) =>
+        new(package, new ServiceConnection(new SysdClient("andruna-tests-none-" + Guid.NewGuid().ToString("N")), new FakeHost(false)), Strings, TestServices.AppPage(Paths));
+
+    private void WriteSaved(string package) => WriteFile(Store.SavedFile(package), "left=10\ntop=20\nwidth=640\nheight=420\n");
+
+    private static void WriteFile(string path, string text)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, text);
+    }
+
+    [Fact]
+    public void Store_WritesWhatSysdReads_AndReadsItBack()
+    {
+        var choices = new WindowSizeChoices(WindowSizePreset.TabletLandscape, false, new Dictionary<string, WindowSizePreset>
+        {
+            ["org.example.notes"] = WindowSizePreset.Large,
+            ["com.example.game"] = WindowSizePreset.PhoneLandscape,
+        });
+
+        Store.Save(choices);
+
+        Assert.Equal(Golden(), File.ReadAllText(Store.SettingsFile));
+        var back = Store.Load();
+        Assert.Equal(choices.Default, back.Default);
+        Assert.Equal(choices.Remember, back.Remember);
+        Assert.Equal(choices.Apps.OrderBy(a => a.Key), back.Apps.OrderBy(a => a.Key));
+        Assert.False(File.Exists(Store.SettingsFile + ".tmp"));
+    }
+
+    [Fact]
+    public void Store_MissingOrDamagedFile_GivesTheDefaults()
+    {
+        Assert.Equal(WindowSizePreset.PhonePortrait, Store.Load().Default);
+        Assert.True(Store.Load().Remember);
+        WriteFile(Store.SettingsFile, "default=huge\nremember=maybe\nnonsense\napp.x=tiny\n");
+        var c = Store.Load();
+        Assert.Equal(WindowSizePreset.PhonePortrait, c.Default);
+        Assert.True(c.Remember);
+        Assert.Empty(c.Apps);
+    }
+
+    [Fact]
+    public void Settings_DefaultSizeAndRemember_AreSavedForSysd()
+    {
+        var vm = Settings();
+        Assert.Equal(0, vm.WindowSizeIndex);
+        Assert.True(vm.RememberWindowSize);
+        var changed = new List<string?>();
+        vm.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+
+        vm.WindowSizeIndex = 4;
+        // An app page chose a size for one app meanwhile: kept.
+        Store.SetApp("com.example.game", WindowSizePreset.PhoneLandscape);
+        vm.RememberWindowSize = false;
+
+        Assert.Equal("default=large\nremember=no\napp.com.example.game=phone_landscape\n", File.ReadAllText(Store.SettingsFile));
+        Assert.Contains(nameof(SettingsViewModel.WindowSizeIndex), changed);
+        Assert.Contains(nameof(SettingsViewModel.RememberWindowSize), changed);
+        Assert.False(vm.HasSaveError);
+
+        // Out of range or unchanged: nothing.
+        vm.WindowSizeIndex = 9;
+        vm.WindowSizeIndex = -1;
+        Assert.Equal(4, vm.WindowSizeIndex);
+        Assert.Equal(4, Settings().WindowSizeIndex);
+        Assert.False(Settings().RememberWindowSize);
+    }
+
+    [Fact]
+    public void AppPage_PresetAndReset_ForgetTheSavedSize()
+    {
+        const string App = "com.example.app";
+        WriteSaved(App);
+        var vm = AppPage(App);
+        Assert.Equal(0, vm.WindowSizeIndex);
+        Assert.True(vm.HasSavedWindowSize);
+        Assert.Equal("AppWindowSizeSaved", vm.SavedWindowSizeText);
+
+        // "Reset saved size".
+        vm.ResetWindowSize();
+        Assert.False(vm.HasSavedWindowSize);
+        Assert.False(File.Exists(Store.SavedFile(App)));
+        Assert.Equal("AppWindowSizeNotSaved", vm.SavedWindowSizeText);
+
+        // Another preset: written for sysd, and the saved size is gone.
+        WriteSaved(App);
+        var changed = new List<string?>();
+        vm.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+        vm.WindowSizeIndex = 4; // Tablet, landscape
+        Assert.Equal(WindowSizePreset.TabletLandscape, Store.Load().For(App));
+        Assert.Contains($"app.{App}=tablet_landscape\n", File.ReadAllText(Store.SettingsFile));
+        Assert.False(File.Exists(Store.SavedFile(App)));
+        Assert.Contains(nameof(AppPageViewModel.HasSavedWindowSize), changed);
+        Assert.Equal(4, AppPage(App).WindowSizeIndex);
+
+        // Back to the default: the app's line is removed; others stay.
+        Store.SetApp("org.example.other", WindowSizePreset.Large);
+        vm.WindowSizeIndex = 0;
+        Assert.Null(Store.Load().For(App));
+        Assert.Equal(WindowSizePreset.Large, Store.Load().For("org.example.other"));
+        Assert.Equal(0, vm.WindowSizeIndex);
+    }
+}

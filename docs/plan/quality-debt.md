@@ -9,6 +9,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
+- **Keystore operations of a dead app** - the system server's keystore
+  service aborts an app's unfinished operation when its operation object
+  is garbage collected (after the app's process dies and Binder drops the
+  reference), so sysd's slots (32 per package) can stay taken until the
+  system server collects. Proper: the service watches each app's death
+  (linkToDeath on the caller, or sysd's process exit event) and aborts
+  that package's operations at once. (p4-keystore-java, ADR 0091)
+
 - **Connectivity** - the system server's `connectivity` service and
   `andruna.net.default` are snapshots taken when the framework starts;
   network changes while apps run are not delivered, and network callbacks
@@ -52,10 +60,43 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Wide colour** - HWUI's wide colour type is fixed to RGBA8888 under
   ANDRUNA instead of asking the display. Proper: report the monitor's real
   capabilities (HDR, P3) through the compositor. (frameworks/base patch 0007)
+- **No audio** - no audio output or input: the audio natives answer as a
+  device without an audio HAL (AudioTrack and AudioRecord uninitialized,
+  SoundPool loads fail, MediaPlayer.setDataSource fails, ToneGenerator
+  init fails), the `audio` service (a hand-written Binder: IAudioService
+  names BluetoothDevice, missing from the boot class path) keeps volumes as
+  settings and never grants focus; AudioEffect and the other `media_jni`
+  classes are unregistered. Proper: WASAPI output and input, Media Foundation decoders,
+  the real audio policy (phase 6). (ADR 0106)
+- **IME tracker** - `getImeTrackerService` answers null in
+  `andruna_inputd` and the Java `input_method`, so ImeTracker events are
+  dropped on the client. Proper: a tracker when IME show/hide requests are
+  traced or reported. (branch `p3-audio-none-imetracker`)
 - **ComposerService** - answers null under ANDRUNA; callers that need
   SurfaceFlinger features get nothing. Proper: route the needed calls to
   the compositor. (frameworks/native patch 0005)
 
+- **Window resize** - the window service reports every frame change with
+  `IWindow.resized(reportDraw=true)` and no buffer sync (no
+  `syncWithBuffers`, no drag-resize mode): the old frame stays on screen,
+  stretched by the compositor, until the app draws at the new size.
+  `relayoutAsync` keeps only the title. Only task configurations are
+  numbered (`TaskConfig.seq`); the global configuration's seq stays 1, so
+  a global change (another monitor) relies on the activity manager's
+  ConfigurationChangeItem alone. Proper: a configuration sequence for
+  every configuration the system server sends, and a drawn-frame sync
+  between resize and present. (p3-window-features, ADR 0088)
+
+- **More windows per task** - dialogs and popups draw in surfaces of
+  their own and get input channels of their own (ADR 0108), but
+  `FLAG_DIM_BEHIND` draws no dim layer, a task window resize does not
+  re-lay out them, a hidden and shown again window keeps its channel's
+  old placement until its next relayout, and pointer capture and drag
+  between windows are not handled. The window test's AlertDialog
+  shows its message clipped by its scroll view (the frame matches the
+  size ViewRootImpl asked for; not investigated). Proper: per-window
+  InputChannels with hit testing and focus in the compositor, a dim
+  surface, relayout of further windows on resize. (p3-window-features)
 - **Broadcasts do not start processes** - a broadcast to a manifest
   receiver of a package whose process is not running is dropped (logged,
   counted as missing `activity.broadcast.startProcess`); implicit
@@ -114,6 +155,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   show the Andruna logo; actions and inline reply are not mapped.
 - **Notification state** - channels and active notifications live in
   memory and are lost when the system server restarts.
+- **Window size before the manifest** - a task window opens before the
+  system server reports the activity's orientation and resizability, so a
+  window at its preset size can resize once when they arrive. Proper: read
+  those attributes from the package database before opening. (ADR 0109)
+- **Remembered placement** - the maximized state and Snap arrangement are
+  not remembered (the snapped size is); a "Reset saved size" while the app
+  runs is overwritten by the next move of its window. (ADR 0109)
+- **Letterbox input** - pointer input over the backdrop of a letterboxed
+  window (ADR 0110) is not filtered out; not tested.
 
 ## Tests and CI
 

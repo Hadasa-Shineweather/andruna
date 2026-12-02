@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use andruna_compositor::geom::Size;
 use andruna_compositor::sys::gfx::Image;
 use andruna_sysd::apps::store::{DatabaseStore, RecordStore};
 use andruna_sysd::binder::{Binder, ServiceManagerConfig};
@@ -38,8 +39,15 @@ use andruna_sysd::{Activity, Layout, Supervisor};
 mod common;
 
 const PACKAGE: &str = "org.andruna.window";
+const PACKAGE_CC: &str = "org.andruna.window.cc";
+const PACKAGE_DIALOG: &str = "org.andruna.window.dialog";
 /// MainActivity.BACKGROUND.
 const BACKGROUND: (u8, u8, u8) = (0x00, 0x89, 0x7B);
+/// MainActivity.INSET_STRIP: the top of the content, padded by the
+/// system bars' insets (the caption bar).
+const INSET_STRIP: (u8, u8, u8) = (0xFF, 0xC1, 0x07);
+/// MainActivity.BACKGROUND_CONFIGURED: set by onConfigurationChanged.
+const BACKGROUND_CONFIGURED: (u8, u8, u8) = (0x00, 0x69, 0x5C);
 
 fn framework_missing(what: &str) -> bool {
     if std::env::var_os("ANDRUNA_REQUIRE_FRAMEWORK").is_some() {
@@ -151,6 +159,121 @@ fn read_png(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     }
     buf.truncate(info.buffer_size());
     Some((info.width, info.height, buf))
+}
+
+/// Turns `package`'s task window to the other orientation at three
+/// quarters of its client area (the phone portrait window, ADR 0109,
+/// becomes a landscape one: a size change alone within the same size
+/// buckets is not a relaunch on Android, an orientation change is);
+/// checks the configuration change the activity got (a relaunch or
+/// onConfigurationChanged, `relaunch`) and waits for a frame drawn at the
+/// new size.
+fn resize_and_check(
+    supervisor: &Supervisor,
+    window: andruna_compositor::compositor::WindowId,
+    package: &str,
+    root: &Path,
+    relaunch: bool,
+) {
+    let server = supervisor.system_server().expect("system server");
+    let seen = server
+        .wait_configured(package, 0, Duration::ZERO)
+        .map(|v| v.len())
+        .unwrap_or(0);
+    let img = supervisor.windows().screenshot(window).expect("screenshot");
+    let (nw, nh) = (img.height * 3 / 4, img.width * 3 / 4);
+    let t_resize = Instant::now();
+    supervisor
+        .windows()
+        .compositor()
+        .expect("compositor")
+        .set_client_size(window, Size::new(nw as i32, nh as i32))
+        .expect("resize");
+    let configured = server
+        .wait_configured(package, seen, Duration::from_secs(60))
+        .expect("the resize reached the activity as a configuration change");
+    let (relaunched, changes) = *configured.last().unwrap();
+    let t_configured = Instant::now();
+    assert_eq!(
+        relaunched, relaunch,
+        "{package}: relaunch, changes {changes:#x}"
+    );
+    let end = Instant::now() + Duration::from_secs(60);
+    let resized = loop {
+        let shot = supervisor.windows().screenshot(window).expect("screenshot");
+        // onConfigurationChanged changes the background: the picture shows
+        // the activity got the configuration.
+        let background = if relaunch {
+            BACKGROUND
+        } else {
+            BACKGROUND_CONFIGURED
+        };
+        if (shot.width, shot.height) == (nw, nh) && drawn_at_size(&shot, background) {
+            break shot;
+        }
+        if Instant::now() >= end {
+            let last = root.join(format!("{package}_resize_failed.png"));
+            write_png(&last, &shot);
+            panic!(
+                "{package}: no frame at {nw}x{nh} (last {}x{}: {})",
+                shot.width,
+                shot.height,
+                last.display()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    write_png(&root.join(format!("{package}_resized.png")), &resized);
+    println!(
+        "window activity {package} resize to {nw}x{nh}: configuration ({}, changes {changes:#x}) in {:.1} ms, frame at the new size in {:.1} ms",
+        if relaunched {
+            "relaunch"
+        } else {
+            "onConfigurationChanged"
+        },
+        ms(t_configured.duration_since(t_resize)),
+        ms(t_resize.elapsed())
+    );
+}
+
+/// A dialog over the activity: the dialog theme's light panel in the
+/// middle, the activity's background at the window's left and right
+/// edges (no dim layer: ADR 0108).
+fn shows_dialog(img: &Image) -> bool {
+    let (w, h) = (img.width, img.height);
+    let edges = [(w / 40, h / 2), (w - w / 40, h / 2)]
+        .into_iter()
+        .all(|(x, y)| near(rgb(img, x, y), BACKGROUND, 12));
+    let mut light = 0u32;
+    let mut total = 0u32;
+    for y in (h * 9 / 20)..(h * 11 / 20) {
+        for x in (w * 2 / 5)..(w * 3 / 5) {
+            total += 1;
+            let (r, g, b) = rgb(img, x, y);
+            if r > 200 && g > 200 && b > 200 {
+                light += 1;
+            }
+        }
+    }
+    edges && light * 2 > total
+}
+
+/// The picture at a size: the background at the edges below the caption
+/// and white text in the middle band.
+fn drawn_at_size(img: &Image, background: (u8, u8, u8)) -> bool {
+    let (w, h) = (img.width, img.height);
+    let edges = [(w / 20, h / 2), (w - w / 20, h / 2), (w / 2, h - h / 20)]
+        .into_iter()
+        .all(|(x, y)| near(rgb(img, x, y), background, 12));
+    let mut white = 0;
+    for y in (h * 2 / 5)..(h * 3 / 5) {
+        for x in (w / 5)..(w * 4 / 5) {
+            if near(rgb(img, x, y), (255, 255, 255), 40) {
+                white += 1;
+            }
+        }
+    }
+    edges && white > 200
 }
 
 /// Checks the screenshot: background at the edges (below the caption),
@@ -265,6 +388,10 @@ fn an_activity_draws_into_its_task_window() {
     if let Ok(d) = std::env::var("ANDRUNA_GLES_DEVICE") {
         config.environment.push(format!("ANDRUNA_GLES_DEVICE={d}"));
     }
+    // Diagnostics: the apps' log priority (V, D, I, W, ...).
+    if let Ok(p) = std::env::var("ANDRUNA_LOG_PRIORITY") {
+        config.environment.push(format!("ANDRUNA_LOG_PRIORITY={p}"));
+    }
 
     let binder = Binder::start(&format!(
         r"\\.\pipe\Andruna.binder.window.{}",
@@ -336,6 +463,9 @@ fn an_activity_draws_into_its_task_window() {
         ms(first.duration_since(t_start))
     );
 
+    // The app repaints a small view one frame after its first draw (a
+    // partial redraw); the reference comparison shows the rest kept.
+    std::thread::sleep(Duration::from_millis(500));
     // The picture settles after the first frame (the splash fades).
     let end = Instant::now() + Duration::from_secs(10);
     let img = loop {
@@ -347,6 +477,144 @@ fn an_activity_draws_into_its_task_window() {
         std::thread::sleep(Duration::from_millis(50));
     };
     check_picture(&img, &root);
+
+    // The caption bar inset reaches the app (ADR 0031): content padded by
+    // the system bars' insets starts right below the caption, not under it.
+    let caption = supervisor
+        .windows()
+        .compositor()
+        .expect("compositor")
+        .layout(window)
+        .expect("layout")
+        .expect("the window has a layout")
+        .caption_insets
+        .top as u32;
+    assert!(caption > 0, "the window has a caption bar inset");
+    let x = img.width / 2;
+    assert!(
+        near(rgb(&img, x, caption + 2), INSET_STRIP, 12),
+        "below the caption ({caption} px): {:?}, want the inset strip",
+        rgb(&img, x, caption + 2)
+    );
+    assert!(
+        !near(rgb(&img, x, caption - 2), INSET_STRIP, 40),
+        "the inset strip reaches under the caption"
+    );
+
+    // A resize (ADR 0085, 0088): the test app declares no configChanges,
+    // so its activity is relaunched and draws again at the new size.
+    resize_and_check(&supervisor, window, PACKAGE, &root, true);
+
+    // The same activity in a package whose manifest declares the size
+    // configChanges: onConfigurationChanged, no relaunch; only the window
+    // service's IWindow.resized makes its window lay out and draw at the
+    // new size.
+    let apk =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\window-activity\window_cc.apk");
+    let report = store.install(&[apk]).expect("install window_cc.apk");
+    assert_eq!(report.record.package, PACKAGE_CC);
+    supervisor.start(PACKAGE_CC).expect("start window_cc");
+    let window_cc = supervisor
+        .windows()
+        .window_of(PACKAGE_CC)
+        .expect("a task window for window_cc");
+    supervisor
+        .wait_resumed(PACKAGE_CC, Duration::from_secs(120))
+        .expect("window_cc resumed");
+    supervisor
+        .windows()
+        .first_frame(window_cc, Duration::from_secs(60))
+        .expect("window_cc's first frame");
+    resize_and_check(&supervisor, window_cc, PACKAGE_CC, &root, false);
+
+    // A second window of a task (ADR 0108): the activity shows an
+    // AlertDialog after its first draw; the dialog gets a surface of its
+    // own in the same task window, above the activity's, at the frame the
+    // window service computed (centered, the dialog theme's width).
+    let apk = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(r"..\..\tests\window-activity\window_dialog.apk");
+    let report = store.install(&[apk]).expect("install window_dialog.apk");
+    assert_eq!(report.record.package, PACKAGE_DIALOG);
+    let t_dialog = Instant::now();
+    supervisor
+        .start(PACKAGE_DIALOG)
+        .expect("start window_dialog");
+    let window_dialog = supervisor
+        .windows()
+        .window_of(PACKAGE_DIALOG)
+        .expect("a task window for window_dialog");
+    supervisor
+        .wait_resumed(PACKAGE_DIALOG, Duration::from_secs(120))
+        .expect("window_dialog resumed");
+    supervisor
+        .windows()
+        .first_frame(window_dialog, Duration::from_secs(60))
+        .expect("window_dialog's first frame");
+    let end = Instant::now() + Duration::from_secs(60);
+    let shot = loop {
+        let shot = supervisor
+            .windows()
+            .screenshot(window_dialog)
+            .expect("screenshot");
+        if shows_dialog(&shot) {
+            break shot;
+        }
+        if Instant::now() >= end {
+            let last = root.join("dialog_failed.png");
+            write_png(&last, &shot);
+            panic!("no dialog over the activity ({})", last.display());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    write_png(&root.join("dialog.png"), &shot);
+    println!(
+        "window activity dialog: start to the dialog on screen {:.1} ms",
+        ms(t_dialog.elapsed())
+    );
+
+    // The dialog's own InputChannel (ADR 0108): keys go to the topmost
+    // focusable window, the dialog. Escape falls back to BACK (Android's
+    // key character map), which cancels it; its window and surface go and
+    // the activity is seen again. The task window gets the keyboard focus
+    // as Windows tells a window that gains it (WM_SETFOCUS), without
+    // taking the foreground of a shared desktop.
+    use andruna_compositor::sys::{inject, win};
+    const WM_SETFOCUS: u32 = 0x0007;
+    const WM_KEYDOWN: u32 = 0x0100;
+    const WM_KEYUP: u32 = 0x0101;
+    const VK_ESCAPE: usize = 0x1B;
+    let hwnd = win::Hwnd(
+        supervisor
+            .windows()
+            .native_window(window_dialog)
+            .expect("the dialog app's window"),
+    );
+    inject::post(hwnd, WM_SETFOCUS, 0, 0).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let t_escape = Instant::now();
+    inject::post(hwnd, WM_KEYDOWN, VK_ESCAPE, inject::key_lparam(0x01, true)).unwrap();
+    inject::post(hwnd, WM_KEYUP, VK_ESCAPE, inject::key_lparam(0x01, false)).unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    let shot = loop {
+        let shot = supervisor
+            .windows()
+            .screenshot(window_dialog)
+            .expect("screenshot");
+        if !shows_dialog(&shot) && drawn_at_size(&shot, BACKGROUND) {
+            break shot;
+        }
+        if Instant::now() >= end {
+            let last = root.join("dialog_dismiss_failed.png");
+            write_png(&last, &shot);
+            panic!("the dialog stayed after Escape ({})", last.display());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    write_png(&root.join("dialog_dismissed.png"), &shot);
+    println!(
+        "window activity dialog: Escape to the dialog gone {:.1} ms",
+        ms(t_escape.elapsed())
+    );
 
     supervisor.shutdown();
     drop(_inputd);

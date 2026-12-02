@@ -192,6 +192,38 @@ pub fn reopen_with(
     }
 }
 
+/// `LockFileEx` without waiting: locks `len` bytes at `offset` of the file
+/// `h` (opened for synchronous I/O with read or write access), shared or
+/// exclusive. False when another lock is in the way.
+pub fn try_lock_range(h: HANDLE, offset: u64, len: u64, exclusive: bool) -> bool {
+    use windows::Win32::Storage::FileSystem::{
+        LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
+    };
+    use windows::Win32::System::IO::OVERLAPPED;
+    let mut ov = OVERLAPPED::default();
+    ov.Anonymous.Anonymous.Offset = offset as u32;
+    ov.Anonymous.Anonymous.OffsetHigh = (offset >> 32) as u32;
+    let mut flags = LOCKFILE_FAIL_IMMEDIATELY;
+    if exclusive {
+        flags |= LOCKFILE_EXCLUSIVE_LOCK;
+    }
+    // SAFETY: `h` is a live file handle opened for synchronous I/O, so the
+    // call completes before it returns and `ov` outlives it.
+    unsafe { LockFileEx(h, flags, None, len as u32, (len >> 32) as u32, &mut ov) }.is_ok()
+}
+
+/// `UnlockFileEx` of a range [`try_lock_range`] locked (the same offset and
+/// length).
+pub fn unlock_range(h: HANDLE, offset: u64, len: u64) {
+    use windows::Win32::Storage::FileSystem::UnlockFileEx;
+    use windows::Win32::System::IO::OVERLAPPED;
+    let mut ov = OVERLAPPED::default();
+    ov.Anonymous.Anonymous.Offset = offset as u32;
+    ov.Anonymous.Anonymous.OffsetHigh = (offset >> 32) as u32;
+    // SAFETY: as in `try_lock_range`.
+    let _ = unsafe { UnlockFileEx(h, None, len as u32, (len >> 32) as u32, &mut ov) };
+}
+
 /// Metadata of an open file.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Info {

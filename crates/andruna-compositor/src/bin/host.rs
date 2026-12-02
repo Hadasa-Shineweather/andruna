@@ -396,6 +396,12 @@ fn main() {
             Event::Display { target, dpi, .. } => {
                 println!("event=display dpi={dpi} target={target:?}")
             }
+            Event::Placement { placement: p, .. } => {
+                println!(
+                    "event=placement left={} top={} width_dip={} height_dip={}",
+                    p.left, p.top, p.width_dip, p.height_dip
+                );
+            }
             Event::CloseRequested { window } => {
                 println!("event=close_requested");
                 c.close(window).unwrap();
