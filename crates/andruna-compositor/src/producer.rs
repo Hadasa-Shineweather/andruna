@@ -547,8 +547,8 @@ pub struct RemoteSurface {
     translucent: bool,
     size: Mutex<(u32, u32)>,
     open: AtomicBool,
-    /// The last reported present (width, height, bottom-up).
-    last: Mutex<Option<(u32, u32, bool)>>,
+    /// The last reported present (width, height, bottom-up, scaled).
+    last: Mutex<Option<(u32, u32, bool, bool)>>,
     resizes: AtomicU64,
     /// Set when the surface is taken from its connection.
     conn: Mutex<Option<Arc<Inner>>>,
@@ -601,7 +601,19 @@ impl RemoteSurface {
     /// After a present of a `width`x`height` buffer: tells the compositor
     /// when the size or the row order changed (and on the first present).
     pub fn presented(&self, width: u32, height: u32, bottom_up: bool) {
-        let now = (width, height, bottom_up);
+        self.presented_scaled(width, height, bottom_up, false);
+    }
+
+    /// [`RemoteSurface::presented`] for a buffer the producer sized itself:
+    /// with `scale_to_window` the compositor stretches it to the surface.
+    pub fn presented_scaled(
+        &self,
+        width: u32,
+        height: u32,
+        bottom_up: bool,
+        scale_to_window: bool,
+    ) {
+        let now = (width, height, bottom_up, scale_to_window);
         {
             let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
             if *last == Some(now) {
@@ -616,6 +628,7 @@ impl RemoteSurface {
                 width,
                 height,
                 bottom_up,
+                scale_to_window,
             }));
             if r.is_err() {
                 // Try again at the next present.
@@ -645,6 +658,10 @@ mod gles {
 
         fn presented(&self, width: u32, height: u32) {
             RemoteSurface::presented(self, width, height, true);
+        }
+
+        fn presented_scaled(&self, width: u32, height: u32, scale_to_window: bool) {
+            RemoteSurface::presented_scaled(self, width, height, true, scale_to_window);
         }
 
         fn is_open(&self) -> bool {
@@ -726,13 +743,15 @@ mod tests {
                     surface: 9,
                     width: 640,
                     height: 480,
-                    bottom_up: true
+                    bottom_up: true,
+                    scale_to_window: false
                 },
                 SurfaceMessage::Presented {
                     surface: 9,
                     width: 400,
                     height: 600,
-                    bottom_up: true
+                    bottom_up: true,
+                    scale_to_window: false
                 },
             ]
         );
@@ -793,7 +812,8 @@ mod tests {
                 surface: 3,
                 width: 320,
                 height: 200,
-                bottom_up: true
+                bottom_up: true,
+                scale_to_window: false
             }]
         );
         // A detached id is gone.

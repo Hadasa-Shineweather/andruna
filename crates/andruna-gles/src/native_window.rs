@@ -3,17 +3,21 @@
 //! The layout is Android's (`system/window.h`, `nativebase/nativebase.h`,
 //! LP64), checked at compile time below. Guest code passes the pointer to
 //! `eglCreateWindowSurface`, and libnativewindow-style callers can use
-//! `query`/`perform` and the reference count. Only rendering through EGL
-//! is supported: the buffer queue functions (`dequeueBuffer`,
-//! `queueBuffer`, CPU `lock`) report `-ENOSYS`, so CPU rendering into the
-//! window fails honestly instead of silently drawing nothing.
+//! `query`/`perform` and the reference count. Rendering goes through EGL
+//! or through the window's CPU buffer (`perform` `LOCK` and
+//! `UNLOCK_AND_POST`, what `ANativeWindow_lock` calls; [`crate::cpu`]). The
+//! buffer size follows the window unless the producer set one
+//! (`ANativeWindow_setBuffersGeometry`); with a scaling mode other than
+//! freeze the compositor stretches it to the window, as SurfaceFlinger
+//! does. The buffer queue functions (`dequeueBuffer`, `queueBuffer`)
+//! report `-ENOSYS`.
 //!
 //! The function pointers are host functions with the guest convention.
 
 use std::collections::HashSet;
 use std::ffi::{c_int, c_void};
 use std::mem::offset_of;
-use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::window::{FrameStats, WindowTarget};
@@ -43,7 +47,17 @@ const NATIVE_WINDOW_SURFACE: c_int = 1;
 const NATIVE_WINDOW_SET_USAGE: c_int = 0;
 const NATIVE_WINDOW_CONNECT: c_int = 1;
 const NATIVE_WINDOW_DISCONNECT: c_int = 2;
+const NATIVE_WINDOW_SET_CROP: c_int = 3;
 const NATIVE_WINDOW_SET_BUFFER_COUNT: c_int = 4;
+const NATIVE_WINDOW_SET_BUFFERS_TRANSFORM: c_int = 6;
+const NATIVE_WINDOW_SET_BUFFERS_TIMESTAMP: c_int = 7;
+const NATIVE_WINDOW_SET_BUFFERS_DIMENSIONS: c_int = 8;
+const NATIVE_WINDOW_LOCK: c_int = 11;
+const NATIVE_WINDOW_UNLOCK_AND_POST: c_int = 12;
+const NATIVE_WINDOW_SET_BUFFERS_USER_DIMENSIONS: c_int = 15;
+const NATIVE_WINDOW_SET_AUTO_PREROTATION: c_int = 35;
+const NATIVE_WINDOW_SET_FRAME_RATE: c_int = 40;
+const NATIVE_WINDOW_SET_FRAME_TIMELINE_INFO: c_int = 48;
 const NATIVE_WINDOW_SET_BUFFERS_FORMAT: c_int = 9;
 const NATIVE_WINDOW_SET_SCALING_MODE: c_int = 10;
 const NATIVE_WINDOW_API_CONNECT: c_int = 13;
@@ -64,6 +78,10 @@ const NATIVE_WINDOW_SET_QUERY_INTERCEPTOR: c_int = 47;
 
 /// `HAL_PIXEL_FORMAT_RGBA_8888`.
 pub const HAL_PIXEL_FORMAT_RGBA_8888: c_int = 1;
+/// `HAL_PIXEL_FORMAT_RGBX_8888`.
+pub const HAL_PIXEL_FORMAT_RGBX_8888: c_int = 2;
+/// `HAL_PIXEL_FORMAT_RGB_565`.
+pub const HAL_PIXEL_FORMAT_RGB_565: c_int = 4;
 
 /// `struct android_native_base_t`.
 #[repr(C)]
@@ -126,6 +144,36 @@ pub struct NativeWindow {
     pub swap_interval: AtomicI32,
     pub target: Arc<dyn WindowTarget>,
     pub stats: Arc<Mutex<FrameStats>>,
+    /// The buffer size the producer asked for (0: the window's).
+    user_size: Mutex<(u32, u32)>,
+    /// The buffer format the producer asked for (0: RGBA_8888).
+    pub format: AtomicI32,
+    /// A scaling mode other than freeze: the compositor stretches the
+    /// buffer to the window.
+    pub scale_to_window: AtomicBool,
+}
+
+impl NativeWindow {
+    /// The size of the buffers the producer renders: the one it set, else
+    /// the window's.
+    pub fn buffer_size(&self) -> (u32, u32) {
+        let u = *self.user_size.lock().unwrap_or_else(|e| e.into_inner());
+        if u.0 > 0 && u.1 > 0 {
+            u
+        } else {
+            self.target.size()
+        }
+    }
+
+    /// The format of the buffers: RGBA_8888 unless the producer set
+    /// RGBX_8888 or RGB_565 (CPU rendering converts; EGL renders RGBA).
+    pub fn buffer_format(&self) -> c_int {
+        match self.format.load(Ordering::Relaxed) {
+            HAL_PIXEL_FORMAT_RGBX_8888 => HAL_PIXEL_FORMAT_RGBX_8888,
+            HAL_PIXEL_FORMAT_RGB_565 => HAL_PIXEL_FORMAT_RGB_565,
+            _ => HAL_PIXEL_FORMAT_RGBA_8888,
+        }
+    }
 }
 
 /// Live windows (addresses), so pointers from guest code are checked
@@ -169,6 +217,9 @@ pub fn create(target: Arc<dyn WindowTarget>) -> *mut ANativeWindow {
         swap_interval: AtomicI32::new(1),
         target,
         stats: Arc::new(Mutex::new(FrameStats::default())),
+        user_size: Mutex::new((0, 0)),
+        format: AtomicI32::new(0),
+        scale_to_window: AtomicBool::new(false),
     });
     let p = Box::into_raw(w);
     live().get_or_insert_with(HashSet::new).insert(p as usize);
@@ -248,11 +299,14 @@ gfn! {
             if value.is_null() {
                 return -EINVAL;
             }
-            let (width, height) = w.target.size();
+            let (width, height) = w.buffer_size();
+            let (dw, dh) = w.target.size();
             let v = match what {
-                NATIVE_WINDOW_WIDTH | NATIVE_WINDOW_DEFAULT_WIDTH => width as c_int,
-                NATIVE_WINDOW_HEIGHT | NATIVE_WINDOW_DEFAULT_HEIGHT => height as c_int,
-                NATIVE_WINDOW_FORMAT => HAL_PIXEL_FORMAT_RGBA_8888,
+                NATIVE_WINDOW_WIDTH => width as c_int,
+                NATIVE_WINDOW_HEIGHT => height as c_int,
+                NATIVE_WINDOW_DEFAULT_WIDTH => dw as c_int,
+                NATIVE_WINDOW_DEFAULT_HEIGHT => dh as c_int,
+                NATIVE_WINDOW_FORMAT => w.buffer_format(),
                 NATIVE_WINDOW_MIN_UNDEQUEUED_BUFFERS => 1,
                 NATIVE_WINDOW_QUEUES_TO_WINDOW_COMPOSER => 1,
                 NATIVE_WINDOW_CONCRETE_TYPE => NATIVE_WINDOW_SURFACE,
@@ -273,10 +327,48 @@ gfn! {
     /// architectures (System V and Android's AAPCS64).
     unsafe fn perform(win: *mut c_void, op: c_int, _a: usize, _b: usize, _c: usize) -> c_int {
         crate::guard(-EINVAL, || {
-            if lookup(win as usize).is_none() {
+            let Some(w) = lookup(win as usize) else {
                 return -EINVAL;
-            }
+            };
             match op {
+                // The producer's buffer size (ANativeWindow_setBuffersGeometry;
+                // 0 x 0: the window's) and scaling mode.
+                NATIVE_WINDOW_SET_BUFFERS_USER_DIMENSIONS | NATIVE_WINDOW_SET_BUFFERS_DIMENSIONS => {
+                    let (bw, bh) = (_a as c_int, _b as c_int);
+                    if bw < 0 || bh < 0 || (bw == 0) != (bh == 0) {
+                        return -EINVAL;
+                    }
+                    *w.user_size.lock().unwrap_or_else(|e| e.into_inner()) =
+                        (bw as u32, bh as u32);
+                    0
+                }
+                NATIVE_WINDOW_SET_SCALING_MODE => {
+                    w.scale_to_window.store(_a as c_int != 0, Ordering::Relaxed);
+                    0
+                }
+                NATIVE_WINDOW_SET_BUFFERS_FORMAT => match _a as c_int {
+                    0 | HAL_PIXEL_FORMAT_RGBA_8888 | HAL_PIXEL_FORMAT_RGBX_8888
+                    | HAL_PIXEL_FORMAT_RGB_565 => {
+                        w.format.store(_a as c_int, Ordering::Relaxed);
+                        0
+                    }
+                    _ => -EINVAL,
+                },
+                // CPU rendering (ANativeWindow_lock, ANativeWindow_unlockAndPost).
+                NATIVE_WINDOW_LOCK => crate::cpu::guest_lock(win as usize, _a, _b),
+                NATIVE_WINDOW_UNLOCK_AND_POST => match crate::cpu::unlock_and_post(win as usize) {
+                    Ok(()) => 0,
+                    Err(e) => e,
+                },
+                // Hints without an effect here: the frame rate (the display
+                // keeps its mode), the buffers' transform, timestamp, crop and
+                // frame timeline.
+                NATIVE_WINDOW_SET_FRAME_RATE
+                | NATIVE_WINDOW_SET_BUFFERS_TRANSFORM
+                | NATIVE_WINDOW_SET_BUFFERS_TIMESTAMP
+                | NATIVE_WINDOW_SET_CROP
+                | NATIVE_WINDOW_SET_FRAME_TIMELINE_INFO
+                | NATIVE_WINDOW_SET_AUTO_PREROTATION => 0,
                 // Accepted and without effect here: the swap chain's usage,
                 // format and connection are fixed by the EGL surface, and
                 // damage is a hint.
@@ -290,7 +382,6 @@ gfn! {
                 // The swap chain has its own buffers and scaling; nothing is
                 // allocated ahead and nothing waits on a dequeue timeout.
                 NATIVE_WINDOW_SET_BUFFER_COUNT
-                | NATIVE_WINDOW_SET_SCALING_MODE
                 | NATIVE_WINDOW_SET_DEQUEUE_TIMEOUT
                 | NATIVE_WINDOW_ALLOCATE_BUFFERS => 0,
                 // Interceptors (HWUI's ReliableSurface) wrap the buffer queue
@@ -305,7 +396,6 @@ gfn! {
                 NATIVE_WINDOW_GET_LAST_DEQUEUE_START
                 | NATIVE_WINDOW_GET_LAST_DEQUEUE_DURATION
                 | NATIVE_WINDOW_GET_LAST_QUEUE_DURATION => {
-                    let Some(w) = lookup(win as usize) else { return -EINVAL };
                     if _a == 0 {
                         return -EINVAL;
                     }
@@ -319,10 +409,9 @@ gfn! {
                     unsafe { (_a as *mut i64).write_unaligned(v) };
                     0
                 }
-                // RGBA_8888 and the default data space are what the swap
-                // chain has; others are not supported yet.
-                NATIVE_WINDOW_SET_BUFFERS_FORMAT if matches!(_a as c_int, 0 | HAL_PIXEL_FORMAT_RGBA_8888) => 0,
-                NATIVE_WINDOW_SET_BUFFERS_DATASPACE if _a as c_int == 0 => 0,
+                // The swap chain shows sRGB; other data spaces are taken as
+                // that.
+                NATIVE_WINDOW_SET_BUFFERS_DATASPACE => 0,
                 _ => -EINVAL,
             }
         })
@@ -370,7 +459,23 @@ mod tests {
                 perform(p as *mut c_void, NATIVE_WINDOW_API_CONNECT, 1, 0, 0),
                 0
             );
-            assert_eq!(perform(p as *mut c_void, 11, 0, 0, 0), -EINVAL);
+            // A buffer size and format of the producer's own.
+            assert_eq!(perform(p as *mut c_void, 15, 160, 100, 0), 0);
+            assert_eq!(perform(p as *mut c_void, 9, 4, 0, 0), 0);
+            assert_eq!(perform(p as *mut c_void, 10, 1, 0, 0), 0);
+            assert_eq!(query(p as *const c_void, NATIVE_WINDOW_WIDTH, &mut v), 0);
+            assert_eq!(v, 160);
+            assert_eq!(query(p as *const c_void, 6, &mut v), 0);
+            assert_eq!(v, 320, "the default width stays the window's");
+            assert_eq!(query(p as *const c_void, 2, &mut v), 0);
+            assert_eq!(v, HAL_PIXEL_FORMAT_RGB_565);
+            assert!(w.scale_to_window.load(Ordering::Relaxed));
+            assert_eq!(perform(p as *mut c_void, 15, 160, 0, 0), -EINVAL);
+            assert_eq!(perform(p as *mut c_void, 15, 0, 0, 0), 0);
+            assert_eq!(w.buffer_size(), (320, 200));
+            assert_eq!(perform(p as *mut c_void, 40, 0, 0, 0), 0, "frame rate");
+            assert_eq!(perform(p as *mut c_void, 9, 0x22, 0, 0), -EINVAL);
+            assert_eq!(perform(p as *mut c_void, 9999, 0, 0, 0), -EINVAL);
             assert_eq!(no_buffer_queue(), -ENOSYS);
             // Not a window.
             let other = 0i32;

@@ -1726,7 +1726,15 @@ fn drain_channel(s: &mut State, w: &mut Win) {
                 width,
                 height,
                 bottom_up,
-            } => presented(s, w, SurfaceId(surface), width, height, bottom_up),
+                scale_to_window,
+            } => presented(
+                s,
+                w,
+                SurfaceId(surface),
+                (width, height),
+                bottom_up,
+                scale_to_window,
+            ),
             SurfaceMessage::CreateChild {
                 request,
                 parent,
@@ -1814,7 +1822,14 @@ fn close_app_handle(process: Option<usize>, value: usize) {
 
 /// A producer presented: the visual follows its orientation, and the
 /// first frame of the window ends the splash.
-fn presented(s: &State, w: &mut Win, sid: SurfaceId, width: u32, height: u32, bottom_up: bool) {
+fn presented(
+    s: &State,
+    w: &mut Win,
+    sid: SurfaceId,
+    (width, height): (u32, u32),
+    bottom_up: bool,
+    scale_to_window: bool,
+) {
     // Only this window's surfaces: the app cannot reach others.
     let Some(v) = w.surfaces.iter().find(|v| v.id == sid) else {
         return;
@@ -1825,6 +1840,23 @@ fn presented(s: &State, w: &mut Win, sid: SurfaceId, width: u32, height: u32, bo
         .unwrap_or(false);
     // The backing covers what is shown.
     commit |= v.visual.set_size((width, height)).unwrap_or(false);
+    // A window surface whose producer sized its buffers itself and asked
+    // for them to be stretched (scale-to-window) fills the surface's size;
+    // child surfaces are scaled by their layer tree.
+    if v.child.is_none() {
+        let scale = if scale_to_window && width > 0 && height > 0 {
+            (
+                v.size.0 as f32 / width as f32,
+                v.size.1 as f32 / height as f32,
+            )
+        } else {
+            (1.0, 1.0)
+        };
+        commit |= v
+            .visual
+            .set_geometry(scale, None, (width, height))
+            .unwrap_or(false);
+    }
     let first = !w.presented.contains(&sid);
     if first {
         w.presented.push(sid);

@@ -50,8 +50,6 @@ use crate::window::WindowTarget;
 const EINVAL: i32 = 22;
 const EBUSY: i32 = 16;
 const ENODEV: i32 = 19;
-/// `AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM` (`WINDOW_FORMAT_RGBA_8888`).
-const FORMAT_RGBA_8888: i32 = 1;
 
 /// `ANativeWindow_Buffer` of the guest.
 #[repr(C)]
@@ -89,7 +87,9 @@ struct CpuBuffer {
     width: u32,
     height: u32,
     translucent: bool,
-    /// RGBA rows, top-down, `width * 4` bytes each.
+    /// The producer's format (RGBA_8888, RGBX_8888 or RGB_565).
+    format: i32,
+    /// Rows top-down, `width * bytes per pixel` bytes each.
     pixels: Vec<u8>,
     /// The rows bottom-up, for the upload.
     upload: Vec<u8>,
@@ -187,19 +187,29 @@ fn clamp((w, h): (u32, u32)) -> (u32, u32) {
     (w.clamp(1, 16384), h.clamp(1, 16384))
 }
 
+fn bytes_per_pixel(format: i32) -> u32 {
+    if format == crate::native_window::HAL_PIXEL_FORMAT_RGB_565 {
+        2
+    } else {
+        4
+    }
+}
+
 /// Locks window `win`'s CPU buffer: its address, size and stride. The
-/// buffer is (re)made at the window's current size.
+/// buffer is (re)made at the producer's buffer size and format (the
+/// window's size unless set, RGBA_8888, RGBX_8888 or RGB_565).
 pub fn lock(win: usize) -> Result<GuestBuffer, i32> {
     let w = crate::native_window::lookup(win).ok_or(-ENODEV)?;
     if !w.target.is_open() {
         return Err(-EINVAL);
     }
-    let (width, height) = clamp(w.target.size());
+    let (width, height) = clamp(w.buffer_size());
+    let format = w.buffer_format();
     let translucent = w.target.translucent();
     let mut g = BUFFERS.lock().unwrap_or_else(|e| e.into_inner());
     let map = g.get_or_insert_with(HashMap::new);
     let stale = map.get(&win).is_none_or(|b| {
-        (b.width, b.height, b.translucent) != (width, height, translucent)
+        (b.width, b.height, b.translucent, b.format) != (width, height, translucent, format)
             || !Arc::ptr_eq(&b.target, &w.target)
     });
     if stale {
@@ -210,7 +220,7 @@ pub fn lock(win: usize) -> Result<GuestBuffer, i32> {
         map.remove(&win);
         let (device, context) = device()?;
         let swap = new_chain(&device, w.target.as_ref(), width, height)?;
-        let n = (width * height * 4) as usize;
+        let n = (width * height) as usize;
         map.insert(
             win,
             CpuBuffer {
@@ -220,8 +230,9 @@ pub fn lock(win: usize) -> Result<GuestBuffer, i32> {
                 width,
                 height,
                 translucent,
-                pixels: vec![0; n],
-                upload: vec![0; n],
+                format,
+                pixels: vec![0; n * bytes_per_pixel(format) as usize],
+                upload: vec![0; n * 4],
                 locked: false,
             },
         );
@@ -235,7 +246,7 @@ pub fn lock(win: usize) -> Result<GuestBuffer, i32> {
         width: b.width as i32,
         height: b.height as i32,
         stride: b.width as i32,
-        format: FORMAT_RGBA_8888,
+        format: b.format,
         bits: b.pixels.as_mut_ptr() as usize,
         reserved: [0; 6],
     })
@@ -251,12 +262,13 @@ pub fn unlock_and_post(win: usize) -> Result<(), i32> {
     }
     b.locked = false;
     let row = (b.width * 4) as usize;
+    let src_row = (b.width * bytes_per_pixel(b.format)) as usize;
     for (dst, src) in b
         .upload
         .chunks_exact_mut(row)
-        .zip(b.pixels.chunks_exact(row).rev())
+        .zip(b.pixels.chunks_exact(src_row).rev())
     {
-        dst.copy_from_slice(src);
+        convert_row(b.format, src, dst);
     }
     // SAFETY: COM calls on the buffer's own swap chain and context; the
     // upload holds `height` rows of `row` bytes, the texture's size.
@@ -269,8 +281,66 @@ pub fn unlock_and_post(win: usize) -> Result<(), i32> {
             .ok()
             .map_err(|_| -EINVAL)?;
     }
-    b.target.presented(b.width, b.height);
+    let scale = crate::native_window::lookup(win)
+        .is_some_and(|w| w.scale_to_window.load(std::sync::atomic::Ordering::Relaxed));
+    b.target.presented_scaled(b.width, b.height, scale);
     Ok(())
+}
+
+/// One row of the producer's pixels as RGBA: RGBX gets an opaque alpha,
+/// RGB_565 (little endian, red in the high bits) is expanded.
+fn convert_row(format: i32, src: &[u8], dst: &mut [u8]) {
+    use crate::native_window::{HAL_PIXEL_FORMAT_RGB_565, HAL_PIXEL_FORMAT_RGBX_8888};
+    match format {
+        HAL_PIXEL_FORMAT_RGB_565 => {
+            for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(2)) {
+                let p = u16::from_le_bytes([s[0], s[1]]);
+                let (r, g, b) = ((p >> 11) & 0x1F, (p >> 5) & 0x3F, p & 0x1F);
+                d[0] = ((r << 3) | (r >> 2)) as u8;
+                d[1] = ((g << 2) | (g >> 4)) as u8;
+                d[2] = ((b << 3) | (b >> 2)) as u8;
+                d[3] = 0xFF;
+            }
+        }
+        HAL_PIXEL_FORMAT_RGBX_8888 => {
+            dst.copy_from_slice(src);
+            for d in dst.chunks_exact_mut(4) {
+                d[3] = 0xFF;
+            }
+        }
+        _ => dst.copy_from_slice(src),
+    }
+}
+
+/// `perform(LOCK)` and `andruna_window_lock`: locks the buffer into the
+/// guest's `ANativeWindow_Buffer` at `out`, clamping the dirty rectangle
+/// at `dirty` (may be 0) to the buffer. 0 or a negative errno.
+pub fn guest_lock(win: usize, out: usize, dirty: usize) -> i32 {
+    if out == 0 {
+        return -EINVAL;
+    }
+    match lock(win) {
+        Ok(b) => {
+            // SAFETY: the guest's ANativeWindow_Buffer (API contract).
+            unsafe { (out as *mut GuestBuffer).write_unaligned(b) };
+            if dirty != 0 {
+                // The whole buffer keeps its last frame: the dirty
+                // rectangle stays what was asked, inside the buffer.
+                // SAFETY: the guest's ARect (API contract).
+                let r = unsafe { (dirty as *const GuestRect).read_unaligned() };
+                let c = GuestRect {
+                    left: r.left.clamp(0, b.width),
+                    top: r.top.clamp(0, b.height),
+                    right: r.right.clamp(0, b.width),
+                    bottom: r.bottom.clamp(0, b.height),
+                };
+                // SAFETY: as above.
+                unsafe { (dirty as *mut GuestRect).write_unaligned(c) };
+            }
+            0
+        }
+        Err(e) => e,
+    }
 }
 
 /// Forgets a window's CPU buffer (the window is gone).
@@ -285,33 +355,7 @@ pub fn forget(win: usize) {
 
 gfn! {
     unsafe fn window_lock(win: usize, out: usize, dirty: usize) -> i32 {
-        crate::guard(-EINVAL, || {
-            if out == 0 {
-                return -EINVAL;
-            }
-            match lock(win) {
-                Ok(b) => {
-                    // SAFETY: the guest's ANativeWindow_Buffer (API contract).
-                    unsafe { (out as *mut GuestBuffer).write_unaligned(b) };
-                    if dirty != 0 {
-                        // The whole buffer keeps its last frame: the dirty
-                        // rectangle stays what was asked, inside the buffer.
-                        // SAFETY: the guest's ARect (API contract).
-                        let r = unsafe { (dirty as *const GuestRect).read_unaligned() };
-                        let c = GuestRect {
-                            left: r.left.clamp(0, b.width),
-                            top: r.top.clamp(0, b.height),
-                            right: r.right.clamp(0, b.width),
-                            bottom: r.bottom.clamp(0, b.height),
-                        };
-                        // SAFETY: as above.
-                        unsafe { (dirty as *mut GuestRect).write_unaligned(c) };
-                    }
-                    0
-                }
-                Err(e) => e,
-            }
-        })
+        crate::guard(-EINVAL, || guest_lock(win, out, dirty))
     }
 }
 
