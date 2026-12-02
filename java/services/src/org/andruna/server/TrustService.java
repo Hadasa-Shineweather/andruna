@@ -13,7 +13,7 @@ import java.util.Map;
 
 /**
  * {@code trust}: the trust service of a device without an Android lock
- * screen (ADR 0134), which KeyguardManager needs to exist. Windows locks
+ * screen (ADR 0137), which KeyguardManager needs to exist. Windows locks
  * the PC, and an app that runs is used by the signed-in user, so:
  *
  * <ul>

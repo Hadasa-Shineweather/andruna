@@ -1,4 +1,4 @@
-# 0134 - A trust service without an Android lock screen
+# 0137 - A trust service without an Android lock screen
 
 **Status:** proposed, 2026-12-02
 

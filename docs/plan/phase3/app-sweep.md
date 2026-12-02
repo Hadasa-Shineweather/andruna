@@ -961,7 +961,7 @@ touch-modal, so it took every touch.
 
 **Markor: its new-file dialog ended the app.** `KeyguardManager` was null
 because there was no `trust` service.
-- **Fix: a `trust` service without an Android lock screen (ADR 0134).**
+- **Fix: a `trust` service without an Android lock screen (ADR 0137).**
   `isDeviceSecure` and `isDeviceLocked` are false, and listeners are
   accepted.
 
