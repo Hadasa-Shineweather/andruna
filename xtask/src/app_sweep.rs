@@ -1970,6 +1970,11 @@ mod imp {
     /// window's full content, which includes its swap chain), or None when
     /// Windows gives nothing (all black: the content is not captured).
     fn window_pixels(sysd_pid: u32) -> Option<Vec<u8>> {
+        window_shot(sysd_pid).map(|s| s.0)
+    }
+
+    /// [window_pixels] with the width and height (top-down BGRA rows).
+    fn window_shot(sysd_pid: u32) -> Option<(Vec<u8>, i32, i32)> {
         use windows::Win32::Foundation::RECT;
         use windows::Win32::Graphics::Gdi::{
             BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC,
@@ -2028,8 +2033,25 @@ mod imp {
             if !ok || lines == 0 || px.chunks(4).all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0) {
                 return None;
             }
-            Some(px)
+            Some((px, w, ht))
         }
+    }
+
+    /// Writes top-down BGRA pixels as a 32-bit BMP file.
+    fn write_bmp(path: &Path, px: &[u8], w: i32, h: i32) {
+        let mut b = Vec::with_capacity(54 + px.len());
+        b.extend_from_slice(b"BM");
+        b.extend_from_slice(&(54 + px.len() as u32).to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(&54u32.to_le_bytes());
+        b.extend_from_slice(&40u32.to_le_bytes());
+        b.extend_from_slice(&w.to_le_bytes());
+        b.extend_from_slice(&(-h).to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&32u16.to_le_bytes());
+        b.extend_from_slice(&[0u8; 24]);
+        b.extend_from_slice(px);
+        let _ = std::fs::write(path, b);
     }
 
     /// The smoke input of the interact stage, through Windows' input stack
@@ -2247,14 +2269,50 @@ mod imp {
         Ok(())
     }
 
+    /// Types `text` as a keyboard does: each character's key (with Shift
+    /// when the keyboard layout needs it) down and up, which the app gets
+    /// as key events through its key character map. A character the
+    /// layout has no plain or shifted key for goes as text ([post_chars]).
+    fn post_typed(sysd_pid: u32, text: &str) -> std::result::Result<(), String> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            MAP_VIRTUAL_KEY_TYPE, MapVirtualKeyW, VkKeyScanW,
+        };
+        const VK_SHIFT: (u16, u16) = (0x10, 0x2A);
+        for u in text.encode_utf16() {
+            // SAFETY: plain value queries of the keyboard layout.
+            let r = unsafe { VkKeyScanW(u) };
+            let (vk, mods) = ((r & 0xFF) as u16, (r >> 8) & 0xFF);
+            if r == -1 || mods & !1 != 0 {
+                post_chars(sysd_pid, &String::from_utf16_lossy(&[u]))?;
+                continue;
+            }
+            // SAFETY: as above.
+            let scan = unsafe { MapVirtualKeyW(vk as u32, MAP_VIRTUAL_KEY_TYPE(0)) } as u16;
+            post_key_mod(sysd_pid, vk, scan, (mods & 1 != 0).then_some(VK_SHIFT))?;
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        Ok(())
+    }
+
     /// A key down and up posted to the task window (as the keyboard's
     /// messages arrive), with Ctrl held when `ctrl`.
     fn post_key(sysd_pid: u32, vk: u16, scan: u16, ctrl: bool) -> std::result::Result<(), String> {
+        const VK_CONTROL: (u16, u16) = (0x11, 0x1D);
+        post_key_mod(sysd_pid, vk, scan, ctrl.then_some(VK_CONTROL))
+    }
+
+    /// A key down and up posted to the task window, with the modifier key
+    /// `held` (virtual key, scan code) down around it.
+    fn post_key_mod(
+        sysd_pid: u32,
+        vk: u16,
+        scan: u16,
+        held: Option<(u16, u16)>,
+    ) -> std::result::Result<(), String> {
         use windows::Win32::Foundation::{LPARAM, WPARAM};
         use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
         const WM_KEYDOWN: u32 = 0x100;
         const WM_KEYUP: u32 = 0x101;
-        const VK_CONTROL: (u16, u16) = (0x11, 0x1D);
         let h = task_window(sysd_pid).ok_or("no task window")?;
         let lp = |scan: u16, down: bool| {
             let mut l = 1isize | ((scan as isize) << 16);
@@ -2267,14 +2325,14 @@ mod imp {
             // SAFETY: posting plain values to a window of this user.
             unsafe { PostMessageW(Some(h), msg, WPARAM(vk as usize), l) }.map_err(|e| e.to_string())
         };
-        if ctrl {
-            post(WM_KEYDOWN, VK_CONTROL.0, lp(VK_CONTROL.1, true))?;
+        if let Some((mvk, mscan)) = held {
+            post(WM_KEYDOWN, mvk, lp(mscan, true))?;
         }
         post(WM_KEYDOWN, vk, lp(scan, true))?;
         std::thread::sleep(Duration::from_millis(40));
         post(WM_KEYUP, vk, lp(scan, false))?;
-        if ctrl {
-            post(WM_KEYUP, VK_CONTROL.0, lp(VK_CONTROL.1, false))?;
+        if let Some((mvk, mscan)) = held {
+            post(WM_KEYUP, mvk, lp(mscan, false))?;
         }
         Ok(())
     }
@@ -2327,7 +2385,18 @@ mod imp {
         let pid = sysd.child.id();
         let pkg = app.package.clone();
         let mut log = String::new();
-        let mut snapshot: Option<Vec<u8>> = None;
+        let mut snapshot: Option<(Vec<u8>, i32, i32)> = None;
+        // The activity window's size, from a view dump (retried: a dump
+        // can come back empty while the app is busy drawing).
+        let size = |sysd: &mut Sysd| {
+            for _ in 0..6 {
+                if let Some(s) = views(sysd, &pkg).ok().and_then(|v| main_size(&v)) {
+                    return Ok(s);
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            Err("no window size".to_string())
+        };
         let wait_for = |sysd: &mut Sysd, f: Find, ms: u64, present: bool| {
             let end = Instant::now() + Duration::from_millis(ms);
             loop {
@@ -2346,6 +2415,7 @@ mod imp {
         };
         for (i, step) in steps.iter().enumerate() {
             let _ = writeln!(log, "step {i}: {step:?}");
+            let mut changed_note = String::new();
             let r: std::result::Result<(), String> = (|| match *step {
                 Act::Tap(f) | Act::TapIf(f) => {
                     let v = views(sysd, &pkg)?;
@@ -2364,13 +2434,13 @@ mod imp {
                     Ok(())
                 }
                 Act::TapAt(fx, fy) => {
-                    let (w, h) = main_size(&views(sysd, &pkg)?).ok_or("no window size")?;
+                    let (w, h) = size(sysd)?;
                     touch(sysd, &pkg, 0, fx * w, fy * h)?;
                     std::thread::sleep(Duration::from_millis(60));
                     touch(sysd, &pkg, 2, fx * w, fy * h)
                 }
                 Act::Swipe(x0, y0, x1, y1) => {
-                    let (w, h) = main_size(&views(sysd, &pkg)?).ok_or("no window size")?;
+                    let (w, h) = size(sysd)?;
                     touch(sysd, &pkg, 0, x0 * w, y0 * h)?;
                     for k in 1..=12 {
                         std::thread::sleep(Duration::from_millis(16));
@@ -2385,7 +2455,7 @@ mod imp {
                     }
                     touch(sysd, &pkg, 2, x1 * w, y1 * h)
                 }
-                Act::Type(t) => post_chars(pid, t),
+                Act::Type(t) => post_typed(pid, t),
                 Act::Key(vk, scan) => post_key(pid, vk, scan, false),
                 Act::Ctrl(vk, scan) => post_key(pid, vk, scan, true),
                 Act::Wait(ms) => {
@@ -2393,7 +2463,7 @@ mod imp {
                     Ok(())
                 }
                 Act::Snapshot => {
-                    snapshot = window_pixels(pid);
+                    snapshot = window_shot(pid);
                     snapshot
                         .as_ref()
                         .map(|_| ())
@@ -2402,11 +2472,45 @@ mod imp {
                 Act::Expect(f, ms) => wait_for(sysd, f, ms, true),
                 Act::ExpectGone(f, ms) => wait_for(sysd, f, ms, false),
                 Act::ExpectChanged => {
-                    let now = window_pixels(pid).ok_or("the window could not be captured")?;
-                    match &snapshot {
-                        Some(b) if *b != now => Ok(()),
-                        Some(_) => Err("the window did not change".into()),
-                        None => Err("no snapshot".into()),
+                    let now = window_shot(pid).ok_or("the window could not be captured")?;
+                    let Some(before) = &snapshot else {
+                        return Err("no snapshot".into());
+                    };
+                    // Both pictures are kept for a look at what changed.
+                    write_bmp(
+                        &logs_out.join(format!("{pkg}.step{i}.before.bmp")),
+                        &before.0,
+                        before.1,
+                        before.2,
+                    );
+                    write_bmp(
+                        &logs_out.join(format!("{pkg}.step{i}.after.bmp")),
+                        &now.0,
+                        now.1,
+                        now.2,
+                    );
+                    if before.1 != now.1 || before.2 != now.2 {
+                        return Ok(());
+                    }
+                    // How many pixels changed and where (window client
+                    // pixels), to tell a drawn stroke from a pressed button.
+                    let (mut changed, mut x0, mut y0, mut x1, mut y1) =
+                        (0, i32::MAX, i32::MAX, 0, 0);
+                    for (k, (a, b)) in before.0.chunks(4).zip(now.0.chunks(4)).enumerate() {
+                        if a[..3] != b[..3] {
+                            let (x, y) = (k as i32 % now.1, k as i32 / now.1);
+                            changed += 1;
+                            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                        }
+                    }
+                    changed_note = format!("{changed} pixels changed");
+                    if changed > 0 {
+                        changed_note += &format!(" in {x0},{y0}-{x1},{y1} of {}x{}", now.1, now.2);
+                    }
+                    if changed == 0 {
+                        Err("the window did not change".into())
+                    } else {
+                        Ok(())
                     }
                 }
             })();
@@ -2430,6 +2534,9 @@ mod imp {
                         );
                     }
                 }
+            }
+            if !changed_note.is_empty() {
+                let _ = writeln!(log, "  ({changed_note})");
             }
             let _ = std::fs::write(logs_out.join(format!("{}.script.txt", app.package)), &log);
             if let Err(e) = r {

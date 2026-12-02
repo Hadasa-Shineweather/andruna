@@ -395,6 +395,20 @@ impl Supervisor {
             )
             .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?,
         );
+        // Every installed package, so that package queries (installed
+        // packages, intent resolution) answer about all of them, as the
+        // package manager does; the system server may read their code.
+        for name in self.store.names() {
+            if let Ok(Some(p)) = self.store.get(&name)
+                && let Some(uid) = p.uid
+            {
+                let code = self.layout.app_dir().join(&p.name);
+                if let Err(e) = crate::appcontainer::grant_system(&code) {
+                    warn!("grant_system_failed", dir = code.display(), error = e);
+                }
+                let _ = server.announce(&p.name, uid, &p.permissions);
+            }
+        }
         // The launched activity's window attributes go to its task window;
         // the system server gets the window's monitor and configuration
         // back before it launches the activity (ADR 0088).

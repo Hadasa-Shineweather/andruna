@@ -354,11 +354,14 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
         TaskWindows.Window w = taskWindow(s);
         fill(outRelayoutResult, w);
-        // The first window shown (the activity's) draws into the task
-        // window's main surface; the others (dialogs, popups) get surfaces
-        // of their own in the same task window (ADR 0108).
+        // The activity's window draws into the task window's main surface;
+        // the others (dialogs, popups) get surfaces of their own in the
+        // same task window (ADR 0108). By type, as the input channels are
+        // given: a dialog shown in onCreate is laid out before the
+        // activity's window and must not take its surface.
+        boolean base = s != null && s.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
         if (w != null && s != null && (s.child >= 0 || (viewVisibility == View.VISIBLE
-                && !mWindows.claimSurface(w.packageName, window.asBinder(), this)))) {
+                && (!base || !mWindows.claimSurface(w.packageName, window.asBinder(), this))))) {
             return relayoutChild(s, w, attrs, requestedWidth, requestedHeight, viewVisibility,
                     outRelayoutResult, outSurface);
         }

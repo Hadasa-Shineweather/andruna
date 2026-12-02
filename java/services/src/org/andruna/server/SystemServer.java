@@ -51,6 +51,7 @@ public final class SystemServer {
         s.put(KeystoreService.NAME, new KeystoreService(control));
         s.put(UriGrantsManagerService.NAME, new UriGrantsManagerService(control));
         s.put(AudioService.NAME, new AudioService());
+        s.put(AppWidgetService.NAME, new AppWidgetService());
         atm.setPickers(new Pickers(control, atm));
         atm.setPackages(packages);
         s.put(ActivityTaskManagerService.NAME, atm);
@@ -62,8 +63,10 @@ public final class SystemServer {
         am.addProvider(new BrokerProvider(BrokerCodec.DOCUMENTS_AUTHORITY, control));
         am.addProvider(new BrokerProvider(BrokerCodec.CLIPBOARD_AUTHORITY, control));
         s.put(ActivityManagerService.NAME, am);
-        s.put(NotificationManagerService.NAME,
-                new NotificationManagerService(control, packages, am.intentSenders()));
+        NotificationManagerService nms =
+                new NotificationManagerService(control, packages, am.intentSenders());
+        am.setNotifications(nms);
+        s.put(NotificationManagerService.NAME, nms);
         s.put(AlarmManagerService.NAME, new AlarmManagerService(control, packages));
         return s;
     }

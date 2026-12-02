@@ -79,6 +79,8 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
                 TapIf(Text("OK")),
                 Wait(500),
                 Tap(Id("id/input")),
+                // The field starts with an example expression.
+                Ctrl(VK_A.0, VK_A.1),
                 Type("2+3"),
                 Key(VK_RETURN.0, VK_RETURN.1),
                 Expect(Text("5"), 3000),
@@ -91,25 +93,19 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
         "org.secuso.privacyfriendly2048" => (
             "a swipe moves the tiles",
             &[
-                TapIf(Text("Skip")),
-                Wait(1500),
+                Tap(Text("Start New Game")),
+                Wait(2500),
                 Snapshot,
                 Swipe(0.8, 0.55, 0.2, 0.55),
                 Wait(800),
-                Swipe(0.5, 0.4, 0.5, 0.75),
+                Swipe(0.5, 0.35, 0.5, 0.75),
                 Wait(800),
                 ExpectChanged,
             ],
         ),
-        "se.constructions.andraw" => (
-            "draw a stroke and see it",
-            &[
-                Snapshot,
-                Swipe(0.2, 0.3, 0.8, 0.35),
-                Wait(800),
-                ExpectChanged,
-            ],
-        ),
+        // AnDraw draws only over an image the user picks (its start screen
+        // is "Pick image"), through the document picker, which the harness
+        // does not drive: no script.
         "org.catrobat.paintroid" => (
             "draw a stroke and see it",
             &[
@@ -123,9 +119,10 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
             "open the list of a package's activities",
             &[
                 TapIf(Text("OK")),
-                Wait(2000),
+                // The package list: an installed app's label.
+                Expect(Text("Coffee"), 10000),
                 Snapshot,
-                TapAt(0.5, 0.25),
+                Tap(Text("Coffee")),
                 Wait(1500),
                 ExpectChanged,
             ],
@@ -169,12 +166,20 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
                 Wait(1500),
                 Expect(Text("Stop"), 2000),
                 Tap(Text("Stop")),
-                Expect(Text("Start"), 2000),
+                // Stopped: the button continues, the other one resets.
+                Expect(Text("Continue"), 2000),
+                Expect(Text("Reset"), 1000),
             ],
         ),
         "com.rama.teyin" => (
             "open a folder",
-            &[Snapshot, TapAt(0.5, 0.15), Wait(1500), ExpectChanged],
+            &[
+                // Shared storage holds the standard folders.
+                Expect(Text("Download"), 5000),
+                Tap(Text("Download")),
+                Expect(Text("Download"), 3000),
+                ExpectGone(Text("Storage"), 3000),
+            ],
         ),
         _ => return None,
     })
@@ -191,8 +196,9 @@ mod tests {
         )
         .unwrap();
         for a in &m.apps {
-            if a.package == "org.billthefarmer.diary" {
-                // No WebView yet: the app does not start.
+            if a.package == "org.billthefarmer.diary" || a.package == "se.constructions.andraw" {
+                // Diary: no WebView yet, the app does not start. AnDraw:
+                // its task needs a picked image (see above).
                 continue;
             }
             assert!(script(&a.package).is_some(), "{} has no script", a.package);

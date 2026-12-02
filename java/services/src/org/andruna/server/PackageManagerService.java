@@ -21,7 +21,9 @@ import java.util.List;
  *
  * <p>Implemented: getPackageInfo, getApplicationInfo, getActivityInfo,
  * getProviderInfo, resolveContentProvider (the providers of announced
- * packages), getPackagesForUid, getNameForUid, resolveIntent (explicit components and
+ * packages), getInstalledPackages, getInstalledApplications,
+ * queryIntentActivities (sysd announces every installed package),
+ * getPackagesForUid, getNameForUid, resolveIntent (explicit components and
  * a package's launcher activity), hasSystemFeature (no features are
  * declared yet, so false, as for a device that has none of them). Every
  * other method is Android's unsupported path ({@link Coverage}).
@@ -77,6 +79,38 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
         return mPackages.resolveProvider(name, (int) flags);
     }
 
+    @Override
+    public android.content.pm.PackageInfoList getInstalledPackages(long flags,
+            int userId) {
+        List<PackageInfo> out = new java.util.ArrayList<>();
+        for (String name : mPackages.names()) {
+            PackageInfo pi = mPackages.packageInfo(name, (int) flags);
+            if (pi != null) {
+                out.add(pi);
+            }
+        }
+        return new android.content.pm.PackageInfoList(out);
+    }
+
+    @Override
+    public android.content.pm.ParceledListSlice<ApplicationInfo> getInstalledApplications(
+            long flags, int userId) {
+        List<ApplicationInfo> out = new java.util.ArrayList<>();
+        for (String name : mPackages.names()) {
+            ApplicationInfo ai = mPackages.applicationInfo(name, (int) flags);
+            if (ai != null) {
+                out.add(ai);
+            }
+        }
+        return new android.content.pm.ParceledListSlice<>(out);
+    }
+
+    @Override
+    public android.content.pm.ParceledListSlice<ResolveInfo> queryIntentActivities(
+            Intent intent, String resolvedType, long flags, int userId) {
+        return new android.content.pm.ParceledListSlice<>(
+                mPackages.queryActivities(intent, (int) flags));
+    }
     @Override
     public String[] getPackagesForUid(int uid) {
         if (uid == android.os.Process.SYSTEM_UID) {

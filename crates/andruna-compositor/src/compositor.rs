@@ -927,6 +927,12 @@ fn command(c: Cmd) {
                         ..Default::default()
                     }],
                 };
+                // A tap focuses the window it lands on, as clicking a window
+                // does: the app gets window focus (and its IME connection)
+                // although Windows' focus stays where the user has it.
+                if !win.has_focus && action == 0 {
+                    deliver(s, win, InputEvent::Focus { has_focus: true });
+                }
                 let meta = win.keys.meta_state(win::locks());
                 let events = win.touch.process(&[frame], meta);
                 for e in events {
@@ -1694,6 +1700,13 @@ fn new_input_channel(window: WindowId) -> io::Result<andruna_seqpacket::SeqPacke
     });
     let p = crate::input_channel::InputChannelPublisher::new(disp, Some(waker))?;
     with_window(window, |_, win| {
+        let mut p = p;
+        // The window may have taken the focus before the app had its
+        // channel (the task window is shown, then the activity attaches):
+        // the app is told now, or it never starts its input connection.
+        if win.has_focus && win.focus == crate::child_input::Target::Main {
+            let _ = p.publish(&InputEvent::Focus { has_focus: true }, clock::uptime_ns());
+        }
         win.input_channel = Some(Box::new(p));
     })
     .ok_or_else(|| io::Error::other("no such window"))?;
