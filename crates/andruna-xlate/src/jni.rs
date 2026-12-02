@@ -41,6 +41,18 @@ fn v_index(i: usize) -> Option<Kind> {
     }
 }
 
+/// The variadic functions (`NewObject`, `Call<Type>Method` and the
+/// nonvirtual and static variants); the `A` function is two after each.
+fn variadic_index(i: usize) -> Option<Kind> {
+    match i {
+        28 => Some(Kind::Static),
+        34..=63 if (i - 34).is_multiple_of(3) => Some(Kind::Virtual),
+        64..=93 if (i - 64).is_multiple_of(3) => Some(Kind::Nonvirtual),
+        114..=143 if (i - 114).is_multiple_of(3) => Some(Kind::Static),
+        _ => None,
+    }
+}
+
 /// Host addresses seen as call targets: their `V` index, or None.
 static KNOWN: RwLock<Option<HashMap<u64, Option<usize>>>> = RwLock::new(None);
 /// Parameter types (JNI shorty letters, without the return) per method ID.
@@ -61,7 +73,7 @@ fn classify(f: u64, x0: u64) -> Option<usize> {
         }
     }
     (29..=143)
-        .filter(|&i| v_index(i).is_some())
+        .filter(|&i| v_index(i).is_some() || variadic_index(i).is_some())
         .chain([REGISTER_NATIVES])
         .find(|&i| load64(table + i as u64 * 8) == Some(f))
 }
@@ -90,7 +102,22 @@ pub fn run(cpu: &mut Cpu, f: u64, c: &XlCallRegs) -> bool {
         register_natives(cpu, f, c);
         return true;
     }
-    let kind = v_index(idx).expect("V index");
+    // A variadic call's arguments are read from the guest's registers and
+    // stack as an AAPCS64 va_list would read them (exact for any mix of
+    // integer and floating-point arguments); a V call's from its list.
+    let (kind, variadic) = match (v_index(idx), variadic_index(idx)) {
+        (Some(k), _) => (k, false),
+        (None, Some(k)) => (k, true),
+        (None, None) => return false,
+    };
+    // A table without the A functions or reflection (not a VM's) is left to
+    // the generic mapping.
+    let table = load64(c.x[0]).unwrap_or(0);
+    let a_idx = if variadic { idx + 2 } else { idx + 1 };
+    let a_fn = load64(table + a_idx as u64 * 8).unwrap_or(0);
+    if a_fn == 0 || load64(table + TO_REFLECTED_METHOD as u64 * 8).unwrap_or(0) == 0 {
+        return false;
+    }
     let env = c.x[0];
     let (mid_arg, ap_arg) = if kind == Kind::Nonvirtual {
         (3, 4)
@@ -103,11 +130,16 @@ pub fn run(cpu: &mut Cpu, f: u64, c: &XlCallRegs) -> bool {
         Kind::Nonvirtual => c.x[2],
         Kind::Virtual => jni(env, GET_OBJECT_CLASS, &[c.x[1]]),
     };
-    let types = shorty(env, cls, mid, kind == Kind::Static && idx != 29);
+    let constructor = idx == 28 || idx == 29;
+    let types = shorty(env, cls, mid, kind == Kind::Static && !constructor);
     if kind == Kind::Virtual && cls != 0 {
         jni(env, DELETE_LOCAL_REF, &[cls]);
     }
-    let mut l = ArmList::read(c.x[ap_arg]);
+    let mut l = if variadic {
+        ArmList::from_regs(c, ap_arg)
+    } else {
+        ArmList::read(c.x[ap_arg])
+    };
     let mut vals: Vec<u64> = types
         .iter()
         .map(|t| match t {
@@ -119,7 +151,6 @@ pub fn run(cpu: &mut Cpu, f: u64, c: &XlCallRegs) -> bool {
     vals.push(0);
     let mut cc = *c;
     cc.x[ap_arg] = vals.as_ptr() as u64;
-    let a_fn = load64(load64(env).unwrap_or(0) + (idx as u64 + 1) * 8).unwrap_or(0);
     let r = cpu.call_host_with(a_fn, &cc);
     cpu.set_return(&r, c.lr);
     true
@@ -157,7 +188,10 @@ const EXCEPTION_CLEAR: usize = 17;
 
 /// Calls JNI function `idx` of `env` with `args` after the env.
 fn jni(env: u64, idx: usize, args: &[u64]) -> u64 {
-    let Some(f) = load64(env).and_then(|t| load64(t + idx as u64 * 8)) else {
+    let Some(f) = load64(env)
+        .and_then(|t| load64(t + idx as u64 * 8))
+        .filter(|&f| f != 0)
+    else {
         return 0;
     };
     let mut a = vec![env];
@@ -276,5 +310,11 @@ mod tests {
         assert_eq!(v_index(142), Some(Kind::Static)); // CallStaticVoidMethodV
         assert_eq!(v_index(129), None);
         assert_eq!(v_index(36), None);
+        use super::variadic_index;
+        assert_eq!(variadic_index(28), Some(Kind::Static)); // NewObject
+        assert_eq!(variadic_index(61), Some(Kind::Virtual)); // CallVoidMethod
+        assert_eq!(variadic_index(91), Some(Kind::Nonvirtual)); // CallNonvirtualVoidMethod
+        assert_eq!(variadic_index(129), Some(Kind::Static)); // CallStaticIntMethod
+        assert_eq!(variadic_index(130), None);
     }
 }

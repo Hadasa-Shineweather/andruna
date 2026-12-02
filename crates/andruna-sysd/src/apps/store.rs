@@ -88,6 +88,12 @@ pub trait PackageStore: Send + Sync {
     /// record cannot be read.
     fn get(&self, package: &str) -> io::Result<Option<InstalledPackage>>;
 
+    /// The names of every installed package (the system server learns
+    /// them all at its start). The default: none.
+    fn names(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// How `pkg` appears on the desktop. The default: no window.
     fn presentation(&self, pkg: &InstalledPackage) -> Presentation {
         let _ = pkg;
@@ -373,6 +379,10 @@ pub fn from_database(r: &andruna_pkg::db::PackageRecord) -> io::Result<Installed
 }
 
 impl PackageStore for DatabaseStore {
+    fn names(&self) -> Vec<String> {
+        self.db.list().into_iter().map(|r| r.package).collect()
+    }
+
     fn get(&self, package: &str) -> io::Result<Option<InstalledPackage>> {
         match self.db.get(package) {
             Some(r) => from_database(&r).map(Some),

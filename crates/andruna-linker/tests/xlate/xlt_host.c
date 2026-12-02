@@ -140,11 +140,29 @@ int main(int argc, char** argv) {
         printf("dlopen failed: %s\n", dlerror());
         return 1;
     }
+    /* "firstcall <ms>": waits (as an app does other work after loading a
+     * library), then times the first call of the benchmark. */
+    if (argc >= 4 && strcmp(argv[2], "firstcall") == 0) {
+        uint32_t (*wide)(uint32_t) = (uint32_t (*)(uint32_t))sym(h, "xlt_wide");
+        struct timespec ts = {atoi(argv[3]) / 1000, (atoi(argv[3]) % 1000) * 1000000L};
+        nanosleep(&ts, NULL);
+        double c0 = now();
+        long r = (long)wide(7);
+        double c1 = now();
+        printf("firstcall result=%ld seconds=%.6f\n", r, c1 - c0);
+        return 0;
+    }
     if (argc >= 4 && strcmp(argv[2], "bench") == 0) {
         long (*bench)(int, int) = (long (*)(int, int))sym(h, "xlt_bench_parts");
         int rounds = atoi(argv[3]);
         int parts = argc >= 5 ? atoi(argv[4]) : 7;
-        bench(2, parts);
+        /* The first call includes translating the code it runs. */
+        double c0 = now();
+        bench(1, parts);
+        double c1 = now();
+        bench(1, parts);
+        double c2 = now();
+        printf("warmup first=%.6f second=%.6f\n", c1 - c0, c2 - c1);
         double t0 = now();
         long r = bench(rounds, parts);
         double t1 = now();
@@ -153,7 +171,7 @@ int main(int argc, char** argv) {
     }
     static const char* plain[] = {"xlt_qsort", "xlt_printf", "xlt_varargs", "xlt_math", "xlt_neon",
                                   "xlt_threads", "xlt_setjmp", "xlt_files", "xlt_signal", "xlt_signal_async",
-                                  "xlt_ifunc", "xlt_log"};
+                                  "xlt_ifunc", "xlt_dladdr", "xlt_log"};
     for (size_t i = 0; i < sizeof plain / sizeof plain[0]; i++) {
         void (*f)(void) = (void (*)(void))sym(h, plain[i]);
         f();

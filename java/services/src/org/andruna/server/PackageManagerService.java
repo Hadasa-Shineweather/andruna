@@ -21,7 +21,9 @@ import java.util.List;
  *
  * <p>Implemented: getPackageInfo, getApplicationInfo, getActivityInfo,
  * getProviderInfo, resolveContentProvider (the providers of announced
- * packages), getPackagesForUid, getNameForUid, resolveIntent (explicit components and
+ * packages), getInstalledPackages, getInstalledApplications,
+ * queryIntentActivities (sysd announces every installed package),
+ * getPackagesForUid, getNameForUid, resolveIntent (explicit components and
  * a package's launcher activity), hasSystemFeature (the features of
  * {@link SystemFeatures}). Every
  * other method is Android's unsupported path ({@link Coverage}).
@@ -68,6 +70,21 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     }
 
     @Override
+    public android.content.pm.ServiceInfo getServiceInfo(ComponentName className, long flags,
+            int userId) {
+        return mPackages.serviceInfo(className, (int) flags);
+    }
+
+    @Override
+    public int getComponentEnabledSetting(ComponentName componentName, int userId) {
+        // No component's state is ever changed (setComponentEnabledSetting is
+        // not implemented): every component has its manifest's state.
+        if (componentName == null || mPackages.get(componentName.getPackageName()) == null) {
+            throw new IllegalArgumentException("Unknown component: " + componentName);
+        }
+        return android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT;
+    }
+    @Override
     public ProviderInfo getProviderInfo(ComponentName className, long flags, int userId) {
         return mPackages.providerInfo(className, (int) flags);
     }
@@ -75,6 +92,32 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     @Override
     public ProviderInfo resolveContentProvider(String name, long flags, int userId) {
         return mPackages.resolveProvider(name, (int) flags);
+    }
+
+    @Override
+    public android.content.pm.PackageInfoList getInstalledPackages(long flags,
+            int userId) {
+        List<PackageInfo> out = new java.util.ArrayList<>();
+        for (String name : mPackages.names()) {
+            PackageInfo pi = mPackages.packageInfo(name, (int) flags);
+            if (pi != null) {
+                out.add(pi);
+            }
+        }
+        return new android.content.pm.PackageInfoList(out);
+    }
+
+    @Override
+    public android.content.pm.ParceledListSlice<ApplicationInfo> getInstalledApplications(
+            long flags, int userId) {
+        List<ApplicationInfo> out = new java.util.ArrayList<>();
+        for (String name : mPackages.names()) {
+            ApplicationInfo ai = mPackages.applicationInfo(name, (int) flags);
+            if (ai != null) {
+                out.add(ai);
+            }
+        }
+        return new android.content.pm.ParceledListSlice<>(out);
     }
 
     @Override
@@ -124,5 +167,27 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
         // Only what Andruna backs (docs/spec/06-compatibility-policy.md,
         // rule 3): see SystemFeatures.
         return SystemFeatures.has(name, version);
+    }
+
+    @Override
+    public android.content.pm.ParceledListSlice queryIntentServices(Intent intent,
+            String resolvedType, long flags, int userId) {
+        return new android.content.pm.ParceledListSlice<>(
+                mPackages.query(intent, resolvedType, (int) flags, true, false));
+    }
+
+    @Override
+    public ResolveInfo resolveService(Intent intent, String resolvedType, long flags,
+            int userId) {
+        List<ResolveInfo> r = mPackages.query(intent, resolvedType, (int) flags, true, false);
+        return r.isEmpty() ? null : r.get(0);
+    }
+
+    @Override
+    public android.content.pm.ParceledListSlice queryIntentActivities(Intent intent,
+            String resolvedType, long flags, int userId) {
+        boolean defaultOnly = (flags & android.content.pm.PackageManager.MATCH_DEFAULT_ONLY) != 0;
+        return new android.content.pm.ParceledListSlice<>(
+                mPackages.query(intent, resolvedType, (int) flags, false, defaultOnly));
     }
 }

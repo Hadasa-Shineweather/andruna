@@ -9,6 +9,9 @@ that use PowerManager unconditionally stop (RetroArch in the native app
 sweep: a null PowerManager in onResume). Wake locks are how apps keep the
 device awake (music, downloads, games, calls); a lock the device ignores
 would let the PC sleep under an app that asked it not to.
+ADR 0125 added interim `power` and `thermalservice` answers (wake locks
+kept but not passed to Windows, no battery saver); this ADR replaces them
+and keeps 0125's `deviceidle` and low-power-standby answers.
 
 ## Decision
 - **power** (andruna-services, PowerManagerService):

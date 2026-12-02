@@ -9,7 +9,8 @@ the test layer is described in
 
 ## The apps
 
-`tests/app-sweep/apps.toml` pins 14 builds from F-Droid. All have an
+`tests/app-sweep/apps.toml` pins 49 builds from F-Droid (14 until 2026-12-02; the
+35 added since are listed after Teyin and described in the wide sweep below). All have an
 OSI-approved license and no native libraries (they run on x64 and arm64
 without native code). The file records for each: package, version name and
 code, license, source repository, F-Droid file name, size and SHA-256 (from
@@ -33,6 +34,41 @@ harness downloads them.
 | Currency | `org.billthefarmer.currency` | 1.58 | GPL-3.0-only | 21/35 | networking, lists, numeric input, dialogs |
 | Giant Stopwatch | `omegacentauri.mobi.simplestopwatch` | 1.31 | MIT | 4/29 | timer, frame pacing, settings |
 | Teyin | `com.rama.teyin` | 2026.8 | GPL-3.0-or-later | 21/37 | file manager, lists, all-files access |
+| Markor | `net.gsantner.markor` | 2026.10.0 | Apache-2.0 | 21/35 | text input, file manager, tabs, open document, settings, sharing |
+| Olauncher | `app.olauncher` | v6.10.27 | GPL-3.0-only | 24/36 | launcher, lists, gestures, settings, package manager |
+| Suntimes | `com.forrestguice.suntimeswidget` | 0.17.6 | GPL-3.0-or-later | 14/30 | lists, dialogs, date time, settings, widgets |
+| Notes (Privacy Friendly) | `org.secuso.privacyfriendlynotes` | 2.2.2 | GPL-3.0-or-later | 21/34 | notes, lists, navigation drawer, dialogs, text input |
+| Todo List (Privacy Friendly) | `org.secuso.privacyfriendlytodolist` | 3.4.0 | GPL-3.0-or-later | 21/36 | lists, navigation drawer, dialogs, date time, notifications |
+| Loop Habit Tracker | `org.isoron.uhabits` | 2.3.2 | GPL-3.0-only | 28/36 | lists, charts, dialogs, settings, widgets |
+| Clock | `com.best.deskclock` | 2.35 | GPL-3.0-only | 23/37 | tabs, view pager, timer, notifications, settings |
+| WiFiAnalyzer | `com.vrem.wifianalyzer` | 3.3.1 | GPL-3.0-only | 24/36 | navigation drawer, charts, lists, networking, settings |
+| Gotify | `com.github.gotify` | 2.10.1 | MIT | 26/36 | networking, lists, notifications, dialogs, text input |
+| OpenTracks | `de.dennisguse.opentracks` | v4.29.0irreproducible | Apache-2.0 | 26/37 | location, lists, tabs, settings, sharing |
+| GPS Cockpit | `org.woheller69.gpscockpit` | 3.0 | AGPL-3.0-or-later | 24/35 | location, canvas, settings |
+| Noice | `com.github.ashutoshgngwr.noice` | 2.5.7 | GPL-3.0-only | 21/34 | audio, lists, tabs, settings, networking |
+| LibreTube | `com.github.libretube` | 32.1 | GPL-3.0-or-later | 26/36 | networking, lists, tabs, media, settings |
+| AnyMemo | `org.liberty.android.fantastischmemo` | 10.12.2 | GPL-2.0-only | 23/36 | lists, navigation drawer, open document, dialogs, settings |
+| PassAndroid | `org.ligi.passandroid` | 3.7.3 | GPL-3.0-only | 14/33 | lists, open document, sharing, dialogs |
+| Transistor | `org.y20k.transistor` | 4.3.11 | MIT | 25/37 | audio, lists, dialogs, networking |
+| Tabletop Tools | `com.github.muellerma.tabletoptools` | 1.29 | Apache-2.0 | 21/34 | tabs, touch, canvas, timer |
+| Sudoku (Privacy Friendly) | `org.secuso.privacyfriendlysudoku` | 3.2.6 | GPL-3.0-only | 17/34 | game, touch, navigation drawer, dialogs, settings |
+| Memo Game (Privacy Friendly) | `org.secuso.privacyfriendlymemory` | 1.1.3-google | GPL-3.0-only | 17/34 | game, touch, view pager, dialogs |
+| Pedometer (Privacy Friendly) | `org.secuso.privacyfriendlyactivitytracker` | 3.1.2 | GPL-3.0-or-later | 17/34 | sensors, charts, tabs, notifications, settings |
+| Password Generator (Privacy Friendly) | `org.secuso.privacyfriendlypasswordgenerator` | 1.3.3 | GPL-3.0-only | 21/34 | lists, dialogs, text input, clipboard |
+| Cirrus | `org.woheller69.omweather` | 5.0 | GPL-3.0-only | 21/35 | networking, view pager, lists, location, settings |
+| Bubble | `org.woheller69.level` | 3.5 | GPL-3.0-or-later | 15/35 | sensors, canvas |
+| Smart EggTimer | `org.woheller69.eggtimer` | 3.2 | GPL-3.0-only | 21/35 | timer, notifications, dialogs |
+| Crossword | `org.billthefarmer.crossword` | 1.26 | GPL-3.0-only | 21/35 | game, text input, dialogs |
+| Track Work Time | `org.zephyrsoft.trackworktime` | 1.1.27 | GPL-3.0-only | 23/36 | lists, date time, dialogs, settings, notifications |
+| AlwaysOn | `io.github.domi04151309.alwayson` | 3.10.0 | GPL-3.0-only | 24/34 | settings, services, canvas |
+| Simple Counter | `org.quicksc0p3r.simplecounter` | 1.3 | Apache-2.0 | 21/35 | compose, lists, dialogs |
+| Pile | `es.pile` | 1.2.11 | Apache-2.0 | 28/37 | compose, lists, text input |
+| Lexica | `com.serwylo.lexica` | 3.13.1 | GPL-3.0-only | 18/34 | game, touch, dialogs, settings |
+| Activity Diary | `de.rampro.activitydiary` | 1.4.2 | GPL-3.0-or-later | 21/30 | lists, navigation drawer, dialogs, settings, date time |
+| openHAB | `org.openhab.habdroid` | 3.21.1 | EPL-2.0 | 21/35 | networking, lists, navigation drawer, webview, settings |
+| Metro | `io.github.muntashirakon.Music` | 6.1.0 | GPL-3.0-only | 21/33 | audio, media, tabs, lists, settings |
+| Open Camera | `net.sourceforge.opencamera` | 1.56.2 | GPL-3.0-or-later | 23/36 | camera, settings, dialogs |
+| Dicer (Privacy Friendly) | `org.secuso.privacyfriendlydicer` | 2.0.0 | GPL-3.0-only | 17/34 | game, sensors, navigation drawer, dialogs |
 
 Notes: Currency carries F-Droid's NonFreeNet anti-feature (the rates come
 from the European Central Bank); the app itself is GPL. F-Droid's index
@@ -44,7 +80,7 @@ reads from the APK.
 ## The harness
 
 ```
-cargo xtask app-sweep [--app <package>]... [--stage install|start|resume|window|interact]
+cargo xtask app-sweep [--app <package>]... [--stage install|start|resume|window|interact|use]
                       [--survive <s>] [--timeout <s>] [--require <stage>] [--keep-installed]
                       [--out <dir>] [--cache <dir>] [--runtime <dir> | --bin-dir <dir> --art-root <dir>]
 ```
@@ -81,7 +117,8 @@ cargo xtask app-sweep [--app <package>]... [--stage install|start|resume|window|
    | activity_resumed | `activity_resumed` for the package |
    | first_frame | `first_frame` from the app's surface (sysd's own splash in the task window does not count) |
    | survived | no `host_exited`, `app_crashed` or refusal within `--survive` seconds (default 10; the spec's nightly target is 60) |
-   | interacted | not implemented: reported "not reached, the harness has no input scripts yet" |
+   | interacted | the input reached the app and it is alive after it (stage interact: a generic tap, stroke and typing; stage use: the app's script) |
+   | used | the app's script (xtask/src/app_scripts.rs) did its task and the app is alive (stage use, see [Usable](#usable-end-to-end-2026-12-02-branch-p3-app-scripts)) |
 
    A step after a failure is "not reached" with the reason (the refusal,
    the crash summary, the exit); a step beyond `--stage` is "not
@@ -477,6 +514,310 @@ Windows did not let the harness bring the task windows to the front in
 this run (the maintainer's desktop was in use), so the harness did not
 tap. Every app got only the typed text, and 2048 visibly responded to it.
 The taps and strokes of interaction runs 1 and 2 are not repeated here.
+### Usable end to end (2026-12-02, branch `p3-app-scripts`)
+
+Stage `use` runs one short script per app (`xtask/src/app_scripts.rs`)
+that does one real task and checks it by the views shown or by the
+window's pixels.
+
+**How the harness drives an app without the foreground.** The scripts
+work while the maintainer uses the desktop. They never need the task
+window in front:
+- **Views.** A new pipe request, `DumpViews` (0x0031), asks the system
+  server for the package's windows. It runs `IWindow.executeCommand("DUMP")`
+  on each window, as the window manager's dump does, and returns
+  ViewDebug's dump, with one `#window <left> <top> <main|child> <title>`
+  line per window.
+  - The harness parses it with `xtask/src/app_views.rs`: positions follow
+    the parents, their scrolling and the translation, and are relative to
+    the activity's window.
+  - Steps find views by text, content description or resource id.
+- **Touch.** `InjectTouch` (0x0030) runs a synthetic touch through the
+  compositor's touch tracking to the window's InputChannel, as a touch
+  screen's frames go. A tap gives the app window focus, as a click does.
+- **Keys.** Key downs and ups, and text typed as key presses, are posted
+  to the task window. The app gets them as key events through its key
+  character map.
+- **Pictures.** PrintWindow captures the window. "Changed" checks keep
+  the before and after pictures in `logs/<package>.step<N>.*.bmp` and
+  log how many pixels changed, and where.
+- **Gating.** Both requests are answered only by a sysd started with
+  `--root` (test instances); any other sysd answers NotPermitted.
+
+Final run: `--stage use --survive 6 --timeout 120`, x64, main at 18fa831
+(WebView2, GLUtils) plus this branch at e5f8128. Every guest stage comes
+from the farm (run 46797825160 and the runs it reused; `stage-dev
+--drop-local --boot-ext`); only andruna-services.jar was built locally.
+The pictures and view logs are in the run's `logs/`.
+
+| App | Task | Usable | Checked by | What stops it |
+| --- | --- | --- | --- | --- |
+| Notally | create a note: "Take note", type, back | **yes** | the note's text in the list | - |
+| Pocket Paint | draw a stroke | **yes** | pixels changed on the canvas (the stroke is visible in the after picture) | - |
+| Giant Stopwatch | start, stop | **yes** | the buttons read Stop, then Continue and Reset | - |
+| 2048 | start a game, swipe | **yes** | the game replaces the menu; tiles move and merge (the points go from 0 to 4 in the pictures) | - |
+| Activity Launcher | open its own activities | **yes** | after its disclaimer's OK: its row in the package list, then the activity list (`.MainActivity`) | - |
+| Currency | convert 2 euros | **yes** | the amount reads 2 and the dollar 2.380 | - |
+| ArityCalc | 2+3 = 5 | yes before the last main merge | 5 and "2+3" in the history (runs on e561532) | since main 18fa831: a native crash (SIGSEGV) right after its SurfaceView's surface is created |
+| Editor | type and save | yes in an earlier run | the typed text, then Save replaced by New file | depends on the desktop's keyboard layout: with Hebrew active, letter keys insert nothing (Shift+letter and space do: "A  ") |
+| Flowit | start a level | no | - | since main 18fa831: the same native crash after its GL surface is created |
+| Coffee | toggle on | no | the status text | its service starts, then throws: there is no `power` service (wake locks) |
+| FOSDEM | load the schedule, open an item | no | "No data available." gone | the update does not start (with another agent) |
+| Editor | type and save | no | the text field | only the first, shifted letter and the spaces arrive ("A  "); not diagnosed |
+| ArityCalc | 2+3 = 5 | no | the result list | its first-run dialog takes no touch (see dialogs below) |
+| Activity Launcher | open a package's activities | no | an app's label in the list | its disclaimer dialog takes no touch |
+| Currency | convert 2 euros | **yes** (branch `p3-usable-currency-fosdem`) | the amount field | - (its rates update too, "Updated: Dec 1, 2026") |
+| 2048 | swipe the tiles | no | the menu is replaced by the game | "Start New Game" calls `startActivities`, which is not implemented |
+| Coffee | toggle on | no | the status text | its service now starts, then throws: there is no `power` service (wake locks) |
+| FOSDEM | load the schedule, open an item | no | "No data available." gone | the download works now; fosdem.org answers 404 for the 2027 schedule, which is not published yet |
+| Teyin | open a folder | no | the Download folder | no shared storage (`/storage/emulated/0`, spec D-19) |
+| AnDraw | - | no script | - | it draws only over an image picked through the document picker, which the harness does not drive |
+| Diary | - | no script | - | starts and draws with the WebView now; a script is not written yet |
+
+Six apps are usable in the final run, eight across the branch's runs.
+
+Notes on the harness:
+- **Currency's amount field** lies under the action bar: the app
+  targets API 35 (edge to edge) and does not apply the insets, as
+  ActionBarOverlayLayout leaves them to it at the pinned tag. The
+  script reaches the field with Tab, as a keyboard user would.
+- **Typing goes through the active keyboard layout.** The harness turns
+  each character into the key that types it on the layout of its own
+  thread. The compositor reads the user's current layout, so a desktop
+  in use with another layout changes what arrives.
+- **WebView2 loader.** A GNU-ABI build links the WebView2 loader
+  dynamically, so the harness copies `WebView2Loader.dll` beside
+  andruna-app. Without it every host ended with STATUS_DLL_NOT_FOUND
+  (0xC0000135).
+
+**Fixed on this branch** (each was found by a script; the app-visible
+defaults are ADR 0122):
+- **Started services.** `startService`, `stopService`, `stopSelf`
+  (`stopServiceToken`) and the foreground notification
+  (`setServiceForeground`) work for the app's own services: the service
+  is created once and each start delivers its intent with a new start id.
+  - Before, Coffee's toggle did nothing.
+- **App widgets.** An `appwidget` service of a desktop that hosts no
+  widgets: no widget ids, updates accepted and changing nothing, no
+  providers listed, no pinning.
+  - Before, Currency crashed in `onPause` on a null AppWidgetManager.
+  - It is one service with the wide sweep's (ADR 0125).
+- **Package queries.**
+  - sysd now announces every installed package when the system server
+    starts, not only the package being started.
+  - `getInstalledPackages`, `getInstalledApplications`,
+    `queryIntentActivities`, `getServiceInfo` and
+    `getComponentEnabledSetting` answer from those packages.
+  - Activity Launcher's list needs these; WorkManager asks for its
+    services.
+- **Window focus.**
+  - The window's focus is sent when the app's InputChannel attaches.
+    Before, a task window focused before the activity attached never told
+    the app, so the app dropped every key.
+  - A synthetic tap focuses the window it lands on.
+  - Notally typing works since this fix.
+- **Dialog surfaces.** Only the activity's window
+  (`TYPE_BASE_APPLICATION`) takes the task window's main surface. A
+  dialog shown in `onCreate` was laid out first and took it; its input
+  then went nowhere, and the activity drew into a child surface.
+- **Log size.** sysd no longer logs the view dump replies: they rotated
+  sysd's log within one app.
+- **Dialog input.** A window the task window's caption bar does not
+  cover gets no caption inset. A floating DecorView took that inset as
+  its top margin: it drew 48 px below where it took touches, so taps on
+  a dialog's buttons missed. Escape still closed dialogs.
+  - The window test taps window_dialog's OK where the view dump places
+    it, and fails without this fix.
+- **Activity stacks.** `startActivities` for the caller's own activities:
+  the top one is launched, and the ones below are created on the way back.
+  `FLAG_ACTIVITY_CLEAR_TASK` finishes the caller's others. 2048 needs it.
+- **Window states of dead processes.** These are removed now: the states
+  are shared by all sessions.
+
+**Left, by owner:**
+- **Native crash after a SurfaceView or GL surface is created** (since
+  main 18fa831; graphics): ArityCalc, Flowit.
+- **Letter keys with the Hebrew layout insert nothing** (input; the key
+  character map overlay or the compositor's layout): Editor.
+- **A `power` service** (p5-native-libs): Coffee.
+- **FOSDEM's update** (p3-usable-currency-fosdem).
+- **Shared storage** (D-19): Teyin.
+- **Not diagnosed:**
+  - Editor's typing.
+
+### Currency and FOSDEM (2026-12-02, branch `p3-usable-currency-fosdem`)
+
+Both were three Andruna bugs, none in the harness (ADR 0127):
+- **Currency's tap target.** The view dump was right: the app's content
+  was laid out under the action bar (`id/content` at y=0), so the amount
+  field's center was the action bar's "Add" (it opens the currency
+  choice).
+  - The cause: the system server sent no disabled compatibility changes
+    in `bindApplication`, so every app got every change. Among them was
+    `DISABLE_OPT_OUT_EDGE_TO_EDGE`, which Android enables only from SDK
+    36; it overrode Currency's opt-out of edge-to-edge (its theme sets
+    `windowOptOutEdgeToEdgeEnforcement`, and it targets 35).
+  - The system server now computes each app's disabled changes from its
+    target SDK, with a table read from the framework's classes at build
+    time (`java/services/tools/gen_compat.py`).
+  - After the fix the content starts at y=132, and the script converts 2
+    euros.
+- **FOSDEM's update.** It started (the tap reached the button); the
+  download failed, and the app logged only "Error while attempting to
+  download the new schedule". A probe app (`tests/net-app`,
+  `crates/andruna-sysd/tests/java_network.rs`) showed why, in two layers:
+  - **Name lookups.** No app could look a name up (`android_getaddrinfo`
+    timed out, `EAI_NODATA`). bionic reaches lx's DNS proxy only through
+    `libnetd_client.so`, which Andruna did not have; the framework stage
+    now builds one.
+  - **HTTPS.** Every chain failed ("Trust anchor for certification path
+    not found"): there was no system CA store. sysd now writes Windows'
+    trusted roots as Android's store and mounts it into every app.
+
+  FOSDEM now downloads; fosdem.org answers 404 for
+  `https://fosdem.org/2027/schedule/xml` (the app logs "Server returned
+  response code: 404"), as a phone gets today. Its script can pass once
+  the schedule is published, or with a script that checks the error.
+  Currency's rates also update now; before, it showed "Updating" forever.
+
+### Wide sweep: 49 apps (2026-12-02, branch `p3-app-sweep-wide`)
+
+The list grew from 14 to 49 apps. The 35 new ones were pinned from
+F-Droid's `index-v1.jar`, because the local network filter blocks
+index-v2. Before reading the index, the jar's signature was checked:
+- the signing certificate is the repository key, SHA-256 fingerprint
+  `43238D51...A9C9CCAB`;
+- it signs the digest of `index-v1.json`.
+
+Each entry is the app's suggested build. Rules for picking them:
+- no native code and an OSI license;
+- a varied set of UI patterns: navigation drawers, tabs and ViewPager,
+  RecyclerView lists, preference screens, dialogs and date pickers;
+- Compose apps (Simple Counter, Pile) and Material 3 apps;
+- launchers, sensors, location, media sessions, widgets, file pickers and
+  sharing.
+
+Many popular apps (Fossify, AntennaPod, Tusky, Material Files, K-9 Mail,
+NewPipe, Catima) ship native code, if only androidx's own `.so`
+files. They are left out under the list's rule.
+
+The run:
+- **Settings:** `cargo xtask app-sweep --stage interact --survive 8
+  --timeout 90` on x64, on the same PC as the earlier runs.
+- **Guest stages:** all from the farm run of this branch after merging
+  main 18fa831 (WebView2, audio on WASAPI, arm64 translation): framework
+  run 46797216997, art run 46801220934. Only andruna-services.jar was built
+  locally (`guest-dev services`).
+- **Input:** Windows did not let the harness bring the task windows to
+  the front (the desktop was in use), so the interact stage only typed.
+
+| App | Installs | onResume | First frame | Survives input | First failure | Owner |
+| --- | --- | --- | --- | --- | --- | --- |
+| Editor | yes | yes | yes | yes | | |
+| Notally | yes | yes | yes | yes | | |
+| ArityCalc | yes | yes | yes | yes | | |
+| Flowit | yes | yes | yes | no | SIGSEGV in the host about 1.7 s after start, right after the GLSurfaceView's first redraw (new since main 18fa831; it passed on 2498431) | SurfaceView and child surfaces (ADR 0120) |
+| 2048 | yes | yes | yes | yes | | |
+| AnDraw | yes | yes | yes | yes | | |
+| Pocket Paint | yes | yes | yes | yes | | |
+| Activity Launcher | yes | yes | yes | yes | | |
+| Coffee | yes | yes | yes | yes | | |
+| Diary | yes | yes | yes | yes | | |
+| FOSDEM Companion | yes | yes | yes | yes | | |
+| Currency | yes | yes | yes | yes | | |
+| Giant Stopwatch | yes | yes | yes | yes | | |
+| Teyin | yes | yes | yes | yes | | |
+| Markor | yes | yes | yes | yes | | |
+| Olauncher | yes | no | no | no | `getSystemService("role")` is null (RoleManager) | system server: a `role` service |
+| Suntimes | yes | yes | yes | yes | | |
+| Notes (PFA) | yes | yes | yes | yes | | |
+| Todo List (PFA) | yes | yes | yes | yes | | |
+| Loop Habit Tracker | yes | yes | yes | yes | | |
+| Clock | yes | yes | yes | yes | | |
+| WiFiAnalyzer | yes | no | no | no | `getSystemService("wifi")` is null | connectivity: framework-wifi is not built |
+| Gotify | yes | yes | yes | yes | | |
+| OpenTracks | yes | yes | yes | yes | | |
+| GPS Cockpit | yes | yes | yes | yes | | |
+| Noice | yes | yes | yes | yes | | |
+| LibreTube | yes | no | no | no | `Application.onCreate`: coil's disk cache size is 0 | not diagnosed (the size LibreTube computes at start) |
+| AnyMemo | yes | yes | yes | yes | | |
+| PassAndroid | yes | yes | yes | yes | | |
+| Transistor | yes | yes | yes | yes | | |
+| Tabletop Tools | yes | yes | yes | yes | | |
+| Sudoku (PFA) | yes | yes | yes | yes | | |
+| Memo Game (PFA) | yes | yes | yes | yes | | |
+| Pedometer (PFA) | yes | yes | yes | yes | | |
+| Password Generator (PFA) | yes | yes | yes | yes | | |
+| Cirrus | yes | yes | yes | yes | | |
+| Bubble | yes | yes | yes | yes | | |
+| Smart EggTimer | yes | no | no | no | requests updates from the `gps` provider without checking: "provider does not exist" | location (Windows location service) |
+| Crossword | yes | yes | yes | yes | | |
+| Track Work Time | yes | yes | yes | yes | | |
+| AlwaysOn | yes | yes | yes | yes | | |
+| Simple Counter (Compose) | yes | yes | yes | yes | | |
+| Pile (Compose) | yes | yes | yes | yes | | |
+| Lexica | yes | yes | yes | yes | | |
+| Activity Diary | yes | yes | yes | yes | | |
+| openHAB | yes | no | no | no | `getSystemService("wifi")` is null | connectivity: framework-wifi |
+| Metro | yes | no | no | no | `android.provider.MediaStore$Audio$Media` not found, then no WebView | framework build: the MediaProvider module's classes; WebView2 |
+| Open Camera | yes | no | no | no | `Camera._getNumberOfCameras` native | camera (later phase) |
+| Dicer (PFA) | yes | yes | yes | yes | | |
+
+**Result: all 49 apps install. 42 reach onResume and draw a first frame;
+41 run 8 s and survive the typed input.**
+- New apps: 28 of the 35.
+- Earlier apps: 13 of the 14. Diary now runs with WebView2; Flowit
+  crashes after its first frame (above).
+- Start to first frame (from StartPackage): median 1.7 s, from 1.0 to
+  5.1 s. The first app's figure includes the system server's start.
+- FOSDEM Companion visibly changed after the typing.
+- The harness copied WebView2Loader.dll beside andruna-app for this run (the
+  gnullvm andruna-app imports it since the WebView2 merge; without it
+  the system server ended with STATUS_DLL_NOT_FOUND at every start);
+  main's WebView2 loader fix (c3123db) now loads the DLL on first use and
+  stages it, and replaces this branch's copy step.
+- The run before the merge of main 18fa831 (branch at c29dd41) had the
+  same results except Diary (no WebView) and Flowit (survived).
+- Metro's crash is reported as "ended by signal 9". The app's own crash
+  handler kills its process after the MediaStore error, so this is not a
+  native fault.
+
+#### Fixed on this branch
+
+The first wide run reached 36 first frames and 34 apps surviving input.
+Its blockers that took less than a day were fixed (ADR 0125):
+
+| Fix | Apps it unblocked |
+| --- | --- |
+| `appwidget`: no widget host, `getAppWidgetIds` empty, updates to unbound ids do nothing | Loop Habit Tracker, Todo List, Track Work Time |
+| `location`: location off, no providers (Windows location is not connected) | GPS Cockpit (Smart EggTimer now ends with Android's own "provider does not exist") |
+| `search`: no searchables | Activity Diary (its search menu) |
+| `wallpaper`: not supported for apps, no wallpaper colors | Metro got past Application.onCreate |
+| `launcherapps`: the launcher activities from the manifests | Olauncher got past its app list |
+| `device_policy`: an unmanaged device | Olauncher got past its lock-screen check |
+| `power`, `thermalservice`, `deviceidle`: in use, no battery saver or doze, every app exempt from battery optimizations | openHAB got past Application.onCreate; Suntimes, whose battery optimization check needs `deviceidle` once `power` exists |
+| package manager `queryIntentServices`, `resolveService`, `queryIntentActivities` | Transistor (Media3 finds its session service) |
+| AndroidKeyStore in every app process (main's keystore merge; seen once the farm framework of this branch was used) | Pile, openHAB |
+
+#### Blockers left, and their owners
+
+| Blocker | Apps | Owner |
+| --- | --- | --- |
+| SIGSEGV after a GLSurfaceView's first redraw | Flowit | SurfaceView and child surfaces (ADR 0120), regression since main 18fa831 |
+| `wifi` service and framework-wifi | WiFiAnalyzer, openHAB | `p5-wifi` (WifiService) |
+| `role` service (RoleManager) | Olauncher | system server; the default-app roles need a decision |
+| MediaProvider classes (`MediaStore.Audio`) | Metro | framework build (the MediaProvider module's framework part); its crash handler then kills the process |
+| Location from Windows | Smart EggTimer | location (Windows location API with its consent prompt) |
+| Camera natives | Open Camera | camera (later phase) |
+| coil disk cache size 0 at start | LibreTube | not diagnosed; next step: log what LibreTube reads for the size (StatFs or its preferences) |
+
+Not exercised in this run:
+- The power and thermal services of `p5-power` (ADR 0123), which replace
+  this branch's interim ones when it merges.
+- Taps and strokes: Windows kept the task windows behind the desktop
+  in use. Interaction runs 1 and 2 show that these paths work.
+- arm64.
+- Survival beyond 8 s.
 ### Processes
 
 servicemanager and andruna_inputd (andruna-elf processes) were plain
@@ -490,9 +831,9 @@ job, so nothing it starts outlives it.
 
 - arm64: the harness takes `--arch arm64` and the list has no native code,
   but neither a local nor a CI arm64 run was made (the workflow runs x64).
-- Stages resume, window and interact are implemented as observation only;
-  they report "not reached" today. Input scripts (the `interacted` step,
-  the spec's "input reaches the app") are not written.
+- Six apps are usable end to end in the final run (stage `use`), eight
+  across the branch's runs; the others are listed with what stops them
+  above.
 - The spec asks for 60 s without a crash in the nightly sweep; the
   workflow uses the default 10 s until apps run that long.
 - Hebrew text input, file pickers and networking are covered by the

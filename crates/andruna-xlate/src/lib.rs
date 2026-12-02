@@ -48,6 +48,8 @@ mod stubs;
 mod syscall;
 #[cfg(xlate_jit)]
 mod vararg;
+#[cfg(xlate_jit)]
+mod warm;
 
 #[cfg(xlate_jit)]
 pub use cpu::GuestRet;
@@ -129,7 +131,9 @@ pub fn register_module(
         for &(s, e) in code {
             registry::register_code(s, e, name);
         }
-        cache::module_loaded(start, end, build_id)
+        let known = cache::module_loaded(start, end, build_id);
+        warm::add(&known.blocks);
+        known.entries
     }
     #[cfg(not(xlate_jit))]
     {
@@ -138,12 +142,23 @@ pub fn register_module(
     }
 }
 
+/// Records entry points of guest functions (symbols, unwind tables): such
+/// values passed to host functions become entry stubs, so that host code
+/// calls them back without the execute fault.
+pub fn register_functions(starts: &[u64]) {
+    #[cfg(xlate_jit)]
+    registry::register_functions(starts);
+    #[cfg(not(xlate_jit))]
+    let _ = starts;
+}
+
 /// Unregisters a guest library being unmapped.
 pub fn unregister_module(start: u64, code: &[(u64, u64)]) {
     #[cfg(xlate_jit)]
     {
-        for &(s, _) in code {
+        for &(s, e) in code {
             registry::unregister_code(s);
+            registry::unregister_functions(s, e);
         }
         cache::module_unloaded(start);
     }

@@ -296,6 +296,22 @@ public final class PowerManagerService extends UnsupportedIPowerManager {
         return false;
     }
 
+    /** Low power standby is off: every app, reason and feature is allowed. */
+    @Override
+    public boolean isExemptFromLowPowerStandby() {
+        return true;
+    }
+
+    @Override
+    public boolean isReasonAllowedInLowPowerStandby(int reason) {
+        return true;
+    }
+
+    @Override
+    public boolean isFeatureAllowedInLowPowerStandby(String feature) {
+        return true;
+    }
+
     @Override
     public boolean isScreenBrightnessBoosted() {
         return false;

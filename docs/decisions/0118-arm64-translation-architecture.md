@@ -94,3 +94,33 @@ of time, and that translations are cached and shared.
   0.44 s, translated 2.5 s (5.7x); per part: hash 2.0x, insertion sort
   4.9x, Mandelbrot (scalar double) 9.9x. Precise faults and inexact NaNs
   are within the noise of these runs.
+
+## Amendment (2026-12-02): translation ahead, callbacks, variadic JNI
+- **Translation ahead from the cache.** Persistent machine code is not
+  possible with dynarmic (its code refers to the live JIT), so the cache
+  also keeps the blocks each run translated (`<build-id>/blocks`). On the
+  next run a low-priority worker translates them into spare JITs
+  (dynarmic patched with `Jit::Precompile` and a block-translated
+  callback); a thread's CPU takes a warm JIT at its start and swaps in a
+  warmer one between guest calls. Records are written by a background
+  thread (at most a second late) and at exit. `ANDRUNA_XLATE_WARM=0`
+  turns it off, `ANDRUNA_XLATE_WARM_POOL` sets the spare JITs (default 1).
+  Measured (`second_run_translates_ahead`, 128 functions run once, 747
+  blocks): first call 13.0 ms on the first run, 0.14 ms on the second,
+  16.2 ms on the second with translation ahead off. Saving translated
+  code (true ahead-of-time compilation, the spec's worker process) stays
+  the later step; it would remove the worker's CPU time, not the wait.
+- **Callbacks through entry stubs.** The loader registers each translated
+  library's function entry points (defined `STT_FUNC` symbols and the
+  `.eh_frame_hdr` table, present in stripped libraries); an argument of a
+  host call equal to one becomes its entry stub, so host code calls guest
+  callbacks without the execute fault.
+- **Variadic JNI calls** (`NewObject`, `Call<Type>Method` and the
+  nonvirtual and static variants) are converted like the `V` ones: the
+  arguments are read from the guest's registers and stack as an AAPCS64
+  `va_list` and passed as a `jvalue` array to the `A` function. Arguments
+  beyond the registers, in any mix, are exact (ART test: 16 arguments).
+- **Struct-by-value and HFA host calls**: no Android system interface an
+  app calls needs them (NDK C APIs pass structures by pointer; `div`-like
+  results fit in registers alike on both sides), so no signature table is
+  added; the generic mapping stays.

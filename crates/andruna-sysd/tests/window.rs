@@ -268,7 +268,15 @@ fn wait_for_picture(env: &Env, w: WindowId, top: (u8, u8, u8)) -> (Image, bool) 
 /// Starts the package and waits for its first frame: (pid, window, ms).
 fn start(env: &Env) -> (u32, WindowId, f64) {
     let t0 = Instant::now();
-    let (pid, again) = env.sup.start(&env.package).expect("start");
+    let (pid, again) = match env.sup.start(&env.package) {
+        Ok(r) => r,
+        // The host's own output says why it ended.
+        Err(e) => panic!(
+            "start: {e:?}; log:
+{}",
+            env.log()
+        ),
+    };
     assert!(!again);
     let wm = env.sup.windows();
     let w = wm.window_of(&env.package).expect("a task window");

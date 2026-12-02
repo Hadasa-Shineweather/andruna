@@ -74,6 +74,12 @@ mod kind {
     pub const REQUEST_DIALOG: u16 = 0x0023;
     pub const FINISH_PICKER: u16 = 0x0024;
 
+    // 0x0030..=0x003F (responses 0x8030..=0x803F): test automation of a
+    // development or test instance (sysd with --root): input and the view
+    // hierarchy of an app's window, for the app sweep's scripts.
+    pub const INJECT_TOUCH: u16 = 0x0030;
+    pub const DUMP_VIEWS: u16 = 0x0031;
+
     pub const PONG: u16 = 0x8001;
     pub const STATUS_REPLY: u16 = 0x8002;
     pub const STARTED: u16 = 0x8003;
@@ -92,6 +98,8 @@ mod kind {
     pub const DIALOG_FINISHED: u16 = 0x8022;
     pub const DIALOG_RESULT: u16 = 0x8023;
     pub const PICK_RESULT: u16 = 0x8024;
+    pub const INJECTED: u16 = 0x8030;
+    pub const VIEWS: u16 = 0x8031;
     pub const ERROR: u16 = 0x80FF;
 }
 
@@ -243,6 +251,20 @@ pub enum Request {
     /// The missing-function counters recorded for a package; answered with
     /// [`Response::MissingFunctions`].
     GetMissingFunctions { package: String },
+    /// Test instances only: one touch for the package's task window, in
+    /// the app's window coordinates (pixels); ction is 0 down, 1 move,
+    /// 2 up. It goes through the compositor's touch tracking and the app's
+    /// InputChannel, as Windows' touch input does, without the window
+    /// being in front. Answered with [Response::Injected].
+    InjectTouch {
+        package: String,
+        action: u8,
+        x: i32,
+        y: i32,
+    },
+    /// Test instances only: the view hierarchy of the package's windows
+    /// (ViewDebug's DUMP); answered with [Response::Views].
+    DumpViews { package: String },
     /// From a host process: the missing functions its app called since the
     /// last report. sysd takes the package from the caller's process id,
     /// never from the message; answered with [`Response::Reported`].
@@ -343,6 +365,11 @@ pub enum Response {
         entries: Vec<MissingFunction>,
     },
     Reported,
+    Injected,
+    /// The view hierarchy dump (UTF-8, ViewDebug's format).
+    Views {
+        text: Vec<u8>,
+    },
     PackageDetails(PackageDetails),
     Installed(InstallOutcome),
     Uninstalled,
@@ -742,6 +769,24 @@ impl Request {
                 w.str(package);
                 w
             }
+            Self::InjectTouch {
+                package,
+                action,
+                x,
+                y,
+            } => {
+                let mut w = Writer::new(kind::INJECT_TOUCH, id);
+                w.str(package);
+                w.u8(*action);
+                w.i32(*x);
+                w.i32(*y);
+                w
+            }
+            Self::DumpViews { package } => {
+                let mut w = Writer::new(kind::DUMP_VIEWS, id);
+                w.str(package);
+                w
+            }
             Self::ReportMissingFunctions { entries } => {
                 let mut w = Writer::new(kind::REPORT_MISSING_FUNCTIONS, id);
                 events::write_missing(&mut w, entries);
@@ -837,6 +882,13 @@ impl Request {
                 timeout_ms: r.u32()?,
             },
             kind::GET_MISSING_FUNCTIONS => Self::GetMissingFunctions { package: r.str()? },
+            kind::INJECT_TOUCH => Self::InjectTouch {
+                package: r.str()?,
+                action: r.u8()?,
+                x: r.i32()?,
+                y: r.i32()?,
+            },
+            kind::DUMP_VIEWS => Self::DumpViews { package: r.str()? },
             kind::REPORT_MISSING_FUNCTIONS => Self::ReportMissingFunctions {
                 entries: events::read_missing(&mut r)?,
             },
@@ -952,6 +1004,12 @@ impl Response {
                 w
             }
             Self::Reported => Writer::new(kind::REPORTED, id),
+            Self::Injected => Writer::new(kind::INJECTED, id),
+            Self::Views { text } => {
+                let mut w = Writer::new(kind::VIEWS, id);
+                w.bytes(text);
+                w
+            }
             Self::PackageDetails(d) => {
                 let mut w = Writer::new(kind::PACKAGE_DETAILS, id);
                 w.str(&d.package);
@@ -1089,6 +1147,8 @@ impl Response {
                 entries: events::read_missing(&mut r)?,
             },
             kind::REPORTED => Self::Reported,
+            kind::INJECTED => Self::Injected,
+            kind::VIEWS => Self::Views { text: r.bytes()? },
             kind::PACKAGE_DETAILS => Self::PackageDetails(PackageDetails {
                 package: r.str()?,
                 version_code: r.u64()?,
