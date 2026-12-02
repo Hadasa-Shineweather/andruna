@@ -56,7 +56,7 @@ stays open.
 | UninstallPackage | 0x0008 | `str` package, `bool` keep data | Uninstalled (0x8008); a running app is stopped first |
 | ListPackageInfo | 0x0009 | `str` locale | PackageInfos (0x8009): `u32` count, PackageInfo each, sorted by package |
 | StartActivity | 0x000A | `str` package, `str` activity | Started (0x8003), as StartPackage |
-| ClearPackageData | 0x000B | `str` package, `bool` cache only | DataCleared (0x800B): `u64` bytes deleted. Cache only: the contents of `cache` and `code_cache` (credential and device protected) and the external cache; the app may run. Otherwise the app is stopped and its data directory emptied, its keystore keys and URI grants deleted |
+| ClearPackageData | 0x000B | `str` package, `bool` cache only | DataCleared (0x800B): `u64` bytes deleted. Cache only: the contents of `cache` and `code_cache` (credential and device protected) and the external cache; the app may run. Otherwise the app is stopped and its data directory emptied, its keystore keys and URI grants deleted, and the system server drops its notifications, alarms, jobs, shortcuts, pending intents and receivers (as on uninstall) |
 | WaitEvents | 0x0010 | `u64` epoch, `u64` after, `u32` timeout ms | Events (0x8010): `u64` epoch, `u64` next, `bool` missed, `u32` count, events |
 | GetMissingFunctions | 0x0011 | `str` package | MissingFunctions (0x8011): `u64` updated ms, `u32` count, (`str` name, `u64` calls) each, most-called first |
 | ReportMissingFunctions | 0x0012 | `u32` count, (`str` name, `u64` calls) each | Reported (0x8012) |

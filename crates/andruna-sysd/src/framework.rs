@@ -199,6 +199,12 @@ pub enum Reply {
         package: String,
         activity: String,
     },
+    /// The services forgot `package` (`package-reset`): what each kind
+    /// held, as `kind=count` words.
+    PackageReset {
+        package: String,
+        dropped: String,
+    },
 }
 
 /// Standard base64 (with padding) as bytes.
@@ -447,6 +453,11 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
         "drawn" => Reply::Drawn {
             package: w.next()?.to_string(),
         },
+        "package-reset" => {
+            let package = w.next()?.to_string();
+            let dropped = w.collect::<Vec<_>>().join(" ");
+            return Some(Reply::PackageReset { package, dropped });
+        }
         "surface" => {
             let token = w.next()?.parse().ok()?;
             let package = w.next()?.to_string();
@@ -613,6 +624,13 @@ pub fn package_line(package: &str, uid: u32, granted: &[String]) -> String {
     format!("package {package} {uid} {perms}\n")
 }
 
+/// The control line telling the services to forget a package whose data
+/// was cleared (`cleared`) or which was uninstalled (`removed`).
+pub fn package_reset_line(package: &str, removed: bool) -> String {
+    let how = if removed { "removed" } else { "cleared" };
+    format!("package-reset {package} {how}\n")
+}
+
 /// The control line announcing a launch.
 pub fn launch_line(seq: u64, package: &str, uid: u32, activity: Option<&str>) -> String {
     format!("launch {seq} {package} {uid} {}\n", activity.unwrap_or("-"))
@@ -759,6 +777,8 @@ struct State {
     configured: HashMap<String, Vec<(bool, u32)>>,
     /// View dumps being received, by request: the parts so far.
     views: HashMap<u64, Vec<Option<Vec<u8>>>>,
+    /// The last `package-reset` answer per package.
+    reset: HashMap<String, String>,
 }
 
 /// sysd's end of one system server process.
@@ -1021,6 +1041,10 @@ impl SystemServer {
                 }
                 return;
             }
+            Reply::PackageReset { package, dropped } => {
+                crate::info!("package_reset", package = package, dropped = dropped);
+                s.reset.insert(package, dropped);
+            }
             Reply::Broker(Ok(())) => crate::info!("broker_connected"),
             Reply::Broker(Err(reason)) => crate::warn!("broker_failed", reason = reason),
             Reply::Missing {
@@ -1169,6 +1193,38 @@ impl SystemServer {
     /// Describes a package (its uid and granted permissions).
     pub fn announce(&self, package: &str, uid: u32, granted: &[String]) -> io::Result<()> {
         self.send(&package_line(package, uid, granted))
+    }
+
+    /// Tells the services to forget `package`: its data was cleared, or it
+    /// was removed (`removed`).
+    pub fn reset_package(&self, package: &str, removed: bool) -> io::Result<()> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset
+            .remove(package);
+        self.send(&package_reset_line(package, removed))
+    }
+
+    /// Waits for the system server's answer to [`Self::reset_package`]:
+    /// what it dropped, as `kind=count` words.
+    pub fn wait_package_reset(&self, package: &str, timeout: Duration) -> Option<String> {
+        let end = Instant::now() + timeout;
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(d) = s.reset.get(package) {
+                return Some(d.clone());
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() || s.closed {
+                return None;
+            }
+            s = self
+                .changed
+                .wait_timeout(s, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
     }
 
     /// Names the broker channel's end in the system server's process.
@@ -1507,6 +1563,28 @@ mod tests {
             "package com.example.app 10001 android.permission.INTERNET\n"
         );
         assert_eq!(package_line("a.b", 1, &[]), "package a.b 1 -\n");
+        assert_eq!(
+            package_reset_line("a.b", false),
+            "package-reset a.b cleared\n"
+        );
+        assert_eq!(
+            package_reset_line("a.b", true),
+            "package-reset a.b removed\n"
+        );
+        assert_eq!(
+            parse_reply("@andruna package-reset a.b alarms=1 notifications=2"),
+            Some(Reply::PackageReset {
+                package: "a.b".into(),
+                dropped: "alarms=1 notifications=2".into()
+            })
+        );
+        assert_eq!(
+            parse_reply("@andruna package-reset a.b"),
+            Some(Reply::PackageReset {
+                package: "a.b".into(),
+                dropped: String::new()
+            })
+        );
         let w = WindowInfo {
             surface: 5,
             left: 0,

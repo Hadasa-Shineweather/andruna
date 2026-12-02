@@ -60,14 +60,36 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Wide colour** - HWUI's wide colour type is fixed to RGBA8888 under
   ANDRUNA instead of asking the display. Proper: report the monitor's real
   capabilities (HDR, P3) through the compositor. (frameworks/base patch 0007)
-- **No audio** - no audio output or input: the audio natives answer as a
-  device without an audio HAL (AudioTrack and AudioRecord uninitialized,
-  SoundPool loads fail, MediaPlayer.setDataSource fails, ToneGenerator
-  init fails), the `audio` service (a hand-written Binder: IAudioService
-  names BluetoothDevice, missing from the boot class path) keeps volumes as
-  settings and never grants focus; AudioEffect and the other `media_jni`
-  classes are unregistered. Proper: WASAPI output and input, Media Foundation decoders,
-  the real audio policy (phase 6). (ADR 0106)
+- **No audio input** - AudioRecord, AAudio and OpenSL ES input still
+  answer as a device without input (ADR 0106), although andruna-media's
+  capture streams work. A process in an AppContainer without the
+  `microphone` capability can open WASAPI capture (ADR 0114), so the
+  container alone may not guard the microphone. Proper: RECORD_AUDIO
+  brokered or enforced as 04-security.md says, with Windows' microphone
+  consent, then the Android side on the capture streams. (ADR 0114)
+- **Audio output gaps** - not implemented on the WASAPI output (ADR 0114):
+  AudioTrack playback rate and parameters other than the track's own,
+  volume shapers, aux effects and `AudioEffect`, offload, direct and
+  encoded formats, routing to a non-default device (`setPreferredDevice`
+  is refused, streams follow the default output), OpenSL ES markers and
+  position updates, recorders, MIDI, 3D and effects; ToneGenerator has
+  the DTMF, supervisory and common proprietary tones only. Proper: each
+  as an app needs it. (ADR 0114)
+- **MediaPlayer without MediaCodec** - MediaPlayer, SoundPool and OpenSL ES
+  file players decode whole files on the host with Media Foundation
+  (memory for long files, no streaming, no video, no network sources).
+  Proper: MediaCodec and MediaExtractor on Media Foundation, MediaPlayer
+  on them as on Android. (ADR 0114)
+- **Stream volumes** - only the media stream maps to Windows (the output's
+  master volume); the other streams' indexes are kept and not applied, and
+  no VOLUME_CHANGED_ACTION is sent when Windows' volume changes. Audio
+  focus has no automatic ducking and no delayed focus. Proper: per-usage
+  gains in the app processes, volume change notifications. (ADR 0115)
+- **Audio latency on 10 ms engines** - the low-latency path keeps one
+  engine period in the endpoint buffer; with a 10 ms engine period the
+  stream clock gives 19.8 ms from write to presentation, at the 20 ms
+  target with no margin. Proper: exclusive mode or smaller periods where
+  the driver offers them, measured on more machines. (ADR 0114)
 - **IME tracker** - `getImeTrackerService` answers null in
   `andruna_inputd` and the Java `input_method`, so ImeTracker events are
   dropped on the client. Proper: a tracker when IME show/hide requests are
@@ -119,6 +141,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   apps targeting API 34+ counts as granted when sysd granted it at
   install; there is no "Alarms and reminders" switch. Proper: a per-app
   switch in the manager. (ADR 0105)
+- **arm64 translation gaps** - host functions with struct
+  arguments by value or HFA results, and calls with more than six integer
+  and eight vector arguments interleaved on the stack, use the generic
+  mapping; guest JIT code is seen only after `__clear_cache` (no
+  `mprotect`/`mmap` tracking of PROT_EXEC); C++ exceptions and `longjmp`
+  across x64 frames are not supported; arm64 `ucontext` registers are
+  those of the block start unless `ANDRUNA_XLATE_PRECISE=1`. Proper:
+  a signature table for these functions,
+  PROT_EXEC tracking, precise faults by default. (ADR 0118, p5-arm64-xlate)
 - **Child surface layer properties** - the view natives show a layer's
   position, scale (rotation and skew dropped), crop, alpha, visibility and
   z order; color layers (a SurfaceView's background), corner radius, blur
@@ -153,6 +184,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   window yet. (docs/plan/phase4/memory.md)
 - **App start** - 1.4 to 3 s to onResume or first frame in development
   runs; no optimisation done yet.
+- **arm64 translation speed** - JIT only (dynarmic): about 6x native x64
+  time on the compute benchmark (hash 2x, insertion sort 5x, Mandelbrot
+  10x); a JNI call into arm64 code costs about 300 ns, other x64 calls
+  into it (callbacks) an exception dispatch (2.7 us). Proper: ahead-of-time
+  translation in the background from the cached entry lists; stubs for
+  callbacks passed to host functions. (ADR 0118)
 
 ## Product
 
@@ -172,24 +209,25 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   runs is overwritten by the next move of its window. (ADR 0109)
 - **Letterbox input** - pointer input over the backdrop of a letterboxed
   window (ADR 0110) is not filtered out; not tested.
-- **Clear data** - stops the app and empties its data directory, keystore
-  keys and URI grants, but its notifications, alarms and jobs held by the
-  system server stay until the system server restarts. Android cancels
-  them. Proper: sysd tells the system server to forget the package, as on
-  uninstall. (p4-manager-real-apps)
 
 ## Tests and CI
+
+- **arm64 translation test objects** - `crates/andruna-linker/tests/xlate`
+  is compiled by the test itself with llvm-mingw's clang against the farm's
+  x64 and arm64 sysroots. Proper: a farm stage that builds both and a CI
+  job that runs the test. (p5-arm64-xlate)
+- **JIT library rebuilds** - any change to `cpp/xlate_jit.cpp` changes the
+  cache key and rebuilds all of dynarmic (several minutes at -j2). Proper:
+  key dynarmic and the C interface separately. (ADR 0119)
 
 - **Timing test tolerance** - `display_events` uses the slow-adapter bound
   on CI runners. Proper: a hardware runner for timing tests.
 - **Local-only end-to-end tests** - headless, window, clipboard and
   notification tests run locally, not in CI; ARM64 not run.
-- **Manager end to end** - the manager against a private sysd with a real
-  app (install dialog, library, app page, clear, window size, uninstall)
-  was driven by a UI Automation script kept outside the repository; only
-  its pieces are tested in the repository (view models against the fake
-  sysd, `app_data.rs` against the real one). Proper: an opt-in xUnit test
-  that stages the runtime and drives the manager the same way.
-  (p4-manager-real-apps)
+- **Manager end to end in CI** - `tests/manager-e2e/run.ps1` runs in CI
+  without the guest, so Open and uninstalling a running app are checked
+  only locally (`-Launch`); it uses the committed test app, not a real
+  one. Proper: the guest on the CI runner (farm artifacts) and `-Launch`
+  there. (p4-clear-data-followups)
 - **Window reference image** - one reference screenshot with a tolerant
   comparison. Proper: per-DPI references and a pixel-diff policy.

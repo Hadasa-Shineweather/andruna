@@ -26,7 +26,7 @@
 | App process (`andruna-app.exe`) | One Android package (or one `android:process` of it): ART, framework, the app | Android lifecycle; reclaimed under memory pressure like Android's LRU |
 | Host process | An app process before assignment: ART started, boot image mapped, framework classes initialized | Kept warm while any app is running; at most N (default 1) |
 | `Andruna.Manager.exe` | Management UI and system dialogs | While open |
-| `andruna-xlat-worker.exe` | Background arm64 translation (x64 only) | Idle priority, EcoQoS, job object with a memory cap |
+| `andruna-xlate-worker.exe` | Background arm64 translation (x64 only) | Idle priority, EcoQoS, job object with a memory cap |
 
 Nothing runs when no app and no manager window is open, except an optional
 scheduled wake for push and jobs (user setting, [P-25](01-product.md)).

@@ -113,7 +113,7 @@ fn write_lldb_file(r: &[Range]) {
 }
 
 /// The GNU build id of a loaded object, from its `PT_NOTE` segments.
-fn object_build_id(o: &Object) -> Option<String> {
+pub(crate) fn object_build_id(o: &Object) -> Option<String> {
     o.headers
         .phdrs
         .iter()
@@ -203,6 +203,15 @@ pub fn install_handler() {
 }
 
 unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
+    // The arm64 translator's exceptions first: entries into translated
+    // code, faults of its memory probes, faults in its generated code
+    // (resolved by the JIT's own frame handler).
+    // SAFETY: called from the vectored handler with the system's records.
+    match unsafe { andruna_xlate::handle_exception(info) } {
+        andruna_xlate::Disposition::Continue => return EXCEPTION_CONTINUE_EXECUTION,
+        andruna_xlate::Disposition::Search => return EXCEPTION_CONTINUE_SEARCH,
+        andruna_xlate::Disposition::NotMine => {}
+    }
     // SAFETY: the system passes valid records.
     let code = unsafe { (*(*info).ExceptionRecord).ExceptionCode.0 as u32 };
     #[cfg(target_arch = "x86_64")]

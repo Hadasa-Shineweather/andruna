@@ -717,6 +717,13 @@ pub fn execute(plan: Plan) -> Result<std::convert::Infallible, String> {
     // `__andruna_child_surface` and the others for the view natives'
     // child surfaces (ADR 0120).
     surfaces::register();
+    // The audio host functions (`andruna_audio_*`, ADR 0114), and the name
+    // of the app's entry in the Windows volume mixer (sysd passes it).
+    andruna_media::register();
+    if let Ok(name) = std::env::var("ANDRUNA_AUDIO_SESSION_NAME") {
+        let icon = std::env::var("ANDRUNA_AUDIO_SESSION_ICON").ok();
+        andruna_media::set_session_name(&name, icon.as_deref());
+    }
     let _ = andruna_lx::fs::set_cwd("/data/local/tmp");
     let config = andruna_linker::Config {
         search: plan.search,
