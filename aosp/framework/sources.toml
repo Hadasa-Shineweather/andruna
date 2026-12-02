@@ -39,6 +39,10 @@
 #                   left out (ADR 0075)
 #   device_protos   aconfig_device_paths_java: DeviceProtos.java from its
 #                   template ({dir, template, paths})
+#   rewrite         changes to fetched files ({file, old, new}: `old`
+#                   replaced by `new`, the build fails when `old` is not
+#                   found), for an Andruna behavior where the project has
+#                   no patches/ (it is not in aosp.lock); each one says why
 #   resources       Java resources put into the jar after d8 ({dir, files,
 #                   prefix, format}; "" is the project's root; format
 #                   "mime.types" or "vendor.mime.types" minimizes the file
@@ -228,14 +232,100 @@ implicit = ["pdf/framework/java", "pdf/framework-v/java", "photopicker/framework
 aidl = ["photopicker/framework/java"]
 aconfig = ["pdf/framework"]
 services = []
+# statslog-pdf-java-gen, which PdfProcessor reports its loads with.
+statslog = [{ module = "mediaprovider", package = "android.graphics.pdf", class = "PdfStatsLog" }]
+# PdfRenderer's natives (libpdfclient, pdfium) are not built: opening a
+# document fails with the IOException PdfRenderer reports for a document it
+# cannot open, instead of an UnsatisfiedLinkError from the constructor.
+[[source.rewrite]]
+file = "pdf/framework/java/android/graphics/pdf/PdfProcessor.java"
+old = """
+    public PdfProcessor() {
+        PdfDocumentProxy.loadLibPdf();
+"""
+new = """
+    public PdfProcessor() {
+        // Andruna: libpdfclient is not built; create() fails instead.
+"""
+[[source.rewrite]]
+file = "pdf/framework/java/android/graphics/pdf/PdfProcessor.java"
+old = """
+        Preconditions.checkNotNull(fileDescriptor, "Input FD cannot be null");
+        ensurePdfDestroyed();
+"""
+new = """
+        Preconditions.checkNotNull(fileDescriptor, "Input FD cannot be null");
+        if (true) {
+            // Andruna: libpdfclient (pdfium) is not built.
+            throw new IOException("PDF rendering is not available yet");
+        }
+        ensurePdfDestroyed();
+"""
 
 [[source]]
 project = "frameworks/opt/net/voip"
 commit = "cf87c6f8a075fc7544a7e3bae57f992c1db243ff"
-purpose = "android.net.sip and android.net.rtp (opt-net-voip-srcs, part of framework-non-updatable-sources). FEATURE_SIP is not declared: SipManager.newInstance answers null"
+purpose = "android.net.sip and android.net.rtp (opt-net-voip-srcs, part of framework-non-updatable-sources; its SIP service, com.android.server.sip, needs javax.sip and no SIP service runs). FEATURE_SIP is not declared: SipManager.newInstance answers null"
 jar = "framework"
-java = ["src/java"]
+java_files = [{ dir = "src/java", files = ["android/net/rtp/*.java", "android/net/sip/*.java"] }]
 aidl_files = [{ dir = "src/java", files = ["**/I*.aidl"] }]
+# librtp_jni is not built: the classes load, and making an RTP stream or
+# an audio group fails as a device without RTP support would (a
+# SocketException from AudioStream's constructor, an
+# UnsupportedOperationException from AudioGroup's), instead of an
+# UnsatisfiedLinkError that leaves the classes unusable.
+[[source.rewrite]]
+file = "src/java/android/net/rtp/RtpStream.java"
+old = """
+    static {
+        System.loadLibrary("rtp_jni");
+    }
+"""
+new = """
+    // Andruna: librtp_jni is not built.
+    static final boolean NATIVE = loadNative();
+
+    static boolean loadNative() {
+        try {
+            System.loadLibrary("rtp_jni");
+            return true;
+        } catch (UnsatisfiedLinkError e) {
+            return false;
+        }
+    }
+"""
+[[source.rewrite]]
+file = "src/java/android/net/rtp/RtpStream.java"
+old = """
+    RtpStream(InetAddress address) throws SocketException {
+        mLocalPort"""
+new = """
+    RtpStream(InetAddress address) throws SocketException {
+        if (!NATIVE) {
+            throw new SocketException("RTP is not supported on this device");
+        }
+        mLocalPort"""
+[[source.rewrite]]
+file = "src/java/android/net/rtp/AudioGroup.java"
+old = """
+    static {
+        System.loadLibrary("rtp_jni");
+    }
+"""
+new = """
+    // Andruna: librtp_jni is not built (RtpStream.NATIVE).
+"""
+[[source.rewrite]]
+file = "src/java/android/net/rtp/AudioGroup.java"
+old = """
+    public AudioGroup(@NonNull Context context) {
+        mContext = context;"""
+new = """
+    public AudioGroup(@NonNull Context context) {
+        if (!RtpStream.NATIVE) {
+            throw new UnsupportedOperationException("RTP is not supported on this device");
+        }
+        mContext = context;"""
 
 [[source]]
 project = "external/apache-http"

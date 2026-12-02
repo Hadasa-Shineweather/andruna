@@ -17,6 +17,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (HttpEngine). Modules compiled with all their public classes but
   without their service (role, appsearch, health connect, device lock,
   profiling, NFC, UWB, ranging, VCN) answer null from `getSystemService`.
+  PdfRenderer's natives (libpdfclient with pdfium, BSD-3-Clause) are not
+  built: opening a document throws IOException("PDF rendering is not
+  available yet"); librtp_jni is not built: AudioStream and AudioGroup
+  throw as on a device without RTP support (the `rewrite` entries of
+  `sources.toml`). MediaParser is built without ExoPlayer's extractors
+  (external/exoplayer, not fetched): its parsing methods throw the repair
+  step's "not built" exception. Proper: build pdfium and libpdfclient,
+  librtp_jni and ExoPlayer's extractor library.
   The check covers classes only; public members that the repair step
   removed are not checked. Proper: build those modules (Cronet's natives
   included) and check members against the API signature files too.

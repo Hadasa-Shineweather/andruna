@@ -898,6 +898,21 @@ def fetch_sources(entries):
                         target.parent.mkdir(parents=True, exist_ok=True)
                         target.write_bytes(tf.extractfile(m).read())
             stamp.write_text(e["commit"], encoding="utf-8")
+        apply_rewrites(e)
+
+
+def apply_rewrites(e):
+    """An entry's `rewrite` list on its fetched files: each `old` text is
+    replaced by `new` (projects outside aosp.lock have no patches/). A file
+    already rewritten is left as it is; an `old` that is not found fails the
+    build, since the upstream file changed."""
+    for r in e.get("rewrite", []):
+        path = DEPS / e["project"] / r["file"]
+        text = path.read_text(encoding="utf-8")
+        if r["old"] in text:
+            path.write_text(text.replace(r["old"], r["new"], 1), encoding="utf-8", newline="\n")
+        elif r["new"] not in text:
+            raise SystemExit(f"rewrite of {path}: the text to replace is not there")
 
 
 def renamed_root(e, root):
@@ -1163,6 +1178,7 @@ def module_services(sources, report):
     Andruna runs (`services`): their registrations of other services are
     left out (absent.keep_registrations, ADR 0075)."""
     import absent
+    report.setdefault("absent_modules", [])
     if MODULE_SERVICES.is_dir():
         shutil.rmtree(MODULE_SERVICES)
     MODULE_SERVICES.mkdir(parents=True)
