@@ -114,7 +114,7 @@ Crash dialog and report: ui/README.md. -->
 | וידאו בנגני מדיה | נגן המדיה של Android מנגן קובצי שמע, לא וידאו ולא שידורים מהאינטרנט. | שלב 6 |
 | **תצוגות אינטרנט** | אפליקציות שמציגות דפי אינטרנט בתוך האפליקציה (WebView של Android) נעצרות כשהן מנסות. | שלב 6 |
 | מצלמה, מיקום, חיישנים, Bluetooth | לא זמינים. | שלב 6 |
-| התראות שעון כשהמחשב במצב שינה או כש-Andruna סגורה | התראת שעון לא מעירה מחשב ישן; התראה שהגיע זמנה בזמן השינה מופעלת כשהמחשב מתעורר. התראות שאפליקציות קבעו נשמרות רק כל עוד השירות של Andruna רץ: הן הולכות לאיבוד כשהוא נעצר, למשל כשאתם מתנתקים או מפעילים מחדש את המחשב. | בהמשך |
+| התראות שעון כשהמחשב במצב שינה או כש-Andruna סגורה | התראת שעון לא מעירה מחשב ישן; התראה שהגיע זמנה בזמן השינה מופעלת כשהמחשב מתעורר. התראות שאפליקציות קבעו נשמרות רק כל עוד השירות של Andruna רץ: הן הולכות לאיבוד כשהוא נעצר: הוא נעצר מעצמו 45 שניות אחרי שהאפליקציה האחרונה והאפליקציה Andruna נסגרו, וגם כשאתם מתנתקים או מפעילים מחדש את המחשב. | בהמשך |
 | בחירת מעבד גרפי | עמוד האפליקציה מציג "עדיין לא זמין בתצוגה המקדימה". | בהמשך |
 | התקדמות ההתקנה | חלון ההתקנה לא מציג פס התקדמות; כתוב בו שההתקנה יכולה לקחת דקה. | בהמשך |
 | עדכון Andruna | אין עדכונים אוטומטיים. מתקינים גרסה חדשה מעל הנוכחית; האפליקציות והנתונים נשמרים. | שלב 8 |
@@ -126,7 +126,7 @@ Native code: roadmap phase 5; crates/andruna-pkg/src/apk.rs.
 Translation: ADR 0118, 0119, merge d5c83a6 (speed: ADR 0118
 "Consequences"). Microphone and video: ADR 0114 "Not covered here".
 WebView: app-sweep.md (Diary); p6-webview2 not merged at the time of
-writing. Devices: roadmap phase 6. Alarms: ADR 0105 ("No wakeups").
+writing. Devices: roadmap phase 6. Alarms: ADR 0105 ("No wakeups"), ADR 0132.
 GPU choice: ui/README.md "App page". Install progress: pkg.md.
 Updates: roadmap phase 8. Reinstall: e2e.md "Not done / not verified".
 adb: docs/spec/01-product.md P-40 (L). -->

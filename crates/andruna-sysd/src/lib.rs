@@ -13,7 +13,8 @@
 //!   window that receives logoff notifications ([`sys::create_control_window`]).
 //! - Logs: `%LOCALAPPDATA%\Andruna\logs\sysd.log`, rotated ([`log`]).
 //! - Lifetime: exits after [`DEFAULT_IDLE_TIMEOUT`] with no client
-//!   connected and no host running ([`activity`]).
+//!   connected and no app running; the system server, servicemanager and
+//!   andruna_inputd stop with it ([`activity`], ADR 0132).
 //! - Pipe: the launcher protocol of `andruna-ipc` ([`server`]).
 //! - Apps: `andruna-app --host` per package, created suspended in the
 //!   package's AppContainer and a kill-on-close job, with the boot image
@@ -62,8 +63,15 @@ pub use activity::Activity;
 pub use server::{Context, Server};
 pub use supervisor::Supervisor;
 
-/// Idle time after which sysd exits.
-pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Idle time after which sysd exits: the time after the last app ended
+/// (and the last client disconnected) during which the next app still
+/// starts with the system server running (ADR 0132).
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Test-only override of the idle timeout, in milliseconds, honored only
+/// with a development or test root (`--root`): the launcher starts sysd
+/// without `--idle-timeout-ms`, and its tests need a short timeout.
+pub const IDLE_TIMEOUT_ENV: &str = "ANDRUNA_TEST_IDLE_TIMEOUT_MS";
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 2;
@@ -333,7 +341,14 @@ fn prepare_runtime(root: Option<PathBuf>) -> i32 {
     }
 }
 
-fn run_server(cfg: ServerConfig) -> i32 {
+fn run_server(mut cfg: ServerConfig) -> i32 {
+    if cfg.root.is_some()
+        && let Some(ms) = std::env::var(IDLE_TIMEOUT_ENV)
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+    {
+        cfg.idle_timeout = Duration::from_millis(ms);
+    }
     let layout = match layout(cfg.root.clone()) {
         Ok(l) => l,
         Err(_) => return EXIT_STARTUP_FAILED,
@@ -678,7 +693,11 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
 
     activity.stop();
     server.stop();
+    // The apps and the system server, then andruna_inputd and
+    // servicemanager. All of them are also in kill-on-close jobs, so none
+    // outlives sysd even when it ends abruptly.
     supervisor.shutdown();
+    supervisor.windows().set_input_services(None);
     // servicemanager is sysd's child (andruna-elf); dropping the handle
     // does not end it, and it would outlive sysd and keep the install
     // folder's andruna-elf.exe in use.

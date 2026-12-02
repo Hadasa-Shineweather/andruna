@@ -15,10 +15,11 @@
 | אינטרנט | Andruna עצמה לא צריכה חיבור. אפליקציות שתתקינו אולי כן. |
 | שפות | עברית ואנגלית. Andruna מתאימה את עצמה לשפת התצוגה של Windows, או לשפה שבוחרים בהגדרות. |
 
-שום חלק של Andruna לא רץ עד שפותחים את Andruna או אפליקציה. אחרי
-שנפתחה אפליקציית Android, השירות של Andruna ושירותי המערכת של Android
-ממשיכים לרוץ ברקע, גם אחרי שסוגרים את האפליקציה, עד שמתנתקים או מפעילים
-מחדש את המחשב.
+שום חלק של Andruna לא רץ עד שפותחים את Andruna או אפליקציה. אחרי שסוגרים
+את אפליקציית Android האחרונה ואת האפליקציה Andruna, השירות של Andruna
+ושירותי המערכת של Android ממשיכים לרוץ 45 שניות, כדי שאפליקציה שתיפתח
+שוב תעלה מהר, ואז נעצרים מעצמם. כשהם עצורים, התראות שעון שאפליקציות
+קבעו לא מופעלות.
 
 <!-- Windows 11 check: installer/andruna.nsi (${AtLeastBuild} 22000).
 Processor: installer/README.md; docs/spec/00-overview.md non-goals.
@@ -28,7 +29,7 @@ framework in the installer"; app example Binary Eye (e2e.md "Times"). 1 GB is a
 suggestion, not a measurement. Memory: docs/plan/phase4/memory.md "Apps with a window" (2026-12-02,
 x64, one app 345 to 377 MiB private working set in all). Earlier:
 (2026-12-01, x64, one app without a window); 8 GB and 16 GB are proposals
-from it. Graphics: ADR 0029, 0085. Background: crates/andruna-sysd/src/activity.rs
-and supervisor.rs (the system server is not stopped with the last app). -->
+from it. Graphics: ADR 0029, 0085. Background: ADR 0132 (45 s after the last app
+and client; the system server stops with sysd); alarms: ADR 0105. -->
 
 </div>

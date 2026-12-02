@@ -97,24 +97,22 @@ libraries, power and Wi-Fi on main.
 | R13 | An issue tracker for problem reports (the user docs link to the repository's GitHub issues) | Decision: enable issues, or change the link | [^r13] |
 | R14 | Outside contributions: the CLA is a draft | Decision before accepting contributions (not needed for the release itself) | [^r14] |
 | R15 | Phase 1 closed by the maintainer (evidence on x64 and ARM64; Linux comparison of the lx suite open) | Done: phases 1 and 2 closed by the maintainer on 2026-12-01 (docs/plan/roadmap.md) | [^r15] |
-| R16 | Memory requirement measured | Done on x64 with apps in their windows: sysd (with the compositor), servicemanager and andruna_inputd about 49 MiB private working set, the system server 127 MiB, Notally 170 MiB and 2048 201 MiB with their windows; one app 345 to 377 MiB in all, commit about 0.9 GB. Two apps at once and ARM64 not measured. Proposed: minimum 8 GB, recommended 16 GB | [^r16] |
+| R16 | Memory requirement measured (the RAM proposal is the maintainer's to confirm) | Done on x64 with apps in their windows: sysd (with the compositor), servicemanager and andruna_inputd about 49 MiB private working set, the system server 127 MiB, Notally 170 MiB and 2048 201 MiB with their windows; one app 345 to 377 MiB in all, commit about 0.9 GB. Two apps at once and ARM64 not measured. Proposed: minimum 8 GB, recommended 16 GB | [^r16] |
 
 ## Open questions for the maintainer
 
 1. Which commit is the release: RC2 after WebView (`p6-webview2`), app
    native libraries, power and Wi-Fi are on main, as planned?
 2. Signing certificate for the public installer (R2).
-3. System requirements: measured with apps in their windows (R16,
-   [memory.md](../plan/phase4/memory.md)). Proposed minimum 8 GB and
-   recommended 16 GB of RAM, and at least 1 GB of free disk. Also: once an app was opened, sysd and
-   the system server keep running until sign-out (the system server is a
-   host process sysd does not stop with the last app); the requirements
-   page says so. Decide whether the system server should stop when the
-   last app ends.
-4. Issue tracker (R13).
-5. The privacy page promises that anything that sends data in later
+3. Issue tracker (R13).
+4. The privacy page promises that anything that sends data in later
    versions will be off until the user turns it on (from 01-product.md
    M-5). Confirm.
+
+Decided: sysd and the system server stay 45 s after the last app ends,
+then stop on their own (maintainer, 2026-12-02;
+[ADR 0132](../decisions/0132-sysd-stops-45-seconds-after-the-last-app.md),
+branch `p4-idle-stop`).
 
 ## Evidence
 

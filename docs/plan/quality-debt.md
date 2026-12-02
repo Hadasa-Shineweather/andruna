@@ -235,10 +235,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   started (no service lifecycle in the activity manager yet). Proper:
   startService/bindService. (ADR 0104)
 - **Alarms only while the system server runs** - no wakeup of a sleeping
-  PC, no persistence across a sysd restart, no doze quotas; an alarm is
-  delivered at the start of its window. Proper: a Windows waitable timer
-  that wakes the PC for `_WAKEUP` alarms where the user allows it, and
-  alarms kept with the package database. (ADR 0105)
+  PC, no persistence across a sysd restart (sysd also stops 45 s after
+  the last app, ADR 0132), no doze quotas; an alarm is delivered at the
+  start of its window. Proper: a Windows waitable timer or scheduled task
+  that starts sysd and wakes the PC for `_WAKEUP` alarms where the user
+  allows it, and alarms kept with the package database. (ADR 0105, 0132)
 - **Exact alarm permission without a setting** - SCHEDULE_EXACT_ALARM for
   apps targeting API 34+ counts as granted when sysd granted it at
   install; there is no "Alarms and reminders" switch. Proper: a per-app

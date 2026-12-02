@@ -1,6 +1,6 @@
 # Phase 4: memory of the running product (minimum RAM)
 
-Answers the preview checklist's open question 3 (system requirements:
+Answered the preview checklist's former open question 3 (system requirements:
 minimum RAM) with a measurement on the real product path, as far as it
 runs on main. Date: 2026-12-01, main at `7327c0c`.
 

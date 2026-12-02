@@ -216,6 +216,61 @@ fn starts_sysd_then_reuses_it() {
     assert!(log.contains("faults: waiting"), "{log}");
 }
 
+/// ADR 0132: sysd stops on its own the idle timeout after the last app
+/// ended, and the launcher starts it again for the next app. The timeout
+/// is shortened through sysd's test-only override, which the sysd the
+/// launcher starts inherits.
+#[test]
+fn starts_sysd_again_after_it_stopped_when_idle() {
+    let mut env = Env::new("idle");
+    // Without arguments the test program runs briefly and exits.
+    if !env.install_app("com.example.brief", &[]) {
+        return;
+    }
+    let idle_ms = 2000;
+    let launch = |env: &Env| {
+        let out = env
+            .command("com.example.brief")
+            .env(andruna_sysd::IDLE_TIMEOUT_ENV, idle_ms.to_string())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    };
+    launch(&env);
+    let s = env.status();
+    assert_eq!(s.idle_timeout_ms, idle_ms, "the override reached sysd");
+    let first = s.pid;
+
+    // The app ends and nothing is connected: sysd stops by itself. Watched
+    // through its log: a connection to ask would count as activity.
+    let read_log = || fs::read_to_string(env.root.join("logs").join("sysd.log")).unwrap();
+    let t = Instant::now();
+    while !read_log().contains("event=stopped") {
+        assert!(
+            t.elapsed() < Duration::from_secs(60),
+            "sysd did not stop when idle:\n{}",
+            read_log()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Its pipe closes as it exits.
+    while env.client().is_some() {
+        assert!(t.elapsed() < Duration::from_secs(70), "sysd did not exit");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let log = read_log();
+    assert!(log.contains("event=idle_shutdown"), "{log}");
+    assert!(log.contains("event=host_exited"), "{log}");
+
+    // The next launch starts a new sysd, which starts the app.
+    launch(&env);
+    let log = fs::read_to_string(env.root.join("logs").join("sysd.log")).unwrap();
+    assert_eq!(log.matches("event=host_started").count(), 2, "{log}");
+    if let Some(c) = env.client() {
+        assert_ne!(c.server_pid(), first, "a new sysd");
+    }
+}
+
 #[test]
 fn reports_a_package_that_is_not_installed() {
     let env = Env::new("missing");
