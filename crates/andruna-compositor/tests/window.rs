@@ -651,3 +651,165 @@ fn input_channel_carries_input_messages() {
     );
     c.close(w).unwrap();
 }
+
+/// Child surfaces (ADR 0120): a producer in the app asks for a child of
+/// its window surface on the window channel, places it below the window
+/// surface (seen through a transparent hole, as a `SurfaceView`) or above
+/// it, crops it and removes it. The window surface is opaque: where it is
+/// transparent and nothing is below, its backing shows black, as an
+/// opaque layer whose alpha is ignored.
+#[test]
+fn child_surfaces_below_and_above_their_parent() {
+    use andruna_compositor::channel::{InputChannel, InputPublisher};
+    use andruna_compositor::producer::Connection;
+    use andruna_compositor::surface::SurfaceHandle;
+    use andruna_compositor::wire::ChildGeometry;
+
+    const RED: (u8, u8, u8) = (0, 0, 255);
+    const BLUE: (u8, u8, u8) = (255, 0, 0);
+    const BLACK: (u8, u8, u8) = (0, 0, 0);
+    let _g = desktop();
+    let (c, rx) = Compositor::start().expect("compositor");
+    let w = c
+        .create_window(WindowSpec {
+            title: "Andruna child surface test".into(),
+            client_size: Some(Size::new(400, 300)),
+            ..Default::default()
+        })
+        .expect("window");
+    config_of(&rx, w).expect("configuration");
+    let (comp_end, app_end) = InputChannel::pair(64 * 1024).unwrap();
+    c.attach_input(w, InputPublisher::new(comp_end)).unwrap();
+    let conn = Connection::from_channel(app_end).unwrap();
+    // This process is the app (the pseudo handle of the current process).
+    let me = usize::MAX;
+    let main = c
+        .add_app_surface(w, 0, Rect::new(0, 0, 400, 300), me, false)
+        .expect("window surface");
+    let ms = conn
+        .surface(main.0, Duration::from_secs(5))
+        .expect("attached");
+    assert!(ms.translucent(), "producers present premultiplied alpha");
+    let device = create_device().expect("device");
+    let open = |s: &andruna_compositor::producer::RemoteSurface| {
+        let (width, height) = s.size();
+        NativeSurface::open(
+            &device,
+            &SurfaceHandle {
+                handle: s.handle(),
+                width,
+                height,
+            },
+            BufferFormat::Rgba8888,
+        )
+        .expect("swap chain")
+    };
+    // Red with a transparent hole, as HWUI draws a window with a
+    // SurfaceView below it.
+    let main_chain = open(&ms);
+    main_chain.clear([1.0, 0.0, 0.0, 1.0]).unwrap();
+    main_chain
+        .clear_rect([0.0; 4], (100, 80, 300, 220))
+        .unwrap();
+    main_chain.present(0).unwrap();
+    ms.presented(400, 300, false);
+    c.first_frame(w).unwrap();
+    // Below the caption bar, which covers the top of the content.
+    let got = wait_for_color(&c, w, (20, 150), RED);
+    assert!(close(got, RED), "the window surface: {got:?}");
+    let got = wait_for_color(&c, w, (200, 150), BLACK);
+    assert!(close(got, BLACK), "the hole shows the backing: {got:?}");
+
+    // A child of a surface the window does not have is refused.
+    assert_eq!(
+        conn.create_child(9999, 10, 10, true, Duration::from_secs(5)),
+        None
+    );
+
+    let t0 = Instant::now();
+    let child = conn
+        .create_child(main.0, 200, 140, true, Duration::from_secs(5))
+        .expect("child surface");
+    eprintln!(
+        "child surface: request to id {:.2} ms",
+        t0.elapsed().as_secs_f64() * 1000.0
+    );
+    let cs = conn
+        .surface(child, Duration::from_secs(5))
+        .expect("child attached");
+    assert_eq!(cs.size(), (200, 140));
+    let child_chain = open(&cs);
+    child_chain.clear([0.0, 0.0, 1.0, 1.0]).unwrap();
+    child_chain.present(0).unwrap();
+    cs.presented(200, 140, false);
+    // Hidden until placed.
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(close(wait_for_color(&c, w, (200, 150), BLACK), BLACK));
+
+    let below = ChildGeometry {
+        surface: child,
+        x: 100,
+        y: 80,
+        scale_x: 1.0,
+        scale_y: 1.0,
+        sub_z: -2,
+        visible: true,
+        alpha: 1.0,
+        crop: None,
+        width: 200,
+        height: 140,
+    };
+    let t1 = Instant::now();
+    conn.place_child(below).unwrap();
+    let got = wait_for_color(&c, w, (200, 150), BLUE);
+    eprintln!(
+        "child surface: placed to shown in a screenshot {:.2} ms",
+        t1.elapsed().as_secs_f64() * 1000.0
+    );
+    assert!(
+        close(got, BLUE),
+        "below the window, through its hole: {got:?}"
+    );
+    assert!(close(wait_for_color(&c, w, (20, 150), RED), RED));
+
+    // Above the window surface, at its left edge.
+    conn.place_child(ChildGeometry {
+        x: 0,
+        y: 90,
+        sub_z: 1,
+        ..below
+    })
+    .unwrap();
+    assert!(close(wait_for_color(&c, w, (50, 120), BLUE), BLUE));
+    assert!(close(wait_for_color(&c, w, (250, 200), BLACK), BLACK));
+
+    // Bottom-up content (as GL renders), cropped to its upper half as
+    // shown: buffer rows 0..70 green, 70..140 blue; shown flipped, the
+    // upper half is blue and the lower half is cut off.
+    child_chain.clear([0.0, 0.0, 1.0, 1.0]).unwrap();
+    child_chain
+        .clear_rect([0.0, 1.0, 0.0, 1.0], (0, 0, 200, 70))
+        .unwrap();
+    child_chain.present(0).unwrap();
+    cs.presented(200, 140, true);
+    conn.place_child(ChildGeometry {
+        x: 0,
+        y: 90,
+        sub_z: 1,
+        crop: Some((0, 0, 200, 70)),
+        ..below
+    })
+    .unwrap();
+    assert!(close(wait_for_color(&c, w, (50, 200), RED), RED));
+    assert!(close(wait_for_color(&c, w, (50, 120), BLUE), BLUE));
+
+    // Removed: the compositor detaches it.
+    conn.remove_child(child).unwrap();
+    assert!(close(wait_for_color(&c, w, (50, 120), RED), RED));
+    let end = Instant::now() + Duration::from_secs(5);
+    while cs.is_open() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!cs.is_open());
+    c.close(w).unwrap();
+}

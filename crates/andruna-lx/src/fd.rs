@@ -151,6 +151,13 @@ pub struct OpenFile {
     status: AtomicU32,
 }
 
+impl Drop for OpenFile {
+    /// The description's OFD record locks go with it.
+    fn drop(&mut self) {
+        crate::fs::locks::released(self as *const OpenFile as usize);
+    }
+}
+
 impl OpenFile {
     /// `flags` are the `open` flags; the access mode and status flags are
     /// kept.
@@ -192,14 +199,14 @@ impl OpenFile {
         self.status.store(flags & SETFL_MASK, Ordering::Relaxed);
     }
 
-    fn readable(&self) -> SysResult<()> {
+    pub(crate) fn readable(&self) -> SysResult<()> {
         match self.access {
             O_RDONLY | O_RDWR => Ok(()),
             _ => Err(Errno::EBADF),
         }
     }
 
-    fn writable(&self) -> SysResult<()> {
+    pub(crate) fn writable(&self) -> SysResult<()> {
         match self.access {
             O_WRONLY | O_RDWR => Ok(()),
             _ => Err(Errno::EBADF),
@@ -339,6 +346,9 @@ impl FdTable {
             .get_mut(i)
             .and_then(Option::take)
             .ok_or(Errno::EBADF)?;
+        // Closing any descriptor of a file releases the process's POSIX
+        // record locks on it.
+        crate::fs::locks::closing(&removed.file);
         // The description (and its Windows handle, when this was the last
         // reference) is dropped here, outside the lock.
         drop(removed);
@@ -377,6 +387,11 @@ impl FdTable {
                 file,
                 cloexec: flags & O_CLOEXEC != 0,
             });
+        }
+        // Closing any descriptor of a file releases the process's POSIX
+        // record locks on it, also when dup2/dup3 closes it.
+        if let Some(r) = &replaced {
+            crate::fs::locks::closing(&r.file);
         }
         drop(replaced);
         Ok(new)
@@ -435,6 +450,16 @@ impl FdTable {
             }
             crate::shm::F_ADD_SEALS | crate::shm::F_GET_SEALS => {
                 crate::shm::fcntl_seals(fd, cmd, arg)
+            }
+            crate::fs::locks::F_GETLK
+            | crate::fs::locks::F_SETLK
+            | crate::fs::locks::F_SETLKW
+            | crate::fs::locks::F_OFD_GETLK
+            | crate::fs::locks::F_OFD_SETLK
+            | crate::fs::locks::F_OFD_SETLKW => {
+                let f = self.get(fd)?;
+                f.not_path()?;
+                crate::fs::locks::fcntl(&f, cmd, arg)
             }
             _ => {
                 // Validate the descriptor first, as Linux does.

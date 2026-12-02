@@ -450,7 +450,8 @@ def main(argv):
                 for j in ("core-oj", "core-libart", "core-icu4j")}
     else:
         jars = build_boot()
-        # bouncycastle.jar and conscrypt.jar (the security providers).
+        # bouncycastle.jar and conscrypt.jar (the security providers) and
+        # okhttp.jar (libcore's http and https URL handlers).
         sys.dont_write_bytecode = True
         import build_security
         build_security.main()

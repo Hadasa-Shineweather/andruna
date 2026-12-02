@@ -9,6 +9,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
+- **Keystore operations of a dead app** - the system server's keystore
+  service aborts an app's unfinished operation when its operation object
+  is garbage collected (after the app's process dies and Binder drops the
+  reference), so sysd's slots (32 per package) can stay taken until the
+  system server collects. Proper: the service watches each app's death
+  (linkToDeath on the caller, or sysd's process exit event) and aborts
+  that package's operations at once. (p4-keystore-java, ADR 0091)
+
 - **Connectivity** - the system server's `connectivity` service and
   `andruna.net.default` are snapshots taken when the framework starts;
   network changes while apps run are not delivered, and network callbacks
@@ -90,6 +98,27 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   SurfaceFlinger features get nothing. Proper: route the needed calls to
   the compositor. (frameworks/native patch 0005)
 
+- **Window resize** - the window service reports every frame change with
+  `IWindow.resized(reportDraw=true)` and no buffer sync (no
+  `syncWithBuffers`, no drag-resize mode): the old frame stays on screen,
+  stretched by the compositor, until the app draws at the new size.
+  `relayoutAsync` keeps only the title. Only task configurations are
+  numbered (`TaskConfig.seq`); the global configuration's seq stays 1, so
+  a global change (another monitor) relies on the activity manager's
+  ConfigurationChangeItem alone. Proper: a configuration sequence for
+  every configuration the system server sends, and a drawn-frame sync
+  between resize and present. (p3-window-features, ADR 0088)
+
+- **More windows per task** - dialogs and popups draw in surfaces of
+  their own and get input channels of their own (ADR 0108), but
+  `FLAG_DIM_BEHIND` draws no dim layer, a task window resize does not
+  re-lay out them, a hidden and shown again window keeps its channel's
+  old placement until its next relayout, and pointer capture and drag
+  between windows are not handled. The window test's AlertDialog
+  shows its message clipped by its scroll view (the frame matches the
+  size ViewRootImpl asked for; not investigated). Proper: per-window
+  InputChannels with hit testing and focus in the compositor, a dim
+  surface, relayout of further windows on resize. (p3-window-features)
 - **Broadcasts do not start processes** - a broadcast to a manifest
   receiver of a package whose process is not running is dropped (logged,
   counted as missing `activity.broadcast.startProcess`); implicit
@@ -112,6 +141,24 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   apps targeting API 34+ counts as granted when sysd granted it at
   install; there is no "Alarms and reminders" switch. Proper: a per-app
   switch in the manager. (ADR 0105)
+- **Child surface layer properties** - the view natives show a layer's
+  position, scale (rotation and skew dropped), crop, alpha, visibility and
+  z order; color layers (a SurfaceView's background), corner radius, blur
+  and stretch are dropped, and an opaque surface's alpha below 1 also
+  fades its black backing. Transactions apply when applied, not with the
+  frame they were merged into. Proper: a compositor-side layer tree with
+  color and effect visuals, transactions applied at the frame's present.
+  (p3-surfaceview, ADR 0120)
+- **CPU drawing into windows** - Surface.lockCanvas posts the whole buffer
+  (an upload of width x height x 4 bytes per frame, rows reversed) on a
+  Direct3D 11 device per window, whatever the dirty rectangle. Proper:
+  upload the dirty rectangle into a persistent texture and copy it into
+  the back buffer, on a shared device. (p3-surfaceview, ADR 0120)
+- **TextureView** - android.graphics.SurfaceTexture's natives are not
+  built (an app using a TextureView throws UnsatisfiedLinkError);
+  `eglCreateWindowSurface` on a SurfaceTexture fails. Proper: the
+  SurfaceTexture JNI on libgui's BufferQueue and GLConsumer, a Surface over
+  its producer, HWUI's texture layer. (p3-surfaceview, ADR 0120)
 
 ## Performance
 
@@ -133,6 +180,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   show the Andruna logo; actions and inline reply are not mapped.
 - **Notification state** - channels and active notifications live in
   memory and are lost when the system server restarts.
+- **Window size before the manifest** - a task window opens before the
+  system server reports the activity's orientation and resizability, so a
+  window at its preset size can resize once when they arrive. Proper: read
+  those attributes from the package database before opening. (ADR 0109)
+- **Remembered placement** - the maximized state and Snap arrangement are
+  not remembered (the snapped size is); a "Reset saved size" while the app
+  runs is overwritten by the next move of its window. (ADR 0109)
+- **Letterbox input** - pointer input over the backdrop of a letterboxed
+  window (ADR 0110) is not filtered out; not tested.
 
 ## Tests and CI
 

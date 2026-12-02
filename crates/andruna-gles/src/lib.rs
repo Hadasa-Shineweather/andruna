@@ -52,6 +52,7 @@ macro_rules! gfn {
 pub mod angle;
 pub mod buffer;
 pub mod callbacks;
+pub mod cpu;
 pub mod egl;
 pub mod harness;
 pub mod native_window;
@@ -103,6 +104,7 @@ fn host_functions() -> &'static HashMap<&'static str, usize> {
             .into_iter()
             .chain(callbacks::intercepts())
             .chain(harness::symbols())
+            .chain(cpu::symbols())
             .chain(buffer::symbols())
             .chain(sync::intercepts())
             .collect()

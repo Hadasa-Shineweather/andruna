@@ -26,6 +26,11 @@
 //!    which deliver them to the focused editor and the apps' input device
 //!    listeners.
 //!
+//! 6. The size a window opens at comes from the window size settings
+//!    ([`settings`], ADR 0109): the app's preset or the global default,
+//!    or where the user left the app's window last time; when the user
+//!    moves or resizes a task window, the placement is saved for the app.
+//!
 //! The window service (the system server's `window`, ADR 0085) builds on
 //! the same calls: the supervisor tells it each task window's main surface
 //! and frame ([`WindowNotice`], from [`WindowManager::set_listener`]), and
@@ -51,6 +56,10 @@ use andruna_compositor::sys::toast::{
 use andruna_compositor::toast::{Anchor, Toast};
 
 use crate::{info, warn};
+
+pub mod settings;
+
+pub use settings::{WindowOpening, WindowSettings, WindowSizeChoices};
 
 /// Splash icon size in pixels (the compositor scales it to 160 dp).
 const SPLASH_ICON_PX: u32 = 256;
@@ -157,6 +166,8 @@ struct Task {
     display: Option<TaskDisplay>,
     opened: Instant,
     first_frame: Option<Instant>,
+    /// Surfaces of the app's other windows (dialogs, popups; ADR 0108).
+    children: Vec<SurfaceId>,
 }
 
 #[derive(Default)]
@@ -181,6 +192,9 @@ pub struct WindowManager {
     /// The monitor each package's window was last on (toasts of an app
     /// without a visible window go there).
     toast_monitors: Mutex<HashMap<String, Anchor>>,
+    /// Window size settings (`None`: the compositor's defaults, nothing
+    /// remembered).
+    window_settings: Mutex<Option<WindowSettings>>,
 }
 
 fn content_rect(l: &WindowLayout) -> Rect {
@@ -201,7 +215,24 @@ impl WindowManager {
             listener: Mutex::new(None),
             toasts: Mutex::new(None),
             toast_monitors: Mutex::new(HashMap::new()),
+            window_settings: Mutex::new(None),
         })
+    }
+
+    /// Where window sizes are chosen and remembered (ADR 0109); `None`:
+    /// every window opens at the default preset and nothing is saved.
+    pub fn set_window_settings(&self, s: Option<WindowSettings>) {
+        *self
+            .window_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = s;
+    }
+
+    fn window_settings(&self) -> Option<WindowSettings> {
+        self.window_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Who hears about layout changes and closed windows of tasks whose
@@ -342,6 +373,13 @@ impl WindowManager {
                 .inspect_err(|e| warn!("splash_icon_failed", icon = p.display(), error = e))
                 .ok()
         });
+        let opening = self
+            .window_settings()
+            .map(|s| s.opening(&spec.package))
+            .unwrap_or(WindowOpening {
+                preset: Default::default(),
+                placement: None,
+            });
         let window = c.create_window(WindowSpec {
             title: spec.title.clone(),
             splash: Some(Splash {
@@ -349,6 +387,8 @@ impl WindowManager {
                 background: None,
             }),
             client_size: spec.client_size,
+            size_preset: opening.preset,
+            placement: opening.placement,
             app_user_model_id: Some(andruna_pkg::desktop::app_user_model_id(&spec.package)),
             icon: spec.icon.clone(),
             ..Default::default()
@@ -370,6 +410,7 @@ impl WindowManager {
                 display: None,
                 opened: t,
                 first_frame: None,
+                children: Vec::new(),
             },
         );
         info!(
@@ -377,6 +418,11 @@ impl WindowManager {
             package = spec.package,
             activity = spec.activity.as_deref().unwrap_or("-"),
             window = window.0,
+            size = if opening.placement.is_some() && spec.client_size.is_none() {
+                "saved"
+            } else {
+                opening.preset.name()
+            },
             ms = format!("{:.1}", t.elapsed().as_secs_f64() * 1000.0)
         );
         Ok(OpenedTask { window, app_end })
@@ -407,6 +453,7 @@ impl WindowManager {
             0,
             content_rect(&layout),
             process.as_raw_handle() as usize,
+            false,
         )?;
         if let Some(t) = self.state().tasks.get_mut(&window) {
             t.pid = Some(pid);
@@ -429,6 +476,125 @@ impl WindowManager {
             return Err(io::Error::other("no such task window"));
         }
         self.compositor()?.create_input_channel(window)
+    }
+
+    /// An InputChannel for another window of the task window's app (ADR
+    /// 0108): its id and the app's end.
+    pub fn child_input(
+        self: &Arc<Self>,
+        window: WindowId,
+    ) -> io::Result<(u64, andruna_seqpacket::SeqPacket)> {
+        if !self.state().tasks.contains_key(&window) {
+            return Err(io::Error::other("no such task window"));
+        }
+        self.compositor()?.create_child_input(window)
+    }
+
+    /// Places a channel from [`WindowManager::child_input`]: its window's
+    /// frame relative to the task window, the surface it draws into (a
+    /// child surface of the window, or none) and its flags.
+    pub fn bind_child_input(
+        self: &Arc<Self>,
+        window: WindowId,
+        id: u64,
+        surface: SurfaceId,
+        rect: andruna_compositor::geom::Rect,
+        flags: andruna_compositor::child_input::ChildFlags,
+    ) -> io::Result<()> {
+        let surface = self.is_child(window, surface).then_some(surface);
+        self.compositor()?
+            .bind_child_input(window, id, surface, rect, flags)
+    }
+
+    /// Removes a channel from [`WindowManager::child_input`].
+    pub fn remove_child_input(self: &Arc<Self>, window: WindowId, id: u64) -> io::Result<()> {
+        self.compositor()?.remove_child_input(window, id)
+    }
+
+    /// Adds a surface for another window of the task window's app (a
+    /// dialog, a popup; ADR 0108) at z order `z` (above the main surface's
+    /// 0) and `rect` relative to the task window's frame, and hands it to
+    /// the app's process on the window channel, as the main surface.
+    pub fn add_child_surface(
+        self: &Arc<Self>,
+        window: WindowId,
+        z: i32,
+        rect: andruna_compositor::geom::Rect,
+        translucent: bool,
+        process: BorrowedHandle<'_>,
+    ) -> io::Result<SurfaceId> {
+        if z <= 0 {
+            return Err(io::Error::other(
+                "a child surface is above the main surface",
+            ));
+        }
+        if !self.state().tasks.contains_key(&window) {
+            return Err(io::Error::other("no such task window"));
+        }
+        let c = self.compositor()?;
+        let sid = c.add_app_surface(
+            window,
+            z,
+            rect,
+            process.as_raw_handle() as usize,
+            translucent,
+        )?;
+        match self.state().tasks.get_mut(&window) {
+            Some(t) => t.children.push(sid),
+            None => {
+                let _ = c.remove_surface(window, sid);
+                return Err(io::Error::other("the task window closed"));
+            }
+        }
+        Ok(sid)
+    }
+
+    fn is_child(&self, window: WindowId, sid: SurfaceId) -> bool {
+        self.state()
+            .tasks
+            .get(&window)
+            .is_some_and(|t| t.children.contains(&sid))
+    }
+
+    /// Moves and resizes a surface added with
+    /// [`WindowManager::add_child_surface`].
+    pub fn layout_child_surface(
+        self: &Arc<Self>,
+        window: WindowId,
+        sid: SurfaceId,
+        rect: andruna_compositor::geom::Rect,
+    ) -> io::Result<()> {
+        if !self.is_child(window, sid) {
+            return Err(io::Error::other("not a child surface of the window"));
+        }
+        let c = self.compositor()?;
+        c.move_surface(window, sid, rect.left, rect.top)?;
+        c.resize_surface(
+            window,
+            sid,
+            rect.width().max(1) as u32,
+            rect.height().max(1) as u32,
+        )
+    }
+
+    /// Removes a surface added with [`WindowManager::add_child_surface`].
+    pub fn remove_child_surface(
+        self: &Arc<Self>,
+        window: WindowId,
+        sid: SurfaceId,
+    ) -> io::Result<()> {
+        let removed = match self.state().tasks.get_mut(&window) {
+            Some(t) => {
+                let before = t.children.len();
+                t.children.retain(|c| *c != sid);
+                t.children.len() != before
+            }
+            None => false,
+        };
+        if !removed {
+            return Err(io::Error::other("not a child surface of the window"));
+        }
+        self.compositor()?.remove_surface(window, sid)
     }
 
     /// The task window of `package`.
@@ -614,6 +780,9 @@ impl WindowManager {
                     let r = content_rect(&layout);
                     let _ = c.resize_surface(window, sid, r.width() as u32, r.height() as u32);
                 }
+                // The task's configuration first: the window service's
+                // IWindow.resized for the new frame carries it (ADR 0088).
+                self.task_changed(&package, TaskChange::Configuration { layout, changes });
                 if let (Some(sid), Some(pid)) = (surface, owner) {
                     self.notify(WindowNotice::Layout {
                         package: package.clone(),
@@ -622,7 +791,6 @@ impl WindowManager {
                         layout,
                     });
                 }
-                self.task_changed(&package, TaskChange::Configuration { layout, changes });
             }
             Event::Display {
                 window,
@@ -678,6 +846,23 @@ impl WindowManager {
                         ms = format!("{:.1}", (now - t.opened).as_secs_f64() * 1000.0)
                     );
                     self.changed.notify_all();
+                }
+            }
+            Event::Placement { window, placement } => {
+                let package = self.state().tasks.get(&window).map(|t| t.package.clone());
+                if let (Some(package), Some(s)) = (package, self.window_settings()) {
+                    match s.remember(&package, &placement) {
+                        Ok(true) => info!(
+                            "window_placement_saved",
+                            package = package,
+                            left = placement.left,
+                            top = placement.top,
+                            width_dip = placement.width_dip,
+                            height_dip = placement.height_dip
+                        ),
+                        Ok(false) => {}
+                        Err(e) => warn!("window_placement_failed", package = package, error = e),
+                    }
                 }
             }
             Event::CloseRequested { window } => {

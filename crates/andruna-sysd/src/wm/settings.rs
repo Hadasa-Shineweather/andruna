@@ -1,0 +1,288 @@
+//! Window size settings (ADR 0109): what size a task window opens at, and
+//! the size and position the user left each app's window at.
+//!
+//! Two kinds of files under `system\`:
+//!
+//! - `window-settings.txt`, written by the manager (Settings and the app
+//!   page), read by sysd at each window it opens. UTF-8 `key=value` lines:
+//!
+//!   ```text
+//!   default=phone_portrait        the preset of every app without its own
+//!   remember=yes|no               open where the user left the window (yes)
+//!   app.<package>=tablet_landscape   one app's preset
+//!   ```
+//!
+//!   Presets: `phone_portrait`, `phone_landscape`, `tablet_portrait`,
+//!   `tablet_landscape`, `large`. A missing or unreadable file, an unknown
+//!   key or value gives the defaults: phone portrait, remembered.
+//! - `window-sizes\<package>.txt`, written by sysd when the user moves or
+//!   resizes the app's window (while remembering is on), deleted by the
+//!   manager to reset it ("Reset saved size", or another preset for the
+//!   app):
+//!
+//!   ```text
+//!   left=<x>          the outer window's top left corner, screen pixels
+//!   top=<y>
+//!   width=<dip>       the client size in Windows effective pixels
+//!   height=<dip>
+//!   ```
+
+use std::collections::HashMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use andruna_compositor::config::{Placement, SizePreset};
+use andruna_ipc::is_valid_package_name;
+
+/// The manager's window size choices.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowSizeChoices {
+    pub default: SizePreset,
+    pub remember: bool,
+    /// Per-package presets.
+    pub apps: HashMap<String, SizePreset>,
+}
+
+impl Default for WindowSizeChoices {
+    fn default() -> Self {
+        Self {
+            default: SizePreset::PhonePortrait,
+            remember: true,
+            apps: HashMap::new(),
+        }
+    }
+}
+
+impl WindowSizeChoices {
+    /// Reads `window-settings.txt` text; what it does not say keeps the
+    /// default.
+    pub fn parse(text: &str) -> Self {
+        let mut c = Self::default();
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
+            let (k, v) = (k.trim(), v.trim());
+            match k {
+                "default" => {
+                    if let Some(p) = SizePreset::parse(v) {
+                        c.default = p;
+                    }
+                }
+                "remember" => match v {
+                    "yes" => c.remember = true,
+                    "no" => c.remember = false,
+                    _ => {}
+                },
+                _ => {
+                    if let (Some(pkg), Some(p)) = (k.strip_prefix("app."), SizePreset::parse(v))
+                        && is_valid_package_name(pkg)
+                    {
+                        c.apps.insert(pkg.to_string(), p);
+                    }
+                }
+            }
+        }
+        c
+    }
+
+    /// The preset of `package`'s windows.
+    pub fn preset_for(&self, package: &str) -> SizePreset {
+        self.apps.get(package).copied().unwrap_or(self.default)
+    }
+}
+
+/// How a package's next window opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowOpening {
+    pub preset: SizePreset,
+    /// Where the user left it (when remembering is on and it was saved).
+    pub placement: Option<Placement>,
+}
+
+/// The window size settings in a `system\` directory.
+#[derive(Clone, Debug)]
+pub struct WindowSettings {
+    system: PathBuf,
+}
+
+impl WindowSettings {
+    /// The settings in `system` (`%LOCALAPPDATA%\Andruna\system`).
+    pub fn new(system: PathBuf) -> Self {
+        Self { system }
+    }
+
+    pub fn settings_file(&self) -> PathBuf {
+        self.system.join("window-settings.txt")
+    }
+
+    /// The saved placement file of `package` (`None` for a name that is
+    /// not a package name).
+    pub fn placement_file(&self, package: &str) -> Option<PathBuf> {
+        is_valid_package_name(package).then(|| {
+            self.system
+                .join("window-sizes")
+                .join(format!("{package}.txt"))
+        })
+    }
+
+    /// The manager's current choices (read each time: the manager changes
+    /// them while sysd runs).
+    pub fn choices(&self) -> WindowSizeChoices {
+        fs::read_to_string(self.settings_file())
+            .map(|t| WindowSizeChoices::parse(&t))
+            .unwrap_or_default()
+    }
+
+    /// How `package`'s next window opens.
+    pub fn opening(&self, package: &str) -> WindowOpening {
+        let c = self.choices();
+        WindowOpening {
+            preset: c.preset_for(package),
+            placement: c.remember.then(|| self.saved(package)).flatten(),
+        }
+    }
+
+    /// The placement saved for `package`.
+    pub fn saved(&self, package: &str) -> Option<Placement> {
+        let text = fs::read_to_string(self.placement_file(package)?).ok()?;
+        parse_placement(&text)
+    }
+
+    /// Saves where the user left `package`'s window, when remembering is
+    /// on; `Ok(false)` when it is off.
+    pub fn remember(&self, package: &str, p: &Placement) -> io::Result<bool> {
+        if !self.choices().remember {
+            return Ok(false);
+        }
+        let path = self
+            .placement_file(package)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a package name"))?;
+        let text = format!(
+            "left={}\ntop={}\nwidth={}\nheight={}\n",
+            p.left, p.top, p.width_dip, p.height_dip
+        );
+        write_replacing(&path, text.as_bytes())?;
+        Ok(true)
+    }
+}
+
+fn parse_placement(text: &str) -> Option<Placement> {
+    let mut v = HashMap::new();
+    for line in text.lines() {
+        if let Some((k, x)) = line.split_once('=') {
+            v.insert(k.trim(), x.trim().parse::<i32>().ok()?);
+        }
+    }
+    let p = Placement {
+        left: *v.get("left")?,
+        top: *v.get("top")?,
+        width_dip: *v.get("width")?,
+        height_dip: *v.get("height")?,
+    };
+    (p.width_dip > 0 && p.height_dip > 0).then_some(p)
+}
+
+/// Writes `path` through a temporary file, so a reader never sees half.
+fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, bytes)?;
+    fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "andruna-window-settings-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn choices_parse_with_defaults() {
+        assert_eq!(WindowSizeChoices::parse(""), WindowSizeChoices::default());
+        let c = WindowSizeChoices::parse(
+            "default=tablet_landscape\r\nremember=no\napp.com.example.game=large\n\
+             app.not a package=large\napp.org.x=huge\nnonsense\n",
+        );
+        assert_eq!(c.default, SizePreset::TabletLandscape);
+        assert!(!c.remember);
+        assert_eq!(c.preset_for("com.example.game"), SizePreset::Large);
+        assert_eq!(c.preset_for("org.x"), SizePreset::TabletLandscape);
+        assert_eq!(c.apps.len(), 1);
+        let bad = WindowSizeChoices::parse("default=huge\nremember=maybe\n");
+        assert_eq!(bad, WindowSizeChoices::default());
+    }
+
+    /// What the manager writes (ui/tests checks its writer against the
+    /// same file).
+    #[test]
+    fn reads_the_managers_file() {
+        let c = WindowSizeChoices::parse(include_str!("../../tests/golden/window-settings.txt"));
+        assert_eq!(c.default, SizePreset::TabletLandscape);
+        assert!(!c.remember);
+        assert_eq!(c.preset_for("com.example.game"), SizePreset::PhoneLandscape);
+        assert_eq!(c.preset_for("org.example.notes"), SizePreset::Large);
+        assert_eq!(c.apps.len(), 2);
+    }
+
+    #[test]
+    fn placements_are_remembered_per_package_until_deleted() {
+        let d = dir("remember");
+        let s = WindowSettings::new(d.clone());
+        let p = Placement {
+            left: -1200,
+            top: 40,
+            width_dip: 412,
+            height_dip: 947,
+        };
+        // No file: phone portrait, nothing saved.
+        assert_eq!(
+            s.opening("com.example.app"),
+            WindowOpening {
+                preset: SizePreset::PhonePortrait,
+                placement: None
+            }
+        );
+        assert!(s.remember("com.example.app", &p).unwrap());
+        assert_eq!(s.opening("com.example.app").placement, Some(p));
+        assert_eq!(s.opening("com.example.other").placement, None);
+        assert!(s.remember("..\\evil", &p).is_err());
+
+        // The manager's choices: another preset for the app; remembering
+        // off ignores and stops saving placements.
+        fs::write(
+            s.settings_file(),
+            "default=phone_portrait\nremember=no\napp.com.example.app=tablet_portrait\n",
+        )
+        .unwrap();
+        let o = s.opening("com.example.app");
+        assert_eq!(o.preset, SizePreset::TabletPortrait);
+        assert_eq!(o.placement, None);
+        assert!(!s.remember("com.example.other", &p).unwrap());
+        assert_eq!(s.saved("com.example.other"), None);
+
+        // Reset: the manager deletes the file.
+        fs::write(s.settings_file(), "remember=yes\n").unwrap();
+        assert_eq!(s.opening("com.example.app").placement, Some(p));
+        fs::remove_file(s.placement_file("com.example.app").unwrap()).unwrap();
+        assert_eq!(s.opening("com.example.app").placement, None);
+
+        // A damaged file is no placement.
+        let f = s.placement_file("com.example.app").unwrap();
+        fs::write(&f, "left=1\ntop=x\nwidth=3\nheight=4\n").unwrap();
+        assert_eq!(s.saved("com.example.app"), None);
+        fs::write(&f, "left=1\ntop=2\nwidth=0\nheight=4\n").unwrap();
+        assert_eq!(s.saved("com.example.app"), None);
+        fs::remove_dir_all(&d).unwrap();
+    }
+}

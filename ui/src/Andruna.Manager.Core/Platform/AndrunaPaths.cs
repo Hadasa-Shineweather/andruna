@@ -15,6 +15,9 @@ public sealed class AndrunaPaths(string root)
 
     public string Logs => Path.Combine(Root, "logs");
 
+    /// <summary>Package database and settings sysd reads (window sizes, ADR 0109).</summary>
+    public string System => Path.Combine(Root, "system");
+
     /// <summary>What sysd records for Diagnostics (missing functions, data protection).</summary>
     public string Diagnostics => Path.Combine(Root, "diagnostics");
 

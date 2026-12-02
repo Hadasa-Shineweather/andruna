@@ -61,6 +61,9 @@ INTERFACES = [
     "android.app.IUriGrantsManager",
     "android.app.INotificationManager",
     "android.app.IAlarmManager",
+    "android.system.keystore2.IKeystoreService",
+    "android.system.keystore2.IKeystoreSecurityLevel",
+    "android.system.keystore2.IKeystoreOperation",
 ]
 # The phase 1 outputs (d8 and the boot jars); ANDRUNA_S1_OUT points to
 # another checkout's out/s1.
@@ -125,6 +128,9 @@ def sourcepath_from(javac_args):
 HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/BrokerCodec.java"],
                ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-broker.txt"),
               ("org.andruna.server.ObserverMatchTest", ["org/andruna/server/ObserverMatch.java"], ""),
+              ("org.andruna.server.KeystoreWireTest",
+               ["org/andruna/server/KeystoreWire.java"],
+               ROOT / "crates" / "andruna-keystore" / "tests" / "golden" / "v1-wire.txt"),
               ("org.andruna.server.NotificationCodecTest",
                ["org/andruna/server/NotificationCodec.java"],
                ROOT / "crates" / "andruna-sysd" / "tests" / "golden" / "v1-notify.txt"),

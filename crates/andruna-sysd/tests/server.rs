@@ -511,12 +511,18 @@ fn a_crashed_host_is_an_event_and_waiters_are_passive() {
     );
     drop(c);
     f.wait_counts((0, 1));
-    // Ended from outside with a non-zero code: a crash.
-    let killed = std::process::Command::new("taskkill")
-        .args(["/F", "/PID", &pid.to_string()])
-        .output()
-        .unwrap();
-    assert!(killed.status.success(), "{killed:?}");
+    // The host ends with a Windows exception code, as an access violation
+    // ends it: a crash (an outside kill, `taskkill /F`, is not one).
+    {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+        // SAFETY: the handle is opened, used once and closed here.
+        unsafe {
+            let h = OpenProcess(PROCESS_TERMINATE, false, pid).expect("open the host process");
+            TerminateProcess(h, 0xC000_0005).expect("terminate");
+            let _ = CloseHandle(h);
+        }
+    }
     let events = match waiter
         .request(&Request::WaitEvents {
             epoch,

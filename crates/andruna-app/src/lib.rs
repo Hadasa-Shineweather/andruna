@@ -33,6 +33,7 @@ pub mod fonts;
 pub mod framework;
 pub mod host;
 pub mod layout;
+pub mod surfaces;
 
 pub use layout::{ArtRoot, Layout};
 
@@ -46,12 +47,13 @@ pub const ISA: &str = if cfg!(target_arch = "x86_64") {
 /// The boot class path jars, in order: the ART module's core libraries and
 /// Bouncy Castle, then Conscrypt (on Android in the com.android.conscrypt
 /// APEX; here in the ART root's javalib, ADR 0021).
-pub const BOOT_JARS: [&str; 5] = [
+pub const BOOT_JARS: [&str; 6] = [
     "core-oj.jar",
     "core-libart.jar",
     "core-icu4j.jar",
     "bouncycastle.jar",
     "conscrypt.jar",
+    "okhttp.jar",
 ];
 
 /// The framework's boot class path jars after BOOT_JARS (in
@@ -712,6 +714,9 @@ pub fn execute(plan: Plan) -> Result<std::convert::Infallible, String> {
     // `__andruna_display_events_open` for the framework's
     // DisplayEventReceiver (ADR 0087).
     display::register();
+    // `__andruna_child_surface` and the others for the view natives'
+    // child surfaces (ADR 0120).
+    surfaces::register();
     // The audio host functions (`andruna_audio_*`, ADR 0114), and the name
     // of the app's entry in the Windows volume mixer (sysd passes it).
     andruna_media::register();
@@ -962,7 +967,8 @@ mod tests {
              /apex/com.android.art/javalib/core-libart.jar:\
              /apex/com.android.art/javalib/core-icu4j.jar:\
              /apex/com.android.art/javalib/bouncycastle.jar:\
-             /apex/com.android.art/javalib/conscrypt.jar"
+             /apex/com.android.art/javalib/conscrypt.jar:\
+             /apex/com.android.art/javalib/okhttp.jar"
         );
     }
 }
