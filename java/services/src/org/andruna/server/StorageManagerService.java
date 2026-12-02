@@ -22,12 +22,21 @@ import java.io.File;
  * {@code Environment.getExternalStorageState()} as "removed" and keep
  * their files in their own data directory.
  *
- * <p>Implemented: getVolumeList. Other methods: Android's unsupported path.
+ * <p>The cache quota of an app is Android's default: StorageStatsService
+ * answers {@code DEFAULT_QUOTA} (64 MiB) until its cache quota strategy
+ * has computed quotas from usage statistics, which Andruna does not keep.
+ * Apps size their caches with it (coil's disk cache, for one, refuses 0).
+ *
+ * <p>Implemented: getVolumeList, getCacheQuotaBytes. Other methods:
+ * Android's unsupported path.
  */
 public final class StorageManagerService extends UnsupportedIStorageManager {
     public static final String NAME = "mount";
     private final Packages mPackages;
     private final Coverage mCoverage;
+
+    /** StorageStatsService.DEFAULT_QUOTA. */
+    static final long DEFAULT_CACHE_QUOTA = 64L * 1024 * 1024;
 
     public StorageManagerService(Packages packages) {
         super(Permissions.Enforcer.INSTANCE);
@@ -46,6 +55,16 @@ public final class StorageManagerService extends UnsupportedIStorageManager {
             return false;
         }
         return super.onTransact(code, data, reply, flags);
+    }
+
+    @Override
+    public long getCacheQuotaBytes(String volumeUuid, int uid) {
+        // Another app's quota needs STORAGE_INTERNAL, as on Android.
+        if (uid != Binder.getCallingUid()) {
+            throw new SecurityException("getCacheQuotaBytes of uid " + uid
+                    + " needs android.permission.STORAGE_INTERNAL");
+        }
+        return DEFAULT_CACHE_QUOTA;
     }
 
     @Override

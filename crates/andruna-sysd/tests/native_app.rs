@@ -83,6 +83,9 @@ struct Case {
     /// What the library's path ends with.
     path: &'static str,
     extracted: bool,
+    /// The installed ABI and its directory under lib/.
+    abi: &'static str,
+    isa: &'static str,
 }
 
 #[test]
@@ -118,14 +121,33 @@ fn native_libraries_jni_and_native_activity() {
             package: "org.andruna.nativeapp",
             path: "/data/app/org.andruna.nativeapp/lib/x86_64/libnativetest.so",
             extracted: true,
+            abi: "x86_64",
+            isa: "x86_64",
         },
         Case {
             apk: "native-mapped.apk",
             package: "org.andruna.nativeapp.mapped",
             path: "/data/app/org.andruna.nativeapp.mapped/base.apk!/lib/x86_64/libnativetest.so",
             extracted: false,
+            abi: "x86_64",
+            isa: "x86_64",
         },
     ];
+    // On x64 also the app with arm64 libraries only (lib/arm64-v8a): they
+    // run through the arm64 translator (andruna-xlate, ADR 0118).
+    let arm64 = Case {
+        apk: "native-arm64.apk",
+        package: "org.andruna.nativeapp.arm64",
+        path: "/data/app/org.andruna.nativeapp.arm64/lib/arm64/libnativetest.so",
+        extracted: true,
+        abi: "arm64-v8a",
+        isa: "arm64",
+    };
+    let cases: Vec<&Case> = cases
+        .iter()
+        .chain(cfg!(target_arch = "x86_64").then_some(&arm64))
+        .filter(|c| std::env::var("ANDRUNA_NATIVE_APP_ONLY").map_or(true, |only| only == c.apk))
+        .collect();
     // One log for the process (the logger is set up once); each case has
     // a root of its own and reads its package's lines.
     let logs = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -135,7 +157,7 @@ fn native_libraries_jni_and_native_activity() {
     let _ = andruna_sysd::log::init(&logs, "sysd");
     let log_file = logs.join("sysd.log");
     eprintln!("log: {}", log_file.display());
-    for case in &cases {
+    for case in cases {
         run_case(case, &art, &system, &sm_cfg, &log_file);
     }
     let _ = std::fs::remove_dir_all(&logs);
@@ -151,7 +173,7 @@ fn run_case(
     // Inside the build tree, never outside the repository.
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "andruna-sysd-native-{}-{}",
-        case.extracted,
+        case.package,
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&root);
@@ -164,7 +186,7 @@ fn run_case(
 
     let binder = Binder::start(&format!(
         r"\\.\pipe\Andruna.binder.native.{}.{}",
-        case.extracted,
+        case.package,
         std::process::id()
     ))
     .unwrap();
@@ -215,10 +237,12 @@ fn run_case(
         t_install.elapsed().as_secs_f64() * 1000.0
     );
     assert_eq!(report.record.package, case.package);
-    assert_eq!(report.record.abi.as_deref(), Some("x86_64"));
+    assert_eq!(report.record.abi.as_deref(), Some(case.abi));
     let lib = store
         .app_dir(case.package)
-        .join(r"lib\x86_64\libnativetest.so");
+        .join("lib")
+        .join(case.isa)
+        .join("libnativetest.so");
     assert_eq!(
         lib.is_file(),
         case.extracted,

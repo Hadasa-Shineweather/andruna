@@ -48,7 +48,9 @@
 //!   the window's `InputChannel`, a sequenced-packet pipe already
 //!   duplicated into the app process and owned by the app; ADR 0053)
 //! - presented (0x82, app to compositor): u64 surface, u32 width,
-//!   u32 height, u8 flags (bit 0: bottom-up content, as OpenGL renders)
+//!   u32 height, u8 flags (bit 0: bottom-up content, as OpenGL renders;
+//!   bit 1: stretch the buffer to the surface's size, the producer's
+//!   scale-to-window scaling mode)
 //! - open display events (0xA0, app to compositor): u32 request (chosen
 //!   by the app): asks for a display event connection (ADR 0087)
 //! - display events (0x20, compositor to app): u32 request, u64 handle
@@ -196,6 +198,9 @@ pub enum SurfaceMessage {
         width: u32,
         height: u32,
         bottom_up: bool,
+        /// The producer sized its buffers itself and wants them stretched
+        /// to the surface (`ANativeWindow_setBuffersGeometry` with a size).
+        scale_to_window: bool,
     },
     /// The app asks for a display event connection (vsync for a
     /// `DisplayEventReceiver`, ADR 0087); `request` comes back in the
@@ -496,11 +501,12 @@ fn encode_surface(w: &mut W, m: &SurfaceMessage) {
             width,
             height,
             bottom_up,
+            scale_to_window,
         } => {
             w.u64(surface);
             w.u32(width);
             w.u32(height);
-            w.u8(bottom_up as u8);
+            w.u8(bottom_up as u8 | (scale_to_window as u8) << 1);
         }
         SurfaceMessage::OpenDisplayEvents { request } => w.u32(request),
         SurfaceMessage::DisplayEvents { request, handle } => {
@@ -700,16 +706,20 @@ pub fn decode(buf: &[u8]) -> Result<Message, DecodeError> {
             orientation: r.i32()?,
             vsync_period_ns: r.i64()?,
         })),
-        KIND_PRESENTED => Message::Surface(SurfaceMessage::Presented {
-            surface: r.u64()?,
-            width: r.u32()?,
-            height: r.u32()?,
-            bottom_up: match r.u8()? {
-                0 => false,
-                1 => true,
-                _ => return Err(DecodeError::BadValue),
-            },
-        }),
+        KIND_PRESENTED => {
+            let (surface, width, height) = (r.u64()?, r.u32()?, r.u32()?);
+            let flags = r.u8()?;
+            if flags & !3 != 0 {
+                return Err(DecodeError::BadValue);
+            }
+            Message::Surface(SurfaceMessage::Presented {
+                surface,
+                width,
+                height,
+                bottom_up: flags & 1 != 0,
+                scale_to_window: flags & 2 != 0,
+            })
+        }
         KIND_OPEN_DISPLAY_EVENTS => {
             Message::Surface(SurfaceMessage::OpenDisplayEvents { request: r.u32()? })
         }
@@ -961,6 +971,14 @@ mod tests {
                 width: 400,
                 height: 600,
                 bottom_up: true,
+                scale_to_window: false,
+            }),
+            Message::Surface(SurfaceMessage::Presented {
+                surface: 7,
+                width: 200,
+                height: 300,
+                bottom_up: false,
+                scale_to_window: true,
             }),
             Message::Surface(SurfaceMessage::OpenDisplayEvents { request: 3 }),
             Message::Surface(SurfaceMessage::DisplayEvents {

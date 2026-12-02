@@ -53,7 +53,7 @@ import java.util.ArrayList;
  * and are counted, as are the other methods a document provider does not
  * have.
  */
-public final class BrokerProvider extends ContentProviderNative {
+public final class BrokerProvider extends ContentProviderNative implements SystemProvider {
     private static final String TAG = "AndrunaBrokerProvider";
     private static final String PACKAGE = "org.andruna.system";
 
@@ -82,10 +82,12 @@ public final class BrokerProvider extends ContentProviderNative {
         mHolder.noReleaseNeeded = true;
     }
 
+    @Override
     public ContentProviderHolder holder() {
         return mHolder;
     }
 
+    @Override
     public String authority() {
         return mAuthority;
     }

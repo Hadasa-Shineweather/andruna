@@ -150,6 +150,9 @@ public final class Packages {
     }
 
     public ApplicationInfo applicationInfo(String name, int flags) {
+        if (FRAMEWORK.equals(name)) {
+            return PlatformPackage.applicationInfo();
+        }
         PackageParser.Package p = get(name);
         if (p == null) {
             return null;
@@ -161,6 +164,9 @@ public final class Packages {
     }
 
     public PackageInfo packageInfo(String name, int flags) {
+        if (FRAMEWORK.equals(name)) {
+            return PlatformPackage.packageInfo(flags);
+        }
         PackageParser.Package p = get(name);
         if (p == null) {
             return null;

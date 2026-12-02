@@ -480,7 +480,13 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
     );
     assert_eq!(r.wait_any("close-window ", t), "true");
     assert_eq!(r.wait_any("js-done geo error ", t), "1");
-    assert_eq!(r.wait_any("js-done camera error ", t), "NotAllowedError");
+    // Denied, or no camera at all (CI runners): WebView2 reports a missing
+    // device before it asks for permission. Both are honest answers.
+    let camera = r.wait_any("js-done camera error ", t);
+    assert!(
+        camera == "NotAllowedError" || camera == "NotFoundError",
+        "camera error {camera}"
+    );
 
     // A dialog over the WebView: the WebView's window is cut where the
     // dialog's surface is, so the dialog shows above the page.

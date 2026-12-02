@@ -152,9 +152,11 @@ java = ["framework/java"]
 [[source]]
 project = "packages/providers/MediaProvider"
 commit = "773ea53100eeb1e97c223826ca59054a58cd74ff"
-purpose = "android.provider.MediaStore (framework-mediaprovider)"
-jar = "stub"
-java = ["apex/framework/java"]
+purpose = "android.provider.MediaStore (framework-mediaprovider), its own jar on Android's boot class path: compiled into framework.jar when referenced (Intent names MediaStore), with every class of MediaStore.java (Audio, Images, Video, Files, Downloads), which apps use for their queries (ADR 0128). The media provider itself is Andruna's (java/services MediaStoreProvider)."
+jar = "framework"
+implicit = ["apex/framework/java"]
+# No MediaProvider service runs: the `media` authority is the system server's.
+services = []
 
 [[source]]
 project = "packages/modules/Media"

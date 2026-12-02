@@ -520,6 +520,7 @@ mod tests {
             width: 10,
             height: 20,
             bottom_up: true,
+            scale_to_window: false,
         };
         a.send(&Message::Surface(presented)).unwrap();
         a.send(&Message::Finished {

@@ -74,6 +74,9 @@ INTERFACES = [
     "android.system.keystore2.IKeystoreService",
     "android.system.keystore2.IKeystoreSecurityLevel",
     "android.system.keystore2.IKeystoreOperation",
+    "android.media.session.ISessionManager",
+    "android.media.session.ISession",
+    "android.media.session.ISessionController",
 ]
 # The phase 1 outputs (d8 and the boot jars); ANDRUNA_S1_OUT points to
 # another checkout's out/s1.

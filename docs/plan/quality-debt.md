@@ -28,24 +28,29 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   checking the framework processes. (p5-native-libs, ADR 0112)
 - **libandroid coverage** - libandroid.so builds the native activity,
   input, looper, asset, configuration and trace functions and Andruna's
-  window conversions; AChoreographer, ASurfaceControl, ASurfaceTexture,
-  AStorageManager, AObb, AThermal, APerformanceHint, ASharedMemory, AFont,
-  AActivityManager and APermissionManager are absent (an app that needs
-  one fails to load). libandroid.so needs libnativewindow.so through a
-  link-only placeholder instead of holding it. Proper: build the rest of
-  libandroid on the hwui stage's libraries (one stage with the framework's
-  natives), libnativewindow folded in as on Android. (p5-native-libs,
-  ADR 0113)
+  window conversions; AChoreographer and ASurfaceTexture are
+  libnativedisplay's exports found through it (p5-native-graphics, ADR
+  0121); ASurfaceControl, AStorageManager, AObb, AThermal,
+  APerformanceHint, ASharedMemory, AFont, AActivityManager and
+  APermissionManager are absent (an app that needs one fails to load).
+  libandroid.so needs libnativewindow.so and libnativedisplay.so through
+  link-only placeholders instead of holding them. Proper: build the rest
+  of libandroid on the hwui stage's libraries (one stage with the
+  framework's natives), libnativewindow and libnativedisplay folded in as
+  on Android; ASurfaceControl on the child surfaces of ADR 0120 with
+  AHardwareBuffer frames. (p5-native-libs, ADR 0113)
 - **Sensors** - the NDK sensor manager reports no sensors until phase 6
   reads the PC's (the Java SensorManager is unchanged). (p5-native-libs,
   ADR 0113)
-- **Missing public libraries** - libjnigraphics, libmediandk,
-  libvulkan, libsync and libamidi are not shipped; an app that needs one
-  fails to load with "library not found". Proper: libjnigraphics on libhwui
-  (hwui stage: AOSP's bitmap.cpp links against libhwui's ABitmap API as
-  is; collecting it means adding it to build_guest.py's HWUI_LIBRARIES,
-  which is in the sysroot stage's key and rebuilds every stage, so it waits
-  for the next change there); libmediandk on Media Foundation (phase 6). libstdc++.so needs libc++.so.1 (the guest
+- **Missing public libraries** - libmediandk, libvulkan, libsync and
+  libamidi are not shipped; an app that needs one fails to load with
+  "library not found". libjnigraphics.so is built in the framework stage
+  against libhwui.so by soname through a link-only placeholder, without
+  AImageDecoder (p5-native-graphics, ADR 0121). Proper: libjnigraphics
+  with AImageDecoder in the hwui stage (needs build_guest.py's
+  HWUI_LIBRARIES, in the sysroot stage's key, so it waits for the next
+  change there); libmediandk on Media Foundation (phase 6); libvulkan as
+  ADR 0121 describes. libstdc++.so needs libc++.so.1 (the guest
   link default); bionic's needs only libc. (p5-native-libs, ADR 0112,
   ADR 0113)
 - **Started services and activity stacks** - an app may start, stop and
@@ -81,9 +86,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 - **Connectivity** - the system server's `connectivity` service and
   `andruna.net.default` are snapshots taken when the framework starts;
-  network changes while apps run are not delivered, and network callbacks
-  use Android's unsupported path. Proper: sysd watches Windows network
-  changes and forwards them; callbacks implemented. (ADR 0095)
+  network changes while apps run are not delivered (a network callback
+  gets `onAvailable` once, at registration, and nothing after). Proper:
+  sysd watches Windows network changes and forwards them to the callbacks.
+  (ADR 0095, ADR 0129)
+- **Media sessions and the media store** - sessions live within their app:
+  Windows' media transport controls (the media overlay, media keys) do not
+  show or control them, and no other app lists them; the media store is
+  empty until shared storage exists. Proper: map active sessions to
+  Windows' system media transport controls and media keys to the session;
+  index the user's music, pictures and videos through sysd. (ADR 0128)
 - **Shortcuts** - the `shortcut` service keeps an app's dynamic shortcuts
   in memory while the system server runs; nothing shows them, manifest
   shortcuts are not read, pinning is unsupported. Proper: persist them
@@ -239,11 +251,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `setOnFrameAvailableListener` works (TextureView needs it); frame rate
   hints (`onSetFrameRate`) reach nothing. Proper: forward frame rate hints
   to the compositor's display mode choice. (p3-textureview, ADR 0120)
-- **TextureView** - android.graphics.SurfaceTexture's natives are not
-  built (an app using a TextureView throws UnsatisfiedLinkError);
-  `eglCreateWindowSurface` on a SurfaceTexture fails. Proper: the
-  SurfaceTexture JNI on libgui's BufferQueue and GLConsumer, a Surface over
-  its producer, HWUI's texture layer. (p3-surfaceview, ADR 0120)
+- **ANativeWindow hints** - `setFrameRate`, `setBuffersTransform`,
+  timestamps, crop and frame timeline info are accepted without effect;
+  the buffer transform (rotation, mirroring) is not applied. A buffer the
+  producer sized itself is stretched only for the window's own surface
+  (child surfaces follow their layer tree). Proper: frame rate hints to the
+  compositor's display mode choice, transforms in the surface visual.
+  (p5-native-graphics, ADR 0121)
+- **Vulkan** - libvulkan.so is not shipped (apps fall back to GLES as on a
+  device without Vulkan). Proper: the guest loader over the Windows
+  driver with an emulated swapchain on composition surfaces, ADR 0121.
+  (p5-native-graphics)
 - **WebView z-order and placement** - a WebView is a child window of the
   task window above all composed content, outside the z order of the
   window's surfaces and their child surfaces (ADR 0120). Mitigated: the
@@ -257,7 +275,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   compositor places each adopted window from the surface it belongs to
   (offset, scale) and cuts it by the opaque part of what is above, or
   hosts the WebView2 visual in the composition tree once a cross-process
-  visual is available. (p6-webview2, p6-webview-ime-zorder, ADR 0116)- **WebView API gaps** - not backed by WebView2 yet: `postUrl` bodies
+  visual is available. (p6-webview2, p6-webview-ime-zorder, ADR 0116)
+- **WebView API gaps** - not backed by WebView2 yet: `postUrl` bodies
   (loaded with GET), `shouldInterceptRequest` and `onLoadResource`, web
   message ports, saved state and `copyBackForwardList`, find in page,
   printing, `capturePicture`, `goBackOrForward` beyond single steps (sent
@@ -289,6 +308,25 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   runtime updates (NewBrowserVersionAvailable). (p6-webview2, ADR 0117)
 
 ## Performance
+
+- **One ANGLE lock for every GL call** - ANGLE is built with
+  `angle_force_context_check_every_call` (aosp/angle/CMakeLists.txt): GL
+  calls of all threads of a process are serialized and a context switch
+  between threads dirties the D3D11 back end's state, because that back
+  end keeps one device state per display and Android apps draw from HWUI's
+  render thread and their own GL threads at once (Flowit faulted in ANGLE
+  without it). Proper: per-context device state in the back end (or
+  ANGLE's Vulkan back end on D3D-capable drivers), measured against a game
+  with a busy GL thread. Measured with `gl_thread_and_hwui_frame_times`
+  (crates/andruna-sysd/tests/native_graphics.rs, ignored by default; Intel
+  Arc 140V, 120 Hz, debug host binaries): a GLSurfaceView's GL thread
+  making 400 draw calls per frame spends 0.31 to 0.33 ms (p99 0.53 to
+  0.57) in onDrawFrame alone and 0.38 to 0.41 ms (p99 0.60 to 0.78) while
+  HWUI draws a changing view every frame; the GL thread keeps 8.33 ms
+  intervals (p99 8.6 to 8.7), the view 8.37 to 8.49 ms (p99 10.8 to 16.7,
+  three runs each). The ANGLE build without the lock gives no baseline:
+  the same app faults in ANGLE in every run, with and without the view
+  redrawing (7 of 7). (fix-egl-terminate, p5-native-graphics)
 
 - **Binder without spinning** - p50 about 21 us against the 20 us target;
   adaptive spinning is the default to meet it. Proper: fewer cross-process
