@@ -107,8 +107,25 @@ public final class Control {
 
     private WifiSpec mWifi;
 
-    /** The Wi-Fi adapter sysd reported, or null before its line. */
+    private boolean mWifiWaited;
+
+    /**
+     * The Wi-Fi adapter sysd reported. The first call waits for its line
+     * (sysd sends it at the start, right after the display's); null
+     * without one.
+     */
     public synchronized WifiSpec wifi() {
+        if (!mWifiWaited) {
+            long end = System.currentTimeMillis() + 5_000;
+            while (mWifi == null && System.currentTimeMillis() < end) {
+                try {
+                    wait(200);
+                } catch (InterruptedException e) {
+                    break;
+                }
+            }
+            mWifiWaited = true;
+        }
         return mWifi;
     }
 
@@ -355,6 +372,7 @@ public final class Control {
                         return false;
                     }
                     mWifi = new WifiSpec(w[1], w[2].equals("-") ? null : w[2]);
+                    notifyAll();
                     return true;
                 case "power":
                     if (w.length != 4) {

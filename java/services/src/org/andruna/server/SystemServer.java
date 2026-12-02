@@ -106,6 +106,7 @@ public final class SystemServer {
         control.startReader();
         Missing.start(control);
         Permissions.init(control);
+        SystemFeatures.init(control);
         Map<String, Binder> services = createServices(control);
         int registered = 0;
         for (Map.Entry<String, Binder> e : services.entrySet()) {

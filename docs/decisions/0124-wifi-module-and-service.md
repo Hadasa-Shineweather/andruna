@@ -23,6 +23,9 @@ and for Wi-Fi locks (VoIP, streaming).
 - **wifi service** (andruna-services, WifiService), from sysd's `wifi`
   control line (the Wi-Fi adapter Windows reports: absent, disconnected or
   connected, and its IPv4 address; read when the system server starts):
+  - `android.hardware.wifi` is declared when the PC has a Wi-Fi adapter
+    and not without one (the framework's initializer gives a null
+    WifiManager without the feature, as on a device without Wi-Fi);
   - state: enabled when connected; unknown when an adapter is present but
     not connected (the radio state is not read); disabled without one;
   - connection info: the IPv4 address; SSID and BSSID redacted and the
