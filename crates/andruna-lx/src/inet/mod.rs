@@ -49,6 +49,14 @@
 //! Such a connection is dropped by Windows; the guest sees `ETIMEDOUT`
 //! after about a second (Windows' loopback retry), not `ECONNREFUSED`.
 //!
+//! One exception (ADR 0148): a loopback endpoint the host names through
+//! [`set_loopback_connector`] (the proxy Windows is configured to use,
+//! when it runs on this PC) is reached through a connection sysd makes
+//! outside the container and duplicates into this process. The socket
+//! behind the guest's descriptor is replaced by that one and the guest
+//! sees an ordinary connected TCP socket. Every other loopback endpoint
+//! stays as above.
+//!
 //! # Deviations from Linux
 //!
 //! - Address reuse follows Windows for TCP: `SO_REUSEADDR` is recorded
@@ -566,6 +574,32 @@ impl Inner {
     }
 }
 
+/// Connects a TCP socket to a loopback endpoint outside the container
+/// (ADR 0148): called with the socket's Linux family (`AF_INET` or
+/// `AF_INET6`) and the target, it answers `None` when the endpoint is not
+/// one the host connects for (the connection then goes the usual way),
+/// or the `WSAPROTOCOL_INFOW` bytes of a socket of that family already
+/// connected to the target and duplicated into this process, or the
+/// Linux errno of the failure.
+pub type LoopbackConnector = dyn Fn(i32, SocketAddr) -> Option<Result<Vec<u8>, i32>> + Send + Sync;
+
+static LOOPBACK_CONNECTOR: OnceLock<Box<LoopbackConnector>> = OnceLock::new();
+
+/// Installs the process's [`LoopbackConnector`]; false when one is
+/// already installed.
+pub fn set_loopback_connector(f: Box<LoopbackConnector>) -> bool {
+    LOOPBACK_CONNECTOR.set(f).is_ok()
+}
+
+/// The connector's answer for a TCP connection to `target`.
+fn loopback_connect(family: u16, target: &SocketAddr) -> Option<Result<Vec<u8>, i32>> {
+    if !target.ip().to_canonical().is_loopback() {
+        return None;
+    }
+    let f = LOOPBACK_CONNECTOR.get()?;
+    f(i32::from(family), *target)
+}
+
 /// An `AF_INET` or `AF_INET6` socket descriptor's object.
 #[derive(Debug)]
 pub struct InetSocket {
@@ -688,6 +722,32 @@ impl InetSocket {
                 Phase::Connecting => return Err(Errno(le::EALREADY)),
                 Phase::Connected | Phase::Listening => return Err(Errno::EISCONN),
                 Phase::Idle | Phase::Failed => {}
+            }
+            if let Some(r) = loopback_connect(i.family, &target) {
+                let info = r.map_err(Errno)?;
+                let new = Sock::from_protocol_info(&info).map_err(errno_of)?;
+                let w = watcher().ok_or(Errno(le::ENOBUFS))?;
+                new.event_select(&w.event, fdev::ALL).map_err(errno_of)?;
+                // Options the guest set before connecting.
+                for (level, opt) in [
+                    (IPPROTO_TCP, win::TCP_NODELAY),
+                    (win::SOL_SOCKET, win::SO_KEEPALIVE),
+                ] {
+                    let mut b = [0u8; 4];
+                    if i.sock.getsockopt(level, opt, &mut b).is_ok() {
+                        let _ = new.setsockopt(level, opt, &b);
+                    }
+                }
+                i.sock.adopt(new);
+                st.phase = Phase::Connected;
+                st.so_error = 0;
+                st.peer_closed = false;
+                st.reset = false;
+                st.reset_reported = false;
+                drop(st);
+                i.changed();
+                waitq::notify();
+                return Ok(());
             }
             if target.ip().is_loopback() {
                 // Best effort: without it a refused loopback connection

@@ -49,6 +49,8 @@ pub mod permissions;
 pub mod pkg;
 pub mod power;
 pub mod protection;
+pub mod proxy;
+pub mod regwatch;
 pub mod runtime;
 pub mod server;
 pub mod supervisor;

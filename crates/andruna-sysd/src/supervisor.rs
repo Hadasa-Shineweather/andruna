@@ -117,9 +117,14 @@ pub struct Supervisor {
     /// Packages whose running process has the framework entry: their task
     /// windows are told to the window service (ADR 0085).
     framework_apps: Mutex<std::collections::HashSet<String>>,
-    /// The CA store apps trust (`system\cacerts`, ADR 0127), written from
-    /// Windows' roots before the first app starts; None when that failed.
-    cacerts: std::sync::OnceLock<Option<PathBuf>>,
+    /// The CA stores apps trust (`system\cacerts` and
+    /// `system\cacerts-added`, ADR 0127, ADR 0148), written before the
+    /// first app starts and kept current; None when that failed.
+    cacerts: std::sync::OnceLock<Option<Arc<crate::cacerts::CaStore>>>,
+    /// The certificate stores they are built from ([`Supervisor::set_ca_stores`]).
+    ca_stores: Mutex<Option<crate::cacerts::StoreSet>>,
+    /// Whether proxy changes are passed on (ADR 0148).
+    proxy_wired: AtomicBool,
     /// sysd's own startup; starts wait for it
     /// ([`Supervisor::begin_startup`]).
     startup: Startup,
@@ -250,6 +255,8 @@ impl Supervisor {
             framework: Mutex::new(None),
             framework_apps: Mutex::new(std::collections::HashSet::new()),
             cacerts: std::sync::OnceLock::new(),
+            ca_stores: Mutex::new(None),
+            proxy_wired: AtomicBool::new(false),
             startup: Startup::default(),
             location: Arc::new(crate::location::LocationService::windows(&layout_root)),
         })
@@ -757,6 +764,12 @@ impl Supervisor {
             .spawn(move || {
                 let Some(sup) = me.upgrade() else { return };
                 match r {
+                    framework::Request::ProxyResolve { token, url } => {
+                        let answer = crate::proxy::resolve(&url);
+                        if let Some(s) = sup.system_server() {
+                            let _ = s.proxy_reply(token, &answer);
+                        }
+                    }
                     framework::Request::InputChannel { token, package } => {
                         let handle = sup
                             .input_channel_for(&package)
@@ -1348,36 +1361,63 @@ impl Supervisor {
         }
     }
 
-    /// Starts an app with the framework entry: the system server first,
-    /// then the launch announcement, then the app's process (ADR 0051).
-    /// The CA store for apps, written on first use (ADR 0127).
-    fn cacerts(&self) -> Option<PathBuf> {
-        self.cacerts
-            .get_or_init(|| {
-                let dir = self.layout.root.join("system").join("cacerts");
-                let t = Instant::now();
-                match crate::cacerts::export(&dir).and_then(|n| {
-                    crate::appcontainer::grant_runtime(&dir)
-                        .map(|_| n)
-                        .map_err(io::Error::other)
-                }) {
-                    Ok(n) => {
-                        info!(
-                            "cacerts_written",
-                            certificates = n,
-                            ms = format!("{:.1}", t.elapsed().as_secs_f64() * 1e3)
-                        );
-                        Some(dir)
-                    }
-                    Err(e) => {
-                        warn!("cacerts_failed", error = e);
-                        None
-                    }
-                }
-            })
-            .clone()
+    /// Builds the CA stores from `set` instead of Windows' own stores
+    /// (tests, which cannot add to Windows' `Root` store without a dialog).
+    /// Takes effect only before the first app starts.
+    pub fn set_ca_stores(&self, set: crate::cacerts::StoreSet) {
+        *self.ca_stores.lock().unwrap_or_else(|e| e.into_inner()) = Some(set);
     }
 
+    /// The CA stores for apps, written on first use and kept current (ADR
+    /// 0127, ADR 0148): the system store's and the user-added store's
+    /// directories.
+    fn cacerts(&self) -> Option<(PathBuf, PathBuf)> {
+        self.cacerts
+            .get_or_init(|| {
+                let set = self
+                    .ca_stores
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                    .unwrap_or_else(crate::cacerts::StoreSet::windows);
+                crate::cacerts::CaStore::start(&self.layout.root.join("system"), set, |d| {
+                    crate::appcontainer::grant_runtime(d).map_err(io::Error::other)
+                })
+                .inspect_err(|e| warn!("cacerts_failed", error = e))
+                .ok()
+            })
+            .as_ref()
+            .map(|c| (c.system_dir().to_path_buf(), c.user_dir().to_path_buf()))
+    }
+
+    /// Passes Windows' proxy changes on (ADR 0148): the loopback endpoints
+    /// to every app host, the settings to the system server.
+    fn wire_proxy(self: &Arc<Self>) {
+        if self.proxy_wired.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let me = Arc::downgrade(self);
+        crate::proxy::on_change(move |settings, endpoints| {
+            let Some(sup) = me.upgrade() else { return };
+            let hosts: Vec<Arc<HostProcess>> = sup
+                .hosts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .cloned()
+                .collect();
+            for h in hosts {
+                let _ = h.send_local_proxies(endpoints);
+            }
+            if let Some(s) = sup.system_server() {
+                let _ = s.proxy_changed(settings);
+            }
+        });
+        crate::proxy::watch();
+    }
+
+    /// Starts an app with the framework entry: the system server first,
+    /// then the launch announcement, then the app's process (ADR 0051).
     fn start_framework_app(
         self: &Arc<Self>,
         fw: &Arc<FrameworkRuntime>,
@@ -1411,9 +1451,17 @@ impl Supervisor {
                 guest: format!("/data/app/{}", pkg.name),
                 host: code.display().to_string(),
             })
-            .chain(self.cacerts().map(|d| andruna_ipc::host::Mount {
-                guest: crate::cacerts::GUEST_DIR.into(),
-                host: d.display().to_string(),
+            .chain(self.cacerts().into_iter().flat_map(|(system, user)| {
+                [
+                    andruna_ipc::host::Mount {
+                        guest: crate::cacerts::GUEST_DIR.into(),
+                        host: system.display().to_string(),
+                    },
+                    andruna_ipc::host::Mount {
+                        guest: crate::cacerts::GUEST_USER_DIR.into(),
+                        host: user.display().to_string(),
+                    },
+                ]
             }))
             .collect(),
             properties: fw.properties.clone(),
@@ -1453,6 +1501,7 @@ impl Supervisor {
     ) -> Result<(u32, bool), Failure> {
         let package = pkg.name.as_str();
         self.grant_runtime();
+        self.wire_proxy();
         let boot = self.boot_image();
         let presentation = self.store.presentation(pkg);
         let task = if presentation.window {

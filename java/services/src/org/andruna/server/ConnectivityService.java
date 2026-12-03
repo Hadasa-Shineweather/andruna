@@ -27,9 +27,11 @@ import org.andruna.server.gen.UnsupportedIConnectivityManager;
  * network: there is one default network when Windows has one, with the
  * transport of the interface Windows routes internet traffic through,
  * INTERNET always and VALIDATED only when Windows reports internet access,
- * NOT_METERED and NOT_ROAMING as Windows' connection cost says. There is
- * no proxy (Windows' proxy settings are not passed on). The state is the
- * one at the system server's start; changes are not followed yet.
+ * NOT_METERED and NOT_ROAMING as Windows' connection cost says. The
+ * proxy is Windows' (sysd's {@code proxy} line, ADR 0148): a direct proxy
+ * with its exclusion list, or a PAC proxy that {@link ProxyService}
+ * resolves; changes to it are followed. The network state is the one at
+ * the system server's start; its changes are not followed yet.
  *
  * <p>Implemented: getActiveNetwork, getActiveNetworkForUid,
  * getActiveNetworkInfo, getActiveNetworkInfoForUid, getNetworkInfo,
@@ -271,9 +273,31 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
         return n == null || n.metered;
     }
 
+    /** Android's ProxyInfo for sysd's proxy line; null for none. */
+    static ProxyInfo proxyInfo(Control.ProxySpec p) {
+        if (p == null) {
+            return null;
+        }
+        if (p.pac != null) {
+            return ProxyInfo.buildPacProxy(android.net.Uri.parse(p.pac));
+        }
+        if (p.host != null && p.port > 0) {
+            return ProxyInfo.buildDirectProxy(p.host, p.port, java.util.Arrays.asList(p.exclusions));
+        }
+        return null;
+    }
+
     @Override
     public ProxyInfo getProxyForNetwork(Network network) {
-        // No proxy.
-        return null;
+        // The default network's (and the global) proxy: Windows'.
+        if (network != null && !isDefault(network)) {
+            return null;
+        }
+        return proxyInfo(mControl.proxy());
+    }
+
+    @Override
+    public ProxyInfo getGlobalProxy() {
+        return proxyInfo(mControl.proxy());
     }
 }

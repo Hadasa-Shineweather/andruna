@@ -69,6 +69,47 @@ public final class Control {
 
     private NetworkSpec mNetwork;
 
+    /**
+     * Windows' proxy settings in Android's terms (sysd's {@code proxy}
+     * line, ADR 0148): a proxy for HTTP and HTTPS with its exclusion list,
+     * or a PAC address, or neither.
+     */
+    public static final class ProxySpec {
+        /** The proxy's host, or null. */
+        public final String host;
+        public final int port;
+        /** Android exclusion list entries. */
+        public final String[] exclusions;
+        /** The PAC address, or null. */
+        public final String pac;
+
+        ProxySpec(String host, int port, String[] exclusions, String pac) {
+            this.host = host;
+            this.port = port;
+            this.exclusions = exclusions;
+            this.pac = pac;
+        }
+
+        boolean same(ProxySpec o) {
+            return o != null && java.util.Objects.equals(host, o.host) && port == o.port
+                    && Arrays.equals(exclusions, o.exclusions)
+                    && java.util.Objects.equals(pac, o.pac);
+        }
+    }
+
+    private ProxySpec mProxy;
+    private static volatile Runnable sProxyListener;
+
+    /** The proxy sysd reported, or null before its line. */
+    public synchronized ProxySpec proxy() {
+        return mProxy;
+    }
+
+    /** Called (on a thread of its own) when the proxy changes. */
+    static void setProxyListener(Runnable r) {
+        sProxyListener = r;
+    }
+
     /** The network sysd reported, or null before its line. */
     public synchronized NetworkSpec network() {
         return mNetwork;
@@ -400,6 +441,36 @@ public final class Control {
                     mNetwork = new NetworkSpec(w[1], w[2].equals("metered"),
                             w[3].equals("roaming"), w[4]);
                     return true;
+                case "proxy": {
+                    if (w.length != 5) {
+                        return false;
+                    }
+                    ProxySpec p = new ProxySpec(w[1].equals("-") ? null : w[1],
+                            Integer.parseInt(w[2]),
+                            w[3].equals("-") ? new String[0] : w[3].split(","),
+                            w[4].equals("-") ? null : w[4]);
+                    boolean changed = mProxy != null && !p.same(mProxy);
+                    mProxy = p;
+                    Runnable l = sProxyListener;
+                    if (changed && l != null) {
+                        new Thread(l, "andruna-proxy-change").start();
+                    }
+                    return true;
+                }
+                case "proxy-answer": {
+                    if (w.length < 3) {
+                        return false;
+                    }
+                    StringBuilder b = new StringBuilder();
+                    for (int i = 2; i < w.length; i++) {
+                        if (i > 2) {
+                            b.append(' ');
+                        }
+                        b.append(w[i]);
+                    }
+                    ProxyService.onAnswer(Long.parseLong(w[1]), b.toString());
+                    return true;
+                }
                 case "wifi":
                     if (w.length != 3) {
                         return false;
