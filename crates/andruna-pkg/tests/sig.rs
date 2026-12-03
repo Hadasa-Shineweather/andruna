@@ -1,6 +1,6 @@
 //! Signature verification against APKs signed at test time with freshly
-//! generated keys (RSA 2048 and P-256), and, when the Android SDK's
-//! apksigner is installed, cross-checks in both directions.
+//! generated keys (RSA 2048, P-256 and DSA 2048/256), and, when the
+//! Android SDK's apksigner is installed, cross-checks in both directions.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -20,6 +20,11 @@ fn rsa() -> &'static TestKey {
 fn ec() -> &'static TestKey {
     static K: OnceLock<TestKey> = OnceLock::new();
     K.get_or_init(|| TestKey::generate(KeyKind::P256, "Andruna test EC"))
+}
+
+fn dsa() -> &'static TestKey {
+    static K: OnceLock<TestKey> = OnceLock::new();
+    K.get_or_init(|| TestKey::generate(KeyKind::Dsa2048, "Andruna test DSA"))
 }
 
 fn entries() -> Vec<ZipEntry> {
@@ -44,7 +49,7 @@ fn cfg(key: &TestKey) -> SignConfig {
 
 #[test]
 fn accepts_each_scheme_and_key_type() {
-    for key in [rsa(), ec()] {
+    for key in [rsa(), ec(), dsa()] {
         let mut c = cfg(key);
         c.v1 = true;
         let d = verify(&sign(&entries(), &c)).unwrap();
@@ -77,8 +82,8 @@ fn rejects_unsigned() {
 
 #[test]
 fn rejects_tampered_content_in_every_section() {
-    for v1 in [false, true] {
-        let mut c = cfg(ec());
+    for (v1, key) in [(false, ec()), (true, ec()), (false, dsa()), (true, dsa())] {
+        let mut c = cfg(key);
         c.v1 = v1;
         let apk = sign(&entries(), &c);
         let a = Archive::parse(&apk).unwrap();
@@ -106,24 +111,26 @@ fn rejects_tampered_content_in_every_section() {
 
 #[test]
 fn rejects_tampered_signature_and_wrong_key() {
-    let apk = sign(&entries(), &cfg(rsa()));
-    let a = Archive::parse(&apk).unwrap();
-    let cd = a.cd_offset() as usize;
-    drop(a);
-    // Flip bytes across the signing block: every change must be caught
-    // (signature, signed data, certificate, public key, lengths).
-    let start = apk.len() - (apk.len() - cd) - 2000;
-    let mut caught = 0;
-    for pos in (start..cd - 24).step_by(97) {
-        let mut bad = apk.clone();
-        bad[pos] ^= 0x10;
-        if verify(&bad).is_err() {
-            caught += 1;
-        } else {
-            panic!("a flipped byte at {pos} in the signing block was not detected");
+    for key in [rsa(), dsa()] {
+        let apk = sign(&entries(), &cfg(key));
+        let a = Archive::parse(&apk).unwrap();
+        let cd = a.cd_offset() as usize;
+        drop(a);
+        // Flip bytes across the signing block: every change must be caught
+        // (signature, signed data, certificate, public key, lengths).
+        let start = apk.len() - (apk.len() - cd) - 2000;
+        let mut caught = 0;
+        for pos in (start..cd - 24).step_by(97) {
+            let mut bad = apk.clone();
+            bad[pos] ^= 0x10;
+            if verify(&bad).is_err() {
+                caught += 1;
+            } else {
+                panic!("a flipped byte at {pos} in the signing block was not detected");
+            }
         }
+        assert!(caught > 10);
     }
-    assert!(caught > 10);
 }
 
 #[test]
@@ -212,7 +219,7 @@ fn apksigner_accepts_what_the_testkit_signs() {
         eprintln!("skipped: apksigner not found");
         return;
     };
-    for (i, key) in [rsa(), ec()].into_iter().enumerate() {
+    for (i, key) in [rsa(), ec(), dsa()].into_iter().enumerate() {
         let mut c = cfg(key);
         c.v1 = true;
         c.rotated_from = if i == 0 {
@@ -252,9 +259,12 @@ fn verifies_what_apksigner_signs() {
         .map(|j| PathBuf::from(j).join("bin\\keytool.exe"))
         .filter(|p| p.is_file())
         .unwrap_or_else(|| PathBuf::from("keytool"));
+    // DSA 1024 (q of 160 bits): the SHA-256 digest is truncated to q's
+    // size, and below API 21 apksigner signs v1 with SHA1withDSA.
     for (alg, extra) in [
         ("RSA", &["-keysize", "2048"][..]),
         ("EC", &["-groupname", "secp256r1"][..]),
+        ("DSA", &["-keysize", "1024", "-sigalg", "SHA256withDSA"][..]),
     ] {
         let ks = scratch(&format!("k{alg}.p12"));
         let _ = std::fs::remove_file(&ks);

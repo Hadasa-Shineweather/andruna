@@ -11,9 +11,11 @@
 //!    `X-Android-APK-Signed` names scheme 2 or 3 means a signing block was
 //!    stripped, and the APK is rejected.
 //!
-//! Not implemented: DSA keys, the verity algorithm variants (always
-//! accompanied by a non-verity signature), v4 (`.idsig` files) and
-//! source-stamp checks. Certificates are not checked for validity dates or
+//! Keys: RSA, EC (P-256, P-384, P-521) and DSA (ADR 0141). The verity
+//! algorithm variants (0x0421, 0x0423, 0x0425) are not verified
+//! themselves: apksig always pairs each with its non-verity algorithm,
+//! which is. Not implemented: v4 (`.idsig` files) and source-stamp
+//! checks. Certificates are not checked for validity dates or
 //! chains, as on Android.
 
 pub mod algo;

@@ -178,7 +178,24 @@ pub fn verify(kind: Kind, hash: Hash, spki: &[u8], data: &[u8], sig: &[u8]) -> R
                 }
             }
         }
-        (Kind::Dsa, KeyType::Dsa) => Err(unsupported("DSA signatures are not supported")),
+        (Kind::Dsa, KeyType::Dsa) => {
+            let vk = dsa::VerifyingKey::from_public_key_der(spki)
+                .map_err(|_| invalid("DSA public key is malformed"))?;
+            // The sizes Android's verifier (BoringSSL) accepts: q of 160,
+            // 224 or 256 bits and p of at most 10000 bits, which also
+            // bounds the work a hostile key can ask for.
+            let (p, q) = (vk.components().p().bits(), vk.components().q().bits());
+            if !matches!(q, 160 | 224 | 256) || p > 10_000 {
+                return Err(unsupported(format!(
+                    "DSA key with a {p}-bit p and a {q}-bit q"
+                )));
+            }
+            let s = dsa::Signature::try_from(sig).map_err(|_| bad_sig())?;
+            // FIPS 186-4: the leftmost bits of the digest, as many as q
+            // has (the crate truncates).
+            vk.verify_prehash(&hash.digest(data), &s)
+                .map_err(|_| bad_sig())
+        }
         (_, KeyType::Other) => Err(unsupported("the signer's key type is not supported")),
         _ => Err(invalid(
             "the signature algorithm does not match the key type",

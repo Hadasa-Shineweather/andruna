@@ -7,8 +7,14 @@ using a key generated for this run (the key is not kept). The result is
 committed so the tests check andruna-pkg against real tool output without
 the SDK; rerun this script only to change the fixture.
 
-usage: python build.py   (needs ANDROID_HOME or %LOCALAPPDATA%\\Android\\Sdk,
-                          build-tools 34+, platforms/android-34+, a JDK)
+`python build.py dsa` writes the DSA fixtures instead, from the same
+sources: fixture-dsa.apk, signed by apksigner with a 2048-bit DSA key
+(SHA256withDSA) with schemes v1, v2 and v3 and the verity variant
+(signature algorithms 0x0301 and 0x0425), and fixture-dsa-v1.apk, signed
+with v1 only. fixture.apk is left as it is.
+
+usage: python build.py [dsa]   (needs ANDROID_HOME or %LOCALAPPDATA%\\Android\\Sdk,
+                                build-tools 34+, platforms/android-34+, a JDK)
 """
 
 import glob
@@ -38,7 +44,7 @@ def run(*args):
     subprocess.run([str(a) for a in args], check=True, shell=str(args[0]).endswith(".bat"))
 
 
-def main():
+def main(dsa=False):
     tools, android_jar = sdk()
     tool = lambda name: os.path.join(tools, name)
     work = tempfile.mkdtemp(prefix="andruna-fixture-")
@@ -63,6 +69,21 @@ def main():
         aligned = os.path.join(work, "aligned.apk")
         run(tool("zipalign.exe"), "-p", "-f", "4", linked, aligned)
         ks = os.path.join(work, "key.p12")
+        if dsa:
+            run("keytool", "-genkeypair", "-keystore", ks, "-storetype", "PKCS12",
+                "-storepass", "fixture", "-alias", "fixture", "-keyalg", "DSA",
+                "-keysize", "2048", "-sigalg", "SHA256withDSA",
+                "-dname", "CN=Andruna DSA fixture", "-validity", "36500")
+            for name, schemes in (("fixture-dsa.apk", ("true", "true", "true")),
+                                  ("fixture-dsa-v1.apk", ("true", "false", "false"))):
+                out = os.path.join(HERE, name)
+                run(tool("apksigner.bat"), "sign", "--ks", ks, "--ks-pass", "pass:fixture",
+                    "--v1-signing-enabled", schemes[0], "--v2-signing-enabled", schemes[1],
+                    "--v3-signing-enabled", schemes[2], "--v4-signing-enabled", "false",
+                    "--verity-enabled", schemes[1],
+                    "--min-sdk-version", "26", "--out", out, aligned)
+                print(f"wrote {out} ({os.path.getsize(out)} bytes)")
+            return
         run("keytool", "-genkeypair", "-keystore", ks, "-storetype", "PKCS12",
             "-storepass", "fixture", "-alias", "fixture", "-keyalg", "EC",
             "-groupname", "secp256r1", "-dname", "CN=Andruna fixture", "-validity", "36500")
@@ -77,4 +98,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(dsa=sys.argv[1:] == ["dsa"])

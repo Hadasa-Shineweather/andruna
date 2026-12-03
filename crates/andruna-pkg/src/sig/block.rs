@@ -234,7 +234,6 @@ fn verify_signer(mut s: Lp<'_>, v3: bool, contents: &mut Contents<'_>) -> Result
         let sig = one.bytes()?;
         sig_algos.push(id);
         if let Some(a) = algo::algorithm(id)
-            && a.kind != algo::Kind::Dsa
             && best.is_none_or(|(b, _)| strength(&a) > strength(&b))
         {
             best = Some((a, sig));

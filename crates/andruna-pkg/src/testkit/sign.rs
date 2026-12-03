@@ -80,12 +80,51 @@ pub fn base64(data: &[u8]) -> String {
 pub enum KeyKind {
     Rsa2048,
     P256,
+    /// DSA with a 2048-bit p and a 256-bit q ([`DSA_P`], [`DSA_Q`],
+    /// [`DSA_G`]), signing with SHA-256.
+    Dsa2048,
 }
 
 #[derive(Clone)]
 enum Private {
     Rsa(Box<RsaPrivateKey>),
     P256(p256::ecdsa::SigningKey),
+    Dsa(Box<dsa::SigningKey>),
+}
+
+/// DSA domain parameters (p of 2048 bits, q of 256 bits), generated once
+/// with `openssl genpkey -genparam -algorithm DSA -pkeyopt
+/// dsa_paramgen_bits:2048 -pkeyopt dsa_paramgen_q_bits:256`. They are
+/// public; fixing them spares every test run the prime search, while each
+/// key's private part is still drawn at random.
+const DSA_P: &str = concat!(
+    "f465b42fe0570f3cb5b287165d743366c61f6fd3b08f8ec5400088b646d06f8e",
+    "428c26b9fe466f0c3b5076f7db6925c92ef58a149b83a913e0e931fbb90e39b5",
+    "2106a67dd1da83d2b748b8b0c7f6663fddf1381b2c206b96fc2f58c9ab16ebdb",
+    "29b30aab0efaeb1dce9ead5559309827cbc59d7d334be9fe5dec8399ec430225",
+    "bc2e85ecc4f024366a7a19d246c86e18b1f1c5348c504390fa6b1cf44e4b1c3c",
+    "0611dae0123e5306cfdb1215a1de79293c5d05c802c98f857967420dfdfb2dab",
+    "952c4616e28462fe60a5d7028ed885396cbdeafda06b97094cb4b1aa3cc2bff6",
+    "cbc5f7ee9df955df2b398d0bff709fc3be8904c883d7767de65649917006a79b",
+);
+const DSA_Q: &str = "cdde20b68260aafc5d09b6cfc46599e586efcaf4aeb91a86bee04934639879a3";
+const DSA_G: &str = concat!(
+    "9e211136951c9aa7302a1cf2c548e3922dcbc5740a5b5503bbaabbc7a1172a67",
+    "80c8b947886c722073a0af6b1b37063e965cf338edb09261015f98c497a928f6",
+    "86f5327dcbeac65677d1ef5c31a0197c66a44c178930b339d3a791418ab875d0",
+    "e927c06930698adb7a7dabe2995c5bb22ce45368fb6373dfb2c1f4b3086797b8",
+    "67e7d780a90ff834eb66468f8197fe951146b3221f2ec01ec313d44e2842afa3",
+    "ea4d0f6e6efac5944e5ae7d597ccfd56754ef44efaaebb320b70b3fe5b5e422b",
+    "45f53cb6618aa05a901ff5dc121469d303751958c054f4828e0e342b53336e5c",
+    "b76a6ba93a53578a69b7075b2067de08261b4f36e61a4b6395a373302037f070",
+);
+
+fn biguint(hex: &str) -> dsa::BigUint {
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    dsa::BigUint::from_bytes_be(&bytes)
 }
 
 /// A signing key with a self-signed certificate.
@@ -99,6 +138,7 @@ pub struct TestKey {
 const OID_RSA: &[u64] = &[1, 2, 840, 113549, 1, 1, 1];
 const OID_SHA256_RSA: &[u64] = &[1, 2, 840, 113549, 1, 1, 11];
 const OID_ECDSA_SHA256: &[u64] = &[1, 2, 840, 10045, 4, 3, 2];
+const OID_DSA_SHA256: &[u64] = &[2, 16, 840, 1, 101, 3, 4, 3, 2];
 const OID_SHA256: &[u64] = &[2, 16, 840, 1, 101, 3, 4, 2, 1];
 
 impl TestKey {
@@ -129,6 +169,22 @@ impl TestKey {
                 ]);
                 (Private::P256(k), spki)
             }
+            KeyKind::Dsa2048 => {
+                let c = dsa::Components::from_components(
+                    biguint(DSA_P),
+                    biguint(DSA_Q),
+                    biguint(DSA_G),
+                )
+                .expect("DSA parameters");
+                let k = dsa::SigningKey::generate(&mut OsRng, c);
+                let spki = k
+                    .verifying_key()
+                    .to_public_key_der()
+                    .unwrap()
+                    .as_bytes()
+                    .to_vec();
+                (Private::Dsa(Box::new(k)), spki)
+            }
         };
         let mut key = Self {
             private,
@@ -143,6 +199,7 @@ impl TestKey {
         match self.private {
             Private::Rsa(_) => der::seq(&[der::oid(OID_SHA256_RSA), der::null()]),
             Private::P256(_) => der::seq(&[der::oid(OID_ECDSA_SHA256)]),
+            Private::Dsa(_) => der::seq(&[der::oid(OID_DSA_SHA256)]),
         }
     }
 
@@ -178,10 +235,11 @@ impl TestKey {
         match self.private {
             Private::Rsa(_) => 0x0103,
             Private::P256(_) => 0x0201,
+            Private::Dsa(_) => 0x0301,
         }
     }
 
-    /// Signs with SHA-256 (RSA PKCS #1 v1.5 or DER ECDSA).
+    /// Signs with SHA-256 (RSA PKCS #1 v1.5, DER ECDSA or DER DSA).
     pub fn sign_sha256(&self, data: &[u8]) -> Vec<u8> {
         match &self.private {
             Private::Rsa(k) => {
@@ -191,6 +249,11 @@ impl TestKey {
             Private::P256(k) => {
                 let s: p256::ecdsa::DerSignature = k.sign(data);
                 s.to_bytes().to_vec()
+            }
+            Private::Dsa(k) => {
+                // The crate's Signer hashes with SHA-256.
+                let s: dsa::Signature = k.sign(data);
+                s.to_vec()
             }
         }
     }
@@ -295,6 +358,7 @@ fn sign_v1(zip: &mut ZipWriter, entries: &[ZipEntry], cfg: &SignConfig) {
     let sig_alg = match key.private {
         Private::Rsa(_) => der::seq(&[der::oid(OID_RSA), der::null()]),
         Private::P256(_) => der::seq(&[der::oid(OID_ECDSA_SHA256)]),
+        Private::Dsa(_) => der::seq(&[der::oid(OID_DSA_SHA256)]),
     };
     let signer_info = der::seq(&[
         der::int(&[1]),
@@ -317,6 +381,7 @@ fn sign_v1(zip: &mut ZipWriter, entries: &[ZipEntry], cfg: &SignConfig) {
     let ext = match key.private {
         Private::Rsa(_) => "RSA",
         Private::P256(_) => "EC",
+        Private::Dsa(_) => "DSA",
     };
     zip.add(ZipEntry::deflated("META-INF/MANIFEST.MF", mf.into_bytes()));
     zip.add(ZipEntry::deflated("META-INF/CERT.SF", sf.into_bytes()));
