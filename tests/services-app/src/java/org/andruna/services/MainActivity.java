@@ -212,6 +212,7 @@ public class MainActivity extends Activity {
         telephonyListeners();
         calls();
         apacheHttp();
+        netstats();
         // Last: the user's answer on all files access (ADR 0146). The
         // test allows it in sysd's dialog.
         runOnUiThread(() -> {
@@ -390,6 +391,34 @@ public class MainActivity extends Activity {
      * org.apache.http.legacy, declared not required in the manifest: its
      * classes load through the app's class loader, as on Android.
      */
+    /**
+     * TrafficStats and NetworkStatsManager (ADR 0155): the PC's totals are
+     * counted, per-app counters are UNSUPPORTED, there is no mobile
+     * interface, and no usage history.
+     */
+    void netstats() {
+        try {
+            long rx = android.net.TrafficStats.getTotalRxBytes();
+            long tx = android.net.TrafficStats.getTotalTxBytes();
+            long rxp = android.net.TrafficStats.getTotalRxPackets();
+            report("netstats total_counted=" + (rx >= 0 && tx >= 0 && rxp >= 0)
+                    + " uid_rx=" + android.net.TrafficStats.getUidRxBytes(android.os.Process.myUid())
+                    + " mobile_rx=" + android.net.TrafficStats.getMobileRxBytes());
+        } catch (Throwable t) {
+            report("netstats threw " + t.getClass().getName() + ": " + t.getMessage());
+        }
+        try {
+            android.app.usage.NetworkStatsManager m =
+                    getSystemService(android.app.usage.NetworkStatsManager.class);
+            android.app.usage.NetworkStats.Bucket b = m.querySummaryForDevice(
+                    android.net.ConnectivityManager.TYPE_WIFI, null, 0,
+                    System.currentTimeMillis());
+            report("netstats_device rx=" + b.getRxBytes() + " tx=" + b.getTxBytes());
+        } catch (Throwable t) {
+            report("netstats_device threw " + t.getClass().getName() + ": " + t.getMessage());
+        }
+    }
+
     void apacheHttp() {
         try {
             Class<?> c = Class.forName("org.apache.http.HttpHost", true, getClassLoader());

@@ -55,6 +55,8 @@ public final class SystemServer {
         s.put(ThermalService.NAME, new ThermalService());
         s.put(WebViewUpdateService.NAME, new WebViewUpdateService());
         s.put(WifiService.NAME, new WifiService(control));
+        // TrafficStats and NetworkStatsManager (ADR 0155).
+        s.put(NetworkStatsService.NAME, new NetworkStatsService(control));
         ShortcutService shortcuts = new ShortcutService(packages);
         control.addPackageListener(shortcuts::forgetPackage);
         s.put(ShortcutService.NAME, shortcuts);

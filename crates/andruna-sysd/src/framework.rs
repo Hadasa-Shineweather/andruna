@@ -351,6 +351,9 @@ pub enum Request {
     /// The PAC answer for `url` (ADR 0148), answered with
     /// [`SystemServer::proxy_reply`].
     ProxyResolve { token: u64, url: String },
+    /// The PC's traffic counters (ADR 0155), answered with
+    /// [`SystemServer::netstats_reply`].
+    NetStats { token: u64 },
 }
 
 /// Handles [`Request`]s; called on the system server's output thread, so
@@ -528,6 +531,9 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
                 rect,
             })
         }
+        "netstats-total" => Reply::Window(Request::NetStats {
+            token: w.next()?.parse().ok()?,
+        }),
         "proxy-resolve" => Reply::Window(Request::ProxyResolve {
             token: w.next()?.parse().ok()?,
             url: w.next()?.to_string(),
@@ -820,6 +826,15 @@ pub fn child_input_line(token: u64, channel: Option<(u64, u64)>) -> String {
     }
 }
 
+/// The answer to a traffic counter request (ADR 0155): received bytes and
+/// packets, sent bytes and packets, or `-`.
+pub fn netstats_line(token: u64, totals: Option<[u64; 4]>) -> String {
+    match totals {
+        Some([rb, rp, tb, tp]) => format!("netstats-answer {token} {rb} {rp} {tb} {tp}\n"),
+        None => format!("netstats-answer {token} -\n"),
+    }
+}
+
 /// The answer to a surface request: the surface's id, or `-`.
 pub fn surface_line(token: u64, surface: Option<u64>) -> String {
     match surface {
@@ -1056,6 +1071,11 @@ impl SystemServer {
         let Some(r) = parse_reply(line) else {
             return;
         };
+        if let Reply::Window(Request::NetStats { token }) = r {
+            // A quick read of Windows' counters: answered here.
+            let _ = self.netstats_reply(token, crate::sys::network_totals());
+            return;
+        }
         if let Reply::Window(req) = r {
             let h = self
                 .requests
@@ -1463,6 +1483,13 @@ impl SystemServer {
         self.send(&child_input_line(token, channel))
     }
 
+    /// Answers a traffic counter request (ADR 0155):
+    /// `netstats-answer <token> <rx bytes> <rx packets> <tx bytes> <tx packets>`,
+    /// or `netstats-answer <token> -` without counters.
+    pub fn netstats_reply(&self, token: u64, totals: Option<[u64; 4]>) -> io::Result<()> {
+        self.send(&netstats_line(token, totals))
+    }
+
     /// Answers a PAC request (ADR 0148): `proxy-answer <token> <answer>`.
     pub fn proxy_reply(&self, token: u64, answer: &str) -> io::Result<()> {
         self.send(&format!(
@@ -1575,6 +1602,20 @@ mod tests {
     /// display, network, power, wifi, proxy, bluetooth, features.
     const START_LINES: usize = 8;
     use std::sync::Arc;
+
+    #[test]
+    fn netstats_requests_and_answers() {
+        assert!(matches!(
+            parse_reply("@andruna netstats-total 9"),
+            Some(Reply::Window(Request::NetStats { token: 9 }))
+        ));
+        assert!(parse_reply("@andruna netstats-total x").is_none());
+        assert_eq!(
+            netstats_line(9, Some([1, 2, 3, 4])),
+            "netstats-answer 9 1 2 3 4\n"
+        );
+        assert_eq!(netstats_line(9, None), "netstats-answer 9 -\n");
+    }
 
     #[test]
     fn surface_requests() {

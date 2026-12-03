@@ -56,6 +56,8 @@ INTERFACES = [
     "android.content.IContentService",
     "android.os.storage.IStorageManager",
     "android.net.IConnectivityManager",
+    "android.net.INetworkStatsService",
+    "android.net.INetworkStatsSession",
     "android.content.pm.IShortcutService",
     "android.app.admin.IDevicePolicyManager",
     "com.android.internal.appwidget.IAppWidgetService",
