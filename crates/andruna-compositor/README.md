@@ -11,6 +11,7 @@ and [ADR 0032](../../docs/decisions/0032-surfaces-and-input-across-processes.md)
 | Module | |
 | --- | --- |
 | `compositor` | The compositor thread: task windows (Windows 11 frame, Mica or the app's caption color, back button, Snap Layouts, per-monitor DPI, minimum sizes, letterbox, splash), surfaces, input routing; commands in, `Event`s out |
+| `chrome` | Pure: the bottom bar and its buttons (Back, the location indicator), their layout by DPI and direction, the indicator's timing, tooltip placement ([ADR 0145](../../docs/decisions/0145-bottom-bar-and-location-indicator.md)) |
 | `config` | Pure: `Configuration`, window bounds, caption inset, letterbox and minimum size from a window's measurements |
 | `input::pointer`, `input::keys`, `input::kcm` | Pure: Windows pointer frames and key messages to `MotionEvent`/`KeyEvent`; key character map overlays from a keyboard layout |
 | `surface` | **The interface for andruna-gles**: `NativeSurface`, the producer side of a surface (an `ANativeWindow`'s swap chain) |
@@ -20,14 +21,14 @@ and [ADR 0032](../../docs/decisions/0032-surfaces-and-input-across-processes.md)
 | `inputmsg`, `input_channel` | Android's `InputMessage` (layout of `InputTransport.h`) and the dispatcher's end of a window's `InputChannel` on a sequenced-packet pipe ([ADR 0053](../../docs/decisions/0053-inputchannel-on-message-pipes.md)) |
 | `input::devices` | The input devices the compositor reports, for the system `input` service ([ADR 0054](../../docs/decisions/0054-interim-input-services.md)) |
 | `clock` | Timestamps on `CLOCK_MONOTONIC`, as andruna-lx defines it |
-| `sys` | All `unsafe` Windows API wrappers |
+| `sys` | All `unsafe` Windows API wrappers (`sys::uia`: the chrome buttons as UI Automation elements) |
 
 ## Test host
 
 ```
 cargo run -p andruna-compositor --bin andruna-compositor-host -- [--size 700x500]
     [--caption-color 1565C0] [--fixed] [--splash] [--vsync] [--seconds N]
-    [--screenshot out.bmp]
+    [--screenshot out.bmp] [--bottom-bar] [--rtl] [--location]
 ```
 
 Opens a task window whose surface a producer in the same process fills
