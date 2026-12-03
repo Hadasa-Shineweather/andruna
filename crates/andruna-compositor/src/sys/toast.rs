@@ -467,8 +467,21 @@ impl Bubble {
             // The widest line decides the bubble's width; the box shrinks
             // to it, so alignment within the box is alignment within the
             // bubble (the lines wrap where they did: each is narrower).
-            let width = tm.width.min(max).ceil().max(1.0);
+            let mut width = tm.width.min(max).ceil().max(1.0);
             l.SetMaxWidth(width)?;
+            // In the narrower box a line may lay out a little wider than
+            // measured (right-to-left lines with their trailing space at
+            // the left): widen the box until the ink is inside it, never
+            // past the widest, so nothing is drawn into the padding.
+            for _ in 0..2 {
+                l.GetMetrics(&mut tm)?;
+                let over = (-tm.left).max(0.0) + (tm.left + tm.width - width).max(0.0);
+                if over <= 0.0 || width >= max {
+                    break;
+                }
+                width = (width + over).ceil().min(max);
+                l.SetMaxWidth(width)?;
+            }
             Ok((l, width, height.ceil(), shown as u32, trimmed))
         }
     }

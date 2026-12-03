@@ -123,16 +123,26 @@ fn px(d: &Drawn, x: i32, y: i32) -> u32 {
     d.pixels[(y * d.size.width + x) as usize]
 }
 
+/// The bubble's inside in row `y`: from the first to the last pixel of its
+/// background color (its outline and rounded ends are outside).
+fn inside(d: &Drawn, y: i32) -> Option<(i32, i32)> {
+    let bg = px(d, d.padding.0 / 2, d.size.height / 2);
+    let w = d.size.width;
+    let l = (0..w).find(|&x| px(d, x, y) == bg)?;
+    let r = (0..w).rev().find(|&x| px(d, x, y) == bg)?;
+    Some((l, r))
+}
+
 /// The leftmost and rightmost columns with text ink in rows `y0..y1`
-/// (pixels that differ from the bubble's background).
+/// (pixels inside the bubble that differ from its background).
 fn ink(d: &Drawn, y0: i32, y1: i32) -> Option<(i32, i32)> {
-    let (pad_x, _) = d.padding;
-    let bg = px(d, pad_x / 2, d.size.height / 2);
+    let bg = px(d, d.padding.0 / 2, d.size.height / 2);
     let mut r: Option<(i32, i32)> = None;
     for y in y0..y1 {
-        for x in 3..d.size.width - 3 {
+        let Some((a, b)) = inside(d, y) else { continue };
+        for x in a + 1..b {
             if px(d, x, y) != bg {
-                r = Some(r.map_or((x, x), |(a, b)| (a.min(x), b.max(x))));
+                r = Some(r.map_or((x, x), |(l, h)| (l.min(x), h.max(x))));
             }
         }
     }
@@ -152,7 +162,8 @@ fn assert_inside(d: &Drawn, what: &str) {
     );
     let bg = px(d, pad_x / 2, h / 2);
     for y in pad_y..h - pad_y {
-        for x in (5..pad_x - 2).chain(w - pad_x + 2..w - 5) {
+        let (a, b) = inside(d, y).expect("the bubble's row");
+        for x in (a + 1..pad_x - 2).chain(w - pad_x + 2..b) {
             assert_eq!(px(d, x, y), bg, "{what}: ink at ({x}, {y}) in the padding");
         }
     }
