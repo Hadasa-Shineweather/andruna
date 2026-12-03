@@ -1,8 +1,8 @@
 # Andruna 0.1.0-alpha.1: release notes (draft)
 
 **Draft.** Not released. Contents are from main at `c88952d`
-(2026-12-02); the installer numbers are filled in from the signed release
-candidate built from that commit (see the [checklist](preview-checklist.md)).
+(2026-12-02); the installer numbers are from the signed release
+candidate built from main `bd9b7c6` (the same shipped files) (see the [checklist](preview-checklist.md)).
 
 The first public alpha of Andruna, which runs Android apps on Windows 11
 as ordinary Windows programs: each app in its own window and in its own
@@ -20,7 +20,7 @@ and please report them (Diagnostics, **Report a problem**).
 
 | File | For |
 | --- | --- |
-| `Andruna-0.1.0-alpha.1-setup-arm64-x64.exe` (SIZE) | Windows 11, x64 and ARM64, one installer |
+| `Andruna-0.1.0-alpha.1-setup-arm64-x64.exe` (about 272 MB) | Windows 11, x64 and ARM64, one installer |
 
 SHA-256: `<to be filled in at release>`
 
@@ -129,6 +129,8 @@ On x64:
 - **With native code only for 64-bit ARM, 6 apps:** all six open and keep
   running through the translation (Compose, Flutter and Python apps among
   them, and TIC-80 with OpenGL ES 1).
+- **Two more apps:** DirGo (a map app) and Mailtice open their window
+  and keep running.
 
 Our tests do not go through every screen of these apps.
 
@@ -160,7 +162,18 @@ The full list: [What works and what does not yet](../user/en/status.md).
 - ARM64: CI only (`windows-11-arm`). Not tested on a physical ARM64 PC.
   The app tests above ran on x64 only.
 
-INSTALL-NUMBERS
+Release candidate (signed, built from main `bd9b7c6`, whose shipped files
+are identical to `c88952d`; x64 numbers from this PC, a loaded laptop):
+installer 259.5 MiB (272 MB); preparing Android's runtime and framework
+at install 14.3 s (boot image 2.3 s, framework extension 10.5 s);
+installed size 682.2 MiB (715 MB) on x64, ARM64 not measured. Installing
+an F-Droid app with compilation took 0.4 to 3.1 s. From the candidate's
+files with a private data folder: 48 of the 49 apps without native code
+reached their first frame and kept running for 10 s (the first app,
+with Android's services starting, in 3.7 s; the others in 1.1 s at the
+median), 18 of the 21 apps with a test script were used end to end, and
+all 11 apps with native code opened. Installed over the previous
+candidate, the apps installed with it opened again.
 
 Memory (x64, apps in their windows): Andruna's service with Android's
 system services about 180 MB of private memory, each app with its window
@@ -179,7 +192,9 @@ least and 16 GB for several apps. See
   new files.
 - After uninstalling Andruna with "keep apps" and installing it again, the
   apps' Start menu entries are not recreated.
-- APK signature scheme v4 and DSA keys are not supported.
+- Apps signed only with DSA (for example Waze) are refused at install;
+  DSA verification comes after this release. APK signature scheme v4 is
+  not supported either.
 - The install dialog shows no progress bar.
 - Each app process commits about 1.1 to 1.4 GB of virtual memory (counted
   against RAM plus the page file) while it uses only 200 to 500 MB: the

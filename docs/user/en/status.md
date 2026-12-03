@@ -49,6 +49,8 @@ code, and 11 that have native code. In the latest runs (x64):
   open and keep running through Andruna's ARM translation (Compose,
   Flutter and Python apps among them), TIC-80 with its OpenGL ES 1 code
   too.
+- **Two more apps:** DirGo (a map app) and Mailtice open their window
+  and keep running.
 
 "Keeps running" does not mean every feature of these apps was tried; see
 the known issues below.
@@ -61,7 +63,9 @@ List, Clock, Notes), "Alpha use run" (17 of 20 scripted apps usable on
 main 87da1e8); docs/plan/phase5/native-libraries.md "The native
 sweep after the blockers" (5 of 5) and "arm64-only F-Droid apps on x64"
 (6 alive, TIC-80's library not loaded: glBlendFuncSeparateOES missing).
-App lists: tests/app-sweep/apps.toml, native-apps.toml. -->
+App lists: tests/app-sweep/apps.toml, native-apps.toml. DirGo and
+Mailtice: the maintainer's run on main c88952d (first frame, stay up);
+DirGo also in ADR 0140. -->
 
 ## What works
 
@@ -168,7 +172,9 @@ ui/README.md "App page". Install progress: pkg.md. Updates: roadmap phase
   certificate, which Windows does not know. Windows SmartScreen may warn
   before the installer runs. See [Installing Andruna](install.md).
 - **Signatures.** APK signature schemes v1, v2, v3 and v3.1 are checked.
-  Scheme v4 and DSA keys are not supported yet.
+  Scheme v4 is not supported yet. Apps signed only with DSA (for example
+  Waze) are refused at install; DSA verification comes after this
+  release.
 - **Tested machines.** x64 was tested on a development PC and on CI
   machines; ARM64 only on CI machines, not on a physical ARM64 PC. The
   app tests above ran on x64.
