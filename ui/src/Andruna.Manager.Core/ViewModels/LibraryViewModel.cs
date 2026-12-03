@@ -1,26 +1,53 @@
 using System.Collections.ObjectModel;
+using System.Windows.Input;
 using Andruna.Manager.Core.Localization;
 using Andruna.Manager.Core.Mvvm;
 using Andruna.Manager.Core.Platform;
+using Andruna.Manager.Core.Settings;
 using Andruna.Manager.Core.Sysd;
 
 namespace Andruna.Manager.Core.ViewModels;
 
 /// <summary>
-/// One installed app as a tile in the library. <see cref="IconPath"/> is the
-/// PNG sysd rendered from the APK, or empty when there is none.
+/// One installed app as a tile (grid view) or a row (list view) in the
+/// library. <see cref="IconPath"/> is the PNG sysd rendered from the APK, or
+/// empty when there is none.
 /// </summary>
-public sealed record PackageTile(string PackageName, string Label, string VersionText, string IconPath = "", string SizeText = "")
+public sealed class PackageTile(string packageName, string label, string versionText, string iconPath = "", string sizeText = "")
 {
+    public string PackageName { get; } = packageName;
+
+    public string Label { get; } = label;
+
+    public string VersionText { get; } = versionText;
+
+    public string IconPath { get; } = iconPath;
+
+    public string SizeText { get; } = sizeText;
+
     public bool HasIcon => IconPath.Length > 0 && File.Exists(IconPath);
+
+    /// <summary>The row's second line: version and size, as far as sysd reported them.</summary>
+    public string DetailText => string.Join("  ·  ", new[] { VersionText, SizeText.Length > 0 ? "⁦" + SizeText + "⁩" : string.Empty }.Where(s => s.Length > 0));
+
+    /// <summary>False when the app cannot be opened (no launcher activity); the Open button is then disabled.</summary>
+    public bool CanOpen { get; init; } = true;
+
+    /// <summary>The Open button's name for screen readers and its tooltip ("Open Notes").</summary>
+    public string OpenName { get; init; } = string.Empty;
+
+    /// <summary>Opens the app as the app page's Open button does (<see cref="AppOpening"/>).</summary>
+    public ICommand OpenCommand { get; init; } = new RelayCommand(() => { }, canExecute: false);
 
     /// <summary>The tile's name for screen readers (a list item is named by its item's text).</summary>
     public override string ToString() => Label;
 }
 
 /// <summary>
-/// The library: the installed apps as reported by sysd. Nothing is shown that
-/// sysd did not report; when sysd is unavailable the page says so.
+/// The library: the installed apps as reported by sysd, as tiles or as a
+/// list (the choice is kept in the manager's settings), each with Open.
+/// Nothing is shown that sysd did not report; when sysd is unavailable the
+/// page says so.
 /// </summary>
 public sealed class LibraryViewModel : ObservableObject
 {
@@ -29,19 +56,26 @@ public sealed class LibraryViewModel : ObservableObject
 
     private readonly ServiceConnection _service;
     private readonly IStrings _strings;
+    private readonly IAppLauncher _launcher;
+    private readonly SettingsStore _settings;
     private readonly string _locale;
     private readonly List<PackageTile> _all = [];
     private bool _isLoading;
     private UserMessage? _problem;
+    private UserMessage? _notice;
     private bool _loaded;
     private bool _namesOnly;
     private string _searchText = string.Empty;
+    private LibraryView _view;
 
-    public LibraryViewModel(ServiceConnection service, IStrings strings, string locale = "en-US")
+    public LibraryViewModel(ServiceConnection service, IStrings strings, IAppLauncher launcher, SettingsStore settings, string locale = "en-US")
     {
         _service = service;
         _strings = strings;
+        _launcher = launcher;
+        _settings = settings;
         _locale = locale;
+        _view = settings.Load().LibraryView;
         RefreshCommand = new AsyncCommand(RefreshAsync);
     }
 
@@ -49,6 +83,55 @@ public sealed class LibraryViewModel : ObservableObject
     public ObservableCollection<PackageTile> Packages { get; } = [];
 
     public AsyncCommand RefreshCommand { get; }
+
+    /// <summary>Grid or list; a change is saved in the settings file, so the next start shows the same.</summary>
+    public LibraryView View
+    {
+        get => _view;
+        set
+        {
+            if (!SetProperty(ref _view, value))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(IsGridView));
+            OnPropertyChanged(nameof(IsListView));
+            try
+            {
+                _settings.Update(s => s with { LibraryView = value });
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // The view still changes; only the next start will not remember it.
+            }
+        }
+    }
+
+    public bool IsGridView => View == LibraryView.Grid;
+
+    public bool IsListView => View == LibraryView.List;
+
+    /// <summary>Why the last Open failed, or null.</summary>
+    public UserMessage? Notice
+    {
+        get => _notice;
+        private set
+        {
+            if (SetProperty(ref _notice, value))
+            {
+                OnPropertyChanged(nameof(HasNotice));
+            }
+        }
+    }
+
+    public bool HasNotice => Notice is not null;
+
+    /// <summary>The user closed the notice.</summary>
+    public void DismissNotice() => Notice = null;
+
+    /// <summary>Opens the app of <paramref name="tile"/>, with the app page's code path and messages.</summary>
+    public void Open(PackageTile tile) => Notice = AppOpening.Open(_launcher, _strings, tile.PackageName, tile.Label);
 
     public bool IsLoading
     {
@@ -135,9 +218,7 @@ public sealed class LibraryViewModel : ObservableObject
             NamesOnly = !hasDetails;
             foreach (var p in list.Value!)
             {
-                _all.Add(p.Info is { } i
-                    ? new PackageTile(p.Name, string.IsNullOrWhiteSpace(i.Label) ? p.Name : i.Label, PackageList.FormatVersion(i), i.IconPngPath, PackageList.FormatSize(i.SizeBytes))
-                    : new PackageTile(p.Name, p.Name, string.Empty));
+                _all.Add(Tile(p));
             }
 
             _all.Sort((a, b) => StringComparer.CurrentCultureIgnoreCase.Compare(a.Label, b.Label));
@@ -150,6 +231,27 @@ public sealed class LibraryViewModel : ObservableObject
             OnPropertyChanged(nameof(ShowEmptyState));
             OnPropertyChanged(nameof(TotalCount));
         }
+    }
+
+    private PackageTile Tile(PackageSummary p)
+    {
+        var label = p.Info is { } i && !string.IsNullOrWhiteSpace(i.Label) ? i.Label : p.Name;
+        var canOpen = AppOpening.CanOpen(p.Info);
+        PackageTile? tile = null;
+
+        // The command needs the tile it belongs to.
+        tile = new PackageTile(
+            p.Name,
+            label,
+            p.Info is { } v ? PackageList.FormatVersion(v) : string.Empty,
+            p.Info?.IconPngPath ?? string.Empty,
+            p.Info is { } s ? PackageList.FormatSize(s.SizeBytes) : string.Empty)
+        {
+            CanOpen = canOpen,
+            OpenName = _strings.Format("LibraryOpenApp", label),
+            OpenCommand = new RelayCommand(() => Open(tile!), canOpen),
+        };
+        return tile;
     }
 
     private void ApplyFilter()

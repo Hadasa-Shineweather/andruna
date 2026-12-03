@@ -12,12 +12,24 @@ public enum AppTheme
     Dark,
 }
 
+/// <summary>How the library shows the installed apps.</summary>
+public enum LibraryView
+{
+    /// <summary>Tiles in a grid (the default).</summary>
+    Grid,
+
+    /// <summary>One row per app.</summary>
+    List,
+}
+
 /// <summary>Preferences of the management app itself.</summary>
 public sealed record ManagerSettings
 {
     public AppLanguage Language { get; init; } = AppLanguage.System;
 
     public AppTheme Theme { get; init; } = AppTheme.System;
+
+    public LibraryView LibraryView { get; init; } = LibraryView.Grid;
 }
 
 /// <summary>
@@ -53,6 +65,17 @@ public sealed class SettingsStore(string path)
         {
             return new ManagerSettings();
         }
+    }
+
+    /// <summary>
+    /// Reads the file, changes it with <paramref name="change"/> and writes it
+    /// back, so a page that changes one setting keeps what other pages saved.
+    /// </summary>
+    public ManagerSettings Update(Func<ManagerSettings, ManagerSettings> change)
+    {
+        var next = change(Load());
+        Save(next);
+        return next;
     }
 
     public void Save(ManagerSettings settings)

@@ -1,0 +1,40 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Bench</title>
+<link rel="stylesheet" href="r.css?i=0"><link rel="stylesheet" href="r.css?i=1">
+<link rel="stylesheet" href="r.css?i=2"><link rel="stylesheet" href="r.css?i=3">
+<link rel="stylesheet" href="r.css?i=4"><link rel="stylesheet" href="r.css?i=5">
+<link rel="stylesheet" href="r.css?i=6"><link rel="stylesheet" href="r.css?i=7">
+<link rel="stylesheet" href="r.css?i=8"><link rel="stylesheet" href="r.css?i=9">
+<link rel="stylesheet" href="r.css?i=10"><link rel="stylesheet" href="r.css?i=11">
+<link rel="stylesheet" href="r.css?i=12"><link rel="stylesheet" href="r.css?i=13">
+<link rel="stylesheet" href="r.css?i=14"><link rel="stylesheet" href="r.css?i=15">
+<link rel="stylesheet" href="r.css?i=16"><link rel="stylesheet" href="r.css?i=17">
+<link rel="stylesheet" href="r.css?i=18"><link rel="stylesheet" href="r.css?i=19">
+<link rel="stylesheet" href="r.css?i=20"><link rel="stylesheet" href="r.css?i=21">
+<link rel="stylesheet" href="r.css?i=22"><link rel="stylesheet" href="r.css?i=23">
+<link rel="stylesheet" href="r.css?i=24">
+</head>
+<body>
+<p>50 subresources: 25 stylesheets, 25 scripts.</p>
+<script src="r.js?i=25"></script><script src="r.js?i=26"></script><script src="r.js?i=27"></script>
+<script src="r.js?i=28"></script><script src="r.js?i=29"></script><script src="r.js?i=30"></script>
+<script src="r.js?i=31"></script><script src="r.js?i=32"></script><script src="r.js?i=33"></script>
+<script src="r.js?i=34"></script><script src="r.js?i=35"></script><script src="r.js?i=36"></script>
+<script src="r.js?i=37"></script><script src="r.js?i=38"></script><script src="r.js?i=39"></script>
+<script src="r.js?i=40"></script><script src="r.js?i=41"></script><script src="r.js?i=42"></script>
+<script src="r.js?i=43"></script><script src="r.js?i=44"></script><script src="r.js?i=45"></script>
+<script src="r.js?i=46"></script><script src="r.js?i=47"></script><script src="r.js?i=48"></script>
+<script src="r.js?i=49"></script>
+<script>
+window.addEventListener("load", function () {
+  var mode = new URLSearchParams(location.search).get("mode");
+  setTimeout(function () {
+    Android.done("bench " + mode + " " + Math.round(performance.now()) + " " + window.n);
+  }, 0);
+});
+</script>
+</body>
+</html>

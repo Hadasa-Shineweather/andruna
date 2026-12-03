@@ -24,6 +24,9 @@
   <data name="NavSettings" xml:space="preserve">
     <value>Settings</value>
   </data>
+  <data name="NavStarOnGitHub" xml:space="preserve">
+    <value>Star us on GitHub</value>
+  </data>
   <data name="LibraryTitle" xml:space="preserve">
     <value>Library</value>
   </data>
@@ -327,6 +330,15 @@
   <data name="LibraryNoMatches" xml:space="preserve">
     <value>No app matches your search.</value>
   </data>
+  <data name="LibraryGridView" xml:space="preserve">
+    <value>Grid view</value>
+  </data>
+  <data name="LibraryListView" xml:space="preserve">
+    <value>List view</value>
+  </data>
+  <data name="LibraryOpenApp" xml:space="preserve">
+    <value>Open {0}</value>
+  </data>
   <data name="InstallDialogTitle" xml:space="preserve">
     <value>Install an app</value>
   </data>
@@ -613,7 +625,9 @@
     <value>Suggest a feature</value>
   </data>
   <data name="ReportPreviewBugIntro" xml:space="preserve">
-    <value>Andruna will save a problem report (.zip) on this PC and show it in File Explorer, then open a new issue on GitHub in your browser with the text below filled in. Nothing is sent until you submit the issue yourself; attach the report there if you want to share it.</value>
+    <value>Andruna will save a problem report (.zip) on this PC and show it in File Explorer, then open a new issue on GitHub in your browser with the text below filled in. Nothing is sent until you submit the issue yourself.
+
+Andruna doesn't attach the file by itself: after the GitHub page opens, drag the .zip file from File Explorer into the text box, then submit.</value>
   </data>
   <data name="ReportPreviewFeatureIntro" xml:space="preserve">
     <value>Andruna will open a new issue on GitHub in your browser with the text below filled in. Nothing is sent until you submit it yourself.</value>

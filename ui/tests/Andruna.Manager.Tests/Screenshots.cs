@@ -49,6 +49,8 @@ public class Screenshots
             Demo("com.example.chat", "Chat", "צ'אט", 0x6A1B9A, 41_900_000),
             Demo("org.example.weather", "Weather", "מזג אוויר", 0xEF6C00, 9_700_000),
             Demo("com.example.bank", "Bank", "הבנק", 0x00838F, 77_300_000),
+            // An input method: no launcher activity, so its Open button is disabled.
+            Demo("com.example.keyboard", "Keyboard", "מקלדת", 0x546E7A, 3_100_000),
         };
         var apk = Path.Combine(work, "transit.apk");
         File.WriteAllBytes(apk, [0x50, 0x4B, 5, 6, .. new byte[18]]);
@@ -80,7 +82,7 @@ public class Screenshots
 
         PackageInfo Info((string Package, string En, string He, uint Color, ulong Size) a, string locale) => new(
             a.Package, locale.StartsWith("he", StringComparison.Ordinal) ? a.He : a.En, 30, "3.2.1", string.Empty,
-            WriteIcon(Path.Combine(icons, a.Package + ".png"), a.Color), [a.Package + ".MainActivity"], 1_795_000_000_000, a.Size, "Andruna.App." + a.Package);
+            WriteIcon(Path.Combine(icons, a.Package + ".png"), a.Color), a.Package == "com.example.keyboard" ? [] : [a.Package + ".MainActivity"], 1_795_000_000_000, a.Size, "Andruna.App." + a.Package);
 
         var crashSent = 1;
 
@@ -155,6 +157,11 @@ public class Screenshots
                     Run(args, settings, root, "ANDRUNA_MANAGER_SNAPSHOT", Path.Combine(output, $"{name}-{suffix}.png"));
                 }
 
+                // The library as a list (the view choice is kept in the settings file).
+                var listSettings = Path.Combine(work, $"settings-list-{suffix}.json");
+                File.WriteAllText(listSettings, $"{{ \"language\": \"{language}\", \"theme\": \"{theme}\", \"library_view\": \"list\" }}");
+                Run(["--page", "library"], listSettings, root, "ANDRUNA_MANAGER_SNAPSHOT", Path.Combine(output, $"library-list-{suffix}.png"));
+
                 // About while sysd changes: running, then failing 2.5 s after start; and the reverse.
                 foreach (var (name, faultedFirst) in new[] { ("settings-live-faulted", false), ("settings-live-recovered", true) })
                 {
@@ -202,6 +209,13 @@ public class Screenshots
 
     private static void Run(string[] args, string settings, string root, string variable, string png)
     {
+        // ANDRUNA_SCREENSHOTS_ONLY=library,settings renders only images whose names start so.
+        var only = Environment.GetEnvironmentVariable("ANDRUNA_SCREENSHOTS_ONLY");
+        if (!string.IsNullOrEmpty(only) && !only.Split(',').Any(o => Path.GetFileName(png).StartsWith(o.Trim(), StringComparison.Ordinal)))
+        {
+            return;
+        }
+
         var info = new ProcessStartInfo(ManagerExe()) { UseShellExecute = false };
         foreach (var a in args)
         {

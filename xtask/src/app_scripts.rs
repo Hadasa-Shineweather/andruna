@@ -55,6 +55,9 @@ pub const VK_ESCAPE: (u16, u16) = (0x1B, 0x01);
 pub const VK_A: (u16, u16) = (0x41, 0x1E);
 pub const VK_S: (u16, u16) = (0x53, 0x1F);
 pub const VK_TAB: (u16, u16) = (0x09, 0x0F);
+pub const VK_BACK: (u16, u16) = (0x08, 0x0E);
+/// End is an extended key (scan code `0xE04F`).
+pub const VK_END: (u16, u16) = (0x23, 0xE04F);
 
 /// The task and the script of a package, or None when it has none.
 pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
@@ -62,6 +65,13 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
         "org.billthefarmer.editor" => (
             "type text and save the file",
             &[
+                // Editor explains all files access at its first start; its
+                // button opens the settings, which the user allows in
+                // sysd's dialog (ADR 0146 amendment).
+                Expect(Text("Access all files"), 5000),
+                Tap(Id("id/button1")),
+                AllowPermission("android.permission.MANAGE_EXTERNAL_STORAGE"),
+                Wait(1500),
                 Tap(Id("id/text")),
                 // Digits and spaces: the same keys type them on every
                 // layout (the desktop's layout applies; Latin letters are
@@ -71,6 +81,37 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
                 // Unsaved changes show the Save action; once saved, New file.
                 Expect(Id("id/save"), 2000),
                 Ctrl(VK_S.0, VK_S.1),
+                // With all files access a new file is saved in shared
+                // storage under a name the user gives. The proposed
+                // `Documents/Untitled.txt` is Editor's placeholder for a
+                // new file: Editor itself asks again while it is kept (the
+                // same on a phone).
+                Expect(Text("Choose a file name"), 3000),
+                Tap(Id("id/button1")),
+                Wait(1000),
+                Expect(Text("Documents/Untitled.txt"), 3000),
+                // The user names it in the standard Documents directory:
+                // the placeholder's file name is erased with keys that are
+                // the same on every layout, and digits typed in its place
+                // (/sdcard/Documents/2026).
+                Tap(Id("id/pathText")),
+                Key(VK_END.0, VK_END.1),
+                Key(VK_BACK.0, VK_BACK.1),
+                Key(VK_BACK.0, VK_BACK.1),
+                Key(VK_BACK.0, VK_BACK.1),
+                Key(VK_BACK.0, VK_BACK.1),
+                Key(VK_BACK.0, VK_BACK.1),
+                Key(VK_BACK.0, VK_BACK.1),
+                Key(VK_BACK.0, VK_BACK.1),
+                Key(VK_BACK.0, VK_BACK.1),
+                Key(VK_BACK.0, VK_BACK.1),
+                Key(VK_BACK.0, VK_BACK.1),
+                Key(VK_BACK.0, VK_BACK.1),
+                Key(VK_BACK.0, VK_BACK.1),
+                Type("2026"),
+                Expect(Text("Documents/2026"), 2000),
+                Tap(Id("id/button1")),
+                Wait(2000),
                 ExpectGone(Id("id/save"), 5000),
                 Expect(Id("id/newFile"), 1000),
             ],
@@ -332,6 +373,13 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
                 Wait(500),
                 TapIf(Id("id/done")),
                 Wait(3000),
+                // Markor asks for storage access; OK opens all files
+                // access settings, which the user allows in sysd's dialog
+                // (ADR 0146 amendment).
+                Expect(TextContains("Storage permission"), 5000),
+                Tap(Text("OK")),
+                AllowPermission("android.permission.MANAGE_EXTERNAL_STORAGE"),
+                Wait(1500),
                 TapIf(Text("OK")),
                 Wait(1500),
                 Tap(Id("id/fab_add_new_item")),

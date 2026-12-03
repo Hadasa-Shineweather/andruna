@@ -8,9 +8,9 @@
 <meta name="color-scheme" content="light dark">
 <title>Changelog: Andruna</title>
 <meta name="description" content="What changed in each version of Andruna, newest first.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b57d0'/%3E%3Cpath d='M9.5 24 16 8l6.5 16M12 18.5h8' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232ea043'/%3E%3Cpath d='M9.5 24 16 8l6.5 16M12 18.5h8' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="alternate" hreflang="he" href="../../changelog/">
-<link rel="alternate" hreflang="en" href="./">
+<link rel="alternate" hreflang="en" href="../../en/changelog/">
 <link rel="stylesheet" href="../../assets/style.css">
 <script>(function(){try{var t=localStorage.getItem("andruna-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}})();</script>
 <script src="../../assets/site.js" defer></script>
@@ -18,34 +18,43 @@
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
 <header class="site-header">
-  <div class="wrap">
+  <div class="container">
     <a class="brand" href="../" aria-label="Andruna, home">
-      <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect class="mark-bg" width="32" height="32" rx="8"/><path class="mark-fg" d="M9.5 24 16 8l6.5 16M12 18.5h8" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect class="mark-bg" width="32" height="32" rx="7"/><path class="mark-fg" d="M9.5 24 16 8l6.5 16M12 18.5h8" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <span>Andruna</span>
     </a>
     <nav class="site-nav" aria-label="Main">
       <ul>
-        <li><a href="../">Home</a></li>
-        <li><a href="../download/">Download</a></li>
-        <li><a href="./" aria-current="page">Changelog</a></li>
+        <li><a href="../"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2 7.5 8 2.5l6 5"/><path d="M3.5 6.5v7h9v-7"/></svg>Home</a></li>
+        <li><a href="../download/"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2v8"/><path d="M4.5 6.5 8 10l3.5-3.5"/><path d="M2.5 13.5h11"/></svg>Download</a></li>
+        <li><a href="../changelog/" aria-current="page"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg>Changelog</a></li>
       </ul>
     </nav>
     <div class="tools">
-      <a class="lang-switch" href="../../changelog/" hreflang="he" lang="he">עברית</a>
-      <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Dark mode" aria-pressed="false">
-        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg>
+      <a class="header-button" href="../../changelog/" hreflang="he" lang="he"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M1.5 8h13"/><path d="M8 1.5c-2 2-2.5 4.5-2.5 6.5s.5 4.5 2.5 6.5c2-2 2.5-4.5 2.5-6.5S10 3.5 8 1.5z"/></svg><span>עברית</span></a>
+      <button type="button" class="header-button theme-toggle" id="theme-toggle" aria-label="Dark mode" aria-pressed="false">
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg>
       </button>
     </div>
   </div>
 </header>
 
 <main id="main" tabindex="-1">
-  <div class="wrap">
+  <div class="container">
     <h1>Changelog</h1>
-    <p class="lead">What changed in each version of Andruna, newest first. The current version is on the <a href="../download/">download page</a>.</p>
+    <p class="lead prose">What changed in each version of Andruna, newest first. The current version is on the <a href="../download/">download page</a>.</p>
 <!-- changelog:start -->
-<article class="release">
-<h2 id="v0-1-0-alpha-1"><a href="#v0-1-0-alpha-1">Andruna 0.1.0-alpha.1: release notes</a></h2>
+<article class="release" id="v0-1-0-alpha-1" aria-labelledby="v0-1-0-alpha-1-title">
+  <div class="release-meta">
+    <p class="tag"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 2.5v5l7 7 6-6-7-7h-5z"/><circle cx="5" cy="5.5" r="1"/></svg><a class="ltr" href="https://github.com/abaye123/andruna/releases/tag/v0.1.0-alpha.1">v0.1.0-alpha.1</a></p>
+    <p><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg><time datetime="2026-12-03">2026-12-03</time></p>
+  </div>
+  <div class="box">
+  <div class="box-header release-title">
+    <h2 id="v0-1-0-alpha-1-title"><a href="#v0-1-0-alpha-1">Andruna <span class="ltr">0.1.0-alpha.1</span></a></h2>
+    <span class="label label-attention">Pre-release</span>
+  </div>
+  <div class="box-body release-body">
 <p>Released on 2026-12-03. Contents are from main at <code>9909fbd</code>; the installer numbers are from the signed release candidate built from that commit (see the <a href="https://github.com/abaye123/andruna/blob/main/docs/release/preview-checklist.md">checklist</a>).</p>
 <p>The first public alpha of Andruna, which runs Android apps on Windows 11 as ordinary Windows programs: each app in its own window and in its own isolated container, with no emulator and no virtual machine.</p>
 <p><strong>What to expect.</strong> Many Android apps open and work, with sound, web pages inside the app and native code. In our tests, all 49 open-source apps from F-Droid without native code that we tried, and all 11 with native code, open and keep running. Apps can use your PC's location and Bluetooth, and apps that use Android's older camera interface the PC's camera, after you allow it. Apps that need Google services or sensors do not work yet. This is an alpha: expect problems, and please report them (Diagnostics, <strong>Report a problem</strong>).</p>
@@ -116,15 +125,17 @@
 <p>User guide in <a href="https://github.com/abaye123/andruna/blob/main/docs/user/en/README.md">English</a> and <a href="https://github.com/abaye123/andruna/blob/main/docs/user/he/README.md">Hebrew</a>.</p>
 <h3>License</h3>
 <p>GNU Affero General Public License, version 3 only, with an additional permission for the Windows App SDK (<a href="https://github.com/abaye123/andruna/blob/main/LICENSING.md">LICENSING.md</a>). Third-party components are listed in the app under Settings, About, Third-party notices.</p>
+  </div>
+  </div>
 </article>
 <!-- changelog:end -->
   </div>
 </main>
 
 <footer class="site-footer">
-  <div class="wrap">
-    <p>Andruna is free software under <span class="ltr">AGPL-3.0-only</span>, with an additional permission for the Windows App SDK (<a href="https://github.com/abaye123/andruna/blob/main/LICENSING.md">LICENSING.md</a>). <a href="https://github.com/abaye123/andruna">Source code on GitHub</a>.</p>
-    <p>Android is a trademark of Google LLC. Andruna is not affiliated with Google or Microsoft. This site has no cookies, no analytics and no tracking.</p>
+  <div class="container">
+    <p>Andruna is free software under <span class="ltr">AGPL-3.0-only</span>, with an additional permission for the Windows App SDK. Android is a trademark of Google LLC. Andruna is not affiliated with Google or Microsoft. This site has no cookies, no analytics and no tracking.</p>
+    <p class="footer-links"><a href="https://github.com/abaye123/andruna/blob/main/LICENSING.md">LICENSING.md</a> <a href="https://github.com/abaye123/andruna">Source code</a> <a href="https://github.com/abaye123/andruna/releases">Releases</a></p>
   </div>
 </footer>
 </body>

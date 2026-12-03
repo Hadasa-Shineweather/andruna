@@ -41,6 +41,7 @@ pub mod host;
 pub mod input;
 pub mod keystore;
 pub mod l10n;
+pub mod locales;
 pub mod location;
 pub mod log;
 pub mod media;
@@ -433,10 +434,7 @@ pub fn open_store(layout: &Layout, product: bool) -> std::io::Result<andruna_pkg
         .chain(["android.software.webview"])
         .map(str::to_string)
         .collect();
-    cfg.ui_locale = match l10n::Lang::current() {
-        l10n::Lang::He => "he".into(),
-        l10n::Lang::En => "en".into(),
-    };
+    cfg.ui_locale = locales::first();
     cfg.desktop = if product {
         match Desktop::for_current_user(launch_exe) {
             Ok(d) => Some(d),

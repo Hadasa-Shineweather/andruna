@@ -4,8 +4,8 @@
 //! running for the idle timeout, then stops the system server,
 //! servicemanager and andruna_inputd and exits. A sysd started again
 //! starts the app again, with a new system server, also after its data
-//! directory was left as an older version made it (no package access, no
-//! guest directories).
+//! directory was damaged (the guest directories deleted, the package's
+//! access no longer inherited).
 //!
 //! sysd runs here as in the product: a windows-subsystem process without a
 //! console, so the hosts it starts must not get a console window of their
@@ -307,18 +307,27 @@ fn stops_after_the_last_app_and_starts_again() {
         );
     }
 
-    // The app's data directory as an older version left it: the guest
-    // directories absent, the package's access gone, no layout marker. The
-    // app process cannot create them itself any more.
+    // The app's data directory damaged after it was made: the inner data
+    // folder deleted, and the package's access taken out and put back
+    // without inheritance (as `icacls /grant` without `(OI)(CI)` does), so
+    // the directories sysd creates in it would not carry it. The app
+    // process cannot create or reach them itself.
     let data = root.join("data").join(PACKAGE);
-    let _ = std::fs::remove_dir_all(data.join("data"));
-    let _ = std::fs::remove_file(root.join("app").join(PACKAGE).join("dirs-layout"));
+    std::fs::remove_dir_all(data.join("data")).unwrap();
     let user = andruna_sysd::appcontainer::current_user_sid()
         .unwrap()
         .to_string_sid();
+    let pkg_sid = andruna_sysd::appcontainer::entry_security(&data)
+        .unwrap()
+        .unwrap()
+        .allowed
+        .iter()
+        .map(|a| a.sid.to_string_sid())
+        .find(|s| s.starts_with("S-1-15-2-"))
+        .expect("the package's entry");
     andruna_sysd::appcontainer::set_descriptor(
         &data,
-        &format!("D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)"),
+        &format!("D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;;FA;;;{pkg_sid})"),
     )
     .unwrap();
 
@@ -340,7 +349,7 @@ fn stops_after_the_last_app_and_starts_again() {
     let log = sysd.log();
     assert!(
         log.contains(&format!(
-            "event=appcontainer_dirs_upgraded package={PACKAGE} "
+            "event=appcontainer_dirs_repaired package={PACKAGE} dirs=. "
         )),
         "{log}"
     );

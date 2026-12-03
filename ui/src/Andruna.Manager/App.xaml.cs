@@ -107,7 +107,7 @@ public partial class App : Application
     {
         _dispatcher = DispatcherQueue.GetForCurrentThread();
         StartupSettings = SettingsStore.Load();
-        Language = Languages.Resolve(StartupSettings.Language, CultureInfo.CurrentUICulture);
+        Language = Languages.Resolve(StartupSettings.Language, Languages.WindowsPreferred());
         Loc.Strings = new ResourceStrings(Language);
         var culture = CultureInfo.GetCultureInfo(Language);
         CultureInfo.DefaultThreadCurrentUICulture = culture;

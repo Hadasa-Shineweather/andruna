@@ -128,7 +128,9 @@ public final class TaskConfig {
         c.screenHeightDp = screenHeightDp;
         c.smallestScreenWidthDp = smallestScreenWidthDp;
         c.orientation = orientation;
-        c.screenLayout = screenLayout;
+        // The layout direction is the global configuration's (it follows
+        // the system locales); the window owns the size bits.
+        c.screenLayout = screenLayout & ~Configuration.SCREENLAYOUT_LAYOUTDIR_MASK;
         c.uiMode = uiMode;
         c.touchscreen = touchscreen;
         c.keyboard = keyboard;

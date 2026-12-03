@@ -110,7 +110,8 @@ public sealed class AppPageViewModel : ObservableObject
     /// <summary>True once sysd reported the package as installed.</summary>
     public bool IsInstalled => _package is not null && !_uninstalled;
 
-    public bool CanOpen => IsInstalled;
+    /// <summary>Installed, with a launcher activity (or an older sysd that does not say).</summary>
+    public bool CanOpen => IsInstalled && AppOpening.CanOpen(Info);
 
     /// <summary>Pinning needs the package's AppUserModelID, which comes with ListPackageInfo.</summary>
     public bool CanPin => IsInstalled && Info is not null;
@@ -186,12 +187,7 @@ public sealed class AppPageViewModel : ObservableObject
     }
 
     /// <summary>Opens the app through andruna-launch, as its Start menu shortcut does.</summary>
-    public void Open()
-    {
-        Notice = _services.Launcher.TryOpen(PackageName, null, out var error)
-            ? null
-            : new UserMessage(_strings.Get("AppOpenFailedTitle"), _strings.Format("AppOpenFailedMessage", Title, error ?? string.Empty));
-    }
+    public void Open() => Notice = AppOpening.Open(_services.Launcher, _strings, PackageName, Title);
 
     /// <summary>
     /// Makes sure the app has its Start menu shortcut (andruna-launch with

@@ -24,17 +24,29 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBlock Text="{l:Str Key=LibraryTitle}" Style="{StaticResource TitleTextBlockStyle}" VerticalAlignment="Center" />
+            <TextBlock Text="{l:Str Key=LibraryTitle}" Style="{StaticResource TitleTextBlockStyle}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
             <AutoSuggestBox Grid.Column="1" Width="240" QueryIcon="Find" VerticalAlignment="Center"
                             PlaceholderText="{l:Str Key=LibrarySearchPlaceholder}"
                             AutomationProperties.Name="{l:Str Key=LibrarySearchPlaceholder}"
                             Text="{x:Bind Vm.SearchText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-            <Button Grid.Column="2" Command="{x:Bind Vm.RefreshCommand}" ToolTipService.ToolTip="{l:Str Key=LibraryRefresh}"
+            <!-- The view choice: two toggle buttons that work as one segmented control. -->
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                <ToggleButton x:Name="GridViewToggle" IsChecked="{x:Bind Vm.IsGridView, Mode=OneWay}" Click="OnGridViewClick"
+                              ToolTipService.ToolTip="{l:Str Key=LibraryGridView}" AutomationProperties.Name="{l:Str Key=LibraryGridView}">
+                    <FontIcon Glyph="&#xF0E2;" FontSize="16" />
+                </ToggleButton>
+                <ToggleButton x:Name="ListViewToggle" IsChecked="{x:Bind Vm.IsListView, Mode=OneWay}" Click="OnListViewClick"
+                              ToolTipService.ToolTip="{l:Str Key=LibraryListView}" AutomationProperties.Name="{l:Str Key=LibraryListView}">
+                    <FontIcon Glyph="&#xE8FD;" FontSize="16" MirroredWhenRightToLeft="True" />
+                </ToggleButton>
+            </StackPanel>
+            <Button Grid.Column="3" Command="{x:Bind Vm.RefreshCommand}" ToolTipService.ToolTip="{l:Str Key=LibraryRefresh}"
                     AutomationProperties.Name="{l:Str Key=LibraryRefresh}" VerticalAlignment="Center">
                 <FontIcon Glyph="&#xE72C;" FontSize="16" />
             </Button>
-            <Button Grid.Column="3" Style="{StaticResource AccentButtonStyle}" Click="OnInstallClick" AutomationProperties.Name="{l:Str Key=InstallApkButton}" VerticalAlignment="Center">
+            <Button Grid.Column="4" Style="{StaticResource AccentButtonStyle}" Click="OnInstallClick" AutomationProperties.Name="{l:Str Key=InstallApkButton}" VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <FontIcon Glyph="&#xE710;" FontSize="14" />
                     <TextBlock Text="{l:Str Key=InstallApkButton}" />
@@ -59,20 +71,31 @@
                  Severity="Informational"
                  Message="{l:Str Key=LibraryNamesOnly}" />
 
+        <!-- Why Open failed, as on the app page. -->
+        <InfoBar Grid.Row="2"
+                 IsOpen="{x:Bind Vm.HasNotice, Mode=OneWay}"
+                 IsClosable="True"
+                 Severity="Error"
+                 Closed="OnNoticeClosed"
+                 Title="{x:Bind Vm.Notice.Title, Mode=OneWay, FallbackValue=''}"
+                 Message="{x:Bind Vm.Notice.Message, Mode=OneWay, FallbackValue=''}" />
+
         <StackPanel Grid.Row="3" Orientation="Horizontal" Spacing="12" VerticalAlignment="Top"
                     Visibility="{x:Bind Vm.IsLoading, Mode=OneWay}">
             <ProgressRing IsActive="{x:Bind Vm.IsLoading, Mode=OneWay}" Width="20" Height="20" />
             <TextBlock Text="{l:Str Key=LibraryLoading}" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
         </StackPanel>
 
+        <!-- Clicking a tile or a row (or Enter on it) opens the app page; its Open button (reached with Tab) starts the app. -->
         <GridView Grid.Row="3"
                   ItemsSource="{x:Bind Vm.Packages}"
+                  Visibility="{x:Bind Vm.IsGridView, Mode=OneWay}"
                   IsItemClickEnabled="True"
                   SelectionMode="None"
                   ItemClick="OnPackageClick">
             <GridView.ItemTemplate>
                 <DataTemplate x:DataType="vm:PackageTile">
-                    <Border Style="{StaticResource CardStyle}" Width="200" Height="164" ToolTipService.ToolTip="{x:Bind PackageName}">
+                    <Border Style="{StaticResource CardStyle}" Width="200" Height="204" ToolTipService.ToolTip="{x:Bind PackageName}">
                         <StackPanel Spacing="6" VerticalAlignment="Center">
                             <Grid Width="56" Height="56" CornerRadius="12" HorizontalAlignment="Center"
                                   Background="{ThemeResource SubtleFillColorSecondaryBrush}">
@@ -85,11 +108,45 @@
                                        Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             <TextBlock Text="{x:Bind SizeText}" HorizontalAlignment="Center"
                                        Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                            <Button Content="{l:Str Key=AppOpenButton}" Command="{x:Bind OpenCommand}" HorizontalAlignment="Center" MinWidth="96" Margin="0,4,0,0"
+                                    AutomationProperties.Name="{x:Bind OpenName}" ToolTipService.ToolTip="{x:Bind OpenName}" />
                         </StackPanel>
                     </Border>
                 </DataTemplate>
             </GridView.ItemTemplate>
         </GridView>
+
+        <ListView Grid.Row="3"
+                  ItemsSource="{x:Bind Vm.Packages}"
+                  Visibility="{x:Bind Vm.IsListView, Mode=OneWay}"
+                  IsItemClickEnabled="True"
+                  SelectionMode="None"
+                  ItemClick="OnPackageClick">
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="vm:PackageTile">
+                    <Grid ColumnSpacing="14" Padding="0,8" ToolTipService.ToolTip="{x:Bind PackageName}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid Width="40" Height="40" CornerRadius="8" VerticalAlignment="Center"
+                              Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                            <FontIcon Glyph="&#xE71D;" FontSize="20" Visibility="{x:Bind local:Ui.Hide(HasIcon)}" />
+                            <Image Source="{x:Bind local:Ui.Image(IconPath)}" Visibility="{x:Bind local:Ui.Visible(HasIcon)}" Stretch="Uniform" />
+                        </Grid>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="{x:Bind Label}" TextTrimming="CharacterEllipsis" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                            <TextBlock Text="{x:Bind DetailText}" TextTrimming="CharacterEllipsis"
+                                       Visibility="{x:Bind local:Ui.NotEmpty(DetailText)}"
+                                       Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                        <Button Grid.Column="2" Content="{l:Str Key=AppOpenButton}" Command="{x:Bind OpenCommand}" MinWidth="96" VerticalAlignment="Center"
+                                AutomationProperties.Name="{x:Bind OpenName}" ToolTipService.ToolTip="{x:Bind OpenName}" />
+                    </Grid>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
 
         <TextBlock Grid.Row="3" Text="{l:Str Key=LibraryNoMatches}" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,40,0,0"
                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="{x:Bind Vm.ShowNoMatches, Mode=OneWay}" />

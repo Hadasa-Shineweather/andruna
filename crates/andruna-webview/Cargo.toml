@@ -13,6 +13,8 @@ serde_json = "1"
 # The WebView2 COM API (MIT), with Microsoft's WebView2 loader, linked
 # statically from the WebView2 SDK (BSD-3-Clause); ADR 0116.
 webview2-com = "0.39"
+# `#[implement]` (the response body stream) names windows_core.
+windows-core = "0.62"
 
 [dependencies.windows]
 version = "0.62"

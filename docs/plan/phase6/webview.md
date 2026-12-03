@@ -120,3 +120,40 @@ drawn above the page (the WebView's window is cut by the dialog surface's
 rectangle, screenshot `3-dialog.png`), and the page shows there again once
 the back key dismissed it. An IME composition (`setComposingText`) is
 implemented but needs an installed IME to drive, as in the window tests.
+
+## Request interception (branch `p6-webview-intercept`)
+
+`WebViewClient.shouldInterceptRequest` (both overloads and the deprecated
+`String` one, through the platform defaults), `onLoadResource` and
+`ServiceWorkerClient.shouldInterceptRequest` are offered every request of
+a WebView whose client (or service worker client) overrides them, found by
+reflection; other WebViews keep the narrow `android_asset` filter. The
+host defers WebView2's `WebResourceRequested` (all contexts and source
+kinds), sends a `resource` event with the method, headers, main frame,
+gesture, redirect and worker flags, and the provider calls the app on an
+IO pool (never the WebView2 UI thread). The answer carries the app's
+status (0 becomes 200, as on a device), reason, headers, mime and
+encoding; its body is streamed in 128 KB chunks through an `IStream` that
+WebView2 reads off its UI thread, with backpressure at 4 MB. A `null`
+answer lets WebView2 load the request. App-served origins
+(`https://localhost`, `appassets.androidplatform.net`) never resolve on the
+PC (ADR 0158), so nothing contacts the PC's port 443.
+
+Measured (debug builds, median, 50 subresources): the host test
+(`tests/intercept.rs`, loopback HTTP server, 20 alternating loads) takes
+54.3 ms without the filter and 58.9 ms with every request offered and
+passed back (+4.6 ms; +5.7 ms on an earlier run); served by the app it is
+28.4 ms. In the guest (`webview_activity.rs`, three runs each) the same
+page from `android_asset` takes 42 ms with a plain client and 95 ms when
+the client intercepts (every request round trips through Java), and 63 ms
+from `https://localhost` served by `shouldInterceptRequest`.
+
+`webview_activity.rs` checks on the production path: the page at
+`https://localhost/` from assets and generated responses (custom header,
+a 404, a POST echo, a 3 MB streamed body), XHR and fetch intercepted,
+secure-context cookies, `localStorage` and a service worker whose script
+and fetches reach `ServiceWorkerClient`, the `appassets` origin, the
+`String` overload and `onLoadResource`, and `https://example.com/` still
+loading through WebView2 (tolerated offline). A Capacitor app
+(`androidScheme: https`) installed from a local APK now renders its page
+instead of `ERR_CONNECTION_REFUSED`.
