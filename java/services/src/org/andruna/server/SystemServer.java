@@ -76,6 +76,8 @@ public final class SystemServer {
         s.put(MediaRouterService.NAME, new MediaRouterService());
         s.put(UsageStatsService.NAME, new UsageStatsService());
         s.put(TelephonyService.NAME, new TelephonyService());
+        // Telephony state listeners, never notified (ADR 0147).
+        s.put(TelephonyRegistryService.NAME, new TelephonyRegistryService(control));
         s.put(RoleService.NAME, new RoleService());
         LocationManagerService location = new LocationManagerService(control);
         control.addPackageListener(location::forgetPackage);

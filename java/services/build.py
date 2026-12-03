@@ -92,6 +92,7 @@ INTERFACES = [
     "android.media.IMediaRouterService",
     "android.app.usage.IUsageStatsManager",
     "com.android.internal.telephony.ITelephony",
+    "com.android.internal.telephony.ITelephonyRegistry",
     # The WebView provider (ADR 0144).
     "android.webkit.IWebViewUpdateService",
 ]

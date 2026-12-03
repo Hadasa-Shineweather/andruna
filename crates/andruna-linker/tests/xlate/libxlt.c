@@ -299,6 +299,38 @@ void xlt_signal(void) {
     sigaction(SIGSEGV, &old, NULL);
 }
 
+/* ---- an undefined instruction: SIGILL with si_code ILL_ILLOPC ---- */
+
+static int ill_code;
+
+static void on_ill(int sig, siginfo_t* si, void* uc) {
+    (void)uc;
+    fault_sig = sig;
+    ill_code = si->si_code;
+    siglongjmp(fault_jb, 1);
+}
+
+void xlt_signal_ill(void) {
+    struct sigaction sa, old;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = on_ill;
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGILL, &sa, &old);
+    if (sigsetjmp(fault_jb, 1) == 0) {
+#if defined(__aarch64__)
+        __asm__ volatile(".inst 0x00000000"); /* udf #0 */
+#else
+        __asm__ volatile("ud2");
+#endif
+        printf("signal: no SIGILL\n");
+    } else {
+        /* A handler that saw si_code 0 (SI_USER) would take the signal
+           for one sent with kill. */
+        printf("signal: ill %d code %d\n", fault_sig, ill_code);
+    }
+    sigaction(SIGILL, &old, NULL);
+}
+
 /* ---- an IFUNC: its resolver runs while the library is relocated ---- */
 
 static int pick_plain(int x) {
