@@ -115,7 +115,40 @@ fn drawn(p: &ToastPresenter, text: &str, count: u64) -> Drawn {
         }),
         "{text:?} was not drawn"
     );
-    p.shown().drawn
+    let d = p.shown().drawn;
+    save(&d, count);
+    d
+}
+
+/// With `ANDRUNA_TOAST_SHOTS=<dir>`, keeps each bubble as `toast-<n>.bmp`
+/// there (over white), to look at.
+fn save(d: &Drawn, n: u64) {
+    let Some(dir) = std::env::var_os("ANDRUNA_TOAST_SHOTS") else {
+        return;
+    };
+    let (w, h) = (d.size.width as u32, d.size.height as u32);
+    let mut b = Vec::with_capacity(54 + (w * h * 4) as usize);
+    let size = 54 + w * h * 4;
+    b.extend_from_slice(b"BM");
+    b.extend_from_slice(&size.to_le_bytes());
+    b.extend_from_slice(&[0; 4]);
+    b.extend_from_slice(&54u32.to_le_bytes());
+    b.extend_from_slice(&40u32.to_le_bytes());
+    b.extend_from_slice(&(w as i32).to_le_bytes());
+    b.extend_from_slice(&(-(h as i32)).to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&32u16.to_le_bytes());
+    b.extend_from_slice(&[0; 24]);
+    for &p in &d.pixels {
+        // Premultiplied BGRA over white.
+        let a = p >> 24;
+        for shift in [0, 8, 16] {
+            b.push((((p >> shift) & 0xff) + (255 - a)) as u8);
+        }
+        b.push(255);
+    }
+    let path = std::path::Path::new(&dir).join(format!("toast-{n}.bmp"));
+    std::fs::write(path, b).unwrap();
 }
 
 /// The pixel at (x, y).
