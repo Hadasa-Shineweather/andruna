@@ -2,10 +2,12 @@
 //! process (ADR 0150): `tests/media-codec-app` decodes assets/clip.mp4 (30 H.264
 //! frames at 30 fps whose gray level names the frame, and an AAC 1000 Hz
 //! tone, made with Windows' own encoders by `andruna-audio clip`). The video
-//! track is decoded in synchronous mode to ByteBuffers, the audio track in
+//! track is decoded in synchronous mode to ByteBuffers and to a
+//! SurfaceTexture's Surface (read back with OpenGL ES), the audio track in
 //! callback mode; the test checks the frames, their times and levels, the
 //! tone, the codec list, the honest failure for a type without a decoder,
-//! and the clip played to completion on a MediaPlayer.
+//! the extractor on a MediaDataSource, and MediaPlayer: playing to
+//! completion, seekTo, looping, and a MediaDataSource source.
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs, with this
 //! branch's libmedia_jni.so in the framework (cargo xtask guest-dev
@@ -241,16 +243,57 @@ fn an_app_decodes_and_plays_audio_and_video() {
     let p = find("player duration ");
     assert!(p.ends_with(" size 160x120"), "{p}");
     assert!((950..=1100).contains(&num(&p, "duration")), "{p}");
-    let done = find("player ");
-    let done = r
-        .iter()
-        .find(|l| l.starts_with("player completed") || l.starts_with("player not"))
-        .unwrap_or(&done)
-        .clone();
-    assert!(done.starts_with("player completed"), "{done}");
+    let done = find("player completed ");
     let ms = num(&done, "after");
     assert!((900..=3000).contains(&ms), "{done}");
     assert!((100..=700).contains(&num(&done, "ms")), "{done}");
+
+    // seekTo after the end. SEEK_CLOSEST: the rest of the clip from 500 ms
+    // plays. seekTo(int) (SEEK_PREVIOUS_SYNC): from the sync sample before,
+    // the clip's first frame, as Android's player does.
+    let seek = find("player seek closest ");
+    assert!(seek.starts_with("player seek closest completed "), "{seek}");
+    assert!((450..=550).contains(&num(&seek, "position")), "{seek}");
+    assert!((600..=800).contains(&num(&seek, "ms")), "{seek}");
+    assert!((300..=800).contains(&num(&seek, "after")), "{seek}");
+    let sync = find("player seek sync ");
+    assert!(sync.starts_with("player seek sync completed "), "{sync}");
+    assert!((100..=300).contains(&num(&sync, "ms")), "{sync}");
+    assert!((800..=1500).contains(&num(&sync, "after")), "{sync}");
+
+    // Looping: no completion for 2.5 s of a 1 s clip, one after it is off.
+    let looping = find("player looping ");
+    assert!(
+        looping.starts_with("player looping kept playing playing true "),
+        "{looping}"
+    );
+    assert!((0..=1100).contains(&num(&looping, "position")), "{looping}");
+    assert!(looping.ends_with(" then completed"), "{looping}");
+
+    // A MediaDataSource: the extractor sees the same samples as with the
+    // file descriptor, and MediaPlayer plays it.
+    let ds = find("ds extractor ");
+    assert_eq!(num(&ds, "video"), 30, "{ds}");
+    let audio_samples = num(&ds, "audio");
+    assert!(audio_samples > 40, "{ds}");
+    assert!(
+        ds.ends_with(&format!("fd video 30 audio {audio_samples}")),
+        "{ds}"
+    );
+    let dsp = find("ds player duration ");
+    assert!((950..=1100).contains(&num(&dsp, "duration")), "{dsp}");
+    assert!(dsp.ends_with(" size 160x120"), "{dsp}");
+    let dsd = find("ds player completed ");
+    assert!((900..=3000).contains(&num(&dsd, "after")), "{dsd}");
+
+    // To a SurfaceTexture's Surface: every frame arrives, at its gray.
+    let surface = find("surface ");
+    assert_eq!(num(&surface, "frames"), 30, "{surface}");
+    assert_eq!(num(&surface, "shown"), 30, "{surface}");
+    assert!(num(&surface, "error") <= 5, "{surface}");
+    // Gray stays gray (wrong chroma would tint it by tens of levels).
+    assert!(num(&surface, "spread") <= 8, "{surface}");
+    assert!(surface.ends_with(" buffers null"), "{surface}");
 
     supervisor.shutdown();
     drop(_inputd);

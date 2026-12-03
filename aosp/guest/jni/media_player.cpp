@@ -24,7 +24,8 @@
 //                      dropped; MEDIA_INFO_VIDEO_RENDERING_START at the
 //                      first picture, MEDIA_PLAYBACK_COMPLETE at the end
 //                      unless looping, MEDIA_SEEK_COMPLETE after a seek (to
-//                      the sync sample at or before the time)
+//                      the sync sample at or before the time, or exactly
+//                      with SEEK_CLOSEST)
 //   invoke             the track list (empty), for prepare's subtitle scan
 //   position,          from the sound's presented frames or the wall clock
 //   duration, volume,
@@ -75,6 +76,7 @@ constexpr jint MEDIA_ERROR_IO = -1004;
 constexpr jint MEDIA_ERROR_MALFORMED = -1007;
 constexpr jint MEDIA_ERROR_UNSUPPORTED = -1010;
 constexpr jint MEDIA_INFO_VIDEO_RENDERING_START = 3;
+constexpr jint kSeekClosest = 3;  // MediaPlayer.SEEK_CLOSEST
 // Inputs a decoder may hold undecoded; decoded sound buffers held ahead.
 constexpr uint32_t kMaxPending = 4;
 constexpr size_t kMaxAudioAhead = 8;
@@ -140,6 +142,10 @@ struct Player {
     bool seekPending = false;
     bool seekQuiet = false;
     int64_t seekUs = 0;
+    int32_t seekMode = 0;
+    // SEEK_CLOSEST: decoded sound and pictures before this time are dropped
+    // (-1: none).
+    int64_t dropBeforeUs = -1;
     // The clock: media time `baseUs` at sound position `posBase` (when
     // anchored to the sound) or at monotonic time `wallBase`.
     bool anchored = false;
@@ -353,6 +359,16 @@ bool drainAudio(Player* p, std::unique_lock<std::mutex>& g) {
         if (cb.flags & ANDRUNA_CODEC_FLAG_END_OF_STREAM) p->audio.outEnd = true;
         b.data.resize(cb.bytes);
         b.timeUs = cb.time_us;
+        if (p->dropBeforeUs >= 0 && p->rate && p->channels && !b.data.empty()) {
+            // SEEK_CLOSEST: the sound before the target is not played.
+            size_t frameBytes = 2 * p->channels;
+            int64_t skip = (p->dropBeforeUs - b.timeUs) * int64_t(p->rate) / 1000000;
+            if (skip > 0) {
+                size_t bytes = std::min(b.data.size(), size_t(skip) * frameBytes);
+                b.data.erase(b.data.begin(), b.data.begin() + ptrdiff_t(bytes));
+                b.timeUs += int64_t(bytes / frameBytes) * 1000000 / p->rate;
+            }
+        }
         if (!b.data.empty()) p->pcm.push_back(std::move(b));
     }
     if (!p->playing || !p->out || p->channels == 0) return progress;
@@ -434,7 +450,7 @@ bool drainVideo(JNIEnv* env, Player* p) {
         if (r != ANDRUNA_CODEC_BUFFER) return progress;
         progress = true;
         if (cb.flags & ANDRUNA_CODEC_FLAG_END_OF_STREAM) p->video.outEnd = true;
-        if (cb.bytes > 0) {
+        if (cb.bytes > 0 && !(p->dropBeforeUs >= 0 && cb.time_us < p->dropBeforeUs)) {
             p->held = true;
             p->frameUs = cb.time_us;
             p->frameBytes = cb.bytes;
@@ -479,6 +495,7 @@ void* playMain(void* arg) {
         if (p->seekPending) {
             p->seekPending = false;
             bool quiet = p->seekQuiet;
+            p->dropBeforeUs = p->seekMode == kSeekClosest ? p->seekUs : -1;
             doSeek(p, g, p->seekUs);
             if (!quiet) {
                 g.unlock();
@@ -519,6 +536,7 @@ void* playMain(void* arg) {
             if (p->looping) {
                 p->seekPending = true;
                 p->seekQuiet = true;
+                p->seekMode = 0;
                 p->seekUs = 0;
                 continue;
             }
@@ -630,6 +648,8 @@ void reset(JNIEnv* env, jobject thiz) {
     p->seekPending = p->anchored = p->firstShown = p->preroll = false;
     p->baseUs = 0;
     p->left = p->right = 1.0f;
+    p->dropBeforeUs = -1;
+    p->seekMode = 0;
 }
 
 void setSource(JNIEnv* env, Player* p, std::unique_ptr<Source> src, const char* why) {
@@ -781,6 +801,7 @@ void start(JNIEnv* env, jobject thiz) {
         // Started again after the end: from the start.
         p->seekPending = true;
         p->seekQuiet = true;
+        p->seekMode = 0;
         p->seekUs = 0;
         p->completed = false;
         p->baseUs = 0;
@@ -817,12 +838,18 @@ void stop(JNIEnv* env, jobject thiz) {
     // prepare() then only reports it. The next start() begins at 0.
     p->seekPending = true;
     p->seekQuiet = true;
+    p->seekMode = 0;
     p->seekUs = 0;
     p->baseUs = 0;
     p->cv.notify_all();
 }
 
-void seekTo(JNIEnv* env, jobject thiz, jlong ms, jint) {
+// MediaPlayer's seek modes: SEEK_PREVIOUS_SYNC (seekTo(int)) plays from the
+// sync sample at or before the time, as the extractor gives it (the position
+// becomes that sample's time once playing); SEEK_CLOSEST decodes from there
+// and drops what comes before the time. SEEK_NEXT_SYNC and
+// SEEK_CLOSEST_SYNC are taken as SEEK_PREVIOUS_SYNC (quality debt).
+void seekTo(JNIEnv* env, jobject thiz, jlong ms, jint mode) {
     Player* p = needPrepared(env, thiz);
     if (!p) return;
     std::lock_guard<std::mutex> g(p->mu);
@@ -831,6 +858,7 @@ void seekTo(JNIEnv* env, jobject thiz, jlong ms, jint) {
     p->seekPending = true;
     p->seekQuiet = false;
     p->seekUs = us;
+    p->seekMode = mode;
     // getCurrentPosition answers the target at once, as Android does.
     p->baseUs = us;
     p->anchored = false;

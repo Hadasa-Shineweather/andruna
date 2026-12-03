@@ -604,6 +604,9 @@ int32_t extractorRun(uint64_t h, uint32_t op, int64_t arg, Source* src) {
 
 namespace {
 
+constexpr int32_t kRgba8888 = 1;  // AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM
+constexpr int32_t kRgbx8888 = 2;
+
 struct WindowBuffer {  // ANativeWindow_Buffer
     int32_t width;
     int32_t height;
@@ -618,6 +621,7 @@ struct WindowApi {
     void (*release)(void*) = nullptr;
     int32_t (*lock)(void*, WindowBuffer*, void*) = nullptr;
     int32_t (*unlockAndPost)(void*) = nullptr;
+    int32_t (*setGeometry)(void*, int32_t, int32_t, int32_t) = nullptr;
     bool ok = false;
 };
 
@@ -630,6 +634,8 @@ const WindowApi& windowApi() {
         a.release = reinterpret_cast<void (*)(void*)>(dlsym(lib, "ANativeWindow_release"));
         a.lock = reinterpret_cast<int32_t (*)(void*, WindowBuffer*, void*)>(dlsym(lib, "ANativeWindow_lock"));
         a.unlockAndPost = reinterpret_cast<int32_t (*)(void*)>(dlsym(lib, "ANativeWindow_unlockAndPost"));
+        a.setGeometry = reinterpret_cast<int32_t (*)(void*, int32_t, int32_t, int32_t)>(
+                dlsym(lib, "ANativeWindow_setBuffersGeometry"));
         a.ok = a.fromSurface && a.release && a.lock && a.unlockAndPost;
         return a;
     }();
@@ -670,6 +676,12 @@ void VideoOut::setFormat(const Bytes& f) {
     cropY_ = int32_t(formatInt(f, "crop-top", 0));
     cropW_ = int32_t(formatInt(f, "crop-right", layout_.width - 1)) - cropX_ + 1;
     cropH_ = int32_t(formatInt(f, "crop-bottom", layout_.height - 1)) - cropY_ + 1;
+    // The window's buffers take the picture's size, as a decoder's output
+    // does on Android (the consumer scales them).
+    const WindowApi& api = windowApi();
+    if (window_ && api.setGeometry && cropW_ > 0 && cropH_ > 0) {
+        api.setGeometry(window_, cropW_, cropH_, kRgba8888);
+    }
 }
 
 bool VideoOut::render(const uint8_t* data, size_t len) {
@@ -677,6 +689,11 @@ bool VideoOut::render(const uint8_t* data, size_t len) {
     const WindowApi& api = windowApi();
     WindowBuffer b{};
     if (api.lock(window_, &b, nullptr) != 0 || b.bits == nullptr) return false;
+    if (b.format != kRgba8888 && b.format != kRgbx8888) {
+        // Only 32-bit RGB buffers are written; others are posted unchanged.
+        api.unlockAndPost(window_);
+        return false;
+    }
     bool ok;
     if (b.width == cropW_ && b.height == cropH_) {
         ok = andruna_media_nv12_to_rgba(data, len, &layout_, uint32_t(cropX_), uint32_t(cropY_),

@@ -299,9 +299,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (aosp/guest/jni/media_codec.cpp, ADR 0150)
 - **Extractor seeking** - every MediaExtractor seek mode goes to the sync
   sample at or before the time; Ogg seeks restart the page walk from the
-  file start and sample times come from packet durations. Proper:
-  SEEK_TO_NEXT_SYNC and SEEK_TO_CLOSEST_SYNC, bisection over Ogg pages.
-  (crates/andruna-media/src/extractor.rs, ADR 0150)
+  file start and sample times come from packet durations. MediaPlayer
+  takes SEEK_NEXT_SYNC and SEEK_CLOSEST_SYNC as SEEK_PREVIOUS_SYNC
+  (SEEK_CLOSEST is exact). Proper: SEEK_TO_NEXT_SYNC and
+  SEEK_TO_CLOSEST_SYNC, bisection over Ogg pages.
+  (crates/andruna-media/src/extractor.rs, aosp/guest/jni/media_player.cpp,
+  ADR 0150)
 - **MediaPlayer track list** - `getTrackInfo` lists no tracks and
   `selectTrack` is not supported; timed text and subtitles are not
   played. Proper: the extractor's tracks in MediaPlayer's parcel form.
