@@ -8,7 +8,8 @@
 //!
 //! `nativeCall` queues a command (the JSON of [`crate::proto::Command`],
 //! `data` its payload or null) and returns null, or answers at once
-//! (`version`) with JSON. `nativeNext` returns the next event as JSON, or
+//! (`version`, `resourceData` when WebView2 stopped reading) with JSON.
+//! `nativeNext` returns the next event as JSON, or
 //! null after `timeoutMs`. Strings travel as UTF-8 byte arrays, so no
 //! modified UTF-8 conversion is involved.
 //!
@@ -108,6 +109,44 @@ pub fn call(json: &[u8], data: Vec<u8>) -> Option<Vec<u8>> {
         Ok(Command::Version) => {
             let v = crate::browser_version();
             Some(json!({ "version": v }).to_string().into_bytes())
+        }
+        // A body's further parts go straight into its buffer (waiting
+        // while it is full), not through the UI thread.
+        Ok(Command::ResourceData { token, end, failed }) => {
+            if crate::body::data(token, data, end, failed) {
+                None
+            } else {
+                Some(json!({ "closed": true }).to_string().into_bytes())
+            }
+        }
+        Ok(Command::Resource {
+            token,
+            status,
+            mime,
+            reason,
+            encoding,
+            headers,
+            cors,
+            pass,
+            more: true,
+            ..
+        }) => {
+            // The buffer exists before the first further part can come.
+            let body = crate::body::start(token, data);
+            let c = Command::Resource {
+                token,
+                status,
+                mime,
+                reason,
+                encoding,
+                headers,
+                cors,
+                pass,
+                more: true,
+                body: crate::body::BodyRef(Some(body)),
+            };
+            Host::get().send(c, Vec::new());
+            None
         }
         Ok(c) => {
             Host::get().send(c, data);

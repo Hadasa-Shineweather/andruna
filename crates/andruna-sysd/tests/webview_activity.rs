@@ -25,8 +25,15 @@
 //! history, and a features page checks a file input (onShowFileChooser),
 //! a download (DownloadListener), a popup (onCreateWindow, onCloseWindow)
 //! and denied location and camera requests; a dialog over the WebView is
-//! drawn above the page (the occluder cut). Last, the window grows and the
-//! page follows.
+//! drawn above the page (the occluder cut). The app's WebViewClient
+//! overrides shouldInterceptRequest and onLoadResource: every request is
+//! offered to it off the UI thread; its local server serves
+//! `https://localhost/` and `https://appassets.androidplatform.net/` from
+//! assets and generated responses (headers, a 404, a POST, 3 MB), the
+//! origin keeps cookies and storage and registers a service worker whose
+//! request reaches the ServiceWorkerClient; a page with 50 subresources
+//! measures the cost, and a page the app does not serve loads from the
+//! network. Last, the window grows and the page follows.
 //!
 //! Needs what tests/window_activity.rs needs, plus `andruna-webkit.jar`
 //! in the ART root's framework directory (`python java/webkit/build.py
@@ -161,25 +168,48 @@ impl Reports {
     }
 }
 
-#[test]
-fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
-    let Some((art, _)) = common::guest() else {
-        return;
+/// The value of a top-level field of a flat JSON object (strings without
+/// their quotes and escapes); empty when it is missing.
+fn json_field(json: &str, key: &str) -> String {
+    let Some(i) = json.find(&format!("\"{key}\":")) else {
+        return String::new();
     };
+    let rest = &json[i + key.len() + 3..];
+    match rest.strip_prefix('"') {
+        Some(q) => q[..q.find('"').unwrap_or(q.len())].to_string(),
+        None => rest[..rest.find([',', '}']).unwrap_or(rest.len())].to_string(),
+    }
+}
+
+/// sysd's supervisor with the framework, in a data root of its own.
+struct Setup {
+    root: PathBuf,
+    log: PathBuf,
+    store: Arc<andruna_pkg::store::Store>,
+    supervisor: Arc<Supervisor>,
+    _inputd: Option<Arc<InputServices>>,
+    _sm: KillOnDrop,
+    _binder: Binder,
+}
+
+/// Starts what the WebView tests need; `None` (reported) when a part is
+/// not built or staged.
+fn setup(name: &str) -> Option<Setup> {
+    let (art, _) = common::guest()?;
     let system = std::env::var_os("ANDRUNA_SYSTEM_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| common::repo().join(r"out\guest\x64\system-root"));
     if let Err(e) = andruna_sysd::framework_files(&art) {
         framework_missing(&format!("the framework is not staged: {e}"));
-        return;
+        return None;
     }
     if !art.join(r"framework\andruna-webkit.jar").is_file() {
         framework_missing("andruna-webkit.jar is not staged (java/webkit/build.py --stage)");
-        return;
+        return None;
     }
     let Some(app) = common::app_exe_quiet() else {
         common::missing("andruna-app.exe");
-        return;
+        return None;
     };
     let sm_cfg = ServiceManagerConfig::in_system_root(
         std::env::var_os("ANDRUNA_ELF")
@@ -189,19 +219,17 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
     );
     let Some(sm_cfg) = sm_cfg.filter(|c| c.elf_runner.is_file()) else {
         framework_missing("servicemanager or andruna-elf is not built");
-        return;
+        return None;
     };
     let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("andruna-sysd-webview-{}", std::process::id()));
+        .join(format!("andruna-sysd-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let _ = andruna_sysd::log::init(&root, "sysd");
     let log = root.join("sysd.log");
     eprintln!("log: {}", log.display());
     let layout = Layout::new(root.clone());
-    let Some(mut config) = common::host_config(&root, &art, true) else {
-        return;
-    };
+    let mut config = common::host_config(&root, &art, true)?;
     common::stage_graphics(&system, &config.exe);
     // The GNU builds open WebView2's loader beside the executable, where
     // the installer puts it (andruna-webview's build script copies it
@@ -219,7 +247,7 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
         framework_missing(
             "libandruna_webview.so is not built (crates/andruna-gles/tools/build_guest.py)",
         );
-        return;
+        return None;
     }
     if let Ok(d) = std::env::var("ANDRUNA_GLES_DEVICE") {
         config.environment.push(format!("ANDRUNA_GLES_DEVICE={d}"));
@@ -227,7 +255,7 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
     win::init_thread();
 
     let binder = Binder::start(&format!(
-        r"\\.\pipe\Andruna.binder.webview.{}",
+        r"\\.\pipe\Andruna.binder.{name}.{}",
         std::process::id()
     ))
     .unwrap();
@@ -275,6 +303,28 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
             )
             .collect(),
     ));
+    Some(Setup {
+        root,
+        log,
+        store,
+        supervisor,
+        _inputd: inputd,
+        _sm,
+        _binder: binder,
+    })
+}
+
+#[test]
+fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
+    let Some(env) = setup("webview") else {
+        return;
+    };
+    let (root, log, store, supervisor) = (
+        env.root.clone(),
+        env.log.clone(),
+        env.store.clone(),
+        env.supervisor.clone(),
+    );
     let apk =
         Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\webview-activity\webview.apk");
     let report = store.install(&[apk]).expect("install");
@@ -583,7 +633,94 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
     assert!(
         near(mid, PAGE, 12),
         "the page again after the dialog: {mid:?}"
-    ); // A larger window: the WebView follows its new frame.
+    );
+
+    // shouldInterceptRequest: the app's client set before the first load
+    // was offered every request, file:// ones through the deprecated
+    // String overload (WebViewClient's default), off the UI thread.
+    assert_eq!(
+        r.wait_any("intercept-string ", t),
+        "file:///android_asset/index.html ui=false"
+    );
+    // The app's local server at https://localhost/: the document (the main
+    // frame), its stylesheet and script, fetches and an XHR it answers
+    // (custom headers, a reason phrase, a 404, a POST with a request
+    // header, a 3 MB body), the origin's cookies, storage and a service
+    // worker whose own request goes to the ServiceWorkerClient.
+    assert_eq!(
+        r.wait_any("intercept GET https://localhost/ ", t),
+        "main-frame=true ui=false"
+    );
+    assert_eq!(
+        r.wait_any("intercept GET https://localhost/style.css ", t),
+        "main-frame=false ui=false"
+    );
+    assert_eq!(
+        r.wait_any("load-resource https://localhost/style.css ", t),
+        "ui=true"
+    );
+    let local = r.wait_any("js-done local ", t);
+    let v = |k: &str| json_field(&local, k);
+    assert_eq!(v("error"), "", "{local}");
+    assert_eq!(v("h"), "served", "{local}");
+    assert_eq!(v("bg"), "rgb(255, 136, 0)", "{local}");
+    assert_eq!(v("secure"), "true", "https://localhost is a secure origin");
+    assert_eq!(v("origin"), "https://localhost");
+    assert_eq!(
+        v("fetch"),
+        "200 Fine generated application/json; charset=utf-8 42"
+    );
+    assert_eq!(v("xhr"), "404 nothing here");
+    assert_eq!(v("post"), "201 created");
+    assert_eq!(r.wait_any("echo ", t), "POST x-req=r1");
+    assert_eq!(v("big"), format!("{} 1 9", 3 << 20));
+    assert_eq!(v("cookie"), "k=v1");
+    assert_eq!(v("storage"), "v2");
+    assert_eq!(v("sw"), "https://localhost/");
+    assert_eq!(
+        r.wait_any("sw-intercept https://localhost/sw-probe ", t),
+        "ui=false"
+    );
+    // androidx's asset loader host.
+    assert_eq!(
+        r.wait_any("js-done appassets ", t),
+        "a note https://appassets.androidplatform.net"
+    );
+    // The cost: a page with 50 subresources from the assets, with every
+    // request offered to the app (which passes them) and without, and from
+    // the app's local server (load event time, as the page measures it).
+    let mut runs: std::collections::BTreeMap<String, Vec<u64>> = Default::default();
+    for _ in 0..9 {
+        let b = r.wait("js-done bench ", t);
+        let f: Vec<&str> = b.split(' ').collect();
+        assert_eq!(f.get(2), Some(&"25"), "the bench page's scripts ran: {b}");
+        runs.entry(f[0].to_string())
+            .or_default()
+            .push(f[1].parse().unwrap());
+    }
+    for (mode, ms) in &mut runs {
+        ms.sort();
+        eprintln!(
+            "bench {mode}: median {} ms of {ms:?} (50 subresources)",
+            ms[ms.len() / 2]
+        );
+    }
+    // A page the app does not serve loads from the network (or fails
+    // offline, also when the app passes it).
+    let external = r.wait_any("finished https://example.com/ ", t);
+    if r.any("error ") && r.all().iter().any(|l| l.ends_with(" https://example.com/")) {
+        eprintln!("https://example.com/ not reached (offline?)");
+    } else {
+        assert_eq!(external, "title=Example Domain");
+    }
+    r.wait_any("intercept-done", t);
+    std::thread::sleep(Duration::from_millis(500));
+    let img = supervisor.windows().screenshot(window).expect("screenshot");
+    write_png(&root.join("5-localhost.png"), &img);
+    let mid = rgb(&img, img.width / 2, img.height * 3 / 4);
+    assert!(near(mid, PAGE, 12), "the local page's color: {mid:?}");
+
+    // A larger window: the WebView follows its new frame.
     let before = win::window_rect(hwnd);
     win::set_window_rect(
         hwnd,
@@ -599,7 +736,8 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
     let (img, px) = loop {
         std::thread::sleep(Duration::from_millis(250));
         let img = supervisor.windows().screenshot(window).expect("screenshot");
-        let px = rgb(&img, img.width - 40, img.height - 40);
+        // Above the task window's bottom bar (48 px).
+        let px = rgb(&img, img.width - 40, img.height - 100);
         if near(px, PAGE, 12) || Instant::now() > end {
             break (img, px);
         }
@@ -613,4 +751,54 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
 
     eprintln!("webview activity: start to the first page finished {load_ms} ms");
     supervisor.shutdown();
+}
+
+/// An app's WebView, for checking an app that is not in the repository:
+/// `ANDRUNA_WEBVIEW_APK` names its APK, `ANDRUNA_WEBVIEW_SHOTS` a directory
+/// for the screenshots and the log (default: the test's data root). The
+/// app is installed and started in a data root of its own; after its first
+/// frame, screenshots are taken at 10, 20 and 30 s. Skipped without the
+/// variable.
+#[test]
+fn an_apk_given_in_the_environment_shows_its_window() {
+    let Some(apk) = std::env::var_os("ANDRUNA_WEBVIEW_APK").map(PathBuf::from) else {
+        eprintln!("skipped: ANDRUNA_WEBVIEW_APK is not set");
+        return;
+    };
+    let Some(env) = setup("webview-apk") else {
+        return;
+    };
+    let shots = std::env::var_os("ANDRUNA_WEBVIEW_SHOTS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| env.root.clone());
+    std::fs::create_dir_all(&shots).unwrap();
+    let report = env.store.install(&[apk]).expect("install");
+    let package = report.record.package.clone();
+    let supervisor = env.supervisor.clone();
+    let start = Instant::now();
+    supervisor.start(&package).expect("start");
+    let window = supervisor
+        .windows()
+        .window_of(&package)
+        .expect("a task window");
+    supervisor
+        .wait_resumed(&package, Duration::from_secs(180))
+        .expect("the activity resumed");
+    supervisor
+        .windows()
+        .first_frame(window, Duration::from_secs(60))
+        .expect("the first frame");
+    eprintln!("{package}: first frame {} ms", start.elapsed().as_millis());
+    for s in [10u64, 20, 30] {
+        let at = start + Duration::from_secs(s);
+        if let Some(d) = at.checked_duration_since(Instant::now()) {
+            std::thread::sleep(d);
+        }
+        let img = supervisor.windows().screenshot(window).expect("screenshot");
+        let path = shots.join(format!("{package}-{s}s.png"));
+        write_png(&path, &img);
+        eprintln!("screenshot: {}", path.display());
+    }
+    supervisor.shutdown();
+    let _ = std::fs::copy(&env.log, shots.join(format!("{package}-sysd.log")));
 }

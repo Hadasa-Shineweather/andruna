@@ -1,0 +1,16 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>App assets</title>
+<link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+<p>Served from https://appassets.androidplatform.net/assets/</p>
+<script>
+fetch("/assets/note.txt").then(function (r) { return r.text(); }).then(function (t) {
+  Android.done("appassets " + t.trim() + " " + location.origin);
+});
+</script>
+</body>
+</html>
