@@ -21,6 +21,7 @@ import android.graphics.Rect;
 import android.hardware.Sensor;
 import android.hardware.SensorManager;
 import android.hardware.camera2.CameraManager;
+import android.hardware.input.InputManager;
 import android.location.LocationManager;
 import android.media.MediaRouter;
 import android.media.metrics.MediaMetricsManager;
@@ -51,6 +52,8 @@ import android.telephony.TelephonyManager;
 import android.telephony.ims.ImsManager;
 import android.util.Log;
 import android.view.LayoutInflater;
+import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.CaptioningManager;
 
@@ -565,6 +568,28 @@ public class MainActivity extends Activity {
             ClassLoader l = new dalvik.system.PathClassLoader(getApplicationInfo().sourceDir,
                     null);
             return "ok=" + (l.loadClass(EchoService.class.getName()) != null);
+        });
+        // The input service (ADR 0054, ADR 0154): scrolling views and
+        // switches obtain a VelocityTracker, which asks it for the strategy.
+        call("input", () -> {
+            InputManager im = (InputManager) getSystemService(INPUT_SERVICE);
+            return "devices=" + (im == null ? "null" : im.getInputDeviceIds().length > 0);
+        });
+        call("velocity_tracker", () -> {
+            VelocityTracker vt = VelocityTracker.obtain();
+            long t0 = android.os.SystemClock.uptimeMillis();
+            for (int i = 0; i < 5; i++) {
+                MotionEvent e = MotionEvent.obtain(t0, t0 + i * 10L,
+                        i == 0 ? MotionEvent.ACTION_DOWN : MotionEvent.ACTION_MOVE,
+                        100f * i, 0f, 0);
+                vt.addMovement(e);
+                e.recycle();
+            }
+            vt.computeCurrentVelocity(1000);
+            // 100 px every 10 ms: 10000 px/s to the right.
+            float x = vt.getXVelocity();
+            vt.recycle();
+            return "moving_right=" + (x > 5000f);
         });
     }
 }

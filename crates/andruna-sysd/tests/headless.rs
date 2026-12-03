@@ -276,7 +276,7 @@ fn test_apk_installs() {
             timeout: Duration::from_secs(300),
         };
         let t = Instant::now();
-        let outcome = c.compile(&base);
+        let outcome = c.compile(&base, &[]);
         println!(
             "dex2oat of the test APK: {:.1} ms, {outcome:?}",
             ms(t.elapsed())
