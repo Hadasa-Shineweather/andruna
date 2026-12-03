@@ -27,6 +27,7 @@ p521 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd", "png-format"] }
 image-webp = "0.2"
 rand = { version = "0.8", optional = true }
+dsa = { version = "0.6", default-features = false }
 
 [dependencies.windows]
 version = "0.62"

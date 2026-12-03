@@ -2,6 +2,9 @@
 //!
 //! - `tests/fixtures/real/fixture.apk`, built from `src/` by aapt2, d8,
 //!   zipalign and apksigner (`build.py`); committed, 13 KB.
+//! - `fixture-dsa.apk` and `fixture-dsa-v1.apk`, the same app signed by
+//!   apksigner with a 2048-bit DSA key (`build.py dsa`): schemes v1, v2
+//!   and v3 with the verity variant, and v1 alone; committed, 17 and 6 KB.
 //! - An open-source app from F-Droid (Binary Eye 1.76.1, MIT license),
 //!   downloaded at test time and checked against a pinned SHA-256; the test
 //!   is skipped offline unless `ANDRUNA_REQUIRE_NETWORK=1`.
@@ -80,6 +83,99 @@ fn fixture_from_aapt2_d8_and_apksigner() {
     assert_eq!(pixel(&icon.png256, 128, 128), [0x07, 0x30, 0x42, 255]);
     assert_eq!(pixel(&icon.png256, 128, 40), [0x3D, 0xDC, 0x84, 255]);
     assert_eq!(pixel(&icon.png256, 0, 0)[3], 0);
+}
+
+fn real(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/real")
+        .join(name)
+}
+
+/// The signing block's value for `id`, as bytes.
+fn block_value(apk: &[u8], id: u32) -> Vec<u8> {
+    let a = Archive::parse(apk).unwrap();
+    let b = andruna_pkg::sig::block::find(&a).unwrap().unwrap();
+    b.pairs[&id].to_vec()
+}
+
+/// An APK signed with DSA as apksigner signs it, the way Waze is signed:
+/// v2 and v3 carry DSA with SHA-256 (0x0301) and its verity variant
+/// (0x0425), and v1 carries dsa-with-SHA256.
+#[test]
+fn dsa_signed_by_apksigner() {
+    use andruna_pkg::sig::block::{V2_ID, V3_ID};
+    let bytes = std::fs::read(real("fixture-dsa.apk")).unwrap();
+    for id in [V2_ID, V3_ID] {
+        let v = block_value(&bytes, id);
+        for alg in [0x0301u32, 0x0425] {
+            assert!(
+                v.windows(4).any(|w| w == alg.to_le_bytes()),
+                "block {id:#x} lacks algorithm {alg:#06x}"
+            );
+        }
+    }
+    let p = apk::parse_file(&real("fixture-dsa.apk")).unwrap();
+    assert_eq!(p.manifest.package, "org.andruna.fixture");
+    assert_eq!(p.signing.scheme, Scheme::V3);
+    assert_eq!(p.signing.signers.len(), 1);
+    // v1 alone: the signature verifies, but an app targeting API 30+
+    // signed only with v1 is not installed (as on Android).
+    let v1_bytes = std::fs::read(real("fixture-dsa-v1.apk")).unwrap();
+    let a = Archive::parse(&v1_bytes).unwrap();
+    let v1 = andruna_pkg::sig::verify(&a, andruna_pkg::sig::VerifyOptions::default()).unwrap();
+    assert_eq!(v1.scheme, Scheme::V1);
+    assert_eq!(v1.signers, p.signing.signers, "the same DSA key");
+    let e = apk::parse_file(&real("fixture-dsa-v1.apk")).unwrap_err();
+    assert!(e.message.contains("API 30"), "{e}");
+}
+
+/// A changed byte in either DSA-signed APK is caught: in the code, in a
+/// v1 signature file, or in the v3 signer's DSA signature.
+#[test]
+fn dsa_signed_and_tampered_is_rejected() {
+    use andruna_pkg::Code;
+    use andruna_pkg::sig::{VerifyOptions, verify};
+    let check = |bytes: &[u8]| -> andruna_pkg::Result<()> {
+        let a = Archive::parse(bytes)?;
+        verify(&a, VerifyOptions::default()).map(|_| ())
+    };
+    for name in ["fixture-dsa.apk", "fixture-dsa-v1.apk"] {
+        let bytes = std::fs::read(real(name)).unwrap();
+        check(&bytes).unwrap();
+        let a = Archive::parse(&bytes).unwrap();
+        let mut spots = vec![a.find("classes.dex").unwrap().data_offset as usize + 64];
+        if let Some(sf) = a.find("META-INF/FIXTURE.SF") {
+            spots.push(sf.data_offset as usize + 8);
+        }
+        drop(a);
+        if name == "fixture-dsa.apk" {
+            // Inside the v3 signer's 0x0301 signature: the record whose
+            // length is a DER DSA signature's (44 to 80 bytes; the digest
+            // records of 0x0301 and 0x0425 are 32 and 40 bytes long).
+            let v3 = block_value(&bytes, andruna_pkg::sig::block::V3_ID);
+            let at = bytes
+                .windows(v3.len())
+                .position(|w| w == v3.as_slice())
+                .unwrap();
+            let sig = (0..v3.len() - 8)
+                .find(|&i| {
+                    v3[i..i + 4] == 0x0301u32.to_le_bytes()
+                        && (44..=80)
+                            .contains(&u32::from_le_bytes(v3[i + 4..i + 8].try_into().unwrap()))
+                })
+                .expect("the 0x0301 signature in v3");
+            spots.push(at + sig + 8 + 20);
+        }
+        for pos in spots {
+            let mut bad = bytes.clone();
+            bad[pos] ^= 0x01;
+            let e = check(&bad).unwrap_err();
+            assert!(
+                matches!(e.code, Code::InvalidSignature | Code::InvalidArchive),
+                "{name} at {pos}: {e}"
+            );
+        }
+    }
 }
 
 fn compiler_from_env(scratch: &Path) -> Option<Compiler> {

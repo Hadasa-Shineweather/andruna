@@ -162,7 +162,7 @@ fn hash_from_oid(oid: &[u8]) -> Option<Hash> {
 /// The signature kind and (for algorithms that name one) hash of a
 /// signature algorithm OID.
 fn sig_alg_from_oid(oid: &[u8]) -> Option<(Kind, Option<Hash>)> {
-    let table: [(&[u64], Kind, Option<Hash>); 10] = [
+    let table: [(&[u64], Kind, Option<Hash>); 13] = [
         (&[1, 2, 840, 113549, 1, 1, 1], Kind::RsaPkcs1, None),
         (
             &[1, 2, 840, 113549, 1, 1, 5],
@@ -183,6 +183,13 @@ fn sig_alg_from_oid(oid: &[u8]) -> Option<(Kind, Option<Hash>)> {
             &[1, 2, 840, 113549, 1, 1, 13],
             Kind::RsaPkcs1,
             Some(Hash::Sha512),
+        ),
+        (&[1, 2, 840, 10040, 4, 1], Kind::Dsa, None),
+        (&[1, 2, 840, 10040, 4, 3], Kind::Dsa, Some(Hash::Sha1)),
+        (
+            &[2, 16, 840, 1, 101, 3, 4, 3, 2],
+            Kind::Dsa,
+            Some(Hash::Sha256),
         ),
         (&[1, 2, 840, 10045, 2, 1], Kind::Ecdsa, None),
         (&[1, 2, 840, 10045, 4, 1], Kind::Ecdsa, Some(Hash::Sha1)),
