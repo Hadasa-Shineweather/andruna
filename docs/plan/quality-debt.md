@@ -578,11 +578,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   window chrome setting in the manager); its buttons and the caption's
   back button are UI Automation buttons but not keyboard-focusable (Back
   is Alt+Left or Esc); the caption is not mirrored for right-to-left
-  languages. A manual location chosen from the location indicator reaches
-  registered listeners at their next interval, not at once. Proper: a
-  setting kept by the manager's settings writer, focusable chrome buttons
-  with a focus ring, a mirrored caption, and a `ManualLocationChanged`
-  notice from sysd to the location service.
+  languages. Proper: a setting kept by the manager's settings writer,
+  focusable chrome buttons with a focus ring, and a mirrored caption.
 
 - **System services of a PC** (ADR 0139) - `media_metrics` stays null
   (its AIDL is not in the pinned framework sources); downloads fail at

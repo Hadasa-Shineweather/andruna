@@ -196,7 +196,7 @@ public partial class App : Application
     /// <summary>
     /// The manual location choice for one app, from its window's location
     /// indicator (ADR 0136, ADR 0145), without the main window. The chosen
-    /// location is served to the app from its next position request.
+    /// location reaches the app at once (sysd tells its listeners, ADR 0153).
     /// </summary>
     private void ChooseLocation(string package, string? label)
     {
