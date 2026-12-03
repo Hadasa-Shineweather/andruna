@@ -14,12 +14,18 @@ rendered, newest version first, between the markers
 of site/en/changelog/index.html and site/changelog/index.html. The rest of
 those pages is written by hand and kept as it is.
 
+Each version is laid out like a release entry: its tag and date beside a
+box headed "Andruna <version>", with a pre-release label when the version
+has a pre-release part. The date comes from the English notes' line
+"Released on YYYY-MM-DD"; without it the entry says it is not released yet.
+
 What the renderer does with the notes:
 
-- drops HTML comments (source notes) and the <div dir="rtl"> wrapper;
+- drops the notes' own title, HTML comments (source notes) and the
+  <div dir="rtl"> wrapper;
 - drops a leading draft notice (a paragraph that starts with **Draft.** or
-  **טיוטה.**) and "(draft)" in the title, and prints a warning, because the
-  site shows a version once its notes are final;
+  **טיוטה.**) and prints a warning, because the site shows a version once
+  its notes are final;
 - drops the "Download" section, which the download page shows with the
   real file name, size and SHA-256;
 - rewrites relative links into links to the file on GitHub.
@@ -180,11 +186,8 @@ def render_notes(path: Path, version: str, repo: str) -> str:
             level = len(lines[0]) - len(lines[0].lstrip("#"))
             title = lines[0].lstrip("#").strip()
             if level == 1:
-                title = re.sub(r"\s*\((draft|טיוטה)\)\s*$", "", title)
-                anchor = "v" + slug(version)
-                out.append(
-                    f'<h2 id="{anchor}"><a href="#{anchor}">{inline.render(title)}</a></h2>'
-                )
+                # The entry's header shows "Andruna <version>"; the notes' own
+                # title is not repeated.
                 continue
             skipping = title.strip().lower() in SKIPPED_SECTIONS
             if not skipping:
@@ -219,6 +222,62 @@ def render_notes(path: Path, version: str, repo: str) -> str:
     return "\n".join(out)
 
 
+HEBREW_MONTHS = (
+    "בינואר", "בפברואר", "במרץ", "באפריל", "במאי", "ביוני",
+    "ביולי", "באוגוסט", "בספטמבר", "באוקטובר", "בנובמבר", "בדצמבר",
+)
+WORDS = {
+    "en": {"pre": "Pre-release", "draft": "Not released yet"},
+    "he": {"pre": "טרום הפצה", "draft": "עוד לא פורסמה"},
+}
+# Small inline icons drawn for this site (16x16, stroked).
+ICON_TAG = '<path d="M1.5 2.5v5l7 7 6-6-7-7h-5z"/><circle cx="5" cy="5.5" r="1"/>'
+ICON_CLOCK = '<circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/>'
+
+
+def icon(paths: str) -> str:
+    return f'<svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">{paths}</svg>'
+
+
+def release_date(english_notes: Path) -> str | None:
+    """The date in the English notes' "Released on YYYY-MM-DD" line, if any."""
+    match = re.search(r"Released on (\d{4}-\d{2}-\d{2})", english_notes.read_text(encoding="utf-8"))
+    return match.group(1) if match else None
+
+
+def format_date(lang: str, date: str) -> str:
+    year, month, day = (int(p) for p in date.split("-"))
+    if lang == "he":
+        return f"{day} {HEBREW_MONTHS[month - 1]} {year}"
+    return date
+
+
+def release_entry(lang: str, version: str, date: str | None, body: str, repo: str) -> str:
+    """One changelog entry, laid out like a release: tag and date, then a box."""
+    words = WORDS[lang]
+    anchor = "v" + slug(version)
+    tag = f"v{version}"
+    when = (
+        f'<time datetime="{date}">{format_date(lang, date)}</time>' if date else words["draft"]
+    )
+    label = f'\n    <span class="label label-attention">{words["pre"]}</span>' if "-" in version else ""
+    tag_url = f"https://github.com/{repo}/releases/tag/{tag}"
+    return f"""<article class="release" id="{anchor}" aria-labelledby="{anchor}-title">
+  <div class="release-meta">
+    <p class="tag">{icon(ICON_TAG)}<a class="ltr" href="{tag_url}">{tag}</a></p>
+    <p>{icon(ICON_CLOCK)}{when}</p>
+  </div>
+  <div class="box">
+  <div class="box-header release-title">
+    <h2 id="{anchor}-title"><a href="#{anchor}">Andruna <span class="ltr">{version}</span></a></h2>{label}
+  </div>
+  <div class="box-body release-body">
+{body}
+  </div>
+  </div>
+</article>"""
+
+
 def find_notes() -> dict[str, dict[str, Path]]:
     found: dict[str, dict[str, Path]] = {}
     for path in NOTES_DIR.glob("RELEASE_NOTES-*.md"):
@@ -249,11 +308,12 @@ def main() -> int:
         sections = []
         for version in versions:
             path = notes[version].get(lang)
-            if path is None:
-                print(f"error: no {lang} release notes for {version}", file=sys.stderr)
+            if path is None or "en" not in notes[version]:
+                print(f"error: no {lang} or en release notes for {version}", file=sys.stderr)
                 return 1
             body = render_notes(path, version, repo)
-            sections.append(f'<article class="release">\n{body}\n</article>')
+            date = release_date(notes[version]["en"])
+            sections.append(release_entry(lang, version, date, body, repo))
         generated = "\n".join(sections)
         text = page.read_text(encoding="utf-8")
         if START not in text or END not in text:

@@ -41,11 +41,13 @@
     sync();
   }
 
-  // Copy buttons: <button class="copy" data-copy="element-id" hidden>.
+  // Copy buttons: <button class="copy" data-copy="element-id"
+  // aria-label="Copy" data-copied="Copied" hidden>. They hold two icons; the
+  // "copied" class shows the check mark for two seconds.
   if (navigator.clipboard && window.isSecureContext) {
     var buttons = document.querySelectorAll("button.copy[data-copy]");
     Array.prototype.forEach.call(buttons, function (button) {
-      var label = button.textContent;
+      var label = button.getAttribute("aria-label");
       button.hidden = false;
       button.addEventListener("click", function () {
         var source = document.getElementById(button.getAttribute("data-copy"));
@@ -53,9 +55,11 @@
           return;
         }
         navigator.clipboard.writeText(source.textContent.trim()).then(function () {
-          button.textContent = button.getAttribute("data-copied") || label;
+          button.classList.add("copied");
+          button.setAttribute("aria-label", button.getAttribute("data-copied") || label);
           window.setTimeout(function () {
-            button.textContent = label;
+            button.classList.remove("copied");
+            button.setAttribute("aria-label", label);
           }, 2000);
         });
       });
