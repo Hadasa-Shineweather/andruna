@@ -362,6 +362,197 @@ pub fn create_dir_with(path: &Path, sddl: &str) -> io::Result<()> {
     unsafe { CreateDirectoryW(PCWSTR(w.as_ptr()), Some(&sa)).map_err(to_io) }
 }
 
+/// `READ_CONTROL`, `WRITE_DAC`, `WRITE_OWNER`.
+const READ_CONTROL: u32 = 0x0002_0000;
+const WRITE_DAC: u32 = 0x0004_0000;
+const WRITE_OWNER: u32 = 0x0008_0000;
+/// `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT`: opens a
+/// directory, and a reparse point itself rather than its target.
+const OPEN_ENTRY_FLAGS: u32 = 0x0200_0000 | 0x0020_0000;
+/// `FILE_ATTRIBUTE_REPARSE_POINT`.
+const ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+/// One access control entry of a file's security descriptor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ace {
+    pub sid: Sid,
+    pub mask: u32,
+    /// `ACE_HEADER::AceFlags` (inheritance, inherited).
+    pub flags: u8,
+}
+
+/// What a file or directory's security descriptor says, read without
+/// following a reparse point.
+#[derive(Clone, Debug, Default)]
+pub struct EntrySecurity {
+    /// The entry is a reparse point (junction, symbolic link); its
+    /// descriptor fields are then empty.
+    pub reparse_point: bool,
+    /// The DACL does not inherit from the parent.
+    pub protected: bool,
+    /// Allow entries, explicit and inherited.
+    pub allowed: Vec<Ace>,
+    /// Whether the DACL has any deny entry.
+    pub denied: bool,
+    /// The mandatory label entries.
+    pub labels: Vec<Ace>,
+}
+
+/// Opens `path` itself (a directory or file; a reparse point is not
+/// followed) with `access`; `None` when it does not exist.
+fn open_entry(path: &Path, access: u32) -> io::Result<Option<(std::fs::File, bool)>> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    let f = match std::fs::OpenOptions::new()
+        .access_mode(access)
+        .share_mode(7)
+        .custom_flags(OPEN_ENTRY_FLAGS)
+        .open(path)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let reparse = f.metadata()?.file_attributes() & ATTRIBUTE_REPARSE_POINT != 0;
+    Ok(Some((f, reparse)))
+}
+
+/// Reads the DACL and the mandatory label of `path`; `None` when it does
+/// not exist. Needs only `READ_CONTROL`.
+pub fn entry_security(path: &Path) -> io::Result<Option<EntrySecurity>> {
+    use windows::Win32::Security::Authorization::GetSecurityInfo;
+    use windows::Win32::Security::{
+        ACCESS_ALLOWED_ACE, GetAce, GetSecurityDescriptorControl, SE_DACL_PROTECTED,
+    };
+    let Some((f, reparse)) = open_entry(path, READ_CONTROL)? else {
+        return Ok(None);
+    };
+    if reparse {
+        return Ok(Some(EntrySecurity {
+            reparse_point: true,
+            ..Default::default()
+        }));
+    }
+    let mut out = EntrySecurity::default();
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    let mut sacl: *mut ACL = std::ptr::null_mut();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: `f` is an open handle with READ_CONTROL; the descriptor is
+    // LocalAlloc'd by the call, the ACLs point into it, every ACE is read
+    // within the ACL's count and through its header's type (the allow,
+    // deny and label entries share ACCESS_ALLOWED_ACE's layout), and the
+    // descriptor is freed after the SIDs were copied out.
+    unsafe {
+        check(GetSecurityInfo(
+            HANDLE(f.as_raw_handle()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(&mut dacl),
+            Some(&mut sacl),
+            Some(&mut sd),
+        ))?;
+        let r = (|| -> io::Result<()> {
+            let mut control = 0u16;
+            let mut revision = 0u32;
+            GetSecurityDescriptorControl(sd, &mut control, &mut revision).map_err(to_io)?;
+            out.protected = control & SE_DACL_PROTECTED.0 != 0;
+            for (acl, is_dacl) in [(dacl, true), (sacl, false)] {
+                if acl.is_null() {
+                    continue;
+                }
+                for i in 0..u32::from((*acl).AceCount) {
+                    let mut p: *mut c_void = std::ptr::null_mut();
+                    GetAce(acl, i, &mut p).map_err(to_io)?;
+                    let ace = &*(p as *const ACCESS_ALLOWED_ACE);
+                    let kind = ace.Header.AceType;
+                    let entry = || -> io::Result<Ace> {
+                        Ok(Ace {
+                            sid: Sid::copy_from(PSID(
+                                std::ptr::addr_of!(ace.SidStart) as *mut c_void
+                            ))?,
+                            mask: ace.Mask,
+                            flags: ace.Header.AceFlags,
+                        })
+                    };
+                    match (is_dacl, kind) {
+                        // ACCESS_ALLOWED_ACE_TYPE
+                        (true, 0) => out.allowed.push(entry()?),
+                        // ACCESS_DENIED_ACE_TYPE and its object and
+                        // callback forms.
+                        (true, 1 | 5 | 10 | 12) => out.denied = true,
+                        // SYSTEM_MANDATORY_LABEL_ACE_TYPE
+                        (false, 0x11) => out.labels.push(entry()?),
+                        _ => {}
+                    }
+                }
+            }
+            Ok(())
+        })();
+        local_free(sd.0);
+        r?;
+    }
+    Ok(Some(out))
+}
+
+/// Makes the DACL of `path` inherit from its parent, with no entries of
+/// its own (afterwards it has exactly the access its parent passes down),
+/// and sets its mandatory label to the one in `label_sddl`. Works on the
+/// opened entry itself, so a reparse point is refused rather than
+/// followed.
+pub fn inherit_from_parent(path: &Path, label_sddl: &str) -> io::Result<()> {
+    use windows::Win32::Security::Authorization::SetSecurityInfo;
+    use windows::Win32::Security::{
+        ACL_REVISION, InitializeAcl, UNPROTECTED_DACL_SECURITY_INFORMATION,
+    };
+    let open = |access| -> io::Result<std::fs::File> {
+        match open_entry(path, access)? {
+            None => Err(io::ErrorKind::NotFound.into()),
+            Some((_, true)) => Err(io::Error::other("a reparse point is not re-secured")),
+            Some((f, false)) => Ok(f),
+        }
+    };
+    // An empty ACL: no entries of its own, only the inherited ones.
+    let mut buf = [0u32; 4];
+    let empty = buf.as_mut_ptr().cast::<ACL>();
+    // SAFETY: `buf` is 16 bytes, aligned for ACL and large enough for an
+    // ACL header; it outlives every use of `empty`.
+    unsafe { InitializeAcl(empty, 16, ACL_REVISION).map_err(to_io)? };
+    // The DACL first: setting the label needs WRITE_OWNER, which the user
+    // then has through the inherited entries.
+    let f = open(READ_CONTROL | WRITE_DAC)?;
+    // SAFETY: `f` is an open handle with WRITE_DAC; `empty` is a valid ACL.
+    unsafe {
+        check(SetSecurityInfo(
+            HANDLE(f.as_raw_handle()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(empty),
+            None,
+        ))?;
+    }
+    drop(f);
+    // The label is set as given rather than made to inherit: changing the
+    // SACL's protection needs the security privilege.
+    let label = Descriptor::from_sddl(label_sddl)?;
+    let f = open(READ_CONTROL | WRITE_OWNER)?;
+    // SAFETY: as above, with WRITE_OWNER for the label; the SACL points
+    // into `label`, which outlives the call.
+    unsafe {
+        check(SetSecurityInfo(
+            HANDLE(f.as_raw_handle()),
+            SE_FILE_OBJECT,
+            LABEL_SECURITY_INFORMATION,
+            None,
+            None,
+            None,
+            Some(label.sacl()?),
+        ))
+    }
+}
+
 /// Adds an inheritable allow ACE for `sid` with `mask` to the DACL of
 /// `path`, keeping the existing entries.
 pub fn add_ace(path: &Path, sid: &Sid, mask: u32) -> io::Result<()> {

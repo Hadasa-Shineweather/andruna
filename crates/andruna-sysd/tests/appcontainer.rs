@@ -191,6 +191,206 @@ fn the_container_reads_its_grants_only() {
     assert!(!o.stdout.contains("package data"));
 }
 
+/// The last change time of `path` (also changed by a new security
+/// descriptor), read without following a reparse point.
+fn change_time(path: &Path) -> i64 {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx,
+    };
+    // FILE_READ_ATTRIBUTES; FILE_FLAG_BACKUP_SEMANTICS and
+    // FILE_FLAG_OPEN_REPARSE_POINT.
+    let f = std::fs::OpenOptions::new()
+        .access_mode(0x80)
+        .share_mode(7)
+        .custom_flags(0x0220_0000)
+        .open(path)
+        .unwrap();
+    let mut info = FILE_BASIC_INFO::default();
+    // SAFETY: `f` is an open handle; `info` is a FILE_BASIC_INFO of the
+    // size passed.
+    unsafe {
+        GetFileInformationByHandleEx(
+            windows::Win32::Foundation::HANDLE(f.as_raw_handle()),
+            FileBasicInfo,
+            (&mut info as *mut FILE_BASIC_INFO).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+        .unwrap();
+    }
+    info.ChangeTime
+}
+
+/// Every directory a start checks: the data directory, each guest
+/// directory with its parents, and `tmp`.
+fn checked_dirs(data: &Path, guest: &[String]) -> Vec<PathBuf> {
+    let mut out = vec![data.to_path_buf()];
+    for d in guest.iter().map(String::as_str).chain(["tmp"]) {
+        let mut p = data.to_path_buf();
+        for c in d.split('/') {
+            p.push(c);
+            if !out.contains(&p) {
+                out.push(p.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Whether the container reaches and writes each guest directory, as the
+/// app process's own `create_dir_all` and first files need.
+fn container_writes(pkg: &Pkg, guest: &[String]) -> bool {
+    let probe = guest
+        .iter()
+        .map(|d| format!("echo w>{}\\probe.txt", d.replace('/', "\\")))
+        .collect::<Vec<_>>()
+        .join(" && ");
+    let caps = appcontainer::capabilities_for::<&str>(&[]);
+    let o = run(pkg, &cmd_exe(), &["/d".into(), "/c".into(), probe], &caps);
+    o.code == Some(0)
+        && guest.iter().all(|d| {
+            pkg.data()
+                .join(d.replace('/', "\\"))
+                .join("probe.txt")
+                .is_file()
+        })
+}
+
+#[test]
+fn data_directories_are_checked_and_repaired_before_each_start() {
+    let pkg = Pkg::install("repair");
+    let data = pkg.data();
+    let guest = andruna_sysd::apps::framework_guest_dirs(&pkg.name, false);
+    let user = appcontainer::current_user_sid().unwrap().to_string_sid();
+    let sid = pkg.sb.sid.to_string_sid();
+    let prepare = || appcontainer::prepare_for_start(&pkg.layout, &pkg.sb, &guest).unwrap();
+
+    // A fresh install: the guest directories are created, nothing is
+    // re-secured, and the container can use them.
+    let done = prepare();
+    assert!(done.repaired.is_empty(), "{done:?}");
+    assert!(
+        done.created.contains(&"data/system".to_string()),
+        "{done:?}"
+    );
+    assert!(container_writes(&pkg, &guest));
+    let keep = data.join(r"data\user\0").join(&pkg.name).join("keep.txt");
+    std::fs::write(&keep, b"user file").unwrap();
+
+    // Intact: nothing is created or rewritten, and the check is cheap.
+    let dirs = checked_dirs(&data, &guest);
+    let before: Vec<i64> = dirs.iter().map(|d| change_time(d)).collect();
+    let n = 200;
+    let t = std::time::Instant::now();
+    for _ in 0..n {
+        assert_eq!(prepare(), appcontainer::DirsPrepared::default());
+    }
+    let per = t.elapsed() / n;
+    eprintln!(
+        "check of an intact data directory ({} directories): {per:?} per start",
+        dirs.len()
+    );
+    let after: Vec<i64> = dirs.iter().map(|d| change_time(d)).collect();
+    assert_eq!(before, after, "an intact directory was rewritten");
+
+    // The inner data folder deleted: created again with the package's
+    // access.
+    std::fs::remove_dir_all(data.join("data")).unwrap();
+    std::fs::write(data.join("other.txt"), b"other").unwrap();
+    let done = prepare();
+    assert!(done.repaired.is_empty(), "{done:?}");
+    assert!(
+        done.created.contains(&"data/system".to_string()),
+        "{done:?}"
+    );
+    assert!(container_writes(&pkg, &guest));
+    std::fs::create_dir_all(keep.parent().unwrap()).unwrap();
+    std::fs::write(&keep, b"user file").unwrap();
+
+    // The package SID taken out of the data directory's DACL (`icacls
+    // /remove`): the data directory is re-secured, its contents inherit
+    // again, and no file is lost.
+    appcontainer::set_descriptor(
+        &data,
+        &format!("D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)S:(ML;OICI;NW;;;LW)"),
+    )
+    .unwrap();
+    assert!(!container_writes(&pkg, &guest[..1]));
+    let done = prepare();
+    assert_eq!(done.repaired, vec![".".to_string()], "{done:?}");
+    assert!(container_writes(&pkg, &guest));
+    assert_eq!(std::fs::read(&keep).unwrap(), b"user file");
+    assert_eq!(std::fs::read(data.join("other.txt")).unwrap(), b"other");
+
+    // The SID put back without inheritance (`icacls /grant` without
+    // `(OI)(CI)`): the directories below do not get it, so this is
+    // repaired too.
+    appcontainer::set_descriptor(
+        &data,
+        &format!("D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;;FA;;;{sid})S:(ML;OICI;NW;;;LW)"),
+    )
+    .unwrap();
+    assert!(!container_writes(&pkg, &guest[..1]));
+    assert_eq!(prepare().repaired, vec![".".to_string()]);
+    assert!(container_writes(&pkg, &guest));
+
+    // A directory below with its own protected DACL that leaves the
+    // package out and a medium label (as a restored backup can have): it
+    // gets exactly what it inherits and the low label, and keeps its
+    // files.
+    let system = data.join(r"data\system");
+    std::fs::write(system.join("state.xml"), b"state").unwrap();
+    appcontainer::set_descriptor(
+        &system,
+        &format!("D:P(A;OICI;FA;;;{user})S:(ML;OICI;NW;;;ME)"),
+    )
+    .unwrap();
+    assert!(!container_writes(&pkg, &guest[..1]));
+    let done = prepare();
+    assert_eq!(done.repaired, vec!["data/system".to_string()], "{done:?}");
+    let e = appcontainer::entry_security(&system).unwrap().unwrap();
+    assert!(!e.protected);
+    // Only what the data directory passes down: the user, SYSTEM and the
+    // package, all inherited.
+    let mut granted: Vec<(String, u8)> = e
+        .allowed
+        .iter()
+        .map(|a| (a.sid.to_string_sid(), a.flags & 0x10))
+        .collect();
+    granted.sort();
+    let mut want = vec![
+        (user.clone(), 0x10),
+        ("S-1-5-18".to_string(), 0x10),
+        (sid.clone(), 0x10),
+    ];
+    want.sort();
+    assert_eq!(granted, want);
+    assert!(container_writes(&pkg, &guest));
+    assert_eq!(std::fs::read(system.join("state.xml")).unwrap(), b"state");
+
+    // A junction inside the data is neither followed nor changed.
+    let outside = pkg.root().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    appcontainer::set_descriptor(&outside, &format!("D:P(A;OICI;FA;;;{user})")).unwrap();
+    let misc = data.join(r"data\misc");
+    std::fs::remove_dir_all(&misc).unwrap();
+    let st = std::process::Command::new(cmd_exe())
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(&misc)
+        .arg(&outside)
+        .output()
+        .unwrap();
+    assert!(st.status.success(), "{st:?}");
+    let t0 = change_time(&outside);
+    prepare();
+    assert_eq!(change_time(&outside), t0);
+    let e = appcontainer::entry_security(&outside).unwrap().unwrap();
+    assert!(e.protected);
+    assert!(e.allowed.iter().all(|a| a.sid.to_string_sid() != sid));
+    std::fs::remove_dir(&misc).unwrap();
+}
+
 #[test]
 fn peer_identity_comes_from_the_token() {
     let pkg = Pkg::install("peer");

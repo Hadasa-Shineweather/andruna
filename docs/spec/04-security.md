@@ -54,6 +54,10 @@ user or as administrator.
   consents apply.
 - The app's data directory, its APK directory and the runtime files are the
   only file system locations the container can reach (ACLs set at install).
+  Before each start sysd reads the descriptors of the data directory and
+  of the guest directories in it, and puts back the install-time access
+  where it was changed (a restored backup, `icacls`): never more than
+  that, nothing deleted, reparse points left alone.
   The user keeps access to them: Windows admits an AppContainer process
   only where both the user and the package are granted, so no ACL can
   admit the container and exclude the user's other processes (verified,
