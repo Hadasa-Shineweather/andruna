@@ -327,6 +327,15 @@
   <data name="LibraryNoMatches" xml:space="preserve">
     <value>אף אפליקציה לא מתאימה לחיפוש.</value>
   </data>
+  <data name="LibraryGridView" xml:space="preserve">
+    <value>תצוגת רשת</value>
+  </data>
+  <data name="LibraryListView" xml:space="preserve">
+    <value>תצוגת רשימה</value>
+  </data>
+  <data name="LibraryOpenApp" xml:space="preserve">
+    <value>פתיחת {0}</value>
+  </data>
   <data name="InstallDialogTitle" xml:space="preserve">
     <value>התקנת אפליקציה</value>
   </data>

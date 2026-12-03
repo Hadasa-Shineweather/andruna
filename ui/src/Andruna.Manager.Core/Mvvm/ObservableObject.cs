@@ -56,3 +56,24 @@ public sealed class AsyncCommand(Func<Task> execute) : ICommand
         }
     }
 }
+
+/// <summary>A synchronous command whose <paramref name="canExecute"/> is fixed for its lifetime.</summary>
+public sealed class RelayCommand(Action execute, bool canExecute = true) : ICommand
+{
+    // CanExecute never changes, so there is nobody to tell.
+    public event EventHandler? CanExecuteChanged
+    {
+        add { }
+        remove { }
+    }
+
+    public bool CanExecute(object? parameter) => canExecute;
+
+    public void Execute(object? parameter)
+    {
+        if (canExecute)
+        {
+            execute();
+        }
+    }
+}

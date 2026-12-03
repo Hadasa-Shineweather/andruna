@@ -1,7 +1,9 @@
 using System.IO.Compression;
 using Andruna.Manager.Core.Diagnostics;
 using Andruna.Manager.Core.Events;
+using Andruna.Manager.Core.Localization;
 using Andruna.Manager.Core.Platform;
+using Andruna.Manager.Core.Settings;
 using Andruna.Manager.Core.Sysd;
 using Andruna.Manager.Core.ViewModels;
 
@@ -16,8 +18,16 @@ internal static class TestServices
         startMenu ?? new StartMenu(Path.Combine(Path.GetTempPath(), "andruna-tests-start-" + Guid.NewGuid().ToString("N")), @"C:\Andruna\andruna-launch.exe"),
         "en-US");
 
-    public static PackageInfo Info(string package, string label = "Example", ulong size = 2_500_000) => new(
-        package, label, 7, "1.2", string.Empty, string.Empty, [package + ".Main"], 1_795_000_000_000, size, "Andruna." + package);
+    /// <summary>A library with a recording launcher and a settings file of its own, unless given.</summary>
+    public static LibraryViewModel Library(ServiceConnection service, IStrings strings, string locale = "en-US", IAppLauncher? launcher = null, SettingsStore? settings = null) => new(
+        service,
+        strings,
+        launcher ?? new RecordingLauncher(),
+        settings ?? new SettingsStore(Path.Combine(Path.GetTempPath(), "andruna-tests-none-" + Guid.NewGuid().ToString("N"), "manager.json")),
+        locale);
+
+    public static PackageInfo Info(string package, string label = "Example", ulong size = 2_500_000, bool launcher = true) => new(
+        package, label, 7, "1.2", string.Empty, string.Empty, launcher ? [package + ".Main"] : [], 1_795_000_000_000, size, "Andruna." + package);
 
     /// <summary>A sysd that knows the package manager messages and answers them from these values.</summary>
     public static FakeSysd PackageSysd(IReadOnlyList<PackageInfo> infos, Func<uint, SysdRequest, byte[]?>? more = null) => new((id, req) =>
@@ -635,7 +645,7 @@ public class LibraryProductTests
             TestServices.Info("org.example.zeta", "Alpha Notes", 1_000),
             TestServices.Info("org.example.alpha", "Zeta Maps", 12_345_678),
         ]);
-        var vm = new LibraryViewModel(new ServiceConnection(sysd.Client(), new FakeHost(true)), Strings, "he-IL");
+        var vm = TestServices.Library(new ServiceConnection(sysd.Client(), new FakeHost(true)), Strings, "he-IL");
 
         await vm.RefreshAsync();
 
@@ -650,6 +660,91 @@ public class LibraryProductTests
         vm.SearchText = "nothing";
         Assert.True(vm.ShowNoMatches);
         Assert.False(vm.ShowEmptyState);
+    }
+
+    [Fact]
+    public async Task ListRows_ShowVersionAndSize()
+    {
+        await using var sysd = TestServices.PackageSysd([TestServices.Info("org.example.notes", "Notes", 12_345_678)]);
+        var vm = TestServices.Library(new ServiceConnection(sysd.Client(), new FakeHost(true)), Strings);
+
+        await vm.RefreshAsync();
+
+        Assert.Equal("⁦1.2 (7)⁩  ·  ⁦12.3 MB⁩", Assert.Single(vm.Packages).DetailText.Replace(',', '.'));
+    }
+
+    [Fact]
+    public async Task Open_OnATile_RunsTheAppPagesLauncher_AndShowsItsFailure()
+    {
+        await using var sysd = TestServices.PackageSysd([TestServices.Info("org.example.notes", "Notes"), TestServices.Info("org.example.keyboard", "Keyboard", launcher: false)]);
+        var service = new ServiceConnection(sysd.Client(), new FakeHost(true));
+        var launcher = new RecordingLauncher();
+        var library = TestServices.Library(service, Strings, launcher: launcher);
+        var page = new AppPageViewModel("org.example.notes", service, Strings, TestServices.AppPage(launcher: launcher));
+        await library.RefreshAsync();
+        await page.LoadAsync();
+
+        var notes = library.Packages.Single(p => p.PackageName == "org.example.notes");
+        Assert.True(notes.OpenCommand.CanExecute(null));
+        Assert.Equal("LibraryOpenApp:Notes", notes.OpenName);
+        notes.OpenCommand.Execute(null);
+        page.Open();
+
+        // The same launcher, called the same way by both.
+        Assert.Equal(["org.example.notes", "org.example.notes"], launcher.Opened);
+        Assert.Null(library.Notice);
+
+        // An app without a launcher activity cannot be opened, here or on its page.
+        var keyboard = library.Packages.Single(p => p.PackageName == "org.example.keyboard");
+        Assert.False(keyboard.CanOpen);
+        Assert.False(keyboard.OpenCommand.CanExecute(null));
+        keyboard.OpenCommand.Execute(null);
+        Assert.Equal(2, launcher.Opened.Count);
+        var keyboardPage = new AppPageViewModel("org.example.keyboard", service, Strings, TestServices.AppPage(launcher: launcher));
+        await keyboardPage.LoadAsync();
+        Assert.False(keyboardPage.CanOpen);
+
+        // A failure says what the app page says.
+        var failing = TestServices.Library(service, Strings, launcher: new RecordingLauncher(ok: false));
+        await failing.RefreshAsync();
+        failing.Packages.Single(p => p.PackageName == "org.example.notes").OpenCommand.Execute(null);
+        Assert.Equal(new UserMessage("AppOpenFailedTitle", "AppOpenFailedMessage:Notes|andruna-launch.exe is missing"), failing.Notice);
+        failing.DismissNotice();
+        Assert.False(failing.HasNotice);
+    }
+
+    [Fact]
+    public void View_IsSaved_AndRestoredByTheNextLibrary_KeepingOtherSettings()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "andruna-tests-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new SettingsStore(Path.Combine(dir, "manager.json"));
+            store.Save(new ManagerSettings { Theme = AppTheme.Dark });
+            var service = new ServiceConnection(new SysdClient("andruna-test-absent-" + Guid.NewGuid().ToString("N"), TimeSpan.FromMilliseconds(100)), new FakeHost(false));
+
+            var first = TestServices.Library(service, Strings, settings: store);
+            Assert.True(first.IsGridView);
+            var raised = new List<string?>();
+            first.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
+            first.View = LibraryView.List;
+
+            Assert.True(first.IsListView);
+            Assert.Contains(nameof(LibraryViewModel.IsListView), raised);
+            Assert.Equal(new ManagerSettings { Theme = AppTheme.Dark, LibraryView = LibraryView.List }, store.Load());
+            Assert.Contains("\"library_view\": \"list\"", File.ReadAllText(store.Path));
+
+            var next = TestServices.Library(service, Strings, settings: store);
+            Assert.Equal(LibraryView.List, next.View);
+            Assert.False(next.IsGridView);
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
     }
 
     [Theory]

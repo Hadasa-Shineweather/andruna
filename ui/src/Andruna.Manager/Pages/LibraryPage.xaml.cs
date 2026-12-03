@@ -1,4 +1,5 @@
 using Andruna.Manager.Core.Platform;
+using Andruna.Manager.Core.Settings;
 using Andruna.Manager.Core.ViewModels;
 using Andruna.Manager.Localization;
 using Microsoft.UI.Xaml;
@@ -15,7 +16,7 @@ public sealed partial class LibraryPage : Page
 {
     public LibraryPage()
     {
-        Vm = new LibraryViewModel(App.Service, Loc.Strings, App.Language);
+        Vm = new LibraryViewModel(App.Service, Loc.Strings, App.Launcher, App.SettingsStore, App.Language);
         InitializeComponent();
         NavigationCacheMode = NavigationCacheMode.Required;
     }
@@ -78,6 +79,21 @@ public sealed partial class LibraryPage : Page
             App.MainWindow?.ShowInstall(files);
         }
     }
+
+    private void OnGridViewClick(object sender, RoutedEventArgs e) => ShowView(LibraryView.Grid);
+
+    private void OnListViewClick(object sender, RoutedEventArgs e) => ShowView(LibraryView.List);
+
+    // A toggle button flips itself on click; the view model decides, so a
+    // click on the view already shown leaves it checked.
+    private void ShowView(LibraryView view)
+    {
+        Vm.View = view;
+        GridViewToggle.IsChecked = Vm.IsGridView;
+        ListViewToggle.IsChecked = Vm.IsListView;
+    }
+
+    private void OnNoticeClosed(InfoBar sender, InfoBarClosedEventArgs args) => Vm.DismissNotice();
 
     private void OnPackageClick(object sender, ItemClickEventArgs e)
     {
