@@ -52,6 +52,12 @@ target_link_libraries(nativehelper_so PRIVATE log_so)
 
 art_so(sigchain_so libsigchain.so libsigchain_static art_async_safe)
 target_link_libraries(sigchain_so PRIVATE unwindstack_so base_so log_so)
+# DF_1_GLOBAL (-z global), as Android links it: libsigchain joins the global
+# group, so an app library in a class loader namespace (and the arm64
+# translator's guest sigaction) finds its sigaction before libc's, and
+# ART's fault handler sees implicit null and stack checks before a crash
+# reporter's handler does.
+target_link_options(sigchain_so PRIVATE -Wl,-z,global)
 
 # libart.so: the runtime with the optimizing compiler, libartbase,
 # libdexfile, libprofile and the smaller libraries folded in.

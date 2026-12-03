@@ -18,4 +18,10 @@ final class Native {
 
     /** libnativedep.so's value: found by name (Java_..._depValue). */
     static native int depValue();
+
+    /**
+     * Installs a SIGSEGV handler that ends the process with 191, as a crash
+     * reporter does: sigaction's result. Registered.
+     */
+    static native int installSegvHandler();
 }

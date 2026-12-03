@@ -267,6 +267,11 @@ fn run_case(
         "native-app: wake lock released",
         "native-app: wifi lock held true",
         "native-app: wifi lock released true",
+        // A crash reporter's SIGSEGV handler (sigaction from the app's
+        // library) comes after ART's fault handler: the implicit null
+        // check stays a NullPointerException.
+        "native-app: segv handler installed 0",
+        "native-app: null check threw NullPointerException",
         "native-app: checks done",
         "native-activity: asset hello from the assets (22 bytes)",
         "native-activity: onStart",
