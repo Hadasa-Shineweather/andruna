@@ -67,6 +67,15 @@ final class PlatformPackage {
         pi.applicationInfo = applicationInfo();
         pi.firstInstallTime = 0;
         pi.lastUpdateTime = 0;
+        sign(pi, flags);
+        return pi;
+    }
+
+    /**
+     * The platform's signature in {@code pi}, as {@code flags} ask for it
+     * (also the system's built-in WebView provider's, {@link WebViewPackage}).
+     */
+    static void sign(PackageInfo pi, int flags) {
         Signature sig = signature();
         if ((flags & PackageManager.GET_SIGNATURES) != 0) {
             pi.signatures = new Signature[] {sig};
@@ -75,6 +84,5 @@ final class PlatformPackage {
             pi.signingInfo = new SigningInfo(new SigningDetails(new Signature[] {sig},
                     SigningDetails.SignatureSchemeVersion.SIGNING_BLOCK_V3, null, null));
         }
-        return pi;
     }
 }
