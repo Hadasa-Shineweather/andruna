@@ -1,3 +1,4 @@
+using Andruna.Manager.Core.Diagnostics;
 using Andruna.Manager.Core.Platform;
 using Andruna.Manager.Core.Settings;
 using Andruna.Manager.Localization;
@@ -166,6 +167,15 @@ public sealed partial class MainWindow : Window
             case "diagnostics":
                 Navigate(typeof(DiagnosticsPage), null);
                 break;
+        }
+    }
+
+    private async void OnNavItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
+    {
+        if (args.InvokedItemContainer == StarItem)
+        {
+            // Only the browser is opened; Andruna itself connects to nothing.
+            await Windows.System.Launcher.LaunchUriAsync(new Uri(IssueLink.RepositoryUrl));
         }
     }
 

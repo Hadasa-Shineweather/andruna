@@ -117,6 +117,34 @@ public class IssueReportTests
         Assert.True(url.AbsoluteUri.Length <= IssueLink.MaxUrlLength);
     }
 
+    [Fact]
+    public void ProblemIssue_AsksForTheZipFirst_EvenWhenTheLinkIsAtItsLimit()
+    {
+        var log = string.Join("\n", Enumerable.Range(0, 2000).Select(i => $"ts={i} level=error event=x detail=\"{new string('y', 40)}\""));
+        var c = new IssueContext(IssueKind.Bug, "0.1.0", "10.0", "X64", "org.a", "crash", log);
+
+        var (url, body) = IssueLink.Build(c);
+
+        Assert.True(url.AbsoluteUri.Length <= IssueLink.MaxUrlLength);
+        Assert.StartsWith("### Problem report", body, StringComparison.Ordinal);
+        Assert.Contains(IssueLink.ZipInstruction, Query(url)["body"], StringComparison.Ordinal);
+        Assert.Contains("drag the problem report (the .zip file", IssueLink.ZipInstruction, StringComparison.Ordinal);
+
+        // A feature request has no report to attach.
+        var (_, feature) = IssueLink.Build(new IssueContext(IssueKind.Feature, "0.1.0", "10.0", "X64"));
+        Assert.DoesNotContain(IssueLink.ZipInstruction, feature, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void StarOnGitHub_OpensTheRepository_AndIssuesAreUnderIt()
+    {
+        var repo = new Uri(IssueLink.RepositoryUrl);
+        Assert.Equal("https", repo.Scheme);
+        Assert.Equal("github.com", repo.Host);
+        Assert.Equal("/abaye123/andruna", repo.AbsolutePath);
+        Assert.Equal(IssueLink.RepositoryUrl + "/issues/new", IssueLink.NewIssueUrl);
+    }
+
     private static Dictionary<string, string> Query(Uri url) =>
         url.Query.TrimStart('?').Split('&')
             .Select(p => p.Split('=', 2))

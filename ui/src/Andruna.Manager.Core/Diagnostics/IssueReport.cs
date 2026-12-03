@@ -137,13 +137,22 @@ public sealed record IssueContext(
 /// </summary>
 public static class IssueLink
 {
-    public const string NewIssueUrl = "https://github.com/abaye123/andruna/issues/new";
+    /// <summary>The project's repository, opened in the browser by "Star us on GitHub".</summary>
+    public const string RepositoryUrl = "https://github.com/abaye123/andruna";
+
+    public const string NewIssueUrl = RepositoryUrl + "/issues/new";
 
     /// <summary>
     /// The longest link opened. Browsers take longer ones, but GitHub
     /// refuses very long query strings; 8000 characters is safe.
     /// </summary>
     public const int MaxUrlLength = 8000;
+
+    /// <summary>
+    /// What a problem's issue asks for first: the browser cannot attach the
+    /// .zip, so the user drags it in. English, as the issues are public.
+    /// </summary>
+    public const string ZipInstruction = "Please drag the problem report (the .zip file that Andruna just showed in File Explorer) into this box before you submit. It has the full logs we need.";
 
     public static string Label(IssueKind kind) => kind == IssueKind.Bug ? "bug" : "enhancement";
 
@@ -166,10 +175,11 @@ public static class IssueLink
         }
         else
         {
+            // First, so the link's length limit never cuts it (only the log excerpt is shortened).
+            b.AppendLine("### Problem report").AppendLine().AppendLine(ZipInstruction).AppendLine();
             b.AppendLine("### What happened").AppendLine().AppendLine().AppendLine();
             b.AppendLine("### Steps to reproduce").AppendLine().AppendLine("1. ").AppendLine();
             b.AppendLine("### What you expected").AppendLine().AppendLine().AppendLine();
-            b.AppendLine("Please attach the problem report (.zip) that Andruna saved for you.").AppendLine();
         }
 
         b.AppendLine("### Environment").AppendLine();

@@ -24,6 +24,9 @@
   <data name="NavSettings" xml:space="preserve">
     <value>הגדרות</value>
   </data>
+  <data name="NavStarOnGitHub" xml:space="preserve">
+    <value>תנו לנו כוכב ב-GitHub</value>
+  </data>
   <data name="LibraryTitle" xml:space="preserve">
     <value>ספרייה</value>
   </data>
@@ -622,7 +625,9 @@
     <value>הצעת תכונה</value>
   </data>
   <data name="ReportPreviewBugIntro" xml:space="preserve">
-    <value>Andruna תשמור דוח בעיה (‎.zip) במחשב הזה ותציג אותו בסייר הקבצים, ואז תפתח בדפדפן דיווח חדש ב-GitHub עם הטקסט שלמטה. שום דבר לא נשלח עד שאתם שולחים את הדיווח בעצמכם; צרפו אליו את הדוח אם אתם רוצים לשתף אותו.</value>
+    <value>Andruna תשמור דוח בעיה (‎.zip) במחשב הזה ותציג אותו בסייר הקבצים, ואז תפתח בדפדפן דיווח חדש ב-GitHub עם הטקסט שלמטה. שום דבר לא נשלח עד שאתם שולחים את הדיווח בעצמכם.
+
+Andruna לא מצרפת את הקובץ בעצמה: אחרי שהדף ב-GitHub נפתח, גררו את קובץ ה-zip שבסייר הקבצים לתיבת הטקסט ושלחו.</value>
   </data>
   <data name="ReportPreviewFeatureIntro" xml:space="preserve">
     <value>Andruna תפתח בדפדפן דיווח חדש ב-GitHub עם הטקסט שלמטה. שום דבר לא נשלח עד שאתם שולחים אותו בעצמכם.</value>
