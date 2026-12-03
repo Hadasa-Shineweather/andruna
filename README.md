@@ -1,29 +1,70 @@
 # Andruna
 
-Andruna runs Android applications on Windows 11 as ordinary Windows programs:
-no emulator, no virtual machine, no Android image to boot.
+**Android apps on Windows 11, as ordinary Windows programs.** No emulator, no
+virtual machine, no Android image to boot.
+
+[Download](https://github.com/abaye123/andruna/releases/latest) |
+[Website](https://abaye123.github.io/andruna/) |
+[User guide](docs/user/en/README.md) |
+[מדריך בעברית](docs/user/he/README.md) |
+[What works](docs/user/en/status.md) |
+[Report a problem](https://github.com/abaye123/andruna/issues)
 
 Each app runs in its own Windows process, with its own window, Start menu
-entry, taskbar icon and Windows notifications. Inside that process run
-Android's own runtime (ART) and framework, built from the Android Open Source
-Project. Everything between them and Windows is Andruna's own code, written in
-Rust.
+entry, taskbar icon and Windows notifications, isolated in its own
+AppContainer. Inside that process run Android's own runtime (ART) and
+framework, built from the Android Open Source Project. Everything between them
+and Windows is Andruna's own code, written in Rust.
 
-> **Status: first public alpha in preparation (0.1.0-alpha.1).** Android
-> apps install and open in their own windows on Windows 11 x64 and ARM64,
-> each in its own AppContainer, with sound, the microphone (after you
-> allow it), web pages through WebView2 and native code (64-bit ARM code
-> translated on x64 PCs). There are no Google services, camera, location
-> or Bluetooth yet. See
-> [what works and what does not yet](docs/user/en/status.md) and the
-> [release checklist](docs/release/preview-checklist.md).
+> **Status: first public alpha, 0.1.0-alpha.1 (2026-12-03).** Expect
+> problems, and please report them. See
+> [what works and what does not yet](docs/user/en/status.md).
 
-## Using Andruna
+## Download
 
-The user guide is in [English](docs/user/en/README.md) and
-[Hebrew](docs/user/he/README.md) (עברית): system requirements, installing
-and uninstalling, installing apps, the Andruna app, permissions and
-isolation, where data lives, reporting a problem, privacy.
+| File | For |
+| --- | --- |
+| [`Andruna-0.1.0-alpha.1-setup-arm64-x64.exe`](https://github.com/abaye123/andruna/releases/download/v0.1.0-alpha.1/Andruna-0.1.0-alpha.1-setup-arm64-x64.exe) (264 MiB) | Windows 11, x64 and ARM64, one installer |
+
+SHA-256: `427F2B8F1CE2E6BC172F5C59DBF1AEDB3415CFDD66E609D460B2BB477EA1D7DF`
+
+The installer is per user and needs no administrator rights. It is signed
+with the project's own certificate, which Windows does not recognize, so
+SmartScreen may warn: compare the SHA-256 first.
+
+```powershell
+(Get-FileHash .\Andruna-0.1.0-alpha.1-setup-arm64-x64.exe).Hash
+```
+
+Requirements: Windows 11 (build 22000 or later), x64 or ARM64, at least 8 GB
+of RAM (16 GB for several apps), Direct3D 11 graphics, about 725 MB of disk.
+Details: [system requirements](docs/user/en/requirements.md).
+
+## What works in the alpha
+
+- **Apps in windows.** Resize, snap and maximize; phone, tablet or large
+  window sizes per app; dialogs, menus, `SurfaceView` and `TextureView`.
+- **Input.** Mouse, touch, keyboard and text, including Hebrew.
+- **Sound and media.** Android's audio APIs play through Windows, with a
+  volume mixer entry per app; `MediaPlayer` and `MediaCodec` decode audio and
+  video with the decoders in Windows; media keys work.
+- **Microphone, camera, location and Bluetooth**, each after you allow it.
+  The camera works through Android's older camera API (Camera2 not yet).
+- **Web pages inside apps.** Android's WebView through Microsoft Edge
+  WebView2.
+- **Native code.** Apps' native libraries load and run; on x64 PCs, apps
+  with 64-bit ARM code only run through Andruna's translator.
+- **Installing apps.** `.apk`, `.apks`, `.xapk` and `.apkm`, from the
+  Andruna app, by drag and drop or from File Explorer, with signature
+  verification and ahead-of-time compilation.
+- **Privacy.** No telemetry. Andruna makes no network connections of its own.
+
+In our tests on x64, all 49 open-source F-Droid apps without native code and
+all 11 with native code that we tried open and keep running.
+
+**Not yet:** Google services, sensors, Camera2, Vulkan, automatic updates.
+The full list is in [status](docs/user/en/status.md) and the
+[release notes](docs/release/RELEASE_NOTES-0.1.0-alpha.1.md).
 
 ## Goals
 
@@ -36,10 +77,19 @@ isolation, where data lives, reporting a problem, privacy.
 - **Honest.** Applications get the operation they asked for, and never a
   result that did not happen.
 
+## Reporting problems
+
+In the Andruna app, open **Diagnostics** and choose **Report a problem**. It
+shows you what will be shared, removes your user name, PC name, email
+addresses and profile paths from the report, and opens a pre-filled issue on
+GitHub. Andruna itself sends nothing. See
+[reporting problems](docs/user/en/reporting-problems.md).
+
 ## Documentation
 
 | Document | Contents |
 | --- | --- |
+| [User guide](docs/user/en/README.md) ([עברית](docs/user/he/README.md)) | Installing, apps, permissions, data, privacy |
 | [Overview](docs/spec/00-overview.md) | Vision, goals, non-goals, decisions |
 | [Product](docs/spec/01-product.md) | Users, requirements, user flows |
 | [Architecture](docs/spec/02-architecture.md) | Process model, layers, data on disk |
@@ -50,18 +100,22 @@ isolation, where data lives, reporting a problem, privacy.
 | [Google services](docs/spec/07-google-services.md) | The three tiers |
 | [Build, test and CI](docs/spec/08-build-test-ci.md) | Toolchain, test layers, CI |
 | [Roadmap](docs/plan/roadmap.md) | Phases and exit criteria |
-| [Release checklist](docs/release/preview-checklist.md) | What must be true before the first public release, with evidence |
-| [Spikes](docs/plan/spikes.md) | Prototypes that settle the hard questions first |
+| [Release checklist](docs/release/preview-checklist.md) | What must be true before a release, with evidence |
 | [Decisions](docs/decisions/) | Architecture decision records |
 | [Open questions](docs/open-questions.md) | What is still undecided |
+
+## Contributing
+
+Read [AGENTS.md](AGENTS.md) (rules for every contributor) and
+[Build, test and CI](docs/spec/08-build-test-ci.md). Contributions are
+accepted under the [Contributor License Agreement](CLA.md).
 
 ## License
 
 Andruna is licensed under the GNU Affero General Public License, version 3
 only (AGPL-3.0-only), with an additional permission for the Windows App SDK.
 See [LICENSING.md](LICENSING.md) and
-[ADR 0018](docs/decisions/0018-project-license-agpl.md). Contributions are
-accepted under the [Contributor License Agreement](CLA.md). Third-party
+[ADR 0018](docs/decisions/0018-project-license-agpl.md). Third-party
 dependencies stay permissively licensed
 ([ADR 0006](docs/decisions/0006-open-source-permissive-dependencies.md)).
 

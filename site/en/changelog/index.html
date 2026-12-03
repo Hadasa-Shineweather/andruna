@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-mjILPSAcjyDDGIbfEPKkjAm31fKqwQ6NyETAKRNQ/14='; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>Changelog: Andruna</title>
+<meta name="description" content="What changed in each version of Andruna, newest first.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b57d0'/%3E%3Cpath d='M9.5 24 16 8l6.5 16M12 18.5h8' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="alternate" hreflang="he" href="../../changelog/">
+<link rel="alternate" hreflang="en" href="./">
+<link rel="stylesheet" href="../../assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("andruna-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}})();</script>
+<script src="../../assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../" aria-label="Andruna, home">
+      <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect class="mark-bg" width="32" height="32" rx="8"/><path class="mark-fg" d="M9.5 24 16 8l6.5 16M12 18.5h8" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>Andruna</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../">Home</a></li>
+        <li><a href="../download/">Download</a></li>
+        <li><a href="./" aria-current="page">Changelog</a></li>
+      </ul>
+    </nav>
+    <div class="tools">
+      <a class="lang-switch" href="../../changelog/" hreflang="he" lang="he">עברית</a>
+      <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Dark mode" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+  <div class="wrap">
+    <h1>Changelog</h1>
+    <p class="lead">What changed in each version of Andruna, newest first. The current version is on the <a href="../download/">download page</a>.</p>
+<!-- changelog:start -->
+<article class="release">
+<h2 id="v0-1-0-alpha-1"><a href="#v0-1-0-alpha-1">Andruna 0.1.0-alpha.1: release notes</a></h2>
+<p>Released on 2026-12-03. Contents are from main at <code>9909fbd</code>; the installer numbers are from the signed release candidate built from that commit (see the <a href="https://github.com/abaye123/andruna/blob/main/docs/release/preview-checklist.md">checklist</a>).</p>
+<p>The first public alpha of Andruna, which runs Android apps on Windows 11 as ordinary Windows programs: each app in its own window and in its own isolated container, with no emulator and no virtual machine.</p>
+<p><strong>What to expect.</strong> Many Android apps open and work, with sound, web pages inside the app and native code. In our tests, all 49 open-source apps from F-Droid without native code that we tried, and all 11 with native code, open and keep running. Apps can use your PC's location and Bluetooth, and apps that use Android's older camera interface the PC's camera, after you allow it. Apps that need Google services or sensors do not work yet. This is an alpha: expect problems, and please report them (Diagnostics, <strong>Report a problem</strong>).</p>
+<h3>What is in this version</h3>
+<ul>
+  <li><strong>Android apps in windows.</strong> Apps open from the Start menu or Andruna's library in their own window. Windows can be resized, snapped and maximized; apps that support it adapt, others keep their layout. New windows open in a phone portrait size by default; you can pick phone, tablet or large sizes for all apps or per app, and Andruna remembers where you left each app's window. Dialogs, menus, <code>SurfaceView</code>, <code>GLSurfaceView</code> and <code>TextureView</code> content work inside the window.</li>
+  <li><strong>Input.</strong> Mouse, touch, keyboard and text, including Hebrew with the Windows keyboard layout.</li>
+  <li><strong>Sound and media.</strong> Android's audio APIs (AudioTrack, AAudio, OpenSL ES, SoundPool, ToneGenerator) play through Windows, each app with its own entry in the volume mixer. <code>MediaPlayer</code>, <code>MediaCodec</code> and <code>MediaExtractor</code> decode audio and video with the decoders Windows has (H.264 and the common sound formats; others, such as HEVC, when their Windows extension is installed), from files and from the internet; video plays in the app's window. Media apps pause or lower their sound for each other as on a phone, and a playing app shows in Windows' media controls, which the media keys control.</li>
+  <li><strong>Microphone, with your permission.</strong> The first time an app asks to record, Andruna asks you with an Android-style dialog ("While using the app", "Only this time", "Don't allow"). Andruna's service opens the microphone for the app; recording what other programs play is never offered.</li>
+  <li><strong>Camera, with your permission.</strong> Apps that use Android's older camera interface (<code>android.hardware.Camera</code>) see the PC's cameras, front and back, after you allow the camera, and take pictures and previews. Pictures an app saves to the shared Pictures or DCIM folders through Android's media store are kept in that app's shared storage. The newer interface (Camera2) shows no camera yet.</li>
+  <li><strong>Location and Bluetooth, with your permission.</strong> Apps get your PC's position from Windows' location service, precise or approximate as you allow; when Windows has none, you can choose a location by hand from an offline list of cities or on a map. Apps see your paired Bluetooth devices, scan for Bluetooth Low Energy devices and talk to them after you allow "nearby devices".</li>
+  <li><strong>Web pages inside apps.</strong> Android's WebView renders through Microsoft Edge WebView2: scripts and their bridges to the app, navigation, cookies, typing (also Hebrew), file choosing, downloads.</li>
+  <li><strong>Native code.</strong> Apps' native libraries load and run, with JNI and NativeActivity. On x64 PCs, apps with native code only for 64-bit ARM run through Andruna's translation (several times slower than native code in compute-heavy work, no noticeable difference at start); on ARM64 PCs that code runs directly.</li>
+  <li><strong>Android services apps use.</strong> Notifications (as Windows notifications) and toasts, alarms and scheduled work while Andruna runs, internet access for apps with the Internet permission (HTTPS with the certificates Windows trusts, including ones you or your organization added, and the proxy set in Windows, also a local proxy or automatic configuration), the PC's network traffic totals (<code>TrafficStats</code>), the Wi-Fi state of your PC (not the network's name), wake locks that keep Windows awake, the Windows clipboard, the Windows file dialog for picking files, shared storage of each app's own (all files access only after you allow it), and Android's key store protected by your PC's TPM.</li>
+  <li><strong>Installer.</strong> Per user, no administrator rights, Windows 11 x64 and ARM64 in one file. It prepares Android's runtime and framework for your PC at install time and registers <code>.apk</code>, <code>.apks</code>, <code>.xapk</code> and <code>.apkm</code> files (also zips of splits; encrypted bundles are refused). The uninstaller asks whether to keep your apps and their data.</li>
+  <li><strong>Installing Android apps.</strong> From the library, by drag and drop or from File Explorer. Signature check (schemes v1, v2, v3, v3.1, key rotation; RSA, EC and DSA keys), split selection for processor, language and screen density, an install dialog with icon, name, version, developer certificate and permissions, and compilation for your PC at install.</li>
+  <li><strong>Windows integration.</strong> Each app gets a Start menu entry with its own icon and an entry in Windows "Installed apps".</li>
+  <li><strong>Isolation.</strong> Every app process runs in its own Windows AppContainer, with access only to its own data folder. An app reaches the network only if it has Android's Internet permission, and never reaches other programs on your PC through it.</li>
+  <li><strong>The Andruna app.</strong> Library, app page (window size, clear cache and clear data, which also removes the app's notifications, alarms, scheduled work and shortcuts), Diagnostics (crashes, missing functions, logs, how app keys are protected) and Settings, in English and Hebrew (right to left), light and dark.</li>
+  <li><strong>Reporting problems.</strong> <strong>Report a problem</strong> and <strong>Suggest a feature</strong> (Diagnostics, and the crash dialog) show you what will be shared, save a problem report with your user name, PC name, e-mail addresses and profile folders replaced, and open a prefilled GitHub issue in your browser. Nothing is sent by Andruna itself.</li>
+  <li><strong>Apps with their own crash reporter.</strong> Apps that install a crash handler (Crashlytics and the like) no longer crash where Android's runtime handles a fault itself.</li>
+  <li><strong>Android's public API.</strong> Every public class of the Android SDK is on the device, except 197 left out on purpose and documented: the ad services, SDK sandbox and on-device personalization modules and the <code>android.net.http</code> network engine. Apps that use the old Apache HTTP client get <code>org.apache.http.legacy</code>. PDF rendering (<code>PdfRenderer</code>) and RTP audio streams fail honestly, with the error an app gets on a device without them.</li>
+  <li><strong>System services apps ask for.</strong> 17 of the 18 system services apps commonly look up answer as a PC would: the night mode follows Windows' app theme, the languages are Windows', the battery is the PC's, and there is no vibrator, telephony, print service or remote media route. <code>media_metrics</code> is not there yet.</li>
+  <li><strong>App memory.</strong> Apps get a 192 MB managed heap (256 MB with <code>largeHeap</code>), the values of a current phone's configuration.</li>
+  <li><strong>Background use.</strong> Andruna's service starts with the first app and stops by itself 45 seconds after the last app and the Andruna app were closed.</li>
+  <li><strong>Privacy.</strong> No telemetry, and no network connections of Andruna's own, except the map you may open to choose a location by hand (its pictures come from OpenStreetMap).</li>
+</ul>
+<h3>Apps we tested</h3>
+<p>On x64:</p>
+<ul>
+  <li><strong>Without native code, 49 apps:</strong> all install, open their window and keep running while text is typed. Used end to end: Editor, Notally, Notes, Simple Counter, Todo List, Clock, AnDraw, Currency, FOSDEM Companion and Diary (in its web view), among others.</li>
+  <li><strong>With native code for x64, 5 apps:</strong> all five open and keep running (RetroArch and GLXY run their native code).</li>
+  <li><strong>With native code only for 64-bit ARM, 6 apps:</strong> all six open and keep running through the translation (Compose, Flutter and Python apps among them, and TIC-80 with OpenGL ES 1).</li>
+  <li><strong>Two more apps:</strong> DirGo (a map app) and Mailtice open their window and keep running.</li>
+</ul>
+<p>Our tests do not go through every screen of these apps.</p>
+<h3>What does not work yet</h3>
+<ul>
+  <li>No Google services.</li>
+  <li>No sensors: apps see a device without them. The camera works only through Android's older camera interface; Camera2 shows no camera.</li>
+  <li>Bluetooth: no classic connections (sockets), pairing from an app or advertising. Location: no "Allow all the time", no address lookup or geofences.</li>
+  <li>Permissions other than the microphone, the camera, location, nearby devices and all files access are granted at install; revoking permissions in the Andruna app is not there yet.</li>
+  <li>Native code that needs Vulkan, or the NDK's media, camera or neural network libraries, does not load.</li>
+  <li>No PDF rendering inside apps (<code>PdfRenderer</code>), no RTP audio streams, no <code>media_metrics</code> service.</li>
+  <li>Alarms do not wake a sleeping PC and are lost when Andruna's service stops (45 seconds after the last app, or at sign-out).</li>
+  <li>No automatic updates. Install a newer version over this one.</li>
+</ul>
+<p>The full list: <a href="https://github.com/abaye123/andruna/blob/main/docs/user/en/status.md">What works and what does not yet</a>.</p>
+<h3>Tested on</h3>
+<ul>
+  <li>x64: a development PC (Intel Core Ultra 7 258V, Windows 11 Pro build 26300) and CI (<code>windows-latest</code>).</li>
+  <li>ARM64: smoke-tested only, in CI (<code>windows-11-arm</code>): the installer installs, test apps are compiled and an activity starts. Not tested on a physical ARM64 PC; the app tests above ran on x64 only.</li>
+</ul>
+<p>Release candidate (signed, built from main <code>9909fbd</code>; x64 numbers from this PC, a loaded laptop): installer 263.8 MiB (277 MB); preparing Android's runtime and framework at install 12.1 s (boot image 2.5 s, framework extension 7.8 s); installed size 691.4 MiB (725 MB) on x64, ARM64 not measured. Installing an F-Droid app with compilation took 0.4 to 2.6 s. From the candidate's files with a private data folder: all 49 apps without native code reached their first frame and kept running for 10 s (the first app, with Android's services starting, in 4.3 s; the others in 0.9 s at the median), 17 of the 20 apps with a test script were used end to end, all 11 apps with native code opened, and a test app took pictures with the PC's back and front cameras and saved one through the media store. Installed over the previous candidate, the apps installed with it opened again.</p>
+<p>Memory (x64, apps in their windows): Andruna's service with Android's system services about 180 MB of private memory, each app with its window about 250 MB more (Notally, 2048, Editor); each app process commits about 310 to 320 MB. We suggest 8 GB of RAM at least and 16 GB for several apps. See <a href="https://github.com/abaye123/andruna/blob/main/docs/user/en/requirements.md">System requirements</a>.</p>
+<h3>Known issues</h3>
+<ul>
+  <li>The first app after Android's services start takes several seconds to open; later apps open in one to two seconds. After the service stopped (45 seconds after the last app), the next app is a first app again.</li>
+  <li>A few of the tested apps end at start or do nothing on some actions.</li>
+  <li>Installing Andruna can take up to a minute when an antivirus scans the new files.</li>
+  <li>After uninstalling Andruna with "keep apps" and installing it again, the apps' Start menu entries are not recreated.</li>
+  <li>APK signature scheme v4 is not supported.</li>
+  <li>The install dialog shows no progress bar.</li>
+  <li>No PDF rendering inside apps: <code>PdfRenderer</code> reports "PDF rendering is not available yet".</li>
+  <li>No <code>media_metrics</code> service: media libraries that ask for it see none and carry on without metrics.</li>
+</ul>
+<h3>Documentation</h3>
+<p>User guide in <a href="https://github.com/abaye123/andruna/blob/main/docs/user/en/README.md">English</a> and <a href="https://github.com/abaye123/andruna/blob/main/docs/user/he/README.md">Hebrew</a>.</p>
+<h3>License</h3>
+<p>GNU Affero General Public License, version 3 only, with an additional permission for the Windows App SDK (<a href="https://github.com/abaye123/andruna/blob/main/LICENSING.md">LICENSING.md</a>). Third-party components are listed in the app under Settings, About, Third-party notices.</p>
+</article>
+<!-- changelog:end -->
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Andruna is free software under <span class="ltr">AGPL-3.0-only</span>, with an additional permission for the Windows App SDK (<a href="https://github.com/abaye123/andruna/blob/main/LICENSING.md">LICENSING.md</a>). <a href="https://github.com/abaye123/andruna">Source code on GitHub</a>.</p>
+    <p>Android is a trademark of Google LLC. Andruna is not affiliated with Google or Microsoft. This site has no cookies, no analytics and no tracking.</p>
+  </div>
+</footer>
+</body>
+</html>
