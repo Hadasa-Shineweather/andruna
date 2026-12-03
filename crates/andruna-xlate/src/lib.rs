@@ -135,6 +135,16 @@ pub fn set_thread_pointer_fn(f: fn() -> u64) {
     let _ = f;
 }
 
+/// The loader's description of a host code address (module+offset and
+/// symbol), used by the `ANDRUNA_TRACE` signal lines. It must not block:
+/// it may run in a signal handler.
+pub fn set_host_describe_fn(f: fn(u64) -> Option<String>) {
+    #[cfg(xlate_jit)]
+    registry::set_host_describe_fn(f);
+    #[cfg(not(xlate_jit))]
+    let _ = f;
+}
+
 /// Registers a loaded guest library: its executable ranges (which become
 /// guest code) and its build id (the cache key). Returns the entry points
 /// known from earlier runs.

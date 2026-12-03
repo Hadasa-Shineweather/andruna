@@ -439,7 +439,9 @@ fn trace_relay(sig: i32, si: &[u8; 128], rip: u64, guest_pc: u64, a: &SigAction)
 fn relay_line(sig: i32, si: &[u8; 128], rip: u64, guest_pc: u64, handler: u64) -> String {
     let code = i32::from_ne_bytes([si[8], si[9], si[10], si[11]]);
     let rip_is = if registry::in_jit_code(rip) {
-        "translated code".to_string()
+        "(translated code)".to_string()
+    } else if let Some(d) = registry::host_describe(rip).or_else(|| windows_module(rip)) {
+        format!("({d})")
     } else {
         describe(rip)
     };
@@ -449,6 +451,33 @@ fn relay_line(sig: i32, si: &[u8; 128], rip: u64, guest_pc: u64, handler: u64) -
         describe(guest_pc),
         describe(handler)
     )
+}
+
+/// `module.dll+offset` of a Windows module's code address (the host
+/// executable, a system DLL), or None.
+fn windows_module(addr: u64) -> Option<String> {
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleFileNameW, GetModuleHandleExW,
+    };
+    let mut m = HMODULE::default();
+    // SAFETY: FROM_ADDRESS takes the address as the name argument, and
+    // UNCHANGED_REFCOUNT leaves nothing to release.
+    unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            windows::core::PCWSTR(addr as *const u16),
+            &mut m,
+        )
+    }
+    .ok()?;
+    let mut buf = [0u16; 260];
+    // SAFETY: `m` is a loaded module; the buffer's length is passed.
+    let n = unsafe { GetModuleFileNameW(Some(m), &mut buf) } as usize;
+    let path = String::from_utf16_lossy(&buf[..n]);
+    let name = path.rsplit('\\').next().unwrap_or(&path).to_string();
+    Some(format!("{name}+{:#x}", addr - m.0 as u64))
 }
 
 fn describe(addr: u64) -> String {

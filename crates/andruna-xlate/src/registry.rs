@@ -236,6 +236,18 @@ pub fn host_symbol(name: &str) -> Option<u64> {
         .map(|e| e.1)
 }
 
+static HOST_DESCRIBE: OnceLock<fn(u64) -> Option<String>> = OnceLock::new();
+
+/// The loader's description of a host (x64) code address for traces:
+/// the module and offset, with the symbol when known.
+pub fn set_host_describe_fn(f: fn(u64) -> Option<String>) {
+    let _ = HOST_DESCRIBE.set(f);
+}
+
+pub fn host_describe(addr: u64) -> Option<String> {
+    HOST_DESCRIBE.get().and_then(|f| f(addr))
+}
+
 static THREAD_POINTER: OnceLock<fn() -> u64> = OnceLock::new();
 
 pub fn set_thread_pointer_fn(f: fn() -> u64) {

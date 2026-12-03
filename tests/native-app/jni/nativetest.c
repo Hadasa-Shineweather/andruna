@@ -4,8 +4,10 @@
 #include <android/log.h>
 #include <dlfcn.h>
 #include <jni.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 int nativedep_value(void);
 
@@ -53,11 +55,34 @@ JNIEXPORT jint JNICALL Java_org_andruna_nativeapp_Native_depValue(JNIEnv* env, j
   return nativedep_value();
 }
 
+// A crash reporter's SIGSEGV handler (as Crashpad's): it ends the process
+// with 191. ART's fault handler must still see the faults of its implicit
+// null checks first (libsigchain, which is in front of libc for every
+// library of the process), so a NullPointerException stays one.
+static void on_segv(int sig, siginfo_t* info, void* uc) {
+  (void)sig;
+  (void)info;
+  (void)uc;
+  __android_log_print(ANDROID_LOG_WARN, "NativeApp", "native-app: segv handler called");
+  _exit(191);
+}
+
+static jint native_install_segv_handler(JNIEnv* env, jclass cls) {
+  (void)env;
+  (void)cls;
+  struct sigaction sa;
+  memset(&sa, 0, sizeof(sa));
+  sa.sa_sigaction = on_segv;
+  sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+  return sigaction(SIGSEGV, &sa, NULL);
+}
+
 static const JNINativeMethod kMethods[] = {
     {"onLoadCount", "()I", (void*)native_onload_count},
     {"add", "(II)I", (void*)native_add},
     {"probe", "(Ljava/lang/String;)Ljava/lang/String;", (void*)native_probe},
     {"where", "()Ljava/lang/String;", (void*)native_where},
+    {"installSegvHandler", "()I", (void*)native_install_segv_handler},
 };
 
 JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void* reserved) {

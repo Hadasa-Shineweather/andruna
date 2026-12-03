@@ -903,6 +903,7 @@ impl Linker {
             .collect();
         andruna_xlate::set_host_symbols(&syms);
         andruna_xlate::set_thread_pointer_fn(tls::current);
+        andruna_xlate::set_host_describe_fn(crate::dl::try_describe);
         let o = self.obj(id);
         let build_id = crate::debug::object_build_id(o).unwrap_or_default();
         let code = self.translated_code(id);

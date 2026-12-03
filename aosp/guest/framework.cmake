@@ -38,7 +38,7 @@ if(NOT EXISTS "${ANDRUNA_ART_ROOT}/lib64/libnativehelper.so")
 endif()
 
 # ICU (libicuuc, libicui18n) for libandroid_runtime's SQLite.
-foreach(n log base nativehelper icuuc icui18n)
+foreach(n log base nativehelper icuuc icui18n sigchain)
   add_library(art_root_${n} SHARED IMPORTED)
   set_target_properties(art_root_${n} PROPERTIES IMPORTED_LOCATION "${ANDRUNA_ART_ROOT}/lib64/lib${n}.so")
 endforeach()
@@ -295,6 +295,14 @@ target_compile_definitions(andruna_app_process PRIVATE ANDROID_UTILS_REF_BASE_DI
 target_compile_options(andruna_app_process PRIVATE -fno-rtti)
 target_link_libraries(andruna_app_process PRIVATE aosp_android android_runtime_so androidfw_so
   system_root_utils system_root_cutils art_root_log art_root_base art_root_nativehelper)
+# libsigchain in app_process's DT_NEEDED, as Android's app_process has it:
+# every library of the process (an app's native code and the translator's
+# guest sigaction included) then finds libsigchain's sigaction before
+# libc's, so ART's fault handler sees the faults of its implicit null and
+# stack checks before an app's handler does. app_process calls none of
+# its functions; the link keeps it (the guest link does not use
+# --as-needed).
+target_link_libraries(andruna_app_process PRIVATE art_root_sigchain)
 # Andruna: --application starts the Binder thread pool of framework
 # processes (the system server, ActivityThread) with the binder stage's
 # libbinder.

@@ -21,6 +21,20 @@ import android.util.Log;
 public class MainActivity extends Activity {
     static final String TAG = "NativeApp";
 
+    /**
+     * An interface call on a null receiver inside the boot image's compiled
+     * code (ArrayList's copy constructor calls c.toArray()): ART checks it
+     * implicitly, by the fault of the access, and its fault handler turns
+     * the SIGSEGV into a NullPointerException.
+     */
+    static String nullCheck(java.util.Collection<String> c) {
+        try {
+            return "size " + new java.util.ArrayList<String>(c).size();
+        } catch (NullPointerException e) {
+            return "threw NullPointerException";
+        }
+    }
+
     static void event(String s) {
         Log.w(TAG, "native-app: " + s);
     }
@@ -93,6 +107,10 @@ public class MainActivity extends Activity {
                         android.content.pm.PackageManager.FEATURE_BLUETOOTH)
                 + " le " + pkm.hasSystemFeature(
                         android.content.pm.PackageManager.FEATURE_BLUETOOTH_LE));
+        // A crash reporter's SIGSEGV handler does not take ART's implicit
+        // null checks: the null access below is a NullPointerException.
+        event("segv handler installed " + Native.installSegvHandler());
+        event("null check " + nullCheck(null));
         event("checks done");
         startActivity(new Intent(this, NativeActivity.class));
         finish();

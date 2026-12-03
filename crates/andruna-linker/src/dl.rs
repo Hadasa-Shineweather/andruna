@@ -240,6 +240,20 @@ pub fn dladdr(addr: u64) -> Option<DlInfo> {
     Some(info)
 }
 
+/// `name+offset` (and `symbol+offset`) of a loaded object's address, for
+/// traces; None when the address is in none or the linker is busy (this
+/// may run in a signal handler, so it never waits for the lock).
+pub fn try_describe(addr: u64) -> Option<String> {
+    let g = LINKER.try_lock().ok()?;
+    let l = g.as_ref()?;
+    let o = l.object_at(addr)?;
+    let mut d = format!("{}+{:#x}", o.name, addr - o.image.base);
+    if let Some((s, name)) = o.symbol_at(addr) {
+        d.push_str(&format!(" {name}+{:#x}", addr - o.addr(s.st_value)));
+    }
+    Some(d)
+}
+
 /// A snapshot of the loaded objects for `dl_iterate_phdr`.
 pub fn phdr_infos() -> Vec<DlPhdrInfo> {
     let g = lock();
