@@ -418,6 +418,10 @@ impl MftDecoder {
                         (cl, ct, cr, cb) = (x, y, x + aw - 1, y + ah - 1);
                     }
                 }
+                // As Android's decoders: width and height are the picture's
+                // (the crop), stride and slice height the buffer's layout.
+                f.set_int(mf::WIDTH, cr - cl + 1);
+                f.set_int(mf::HEIGHT, cb - ct + 1);
                 f.set_int(mf::CROP_LEFT, cl);
                 f.set_int(mf::CROP_TOP, ct);
                 f.set_int(mf::CROP_RIGHT, cr);

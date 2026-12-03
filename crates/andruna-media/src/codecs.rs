@@ -103,7 +103,6 @@ fn caps(k: &Kind) -> Vec<(&'static str, String)> {
             ("blocks-per-second-range", s("1-8355840")),
             ("frame-rate-range", s("1-240")),
             ("bitrate-range", s("1-200000000")),
-            ("feature-adaptive-playback", s("0")),
         ]
     } else {
         let (rates, ch, br) = match k.mime {

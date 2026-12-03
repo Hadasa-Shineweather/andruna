@@ -192,6 +192,7 @@ public class MainActivity extends Activity {
         c.setCallback(new MediaCodec.Callback() {
             @Override
             public void onInputBufferAvailable(MediaCodec codec, int index) {
+                if (done.getCount() == 0) return;
                 ByteBuffer b = codec.getInputBuffer(index);
                 int n = ex.readSampleData(b, 0);
                 if (n < 0) {
@@ -236,8 +237,14 @@ public class MainActivity extends Activity {
         c.configure(format, null, null, 0);
         c.start();
         boolean finished = done.await(20, TimeUnit.SECONDS);
-        c.stop();
-        c.release();
+        // Stopped on the callbacks' thread, so no callback runs meanwhile.
+        CountDownLatch released = new CountDownLatch(1);
+        new Handler(ht.getLooper()).post(() -> {
+            c.stop();
+            c.release();
+            released.countDown();
+        });
+        released.await(10, TimeUnit.SECONDS);
         ht.quitSafely();
         ex.release();
         long hz = rate[0] > 0 && samples[0] > 0 ? crossings[0] * rate[0] / samples[0] : 0;

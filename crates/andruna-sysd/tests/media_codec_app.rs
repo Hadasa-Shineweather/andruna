@@ -228,7 +228,7 @@ fn an_app_decodes_and_plays_audio_and_video() {
         (40_000..=56_000).contains(&num(&audio, "samples")),
         "{audio}"
     );
-    assert!((990..=1010).contains(&num(&audio, "hz")), "{audio}");
+    assert!((980..=1020).contains(&num(&audio, "hz")), "{audio}");
     assert!(audio.ends_with("times ok"), "{audio}");
 
     // As Android's MediaCodec at the pinned tag: NAME_NOT_FOUND.

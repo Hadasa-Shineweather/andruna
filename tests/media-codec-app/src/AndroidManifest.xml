@@ -3,7 +3,7 @@
     package="org.andruna.mediacodec">
     <application android:label="MediaCodec test" android:hasCode="true">
         <activity android:name=".MainActivity" android:exported="true"
-            android:theme="@android:style/Theme.NoDisplay">
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
