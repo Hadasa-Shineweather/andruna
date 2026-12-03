@@ -693,6 +693,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   as Android's package dependency does
   (`java/services/src/org/andruna/server/WebViewPackage.java`).
 
+- **Data directory check before each start** - sysd checks the data
+  directory, the guest directories and their parents and `tmp` (about a
+  dozen descriptors) and repairs those; the directory layout marker
+  (`app\<package>\dirs-layout`) is gone. A deeper directory or file of
+  the app's own with a protected DACL that leaves the package out (set by
+  hand, or restored that way) is not found: re-securing the data
+  directory reaches only the entries that inherit. Proper: when the
+  check repairs anything, walk the whole data tree (without following
+  reparse points) and let protected entries inherit again.
+  (crates/andruna-sysd/src/appcontainer/mod.rs `prepare_for_start`,
+  p4-data-dir-repair)
+
 ## Tests and CI
 
 - **arm64 translation test objects** - `crates/andruna-linker/tests/xlate`
