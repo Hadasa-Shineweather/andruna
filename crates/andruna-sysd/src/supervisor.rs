@@ -448,7 +448,8 @@ impl Supervisor {
                     warn!("grant_system_failed", dir = code.display(), error = e);
                 }
                 let rationale = crate::permissions::rationale(&*self.store, &p.name);
-                let _ = server.announce(&p.name, uid, &p.permissions, &rationale);
+                let ops = crate::permissions::allowed_ops(&*self.store, &p.name);
+                let _ = server.announce(&p.name, uid, &p.permissions, &rationale, &ops);
             }
         }
         // The launched activity's window attributes go to its task window;
@@ -1223,6 +1224,7 @@ impl Supervisor {
                 uid,
                 &p.permissions,
                 &crate::permissions::rationale(&*self.store, &p.name),
+                &crate::permissions::allowed_ops(&*self.store, &p.name),
             )
         {
             warn!("announce_failed", package = package, error = e);
@@ -1459,6 +1461,7 @@ impl Supervisor {
                 uid,
                 &pkg.permissions,
                 &crate::permissions::rationale(&*self.store, &pkg.name),
+                &crate::permissions::allowed_ops(&*self.store, &pkg.name),
             )
             .and_then(|_| server.launch(seq, &pkg.name, uid, activity))
             .map_err(|e| fail(format!("cannot reach the system server: {e}")))?;

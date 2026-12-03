@@ -123,8 +123,13 @@ pub enum Action {
     /// [`Options::framework`], the framework's jars into the boot image
     /// extension on top of it).
     CompileBoot,
-    /// Compiles the class path entries against the boot image.
-    Compile { classpath: Vec<PathBuf> },
+    /// Compiles the class path entries against the boot image, for a
+    /// class loader described by `class_loader_context` (dex2oat's
+    /// syntax: `PCL[]`, or with the shared library jars as parents).
+    Compile {
+        classpath: Vec<PathBuf>,
+        class_loader_context: String,
+    },
     /// Runs a native guest program (Android ELF) in the app process's
     /// tree: the program's directory is `/data/app/cp0`.
     Exec { exe: PathBuf, args: Vec<String> },
@@ -179,6 +184,10 @@ options:
                        guest's windows are then the compositor's surfaces
   --adopt-handles      handles passed to this process (inherited or
                        duplicated) open as /dev/andruna-handle/<value>
+  --class-loader-context <context>
+                       with --compile, the app's class loader in dex2oat's
+                       syntax (default PCL[]; with shared libraries
+                       PCL[]{PCL[<jar>]}), so that ART uses the code
   -X<option>, -D<name>=<value>, -verbose:<what>
                        passed to ART";
 
@@ -222,6 +231,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut framework = false;
     let mut art_options = Vec::new();
     let mut compositor = None;
+    let mut context = String::from("PCL[]");
     let mut i = 0;
     let value = |i: usize, name: &str| -> Result<String, String> {
         args.get(i)
@@ -244,6 +254,10 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 mode = Mode::parse(&value(i, a)?)?;
             }
             "--no-boot-image" => no_boot_image = true,
+            "--class-loader-context" => {
+                i += 1;
+                context = value(i, a)?;
+            }
             "--compositor" => {
                 i += 1;
                 compositor = Some(value(i, a)?);
@@ -291,7 +305,10 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                     no_boot_image,
                     art_options,
                     compositor,
-                    Action::Compile { classpath },
+                    Action::Compile {
+                        classpath,
+                        class_loader_context: context,
+                    },
                     &args[i + 1..],
                 )?;
                 o.framework = framework;
@@ -347,7 +364,7 @@ fn finish(
     if let Some(x) = rest.first() {
         return Err(format!("unexpected argument '{x}'"));
     }
-    if let Action::Compile { classpath } = &action
+    if let Action::Compile { classpath, .. } = &action
         && classpath.is_empty()
     {
         return Err("--compile needs a dex or jar file".into());
@@ -369,7 +386,7 @@ fn finish(
 /// `/data/app` (for `--exec`, the program).
 pub fn mounted_entries(action: &Action) -> Vec<PathBuf> {
     match action {
-        Action::Run { classpath, .. } | Action::Compile { classpath } => classpath.clone(),
+        Action::Run { classpath, .. } | Action::Compile { classpath, .. } => classpath.clone(),
         Action::Exec { exe, .. } => vec![exe.clone()],
         Action::CompileBoot => vec![],
     }
@@ -659,7 +676,10 @@ pub fn plan(opts: &Options, layout: &Layout) -> Result<Plan, String> {
                 search,
             })
         }
-        Action::Compile { classpath } => {
+        Action::Compile {
+            classpath,
+            class_loader_context,
+        } => {
             if !art.boot_image().is_file() {
                 return Err(format!(
                     "--compile needs the boot image ({}); run andruna-app --compile-boot",
@@ -701,7 +721,7 @@ pub fn plan(opts: &Options, layout: &Layout) -> Result<Plan, String> {
                 format!("--dex-location={dex}"),
                 format!("--oat-file={dir}/oat/{ISA}/{stem}.odex"),
                 format!("--boot-image={image}"),
-                "--class-loader-context=PCL[]".into(),
+                format!("--class-loader-context={class_loader_context}"),
                 format!("--instruction-set={ISA}"),
                 "--compiler-filter=speed".into(),
                 "--android-root=/system".into(),
@@ -889,7 +909,17 @@ mod tests {
         assert_eq!(
             o.action,
             Action::Compile {
-                classpath: vec!["a.dex".into()]
+                classpath: vec!["a.dex".into()],
+                class_loader_context: "PCL[]".into(),
+            }
+        );
+        let ctx = "PCL[]{PCL[/system/framework/org.apache.http.legacy.jar]}";
+        let o = parse(&s(&["--class-loader-context", ctx, "--compile", "a.apk"])).unwrap();
+        assert_eq!(
+            o.action,
+            Action::Compile {
+                classpath: vec!["a.apk".into()],
+                class_loader_context: ctx.into(),
             }
         );
     }

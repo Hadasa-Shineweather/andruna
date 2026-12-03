@@ -780,6 +780,12 @@
   <data name="PermissionAskStorage" xml:space="preserve">
     <value>לאפשר לאפליקציה {0} לגשת לתמונות, למדיה ולקבצים במחשב?</value>
   </data>
+  <data name="PermissionAskAllFiles" xml:space="preserve">
+    <value>לאפשר לאפליקציה {0} לנהל את כל הקבצים שלה?</value>
+  </data>
+  <data name="PermissionAllFilesDetail" xml:space="preserve">
+    <value>Andruna שומרת תיקיות משותפות עבור {0}, כמו Download, Pictures ו-Documents. אפליקציות אחרות ו-Windows לא רואות אותן. עם הגישה הזו {0} יכולה לקרוא, לשנות ולמחוק כל קובץ בתיקיות האלה.</value>
+  </data>
   <data name="PermissionAskOther" xml:space="preserve">
     <value>לאפשר לאפליקציה {0} להשתמש בהרשאות האלה?</value>
   </data>

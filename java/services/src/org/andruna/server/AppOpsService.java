@@ -11,9 +11,11 @@ import org.andruna.server.gen.UnsupportedIAppOpsService;
 
 /**
  * {@code appops}: every operation has Android's default mode
- * ({@code AppOpsManager.opToDefaultMode}), except all files access, which
- * follows its permission (MODE_DEFAULT, ADR 0146); no per-app modes are
- * stored yet. Notes are not recorded.
+ * ({@code AppOpsManager.opToDefaultMode}), except the special app accesses
+ * the user allowed for a package (all files access, ADR 0146): sysd
+ * announces their app ops with the package, and they are
+ * {@code MODE_ALLOWED}. Other per-app modes are not stored yet. Notes are
+ * not recorded.
  *
  * <p>Implemented: checkOperation, checkOperationForDevice, checkOperationRaw,
  * checkOperationRawForDevice, checkAudioOperation, noteOperation,
@@ -49,14 +51,12 @@ public final class AppOpsService extends UnsupportedIAppOpsService {
         if (packageName != null && mPackages.uid(packageName) != uid) {
             return AppOpsManager.MODE_ERRORED;
         }
-        if (code == AppOpsManager.OP_MANAGE_EXTERNAL_STORAGE) {
-            // All files access follows the permission, granted at install
-            // to an app that requests it (ADR 0146): the app's shared
-            // storage holds only its own files. Android's default,
-            // MODE_ERRORED, waits for the user on a settings page Andruna
-            // does not have yet (quality debt).
-            return AppOpsManager.MODE_DEFAULT;
+        if (Permissions.opAllowed(AppOpsManager.opToPublicName(code), uid, packageName)) {
+            return AppOpsManager.MODE_ALLOWED;
         }
+        // All files access included: MODE_DEFAULT, which follows
+        // MANAGE_EXTERNAL_STORAGE, a signature permission no app holds,
+        // until the user allows it (ADR 0146).
         return AppOpsManager.opToDefaultMode(code);
     }
 

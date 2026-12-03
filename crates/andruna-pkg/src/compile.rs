@@ -14,6 +14,38 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// org.apache.http.legacy, the one shared library the platform ships: the
+/// package manager puts it on the class path of an app that declares it
+/// (`<uses-library>`, required or not) or targets an API level below 28
+/// (java/services SharedLibraries.java).
+pub const APACHE_HTTP: &str = "org.apache.http.legacy";
+pub const APACHE_HTTP_JAR: &str = "/system/framework/org.apache.http.legacy.jar";
+
+/// The shared library jars (guest paths) on the class path of an app with
+/// manifest `m`, in the order the package manager adds them.
+pub fn shared_library_jars(m: &crate::manifest::Manifest) -> Vec<String> {
+    if m.target_sdk < 28 || m.uses_libraries.iter().any(|l| l == APACHE_HTTP) {
+        vec![APACHE_HTTP_JAR.to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
+/// dex2oat's class loader context for an APK whose class loader has the
+/// shared library jars `libs` as parents, as Android's dexopt writes it
+/// (`PCL[]` for none). ART uses the odex only when the context it was
+/// compiled with matches the app's class loader at run time.
+pub fn class_loader_context(libs: &[String]) -> String {
+    let mut c = String::from("PCL[]");
+    if !libs.is_empty() {
+        let parents: Vec<String> = libs.iter().map(|l| format!("PCL[{l}]")).collect();
+        c.push('{');
+        c.push_str(&parents.join("#"));
+        c.push('}');
+    }
+    c
+}
+
 /// How compilation ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -163,8 +195,9 @@ impl Compiler {
             .or_else(|| exe.parent().map(|d| d.join("art")))
     }
 
-    /// Compiles `apk` (a file in the package's directory).
-    pub fn compile(&self, apk: &Path) -> Outcome {
+    /// Compiles `apk` (a file in the package's directory), whose class
+    /// loader has the shared library jars `libs` ([`shared_library_jars`]).
+    pub fn compile(&self, apk: &Path, libs: &[String]) -> Outcome {
         let Some(exe) = self.app_exe.as_ref().filter(|p| p.is_file()) else {
             return Outcome::Unavailable(match &self.app_exe {
                 Some(p) => format!("{} not found", p.display()),
@@ -207,7 +240,21 @@ impl Compiler {
         if framework {
             cmd.arg("--framework");
         }
+        // The shared libraries are the framework's jars (/system/framework
+        // is the ART root's framework directory): without the framework
+        // the app's class loader has none.
+        let libs: Vec<String> = libs
+            .iter()
+            .filter(|l| {
+                framework
+                    && l.strip_prefix("/system/framework/")
+                        .is_some_and(|f| root.join("framework").join(f).is_file())
+            })
+            .cloned()
+            .collect();
         let mut child = match cmd
+            .arg("--class-loader-context")
+            .arg(class_loader_context(&libs))
             .arg("--compile")
             .arg(apk)
             .stdin(Stdio::null())
@@ -289,6 +336,37 @@ mod tests {
     fn file(p: &Path) {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, b"x").unwrap();
+    }
+
+    #[test]
+    fn shared_libraries_give_the_class_loader_context() {
+        let mut m = crate::manifest::Manifest {
+            package: "org.example".into(),
+            version_code: 1,
+            version_name: None,
+            split: None,
+            min_sdk: 26,
+            target_sdk: 34,
+            max_sdk: None,
+            label: None,
+            icon: None,
+            round_icon: None,
+            has_code: true,
+            extract_native_libs: true,
+            activities: Vec::new(),
+            permissions: Vec::new(),
+            uses_libraries: vec!["androidx.window.extensions".into()],
+        };
+        assert!(shared_library_jars(&m).is_empty());
+        assert_eq!(class_loader_context(&shared_library_jars(&m)), "PCL[]");
+        m.uses_libraries.push(APACHE_HTTP.into());
+        assert_eq!(
+            class_loader_context(&shared_library_jars(&m)),
+            "PCL[]{PCL[/system/framework/org.apache.http.legacy.jar]}"
+        );
+        m.uses_libraries.clear();
+        m.target_sdk = 27;
+        assert_eq!(shared_library_jars(&m), [APACHE_HTTP_JAR]);
     }
 
     #[test]

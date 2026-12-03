@@ -59,3 +59,46 @@ all files access (`MANAGE_EXTERNAL_STORAGE`) included.
   `MANAGE_EXTERNAL_STORAGE` is not a storage manager); andruna-app's
   `framework` unit test (the standard directories); the sweep's use stage
   for Teyin (open `Download`).
+
+## Amendment, 2026-12-03
+The maintainer decided that all files access needs the user's answer
+before the alpha. This replaces the third point of the decision ("All
+files access follows its permission") and the consequence about it.
+
+- **As Android.** `MANAGE_EXTERNAL_STORAGE` is `signature|appop`: an app
+  that requests it does not hold it (andruna-pkg no longer grants it at
+  install; `checkPermission` answers denied). The app op's default is
+  `MODE_DEFAULT`, which `Environment.isExternalStorageManager` resolves
+  through that permission: false until the user allows the access.
+- **The user's answer.** An app opens Settings'
+  `ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION` (with `package:` and its
+  own package) or `ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION`. The system
+  server pauses the app's activity, as the settings page covering it
+  would, and asks sysd (`PERM_REQUEST` with the permission). When the app
+  requests the permission and the access is not allowed yet, sysd shows
+  its permission dialog through the manager (the path runtime permissions
+  and location use, ADR 0134), in the user's language: it names the app
+  and says the access covers the shared folders Andruna keeps for it.
+  "Allow" stores the app op in the package record (`allowed_ops`) and the
+  op is `MODE_ALLOWED`; "Deny" or no answer leaves it, and the app may ask
+  again (there is no "don't ask again" on a settings page). sysd announces
+  the allowed ops with the package (a fifth word of the `package` control
+  line), so a new process sees them; a change invalidates the apps'
+  cache of app op modes, as Android's AppOpsService does (without it,
+  the app kept reading its first answer). The activity is then resumed with
+  `RESULT_CANCELED` and no data, as the settings page sets no result.
+  While the dialog is open, the app opening the page again (its activity
+  relaunched for a window change and asked again) waits for the same
+  answer instead of a second dialog.
+- **Not done.** Another package's settings page is not opened
+  (`START_INTENT_NOT_RESOLVED`, counted); the settings intents do not
+  resolve through `PackageManager` (as the other system screens Andruna
+  answers itself); the access cannot be taken back from the manager yet
+  (no per-app permissions page with toggles). Recorded as quality debt.
+- **Tests.** `crates/andruna-sysd/tests/system_services.rs`: the app
+  requests the permission and is not a storage manager, opens the
+  settings intent, the test allows the dialog as the manager would, the
+  result and the resumed activity see the access, the package record
+  keeps it, and a new process of the app sees `MODE_ALLOWED`. Unit tests
+  in andruna-pkg and sysd (`permissions`), and the manager's
+  `PermissionPromptTests`.
