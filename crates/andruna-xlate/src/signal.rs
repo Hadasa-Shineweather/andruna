@@ -126,7 +126,7 @@ fn host_call3(f: u64, a: u64, b: u64, c: u64) -> u64 {
 
 /// The x64 handler installed for signals with a guest handler: calls the
 /// guest handler through the JIT.
-extern "sysv64" fn relay(sig: i32, info: *const u8, _uc: *mut u8) {
+extern "sysv64" fn relay(sig: i32, info: *const u8, uc: *mut u8) {
     let r = std::panic::catch_unwind(|| {
         let Some(a) = guest_action(sig) else { return };
         let cpu = cpu::current();
@@ -137,12 +137,7 @@ extern "sysv64" fn relay(sig: i32, info: *const u8, _uc: *mut u8) {
             unsafe { core::ptr::copy_nonoverlapping(info, si.as_mut_ptr(), 128) };
         }
         if tracing() {
-            let code = i32::from_ne_bytes([si[8], si[9], si[10], si[11]]);
-            eprintln!(
-                "[andruna-xlate] signal {sig} (si_code {code}) to the guest handler {:#x} {}",
-                a.handler,
-                describe(a.handler)
-            );
+            trace_relay(sig, &si, host_pc(uc), cpu.pc(), &a);
         }
         deliver_nested(cpu, sig, &a, &si);
     });
@@ -419,6 +414,43 @@ fn tracing() -> bool {
     *T.get_or_init(|| std::env::var_os("ANDRUNA_TRACE").is_some())
 }
 
+/// The interrupted x64 instruction of a host signal: `gregs[REG_RIP]` of
+/// the Linux x86_64 ucontext (gregs at byte 40, RIP is register 16), as
+/// andruna-lx writes it.
+fn host_pc(uc: *const u8) -> u64 {
+    if uc.is_null() {
+        return 0;
+    }
+    // SAFETY: the host passes its ucontext, which is larger than 176 bytes.
+    unsafe { uc.add(40 + 16 * 8).cast::<u64>().read_unaligned() }
+}
+
+/// The ANDRUNA_TRACE line of a host signal relayed to a guest handler:
+/// the signal, si_code, si_addr, the interrupted host instruction (in
+/// translated code or a module the linker registered), the guest PC the
+/// thread last entered translated code at, and the handler.
+fn trace_relay(sig: i32, si: &[u8; 128], rip: u64, guest_pc: u64, a: &SigAction) {
+    eprintln!(
+        "[andruna-xlate] {}",
+        relay_line(sig, si, rip, guest_pc, a.handler)
+    );
+}
+
+fn relay_line(sig: i32, si: &[u8; 128], rip: u64, guest_pc: u64, handler: u64) -> String {
+    let code = i32::from_ne_bytes([si[8], si[9], si[10], si[11]]);
+    let rip_is = if registry::in_jit_code(rip) {
+        "translated code".to_string()
+    } else {
+        describe(rip)
+    };
+    format!(
+        "signal {sig} (si_code {code}) addr {:#x} at host {rip:#x} {rip_is} guest pc {guest_pc:#x} {} to the guest handler {handler:#x} {}",
+        fault_addr(si),
+        describe(guest_pc),
+        describe(handler)
+    )
+}
+
 fn describe(addr: u64) -> String {
     match registry::code_at(addr) {
         Some(r) => format!("({}+{:#x})", r.name, addr - r.start),
@@ -438,4 +470,32 @@ fn is_mapped(addr: u64) -> bool {
         )
     };
     n != 0 && mbi.State == MEM_COMMIT
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relay_trace_names_the_fault_address_and_both_pcs() {
+        let mut si = [0u8; 128];
+        si[8..12].copy_from_slice(&1i32.to_ne_bytes());
+        si[16..24].copy_from_slice(&0x18u64.to_ne_bytes());
+        registry::register_code(0x7000_0000, 0x7000_1000, "libtrace.so");
+        let line = relay_line(11, &si, 0x1234, 0x7000_0040, 0x7000_0800);
+        registry::unregister_code(0x7000_0000);
+        assert_eq!(
+            line,
+            "signal 11 (si_code 1) addr 0x18 at host 0x1234  guest pc 0x70000040 \
+             (libtrace.so+0x40) to the guest handler 0x70000800 (libtrace.so+0x800)"
+        );
+    }
+
+    #[test]
+    fn host_pc_reads_rip_from_the_x64_ucontext() {
+        let mut uc = [0u8; 256];
+        uc[168..176].copy_from_slice(&0xdead_beefu64.to_ne_bytes());
+        assert_eq!(host_pc(uc.as_ptr()), 0xdead_beef);
+        assert_eq!(host_pc(core::ptr::null()), 0);
+    }
 }
