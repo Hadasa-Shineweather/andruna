@@ -12,7 +12,15 @@ use windows::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, Vi
 
 /// Guest code at a fresh read-write (not executable) page, registered as
 /// guest code.
+///
+/// Installs the translator's exception handler first, as the loader does
+/// in a real process: guest memory accesses are probes whose faults the
+/// handler turns into failed accesses (a plain host call probes x0 for a
+/// JNI function table, so `guest_calls_host` reads address 6). A test
+/// that ran before any other test had installed it ended on an access
+/// violation, depending on the order libtest ran the tests in.
 fn guest(words: &[u32]) -> u64 {
+    andruna_xlate::install_handler();
     // SAFETY: a fresh private mapping that the test keeps for its life.
     let p = unsafe { VirtualAlloc(None, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as u64;
     assert_ne!(p, 0);
