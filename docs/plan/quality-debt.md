@@ -180,7 +180,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   - a package without a task window (a background service) is shown only
     once it has one;
   - no other app lists the sessions;
-  - the media store is empty until shared storage exists.
+  - the media store holds only what each app adds to its own shared
+    storage (ADR 0128 amendment), see "The media store keeps no index".
 
   Proper: an SMTC per session (or a combined one), with timeline seeking,
   shuffle, repeat and the queue; controls for background playback without
@@ -543,6 +544,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   shared storage mapped to the user's Downloads, Pictures, Music, Videos
   and Documents through sysd, indexed for the media store.
   (andruna-app `framework::prepare`, StorageManagerService, ADR 0146)
+- **The media store keeps no index** - an app's media store items (ADR
+  0128, amendment of 2026-12-03) are rows in the system server's memory:
+  they are lost when it restarts, though the files stay in the app's
+  shared storage. `update` does not rename or move an item's file; a
+  pending item's file has its final name (Android names it `.pending-`);
+  no thumbnails are made (`openTypedAssetFile` gives the item itself);
+  selections are the simple `AND`ed forms (anything else matches nothing,
+  counted as missing); `applyBatch` passes no selection. Proper: an index
+  in sysd per app (or per user folder with D-19), rebuilt from the files,
+  with MediaProvider's SQL. (MediaStoreProvider, andruna-sysd
+  `documents::shared`)
 - **All files access cannot be taken back** - the user allows all
   files access in sysd's dialog (ADR 0146, amendment of 2026-12-03), but
   the manager has no per-app permissions page with toggles, so the

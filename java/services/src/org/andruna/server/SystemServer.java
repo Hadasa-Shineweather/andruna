@@ -46,7 +46,8 @@ public final class SystemServer {
         s.put(PermissionManagerService.NAME, new PermissionManagerService(packages));
         s.put(AppOpsService.NAME, new AppOpsService(packages));
         s.put(UserManagerService.NAME, new UserManagerService());
-        s.put(ContentService.NAME, new ContentService());
+        ContentService content = new ContentService();
+        s.put(ContentService.NAME, content);
         s.put(StorageManagerService.NAME, new StorageManagerService(packages));
         s.put(ConnectivityService.NAME, new ConnectivityService(control));
         // Windows' PAC resolution for PacProxySelector (ADR 0148).
@@ -110,7 +111,7 @@ public final class SystemServer {
         s.put(JobSchedulerService.NAME, jobs);
         am.addProvider(new BrokerProvider(BrokerCodec.DOCUMENTS_AUTHORITY, control));
         am.addProvider(new BrokerProvider(BrokerCodec.CLIPBOARD_AUTHORITY, control));
-        am.addProvider(new MediaStoreProvider());
+        am.addProvider(new MediaStoreProvider(control, content));
         DownloadsProvider downloads = new DownloadsProvider();
         downloads.setBroadcaster(am::sendSystemBroadcast);
         am.addProvider(downloads);

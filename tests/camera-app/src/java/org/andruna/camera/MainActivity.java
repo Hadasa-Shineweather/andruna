@@ -2,6 +2,10 @@ package org.andruna.camera;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.database.Cursor;
+import android.net.Uri;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.SurfaceTexture;
@@ -9,10 +13,17 @@ import android.hardware.Camera;
 import android.hardware.camera2.CameraManager;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.provider.MediaStore;
 import android.util.Log;
 import android.view.TextureView;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -120,6 +131,9 @@ public class MainActivity extends Activity {
                 report("no camera");
             } else if (held().equals("granted")) {
                 report("back " + preview(0, true, true));
+                if (sPicture != null) {
+                    report("saved " + save(sPicture));
+                }
                 if (Camera.getNumberOfCameras() > 1) {
                     report("front " + preview(1, false, false));
                 }
@@ -132,6 +146,95 @@ public class MainActivity extends Activity {
     }
 
     static final int GW = 8, GH = 6;
+    /** The back camera's picture. */
+    static volatile byte[] sPicture;
+
+    /** The item's row: {_data, _size, relative_path, _display_name}, or null. */
+    String[] row(Uri item, Bundle args) {
+        String[] cols = {MediaStore.MediaColumns.DATA, MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DISPLAY_NAME};
+        try (Cursor c = getContentResolver().query(item, cols, args, null)) {
+            if (c == null || !c.moveToFirst()) {
+                return null;
+            }
+            return new String[] {c.getString(0), c.getString(1), c.getString(2),
+                    c.getString(3)};
+        }
+    }
+
+    static byte[] readAll(InputStream in) throws Exception {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        byte[] buf = new byte[65536];
+        for (int n; (n = in.read(buf)) > 0; ) {
+            b.write(buf, 0, n);
+        }
+        return b.toByteArray();
+    }
+
+    /**
+     * Saves the picture as a camera app does on Android 10 and later: a
+     * pending item in DCIM, its file written, then published; then reads
+     * it back through the store and through its path.
+     */
+    String save(byte[] jpeg) {
+        ContentResolver cr = getContentResolver();
+        try {
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.MediaColumns.DISPLAY_NAME, "IMG_andruna");
+            v.put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg");
+            v.put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/Camera");
+            v.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            Uri item = cr.insert(MediaStore.Images.Media.getContentUri(
+                    MediaStore.VOLUME_EXTERNAL_PRIMARY), v);
+            if (item == null) {
+                return "insert=null";
+            }
+            boolean hidden = row(item, null) == null;
+            Bundle pending = new Bundle();
+            pending.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+            boolean seen = row(item, pending) != null;
+            try (OutputStream out = cr.openOutputStream(item)) {
+                out.write(jpeg);
+            }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            int updated = cr.update(item, done, null, null);
+            String[] r = row(item, null);
+            byte[] back;
+            try (InputStream in = cr.openInputStream(item)) {
+                back = readAll(in);
+            }
+            byte[] file;
+            try (InputStream in = new FileInputStream(new File(r[0]))) {
+                file = readAll(in);
+            }
+            // A second picture of the same name gets its own file.
+            ContentValues again = new ContentValues(v);
+            again.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            Uri second = cr.insert(MediaStore.Images.Media.getContentUri(
+                    MediaStore.VOLUME_EXTERNAL_PRIMARY), again);
+            String[] r2 = second != null ? row(second, null) : null;
+            int deleted = second != null ? cr.delete(second, null, null) : 0;
+            boolean gone = r2 != null && !new File(r2[0]).exists();
+            int listed = 0;
+            try (Cursor c = cr.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    new String[] {MediaStore.MediaColumns._ID},
+                    MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?",
+                    new String[] {"DCIM/%"}, MediaStore.MediaColumns.DATE_ADDED + " DESC")) {
+                listed = c == null ? -1 : c.getCount();
+            }
+            return "uri=" + item.getPath().replaceAll("[0-9]+$", "N") + " hidden=" + hidden
+                    + " pending_seen=" + seen + " updated=" + updated + " path=" + r[0]
+                    + " size=" + r[1] + " dir=" + r[2] + " name=" + r[3]
+                    + " store_same=" + Arrays.equals(back, jpeg)
+                    + " file_same=" + Arrays.equals(file, jpeg)
+                    + " second=" + (r2 == null ? "null" : r2[3])
+                    + " deleted=" + deleted + " gone=" + gone + " listed=" + listed;
+        } catch (Exception e) {
+            Log.w("CameraTest", "save", e);
+            return "threw " + e;
+        }
+    }
 
     /** The mean luma of one cell of a GW x GH grid over an NV21 frame, 0..255. */
     static int cellLuma(byte[] data, int w, int h, int gx, int gy) {
@@ -277,6 +380,7 @@ public class MainActivity extends Activity {
                 r += " jpeg=" + (j == null ? 0 : j.length) + " soi="
                         + (j != null && j.length > 2 && (j[0] & 0xff) == 0xff
                                 && (j[1] & 0xff) == 0xd8);
+                sPicture = j;
             }
             if (texture != null) texture.release();
             return r;

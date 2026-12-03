@@ -1,6 +1,11 @@
 package org.andruna.platform;
 
 import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.net.Uri;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
@@ -18,6 +23,12 @@ import android.os.storage.StorageManager;
 import android.provider.MediaStore;
 import android.util.Log;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -86,6 +97,65 @@ public class MainActivity extends Activity {
                         + " columns " + (c == null ? 0 : c.getColumnCount()));
             }
             report("mediastore version " + !MediaStore.getVersion(this).isEmpty());
+        });
+
+        // A picture saved as apps save on Android 10 and later (ADR 0128):
+        // a pending item, its file written, published, read back.
+        step("mediastore image", () -> {
+            Bitmap b = Bitmap.createBitmap(32, 24, Bitmap.Config.ARGB_8888);
+            b.eraseColor(Color.rgb(200, 120, 40));
+            ByteArrayOutputStream jpeg = new ByteArrayOutputStream();
+            b.compress(Bitmap.CompressFormat.JPEG, 90, jpeg);
+            byte[] want = jpeg.toByteArray();
+            ContentResolver cr = getContentResolver();
+            Uri images = MediaStore.Images.Media.getContentUri(
+                    MediaStore.VOLUME_EXTERNAL_PRIMARY);
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.MediaColumns.DISPLAY_NAME, "probe");
+            v.put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg");
+            v.put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Probe");
+            v.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            Uri item = cr.insert(images, v);
+            String[] cols = {MediaStore.MediaColumns.DATA, MediaStore.MediaColumns.SIZE};
+            boolean hidden;
+            try (Cursor c = cr.query(item, cols, null, null)) {
+                hidden = c.getCount() == 0;
+            }
+            try (OutputStream out = cr.openOutputStream(item)) {
+                out.write(want);
+            }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            int updated = cr.update(item, done, null, null);
+            String path;
+            long size;
+            try (Cursor c = cr.query(item, cols, null, null)) {
+                c.moveToFirst();
+                path = c.getString(0);
+                size = c.getLong(1);
+            }
+            byte[] store;
+            try (InputStream in = cr.openInputStream(item)) {
+                store = in.readAllBytes();
+            }
+            byte[] file;
+            try (InputStream in = new FileInputStream(path)) {
+                file = in.readAllBytes();
+            }
+            String refused;
+            try {
+                ContentValues music = new ContentValues(v);
+                music.put(MediaStore.MediaColumns.RELATIVE_PATH, "Music");
+                refused = "no " + cr.insert(images, music);
+            } catch (IllegalArgumentException e) {
+                refused = "yes";
+            }
+            int deleted = cr.delete(item, null, null);
+            report("mediastore image hidden " + hidden + " updated " + updated + " path "
+                    + path + " size " + (size == want.length) + " same "
+                    + Arrays.equals(store, want) + " file " + Arrays.equals(file, want)
+                    + " refused " + refused + " deleted " + deleted + " gone "
+                    + !new File(path).exists());
         });
 
         // The platform's signature, as a media browser service validates callers.

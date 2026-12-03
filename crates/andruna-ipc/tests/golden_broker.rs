@@ -161,6 +161,23 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             }),
         ),
         (
+            "call.media_open",
+            60,
+            Message::Call(Call::MediaOpen {
+                caller: c.clone(),
+                path: "DCIM/Camera/IMG_1.jpg".into(),
+                mode: "rw".into(),
+            }),
+        ),
+        (
+            "call.media_delete",
+            61,
+            Message::Call(Call::MediaDelete {
+                caller: c.clone(),
+                path: "Pictures/a.png".into(),
+            }),
+        ),
+        (
             "call.doc_persist",
             15,
             Message::Call(Call::DocPersist {

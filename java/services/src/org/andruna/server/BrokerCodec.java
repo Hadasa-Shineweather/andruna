@@ -46,6 +46,13 @@ public final class BrokerCodec {
     public static final int DOC_DELETE = 0x0315;
     public static final int DOC_PERSIST = 0x0316;
     public static final int DOC_PERSISTED = 0x0317;
+    /**
+     * A media store item's file in the caller's shared storage (ADR 0128):
+     * {@code uri} carries the path relative to it, {@code mode} the mode.
+     */
+    public static final int MEDIA_OPEN = 0x0318;
+    /** Deletes a media store item's file ({@code uri}: the relative path). */
+    public static final int MEDIA_DELETE = 0x0319;
     /** A keystore request (andruna-keystore's wire format) for the caller (ADR 0091). */
     public static final int KEYSTORE = 0x0320;
     /** {@code requestPermissions}: the permissions to ask the user for (ADR 0134). */
@@ -364,10 +371,11 @@ public final class BrokerCodec {
             case CLIP_GET, CLIP_DESCRIPTION, CLIP_HAS, CLIP_CLEAR, DOC_PERSISTED ->
                     w.caller(m.caller);
             case CLIP_WATCH -> w.caller(m.caller).bool(m.flag);
-            case CLIP_OPEN, DOC_QUERY, DOC_CHILDREN, DOC_DELETE -> w.caller(m.caller).str(m.uri);
+            case CLIP_OPEN, DOC_QUERY, DOC_CHILDREN, DOC_DELETE, MEDIA_DELETE ->
+                    w.caller(m.caller).str(m.uri);
             case DOC_PICK -> w.caller(m.caller).u8(m.action).strs(m.mimeTypes).bool(m.flag)
                     .str(m.name).str(m.uri);
-            case DOC_OPEN -> w.caller(m.caller).str(m.uri).str(m.mode);
+            case DOC_OPEN, MEDIA_OPEN -> w.caller(m.caller).str(m.uri).str(m.mode);
             case DOC_CREATE -> w.caller(m.caller).str(m.uri).str(m.mimeType).str(m.name);
             case DOC_PERSIST -> w.caller(m.caller).str(m.uri).bool(m.flag);
             case KEYSTORE -> w.caller(m.caller).bytes(m.data);
@@ -585,7 +593,7 @@ public final class BrokerCodec {
                 m.caller = r.caller();
                 m.flag = r.bool();
             }
-            case CLIP_OPEN, DOC_QUERY, DOC_CHILDREN, DOC_DELETE -> {
+            case CLIP_OPEN, DOC_QUERY, DOC_CHILDREN, DOC_DELETE, MEDIA_DELETE -> {
                 m.caller = r.caller();
                 m.uri = r.str();
             }
@@ -600,7 +608,7 @@ public final class BrokerCodec {
                 m.name = r.str();
                 m.uri = r.str();
             }
-            case DOC_OPEN -> {
+            case DOC_OPEN, MEDIA_OPEN -> {
                 m.caller = r.caller();
                 m.uri = r.str();
                 m.mode = r.str();

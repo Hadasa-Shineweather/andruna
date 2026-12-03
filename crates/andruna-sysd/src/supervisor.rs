@@ -1009,6 +1009,13 @@ impl Supervisor {
         Arc::new(
             Broker::new(self.clipboard().clone(), self.documents.clone())
                 .with_keystore(self.keystore.clone())
+                .with_shared_storage({
+                    let layout = self.layout.clone();
+                    Box::new(move |package| {
+                        crate::appcontainer::data_dir(&layout, package)
+                            .join(crate::documents::shared::DIR)
+                    })
+                })
                 .with_permissions(Box::new(move |package, asked| {
                     me.upgrade()
                         .map(|s| s.request_permissions(package, asked))

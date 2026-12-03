@@ -17,6 +17,7 @@
 use std::fs::File;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -66,7 +67,12 @@ pub struct Broker {
     location_changes: Option<LocationWatch>,
     /// The Bluetooth service of the channel being served (ADR 0135).
     bluetooth: Mutex<Option<Arc<andruna_bluetooth::service::Service>>>,
+    /// A package's shared storage directory, for the media store's files.
+    shared_storage: Option<SharedStorage>,
 }
+
+/// The directory of a package's shared storage (its `sdcard`).
+pub type SharedStorage = Box<dyn Fn(&str) -> PathBuf + Send + Sync>;
 
 /// Answers a `Location` call for a caller (ADR 0136): (caller, mode,
 /// satellite only, max age ms, timeout ms).
@@ -124,7 +130,14 @@ impl Broker {
             location: None,
             location_changes: None,
             bluetooth: Mutex::new(None),
+            shared_storage: None,
         }
+    }
+
+    /// Serves the media store's files too (ADR 0128).
+    pub fn with_shared_storage(mut self, s: SharedStorage) -> Self {
+        self.shared_storage = Some(s);
+        self
     }
 
     /// Serves the `location` service's calls too (ADR 0136).
@@ -166,6 +179,8 @@ impl Broker {
             | Call::DocChildren { caller, .. }
             | Call::DocCreate { caller, .. }
             | Call::DocDelete { caller, .. }
+            | Call::MediaOpen { caller, .. }
+            | Call::MediaDelete { caller, .. }
             | Call::DocPersist { caller, .. }
             | Call::DocPersisted { caller }
             | Call::Keystore { caller, .. }
@@ -269,6 +284,19 @@ impl Broker {
             Call::DocDelete { caller, uri } => match self.documents.delete(&caller.package, &uri) {
                 Ok(()) => Reply::Done,
                 Err(e) => doc_error(e),
+            },
+            Call::MediaOpen { caller, path, mode } => match &self.shared_storage {
+                Some(dir) => handle(
+                    documents::shared::open(&dir(&caller.package), &path, &mode).map_err(doc_error),
+                ),
+                None => Reply::error(ErrorCode::Unsupported, "no shared storage"),
+            },
+            Call::MediaDelete { caller, path } => match &self.shared_storage {
+                Some(dir) => match documents::shared::delete(&dir(&caller.package), &path) {
+                    Ok(()) => Reply::Done,
+                    Err(e) => doc_error(e),
+                },
+                None => Reply::error(ErrorCode::Unsupported, "no shared storage"),
             },
             Call::DocPersist { caller, uri, take } => {
                 match self.documents.persist(&caller.package, &uri, take) {

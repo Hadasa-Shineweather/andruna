@@ -6,7 +6,8 @@
 //! run is denied; the second is allowed "only this time" and receives
 //! preview frames from the back camera through sysd's camera channel into
 //! callback buffers and a TextureView whose pixels it reads back,
-//! takes a JPEG picture and opens the front camera; when that process
+//! takes a JPEG picture, saves it through the media store and reads it
+//! back, and opens the front camera; when that process
 //! ends, the grant ends with it.
 //!
 //! On a PC without a camera (CI) the app lists none and the permission
@@ -263,6 +264,34 @@ fn camera_is_asked_for_and_captured_through_sysd() {
         }
         assert!(back.contains("soi=true"), "a JPEG picture: {back}");
         assert!(num(back, "jpeg") > 1000, "{back}");
+        // The picture saved as camera apps save on Android 10 and later
+        // (ADR 0128): a pending item in DCIM/Camera, hidden from queries,
+        // its file written through the store, published, read back
+        // through the store and through its path.
+        let saved = find(&seen, "saved ");
+        for want in [
+            "uri=/external_primary/images/media/N ",
+            "hidden=true",
+            "pending_seen=true",
+            "updated=1",
+            "path=/sdcard/DCIM/Camera/IMG_andruna.jpg ",
+            "dir=DCIM/Camera/ ",
+            "name=IMG_andruna.jpg ",
+            "store_same=true",
+            "file_same=true",
+            "second=IMG_andruna (1).jpg ",
+            "deleted=1",
+            "gone=true",
+        ] {
+            assert!(saved.contains(want), "{want}: {saved}");
+        }
+        assert_eq!(num(saved, "size"), num(back, "jpeg"), "{saved}");
+        assert!(num(saved, "listed") >= 1, "{saved}");
+        let file = andruna_sysd::appcontainer::data_dir(&layout, PACKAGE)
+            .join("sdcard/DCIM/Camera/IMG_andruna.jpg");
+        let bytes = std::fs::read(&file).expect("the picture is in the app's shared storage");
+        assert_eq!(bytes.len() as i64, num(back, "jpeg"));
+        assert_eq!(bytes[..2], [0xff, 0xd8]);
         let front = find(&seen, "front ");
         assert!(num(front, "frames") >= 2, "frames arrive: {front}");
         assert!(front.contains("increasing=true"), "{front}");

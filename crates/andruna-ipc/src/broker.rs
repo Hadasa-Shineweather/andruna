@@ -80,6 +80,8 @@ mod kind {
     pub const DOC_DELETE: u16 = 0x0315;
     pub const DOC_PERSIST: u16 = 0x0316;
     pub const DOC_PERSISTED: u16 = 0x0317;
+    pub const MEDIA_OPEN: u16 = 0x0318;
+    pub const MEDIA_DELETE: u16 = 0x0319;
     pub const KEYSTORE: u16 = 0x0320;
     pub const PERM_REQUEST: u16 = 0x0330;
     pub const LOCATION: u16 = 0x0350;
@@ -342,6 +344,18 @@ pub enum Call {
     },
     /// `deleteDocument` in a granted tree: [`Reply::Done`].
     DocDelete { caller: Caller, uri: String },
+    /// A media store item's file (ADR 0128): `path` relative to the
+    /// caller's own shared storage (`DCIM/Camera/a.jpg`), `mode` as
+    /// `ParcelFileDescriptor.parseMode` takes it; a write creates the file
+    /// and its folders. [`Reply::Handle`].
+    MediaOpen {
+        caller: Caller,
+        path: String,
+        mode: String,
+    },
+    /// Deletes a media store item's file in the caller's shared storage:
+    /// [`Reply::Done`] (also when there was no file).
+    MediaDelete { caller: Caller, path: String },
     /// `takePersistableUriPermission` (`take`) or
     /// `releasePersistableUriPermission`: [`Reply::Done`].
     DocPersist {
@@ -844,6 +858,17 @@ impl Message {
                     w.str(uri);
                     kind::DOC_DELETE
                 }
+                Call::MediaOpen { caller, path, mode } => {
+                    w.caller(caller);
+                    w.str(path);
+                    w.str(mode);
+                    kind::MEDIA_OPEN
+                }
+                Call::MediaDelete { caller, path } => {
+                    w.caller(caller);
+                    w.str(path);
+                    kind::MEDIA_DELETE
+                }
                 Call::DocPersist { caller, uri, take } => {
                     w.caller(caller);
                     w.str(uri);
@@ -1059,6 +1084,15 @@ impl Message {
             kind::DOC_DELETE => Message::Call(Call::DocDelete {
                 caller: r.caller()?,
                 uri: r.str()?,
+            }),
+            kind::MEDIA_OPEN => Message::Call(Call::MediaOpen {
+                caller: r.caller()?,
+                path: r.str()?,
+                mode: r.str()?,
+            }),
+            kind::MEDIA_DELETE => Message::Call(Call::MediaDelete {
+                caller: r.caller()?,
+                path: r.str()?,
             }),
             kind::DOC_PERSIST => Message::Call(Call::DocPersist {
                 caller: r.caller()?,
@@ -1282,6 +1316,15 @@ mod tests {
             Message::Call(Call::DocDelete {
                 caller: c.clone(),
                 uri: "u".into(),
+            }),
+            Message::Call(Call::MediaOpen {
+                caller: c.clone(),
+                path: "DCIM/Camera/IMG_1.jpg".into(),
+                mode: "rw".into(),
+            }),
+            Message::Call(Call::MediaDelete {
+                caller: c.clone(),
+                path: "Pictures/a.png".into(),
             }),
             Message::Call(Call::DocPersist {
                 caller: c.clone(),
