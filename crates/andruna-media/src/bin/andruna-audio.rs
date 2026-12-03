@@ -8,6 +8,7 @@
 //! andruna-audio volume
 //! andruna-audio record [--ms 10000]
 //! andruna-audio capture [--ms 500]
+//! andruna-audio clip <out.mp4> [--width 160] [--height 120] [--fps 30] [--frames 30] [--hz 1000]
 //! ```
 //!
 //! `tone --check` captures the default output by loopback while playing
@@ -17,7 +18,9 @@
 //! the time from the write to the click in Windows' mix. `record` captures
 //! the default output by loopback and lists the sounds it heard (start,
 //! length, frequency), for checking what an app plays. `capture` opens the
-//! default microphone and prints the level it heard, or the error.
+//! default microphone and prints the level it heard, or the error. `clip`
+//! writes a test clip with Windows' encoders (ADR 0150): H.264 frames whose
+//! gray level names them and an AAC tone.
 
 use std::time::{Duration, Instant};
 
@@ -53,6 +56,7 @@ fn main() {
         Some("latency") => latency(&args),
         Some("record") => record(&args),
         Some("capture") => capture(&args),
+        Some("clip") => clip(&args),
         Some("volume") => {
             println!("master {:?}", devices::master(None, None));
             println!("session {:?}", devices::session(None));
@@ -60,12 +64,44 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: andruna-audio devices | tone [--hz N] [--ms N] [--rate N] [--amp X] [--low-latency] [--check] | latency [--rounds N] [--rate N] [--normal] | volume"
+                "usage: andruna-audio devices | tone [--hz N] [--ms N] [--rate N] [--amp X] [--low-latency] [--check] | latency [--rounds N] [--rate N] [--normal] | volume | clip <out.mp4> [--width N] [--height N] [--fps N] [--frames N] [--hz N]"
             );
             2
         }
     };
     std::process::exit(code);
+}
+
+/// Writes a test clip (H.264 frames whose gray level names them, and an AAC
+/// tone) with Windows' encoders: the media test app's asset.
+fn clip(args: &[String]) -> i32 {
+    let Some(out) = args.get(1).filter(|a| !a.starts_with("--")) else {
+        eprintln!("clip: an output path is needed");
+        return 2;
+    };
+    let c = andruna_media::synth::Clip {
+        width: arg(args, "--width", 160),
+        height: arg(args, "--height", 120),
+        fps: arg(args, "--fps", 30),
+        frames: arg(args, "--frames", 30),
+        tone_hz: arg(args, "--hz", 1000),
+        video: true,
+    };
+    let mf = andruna_media::worker::MfThread::init();
+    if !mf.ok() {
+        eprintln!("clip: Media Foundation does not start");
+        return 1;
+    }
+    match andruna_media::synth::write_mp4(std::path::Path::new(out), &c) {
+        Ok(()) => {
+            println!("clip: {out}: {c:?}");
+            0
+        }
+        Err(e) => {
+            eprintln!("clip: {e}");
+            1
+        }
+    }
 }
 
 fn capture(args: &[String]) -> i32 {

@@ -1,33 +1,40 @@
-// Andruna: libmedia_jni.so with android.media.MediaPlayer's natives, for
-// audio files, on the host's decoders and WASAPI output (ADR 0114;
-// aosp/guest/media/andruna_audio.h).
+// Andruna: libmedia_jni.so. android.media.MediaPlayer's natives, streaming
+// on this library's MediaExtractor and MediaCodec host side (ADR 0150,
+// replacing ADR 0114's whole-file decode), audio on the host's output
+// streams (aosp/guest/media/andruna_audio.h), and JNI_OnLoad for the
+// library's other classes (media_codec.cpp, media_extractor.cpp).
 //
-//   setDataSource      a file path, a file:// URI or a file descriptor
-//                      range (MediaPlayer resolves content URIs and assets
-//                      to descriptors itself); network URIs and
-//                      MediaDataSource fail with IOException
-//   prepare,           the file is decoded on the host with Media
-//   prepareAsync       Foundation (WAV, MP3, AAC, FLAC, Ogg where Windows
-//                      has the decoder); MEDIA_PREPARED is posted, as
-//                      Android does for both; a format without a decoder
-//                      fails with IOException (prepare) or MEDIA_ERROR
-//                      MEDIA_ERROR_UNSUPPORTED (prepareAsync), data that is
-//                      not sound with MEDIA_ERROR_MALFORMED
-//   start, pause,      a thread writes the decoded sound to a host output
-//   stop, seekTo       stream; MEDIA_PLAYBACK_COMPLETE at the end unless
-//                      looping, MEDIA_SEEK_COMPLETE after a seek
+//   setDataSource      a file path or file:// URI, a file descriptor range
+//                      (MediaPlayer resolves content URIs and assets to
+//                      descriptors itself), a MediaDataSource, or an
+//                      http(s) URI read through the app's own java.net
+//                      with the headers given; other schemes fail with
+//                      IOException
+//   prepare,           opens the extractor and a decoder for the first
+//   prepareAsync       audio and the first video track; MEDIA_SET_VIDEO_SIZE
+//                      then MEDIA_PREPARED, as Android posts them; no
+//                      decoder for any track: IOException (prepare) or
+//                      MEDIA_ERROR MEDIA_ERROR_UNSUPPORTED (prepareAsync),
+//                      data no extractor takes: MEDIA_ERROR_MALFORMED
+//   start, pause,      a thread of the player reads samples as they are
+//   stop, seekTo       needed, decodes them, writes the sound to a host
+//                      output stream and draws the pictures to the video
+//                      Surface when the sound's clock (or, without sound,
+//                      the wall clock) reaches them; late pictures are
+//                      dropped; MEDIA_INFO_VIDEO_RENDERING_START at the
+//                      first picture, MEDIA_PLAYBACK_COMPLETE at the end
+//                      unless looping, MEDIA_SEEK_COMPLETE after a seek (to
+//                      the sync sample at or before the time)
 //   invoke             the track list (empty), for prepare's subtitle scan
-//   position,          from the stream's presented frames
+//   position,          from the sound's presented frames or the wall clock
 //   duration, volume,
 //   looping, reset,
-//   release
-// Video, DRM, timed text, playback rate and the other media_jni classes
-// (MediaCodec, MediaExtractor, ...) are not here: they fail as before.
-// Without the host's audio functions every setDataSource fails as on a
-// device without media playback.
+//   release, video size
+// DRM, timed text, playback rate and sync parameters fail as on a device
+// without them. Without the host's media functions every prepare fails as
+// on a device without media playback.
 
 #include <errno.h>
-#include <fcntl.h>
 #include <jni.h>
 #include <nativehelper/JNIHelp.h>
 #include <nativehelper/jni_macros.h>
@@ -35,18 +42,23 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <android/log.h>
 
 #include <algorithm>
 #include <condition_variable>
+#include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 
 #include "andruna_audio.h"
+#include "media_common.h"
+
+using namespace andruna_media;
 
 namespace {
 
@@ -55,38 +67,85 @@ constexpr jint kStreamMusic = 3;  // AUDIO_STREAM_MUSIC
 constexpr jint MEDIA_PREPARED = 1;
 constexpr jint MEDIA_PLAYBACK_COMPLETE = 2;
 constexpr jint MEDIA_SEEK_COMPLETE = 4;
+constexpr jint MEDIA_SET_VIDEO_SIZE = 5;
 constexpr jint MEDIA_ERROR = 100;
+constexpr jint MEDIA_INFO = 200;
 constexpr jint MEDIA_ERROR_UNKNOWN = 1;
-constexpr jint MEDIA_ERROR_UNSUPPORTED = -1010;
+constexpr jint MEDIA_ERROR_IO = -1004;
 constexpr jint MEDIA_ERROR_MALFORMED = -1007;
-// The longest sound decoded: 20 minutes at 48 kHz stereo (about 460 MB
-// would be too much; 16-bit stereo is 11.5 MB a minute).
-constexpr uint64_t kMaxFrames = 48000ull * 60 * 20;
+constexpr jint MEDIA_ERROR_UNSUPPORTED = -1010;
+constexpr jint MEDIA_INFO_VIDEO_RENDERING_START = 3;
+// Inputs a decoder may hold undecoded; decoded sound buffers held ahead.
+constexpr uint32_t kMaxPending = 4;
+constexpr size_t kMaxAudioAhead = 8;
+// A picture this late is dropped instead of drawn.
+constexpr int64_t kLateUs = 100000;
+// A picture this early is drawn now.
+constexpr int64_t kEarlyUs = 10000;
 
 jfieldID gNativeContext;
 jfieldID gDescriptor;
 jclass gClass;
 jmethodID gPost;
-JavaVM* gVm;
+
+int64_t nowUs() {
+    timespec t{};
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return int64_t(t.tv_sec) * 1000000 + t.tv_nsec / 1000;
+}
+
+struct Track {
+    int32_t index = -1;
+    uint64_t codec = 0;
+    bool inEnd = false;   // end of stream queued
+    bool outEnd = false;  // end of stream decoded
+};
+
+struct Pcm {
+    Bytes data;
+    size_t offset = 0;
+    int64_t timeUs = 0;
+};
 
 struct Player {
     jobject weakRef = nullptr;  // global: the WeakReference<MediaPlayer>
     std::mutex mu;
     std::condition_variable cv;
-    std::vector<uint8_t> source;  // the file, until prepared
-    std::vector<int16_t> pcm;
-    uint32_t rate = 0;
-    uint32_t channels = 0;
-    uint64_t frames = 0;
+    std::unique_ptr<Source> src;
+    uint64_t ex = 0;
+    Track audio, video;
+    // Sound output.
+    uint64_t out = 0;
+    uint32_t rate = 0, channels = 0;
+    std::deque<Pcm> pcm;
+    float left = 1.0f, right = 1.0f;
+    // Pictures.
+    std::unique_ptr<VideoOut> surface;
+    Bytes frame;
+    bool held = false;  // `frame` waits for its time
+    int64_t frameUs = 0;
+    uint32_t frameBytes = 0;
+    bool firstShown = false;
+    bool preroll = false;  // show one picture while paused
+    int32_t width = 0, height = 0;
+    Bytes sample;
+    // State.
+    int64_t durationUs = -1;
     bool prepared = false;
     bool playing = false;
     bool looping = false;
+    bool completed = false;
     bool quit = false;
-    uint64_t cursor = 0;  // next frame to write
-    uint64_t posBase = 0;  // stream position of frame `startFrame`
-    uint64_t startFrame = 0;
-    float left = 1.0f, right = 1.0f;
-    uint64_t h = 0;
+    bool failed = false;
+    bool seekPending = false;
+    bool seekQuiet = false;
+    int64_t seekUs = 0;
+    // The clock: media time `baseUs` at sound position `posBase` (when
+    // anchored to the sound) or at monotonic time `wallBase`.
+    bool anchored = false;
+    int64_t baseUs = 0;
+    uint64_t posBase = 0;
+    int64_t wallBase = 0;
     pthread_t thread{};
     bool threadRunning = false;
     pthread_t preparer{};
@@ -102,106 +161,377 @@ void post(JNIEnv* env, Player* p, jint what, jint arg1, jint arg2) {
     if (env->ExceptionCheck()) env->ExceptionClear();
 }
 
-// Posts from a thread of this library.
-void postAttached(Player* p, jint what, jint arg1, jint arg2) {
-    JNIEnv* env = nullptr;
-    JavaVMAttachArgs a{JNI_VERSION_1_6, "MediaPlayerEvents", nullptr};
-    bool attached = false;
-    if (gVm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
-        if (gVm->AttachCurrentThread(&env, &a) != JNI_OK) return;
-        attached = true;
-    }
-    post(env, p, what, arg1, arg2);
-    if (attached) gVm->DetachCurrentThread();
-}
-
 uint64_t streamPosition(Player* p) {
     struct andruna_audio_status st{};
     st.size = sizeof(st);
-    return andruna_audio_status(p->h, &st) == 0 ? st.position : 0;
+    return p->out && andruna_audio_status(p->out, &st) == 0 ? st.position : 0;
 }
 
-// The frame being presented, within the sound.
-uint64_t currentFrame(Player* p) {
-    if (!p->h) return 0;
-    uint64_t pos = streamPosition(p);
-    uint64_t played = pos >= p->posBase ? pos - p->posBase : 0;
-    uint64_t f = p->startFrame + played;
-    if (p->frames == 0) return 0;
-    return p->looping ? f % p->frames : std::min(f, p->frames);
+// The media time being presented.
+int64_t clockUs(Player* p) {
+    if (p->completed) return std::max<int64_t>(p->durationUs, p->baseUs);
+    if (p->out && p->anchored && p->rate) {
+        uint64_t pos = streamPosition(p);
+        uint64_t played = pos >= p->posBase ? pos - p->posBase : 0;
+        return p->baseUs + int64_t(played * 1000000 / p->rate);
+    }
+    if (!p->playing || p->audio.codec) return p->baseUs;
+    return p->baseUs + (nowUs() - p->wallBase);
+}
+
+int64_t formatLong(const Bytes& f, const char* key) { return formatInt(f, key, -1); }
+
+Bytes trackFormat(uint64_t ex, int32_t t) {
+    int32_t n = andruna_extractor_format(ex, t, nullptr, 0);
+    Bytes f(size_t(std::max(0, n)));
+    if (n > 0) andruna_extractor_format(ex, t, f.data(), uint32_t(f.size()));
+    return f;
+}
+
+// Opens (or reopens for another rate) the sound output.
+int openOutput(Player* p, uint32_t rate, uint32_t channels) {
+    if (p->out && rate == p->rate && channels == p->channels) return 0;
+    if (p->out) andruna_audio_close(p->out);
+    p->out = 0;
+    andruna_audio_config c{};
+    c.size = sizeof(c);
+    c.direction = ANDRUNA_AUDIO_OUTPUT;
+    c.sample_rate = rate;
+    c.channels = channels;
+    c.encoding = ANDRUNA_AUDIO_PCM_16;
+    andruna_audio_info info{};
+    info.size = sizeof(info);
+    int r = andruna_audio_open(&c, &info, &p->out);
+    if (r != 0) {
+        p->out = 0;
+        return r;
+    }
+    p->rate = rate;
+    p->channels = channels;
+    p->anchored = false;
+    andruna_audio_set_volume(p->out, p->left, p->right);
+    if (p->playing) andruna_audio_start(p->out);
+    return 0;
+}
+
+void closeAll(Player* p) {
+    if (p->out) andruna_audio_close(p->out);
+    if (p->audio.codec) andruna_codec_close(p->audio.codec);
+    if (p->video.codec) andruna_codec_close(p->video.codec);
+    if (p->ex) andruna_extractor_close(p->ex);
+    p->out = p->ex = 0;
+    p->audio = Track{};
+    p->video = Track{};
+    p->pcm.clear();
+    p->held = false;
+}
+
+// Opens the source and the decoders: 0, or a MEDIA_ERROR extra.
+int openMedia(Player* p) {
+    if (!andruna_codec_available() || !andruna_audio_available()) return MEDIA_ERROR_UNSUPPORTED;
+    if (!p->src) return MEDIA_ERROR_IO;
+    int64_t size = p->src->size();
+    if (size <= 0) return MEDIA_ERROR_IO;
+    if (andruna_extractor_create(size, &p->ex) != 0) {
+        p->ex = 0;
+        return MEDIA_ERROR_UNKNOWN;
+    }
+    if (extractorRun(p->ex, ANDRUNA_EXTRACTOR_OPEN, 0, p->src.get()) != 0) return MEDIA_ERROR_MALFORMED;
+    int32_t n = andruna_extractor_track_count(p->ex);
+    bool any = false;
+    for (int32_t t = 0; t < n; ++t) {
+        Bytes f = trackFormat(p->ex, t);
+        std::string mime = formatString(f, "mime");
+        bool isAudio = mime.rfind("audio/", 0) == 0, isVideo = mime.rfind("video/", 0) == 0;
+        Track& track = isAudio ? p->audio : p->video;
+        if ((!isAudio && !isVideo) || track.index >= 0) continue;
+        any = true;
+        uint64_t c = 0;
+        if (andruna_codec_create(mime.c_str(), 0, &c) != 0) {
+            __android_log_print(ANDROID_LOG_WARN, kTag, "no decoder for %s", mime.c_str());
+            continue;
+        }
+        if (andruna_codec_configure(c, f.data(), uint32_t(f.size())) != 0) {
+            __android_log_print(ANDROID_LOG_WARN, kTag, "the %s decoder refused the track", mime.c_str());
+            andruna_codec_close(c);
+            continue;
+        }
+        if (extractorRun(p->ex, ANDRUNA_EXTRACTOR_SELECT, t, p->src.get()) != 0) {
+            andruna_codec_close(c);
+            continue;
+        }
+        track.index = t;
+        track.codec = c;
+        p->durationUs = std::max(p->durationUs, formatLong(f, "durationUs"));
+        if (isVideo) {
+            p->width = int32_t(formatInt(f, "width", 0));
+            p->height = int32_t(formatInt(f, "height", 0));
+        } else {
+            uint32_t rate = uint32_t(formatInt(f, "sample-rate", 44100));
+            uint32_t ch = uint32_t(formatInt(f, "channel-count", 2));
+            if (openOutput(p, rate, std::clamp<uint32_t>(ch, 1, 2)) != 0) {
+                andruna_codec_close(c);
+                track = Track{};
+            }
+        }
+    }
+    if (!p->audio.codec && !p->video.codec) return any ? MEDIA_ERROR_UNSUPPORTED : MEDIA_ERROR_MALFORMED;
+    Bytes file = trackFormat(p->ex, -1);
+    p->durationUs = std::max(p->durationUs, formatLong(file, "durationUs"));
+    p->frame.resize(size_t(std::max(p->width, 16)) * size_t(std::max(p->height, 16)) * 3 / 2);
+    p->preroll = p->video.codec != 0;
+    return 0;
+}
+
+// Feeds the decoders from the extractor (the lock released for reads).
+bool feed(Player* p, std::unique_lock<std::mutex>& g) {
+    bool progress = false;
+    for (int k = 0; k < 8 && !p->quit && !p->seekPending; ++k) {
+        g.unlock();
+        int32_t r = extractorRun(p->ex, ANDRUNA_EXTRACTOR_PEEK, 0, p->src.get());
+        g.lock();
+        andruna_media_sample s{};
+        s.size = sizeof(s);
+        if (r != 0 || andruna_extractor_sample(p->ex, &s) != 0) {
+            for (Track* t : {&p->audio, &p->video}) {
+                if (t->codec && !t->inEnd) {
+                    andruna_codec_queue(t->codec, nullptr, 0, 0, ANDRUNA_CODEC_FLAG_END_OF_STREAM);
+                    t->inEnd = true;
+                    progress = true;
+                }
+            }
+            return progress;
+        }
+        Track* t = s.track == p->audio.index ? &p->audio : s.track == p->video.index ? &p->video : nullptr;
+        if (t && t->codec) {
+            uint32_t pending = 0;
+            andruna_codec_status(t->codec, &pending, nullptr);
+            if (pending >= kMaxPending) return progress;
+            p->sample.resize(size_t(s.bytes));
+            andruna_extractor_sample_data(p->ex, p->sample.data(), p->sample.size());
+            andruna_codec_queue(t->codec, p->sample.data(), uint32_t(p->sample.size()), s.time_us,
+                                (s.flags & 1u) ? ANDRUNA_CODEC_FLAG_KEY_FRAME : 0u);
+        }
+        g.unlock();
+        extractorRun(p->ex, ANDRUNA_EXTRACTOR_ADVANCE, 0, p->src.get());
+        g.lock();
+        progress = true;
+    }
+    return progress;
+}
+
+// Takes decoded sound and writes what is due to the output.
+bool drainAudio(Player* p, std::unique_lock<std::mutex>& g) {
+    if (!p->audio.codec) return false;
+    bool progress = false;
+    while (p->pcm.size() < kMaxAudioAhead && !p->audio.outEnd) {
+        Pcm b;
+        b.data.resize(64 * 1024);
+        andruna_codec_buffer cb{};
+        cb.size = sizeof(cb);
+        int32_t r = andruna_codec_dequeue(p->audio.codec, b.data.data(), uint32_t(b.data.size()), 0, &cb);
+        if (r == -ENOSPC) {
+            b.data.resize(cb.bytes);
+            r = andruna_codec_dequeue(p->audio.codec, b.data.data(), uint32_t(b.data.size()), 0, &cb);
+        }
+        if (r == ANDRUNA_CODEC_FORMAT_CHANGED) {
+            int32_t n = andruna_codec_format(p->audio.codec, 0, nullptr, 0);
+            Bytes f(size_t(std::max(0, n)));
+            if (n > 0) andruna_codec_format(p->audio.codec, 0, f.data(), uint32_t(f.size()));
+            uint32_t rate = uint32_t(formatInt(f, "sample-rate", p->rate));
+            uint32_t ch = uint32_t(formatInt(f, "channel-count", p->channels));
+            if (openOutput(p, rate, ch) != 0) p->failed = true;
+            progress = true;
+            continue;
+        }
+        if (r < 0) {
+            p->failed = true;
+            return progress;
+        }
+        if (r != ANDRUNA_CODEC_BUFFER) break;
+        progress = true;
+        if (cb.flags & ANDRUNA_CODEC_FLAG_END_OF_STREAM) p->audio.outEnd = true;
+        b.data.resize(cb.bytes);
+        b.timeUs = cb.time_us;
+        if (!b.data.empty()) p->pcm.push_back(std::move(b));
+    }
+    if (!p->playing || !p->out || p->channels == 0) return progress;
+    // One write a step, briefly blocking, the lock released.
+    if (!p->pcm.empty()) {
+        Pcm& b = p->pcm.front();
+        if (!p->anchored) {
+            p->baseUs = b.timeUs + int64_t(b.offset / (2 * p->channels)) * 1000000 / p->rate;
+            p->posBase = streamPosition(p);
+            p->anchored = true;
+        }
+        uint32_t frameBytes = 2 * p->channels;
+        uint32_t frames = uint32_t((b.data.size() - b.offset) / frameBytes);
+        const uint8_t* data = b.data.data() + b.offset;
+        uint64_t h = p->out;
+        g.unlock();
+        int64_t w = andruna_audio_write(h, data, frames, 5000000);
+        g.lock();
+        if (p->pcm.empty() || &p->pcm.front() != &b) return true;
+        if (w > 0) {
+            b.offset += size_t(w) * frameBytes;
+            progress = true;
+        }
+        if (b.data.size() - b.offset < frameBytes) p->pcm.pop_front();
+    }
+    return progress;
+}
+
+// Takes decoded pictures and draws the one that is due.
+bool drainVideo(JNIEnv* env, Player* p) {
+    if (!p->video.codec) return false;
+    bool progress = false;
+    while (true) {
+        if (p->held) {
+            bool show = p->preroll || !p->playing ? p->preroll : p->frameUs <= clockUs(p) + kEarlyUs;
+            if (!show) return progress;
+            bool late = !p->preroll && p->firstShown && p->frameUs < clockUs(p) - kLateUs;
+            if (!late && p->surface) p->surface->render(p->frame.data(), p->frameBytes);
+            p->held = false;
+            progress = true;
+            if (p->preroll) p->preroll = false;
+            if (!p->firstShown) {
+                p->firstShown = true;
+                post(env, p, MEDIA_INFO, MEDIA_INFO_VIDEO_RENDERING_START, 0);
+            }
+            continue;
+        }
+        if (p->video.outEnd) return progress;
+        andruna_codec_buffer cb{};
+        cb.size = sizeof(cb);
+        int32_t r = andruna_codec_dequeue(p->video.codec, p->frame.data(), uint32_t(p->frame.size()), 0, &cb);
+        if (r == -ENOSPC) {
+            p->frame.resize(cb.bytes);
+            continue;
+        }
+        if (r == ANDRUNA_CODEC_FORMAT_CHANGED) {
+            int32_t n = andruna_codec_format(p->video.codec, 0, nullptr, 0);
+            Bytes f(size_t(std::max(0, n)));
+            if (n > 0) andruna_codec_format(p->video.codec, 0, f.data(), uint32_t(f.size()));
+            if (p->surface) p->surface->setFormat(f);
+            int64_t w = formatInt(f, "crop-right", -1) >= 0
+                                ? formatInt(f, "crop-right", 0) - formatInt(f, "crop-left", 0) + 1
+                                : formatInt(f, "width", p->width);
+            int64_t h = formatInt(f, "crop-bottom", -1) >= 0
+                                ? formatInt(f, "crop-bottom", 0) - formatInt(f, "crop-top", 0) + 1
+                                : formatInt(f, "height", p->height);
+            if (w != p->width || h != p->height) {
+                p->width = int32_t(w);
+                p->height = int32_t(h);
+                post(env, p, MEDIA_SET_VIDEO_SIZE, p->width, p->height);
+            }
+            progress = true;
+            continue;
+        }
+        if (r < 0) {
+            p->failed = true;
+            return progress;
+        }
+        if (r != ANDRUNA_CODEC_BUFFER) return progress;
+        progress = true;
+        if (cb.flags & ANDRUNA_CODEC_FLAG_END_OF_STREAM) p->video.outEnd = true;
+        if (cb.bytes > 0) {
+            p->held = true;
+            p->frameUs = cb.time_us;
+            p->frameBytes = cb.bytes;
+        }
+    }
+}
+
+void doSeek(Player* p, std::unique_lock<std::mutex>& g, int64_t us) {
+    g.unlock();
+    extractorRun(p->ex, ANDRUNA_EXTRACTOR_SEEK, us, p->src.get());
+    g.lock();
+    for (Track* t : {&p->audio, &p->video}) {
+        if (t->codec) andruna_codec_flush(t->codec);
+        t->inEnd = t->outEnd = false;
+    }
+    p->pcm.clear();
+    p->held = false;
+    if (p->out) {
+        andruna_audio_stop_now(p->out);
+        andruna_audio_flush(p->out);
+        if (p->playing) andruna_audio_start(p->out);
+    }
+    p->anchored = false;
+    p->baseUs = us;
+    p->wallBase = nowUs();
+    p->completed = false;
+    p->preroll = p->video.codec != 0 && !p->playing;
+}
+
+bool finished(Player* p) {
+    return (!p->audio.codec || (p->audio.outEnd && p->pcm.empty())) &&
+           (!p->video.codec || (p->video.outEnd && !p->held));
 }
 
 void* playMain(void* arg) {
     Player* p = static_cast<Player*>(arg);
+    ScopedAttach attach("MediaPlayer");
+    JNIEnv* env = attach.env();
+    if (!env) return nullptr;
     std::unique_lock<std::mutex> g(p->mu);
     while (!p->quit) {
-        if (!p->playing) {
+        if (p->seekPending) {
+            p->seekPending = false;
+            bool quiet = p->seekQuiet;
+            doSeek(p, g, p->seekUs);
+            if (!quiet) {
+                g.unlock();
+                post(env, p, MEDIA_SEEK_COMPLETE, 0, 0);
+                g.lock();
+            }
+            continue;
+        }
+        if (p->failed) {
+            p->failed = false;
+            p->playing = false;
+            if (p->out) andruna_audio_stop_now(p->out);
+            g.unlock();
+            post(env, p, MEDIA_ERROR, MEDIA_ERROR_UNKNOWN, MEDIA_ERROR_MALFORMED);
+            g.lock();
+            continue;
+        }
+        if (!p->playing && !p->preroll) {
             p->cv.wait(g);
             continue;
         }
-        if (p->cursor >= p->frames) {
-            if (p->looping && p->frames > 0) {
-                p->cursor = 0;
+        bool progress = feed(p, g);
+        progress |= drainAudio(p, g);
+        progress |= drainVideo(env, p);
+        if (p->playing && finished(p)) {
+            // Play out what the output holds, then the end.
+            uint64_t h = p->out;
+            if (h) {
+                andruna_audio_stop(h);
+                struct andruna_audio_status st{};
+                st.size = sizeof(st);
+                while (!p->quit && !p->seekPending && p->playing && andruna_audio_status(h, &st) == 0 &&
+                       st.state == ANDRUNA_AUDIO_STATE_STOPPING) {
+                    p->cv.wait_for(g, std::chrono::milliseconds(5));
+                }
+                if (p->quit || p->seekPending || !p->playing) continue;
+            }
+            if (p->looping) {
+                p->seekPending = true;
+                p->seekQuiet = true;
+                p->seekUs = 0;
                 continue;
             }
-            // Play out what is queued, then report the end.
-            g.unlock();
-            andruna_audio_stop(p->h);
-            struct andruna_audio_status st{};
-            st.size = sizeof(st);
-            while (andruna_audio_status(p->h, &st) == 0 &&
-                   st.state == ANDRUNA_AUDIO_STATE_STOPPING) {
-                usleep(5000);
-            }
-            g.lock();
-            if (p->quit || !p->playing || p->cursor < p->frames) continue;
             p->playing = false;
+            p->completed = true;
             g.unlock();
-            postAttached(p, MEDIA_PLAYBACK_COMPLETE, 0, 0);
+            post(env, p, MEDIA_PLAYBACK_COMPLETE, 0, 0);
             g.lock();
             continue;
         }
-        uint64_t from = p->cursor;
-        uint32_t n = uint32_t(std::min<uint64_t>(p->frames - from, 4096));
-        const int16_t* src = p->pcm.data() + from * p->channels;
-        g.unlock();
-        int64_t w = andruna_audio_write(p->h, src, n, 100000000);
-        g.lock();
-        if (w > 0 && p->cursor == from) p->cursor = from + uint64_t(w);
+        if (!progress) p->cv.wait_for(g, std::chrono::milliseconds(4));
     }
     return nullptr;
-}
-
-// Decodes the source and opens the output; returns 0 or an errno.
-int decodeLocked(Player* p) {
-    andruna_audio_pcm pcm{};
-    pcm.size = sizeof(pcm);
-    int r = andruna_audio_decode(p->source.data(), p->source.size(), kMaxFrames, &pcm);
-    std::vector<uint8_t>().swap(p->source);
-    if (r != 0) return r;
-    p->pcm.assign(pcm.data, pcm.data + pcm.frames * pcm.channels);
-    p->frames = pcm.frames;
-    p->rate = pcm.sample_rate;
-    p->channels = pcm.channels;
-    andruna_audio_pcm_free(pcm.token);
-    andruna_audio_config c{};
-    c.size = sizeof(c);
-    c.direction = ANDRUNA_AUDIO_OUTPUT;
-    c.sample_rate = p->rate;
-    c.channels = p->channels;
-    c.encoding = ANDRUNA_AUDIO_PCM_16;
-    andruna_audio_info info{};
-    info.size = sizeof(info);
-    r = andruna_audio_open(&c, &info, &p->h);
-    if (r != 0) {
-        p->h = 0;
-        return r;
-    }
-    andruna_audio_set_volume(p->h, p->left, p->right);
-    if (pthread_create(&p->thread, nullptr, playMain, p) != 0) return -ENOMEM;
-    p->threadRunning = true;
-    p->prepared = true;
-    return 0;
 }
 
 void stopThreads(Player* p) {
@@ -210,7 +540,7 @@ void stopThreads(Player* p) {
         p->quit = true;
         p->cv.notify_all();
     }
-    if (p->h) andruna_audio_stop_now(p->h);
+    if (p->out) andruna_audio_stop_now(p->out);
     if (p->preparing) {
         pthread_join(p->preparer, nullptr);
         p->preparing = false;
@@ -219,24 +549,42 @@ void stopThreads(Player* p) {
         pthread_join(p->thread, nullptr);
         p->threadRunning = false;
     }
-    if (p->h) {
-        andruna_audio_close(p->h);
-        p->h = 0;
+    std::lock_guard<std::mutex> g(p->mu);
+    closeAll(p);
+    p->quit = false;
+}
+
+// Opens the media and starts the player's thread: 0 or a MEDIA_ERROR extra.
+int prepareLocked(Player* p) {
+    int r = openMedia(p);
+    if (r != 0) {
+        closeAll(p);
+        return r;
     }
+    if (pthread_create(&p->thread, nullptr, playMain, p) != 0) {
+        closeAll(p);
+        return MEDIA_ERROR_UNKNOWN;
+    }
+    p->threadRunning = true;
+    p->prepared = true;
+    p->cv.notify_all();
+    return 0;
 }
 
 void* prepareMain(void* arg) {
     Player* p = static_cast<Player*>(arg);
+    ScopedAttach a("MediaPlayerPrepare");
+    if (!a.env()) return nullptr;
     int r;
     {
         std::lock_guard<std::mutex> g(p->mu);
-        r = decodeLocked(p);
+        r = prepareLocked(p);
     }
     if (r == 0) {
-        postAttached(p, MEDIA_PREPARED, 0, 0);
+        if (p->video.codec) post(a.env(), p, MEDIA_SET_VIDEO_SIZE, p->width, p->height);
+        post(a.env(), p, MEDIA_PREPARED, 0, 0);
     } else {
-        postAttached(p, MEDIA_ERROR, MEDIA_ERROR_UNKNOWN,
-                     r == -EOPNOTSUPP ? MEDIA_ERROR_UNSUPPORTED : MEDIA_ERROR_MALFORMED);
+        post(a.env(), p, MEDIA_ERROR, MEDIA_ERROR_UNKNOWN, r);
     }
     return nullptr;
 }
@@ -245,23 +593,6 @@ Player* need(JNIEnv* env, jobject thiz) {
     Player* p = playerOf(env, thiz);
     if (!p) jniThrowException(env, "java/lang/IllegalStateException", nullptr);
     return p;
-}
-
-bool readRange(int fd, int64_t off, int64_t len, std::vector<uint8_t>& out) {
-    if (len < 0) {
-        struct stat st;
-        if (fstat(fd, &st) != 0) return false;
-        len = int64_t(st.st_size) - off;
-    }
-    if (len <= 0 || len > (int64_t(512) << 20)) return false;
-    out.resize(size_t(len));
-    size_t done = 0;
-    while (done < out.size()) {
-        ssize_t n = pread(fd, out.data() + done, out.size() - done, off + off_t(done));
-        if (n <= 0) break;
-        done += size_t(n);
-    }
-    return done == out.size();
 }
 
 void cannotOpen(JNIEnv* env, const char* why) {
@@ -291,64 +622,96 @@ void reset(JNIEnv* env, jobject thiz) {
     if (!p) return;
     stopThreads(p);
     std::lock_guard<std::mutex> g(p->mu);
-    std::vector<uint8_t>().swap(p->source);
-    std::vector<int16_t>().swap(p->pcm);
+    p->src.reset();
+    p->durationUs = -1;
     p->rate = p->channels = 0;
-    p->frames = p->cursor = p->posBase = p->startFrame = 0;
-    p->prepared = p->playing = p->looping = p->quit = false;
+    p->width = p->height = 0;
+    p->prepared = p->playing = p->looping = p->completed = p->failed = false;
+    p->seekPending = p->anchored = p->firstShown = p->preroll = false;
+    p->baseUs = 0;
     p->left = p->right = 1.0f;
 }
 
-void dataSourceUrl(JNIEnv* env, jobject thiz, jobject, jstring path, jobjectArray, jobjectArray) {
-    Player* p = need(env, thiz);
-    if (!p) return;
-    if (!andruna_audio_available() || !andruna_audio_decode) {
-        cannotOpen(env, "no media playback on this device");
+void setSource(JNIEnv* env, Player* p, std::unique_ptr<Source> src, const char* why) {
+    if (!src) {
+        cannotOpen(env, why);
         return;
     }
+    std::lock_guard<std::mutex> g(p->mu);
+    if (p->src || p->prepared) {
+        jniThrowException(env, "java/lang/IllegalStateException", nullptr);
+        return;
+    }
+    p->src = std::move(src);
+}
+
+void dataSourceUrl(JNIEnv* env, jobject thiz, jobject, jstring path, jobjectArray keys,
+                   jobjectArray values) {
+    Player* p = need(env, thiz);
+    if (!p) return;
     if (!path) {
         jniThrowException(env, "java/lang/IllegalArgumentException", nullptr);
         return;
     }
     const char* s = env->GetStringUTFChars(path, nullptr);
-    std::string file = s ? s : "";
+    std::string uri = s ? s : "";
     env->ReleaseStringUTFChars(path, s);
-    if (file.rfind("file://", 0) == 0) file = file.substr(7);
-    if (file.empty() || file[0] != '/') {
-        cannotOpen(env, "only local files can be played");
-        return;
+    std::vector<std::pair<std::string, std::string>> headers;
+    if (keys && values) {
+        jsize n = std::min(env->GetArrayLength(keys), env->GetArrayLength(values));
+        for (jsize i = 0; i < n; ++i) {
+            auto str = [&](jobjectArray a) {
+                jstring js = static_cast<jstring>(env->GetObjectArrayElement(a, i));
+                std::string r;
+                if (js) {
+                    const char* c = env->GetStringUTFChars(js, nullptr);
+                    if (c) r = c;
+                    env->ReleaseStringUTFChars(js, c);
+                    env->DeleteLocalRef(js);
+                }
+                return r;
+            };
+            headers.emplace_back(str(keys), str(values));
+        }
     }
-    int fd = open(file.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) {
-        cannotOpen(env, "the file cannot be opened");
-        return;
-    }
-    std::lock_guard<std::mutex> g(p->mu);
-    bool ok = readRange(fd, 0, -1, p->source);
-    close(fd);
-    if (!ok) cannotOpen(env, "the file cannot be read");
+    setSource(env, p, uriSource(env, uri, headers), "the URI cannot be opened");
 }
 
 void dataSourceFd(JNIEnv* env, jobject thiz, jobject fileDescriptor, jlong offset, jlong length) {
     Player* p = need(env, thiz);
     if (!p) return;
-    if (!andruna_audio_available() || !andruna_audio_decode) {
-        cannotOpen(env, "no media playback on this device");
-        return;
-    }
     int fd = fileDescriptor ? env->GetIntField(fileDescriptor, gDescriptor) : -1;
     if (fd < 0) {
         jniThrowException(env, "java/lang/IllegalArgumentException", nullptr);
         return;
     }
-    std::lock_guard<std::mutex> g(p->mu);
     // MediaPlayer passes 0x7ffffffffffffff for "to the end of the file".
     int64_t len = length >= (int64_t(1) << 50) ? -1 : int64_t(length);
-    if (!readRange(fd, int64_t(offset), len, p->source)) cannotOpen(env, "the file cannot be read");
+    setSource(env, p, fdSource(fd, offset, len), "the file cannot be read");
 }
 
-void dataSourceCallback(JNIEnv* env, jobject, jobject) {
-    cannotOpen(env, "MediaDataSource is not supported");
+void dataSourceCallback(JNIEnv* env, jobject thiz, jobject ds) {
+    Player* p = need(env, thiz);
+    if (!p) return;
+    if (!ds) {
+        jniThrowException(env, "java/lang/IllegalArgumentException", nullptr);
+        return;
+    }
+    setSource(env, p, callbackSource(env, ds), "the data source cannot be read");
+}
+
+void setVideoSurface(JNIEnv* env, jobject thiz, jobject surface) {
+    Player* p = need(env, thiz);
+    if (!p) return;
+    std::unique_ptr<VideoOut> out = surface ? VideoOut::fromSurface(env, surface) : nullptr;
+    std::lock_guard<std::mutex> g(p->mu);
+    p->surface = std::move(out);
+    if (p->surface && p->video.codec) {
+        int32_t n = andruna_codec_format(p->video.codec, 0, nullptr, 0);
+        Bytes f(size_t(std::max(0, n)));
+        if (n > 0) andruna_codec_format(p->video.codec, 0, f.data(), uint32_t(f.size()));
+        p->surface->setFormat(f);
+    }
 }
 
 jint prepare(JNIEnv* env, jobject thiz, jobject) {
@@ -358,24 +721,26 @@ jint prepare(JNIEnv* env, jobject thiz, jobject) {
     {
         std::lock_guard<std::mutex> g(p->mu);
         if (p->prepared) {
-            // Prepared again after stop(): the sound is decoded already.
+            // Prepared again after stop().
             r = 0;
-        } else if (p->source.empty()) {
+        } else if (!p->src || p->preparing) {
             jniThrowException(env, "java/lang/IllegalStateException", nullptr);
             return -EINVAL;
         } else {
-            r = decodeLocked(p);
+            r = prepareLocked(p);
         }
     }
     if (r != 0) {
         // As Android's prepare: IOException with the status.
         char msg[96];
         snprintf(msg, sizeof msg, "Prepare failed.: status=0x%X (%s)", unsigned(r),
-                 r == -EOPNOTSUPP ? "no decoder for this format on this Windows"
-                                  : "not a supported sound file");
+                 r == MEDIA_ERROR_UNSUPPORTED ? "no decoder for this format on this PC"
+                 : r == MEDIA_ERROR_IO        ? "the data cannot be read"
+                                              : "not a supported media file");
         jniThrowException(env, "java/io/IOException", msg);
         return r;
     }
+    if (p->video.codec) post(env, p, MEDIA_SET_VIDEO_SIZE, p->width, p->height);
     post(env, p, MEDIA_PREPARED, 0, 0);
     return 0;
 }
@@ -389,7 +754,7 @@ jint prepareAsync(JNIEnv* env, jobject thiz, jobject) {
         post(env, p, MEDIA_PREPARED, 0, 0);
         return 0;
     }
-    if (p->source.empty() || p->preparing) {
+    if (!p->src || p->preparing) {
         jniThrowException(env, "java/lang/IllegalStateException", nullptr);
         return -EINVAL;
     }
@@ -412,22 +777,18 @@ void start(JNIEnv* env, jobject thiz) {
     if (!p) return;
     std::lock_guard<std::mutex> g(p->mu);
     if (p->playing) return;
-    struct andruna_audio_status st{};
-    st.size = sizeof(st);
-    andruna_audio_status(p->h, &st);
-    if (p->cursor >= p->frames) {
+    if (p->completed) {
         // Started again after the end: from the start.
-        p->cursor = 0;
-        andruna_audio_flush(p->h);
-        st.position = streamPosition(p);
-        p->posBase = st.position;
-        p->startFrame = 0;
-    } else if (st.state != ANDRUNA_AUDIO_STATE_PAUSED) {
-        p->posBase = st.position;
-        p->startFrame = p->cursor;
+        p->seekPending = true;
+        p->seekQuiet = true;
+        p->seekUs = 0;
+        p->completed = false;
+        p->baseUs = 0;
     }
-    andruna_audio_start(p->h);
+    p->wallBase = nowUs();
+    p->preroll = false;
     p->playing = true;
+    if (p->out) andruna_audio_start(p->out);
     p->cv.notify_all();
 }
 
@@ -435,39 +796,47 @@ void pause(JNIEnv* env, jobject thiz) {
     Player* p = needPrepared(env, thiz);
     if (!p) return;
     std::lock_guard<std::mutex> g(p->mu);
-    andruna_audio_pause(p->h);
+    if (!p->playing) return;
+    p->baseUs = clockUs(p);
+    if (p->out) {
+        andruna_audio_pause(p->out);
+        p->posBase = streamPosition(p);
+    }
     p->playing = false;
+    p->cv.notify_all();
 }
 
 void stop(JNIEnv* env, jobject thiz) {
     Player* p = needPrepared(env, thiz);
     if (!p) return;
     std::lock_guard<std::mutex> g(p->mu);
-    andruna_audio_stop_now(p->h);
-    andruna_audio_flush(p->h);
     p->playing = false;
-    p->cursor = 0;
-    p->startFrame = 0;
-    p->posBase = streamPosition(p);
-    // Android needs prepare() again after stop(); the decoded sound is kept
-    // and prepare() then only reports it.
+    p->completed = false;
+    if (p->out) andruna_audio_stop_now(p->out);
+    // Android needs prepare() again after stop(); the player stays open and
+    // prepare() then only reports it. The next start() begins at 0.
+    p->seekPending = true;
+    p->seekQuiet = true;
+    p->seekUs = 0;
+    p->baseUs = 0;
+    p->cv.notify_all();
 }
 
 void seekTo(JNIEnv* env, jobject thiz, jlong ms, jint) {
     Player* p = needPrepared(env, thiz);
     if (!p) return;
-    {
-        std::lock_guard<std::mutex> g(p->mu);
-        uint64_t f = std::min<uint64_t>(uint64_t(std::max<jlong>(0, ms)) * p->rate / 1000, p->frames);
-        andruna_audio_stop_now(p->h);
-        andruna_audio_flush(p->h);
-        p->cursor = f;
-        p->startFrame = f;
-        p->posBase = streamPosition(p);
-        if (p->playing) andruna_audio_start(p->h);
-        p->cv.notify_all();
-    }
-    post(env, p, MEDIA_SEEK_COMPLETE, 0, 0);
+    std::lock_guard<std::mutex> g(p->mu);
+    int64_t us = std::max<int64_t>(0, ms) * 1000;
+    if (p->durationUs > 0) us = std::min(us, p->durationUs);
+    p->seekPending = true;
+    p->seekQuiet = false;
+    p->seekUs = us;
+    // getCurrentPosition answers the target at once, as Android does.
+    p->baseUs = us;
+    p->anchored = false;
+    p->completed = false;
+    p->wallBase = nowUs();
+    p->cv.notify_all();
 }
 
 jboolean isPlaying(JNIEnv* env, jobject thiz) {
@@ -481,16 +850,32 @@ jint currentPosition(JNIEnv* env, jobject thiz) {
     Player* p = need(env, thiz);
     if (!p) return 0;
     std::lock_guard<std::mutex> g(p->mu);
-    if (!p->prepared || p->rate == 0) return 0;
-    return jint(currentFrame(p) * 1000 / p->rate);
+    if (!p->prepared) return 0;
+    int64_t us = clockUs(p);
+    if (p->durationUs > 0) us = std::min(us, p->durationUs);
+    return jint(std::max<int64_t>(0, us) / 1000);
 }
 
 jint duration(JNIEnv* env, jobject thiz) {
     Player* p = need(env, thiz);
     if (!p) return 0;
     std::lock_guard<std::mutex> g(p->mu);
-    if (!p->prepared || p->rate == 0) return -1;
-    return jint(p->frames * 1000 / p->rate);
+    if (!p->prepared || p->durationUs < 0) return -1;
+    return jint(p->durationUs / 1000);
+}
+
+jint videoWidth(JNIEnv* env, jobject thiz) {
+    Player* p = playerOf(env, thiz);
+    if (!p) return 0;
+    std::lock_guard<std::mutex> g(p->mu);
+    return p->video.codec ? p->width : 0;
+}
+
+jint videoHeight(JNIEnv* env, jobject thiz) {
+    Player* p = playerOf(env, thiz);
+    if (!p) return 0;
+    std::lock_guard<std::mutex> g(p->mu);
+    return p->video.codec ? p->height : 0;
 }
 
 void setLooping(JNIEnv* env, jobject thiz, jboolean loop) {
@@ -511,14 +896,14 @@ void setVolume(JNIEnv* env, jobject thiz, jfloat l, jfloat r) {
     std::lock_guard<std::mutex> g(p->mu);
     p->left = std::clamp(l, 0.0f, 1.0f);
     p->right = std::clamp(r, 0.0f, 1.0f);
-    if (p->h) andruna_audio_set_volume(p->h, p->left, p->right);
+    if (p->out) andruna_audio_set_volume(p->out, p->left, p->right);
 }
 
 jintArray routedDevices(JNIEnv* env, jobject thiz) {
     Player* p = playerOf(env, thiz);
     struct andruna_audio_status st{};
     st.size = sizeof(st);
-    if (!p || !p->h || andruna_audio_status(p->h, &st) != 0 || st.device_id == 0) {
+    if (!p || !p->out || andruna_audio_status(p->out, &st) != 0 || st.device_id == 0) {
         return env->NewIntArray(0);
     }
     jintArray a = env->NewIntArray(1);
@@ -528,9 +913,9 @@ jintArray routedDevices(JNIEnv* env, jobject thiz) {
 }
 
 // MediaPlayer.invoke: the only request the framework itself sends on these
-// paths is the track list (prepare scans it for subtitles): no tracks
-// other than the audio, which is not listed (an empty list). Other
-// requests get the same empty reply.
+// paths is the track list (prepare scans it for subtitles): an empty list
+// (quality debt: getTrackInfo lists no tracks). Other requests get the
+// same empty reply.
 jint invoke(JNIEnv* env, jobject thiz, jobject, jobject reply) {
     if (!need(env, thiz)) return -EINVAL;
     jclass c = env->FindClass("android/os/Parcel");
@@ -548,7 +933,6 @@ void invalid(JNIEnv* env) {
     jniThrowException(env, "java/lang/IllegalStateException", nullptr);
 }
 void nothing(JNIEnv*, jobject) {}
-void ignore_o(JNIEnv*, jobject, jobject) {}
 void ignore_i(JNIEnv*, jobject, jint) {}
 void ignore_z(JNIEnv*, jobject, jboolean) {}
 void ignore_f(JNIEnv*, jobject, jfloat) {}
@@ -589,13 +973,13 @@ const JNINativeMethod kMethods[] = {
           dataSourceUrl),
         M("_setDataSource", "(Ljava/io/FileDescriptor;JJ)V", dataSourceFd),
         M("_setDataSource", "(Landroid/media/MediaDataSource;)V", dataSourceCallback),
-        M("_setVideoSurface", "(Landroid/view/Surface;)V", ignore_o),
+        M("_setVideoSurface", "(Landroid/view/Surface;)V", setVideoSurface),
         M("_prepare", "(Landroid/os/Parcel;)I", prepare),
         M("_prepareAsync", "(Landroid/os/Parcel;)I", prepareAsync),
         M("_start", "()V", start),
         M("_stop", "()V", stop),
-        M("getVideoWidth", "()I", zero),
-        M("getVideoHeight", "()I", zero),
+        M("getVideoWidth", "()I", videoWidth),
+        M("getVideoHeight", "()I", videoHeight),
         M("native_getMetrics", "()Landroid/os/PersistableBundle;", invalidObject),
         M("setPlaybackParams", "(Landroid/media/PlaybackParams;)V", invalid_o),
         M("getPlaybackParams", "()Landroid/media/PlaybackParams;", invalidObject),
@@ -648,7 +1032,7 @@ extern "C" jint JNI_OnLoad(JavaVM* vm, void*) {
     if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_4) != JNI_OK) {
         return JNI_ERR;
     }
-    gVm = vm;
+    setVm(vm);
     jclass cls = env->FindClass("android/media/MediaPlayer");
     jclass fdClass = env->FindClass("java/io/FileDescriptor");
     if (cls == nullptr || fdClass == nullptr) {
@@ -679,6 +1063,15 @@ extern "C" jint JNI_OnLoad(JavaVM* vm, void*) {
         return JNI_ERR;
     }
     env->DeleteLocalRef(cls);
+    // MediaCodec, MediaCodecList and MediaExtractor (a failure leaves that
+    // class's natives unregistered; MediaPlayer still works).
+    if (registerMediaCodec(env) != 0) __android_log_print(ANDROID_LOG_WARN, kTag, "MediaCodec not registered");
+    if (registerMediaCodecList(env) != 0) {
+        __android_log_print(ANDROID_LOG_WARN, kTag, "MediaCodecList not registered");
+    }
+    if (registerMediaExtractor(env) != 0) {
+        __android_log_print(ANDROID_LOG_WARN, kTag, "MediaExtractor not registered");
+    }
     // MediaRecorder's static block loads this library and calls its
     // native_init; AudioRecord uses MediaRecorder's constants and checks.
     // Recording to a file is not implemented (no encoders): its other
