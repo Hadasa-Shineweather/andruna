@@ -41,10 +41,11 @@ public sealed partial class LibraryPage : Page
         }
 
         InitializeWithWindow.Initialize(picker, NativeWindow.Handle(App.MainWindow!));
-        var file = await picker.PickSingleFileAsync();
-        if (file is not null)
+        // Several files are one app (a base APK and its splits).
+        var files = await picker.PickMultipleFilesAsync();
+        if (files is { Count: > 0 })
         {
-            App.MainWindow?.ShowInstall(file.Path);
+            App.MainWindow?.ShowInstall(files.Select(f => f.Path).ToList());
         }
     }
 
@@ -65,10 +66,16 @@ public sealed partial class LibraryPage : Page
         }
 
         var items = await e.DataView.GetStorageItemsAsync();
-        var file = items.OfType<StorageFile>().FirstOrDefault(f => LaunchRequest.IsPackageFile(f.Path));
-        if (file is not null)
+        // Files dropped together are one install, as one Android install
+        // session: a base APK and its splits (sysd refuses files of
+        // different apps with a clear message).
+        var files = items.OfType<StorageFile>()
+            .Where(f => LaunchRequest.IsInstallableFile(f.Path))
+            .Select(f => f.Path)
+            .ToList();
+        if (files.Count > 0)
         {
-            App.MainWindow?.ShowInstall(file.Path);
+            App.MainWindow?.ShowInstall(files);
         }
     }
 

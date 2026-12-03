@@ -533,6 +533,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Product
 
+- **Large bundles** (ADR 0149) - the zip reader refuses zip64, so an
+  `.xapk` or `.apks` of 4 GiB or more (games with big OBB files) cannot
+  be installed. Proper: zip64 for bundle files only (APKs keep Android's
+  rule), in `crates/andruna-pkg/src/zip.rs`. An app's countries and device
+  groups are not known, so conditional modules and asset slices for them
+  are left out (`bundle.rs`).
 - **Toasts** - custom-view toasts (and text toasts from apps targeting
   Android 10 or older) are not shown; early `cancelToast` is not
   forwarded. (ADR 0096)

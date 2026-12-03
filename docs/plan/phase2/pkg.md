@@ -17,7 +17,7 @@ dependencies, ABI and split policy), and the shortcut convention of
 | Icon to `.ico` | Done: PNG, WebP, vector drawables, adaptive icons, insets, layer lists; `.ico` at 16, 20, 24, 32, 40, 48, 64, 256 px |
 | Signatures v2/v3 (and v1) with apksig semantics | Done: v1, v2, v3, v3.1, rotation lineage, stripping protection, update rule. DSA keys (ADR 0141). Not done: v4, verity variants (always paired with a supported one), source stamps |
 | Install over IPC | Done: InspectPackage, InstallPackage, UninstallPackage, ListPackageInfo, ListPackages from the database |
-| Per-user store, splits, bundles | Done: `app\<package>\`, `data\<package>\`; config splits for ABI, language, density; `.apks`, `.xapk`, `.apkm`, `.zip` bundles (unencrypted) |
+| Per-user store, splits, bundles | Done: `app\<package>\`, `data\<package>\`; config splits for ABI (one), language and density (all); `.apks` with variant and split selection from `toc.pb`, `.xapk` with OBB files, `.apkm` and `.zip` (unencrypted; encrypted ones refused), several files as one session (ADR 0149) |
 | dex2oat at install | Done through `andruna-app --compile`; reports `unavailable` when andruna-app or the ART root is missing; a failure does not fail the install (as on Android) |
 | Package database | Done: `system\packages.json`, atomic, versioned, stable uids from 10000, per-install salt, signer certificates and lineage |
 | Uninstall | Done: shortcuts, Installed apps entry, AppContainer profile, files, data unless kept; refused while the app runs |

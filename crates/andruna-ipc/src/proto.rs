@@ -488,6 +488,15 @@ pub enum ErrorCode {
     InvalidSplits,
     /// Writing the package to disk, the database or the Start menu failed.
     InstallFailed,
+    /// A bundle file (`.apkm`, `.xapk`, `.apks`, `.zip`) is encrypted.
+    EncryptedBundle,
+    /// The files given belong to more than one app.
+    MixedPackages,
+    /// The parts of one app (base and splits) are signed by different
+    /// keys.
+    MixedSigners,
+    /// The files given are splits only: the base APK is missing.
+    MissingBase,
     /// No manager took the dialog in time (none runs, or it cannot be
     /// started).
     NoDialogHost,
@@ -524,6 +533,10 @@ impl ErrorCode {
             Self::Downgrade => 16,
             Self::InvalidSplits => 17,
             Self::InstallFailed => 18,
+            Self::EncryptedBundle => 19,
+            Self::MixedPackages => 20,
+            Self::MixedSigners => 21,
+            Self::MissingBase => 22,
             Self::NoDialogHost => 48,
             Self::UnknownDialog => 49,
             Self::InvalidChoice => 50,
@@ -553,6 +566,10 @@ impl ErrorCode {
             16 => Self::Downgrade,
             17 => Self::InvalidSplits,
             18 => Self::InstallFailed,
+            19 => Self::EncryptedBundle,
+            20 => Self::MixedPackages,
+            21 => Self::MixedSigners,
+            22 => Self::MissingBase,
             48 => Self::NoDialogHost,
             49 => Self::UnknownDialog,
             50 => Self::InvalidChoice,

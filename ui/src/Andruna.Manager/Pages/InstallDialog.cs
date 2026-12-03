@@ -18,7 +18,7 @@ internal static class InstallDialog
 {
     private static bool _open;
 
-    public static async Task ShowAsync(XamlRoot xamlRoot, string path, ElementTheme theme)
+    public static async Task ShowAsync(XamlRoot xamlRoot, IReadOnlyList<string> paths, ElementTheme theme)
     {
         // One dialog at a time (WinUI allows only one ContentDialog per window).
         if (_open)
@@ -29,7 +29,7 @@ internal static class InstallDialog
         _open = true;
         try
         {
-            var vm = new InstallViewModel(path, App.Service, Loc.Strings, App.Language);
+            var vm = new InstallViewModel(paths, App.Service, Loc.Strings, App.Language);
             var view = new View(vm);
             var dialog = new ContentDialog
             {

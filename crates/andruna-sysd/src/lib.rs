@@ -424,6 +424,13 @@ pub fn open_store(layout: &Layout, product: bool) -> std::io::Result<andruna_pkg
     cfg.hooks = std::sync::Arc::new(pkg::AppContainerHooks {
         layout: layout.clone(),
     });
+    // A bundle's modules that require a feature go in when the PC has it
+    // (ADR 0149): the measured hardware (ADR 0138) and WebView.
+    cfg.features = features::names(&features::detect())
+        .into_iter()
+        .chain(["android.software.webview"])
+        .map(str::to_string)
+        .collect();
     cfg.ui_locale = match l10n::Lang::current() {
         l10n::Lang::He => "he".into(),
         l10n::Lang::En => "en".into(),
