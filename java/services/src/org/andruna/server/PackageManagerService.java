@@ -6,10 +6,14 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.IPackageManager;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.PackageParser;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
+import android.os.Binder;
 import android.os.Parcel;
 import android.os.RemoteException;
+import android.util.Slog;
 
 import org.andruna.server.gen.UnsupportedIPackageManager;
 
@@ -25,11 +29,14 @@ import java.util.List;
  * queryIntentActivities (sysd announces every installed package),
  * getPackagesForUid, getNameForUid, resolveIntent (explicit components and
  * a package's launcher activity), hasSystemFeature (the features of
- * {@link SystemFeatures}). Every
+ * {@link SystemFeatures}), getComponentEnabledSetting and
+ * setComponentEnabledSetting ({@link ComponentStates}),
+ * queryIntentContentProviders, notifyDexLoad. Every
  * other method is Android's unsupported path ({@link Coverage}).
  */
 public final class PackageManagerService extends UnsupportedIPackageManager {
     public static final String NAME = "package";
+    private static final String TAG = "AndrunaPackageManager";
     private final Packages mPackages;
     private final Control mControl;
     private final Coverage mCoverage;
@@ -77,12 +84,130 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
 
     @Override
     public int getComponentEnabledSetting(ComponentName componentName, int userId) {
-        // No component's state is ever changed (setComponentEnabledSetting is
-        // not implemented): every component has its manifest's state.
+        // The state an app set (setComponentEnabledSetting), else DEFAULT:
+        // the manifest's.
         if (componentName == null || mPackages.get(componentName.getPackageName()) == null) {
             throw new IllegalArgumentException("Unknown component: " + componentName);
         }
-        return android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT;
+        return mPackages.componentStates().get(Packages.USER, componentName.getPackageName(),
+                componentName.getClassName());
+    }
+
+    /**
+     * Sets a component's enabled state, as Android's setEnabledSettings
+     * does for one component: the caller's own package, or any with
+     * CHANGE_COMPONENT_ENABLED_STATE; kept in the system server's data
+     * ({@link ComponentStates}) and honored by every query and launch
+     * ({@link Packages}). Android kills the package's processes when
+     * {@code DONT_KILL_APP} is not given; Andruna does not stop them yet
+     * (counted, docs/plan/quality-debt.md), nor sends
+     * {@code ACTION_PACKAGE_CHANGED}.
+     */
+    @Override
+    public void setComponentEnabledSetting(ComponentName componentName, int newState, int flags,
+            int userId, String callingPackage) {
+        int uid = Binder.getCallingUid();
+        if (newState < PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                || newState > PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED) {
+            throw new IllegalArgumentException("Invalid new component state: " + newState);
+        }
+        if (componentName == null) {
+            throw new NullPointerException("componentName");
+        }
+        if (userId != Packages.USER && uid >= android.os.Process.FIRST_APPLICATION_UID) {
+            throw new SecurityException("uid " + uid + " cannot set component states of user "
+                    + userId);
+        }
+        String pkg = componentName.getPackageName();
+        String cls = componentName.getClassName();
+        boolean allowed = Permissions.check(
+                android.Manifest.permission.CHANGE_COMPONENT_ENABLED_STATE, uid)
+                == PackageManager.PERMISSION_GRANTED;
+        String[] own = getPackagesForUid(uid);
+        if (!allowed && (own == null || !java.util.Arrays.asList(own).contains(pkg))) {
+            throw new SecurityException("Attempt to change component state; pid="
+                    + Binder.getCallingPid() + ", uid=" + uid + ", component=" + componentName);
+        }
+        PackageParser.Package p = mPackages.get(pkg);
+        if (p == null) {
+            throw new IllegalArgumentException("Unknown component: " + componentName);
+        }
+        if (!allowed && PackageManager.APP_DETAILS_ACTIVITY_CLASS_NAME.equals(cls)) {
+            throw new SecurityException("Cannot disable a system-generated component");
+        }
+        if (!hasComponent(p, cls)) {
+            if (p.applicationInfo.targetSdkVersion >= android.os.Build.VERSION_CODES.JELLY_BEAN) {
+                throw new IllegalArgumentException("Component class " + cls
+                        + " does not exist in " + pkg);
+            }
+            Slog.w(TAG, "Failed setComponentEnabledSetting: component class " + cls
+                    + " does not exist in " + pkg);
+            return;
+        }
+        if (newState != PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                && newState != PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                && newState != PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+            // DISABLED_USER and DISABLED_UNTIL_USED are package states;
+            // Android logs this and changes nothing.
+            Slog.e(TAG, "Failed setComponentEnabledSetting: component " + pkg + "/" + cls
+                    + " requested an invalid new component state: " + newState);
+            return;
+        }
+        boolean changed;
+        try {
+            changed = mPackages.componentStates().set(Packages.USER, pkg, cls, newState);
+        } catch (java.io.IOException e) {
+            // The state holds until the system server ends.
+            Slog.w(TAG, "cannot keep the state of " + componentName, e);
+            changed = true;
+        }
+        if (changed && (flags & PackageManager.DONT_KILL_APP) == 0) {
+            Missing.count(uid, NAME + ".setComponentEnabledSetting.killApp");
+            Slog.w(TAG, componentName.flattenToShortString() + " changed without DONT_KILL_APP; "
+                    + "the package's processes are not stopped");
+        }
+    }
+
+    /** Whether {@code p} has a component (activity, alias, receiver, service, provider) {@code cls}. */
+    private static boolean hasComponent(PackageParser.Package p, String cls) {
+        for (PackageParser.Activity a : p.activities) {
+            if (a.className.equals(cls)) {
+                return true;
+            }
+        }
+        for (PackageParser.Activity a : p.receivers) {
+            if (a.className.equals(cls)) {
+                return true;
+            }
+        }
+        for (PackageParser.Service s : p.services) {
+            if (s.className.equals(cls)) {
+                return true;
+            }
+        }
+        for (PackageParser.Provider pr : p.providers) {
+            if (pr.className.equals(cls)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public android.content.pm.ParceledListSlice queryIntentContentProviders(Intent intent,
+            String resolvedType, long flags, int userId) {
+        return new android.content.pm.ParceledListSlice<>(
+                mPackages.queryProviders(intent, resolvedType, (int) flags));
+    }
+
+    /**
+     * An app loaded dex files (BaseDexClassLoader's reporter). Android
+     * records them for background dex optimization; Andruna compiles no
+     * secondary dex files, so there is nothing to record.
+     */
+    @Override
+    public void notifyDexLoad(String loadingPackageName,
+            java.util.Map<String, String> classLoaderContextMap, String loaderIsa) {
     }
     @Override
     public ProviderInfo getProviderInfo(ComponentName className, long flags, int userId) {

@@ -2,7 +2,11 @@
 //! an app (`tests/services-app`): each manager is non-null and answers as
 //! a PC without the hardware where that applies (no vibrator, sensors,
 //! cameras or telephony), and with the PC's own state where Andruna has
-//! it (the battery, Windows' dark theme and languages).
+//! it (the battery, Windows' dark theme and languages). The app also makes
+//! system server calls apps make that took the unsupported path before
+//! (its own services bound, component states, orientation, task
+//! description, process state and exit reasons of ADR 0141) and reports
+//! their answers.
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs; skipped without
 //! it unless `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.
@@ -178,6 +182,35 @@ fn every_service_apps_ask_for_by_name_answers() {
         "role home_available=false browser_held=false",
         "storage volumes=1 primary=removed",
         "usagestats stats=0 inactive=false",
+    ] {
+        assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
+    }
+    // The system server calls apps make that used to take the unsupported
+    // path (java/services, ADR 0141).
+    for want in [
+        // IMPORTANCE_FOREGROUND while its activity is resumed.
+        "memory importance=100 own=true",
+        // A fresh install: no process of the package ended yet.
+        "exit_reasons count=0",
+        // SCREEN_ORIENTATION_UNSPECIFIED, then LANDSCAPE as asked.
+        "orientation before=-1 set=0 after=-1",
+        "task_description ok",
+        // Two connections (two intents, each bound and unbound once) share
+        // one instance; the first unbind keeps it, the last destroys it.
+        "bind bound=true/true connected=true same=true created=1 alive_after_one=true unbinds=2 destroyed=true",
+        // The manifest-disabled activity is found only while enabled; a
+        // disabled service is not bound; an unknown class is refused.
+        "component extra=0/1/0 state=0/1 disabled_service_bind=false unknown=IllegalArgumentException",
+        "providers count=1",
+        // A location permission comes first, as on Android.
+        "location_extra threw java.lang.SecurityException",
+        // The app makes its external files directory itself, in its own
+        // data (the volume is reported removed; the system server's mkdirs
+        // is reached only when the app cannot make it).
+        "external_files dir",
+        "network_callback ok",
+        "rectangle ok=true",
+        "dex_load ok=true",
     ] {
         assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
     }

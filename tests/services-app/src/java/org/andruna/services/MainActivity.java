@@ -1,24 +1,35 @@
 package org.andruna.services;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.DownloadManager;
 import android.app.KeyguardManager;
 import android.app.LocaleManager;
 import android.app.UiModeManager;
 import android.app.role.RoleManager;
 import android.app.usage.UsageStatsManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.ServiceConnection;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.graphics.Rect;
 import android.hardware.Sensor;
 import android.hardware.SensorManager;
 import android.hardware.camera2.CameraManager;
+import android.location.LocationManager;
 import android.media.MediaRouter;
 import android.media.metrics.MediaMetricsManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.os.BatteryManager;
 import android.os.Bundle;
+import android.os.IBinder;
 import android.os.LocaleList;
+import android.os.Process;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
@@ -29,6 +40,10 @@ import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.CaptioningManager;
+
+import java.io.File;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Asks for every system service that apps ask for by name (the services
@@ -176,7 +191,157 @@ public class MainActivity extends Activity {
             return "stats=" + m.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 86_400_000L, now).size()
                     + " inactive=" + m.isAppInactive(getPackageName());
         });
+        calls();
         report("done");
         finish();
+    }
+
+    interface Call {
+        String run() throws Exception;
+    }
+
+    /** Reports {@code name} with the call's answer, or the exception it threw. */
+    void call(String name, Call c) {
+        try {
+            report(name + " " + c.run());
+        } catch (Throwable t) {
+            report(name + " threw " + t.getClass().getName());
+        }
+    }
+
+    static boolean waitFor(java.util.function.BooleanSupplier cond) throws InterruptedException {
+        for (int i = 0; i < 100 && !cond.getAsBoolean(); i++) {
+            Thread.sleep(50);
+        }
+        return cond.getAsBoolean();
+    }
+
+    static final class Connection implements ServiceConnection {
+        final CountDownLatch connected = new CountDownLatch(1);
+        volatile IBinder binder;
+
+        @Override
+        public void onServiceConnected(ComponentName name, IBinder service) {
+            binder = service;
+            connected.countDown();
+        }
+
+        @Override
+        public void onServiceDisconnected(ComponentName name) {
+        }
+    }
+
+    /** The system server calls apps make that Andruna used to count as missing. */
+    void calls() {
+        call("memory", () -> {
+            // The activity is resumed (reported to the system) shortly after onCreate.
+            ActivityManager.RunningAppProcessInfo info = new ActivityManager.RunningAppProcessInfo();
+            waitFor(() -> {
+                ActivityManager.getMyMemoryState(info);
+                return info.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
+            });
+            return "importance=" + info.importance + " own=" + (info.pid == Process.myPid()
+                    && info.uid == Process.myUid());
+        });
+        call("exit_reasons", () -> "count=" + ((ActivityManager) getSystemService(ACTIVITY_SERVICE))
+                .getHistoricalProcessExitReasons(null, 0, 0).size());
+        call("orientation", () -> {
+            int before = getRequestedOrientation();
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+            int set = getRequestedOrientation();
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            return "before=" + before + " set=" + set + " after=" + getRequestedOrientation();
+        });
+        call("task_description", () -> {
+            setTaskDescription(new ActivityManager.TaskDescription("Services probe"));
+            return "ok";
+        });
+        call("bind", () -> {
+            Intent echo = new Intent(this, EchoService.class);
+            Connection a = new Connection();
+            Connection b = new Connection();
+            boolean boundA = bindService(echo, a, BIND_AUTO_CREATE);
+            // The same service by its filter, within the package.
+            boolean boundB = bindService(new Intent("org.andruna.services.ECHO")
+                    .setPackage(getPackageName()), b, BIND_AUTO_CREATE);
+            boolean connected = a.connected.await(5, TimeUnit.SECONDS)
+                    && b.connected.await(5, TimeUnit.SECONDS);
+            EchoService s = EchoService.sInstance;
+            boolean same = s != null && a.binder == s.mBinder;
+            unbindService(a);
+            Thread.sleep(200);
+            boolean aliveAfterOne = EchoService.sDestroyed == 0;
+            unbindService(b);
+            boolean destroyed = waitFor(() -> EchoService.sDestroyed == 1);
+            return "bound=" + boundA + "/" + boundB + " connected=" + connected + " same=" + same
+                    + " created=" + EchoService.sCreated + " alive_after_one=" + aliveAfterOne
+                    + " unbinds=" + EchoService.sUnbinds + " destroyed=" + destroyed;
+        });
+        call("component", () -> {
+            PackageManager pm = getPackageManager();
+            ComponentName extra = new ComponentName(this, ExtraActivity.class);
+            ComponentName echo = new ComponentName(this, EchoService.class);
+            Intent q = new Intent("org.andruna.services.EXTRA").setPackage(getPackageName());
+            int before = pm.queryIntentActivities(q, 0).size();
+            int s0 = pm.getComponentEnabledSetting(extra);
+            pm.setComponentEnabledSetting(extra, PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP);
+            int enabled = pm.queryIntentActivities(q, 0).size();
+            int s1 = pm.getComponentEnabledSetting(extra);
+            pm.setComponentEnabledSetting(extra, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+                    PackageManager.DONT_KILL_APP);
+            int restored = pm.queryIntentActivities(q, 0).size();
+            pm.setComponentEnabledSetting(echo, PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP);
+            Connection c = new Connection();
+            boolean bindDisabled = bindService(new Intent(this, EchoService.class), c,
+                    BIND_AUTO_CREATE);
+            unbindService(c);
+            pm.setComponentEnabledSetting(echo, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+                    PackageManager.DONT_KILL_APP);
+            String unknown = "none";
+            try {
+                pm.setComponentEnabledSetting(new ComponentName(getPackageName(), "x.Nope"),
+                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        PackageManager.DONT_KILL_APP);
+            } catch (RuntimeException e) {
+                unknown = e.getClass().getSimpleName();
+            }
+            return "extra=" + before + "/" + enabled + "/" + restored + " state=" + s0 + "/" + s1
+                    + " disabled_service_bind=" + bindDisabled + " unknown=" + unknown;
+        });
+        call("providers", () -> "count=" + getPackageManager().queryIntentContentProviders(
+                new Intent("org.andruna.services.PROVIDER"), 0).size());
+        call("location_extra", () -> "sent=" + ((LocationManager) getSystemService(LOCATION_SERVICE))
+                .sendExtraCommand(LocationManager.NETWORK_PROVIDER, "force_time_injection", null));
+        call("external_files", () -> {
+            File f = getExternalFilesDir(null);
+            return f == null ? "null" : "dir";
+        });
+        call("network_callback", () -> {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                }
+            };
+            cm.registerDefaultNetworkCallback(cb);
+            cm.unregisterNetworkCallback(cb);
+            return "ok";
+        });
+        call("rectangle", () -> {
+            CountDownLatch done = new CountDownLatch(1);
+            runOnUiThread(() -> {
+                getWindow().getDecorView().requestRectangleOnScreen(new Rect(0, 0, 10, 10));
+                done.countDown();
+            });
+            return "ok=" + done.await(5, TimeUnit.SECONDS);
+        });
+        call("dex_load", () -> {
+            // BaseDexClassLoader reports the load to the package manager.
+            ClassLoader l = new dalvik.system.PathClassLoader(getApplicationInfo().sourceDir,
+                    null);
+            return "ok=" + (l.loadClass(EchoService.class.getName()) != null);
+        });
     }
 }

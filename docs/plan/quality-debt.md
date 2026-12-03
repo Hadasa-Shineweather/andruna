@@ -425,6 +425,48 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **WebView user agent version** - the default user agent carries the
   installed WebView2's version, queried once per process. Proper: follow
   runtime updates (NewBrowserVersionAvailable). (p6-webview2, ADR 0117)
+- **Task description not on the Windows window** -
+  `Activity.setTaskDescription` (label, icon, colors) is kept by the
+  activity task service per package but does not reach sysd: the window's
+  caption and taskbar entry keep the app's label and icon, and the caption
+  does not take the description's color as ADR 0031 (D-4) describes.
+  Calls are counted as `activity_task.client.setTaskDescription.window`.
+  Proper: a sysd control line for the task's label, icon (PNG) and colors,
+  applied with the compositor's `set_title` and `WM_SETICON`.
+  (java/services ActivityClientController, p6-services-missing-calls)
+- **Requested orientation not applied** - `setRequestedOrientation` is
+  recorded (and `getRequestedOrientation` answers it) but the window never
+  changes for it; a non-resizable activity keeps the letterbox chosen at
+  launch from its manifest. Proper: re-letterbox a non-resizable task's
+  window when its top activity requests the other orientation, as
+  Android's size compatibility mode does. (ActivityClientController,
+  p6-services-missing-calls)
+- **Component state changes without `DONT_KILL_APP`** -
+  `setComponentEnabledSetting` is persisted and honored by queries and
+  launches, but the package's processes are not stopped when the caller
+  omits `DONT_KILL_APP`, and `ACTION_PACKAGE_CHANGED` is not sent (counted
+  as `package.setComponentEnabledSetting.killApp`). Package-level states
+  (`setApplicationEnabledSetting`) and `setComponentEnabledSettings` are
+  not implemented. Proper: a sysd request to stop a package's processes,
+  the broadcast through the activity manager, and the package-level state
+  in `ComponentStates`. (PackageManagerService, p6-services-missing-calls)
+- **Process exit records** - `getHistoricalProcessExitReasons` answers
+  the exits the system server saw since it started, in memory:
+  `REASON_CRASH` after the app reported a crash, else `REASON_UNKNOWN`.
+  Android keeps them across reboots and knows the reason (exit code,
+  signal, low memory, user stop). Proper: sysd reports each app process's
+  exit code and whether it stopped the app (window closed, clear data),
+  and the records are kept in the system server's data.
+  (ActivityManagerService, p6-services-missing-calls)
+- **App services bind only in the caller's process** - `bindService`
+  binds the caller's own package's services in its running process;
+  another package's service (its process would have to be started) and
+  isolated instances (`instanceName`) answer 0, counted as
+  `activity.bindService.otherPackage` and
+  `activity.bindServiceInstance.instanceName`; bind flags other than
+  `BIND_AUTO_CREATE` have no effect (no process priorities). Proper:
+  sysd starts the target package's process for a bind, as for a pending
+  intent's activity (ADR 0104). (AppServices, p6-services-missing-calls)
 
 ## Performance
 

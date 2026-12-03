@@ -239,10 +239,22 @@ public final class Control {
     }
 
     private final List<PackageListener> mPackageListeners = new ArrayList<>();
+    /** Listeners told only when the package was removed (not when its data was cleared). */
+    private final List<PackageListener> mRemovalListeners = new ArrayList<>();
 
     public void addPackageListener(PackageListener l) {
         synchronized (mPackageListeners) {
             mPackageListeners.add(l);
+        }
+    }
+
+    /**
+     * {@code l} forgets a package only when it is uninstalled: what Android
+     * keeps across clearing an app's data (its component enabled states).
+     */
+    public void addRemovalListener(PackageListener l) {
+        synchronized (mPackageListeners) {
+            mRemovalListeners.add(l);
         }
     }
 
@@ -251,6 +263,9 @@ public final class Control {
         List<PackageListener> ls;
         synchronized (mPackageListeners) {
             ls = new ArrayList<>(mPackageListeners);
+            if (removed) {
+                ls.addAll(mRemovalListeners);
+            }
         }
         Map<String, Integer> dropped = new java.util.TreeMap<>();
         for (PackageListener l : ls) {
