@@ -15,6 +15,8 @@ The package manager backend, used by andruna-sysd
 | `sig` | Signature schemes v1 (JAR, PKCS #7), v2, v3 and v3.1 with proof-of-rotation lineage; stripping protection; update rules (same signer or a lineage ancestor with the installed-data capability) |
 | `icon` | Launcher icon to a 256 px PNG and an `.ico` (16 to 256 px, PNG compressed): PNG/WebP bitmaps, vector drawables (paths, groups, clip paths, gradients), adaptive icons (inner 72 of 108 dp, rounded square mask), inset, layer list |
 | `apk` | Parse and verify one APK; assemble a base and splits into one package; ABI and split selection |
+| `bundle` | Bundle files by content: APK sets (variant and splits chosen from `toc.pb` for the PC, ADR 0149), XAPK with OBB files, APKM, zip of splits; encrypted bundles refused |
+| `proto` | A minimal protocol buffers reader (`toc.pb`) |
 | `store` | The per-user store: inspect, install (staged, swapped in by rename, rolled back on failure), update, uninstall |
 | `db` | `system\packages.json`, atomic (write, flush, rename) and versioned |
 | `compile` | dex2oat through `andruna-app --compile` |
@@ -33,6 +35,10 @@ The package manager backend, used by andruna-sysd
   test time, tampering in every zip section and the signing block, stripping
   protection, rotation, and cross-checks with the Android SDK's apksigner in
   both directions when it is installed;
+- `tests/bundles.rs`: APK sets with a `toc.pb` written at test time
+  (variants, ABI, density and language splits, modules, asset packs),
+  XAPK with OBB files, APKM and zip, several files as one install, the
+  refusals;
 - `tests/install.rs`: the store end to end (shortcuts read back through the
   shell, the uninstall entry under a test registry key);
 - `tests/real_apks.rs`: `tests/fixtures/real/fixture.apk`, built by aapt2,

@@ -533,6 +533,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Product
 
+- **Large bundles** (ADR 0149) - the zip reader refuses zip64, so an
+  `.xapk` or `.apks` of 4 GiB or more (games with big OBB files) cannot
+  be installed. Proper: zip64 for bundle files only (APKs keep Android's
+  rule), in `crates/andruna-pkg/src/zip.rs`. An app's countries and device
+  groups are not known, so conditional modules and asset slices for them
+  are left out (`bundle.rs`).
 - **Toasts** - custom-view toasts (and text toasts from apps targeting
   Android 10 or older) are not shown; early `cancelToast` is not
   forwarded. (ADR 0096)
@@ -557,7 +563,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   registration and interval (at least 1 s), not one shared stream; passive
   requests get the last position every 10 s. Not done: the "Precise"
   switch of Android 12's dialog (the app gets what it asked for), the
-  `PROVIDERS_CHANGED` and `MODE_CHANGED` broadcasts, location indicators,
+  `PROVIDERS_CHANGED` and `MODE_CHANGED` broadcasts,
   geofences, GNSS status and measurements, the geocoder, and "while using
   the app" (background services also receive positions; background
   location is never granted instead). `android.hardware.location.gps` is
@@ -567,6 +573,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (ADR 0153). Proper: a shared position stream in
   sysd (`PositionChanged`), the precise switch, foreground tracking from
   the activity manager, and the broadcasts.
+
+- **Window chrome** (ADR 0145) - the bottom bar cannot be hidden (no
+  window chrome setting in the manager); its buttons and the caption's
+  back button are UI Automation buttons but not keyboard-focusable (Back
+  is Alt+Left or Esc); the caption is not mirrored for right-to-left
+  languages. A manual location chosen from the location indicator reaches
+  registered listeners at their next interval, not at once. Proper: a
+  setting kept by the manager's settings writer, focusable chrome buttons
+  with a focus ring, a mirrored caption, and a `ManualLocationChanged`
+  notice from sysd to the location service.
 
 - **System services of a PC** (ADR 0139) - `media_metrics` stays null
   (its AIDL is not in the pinned framework sources); downloads fail at

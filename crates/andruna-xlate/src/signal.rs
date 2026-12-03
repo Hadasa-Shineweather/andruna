@@ -136,6 +136,14 @@ extern "sysv64" fn relay(sig: i32, info: *const u8, _uc: *mut u8) {
             // generic layout on arm64).
             unsafe { core::ptr::copy_nonoverlapping(info, si.as_mut_ptr(), 128) };
         }
+        if tracing() {
+            let code = i32::from_ne_bytes([si[8], si[9], si[10], si[11]]);
+            eprintln!(
+                "[andruna-xlate] signal {sig} (si_code {code}) to the guest handler {:#x} {}",
+                a.handler,
+                describe(a.handler)
+            );
+        }
         deliver_nested(cpu, sig, &a, &si);
     });
     if r.is_err() {
@@ -168,6 +176,15 @@ fn deliver_nested(cpu: &mut Cpu, sig: i32, a: &SigAction, si: &[u8; 128]) {
 /// resumes from the (possibly changed) ucontext. A handler that leaves
 /// with longjmp simply abandons the frame.
 fn deliver_in_loop(cpu: &mut Cpu, sig: i32, a: &SigAction, si: &[u8; 128], state: XlState) {
+    if tracing() {
+        eprintln!(
+            "[andruna-xlate] signal {sig} at {:#x} {} to the guest handler {:#x} {}",
+            state.pc,
+            describe(state.pc),
+            a.handler,
+            describe(a.handler)
+        );
+    }
     reset_if_oneshot(sig, a);
     let mut frame = vec![0u8; FRAME];
     frame[..128].copy_from_slice(si);
@@ -306,6 +323,10 @@ pub fn guest_exception(cpu: &mut Cpu, pc: u64, exception: u32) {
     if let Some(a) = guest_action(sig) {
         let mut si = [0u8; 128];
         si[0..4].copy_from_slice(&sig.to_ne_bytes());
+        // si_code as Linux sets it for these faults: ILL_ILLOPC (1) or
+        // TRAP_BRKPT (1). A handler that sees 0 (SI_USER) takes the
+        // signal for one sent with kill and re-raises it.
+        si[8..12].copy_from_slice(&1i32.to_ne_bytes());
         si[16..24].copy_from_slice(&pc.to_ne_bytes());
         deliver_in_loop(cpu, sig, &a, &si, state);
         return;
@@ -390,6 +411,12 @@ pub fn report_exit(code: i32) {
         }
         fp = next;
     }
+}
+
+/// `ANDRUNA_TRACE` (the loader's progress trace): signal deliveries too.
+fn tracing() -> bool {
+    static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *T.get_or_init(|| std::env::var_os("ANDRUNA_TRACE").is_some())
 }
 
 fn describe(addr: u64) -> String {

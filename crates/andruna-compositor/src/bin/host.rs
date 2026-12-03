@@ -9,8 +9,13 @@
 //! ```text
 //! andruna-compositor-host [--title T] [--size WxH] [--color RRGGBB]
 //!     [--caption-color RRGGBB] [--fixed] [--splash] [--vsync]
-//!     [--seconds N] [--screenshot file.bmp] [--app <exe> [args...]]
+//!     [--seconds N] [--screenshot file.bmp] [--bottom-bar] [--rtl]
+//!     [--location] [--app <exe> [args...]]
 //! ```
+//!
+//! `--bottom-bar` adds the bottom bar (ADR 0145), `--rtl` lays the chrome
+//! out right to left with Hebrew names, `--location` shows the location
+//! indicator as if the app used the location.
 //!
 //! With `--app`, the surface's producer is an app process instead: the
 //! host starts `<exe> --compositor <handles> [args...]` with the window
@@ -22,6 +27,7 @@
 use std::time::{Duration, Instant};
 
 use andruna_compositor::channel::{DEFAULT_CAPACITY, InputChannel, InputPublisher};
+use andruna_compositor::chrome::{ChromeText, LocationUse, MAX_LOCATION_HOLD};
 use andruna_compositor::compositor::{Compositor, Event, Splash, SurfaceId, WindowId, WindowSpec};
 use andruna_compositor::config::{ActivitySpec, RequestedOrientation};
 use andruna_compositor::geom::{Rect, Size};
@@ -42,6 +48,9 @@ struct Args {
     screenshot: Option<String>,
     /// The app process command (`--app`).
     app: Option<Vec<String>>,
+    bottom_bar: bool,
+    rtl: bool,
+    location: bool,
 }
 
 fn hex(s: &str) -> Result<u32, String> {
@@ -60,6 +69,9 @@ fn parse() -> Result<Args, String> {
         seconds: None,
         screenshot: None,
         app: None,
+        bottom_bar: false,
+        rtl: false,
+        location: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
@@ -81,6 +93,9 @@ fn parse() -> Result<Args, String> {
             "--vsync" => a.vsync = true,
             "--seconds" => a.seconds = Some(v()?.parse().map_err(|_| "bad seconds")?),
             "--screenshot" => a.screenshot = Some(v()?),
+            "--bottom-bar" => a.bottom_bar = true,
+            "--rtl" => a.rtl = true,
+            "--location" => a.location = true,
             "--app" => {
                 let rest: Vec<String> = it.by_ref().collect();
                 if rest.is_empty() {
@@ -93,6 +108,31 @@ fn parse() -> Result<Args, String> {
         }
     }
     Ok(a)
+}
+
+/// The chrome's names from sysd's string resources (English, or Hebrew
+/// with `--rtl`), as sysd gives them to its windows.
+fn chrome_text(rtl: bool, app: &str) -> ChromeText {
+    let table = if rtl {
+        include_str!("../../../andruna-sysd/res/strings.he.txt")
+    } else {
+        include_str!("../../../andruna-sysd/res/strings.en.txt")
+    };
+    let get = |key: &str| {
+        table
+            .lines()
+            .filter_map(|l| l.trim_start_matches('\u{feff}').split_once('='))
+            .find(|(k, _)| k.trim() == key)
+            .map(|(_, v)| v.trim().replace("{app}", app))
+            .unwrap_or_else(|| key.to_string())
+    };
+    ChromeText {
+        back: get("chrome_back"),
+        back_tip: get("chrome_back_tip"),
+        location: get("chrome_location"),
+        location_tip: get("chrome_location_tip"),
+        rtl,
+    }
 }
 
 fn rgba(c: u32) -> [f32; 4] {
@@ -206,9 +246,20 @@ fn main() {
             }),
             client_size: args.size,
             no_activate: false,
+            bottom_bar: args.bottom_bar,
+            chrome_text: chrome_text(args.rtl, &args.title),
             ..Default::default()
         })
         .expect("window");
+    if args.location {
+        c.location_used(
+            w,
+            LocationUse::Position {
+                hold: MAX_LOCATION_HOLD,
+            },
+        )
+        .expect("location");
+    }
 
     let device = create_device().expect("device");
     let mut surface: Option<NativeSurface> = None;
@@ -406,6 +457,9 @@ fn main() {
                     "event=placement left={} top={} width_dip={} height_dip={}",
                     p.left, p.top, p.width_dip, p.height_dip
                 );
+            }
+            Event::LocationIndicator { window } => {
+                println!("event=location_indicator window={}", window.0);
             }
             Event::CloseRequested { window } => {
                 println!("event=close_requested");

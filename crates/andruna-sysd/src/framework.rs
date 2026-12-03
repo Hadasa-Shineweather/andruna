@@ -1815,6 +1815,7 @@ mod tests {
             display: Rect::new(0, 0, 2880, 1800),
             dpi: 144,
             caption_px: 48,
+            bottom_bar_px: 0,
         };
         let l = compute(&m, &ActivitySpec::default(), None, &DeviceTraits::default());
         let w = WindowInfo::from_layout(9, &l);
@@ -1960,6 +1961,7 @@ mod tests {
             display: Rect::new(0, 0, 2880, 1800),
             dpi: 144,
             caption_px: 48,
+            bottom_bar_px: 0,
         };
         let traits = DeviceTraits {
             touchscreen: false,

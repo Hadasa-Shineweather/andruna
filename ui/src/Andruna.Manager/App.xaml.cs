@@ -98,7 +98,10 @@ public partial class App : Application
     public static SysdClient NewEventsClient() => new(PipeName, callTimeout: TimeSpan.FromSeconds(5));
 
     /// <summary>Whether any system dialog (permission request, crash dialog) is open.</summary>
-    private static bool DialogsShowing => CrashPresenter.AnyShowing || DialogPresenter.AnyShowing;
+    private static bool DialogsShowing => CrashPresenter.AnyShowing || DialogPresenter.AnyShowing || _locationChoices > 0;
+
+    /// <summary>Location choices open from windows' location indicators.</summary>
+    private static int _locationChoices;
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
@@ -171,7 +174,12 @@ public partial class App : Application
                     ? LaunchRequest.SplitCommandLine(launch.Arguments)
                     : Environment.GetCommandLineArgs().Skip(1).ToList();
                 var request = LaunchRequest.Parse(args);
-                if (request.Background && request.InstallFile is null)
+                if (request.ChooseLocation is { } package)
+                {
+                    ChooseLocation(package, request.Label);
+                    EnsureBridge();
+                }
+                else if (request.Background && request.InstallFile is null)
                 {
                     EnsureBridge();
                     ExitIfIdle();
@@ -183,6 +191,42 @@ public partial class App : Application
 
                 break;
         }
+    }
+
+    /// <summary>
+    /// The manual location choice for one app, from its window's location
+    /// indicator (ADR 0136, ADR 0145), without the main window. The chosen
+    /// location is served to the app from its next position request.
+    /// </summary>
+    private void ChooseLocation(string package, string? label)
+    {
+        _locationChoices++;
+        var picker = new LocationPickerWindow(string.IsNullOrWhiteSpace(label) ? package : label, false, async (location, allApps) =>
+        {
+            try
+            {
+                if (location is not null)
+                {
+                    using var client = new SysdClient(PipeName, callTimeout: TimeSpan.FromSeconds(10));
+                    var r = await client.SetManualLocationAsync(allApps ? string.Empty : package, location);
+                    if (!r.IsOk)
+                    {
+                        Debug.WriteLine($"Andruna: the location choice for {package} was not saved: {r.ErrorCode}");
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                // An async void callback: nothing above it would see this.
+                Debug.WriteLine($"Andruna: the location choice for {package} failed: {e.Message}");
+            }
+            finally
+            {
+                _locationChoices--;
+                ExitIfIdle();
+            }
+        });
+        picker.Activate();
     }
 
     /// <summary>A notification click: the app, at the activity its content intent starts (ADR 0096).</summary>

@@ -40,6 +40,17 @@ pub enum Code {
     /// names, version codes or signers differ, a split is missing or
     /// duplicated.
     InvalidSplits,
+    /// A bundle file (`.apkm`, `.xapk`, `.apks`, `.zip`) is encrypted; only
+    /// unencrypted bundles can be installed.
+    EncryptedBundle,
+    /// The files given belong to more than one app (different package
+    /// names).
+    MixedPackages,
+    /// The parts of one app (base and splits) are signed by different
+    /// keys.
+    MixedSigners,
+    /// The files given are splits only: the app's base APK is missing.
+    MissingBase,
     /// The package needs a newer Android API level than Andruna provides.
     SdkTooNew,
     /// The package contains native code only for CPU architectures this PC
@@ -71,6 +82,10 @@ impl Code {
             Self::UnsupportedSignature => "unsupported_signature",
             Self::SignerMismatch => "signer_mismatch",
             Self::InvalidSplits => "invalid_splits",
+            Self::EncryptedBundle => "encrypted_bundle",
+            Self::MixedPackages => "mixed_packages",
+            Self::MixedSigners => "mixed_signers",
+            Self::MissingBase => "missing_base",
             Self::SdkTooNew => "sdk_too_new",
             Self::IncompatibleAbi => "incompatible_abi",
             Self::Downgrade => "downgrade",

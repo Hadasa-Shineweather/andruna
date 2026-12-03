@@ -13,6 +13,9 @@
 //!   configuration (locale, density).
 //! - [`manifest`]: the manifest model (package, versions, SDKs,
 //!   activities, permissions).
+//! - [`bundle`]: bundle files (`.apks`, `.xapk`, `.apkm`, zip of
+//!   splits) and the choice of the APKs this PC installs.
+//! - [`proto`]: a minimal protocol buffers reader (`toc.pb`).
 //! - [`sig`]: APK signature verification (schemes v1, v2, v3, v3.1).
 //! - [`icon`]: the launcher icon rendered to `.ico` and `.png`.
 //! - [`tree`]: file moves between directories (the install swap).
@@ -21,6 +24,7 @@
 pub mod apk;
 pub mod arsc;
 pub mod axml;
+pub mod bundle;
 pub mod compile;
 pub mod db;
 pub mod desktop;
@@ -29,6 +33,7 @@ pub mod hooks;
 pub mod icon;
 pub mod manifest;
 pub mod permissions;
+pub mod proto;
 pub mod sig;
 pub mod store;
 pub mod sys;

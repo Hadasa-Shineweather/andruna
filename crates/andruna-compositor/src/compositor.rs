@@ -18,10 +18,11 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::android::keycode;
 use crate::channel::InputPublisher;
+use crate::chrome::{self, Button, ChromeLayout, ChromeText, LocationLight, LocationUse};
 use crate::clock;
 use crate::config::{
     self, ActivitySpec, CAPTION_HEIGHT_DIP, DeviceTraits, WindowLayout, WindowMetrics,
@@ -32,10 +33,14 @@ use crate::input::kcm::{self, Mods};
 use crate::input::keys::{self, KeyTracker, SCAN_PAUSE, system_back};
 use crate::input::pointer::{PointerFrame, PointerKind, PointerSample, PointerTracker};
 use crate::input::{ImeEvent, InputEvent};
-use crate::sys::gfx::{Caption, Gfx, Image, Layer, Rgb, SurfaceVisual, WindowTree};
+use crate::sys::gfx::{
+    Bar, Caption, GLYPH_BACK, GLYPH_BACK_RTL, GLYPH_LOCATION, Gfx, Glyph, Image, Layer, Rgb,
+    SurfaceVisual, WindowTree,
+};
 use crate::sys::shm::EventWatch;
+use crate::sys::toast::Tooltip;
 use crate::sys::win::{self, Hwnd, Msg};
-use crate::sys::{capture, ime, pointer, shell, vsync};
+use crate::sys::{capture, ime, pointer, shell, uia, vsync};
 use crate::wire::{ChildGeometry, SurfaceMessage, WireConfiguration};
 
 pub use crate::sys::vsync::TargetId;
@@ -82,6 +87,12 @@ pub struct WindowSpec {
     pub app_user_model_id: Option<String>,
     /// The app's `.ico` file: caption, Alt+Tab and taskbar icon.
     pub icon: Option<std::path::PathBuf>,
+    /// A bottom bar with a back button below the app's window (ADR 0145);
+    /// the app's window is the client area above it.
+    pub bottom_bar: bool,
+    /// The chrome's names and tooltips in the UI language, and whether it
+    /// reads right to left.
+    pub chrome_text: ChromeText,
 }
 
 /// What the compositor reports.
@@ -137,6 +148,11 @@ pub enum Event {
     CloseRequested {
         window: WindowId,
     },
+    /// The user clicked (or invoked) the location indicator: the manual
+    /// location choice opens for the window's app (ADR 0136, ADR 0145).
+    LocationIndicator {
+        window: WindowId,
+    },
     Destroyed {
         window: WindowId,
     },
@@ -162,7 +178,7 @@ pub enum Event {
 }
 
 enum Cmd {
-    CreateWindow(WindowSpec, Sender<io::Result<WindowId>>),
+    CreateWindow(Box<WindowSpec>, Sender<io::Result<WindowId>>),
     CreateSurface {
         window: WindowId,
         z: i32,
@@ -191,6 +207,7 @@ enum Cmd {
     SetActivity(WindowId, ActivitySpec),
     SetAppProcess(WindowId, usize),
     SetTitle(WindowId, String),
+    LocationUsed(WindowId, LocationUse),
     /// A synthetic touch (test automation): action 0 down, 1 move, 2 up,
     /// at the app's window coordinates in pixels.
     InjectTouch(WindowId, u8, f32, f32),
@@ -232,7 +249,13 @@ const WM_APP_CMD: u32 = 0x8000 + 1;
 const WM_APP_RELAYOUT: u32 = 0x8000 + 2;
 /// A window's app sent something on its channel.
 const WM_APP_CHANNEL: u32 = 0x8000 + 3;
+/// Windows' accent color changed (`WM_DWMCOLORIZATIONCOLORCHANGED`).
+const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
 const SPLASH_TIMER: usize = 1;
+/// Shows or hides the chrome's tooltip.
+const TOOLTIP_TIMER: usize = 3;
+/// Turns the location indicator off when its time is up.
+const LOCATION_TIMER: usize = 4;
 const SPLASH_FADE_MS: u32 = 200;
 
 /// The handle to the compositor thread.
@@ -287,7 +310,7 @@ impl Compositor {
 
     /// Opens a task window (shown at once, with its splash if any).
     pub fn create_window(&self, spec: WindowSpec) -> io::Result<WindowId> {
-        self.call(|r| Cmd::CreateWindow(spec, r))?
+        self.call(|r| Cmd::CreateWindow(Box::new(spec), r))?
     }
 
     /// Adds a surface at `rect` (app pixels) with z order `z`. The handle
@@ -423,6 +446,12 @@ impl Compositor {
         }
         self.send(Cmd::InjectTouch(w, action, x, y))
     }
+    /// The window's app used the device's location (sysd's location
+    /// broker): the location indicator shows while it does (ADR 0145).
+    pub fn location_used(&self, w: WindowId, u: LocationUse) -> io::Result<()> {
+        self.send(Cmd::LocationUsed(w, u))
+    }
+
     pub fn set_title(&self, w: WindowId, title: &str) -> io::Result<()> {
         self.send(Cmd::SetTitle(w, title.to_owned()))
     }
@@ -598,8 +627,18 @@ struct Win {
     pen: PointerTracker,
     keys: KeyTracker,
     last_touch_frame: Option<u32>,
-    back_hover: bool,
-    back_pressed: bool,
+    /// The chrome's buttons and bars as last laid out.
+    chrome: ChromeLayout,
+    /// The chrome button under the pointer, and the one pressed.
+    hover: Option<Button>,
+    pressed: Option<Button>,
+    /// The button whose tooltip shows (or will after the delay), and
+    /// since when the pointer rests on it.
+    tip: Option<(Button, Instant)>,
+    /// The location indicator.
+    location: LocationLight,
+    /// What the bottom bar shows (drawn when it changes).
+    bar: Option<Bar>,
     /// The `WM_CHAR`s key downs will produce, which the app gets through
     /// the key events (`None`: any, after a dead key), oldest first.
     expect_chars: std::collections::VecDeque<Option<u16>>,
@@ -658,6 +697,11 @@ struct State {
     events: Sender<Event>,
     traits: DeviceTraits,
     layout_kcm: Option<isize>,
+    /// The chrome's tooltip window (one for all windows), made when first
+    /// shown.
+    tooltip: Option<Tooltip>,
+    /// Windows' accent color (the location indicator's).
+    accent: Option<u32>,
     /// Display event connections of every window, started with the first.
     display_events: std::cell::OnceCell<DisplayEventServer>,
 }
@@ -750,6 +794,8 @@ fn run(rx: Receiver<Cmd>, events: Sender<Event>, ready: Sender<io::Result<(u32, 
             events,
             traits: device_traits(),
             layout_kcm: None,
+            tooltip: None,
+            accent: win::accent_color(),
             display_events: std::cell::OnceCell::new(),
         })
     });
@@ -787,7 +833,7 @@ fn emit(s: &State, e: Event) {
 fn command(c: Cmd) {
     match c {
         Cmd::CreateWindow(spec, reply) => {
-            let _ = reply.send(create_window(spec));
+            let _ = reply.send(create_window(*spec));
         }
         Cmd::CreateSurface {
             window,
@@ -974,6 +1020,21 @@ fn command(c: Cmd) {
                     deliver(s, win, e);
                 }
             });
+        }
+        Cmd::LocationUsed(w, u) => {
+            let h = with_window(w, |_, win| {
+                let now = Instant::now();
+                let changed = win.location.record(now, u);
+                match win.location.remaining(now) {
+                    Some(d) => win::set_timer(win.hwnd, LOCATION_TIMER, timer_ms(d)),
+                    None => win::kill_timer(win.hwnd, LOCATION_TIMER),
+                }
+                changed.then_some(win.hwnd)
+            })
+            .flatten();
+            if let Some(h) = h {
+                relayout(h);
+            }
         }
         Cmd::SetTitle(w, t) => {
             if let Some(h) = with_window(w, |_, win| {
@@ -1507,17 +1568,15 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
         }
         None => (win::dpi(probe), win::monitor_of(probe)),
     };
-    let fixed_dp = (!spec.activity.resizeable).then(|| {
-        config::fixed_content_dp(&spec.activity, monitor.work.size(), dpi, spec.size_preset)
-    });
+    // The bottom bar is outside the app's window (ADR 0145): a preset's
+    // content keeps its size and the window grows by the bar.
+    let bar = chrome::bar_height(spec.bottom_bar, dpi);
+    let work = Size::new(monitor.work.width(), monitor.work.height() - bar);
+    let fixed_dp = (!spec.activity.resizeable)
+        .then(|| config::fixed_content_dp(&spec.activity, work, dpi, spec.size_preset));
     let client = spec.client_size.unwrap_or_else(|| {
-        config::initial_client_size(
-            &spec.activity,
-            fixed_dp,
-            monitor.work.size(),
-            dpi,
-            spec.size_preset,
-        )
+        let c = config::initial_client_size(&spec.activity, fixed_dp, work, dpi, spec.size_preset);
+        Size::new(c.width, c.height + bar)
     });
     let hwnd = probe;
     let night = with_state(|s| s.traits.night).unwrap_or(false);
@@ -1529,7 +1588,7 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
         },
         spec.caption_color,
     );
-    let min = config::min_client_size(&spec.activity, dpi);
+    let min = min_client_size(&spec, dpi);
     MIN_SIZE.with(|m| m.borrow_mut().insert(hwnd.0, min));
     match saved {
         Some(p) => {
@@ -1599,8 +1658,12 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
                 pen: PointerTracker::new(PointerKind::Pen),
                 keys: KeyTracker::new(),
                 last_touch_frame: None,
-                back_hover: false,
-                back_pressed: false,
+                chrome: ChromeLayout::default(),
+                hover: None,
+                pressed: None,
+                tip: None,
+                location: LocationLight::default(),
+                bar: None,
                 expect_chars: Default::default(),
                 after_dead: false,
                 high_surrogate: None,
@@ -1667,10 +1730,63 @@ fn update_keyboard_layout(s: &mut State) {
     emit(s, Event::KeyboardLayout { layout, kcm });
 }
 
-/// The caption height and back button of a window at `dpi`.
-fn caption_geometry(dpi: u32) -> (i32, Rect) {
-    let h = config::dip_to_px(CAPTION_HEIGHT_DIP, dpi);
-    (h, Rect::new(0, 0, config::dip_to_px(44, dpi), h))
+/// The caption height of a window at `dpi`.
+fn caption_height(dpi: u32) -> i32 {
+    config::dip_to_px(CAPTION_HEIGHT_DIP, dpi)
+}
+
+/// The smallest client size of a window: the app's minimum, the caption
+/// and the bottom bar.
+fn min_client_size(spec: &WindowSpec, dpi: u32) -> Size {
+    let m = config::min_client_size(&spec.activity, dpi);
+    Size::new(m.width, m.height + chrome::bar_height(spec.bottom_bar, dpi))
+}
+
+/// A timer's period for a duration, at least 1 ms.
+fn timer_ms(d: Duration) -> u32 {
+    d.as_millis().clamp(1, u32::MAX as u128) as u32
+}
+
+/// The color of the location indicator on a chrome whose text is `fg`:
+/// Windows' accent, lightened on dark chrome and darkened on light chrome
+/// so it stays legible, as Windows' own accent text is.
+fn indicator_color(accent: Option<u32>, fg: Rgb) -> Option<Rgb> {
+    let a = accent?;
+    let mix = |c: u32, to: u32, f: f32| -> u32 {
+        let ch = |s: u32| {
+            let x = ((c >> s) & 0xFF) as f32;
+            let y = ((to >> s) & 0xFF) as f32;
+            ((x + (y - x) * f).round() as u32).min(255) << s
+        };
+        ch(16) | ch(8) | ch(0)
+    };
+    Some(Rgb(if fg.0 == 0xFFFFFF {
+        mix(a, 0xFFFFFF, 0.45)
+    } else {
+        mix(a, 0x000000, 0.2)
+    }))
+}
+
+/// The chrome's buttons as drawn: their icon, hover and pressed state.
+fn glyphs(w: &Win, accent: Option<u32>, fg: Rgb, in_bar: bool) -> Vec<Glyph> {
+    w.chrome
+        .buttons
+        .iter()
+        .filter(|(_, r)| w.chrome.bar.is_some_and(|bar| bar.contains(r.left, r.top)) == in_bar)
+        .map(|(b, r)| Glyph {
+            rect: *r,
+            glyph: match b {
+                Button::Location => GLYPH_LOCATION,
+                Button::BarBack if w.spec.chrome_text.rtl => GLYPH_BACK_RTL,
+                _ => GLYPH_BACK,
+            },
+            hover: w.hover == Some(*b),
+            pressed: w.pressed == Some(*b) && w.hover == Some(*b),
+            color: (*b == Button::Location)
+                .then(|| indicator_color(accent, fg))
+                .flatten(),
+        })
+        .collect()
 }
 
 /// Measures the window and updates its layout, tree and caption; reports
@@ -1687,12 +1803,14 @@ fn relayout(h: Hwnd) {
         if size.width <= 0 || size.height <= 0 {
             return; // minimized
         }
-        let (caption_px, back) = caption_geometry(dpi);
+        let caption_px = caption_height(dpi);
+        let bar_px = chrome::bar_height(w.spec.bottom_bar, dpi);
         let m = WindowMetrics {
             client: Rect::from_size(ox - mon.rect.left, oy - mon.rect.top, size),
             display: Rect::new(0, 0, mon.rect.width(), mon.rect.height()),
             dpi,
             caption_px,
+            bottom_bar_px: bar_px,
         };
         let layout = config::compute(&m, &w.spec.activity, w.fixed_dp, &s.traits);
         let changes = w
@@ -1700,9 +1818,10 @@ fn relayout(h: Hwnd) {
             .map(|old| config::diff(&old.config, &layout.config));
         w.origin = (ox, oy);
         if w.layout != Some(layout) {
+            let bar_top = (bar_px > 0).then_some(size.height - bar_px);
             let _ = w
                 .tree
-                .set_content(layout.content, layout.scale, Some(caption_px));
+                .set_content(layout.content, layout.scale, Some(caption_px), bar_top);
             let raw = (
                 (m.client.left + layout.content.left) as f32,
                 (m.client.top + layout.content.top) as f32,
@@ -1719,10 +1838,7 @@ fn relayout(h: Hwnd) {
             for c in &w.display_events {
                 c.set_display(target, period);
             }
-            MIN_SIZE.with(|ms| {
-                ms.borrow_mut()
-                    .insert(h.0, config::min_client_size(&w.spec.activity, dpi))
-            });
+            MIN_SIZE.with(|ms| ms.borrow_mut().insert(h.0, min_client_size(&w.spec, dpi)));
             let _ = s.events.send(Event::Display {
                 window: w.id,
                 target,
@@ -1739,6 +1855,16 @@ fn relayout(h: Hwnd) {
             None if s.traits.night => Rgb(0xFFFFFF),
             None => Rgb(0x000000),
         };
+        w.chrome = chrome::layout(
+            size,
+            dpi,
+            caption_px,
+            buttons_left,
+            w.spec.bottom_bar,
+            w.spec.chrome_text.rtl,
+            w.location.is_on(Instant::now()),
+        );
+        uia::set(h, &w.chrome.buttons, &w.spec.chrome_text);
         let caption = Caption {
             width: size.width,
             height: caption_px,
@@ -1746,13 +1872,25 @@ fn relayout(h: Hwnd) {
             background: w.spec.caption_color.map(Rgb),
             foreground: fg,
             title: w.spec.title.clone(),
-            back,
-            back_hover: w.back_hover,
+            glyphs: glyphs(w, s.accent, fg, false),
             buttons_left,
         };
         if w.caption.as_ref() != Some(&caption) {
             let _ = s.gfx.draw_caption(&mut w.tree, &caption);
             w.caption = Some(caption);
+        }
+        let bar = w.chrome.bar.map(|r| Bar {
+            top: r.top,
+            width: r.width(),
+            height: r.height(),
+            dpi,
+            background: w.spec.caption_color.map(Rgb),
+            foreground: fg,
+            glyphs: glyphs(w, s.accent, fg, true),
+        });
+        if w.bar != bar {
+            let _ = s.gfx.draw_bar(&mut w.tree, bar.as_ref());
+            w.bar = bar;
         }
         if w.tree.has_splash()
             && let (Some(sp), Some(old)) = (w.spec.splash.clone(), w.layout)
@@ -2428,7 +2566,7 @@ fn hit_test(m: Msg) -> isize {
     let (sx, sy) = point_lparam(m.lparam);
     let (x, y) = win::screen_to_client(m.hwnd, sx, sy);
     let dpi = win::dpi(m.hwnd);
-    let (caption, back) = caption_geometry(dpi);
+    let caption = caption_height(dpi);
     let size = win::client_size(m.hwnd);
     if y < 0 || x < 0 || x >= size.width {
         return win::def_window_proc(m);
@@ -2447,11 +2585,18 @@ fn hit_test(m: Msg) -> isize {
             HTTOP
         };
     }
-    if back.contains(x, y) {
-        HTCLIENT
-    } else {
-        HTCAPTION
-    }
+    // The chrome's buttons in the caption are the compositor's; the rest
+    // of the caption moves the window.
+    let on_button = STATE
+        .with(|st| {
+            st.try_borrow().ok().and_then(|g| {
+                g.as_ref()
+                    .and_then(|s| s.wins.get(&m.hwnd.0))
+                    .map(|w| w.chrome.hit(x, y).is_some())
+            })
+        })
+        .unwrap_or_else(|| x < config::dip_to_px(chrome::BACK_WIDTH_DIP, dpi));
+    if on_button { HTCLIENT } else { HTCAPTION }
 }
 
 fn handle_message(m: Msg) -> Option<isize> {
@@ -2461,6 +2606,13 @@ fn handle_message(m: Msg) -> Option<isize> {
         return Some(r);
     }
     match m.msg {
+        wm::WM_GETOBJECT => uia::get_object(m),
+        uia::WM_APP_INVOKE => {
+            if let Some(b) = uia::button_of_index(m.wparam) {
+                press(m.hwnd, b);
+            }
+            Some(0)
+        }
         wm::WM_NCCALCSIZE if m.wparam != 0 => Some(win::nccalcsize(m)),
         wm::WM_NCHITTEST => Some(hit_test(m)),
         wm::WM_GETMINMAXINFO => {
@@ -2509,6 +2661,11 @@ fn handle_message(m: Msg) -> Option<isize> {
             with_state(|s| {
                 if let Some(w) = s.wins.remove(&m.hwnd.0) {
                     s.ids.remove(&w.id);
+                    if w.tip.is_some()
+                        && let Some(t) = s.tooltip.as_mut()
+                    {
+                        t.hide();
+                    }
                     for c in &w.display_events {
                         c.close();
                     }
@@ -2521,6 +2678,7 @@ fn handle_message(m: Msg) -> Option<isize> {
                 }
             });
             MIN_SIZE.with(|s| s.borrow_mut().remove(&m.hwnd.0));
+            uia::remove(m.hwnd);
             None
         }
         wm::WM_TIMER if m.wparam == COMMIT_TIMER => {
@@ -2535,6 +2693,57 @@ fn handle_message(m: Msg) -> Option<isize> {
             });
             Some(0)
         }
+        wm::WM_TIMER if m.wparam == TOOLTIP_TIMER => {
+            win::kill_timer(m.hwnd, TOOLTIP_TIMER);
+            tooltip_timer(m.hwnd);
+            Some(0)
+        }
+        wm::WM_TIMER if m.wparam == LOCATION_TIMER => {
+            win::kill_timer(m.hwnd, LOCATION_TIMER);
+            let rest = with_state(|s| {
+                s.wins
+                    .get(&m.hwnd.0)
+                    .and_then(|w| w.location.remaining(Instant::now()))
+            })
+            .flatten();
+            match rest {
+                Some(d) => win::set_timer(m.hwnd, LOCATION_TIMER, timer_ms(d)),
+                None => {
+                    with_state(|s| {
+                        if let Some(w) = s.wins.get_mut(&m.hwnd.0) {
+                            if w.tip.is_some_and(|(b, _)| b == Button::Location) {
+                                w.tip = None;
+                                if let Some(t) = s.tooltip.as_mut() {
+                                    t.hide();
+                                }
+                            }
+                            if w.hover == Some(Button::Location) {
+                                w.hover = None;
+                            }
+                        }
+                    });
+                    relayout(m.hwnd);
+                }
+            }
+            Some(0)
+        }
+        WM_DWMCOLORIZATIONCOLORCHANGED => {
+            let hs = with_state(|s| {
+                s.accent = win::accent_color();
+                s.wins
+                    .values_mut()
+                    .map(|w| {
+                        w.caption = None;
+                        w.hwnd
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+            for h in hs {
+                relayout(h);
+            }
+            None
+        }
         wm::WM_TIMER if m.wparam == SPLASH_TIMER => {
             win::kill_timer(m.hwnd, SPLASH_TIMER);
             with_state(|s| {
@@ -2548,6 +2757,7 @@ fn handle_message(m: Msg) -> Option<isize> {
         wm::WM_SETTINGCHANGE if win::is_theme_change(m.lparam) => {
             let hs = with_state(|s| {
                 s.traits.night = win::apps_use_dark_theme();
+                s.accent = win::accent_color();
                 s.wins
                     .values_mut()
                     .map(|w| {
@@ -2708,13 +2918,14 @@ fn pointer_message(m: Msg) -> Option<isize> {
                 });
             }
         }
-        // The title bar back button.
-        let (_, back) = caption_geometry(w.dpi);
-        let in_back = |f: &PointerFrame| {
-            f.pointers.first().is_some_and(|p| {
-                let cx = (p.x * scale) as i32 + content.left;
-                let cy = (p.y * scale) as i32 + content.top;
-                back.contains(cx, cy)
+        // The chrome: its buttons (title bar and bottom bar) and the bottom
+        // bar, which is not the app's.
+        let at = |f: &PointerFrame| {
+            f.pointers.first().map(|p| {
+                (
+                    (p.x * scale) as i32 + content.left,
+                    (p.y * scale) as i32 + content.top,
+                )
             })
         };
         let tracker_down = match kind {
@@ -2723,35 +2934,33 @@ fn pointer_message(m: Msg) -> Option<isize> {
             PointerKind::Pen => w.pen.is_down(),
         };
         if !tracker_down && let Some(last) = frames.last() {
-            let over = in_back(last) && m.msg != wm::WM_POINTERLEAVE;
+            let leaving = m.msg == wm::WM_POINTERLEAVE || m.msg == wm::WM_POINTERCAPTURECHANGED;
+            let pos = at(last).filter(|_| !leaving);
+            let over = pos.and_then(|(x, y)| w.chrome.hit(x, y));
+            let in_bar = pos.is_some_and(|(x, y)| w.chrome.in_bar(x, y));
             let pressed = last
                 .pointers
                 .first()
                 .is_some_and(|p| p.in_contact || p.buttons & 1 != 0);
-            if over || w.back_pressed {
-                let mut redraw = w.back_hover != over;
-                w.back_hover = over;
-                if m.msg == wm::WM_POINTERDOWN && over && pressed {
-                    w.back_pressed = true;
-                } else if m.msg == wm::WM_POINTERUP && w.back_pressed {
-                    w.back_pressed = false;
-                    if over {
-                        for k in system_back(clock::uptime_ns()) {
-                            deliver(s, &mut w, InputEvent::Key(k));
-                        }
-                    }
-                    redraw = true;
+            if over.is_some() || in_bar || w.pressed.is_some() || w.hover.is_some() {
+                let before = (w.hover, w.pressed);
+                w.hover = over;
+                let mut outcome = PointerOutcome::Chrome;
+                if m.msg == wm::WM_POINTERDOWN && pressed {
+                    w.pressed = over;
+                } else if (m.msg == wm::WM_POINTERUP || leaving)
+                    && let Some(b) = w.pressed.take()
+                    && m.msg == wm::WM_POINTERUP
+                    && over == Some(b)
+                {
+                    outcome = PointerOutcome::Pressed(b);
                 }
-                if redraw {
-                    w.caption = None;
+                track_tip(s, &mut w, over, m.msg == wm::WM_POINTERDOWN);
+                if outcome == PointerOutcome::Chrome && before != (w.hover, w.pressed) {
+                    outcome = PointerOutcome::Redraw;
                 }
                 s.wins.insert(m.hwnd.0, w);
-                return Some(redraw);
-            } else if w.back_hover {
-                w.back_hover = false;
-                w.caption = None;
-                s.wins.insert(m.hwnd.0, w);
-                return Some(true);
+                return Some(outcome);
             }
         }
         let meta = w.keys.meta_state(win::locks());
@@ -2773,11 +2982,16 @@ fn pointer_message(m: Msg) -> Option<isize> {
             deliver(s, &mut w, e);
         }
         s.wins.insert(m.hwnd.0, w);
-        Some(false)
+        Some(PointerOutcome::App)
     })
     .flatten();
-    if r == Some(true) {
-        relayout(m.hwnd);
+    match r {
+        Some(PointerOutcome::Redraw) => relayout(m.hwnd),
+        Some(PointerOutcome::Pressed(b)) => {
+            relayout(m.hwnd);
+            press(m.hwnd, b);
+        }
+        _ => {}
     }
     // Handled: no mouse emulation. Leave and capture changes go on to the
     // default handling too.
@@ -2785,6 +2999,96 @@ fn pointer_message(m: Msg) -> Option<isize> {
         wm::WM_POINTERLEAVE | wm::WM_POINTERCAPTURECHANGED => None,
         _ => r.map(|_| 0),
     }
+}
+
+/// What a pointer message did to the chrome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PointerOutcome {
+    /// Went to the app.
+    App,
+    /// Stayed in the chrome; it looks the same.
+    Chrome,
+    /// The chrome's look changed.
+    Redraw,
+    /// A chrome button was clicked.
+    Pressed(Button),
+}
+
+/// A chrome button was clicked or invoked: back sends Back to the app, the
+/// location indicator asks for the manual location choice.
+fn press(h: Hwnd, b: Button) {
+    with_state(|s| {
+        let Some(mut w) = s.wins.remove(&h.0) else {
+            return;
+        };
+        if w.chrome.rect(b).is_some() {
+            if b.is_back() {
+                for k in system_back(clock::uptime_ns()) {
+                    deliver(s, &mut w, InputEvent::Key(k));
+                }
+            } else {
+                emit(s, Event::LocationIndicator { window: w.id });
+            }
+        }
+        s.wins.insert(h.0, w);
+    });
+}
+
+/// The pointer rests on `b` (or left the buttons, `None`): its tooltip
+/// shows after a delay, and goes when the pointer leaves or presses.
+fn track_tip(s: &mut State, w: &mut Win, b: Option<Button>, pressed: bool) {
+    let same = w.tip.map(|(t, _)| t) == b;
+    if same && !pressed {
+        return;
+    }
+    let showing = s.tooltip.as_ref().is_some_and(|t| t.shown.is_some());
+    if showing && let Some(t) = s.tooltip.as_mut() {
+        t.hide();
+    }
+    match b {
+        Some(b) if !pressed => {
+            w.tip = Some((b, Instant::now()));
+            win::set_timer(w.hwnd, TOOLTIP_TIMER, timer_ms(chrome::TOOLTIP_DELAY));
+        }
+        _ => {
+            w.tip = None;
+            win::kill_timer(w.hwnd, TOOLTIP_TIMER);
+        }
+    }
+}
+
+/// The tooltip timer: shows the tooltip of the button the pointer rests
+/// on, or hides it after [`chrome::TOOLTIP_TIMEOUT`].
+fn tooltip_timer(h: Hwnd) {
+    with_state(|s| {
+        let Some(w) = s.wins.get_mut(&h.0) else {
+            return;
+        };
+        let Some((b, _)) = w.tip else { return };
+        let Some(r) = w.chrome.rect(b) else {
+            w.tip = None;
+            return;
+        };
+        let showing = s.tooltip.as_ref().is_some_and(|t| t.shown.is_some());
+        if showing {
+            if let Some(t) = s.tooltip.as_mut() {
+                t.hide();
+            }
+            w.tip = None;
+            return;
+        }
+        if s.tooltip.is_none() {
+            s.tooltip = Tooltip::new().ok();
+        }
+        let text = w.spec.chrome_text.tip(b).to_string();
+        let rtl = w.spec.chrome_text.rtl;
+        let screen = win::client_to_screen(h, r);
+        if let Some(t) = s.tooltip.as_mut()
+            && t.show(&text, screen, w.dpi, rtl).is_ok()
+        {
+            win::set_timer(h, TOOLTIP_TIMER, timer_ms(chrome::TOOLTIP_TIMEOUT));
+        }
+    });
 }
 
 fn wheel(m: Msg) -> Option<isize> {
@@ -2799,6 +3103,10 @@ fn wheel(m: Msg) -> Option<isize> {
         let (content, scale) = w
             .layout
             .map_or((Rect::default(), 1.0), |l| (l.content, l.scale));
+        if w.chrome.in_bar(sx - ox, sy - oy) {
+            s.wins.insert(m.hwnd.0, w);
+            return Some(0);
+        }
         let x = (sx - ox - content.left) as f32 / scale;
         let y = (sy - oy - content.top) as f32 / scale;
         let meta = w.keys.meta_state(win::locks());

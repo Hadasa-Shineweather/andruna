@@ -90,7 +90,8 @@ Error codes: 1 UnsupportedVersion, 2 Malformed, 3 UnknownRequest,
 4 InvalidPackageName, 5 NotInstalled, 6 NotRunning, 7 NoWindow,
 8 HostStartFailed, 9 Busy, 10 Internal, 11 InvalidPackage,
 12 InvalidSignature, 13 SignerMismatch, 14 IncompatibleAbi, 15 SdkTooNew,
-16 Downgrade, 17 InvalidSplits, 18 InstallFailed, 32 NotPermitted,
+16 Downgrade, 17 InvalidSplits, 18 InstallFailed, 19 EncryptedBundle,
+20 MixedPackages, 21 MixedSigners, 22 MissingBase, 32 NotPermitted,
 48 NoDialogHost, 49 UnknownDialog, 50 InvalidChoice, 51 DialogTimedOut.
 Clients treat unknown codes as failures.
 

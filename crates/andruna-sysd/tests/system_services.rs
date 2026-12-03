@@ -183,6 +183,17 @@ fn every_service_apps_ask_for_by_name_answers() {
         // The primary volume, in the app's own data (ADR 0146).
         "storage volumes=1 primary=mounted",
         "usagestats stats=0 inactive=false",
+        // telephony.registry (ADR 0147): registrations accepted, and with
+        // no modem no listener is called, not even with an initial state.
+        "telephony_callback registered=true calls=0 legacy=0",
+        // Precise phone state needs READ_PRECISE_PHONE_STATE.
+        "telephony_precise threw java.lang.SecurityException",
+        // No isub service: no subscriptions, nothing throws. Android
+        // builds no CarrierConfigManager or ImsManager without the
+        // telephony subscription and IMS features.
+        "isub active=0 count=0 default_data=-1 changed=0",
+        "carrier_config null",
+        "telephony_ims null",
     ] {
         assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
     }
