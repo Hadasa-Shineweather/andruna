@@ -10,7 +10,9 @@
 //!  │      composition surface the app process presents to; below an
 //!  │      opaque surface and its children, its backing (ADR 0120)
 //!  ├─ splash    the app icon on the app's background until the first frame
-//!  └─ caption   back button and title, drawn with Direct2D
+//!  ├─ caption   back button and title, drawn with Direct2D
+//!  └─ bar       the bottom bar (ADR 0145): back button and location
+//!               indicator, drawn with Direct2D
 //! ```
 
 use std::io;
@@ -150,10 +152,12 @@ impl Gfx {
             let root = self.dcomp.CreateVisual().map_err(to_io)?;
             let content = self.dcomp.CreateVisual().map_err(to_io)?;
             let caption = self.dcomp.CreateVisual().map_err(to_io)?;
+            let bar = self.dcomp.CreateVisual().map_err(to_io)?;
             // With no reference visual, `insertabove == false` puts the
             // new visual on top of its siblings.
             root.AddVisual(&content, false, None).map_err(to_io)?;
             root.AddVisual(&caption, false, None).map_err(to_io)?;
+            root.AddVisual(&bar, false, None).map_err(to_io)?;
             target.SetRoot(&root).map_err(to_io)?;
             let clip = self.dcomp.CreateRectangleClip().map_err(to_io)?;
             content.SetClip(&clip).map_err(to_io)?;
@@ -164,6 +168,8 @@ impl Gfx {
                 clip,
                 caption,
                 caption_surface: None,
+                bar,
+                bar_surface: None,
                 splash: None,
             })
         }
@@ -225,31 +231,53 @@ impl Gfx {
         }
     }
 
+    /// A composition surface of `size` for a chrome visual, reused while
+    /// the size stays.
+    fn chrome_surface(
+        &self,
+        visual: &IDCompositionVisual2,
+        slot: &mut Option<(IDCompositionSurface, Size)>,
+        size: Size,
+    ) -> io::Result<IDCompositionSurface> {
+        if let Some((s, sz)) = slot
+            && *sz == size
+        {
+            return Ok(s.clone());
+        }
+        let s = self.surface(size)?;
+        // SAFETY: COM call with a valid surface.
+        unsafe { visual.SetContent(&s) }.map_err(to_io)?;
+        *slot = Some((s.clone(), size));
+        Ok(s)
+    }
+
     /// Draws the caption: the background (the app's color, or nothing so
-    /// the backdrop shows), the back button and the title. `buttons_left`
-    /// is where DWM's caption buttons start; the background stops there
-    /// so they stay visible.
+    /// the backdrop shows), the back button (and the location indicator
+    /// when there is no bottom bar) and the title. `buttons_left` is where
+    /// DWM's caption buttons start; the background stops there so they
+    /// stay visible.
     pub fn draw_caption(&self, tree: &mut WindowTree, c: &Caption) -> io::Result<()> {
         let size = Size::new(c.width.max(1), c.height.max(1));
-        let surface = match &tree.caption_surface {
-            Some((s, sz)) if *sz == size => s.clone(),
-            _ => {
-                let s = self.surface(size)?;
-                // SAFETY: COM call with a valid surface.
-                unsafe { tree.caption.SetContent(&s) }.map_err(to_io)?;
-                tree.caption_surface = Some((s.clone(), size));
-                s
-            }
-        };
+        let surface = self.chrome_surface(&tree.caption, &mut tree.caption_surface, size)?;
         let scale = c.dpi as f32 / 96.0;
-        let glyph = self.text_format(w!("Segoe Fluent Icons"), 10.0 * scale)?;
+        let glyph = self.glyph_format(scale)?;
         let title_format = self.text_format(w!("Segoe UI Variable Text"), 12.0 * scale)?;
-        // SAFETY: COM calls on valid objects inside `draw`.
-        unsafe {
-            let _ = glyph.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        }
         let title: Vec<u16> = c.title.encode_utf16().collect();
-        let back: Vec<u16> = "\u{E72B}".encode_utf16().collect();
+        let back_right = c
+            .glyphs
+            .iter()
+            .filter(|g| g.glyph == GLYPH_BACK)
+            .map(|g| g.rect.right)
+            .max()
+            .unwrap_or(0);
+        let title_right = c
+            .glyphs
+            .iter()
+            .filter(|g| g.glyph != GLYPH_BACK)
+            .map(|g| g.rect.left)
+            .min()
+            .unwrap_or(c.buttons_left)
+            .min(c.buttons_left);
         self.draw(&surface, |dc| {
             // SAFETY: drawing calls on a context inside BeginDraw/EndDraw.
             unsafe {
@@ -267,29 +295,14 @@ impl Gfx {
                         &b,
                     );
                 }
-                let fg = dc.CreateSolidColorBrush(&c.foreground.f(1.0), None)?;
-                let back_rect = D2D_RECT_F {
-                    left: c.back.left as f32,
-                    top: c.back.top as f32,
-                    right: c.back.right as f32,
-                    bottom: c.back.bottom as f32,
-                };
-                if c.back_hover {
-                    let h = dc.CreateSolidColorBrush(&c.foreground.f(0.08), None)?;
-                    dc.FillRectangle(&back_rect, &h);
+                for g in &c.glyphs {
+                    draw_glyph(dc, &glyph, g, c.foreground, 0)?;
                 }
-                dc.DrawText(
-                    &back,
-                    &glyph,
-                    &back_rect,
-                    &fg,
-                    D2D1_DRAW_TEXT_OPTIONS_NONE,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
+                let fg = dc.CreateSolidColorBrush(&c.foreground.f(1.0), None)?;
                 let title_rect = D2D_RECT_F {
-                    left: c.back.right as f32 + 8.0 * scale,
+                    left: back_right as f32 + 8.0 * scale,
                     top: 0.0,
-                    right: (c.buttons_left - 8).max(0) as f32,
+                    right: (title_right - 8).max(0) as f32,
                     bottom: c.height as f32,
                 };
                 dc.DrawText(
@@ -303,6 +316,67 @@ impl Gfx {
             }
             Ok(())
         })
+    }
+
+    /// Draws the bottom bar (ADR 0145), or removes it (`None`). Its
+    /// background is the caption's: the app's color, or nothing so the
+    /// window's backdrop shows; a hairline separates it from the app.
+    pub fn draw_bar(&self, tree: &mut WindowTree, bar: Option<&Bar>) -> io::Result<()> {
+        let Some(b) = bar else {
+            if tree.bar_surface.take().is_some() {
+                // SAFETY: COM call without content.
+                unsafe { tree.bar.SetContent(None::<&IUnknown>) }.map_err(to_io)?;
+            }
+            return Ok(());
+        };
+        let size = Size::new(b.width.max(1), b.height.max(1));
+        let surface = self.chrome_surface(&tree.bar, &mut tree.bar_surface, size)?;
+        // SAFETY: COM call with a valid offset.
+        unsafe { tree.bar.SetOffsetY2(b.top as f32) }.map_err(to_io)?;
+        let scale = b.dpi as f32 / 96.0;
+        let glyph = self.glyph_format(scale)?;
+        self.draw(&surface, |dc| {
+            // SAFETY: drawing calls on a context inside BeginDraw/EndDraw.
+            unsafe {
+                dc.Clear(Some(&D2D1_COLOR_F::default()));
+                if let Some(bg) = b.background {
+                    let brush = dc.CreateSolidColorBrush(&bg.f(1.0), None)?;
+                    dc.FillRectangle(
+                        &D2D_RECT_F {
+                            left: 0.0,
+                            top: 0.0,
+                            right: b.width as f32,
+                            bottom: b.height as f32,
+                        },
+                        &brush,
+                    );
+                }
+                let line = dc.CreateSolidColorBrush(&b.foreground.f(0.1), None)?;
+                dc.FillRectangle(
+                    &D2D_RECT_F {
+                        left: 0.0,
+                        top: 0.0,
+                        right: b.width as f32,
+                        bottom: scale.round().max(1.0),
+                    },
+                    &line,
+                );
+                for g in &b.glyphs {
+                    draw_glyph(dc, &glyph, g, b.foreground, b.top)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// The icon font of the chrome's buttons at a scale.
+    fn glyph_format(&self, scale: f32) -> io::Result<IDWriteTextFormat> {
+        let f = self.text_format(w!("Segoe Fluent Icons"), 10.0 * scale)?;
+        // SAFETY: a COM call on a valid object.
+        unsafe {
+            let _ = f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
+        Ok(f)
     }
 
     /// Shows the splash: the app's icon centered on its background color
@@ -457,10 +531,84 @@ pub struct Caption {
     pub background: Option<Rgb>,
     pub foreground: Rgb,
     pub title: String,
-    /// The back button, in caption coordinates.
-    pub back: Rect,
-    pub back_hover: bool,
+    /// The buttons (back, and the location indicator without a bottom
+    /// bar), in client coordinates.
+    pub glyphs: Vec<Glyph>,
     pub buttons_left: i32,
+}
+
+/// The back arrow (Segoe Fluent Icons).
+pub const GLYPH_BACK: char = '\u{E72B}';
+/// The arrow pointing right: the back button of a right-to-left bar.
+pub const GLYPH_BACK_RTL: char = '\u{E72A}';
+/// The location pin.
+pub const GLYPH_LOCATION: char = '\u{E81D}';
+
+/// A chrome button drawn as an icon.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Glyph {
+    /// In client coordinates.
+    pub rect: Rect,
+    pub glyph: char,
+    pub hover: bool,
+    pub pressed: bool,
+    /// The icon's color instead of the foreground (the indicator's
+    /// accent).
+    pub color: Option<Rgb>,
+}
+
+/// What the bottom bar shows (ADR 0145).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bar {
+    /// Its top in the client, and its size.
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+    pub dpi: u32,
+    pub background: Option<Rgb>,
+    pub foreground: Rgb,
+    pub glyphs: Vec<Glyph>,
+}
+
+/// Draws a chrome button: the hover or pressed fill, then the icon; `top`
+/// is the drawing surface's top in the client.
+///
+/// # Safety
+/// `dc` is inside BeginDraw/EndDraw.
+unsafe fn draw_glyph(
+    dc: &ID2D1DeviceContext,
+    format: &IDWriteTextFormat,
+    g: &Glyph,
+    fg: Rgb,
+    top: i32,
+) -> windows::core::Result<()> {
+    let r = D2D_RECT_F {
+        left: g.rect.left as f32,
+        top: (g.rect.top - top) as f32,
+        right: g.rect.right as f32,
+        bottom: (g.rect.bottom - top) as f32,
+    };
+    let mut buf = [0u16; 2];
+    let text: &[u16] = g.glyph.encode_utf16(&mut buf);
+    // SAFETY: the caller is inside BeginDraw/EndDraw.
+    unsafe {
+        if g.hover || g.pressed {
+            let a = if g.pressed { 0.05 } else { 0.09 };
+            let fill = dc.CreateSolidColorBrush(&fg.f(a), None)?;
+            dc.FillRectangle(&r, &fill);
+        }
+        let alpha = if g.pressed { 0.6 } else { 1.0 };
+        let brush = dc.CreateSolidColorBrush(&g.color.unwrap_or(fg).f(alpha), None)?;
+        dc.DrawText(
+            text,
+            format,
+            &r,
+            &brush,
+            D2D1_DRAW_TEXT_OPTIONS_NONE,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
+    }
+    Ok(())
 }
 
 /// The visual tree of one window.
@@ -471,6 +619,8 @@ pub struct WindowTree {
     clip: IDCompositionRectangleClip,
     caption: IDCompositionVisual2,
     caption_surface: Option<(IDCompositionSurface, Size)>,
+    bar: IDCompositionVisual2,
+    bar_surface: Option<(IDCompositionSurface, Size)>,
     splash: Option<(IDCompositionVisual2, IDCompositionEffectGroup, bool)>,
 }
 
@@ -479,8 +629,17 @@ impl WindowTree {
     /// The app's pixels under the caption (client rows above
     /// `caption_px`) are hidden: the caption is opaque, like Android's
     /// caption bar, unless the app asks for a transparent one (`None`).
-    pub fn set_content(&self, rect: Rect, scale: f32, caption_px: Option<i32>) -> io::Result<()> {
+    /// The app's pixels below `bottom_px` (the bottom bar's top) are
+    /// hidden too: the bar is outside the app's window (ADR 0145).
+    pub fn set_content(
+        &self,
+        rect: Rect,
+        scale: f32,
+        caption_px: Option<i32>,
+        bottom_px: Option<i32>,
+    ) -> io::Result<()> {
         let top = caption_px.map_or(-1e6, |c| (c - rect.top) as f32 / scale);
+        let bottom = bottom_px.map_or(1e6, |b| (b - rect.top) as f32 / scale);
         let m = Matrix3x2 {
             M11: scale,
             M12: 0.0,
@@ -494,7 +653,7 @@ impl WindowTree {
             self.content.SetTransform2(&m).map_err(to_io)?;
             self.clip.SetLeft2(-1e6).map_err(to_io)?;
             self.clip.SetRight2(1e6).map_err(to_io)?;
-            self.clip.SetBottom2(1e6).map_err(to_io)?;
+            self.clip.SetBottom2(bottom).map_err(to_io)?;
             self.clip.SetTop2(top).map_err(to_io)?;
             self.content
                 .SetBitmapInterpolationMode(if scale == 1.0 {

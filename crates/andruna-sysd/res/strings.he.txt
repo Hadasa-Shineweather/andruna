@@ -2,3 +2,9 @@
 # The placeholder host window is shown until andruna-app exists.
 host_title = {package} - Andruna (ממלא מקום)
 host_text = החלון הזה מחזיק מקום עבור האפליקציה {package}.\n\nAndruna עדיין לא מריצה אפליקציות Android: סביבת הריצה של האפליקציות (andruna-app) עדיין בבנייה. התהליך הזה מראה שהמפעיל, שרת המערכת וניהול התהליכים עובדים.\n\nסגרו את החלון כדי לסיים אותו.
+# The window chrome (ADR 0145): the back buttons and the location
+# indicator. {app} is the app's label.
+chrome_back = חזרה
+chrome_back_tip = חזרה (Alt+חץ שמאלה)
+chrome_location = נעשה שימוש במיקום
+chrome_location_tip = {app} משתמשת במיקום שלך. לחצו כדי לבחור מיקום באופן ידני.

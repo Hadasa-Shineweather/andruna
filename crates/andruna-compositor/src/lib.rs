@@ -4,6 +4,8 @@
 //! - [`compositor::Compositor`]: one thread owning the task windows
 //!   (one Windows window per Android task) and their DirectComposition
 //!   trees; commands in, [`compositor::Event`]s out.
+//! - [`chrome`]: the window chrome's buttons, the bottom bar and the
+//!   location indicator (pure functions; ADR 0145).
 //! - [`config`]: the configuration an Android window gets from its
 //!   Windows window (pure functions).
 //! - [`input`]: pointer and key translation to Android events (pure state
@@ -24,6 +26,7 @@
 pub mod android;
 pub mod channel;
 pub mod child_input;
+pub mod chrome;
 pub mod clock;
 pub mod compositor;
 pub mod config;

@@ -3,6 +3,9 @@
 //! Direct2D and DirectWrite into a bitmap with per-pixel alpha and faded
 //! with `UpdateLayeredWindow`. [`ToastPresenter`] runs it on a thread of
 //! its own, fed by [`crate::toast::ToastQueue`].
+//!
+//! The same kind of window shows the window chrome's tooltips
+//! ([`Tooltip`], ADR 0145), on the compositor thread.
 
 use std::ffi::c_void;
 use std::io;
@@ -23,26 +26,27 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_LINE_METRICS, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_LINE_METRICS, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory,
     IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
-    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetDC,
     GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
     MONITORINFO, MonitorFromPoint, MonitorFromWindow, ReleaseDC, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, w};
+use windows::core::{BOOL, PCWSTR, w};
 
 use super::win;
-use crate::geom::Rect;
-use crate::toast::{Anchor, FADE, Metrics, Toast, ToastQueue, place};
+use crate::geom::{Rect, Size};
+use crate::toast::{Anchor, FADE, Metrics, TipMetrics, Toast, ToastQueue, is_rtl_text, place};
 
 fn to_io(e: windows::core::Error) -> io::Error {
     io::Error::other(e)
@@ -104,7 +108,8 @@ unsafe fn monitor_anchor(m: windows::Win32::Graphics::Gdi::HMONITOR) -> Anchor {
     }
 }
 
-/// The outer rectangle of a visible, not minimized window, with its DPI.
+/// The visible rectangle (without DWM's invisible resize borders) of a
+/// visible, not minimized window, with its DPI.
 pub fn window_anchor(hwnd: isize) -> Option<Anchor> {
     let h = HWND(hwnd as *mut c_void);
     // SAFETY: these calls tolerate any handle value.
@@ -113,7 +118,7 @@ pub fn window_anchor(hwnd: isize) -> Option<Anchor> {
             return None;
         }
     }
-    let r = win::window_rect(win::Hwnd(hwnd));
+    let r = win::visible_rect(win::Hwnd(hwnd));
     if r.is_empty() {
         return None;
     }
@@ -141,6 +146,28 @@ pub struct Shown {
     pub package: String,
     /// Toasts drawn so far.
     pub count: u64,
+    /// How the last bubble was drawn.
+    pub drawn: Drawn,
+}
+
+/// How a bubble's text was laid out and drawn.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Drawn {
+    /// The bubble's size.
+    pub size: Size,
+    /// Where the text's ink box is in the bubble.
+    pub text: Rect,
+    /// The padding the text keeps from the bubble's edges.
+    pub padding: (i32, i32),
+    /// Lines shown.
+    pub lines: u32,
+    /// The text did not fit in the lines a toast has: its end is an
+    /// ellipsis.
+    pub trimmed: bool,
+    /// The text reads right to left (right-aligned).
+    pub rtl: bool,
+    /// The bubble's pixels, premultiplied BGRA, rows of `size.width`.
+    pub pixels: Vec<u32>,
 }
 
 /// The toast thread.
@@ -226,19 +253,20 @@ fn run(rx: Receiver<Cmd>, anchor: AnchorFn, shown: Arc<Mutex<Shown>>) {
         match frame {
             Some((toast, generation, alpha)) => {
                 if window.is_none() {
-                    window = Bubble::new().ok();
+                    window = Bubble::new(TOAST_CLASS).ok();
                 }
                 let Some(b) = window.as_mut() else { continue };
                 if generation != drawn {
                     drawn = generation;
                     let a = anchor(&toast.package);
-                    match b.draw(&toast.text, &a) {
-                        Ok(rect) => {
+                    match b.draw_toast(&toast.text, &a) {
+                        Ok((rect, d)) => {
                             let mut s = shown.lock().unwrap_or_else(|e| e.into_inner());
                             s.rect = rect;
                             s.text = toast.text.clone();
                             s.package = toast.package.clone();
                             s.count += 1;
+                            s.drawn = d;
                         }
                         Err(_) => continue,
                     }
@@ -281,12 +309,24 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     }
 }
 
-/// The bubble window and what it is drawn with.
+const TOAST_CLASS: PCWSTR = w!("AndrunaToast");
+const TOOLTIP_CLASS: PCWSTR = w!("AndrunaTooltip");
+
+/// How a bubble looks.
+struct Style {
+    padding: (i32, i32),
+    font_px: f32,
+    max_text_width: i32,
+    max_lines: u32,
+    radius: f32,
+}
+
+/// A bubble window and what it is drawn with.
 struct Bubble {
     hwnd: HWND,
     screen: HDC,
     mem: HDC,
-    bitmap: Option<(HBITMAP, HGDIOBJ)>,
+    bitmap: Option<(HBITMAP, HGDIOBJ, *mut u32)>,
     size: (i32, i32),
     pos: (i32, i32),
     d2d: ID2D1Factory,
@@ -295,10 +335,8 @@ struct Bubble {
     visible: bool,
 }
 
-const CLASS: windows::core::PCWSTR = w!("AndrunaToast");
-
 impl Bubble {
-    fn new() -> io::Result<Self> {
+    fn new(class: PCWSTR) -> io::Result<Self> {
         // SAFETY: Win32 and COM calls with valid arguments; every handle is
         // released in Drop.
         unsafe {
@@ -307,7 +345,7 @@ impl Bubble {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(wndproc),
                 hInstance: inst.into(),
-                lpszClassName: CLASS,
+                lpszClassName: class,
                 ..Default::default()
             };
             RegisterClassExW(&wc);
@@ -317,7 +355,7 @@ impl Bubble {
                     | WS_EX_TOPMOST
                     | WS_EX_TOOLWINDOW
                     | WS_EX_NOACTIVATE,
-                CLASS,
+                class,
                 w!(""),
                 WS_POPUP,
                 0,
@@ -340,6 +378,8 @@ impl Bubble {
                     format: DXGI_FORMAT_B8G8R8A8_UNORM,
                     alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
                 },
+                // Physical pixels: the text is measured and drawn at the
+                // same font size in pixels.
                 dpiX: 96.0,
                 dpiY: 96.0,
                 usage: D2D1_RENDER_TARGET_USAGE_NONE,
@@ -365,7 +405,7 @@ impl Bubble {
         }
     }
 
-    fn format(&self, m: &Metrics) -> windows::core::Result<IDWriteTextFormat> {
+    fn format(&self, s: &Style, rtl: bool) -> windows::core::Result<IDWriteTextFormat> {
         // SAFETY: COM calls with valid arguments.
         unsafe {
             let f = self.dwrite.CreateTextFormat(
@@ -374,12 +414,19 @@ impl Bubble {
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
-                m.font_px,
+                s.font_px,
                 w!(""),
             )?;
             f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
-            f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            f.SetReadingDirection(if rtl {
+                DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+            } else {
+                DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
+            })?;
+            // Lines start where the text's reading direction starts (right
+            // aligned for Hebrew), as Android's toast text view aligns them.
+            f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
             let sign = self.dwrite.CreateEllipsisTrimmingSign(&f)?;
             let trimming = DWRITE_TRIMMING {
                 granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
@@ -391,47 +438,63 @@ impl Bubble {
         }
     }
 
-    /// Lays out `text` in at most `max_lines` lines of `width`.
+    /// Lays out `text`: wrapped at the style's widest, at most its lines
+    /// (the rest trimmed with an ellipsis), then the layout box shrunk to
+    /// the widest line, so the text is drawn where it was measured. The
+    /// layout, its box's size, the lines shown and whether text was cut.
     fn layout(
         &self,
         text: &[u16],
         f: &IDWriteTextFormat,
-        m: &Metrics,
-    ) -> windows::core::Result<(IDWriteTextLayout, f32, f32)> {
-        let width = m.max_text_width as f32;
+        s: &Style,
+    ) -> windows::core::Result<(IDWriteTextLayout, f32, f32, u32, bool)> {
+        let max = s.max_text_width.max(1) as f32;
         // SAFETY: COM calls with valid arguments and out buffers.
         unsafe {
-            let l = self
-                .dwrite
-                .CreateTextLayout(text, f, width, f32::MAX / 4.0)?;
+            let l = self.dwrite.CreateTextLayout(text, f, max, f32::MAX / 4.0)?;
             let mut n = 0u32;
             let _ = l.GetLineMetrics(None, &mut n);
             let mut lines = vec![DWRITE_LINE_METRICS::default(); n as usize];
             l.GetLineMetrics(Some(&mut lines), &mut n)?;
-            let height: f32 = lines
-                .iter()
-                .take(m.max_lines as usize)
-                .map(|l| l.height)
-                .sum();
-            // Lines past the limit are trimmed with an ellipsis.
-            let l = self
-                .dwrite
-                .CreateTextLayout(text, f, width, height.max(1.0))?;
+            let shown = (n as usize).min(s.max_lines as usize).max(1);
+            let height: f32 = lines.iter().take(shown).map(|l| l.height).sum();
+            let trimmed = lines.len() > shown;
+            // Lines past the limit are trimmed with an ellipsis; a little
+            // slack so rounding never hides the last line.
+            l.SetMaxHeight(height.max(1.0) + 0.5)?;
             let mut tm = DWRITE_TEXT_METRICS::default();
             l.GetMetrics(&mut tm)?;
-            Ok((l, tm.width.min(width).ceil(), height.ceil()))
+            // The widest line decides the bubble's width; the box shrinks
+            // to it, so alignment within the box is alignment within the
+            // bubble (the lines wrap where they did: each is narrower).
+            let mut width = tm.width.min(max).ceil().max(1.0);
+            l.SetMaxWidth(width)?;
+            // In the narrower box a line may lay out a little wider than
+            // measured (right-to-left lines with their trailing space at
+            // the left): widen the box until the ink is inside it, never
+            // past the widest, so nothing is drawn into the padding.
+            for _ in 0..2 {
+                l.GetMetrics(&mut tm)?;
+                let over = (-tm.left).max(0.0) + (tm.left + tm.width - width).max(0.0);
+                if over <= 0.0 || width >= max {
+                    break;
+                }
+                width = (width + over).ceil().min(max);
+                l.SetMaxWidth(width)?;
+            }
+            Ok((l, width, height.ceil(), shown as u32, trimmed))
         }
     }
 
-    /// Draws the bubble for `text` and places it for `anchor`; its rectangle.
-    fn draw(&mut self, text: &str, anchor: &Anchor) -> io::Result<Rect> {
-        let m = Metrics::for_anchor(anchor);
+    /// Draws `text` in a bubble of `style` with the theme's colors; the
+    /// bubble's size and how it was drawn.
+    fn render(&mut self, text: &str, s: &Style, rtl: bool) -> io::Result<Drawn> {
         let wide: Vec<u16> = text.encode_utf16().collect();
-        let f = self.format(&m).map_err(to_io)?;
-        let (layout, tw, th) = self.layout(&wide, &f, &m).map_err(to_io)?;
-        let w = tw as i32 + 2 * m.padding_x;
-        let h = th as i32 + 2 * m.padding_y;
-        let rect = place(anchor, w, h);
+        let f = self.format(s, rtl).map_err(to_io)?;
+        let (layout, tw, th, lines, trimmed) = self.layout(&wide, &f, s).map_err(to_io)?;
+        let (px, py) = s.padding;
+        let w = tw as i32 + 2 * px;
+        let h = th as i32 + 2 * py;
         self.resize(w, h)?;
         let dark = win::apps_use_dark_theme();
         let (bg, fg, edge) = if dark {
@@ -447,10 +510,12 @@ impl Bubble {
                 rgba(0x000000, 0.08),
             )
         };
-        let radius = (h as f32 / 2.0).min(24.0 * anchor.dpi as f32 / 96.0);
+        let radius = s.radius.min(h as f32 / 2.0);
+        let mut tm = DWRITE_TEXT_METRICS::default();
         // SAFETY: COM calls on the render target bound to our DC; `layout`
         // outlives the draw.
         unsafe {
+            layout.GetMetrics(&mut tm).map_err(to_io)?;
             let bounds = RECT {
                 left: 0,
                 top: 0,
@@ -486,17 +551,61 @@ impl Bubble {
                 .map_err(to_io)?;
             self.target.DrawTextLayout(
                 windows_numerics::Vector2 {
-                    X: ((w - tw as i32) / 2) as f32,
-                    Y: m.padding_y as f32,
+                    X: px as f32,
+                    Y: py as f32,
                 },
                 &layout,
                 &t,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
             );
             self.target.EndDraw(None, None).map_err(to_io)?;
+            let _ = GdiFlush();
         }
+        let text_box = Rect::new(
+            px + tm.left.floor() as i32,
+            py + tm.top.floor() as i32,
+            px + (tm.left + tm.width).ceil() as i32,
+            py + (tm.top + tm.height).ceil() as i32,
+        );
+        Ok(Drawn {
+            size: Size::new(w, h),
+            text: text_box,
+            padding: (px, py),
+            lines,
+            trimmed,
+            rtl,
+            pixels: self.pixels(),
+        })
+    }
+
+    /// Draws the bubble for a toast's `text` and places it for `anchor`.
+    fn draw_toast(&mut self, text: &str, anchor: &Anchor) -> io::Result<(Rect, Drawn)> {
+        let m = Metrics::for_anchor(anchor);
+        let style = Style {
+            padding: (m.padding_x, m.padding_y),
+            font_px: m.font_px,
+            max_text_width: m.max_text_width,
+            max_lines: m.max_lines,
+            radius: 24.0 * anchor.dpi.max(1) as f32 / 96.0,
+        };
+        let d = self.render(text, &style, is_rtl_text(text))?;
+        let rect = place(anchor, d.size.width, d.size.height);
         self.pos = (rect.left, rect.top);
-        Ok(rect)
+        Ok((rect, d))
+    }
+
+    /// The bitmap's pixels.
+    fn pixels(&self) -> Vec<u32> {
+        let Some((_, _, bits)) = self.bitmap else {
+            return Vec::new();
+        };
+        let n = (self.size.0.max(0) * self.size.1.max(0)) as usize;
+        if bits.is_null() || n == 0 {
+            return Vec::new();
+        }
+        // SAFETY: the DIB section selected in `mem` has `size` pixels of 32
+        // bits; drawing to it was flushed.
+        unsafe { std::slice::from_raw_parts(bits, n) }.to_vec()
     }
 
     fn resize(&mut self, w: i32, h: i32) -> io::Result<()> {
@@ -522,13 +631,13 @@ impl Bubble {
             let bmp = CreateDIBSection(Some(self.mem), &info, DIB_RGB_COLORS, &mut bits, None, 0)
                 .map_err(to_io)?;
             let old = SelectObject(self.mem, bmp.into());
-            if let Some((prev, first)) = self.bitmap.take() {
+            if let Some((prev, first, _)) = self.bitmap.take() {
                 SelectObject(self.mem, first);
                 let _ = DeleteObject(prev.into());
                 SelectObject(self.mem, bmp.into());
-                self.bitmap = Some((bmp, first));
+                self.bitmap = Some((bmp, first, bits as *mut u32));
             } else {
-                self.bitmap = Some((bmp, old));
+                self.bitmap = Some((bmp, old, bits as *mut u32));
             }
         }
         self.size = (w, h);
@@ -592,7 +701,7 @@ impl Drop for Bubble {
         // SAFETY: handles this struct created; the bitmap is deselected
         // before it is deleted.
         unsafe {
-            if let Some((bmp, first)) = self.bitmap.take() {
+            if let Some((bmp, first, _)) = self.bitmap.take() {
                 SelectObject(self.mem, first);
                 let _ = DeleteObject(bmp.into());
             }
@@ -613,7 +722,61 @@ fn rgba(rgb: u32, a: f32) -> D2D1_COLOR_F {
     }
 }
 
-/// The bubble window as Windows reports it, for tests.
+/// A tooltip of the window chrome (ADR 0145): Windows' tooltip look (a
+/// small rounded box in the app theme's colors), shown next to a button,
+/// never activated and click-through. Lives on the thread that made it.
+pub struct Tooltip {
+    bubble: Bubble,
+    text: String,
+    /// The screen rectangle it is shown at, while shown.
+    pub shown: Option<Rect>,
+}
+
+impl Tooltip {
+    pub fn new() -> io::Result<Self> {
+        Ok(Self {
+            bubble: Bubble::new(TOOLTIP_CLASS)?,
+            text: String::new(),
+            shown: None,
+        })
+    }
+
+    /// Shows `text` for a button at `button` (screen coordinates) at
+    /// `dpi`; `rtl` when the UI language reads right to left.
+    pub fn show(&mut self, text: &str, button: Rect, dpi: u32, rtl: bool) -> io::Result<Rect> {
+        let m = TipMetrics::at(dpi);
+        let style = Style {
+            padding: (m.padding_x, m.padding_y),
+            font_px: m.font_px,
+            max_text_width: m.max_text_width,
+            max_lines: 8,
+            radius: m.radius,
+        };
+        let d = self.bubble.render(text, &style, rtl || is_rtl_text(text))?;
+        let work = win::work_area_at(
+            (button.left + button.right) / 2,
+            (button.top + button.bottom) / 2,
+        );
+        let r = crate::chrome::place_tooltip(work, button, d.size, dpi);
+        self.bubble.pos = (r.left, r.top);
+        self.bubble.set_alpha(255);
+        self.text = text.to_string();
+        self.shown = Some(r);
+        Ok(r)
+    }
+
+    pub fn hide(&mut self) {
+        if self.shown.take().is_some() {
+            self.bubble.hide();
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+/// A bubble window as Windows reports it, for tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BubbleWindow {
     pub visible: bool,
@@ -628,10 +791,19 @@ pub struct BubbleWindow {
 
 /// The toast window of this process, if one was created.
 pub fn bubble_window() -> Option<BubbleWindow> {
+    find_bubble(TOAST_CLASS)
+}
+
+/// The chrome's tooltip window of this process, if one was created.
+pub fn tooltip_window() -> Option<BubbleWindow> {
+    find_bubble(TOOLTIP_CLASS)
+}
+
+fn find_bubble(class: PCWSTR) -> Option<BubbleWindow> {
     // SAFETY: lookups by class name of this process's windows; the other
     // calls tolerate any handle.
     unsafe {
-        let mut h = FindWindowExW(None, None, CLASS, None).ok()?;
+        let mut h = FindWindowExW(None, None, class, None).ok()?;
         let me = std::process::id();
         loop {
             let mut pid = 0u32;
@@ -639,7 +811,7 @@ pub fn bubble_window() -> Option<BubbleWindow> {
             if pid == me {
                 break;
             }
-            h = FindWindowExW(None, Some(h), CLASS, None).ok()?;
+            h = FindWindowExW(None, Some(h), class, None).ok()?;
         }
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
         let has = |s: WINDOW_EX_STYLE| ex & s.0 == s.0;
