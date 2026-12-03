@@ -9,16 +9,25 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
-- **Commit charge of the managed heap** - lx commits a writable private
-  mapping when it is created, so ART's region space (twice the heap size)
-  is charged in full at start: with the 256 MB heap of ADR 0140 an app
-  process commits about 1.1 to 1.4 GB while its working set is 160 to
-  520 MB (16 MB heap: 0.4 to 0.6 GB). The heap limits are below those of
-  current phones (512 MB, growth limit 256 MB) for this reason. Proper:
-  reserve writable private mappings and commit pages on first touch in
-  the access violation handler, as Linux overcommits, then raise the
-  limits. (crates/andruna-lx/src/mem.rs, fix-framework-public-classes,
-  ADR 0140)
+- **Commit charge of the managed heap** - RESOLVED (p6-lx-lazy-commit,
+  ADR 0143): lx reserves large and `MAP_NORESERVE` private anonymous
+  mappings and commits them on first touch; peak commit of the Notes app 1164 -> 339 to 344 MB and
+  of the system server 1133 -> 248 MB, working sets unchanged. Raising the heap
+  limits to a current phone's (ADR 0140) is a separate decision.
+  (crates/andruna-lx/src/mem/lazy.rs, ADR 0140, ADR 0143)
+- **Thread stacks and I/O on lazily committed memory** - Windows writes
+  a fault's exception record onto the faulting thread's stack and cannot
+  commit a page for it, so the mapping a thread's stack or a signal stack
+  lies in is committed in full when the thread starts (`clone`) or the
+  stack is set (`sigaltstack`); a guest that switches its stack to lazy
+  memory by itself can end the process on its first fault there. Windows
+  I/O fails on reserved pages, so lx commits every guest I/O buffer
+  first (`UserBuf`), the whole buffer even when the I/O uses less of it,
+  and a buffer it cannot commit fails with `EFAULT` where Linux would
+  kill the process for lack of memory. Proper: commit stacks on demand
+  with a guard page Windows handles (stack bounds in the TEB), and
+  commit I/O buffers only for the bytes transferred. (crates/andruna-lx/src/mem/lazy.rs,
+  p6-lx-lazy-commit, ADR 0143)
 
 - **Public API classes not built** - the framework build fails when a
   public SDK class is missing from the boot class path

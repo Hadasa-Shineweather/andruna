@@ -286,6 +286,8 @@ impl SegmentSource for HostFile {
         self.file
             .seek(SeekFrom::Start(off))
             .map_err(|e| Error::new(format!("read failed: {e}")))?;
+        // Windows reads fail on lazily committed guest memory (ADR 0143).
+        andruna_lx::mem::lazy::populate(dst as usize, len as usize);
         // SAFETY: the caller guarantees `dst` is writable for `len` bytes.
         let buf = unsafe { core::slice::from_raw_parts_mut(dst, len as usize) };
         self.file

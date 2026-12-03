@@ -314,7 +314,8 @@ impl AddressSpace {
             return Some(Err(e));
         }
         if m.len > data_p
-            && let Err(e) = self.map_placeholders(a + data_p, a + m.len, m.prot, Src::PastEof(m.id))
+            && let Err(e) =
+                self.map_placeholders(a + data_p, a + m.len, m.prot, Src::PastEof(m.id), false)
         {
             return Some(Err(e));
         }
@@ -677,6 +678,7 @@ impl AddressSpace {
                         committed: true,
                         no_write,
                         src: Src::Copy(file),
+                        lazy: false,
                     },
                 },
             );
