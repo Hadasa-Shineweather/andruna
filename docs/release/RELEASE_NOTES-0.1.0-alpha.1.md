@@ -1,8 +1,8 @@
 # Andruna 0.1.0-alpha.1: release notes (draft)
 
-**Draft.** Not released. Contents are from main at `f9d6be7`
-(2026-12-02); the installer numbers are from the signed release candidate
-built from that commit (see the [checklist](preview-checklist.md)).
+**Draft.** Not released. Contents are from main at `c88952d`
+(2026-12-02); the installer numbers are from the signed release
+candidate built from main `bd9b7c6` (the same shipped files) (see the [checklist](preview-checklist.md)).
 
 The first public alpha of Andruna, which runs Android apps on Windows 11
 as ordinary Windows programs: each app in its own window and in its own
@@ -20,7 +20,7 @@ and please report them (Diagnostics, **Report a problem**).
 
 | File | For |
 | --- | --- |
-| `Andruna-0.1.0-alpha.1-setup-arm64-x64.exe` (about 271 MB) | Windows 11, x64 and ARM64, one installer |
+| `Andruna-0.1.0-alpha.1-setup-arm64-x64.exe` (about 272 MB) | Windows 11, x64 and ARM64, one installer |
 
 SHA-256: `<to be filled in at release>`
 
@@ -95,6 +95,20 @@ run it.
   problem report with your user name, PC name, e-mail addresses and
   profile folders replaced, and open a prefilled GitHub issue in your
   browser. Nothing is sent by Andruna itself.
+- **Android's public API.** Every public class of the Android SDK is on
+  the device, except 197 left out on purpose and documented: the ad
+  services, SDK sandbox and on-device personalization modules and the
+  `android.net.http` network engine. Apps that use the old Apache HTTP
+  client get `org.apache.http.legacy`. PDF rendering (`PdfRenderer`) and
+  RTP audio streams fail honestly, with the error an app gets on a device
+  without them.
+- **System services apps ask for.** 17 of the 18 system services apps
+  commonly look up answer as a PC would: the night mode follows Windows'
+  app theme, the languages are Windows', the battery is the PC's, and
+  there is no vibrator, telephony, camera, print service or remote media
+  route. `media_metrics` is not there yet.
+- **App memory.** Apps get a 192 MB managed heap (256 MB with
+  `largeHeap`), the values of a current phone's configuration.
 - **Background use.** Andruna's service starts with the first app and
   stops by itself 45 seconds after the last app and the Andruna app were
   closed.
@@ -115,6 +129,8 @@ On x64:
 - **With native code only for 64-bit ARM, 6 apps:** all six open and keep
   running through the translation (Compose, Flutter and Python apps among
   them, and TIC-80 with OpenGL ES 1).
+- **Two more apps:** DirGo (a map app) and Mailtice open their window
+  and keep running.
 
 Our tests do not go through every screen of these apps.
 
@@ -131,6 +147,8 @@ Our tests do not go through every screen of these apps.
 - Native code that needs Vulkan, or the NDK's media, camera or neural
   network libraries, does not load.
 - Android's media player plays audio files only, no video or streams.
+- No PDF rendering inside apps (`PdfRenderer`), no RTP audio streams, no
+  `media_metrics` service.
 - Alarms do not wake a sleeping PC and are lost when Andruna's service
   stops (45 seconds after the last app, or at sign-out).
 - No automatic updates. Install a newer version over this one.
@@ -144,22 +162,24 @@ The full list: [What works and what does not yet](../user/en/status.md).
 - ARM64: CI only (`windows-11-arm`). Not tested on a physical ARM64 PC.
   The app tests above ran on x64 only.
 
-Release candidate (signed, built from `f9d6be7`; x64 numbers from this
-PC, a loaded laptop): installer 258.2 MiB (271 MB); preparing Android's
-runtime and framework at install 9.4 s (boot image 2.0 s, framework
-extension 7.4 s); installed size 668.3 MiB (701 MB) on x64, ARM64 not
-measured. Installing an F-Droid app with compilation took 0.4 to 2.2 s.
-From the candidate's files with a private data folder, the first app
-after Android's services start reached its first frame in 2.2 s, four
-more in 1.2 to 1.4 s. On the build just before it (the same files except
-a time limit in sysd's location code), five apps were used end to end and
-four apps with native code (two of them translated from 64-bit ARM) and
-TIC-80 opened.
+Release candidate (signed, built from main `bd9b7c6`, whose shipped files
+are identical to `c88952d`; x64 numbers from this PC, a loaded laptop):
+installer 259.5 MiB (272 MB); preparing Android's runtime and framework
+at install 14.3 s (boot image 2.3 s, framework extension 10.5 s);
+installed size 682.2 MiB (715 MB) on x64, ARM64 not measured. Installing
+an F-Droid app with compilation took 0.4 to 3.1 s. From the candidate's
+files with a private data folder: 48 of the 49 apps without native code
+reached their first frame and kept running for 10 s (the first app,
+with Android's services starting, in 3.7 s; the others in 1.1 s at the
+median), 18 of the 21 apps with a test script were used end to end, and
+all 11 apps with native code opened. Installed over the previous
+candidate, the apps installed with it opened again.
 
-Memory (x64, the first release candidate, apps in their windows):
-Andruna's service with Android's system services about 180 MB of private
-memory, each app with its window about 170 to 200 MB more (Notally,
-2048). We suggest 8 GB of RAM at least and 16 GB for several apps. See
+Memory (x64, apps in their windows): Andruna's service with Android's
+system services about 180 MB of private memory, each app with its window
+about 200 to 500 MB more. Each app process also reserves about 1.1 to 1.4
+GB of commit charge (see the known issues). We suggest 8 GB of RAM at
+least and 16 GB for several apps. See
 [System requirements](../user/en/requirements.md).
 
 ## Known issues
@@ -172,8 +192,19 @@ memory, each app with its window about 170 to 200 MB more (Notally,
   new files.
 - After uninstalling Andruna with "keep apps" and installing it again, the
   apps' Start menu entries are not recreated.
-- APK signature scheme v4 and DSA keys are not supported.
+- Apps signed only with DSA (for example Waze) are refused at install;
+  DSA verification comes after this release. APK signature scheme v4 is
+  not supported either.
 - The install dialog shows no progress bar.
+- Each app process commits about 1.1 to 1.4 GB of virtual memory (counted
+  against RAM plus the page file) while it uses only 200 to 500 MB: the
+  Linux layer commits the managed heap's whole reservation when it is
+  made, where Linux commits pages on first use. On a PC with little RAM
+  and a small page file, fewer apps can run at once.
+- No PDF rendering inside apps: `PdfRenderer` reports "PDF rendering is
+  not available yet".
+- No `media_metrics` service: media libraries that ask for it see none
+  and carry on without metrics.
 
 ## Documentation
 
@@ -192,7 +223,10 @@ docs/plan/phase3/app-sweep.md "Wide sweep: 49 apps" and the usable-app
 sections; docs/plan/phase5/native-libraries.md; ADR 0085, 0086, 0095,
 0096, 0100, 0101, 0105, 0108, 0109, 0110, 0111, 0112, 0113, 0114, 0115,
 0116, 0117, 0118, 0120, 0121, 0123, 0124, 0126, 0127, 0131, 0132, 0133,
-0134, 0135, 0136; problem reports: merge ca1182a; TIC-80: merge 8b008c6
+0134, 0135, 0136, 0138, 0139, 0140; public API and its absences:
+aosp/framework/api-absent.txt, docs/plan/quality-debt.md "Public API
+classes not built"; commit charge: quality-debt.md "Commit charge of the
+managed heap", ADR 0140 "Consequences"; problem reports: merge ca1182a; TIC-80: merge 8b008c6
 and the release candidate's run; installer numbers: preview-checklist.md
 R1 and R5; memory: docs/plan/phase4/memory.md
 "Apps with a window" (first release candidate of 2498431). -->
