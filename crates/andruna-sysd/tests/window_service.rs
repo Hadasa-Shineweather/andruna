@@ -91,7 +91,10 @@ fn task_window_notices_for_the_window_service() {
     };
     assert_eq!(n.0, sid);
     let resized = WindowInfo::from_layout(sid.0, &n.1);
-    assert_eq!((resized.width, resized.height), (400, 600));
+    // The bottom bar (ADR 0145) is below the app's window.
+    let dpi = resized.density * 96 / 160;
+    let bar = andruna_compositor::chrome::bar_height(true, dpi);
+    assert_eq!((resized.width, resized.height), (400, 600 - bar));
 
     // The window's InputChannel for addToDisplay.
     let pipe = wm.input_channel(w).expect("input channel");

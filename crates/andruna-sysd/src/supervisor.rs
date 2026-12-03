@@ -1084,6 +1084,7 @@ impl Supervisor {
         timeout_ms: u32,
     ) -> andruna_ipc::broker::Reply {
         use crate::location::Access;
+        use andruna_compositor::chrome::LocationUse;
         use andruna_ipc::broker::{ErrorCode, LocationMode, Reply};
         let access = if mode == LocationMode::Status {
             // An app that requests location but does not hold it yet will
@@ -1122,6 +1123,20 @@ impl Supervisor {
             Duration::from_millis(u64::from(max_age_ms)),
             Duration::from_millis(u64::from(timeout_ms)),
         );
+        // The task window's location indicator follows the app's use (ADR
+        // 0145): a request for a position turns it on for the request's
+        // interval (its maximum age; none for the last known position),
+        // and a registered listener's status checks keep it on.
+        let used = match mode {
+            LocationMode::Status => LocationUse::Status,
+            LocationMode::Last => LocationUse::Position {
+                hold: Duration::ZERO,
+            },
+            LocationMode::Current => LocationUse::Position {
+                hold: Duration::from_millis(u64::from(max_age_ms)),
+            },
+        };
+        self.windows.location_used(&caller.package, used);
         if mode != LocationMode::Status {
             info!(
                 "location_served",

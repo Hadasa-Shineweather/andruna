@@ -509,6 +509,47 @@ fn manager_starter(
     })
 }
 
+/// Starts the manager with arguments, for a reason (logged).
+type ManagerOpener = Box<dyn Fn(&[&str], &str) + Send + Sync>;
+
+/// Starts the manager with `args` for the user (the manual location
+/// choice from a task window's location indicator, ADR 0145); a manager
+/// that runs already takes the request over, as it is single-instance.
+/// The same manager as [`manager_starter`]'s.
+fn manager_opener(cfg: &ServerConfig, exe_dir: &std::path::Path) -> ManagerOpener {
+    let product = cfg.instance == DEFAULT_INSTANCE && cfg.root.is_none();
+    let exe = std::env::var_os("ANDRUNA_MANAGER_EXE")
+        .map(PathBuf::from)
+        .or_else(|| product.then(|| exe_dir.join(MANAGER_EXE)));
+    let instance = cfg.instance.clone();
+    let root = cfg.root.clone();
+    Box::new(move |args: &[&str], reason: &str| {
+        let Some(exe) = exe.as_ref().filter(|e| e.is_file()) else {
+            warn!(
+                "manager_start_failed",
+                reason = reason,
+                error = "no manager"
+            );
+            return;
+        };
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if !product {
+            cmd.env("ANDRUNA_MANAGER_INSTANCE", &instance);
+            if let Some(r) = &root {
+                cmd.env("ANDRUNA_MANAGER_ROOT", r);
+            }
+        }
+        match cmd.spawn() {
+            Ok(c) => info!("manager_started", pid = c.id(), reason = reason),
+            Err(e) => warn!("manager_start_failed", reason = reason, error = e),
+        }
+    })
+}
+
 /// Ends sysd's startup ([`Supervisor::begin_startup`]): as done with
 /// [`StartupGuard::done`], as failed when `serve` returns early.
 struct StartupGuard<'a>(&'a Supervisor);
@@ -608,6 +649,17 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
     supervisor
         .dialogs()
         .set_no_host_handler(manager_starter(cfg, &exe_dir));
+    // A task window's location indicator opens the manual location choice
+    // in the manager (ADR 0136, ADR 0145).
+    let open_manager = manager_opener(cfg, &exe_dir);
+    supervisor.windows().set_location_choice_handler(Box::new(
+        move |package: &str, label: &str| {
+            open_manager(
+                &["--choose-location", package, "--label", label],
+                "location_choice",
+            )
+        },
+    ));
     // The pipe answers from here on, while Binder, servicemanager and the
     // framework are still being set up below: starts wait for that (and
     // are refused if it fails) instead of running an app without them.

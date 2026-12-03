@@ -50,14 +50,20 @@ fn close(wm: &Arc<WindowManager>, w: WindowId) {
     assert!(wm.wait_closed(w, Duration::from_secs(5)));
 }
 
+/// The client size of a preset: the app's window and, below it, the
+/// bottom bar (ADR 0145).
 fn preset_size(h: win::Hwnd, preset: SizePreset) -> Size {
-    config::initial_client_size(
+    let dpi = win::dpi(h);
+    let bar = andruna_compositor::chrome::bar_height(true, dpi);
+    let work = win::monitor_of(h).work.size();
+    let c = config::initial_client_size(
         &ActivitySpec::default(),
         None,
-        win::monitor_of(h).work.size(),
-        win::dpi(h),
+        Size::new(work.width, work.height - bar),
+        dpi,
         preset,
-    )
+    );
+    Size::new(c.width, c.height + bar)
 }
 
 fn wait_file(path: &Path, want: &str) -> String {

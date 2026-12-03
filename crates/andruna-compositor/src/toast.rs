@@ -207,6 +207,48 @@ impl Metrics {
     }
 }
 
+/// The window chrome's tooltip sizes at a DPI (ADR 0145), physical pixels:
+/// Windows' tooltip look, 12 px Segoe UI with 8 by 6 px of padding, at
+/// most 320 px wide, at 96 DPI.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TipMetrics {
+    pub padding_x: i32,
+    pub padding_y: i32,
+    pub font_px: f32,
+    pub max_text_width: i32,
+    pub radius: f32,
+}
+
+impl TipMetrics {
+    pub fn at(dpi: u32) -> Self {
+        Self {
+            padding_x: scale(8, dpi),
+            padding_y: scale(6, dpi),
+            font_px: 12.0 * dpi.max(1) as f32 / 96.0,
+            max_text_width: scale(320, dpi),
+            radius: 4.0 * dpi.max(1) as f32 / 96.0,
+        }
+    }
+}
+
+/// Whether text reads right to left: its first strongly directional
+/// character is Hebrew, Arabic or another right-to-left script (Unicode's
+/// first-strong rule, as Android's text direction heuristic uses).
+pub fn is_rtl_text(text: &str) -> bool {
+    for c in text.chars() {
+        let u = c as u32;
+        let rtl = matches!(u,
+            0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF);
+        if rtl {
+            return true;
+        }
+        if c.is_alphabetic() {
+            return false;
+        }
+    }
+    false
+}
+
 /// The bubble's rectangle on screen for a bubble of `width` by `height`:
 /// centered horizontally, its bottom [`BOTTOM_OFFSET_PX`] (scaled) above the
 /// anchor's bottom, kept inside the anchor.
@@ -324,6 +366,18 @@ mod tests {
             dpi: 96,
         };
         assert_eq!(place(&a, 200, 40), Rect::new(0, 0, 200, 40));
+    }
+
+    #[test]
+    fn text_direction_from_the_first_strong_character() {
+        assert!(is_rtl_text("המיקום אינו זמין"));
+        assert!(is_rtl_text("123 שלום, world"));
+        assert!(is_rtl_text("\"مرحبا\""));
+        assert!(!is_rtl_text("Position not available"));
+        assert!(!is_rtl_text("GPS: מיקום"));
+        assert!(!is_rtl_text("42"));
+        assert_eq!(TipMetrics::at(144).padding_x, 12);
+        assert_eq!(TipMetrics::at(192).font_px, 24.0);
     }
 
     #[test]

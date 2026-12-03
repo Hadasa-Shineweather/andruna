@@ -85,6 +85,17 @@ public class LaunchRequestTests
     public void Parse(string[] args, string page, string? package, string? file, bool background) =>
         Assert.Equal(new LaunchRequest(page, package, file, background), LaunchRequest.Parse(args));
 
+    /// <summary>sysd's request from a window's location indicator (ADR 0145).</summary>
+    [Fact]
+    public void Parse_ChooseLocation()
+    {
+        var r = LaunchRequest.Parse(["--choose-location", "com.example.maps", "--label", "Maps app"]);
+        Assert.Equal("com.example.maps", r.ChooseLocation);
+        Assert.Equal("Maps app", r.Label);
+        Assert.False(r.Background);
+        Assert.Null(LaunchRequest.Parse(["--choose-location"]).ChooseLocation);
+    }
+
     [Theory]
     [InlineData(@"""C:\Program Files\Andruna\Andruna.Manager.exe"" ""C:\Users\a b\x.apk""", new[] { @"C:\Users\a b\x.apk" })]
     [InlineData(@"--page settings", new[] { "--page", "settings" })]

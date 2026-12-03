@@ -1,0 +1,318 @@
+//! The window chrome on the real desktop (ADR 0145): the bottom bar is
+//! below the app's window, never over its pixels; its back button and the
+//! location indicator are UI Automation buttons with names, tooltips and
+//! the Invoke pattern; Back sends `KEYCODE_BACK`, the indicator asks for
+//! the manual location choice; the bar mirrors for right-to-left languages
+//! and is sized by DPI.
+
+use std::sync::Mutex;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use andruna_compositor::android::keycode;
+use andruna_compositor::chrome::{
+    BACK_WIDTH_DIP, Button, ChromeText, INDICATOR_WIDTH_DIP, LocationUse, bar_height,
+};
+use andruna_compositor::compositor::{Compositor, Event, WindowId, WindowSpec};
+use andruna_compositor::config::{self, CAPTION_HEIGHT_DIP};
+use andruna_compositor::geom::{Rect, Size};
+use andruna_compositor::input::InputEvent;
+use andruna_compositor::surface::{BufferFormat, NativeSurface, create_device};
+use andruna_compositor::sys::gfx::Image;
+use andruna_compositor::sys::{inject, toast, uia, win};
+
+static DESKTOP: Mutex<()> = Mutex::new(());
+
+fn desktop() -> std::sync::MutexGuard<'static, ()> {
+    let g = DESKTOP.lock().unwrap_or_else(|e| e.into_inner());
+    win::init_thread();
+    g
+}
+
+fn wait_for<T>(
+    rx: &Receiver<Event>,
+    timeout: Duration,
+    mut f: impl FnMut(&Event) -> Option<T>,
+) -> Option<T> {
+    let end = Instant::now() + timeout;
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(e) => {
+                if let Some(t) = f(&e) {
+                    return Some(t);
+                }
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+fn poll<T>(timeout: Duration, mut f: impl FnMut() -> Option<T>) -> Option<T> {
+    let end = Instant::now() + timeout;
+    loop {
+        if let Some(t) = f() {
+            return Some(t);
+        }
+        if Instant::now() > end {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// (b, g, r) at a pixel.
+fn pixel(img: &Image, x: i32, y: i32) -> (u8, u8, u8) {
+    let i = ((y as u32 * img.width + x as u32) * 4) as usize;
+    (img.bgra[i], img.bgra[i + 1], img.bgra[i + 2])
+}
+
+fn near(c: (u8, u8, u8), want: (u8, u8, u8)) -> bool {
+    let d = |a: u8, b: u8| (a as i32 - b as i32).abs() <= 8;
+    d(c.0, want.0) && d(c.1, want.1) && d(c.2, want.2)
+}
+
+const RED: (u8, u8, u8) = (0, 0, 255);
+
+fn open(c: &Compositor, rx: &Receiver<Event>, rtl: bool) -> (WindowId, win::Hwnd, u32) {
+    let text = ChromeText {
+        rtl,
+        ..ChromeText::default()
+    };
+    let w = c
+        .create_window(WindowSpec {
+            title: "Andruna chrome test".into(),
+            client_size: Some(Size::new(480, 640)),
+            bottom_bar: true,
+            chrome_text: text,
+            ..Default::default()
+        })
+        .expect("window");
+    let h = win::Hwnd(c.native_window(w).unwrap().unwrap());
+    let dpi = win::dpi(h);
+    // The first configuration.
+    wait_for(rx, Duration::from_secs(5), |e| {
+        matches!(e, Event::Configuration { window, .. } if *window == w).then_some(())
+    })
+    .expect("configuration");
+    (w, h, dpi)
+}
+
+fn back_keys(rx: &Receiver<Event>, w: WindowId) -> bool {
+    let mut down = false;
+    wait_for(rx, Duration::from_secs(5), |e| match e {
+        Event::Input {
+            window,
+            event: InputEvent::Key(k),
+            ..
+        } if *window == w && k.key_code == keycode::BACK => {
+            if k.action == andruna_compositor::android::key::ACTION_DOWN {
+                down = true;
+                None
+            } else {
+                down.then_some(())
+            }
+        }
+        _ => None,
+    })
+    .is_some()
+}
+
+#[test]
+fn bottom_bar_is_outside_the_app_window() {
+    let _g = desktop();
+    let (c, rx) = Compositor::start().expect("compositor");
+    let (w, _h, dpi) = open(&c, &rx, false);
+    let bar = bar_height(true, dpi);
+    let l = c.layout(w).unwrap().expect("layout");
+    // The app's window is the client area above the bar, the caption an
+    // inset at its top.
+    assert_eq!(l.config.window.bounds.size(), Size::new(480, 640 - bar));
+    assert_eq!(l.content, Rect::new(0, 0, 480, 640 - bar));
+    assert_eq!(
+        l.caption_insets.top,
+        config::dip_to_px(CAPTION_HEIGHT_DIP, dpi)
+    );
+
+    // A surface over the whole client, red: the bar is drawn over none of
+    // its pixels (they are clipped), the app shows right above it.
+    let (_sid, handle) = c
+        .create_surface(w, 0, Rect::new(0, 0, 480, 640))
+        .expect("surface");
+    let device = create_device().expect("device");
+    let s = NativeSurface::open(&device, &handle, BufferFormat::Rgba8888).expect("swap chain");
+    s.clear([1.0, 0.0, 0.0, 1.0]).unwrap();
+    s.present(0).unwrap();
+    c.first_frame(w).unwrap();
+    let img = poll(Duration::from_secs(3), || {
+        let img = c.screenshot(w).ok()?;
+        near(pixel(&img, 240, 320), RED).then_some(img)
+    })
+    .expect("the app's pixels");
+    let above = pixel(&img, 240, 640 - bar - 2);
+    assert!(near(above, RED), "above the bar: {above:?}");
+    for x in [100, 240, 380] {
+        let in_bar = pixel(&img, x, 640 - bar / 2);
+        assert!(
+            !near(in_bar, RED),
+            "the bar at x {x} shows the app: {in_bar:?}"
+        );
+    }
+
+    // Resizing keeps the bar out of the app's window.
+    c.set_client_size(w, Size::new(600, 500)).unwrap();
+    let l = poll(Duration::from_secs(5), || {
+        c.layout(w)
+            .ok()
+            .flatten()
+            .filter(|l| l.config.window.bounds.width() == 600)
+    })
+    .expect("resized");
+    assert_eq!(l.config.window.bounds.height(), 500 - bar);
+    c.close(w).unwrap();
+}
+
+#[test]
+fn chrome_buttons_are_named_and_invoked() {
+    let _g = desktop();
+    let (c, rx) = Compositor::start().expect("compositor");
+    let (w, h, dpi) = open(&c, &rx, false);
+    let bar = bar_height(true, dpi);
+    let origin = win::client_to_screen(h, Rect::new(0, 0, 0, 0));
+
+    // UI Automation finds both back buttons, named, with their tooltip as
+    // help text, never in the keyboard's tab order.
+    let back = poll(Duration::from_secs(5), || {
+        uia::find(h, Button::BarBack.automation_id())
+    })
+    .expect("the bottom bar's back button in UI Automation");
+    assert_eq!(back.name, "Back");
+    assert!(back.help.contains("Alt+Left"), "{back:?}");
+    assert_eq!(back.control_type, 50000, "a button");
+    assert!(!back.focusable);
+    let want = Rect::new(0, 640 - bar, config::dip_to_px(BACK_WIDTH_DIP, dpi), 640)
+        .offset(origin.left, origin.top);
+    assert_eq!(back.rect, want);
+    let caption_back = uia::find(h, Button::CaptionBack.automation_id()).expect("caption back");
+    assert_eq!(caption_back.name, "Back");
+    assert_eq!(caption_back.rect.top, origin.top);
+
+    // Invoking it sends Back to the app.
+    assert!(uia::invoke(h, Button::BarBack.automation_id()));
+    assert!(back_keys(&rx, w), "no KEYCODE_BACK from the bottom bar");
+
+    // No location indicator until the app uses the location.
+    assert!(uia::find(h, Button::Location.automation_id()).is_none());
+    c.location_used(w, LocationUse::Status).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        uia::find(h, Button::Location.automation_id()).is_none(),
+        "a status check turned the indicator on"
+    );
+    c.location_used(
+        w,
+        LocationUse::Position {
+            hold: Duration::from_secs(1),
+        },
+    )
+    .unwrap();
+    let ind = poll(Duration::from_secs(5), || {
+        uia::find(h, Button::Location.automation_id())
+    })
+    .expect("the location indicator");
+    assert_eq!(ind.name, "Location in use");
+    assert!(ind.help.contains("choose a location"), "{ind:?}");
+    // At the bar's trailing (right) edge.
+    assert_eq!(ind.rect.right, origin.left + 480);
+    assert_eq!(
+        ind.rect.width(),
+        config::dip_to_px(INDICATOR_WIDTH_DIP, dpi)
+    );
+    // Invoking it asks for the manual location choice.
+    assert!(uia::invoke(h, Button::Location.automation_id()));
+    assert!(
+        wait_for(&rx, Duration::from_secs(5), |e| {
+            matches!(e, Event::LocationIndicator { window } if *window == w).then_some(())
+        })
+        .is_some(),
+        "no location choice request"
+    );
+    // The app stops: the indicator goes.
+    c.location_used(w, LocationUse::Stopped).unwrap();
+    assert!(
+        poll(Duration::from_secs(5), || uia::find(
+            h,
+            Button::Location.automation_id()
+        )
+        .is_none()
+        .then_some(()))
+        .is_some(),
+        "the indicator stayed"
+    );
+
+    // A real click on the bar's back button, and the tooltip of a resting
+    // pointer, when the window is on top under the pointer.
+    let center = (want.left + want.width() / 2, want.top + want.height() / 2);
+    if win::window_at(center.0, center.1) != Some(h.0) {
+        eprintln!("click and tooltip: the window is covered; skipped");
+    } else {
+        inject::mouse_move(center.0, center.1).unwrap();
+        let tip = poll(Duration::from_secs(3), || {
+            toast::tooltip_window().filter(|t| t.visible)
+        });
+        match tip {
+            None => eprintln!("tooltip: no pointer hover (no interactive desktop); skipped"),
+            Some(t) => {
+                assert!(t.click_through && t.no_activate && !t.foreground, "{t:?}");
+                // Above the bar's button or below it, near it.
+                assert!(
+                    (t.rect.left - want.left).abs() < 400 && (t.rect.top - want.top).abs() < 200,
+                    "tooltip at {:?} for {want:?}",
+                    t.rect
+                );
+            }
+        }
+        match inject::mouse_click(center.0, center.1) {
+            Ok(()) => assert!(back_keys(&rx, w), "no KEYCODE_BACK from a click"),
+            Err(e) => eprintln!("click: {e}; skipped"),
+        }
+        // Leaving hides the tooltip.
+        inject::mouse_move(origin.left + 240, origin.top + 300).unwrap();
+        assert!(
+            poll(Duration::from_secs(3), || toast::tooltip_window()
+                .is_none_or(|t| !t.visible)
+                .then_some(()))
+            .is_some(),
+            "the tooltip stayed"
+        );
+    }
+    c.close(w).unwrap();
+}
+
+#[test]
+fn bottom_bar_mirrors_right_to_left() {
+    let _g = desktop();
+    let (c, rx) = Compositor::start().expect("compositor");
+    let (w, h, dpi) = open(&c, &rx, true);
+    let origin = win::client_to_screen(h, Rect::new(0, 0, 0, 0));
+    let back = poll(Duration::from_secs(5), || {
+        uia::find(h, Button::BarBack.automation_id())
+    })
+    .expect("back");
+    // Back at the right edge, the indicator at the left.
+    assert_eq!(back.rect.right, origin.left + 480);
+    assert_eq!(back.rect.width(), config::dip_to_px(BACK_WIDTH_DIP, dpi));
+    c.location_used(
+        w,
+        LocationUse::Position {
+            hold: Duration::from_secs(5),
+        },
+    )
+    .unwrap();
+    let ind = poll(Duration::from_secs(5), || {
+        uia::find(h, Button::Location.automation_id())
+    })
+    .expect("indicator");
+    assert_eq!(ind.rect.left, origin.left);
+    c.close(w).unwrap();
+}

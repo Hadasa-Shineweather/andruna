@@ -1,0 +1,410 @@
+//! The window chrome around an app's window, apart from Windows' own
+//! caption buttons (ADR 0031, ADR 0145): where its buttons are, what they
+//! are called, when the location indicator shows, and where a tooltip goes.
+//! Pure functions; [`crate::compositor`] draws and hit-tests with them and
+//! [`crate::sys::uia`] reports the buttons to UI Automation.
+//!
+//! - The title bar has a back button at its left.
+//! - The bottom bar (on unless the user turned it off) is a slim strip below
+//!   the app's window, inside the Windows window, with a back button at its
+//!   leading edge (left, or right when the UI language is written right to
+//!   left), where Android's navigation bar has it.
+//! - While the app uses the device's location, a location indicator shows
+//!   at the bottom bar's trailing edge, or in the title bar left of Windows'
+//!   caption buttons when there is no bottom bar. Clicking it opens the
+//!   manual location choice (ADR 0136).
+
+use std::time::{Duration, Instant};
+
+use crate::config::dip_to_px;
+use crate::geom::{Rect, Size};
+
+/// The height of the bottom bar in Windows effective pixels (the title
+/// bar's height).
+pub const BOTTOM_BAR_HEIGHT_DIP: i32 = 32;
+
+/// The width of a back button, in Windows effective pixels.
+pub const BACK_WIDTH_DIP: i32 = 44;
+
+/// The width of the location indicator, in Windows effective pixels.
+pub const INDICATOR_WIDTH_DIP: i32 = 40;
+
+/// How long the indicator stays after the last sign of location use: a
+/// request for a position, or a registered listener's status check (the
+/// system server checks every 5 s while one is registered).
+pub const LOCATION_GRACE: Duration = Duration::from_secs(10);
+
+/// The longest an app's single request keeps the indicator on by itself
+/// (a request with a longer interval is renewed by its status checks).
+pub const MAX_LOCATION_HOLD: Duration = Duration::from_secs(60);
+
+/// How long the pointer rests on a button before its tooltip shows.
+pub const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
+
+/// The longest a tooltip stays up while the pointer rests.
+pub const TOOLTIP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A button of the chrome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Button {
+    /// The title bar's back button.
+    CaptionBack,
+    /// The bottom bar's back button.
+    BarBack,
+    /// The location indicator.
+    Location,
+}
+
+impl Button {
+    /// The UI Automation `AutomationId`.
+    pub const fn automation_id(self) -> &'static str {
+        match self {
+            Button::CaptionBack => "AndrunaCaptionBack",
+            Button::BarBack => "AndrunaBottomBarBack",
+            Button::Location => "AndrunaLocationIndicator",
+        }
+    }
+
+    /// A small number unique among the buttons (UI Automation runtime ids).
+    pub const fn index(self) -> i32 {
+        match self {
+            Button::CaptionBack => 1,
+            Button::BarBack => 2,
+            Button::Location => 3,
+        }
+    }
+
+    pub const fn is_back(self) -> bool {
+        matches!(self, Button::CaptionBack | Button::BarBack)
+    }
+}
+
+/// The user-visible names of the chrome, in the UI language (sysd gives
+/// them from its string resources; English by default).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChromeText {
+    /// The back buttons' accessible name.
+    pub back: String,
+    /// The back buttons' tooltip (and UI Automation help text).
+    pub back_tip: String,
+    /// The location indicator's accessible name.
+    pub location: String,
+    /// The location indicator's tooltip.
+    pub location_tip: String,
+    /// The UI language is written right to left: the bottom bar is
+    /// mirrored.
+    pub rtl: bool,
+}
+
+impl Default for ChromeText {
+    fn default() -> Self {
+        Self {
+            back: "Back".into(),
+            back_tip: "Back (Alt+Left)".into(),
+            location: "Location in use".into(),
+            location_tip: "This app is using your location. Click to choose a location by hand."
+                .into(),
+            rtl: false,
+        }
+    }
+}
+
+impl ChromeText {
+    pub fn name(&self, b: Button) -> &str {
+        if b.is_back() {
+            &self.back
+        } else {
+            &self.location
+        }
+    }
+
+    pub fn tip(&self, b: Button) -> &str {
+        if b.is_back() {
+            &self.back_tip
+        } else {
+            &self.location_tip
+        }
+    }
+}
+
+/// Where the chrome's parts are in a window's client area, physical
+/// pixels.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChromeLayout {
+    /// The title bar.
+    pub caption: Rect,
+    /// The bottom bar, if the window has one.
+    pub bar: Option<Rect>,
+    /// The buttons shown, with their rectangles.
+    pub buttons: Vec<(Button, Rect)>,
+}
+
+impl ChromeLayout {
+    /// The button at a client point.
+    pub fn hit(&self, x: i32, y: i32) -> Option<Button> {
+        self.buttons
+            .iter()
+            .find(|(_, r)| r.contains(x, y))
+            .map(|(b, _)| *b)
+    }
+
+    pub fn rect(&self, b: Button) -> Option<Rect> {
+        self.buttons.iter().find(|(c, _)| *c == b).map(|(_, r)| *r)
+    }
+
+    /// Whether a client point is on the bottom bar.
+    pub fn in_bar(&self, x: i32, y: i32) -> bool {
+        self.bar.is_some_and(|r| r.contains(x, y))
+    }
+}
+
+/// The bottom bar's height at `dpi`, 0 without a bar.
+pub fn bar_height(bottom_bar: bool, dpi: u32) -> i32 {
+    if bottom_bar {
+        dip_to_px(BOTTOM_BAR_HEIGHT_DIP, dpi)
+    } else {
+        0
+    }
+}
+
+/// Lays out the chrome of a client area of `client` at `dpi`. `caption_px`
+/// is the title bar's height, `buttons_left` where Windows' caption
+/// buttons start, `location` whether the location indicator shows.
+pub fn layout(
+    client: Size,
+    dpi: u32,
+    caption_px: i32,
+    buttons_left: i32,
+    bottom_bar: bool,
+    rtl: bool,
+    location: bool,
+) -> ChromeLayout {
+    let back_w = dip_to_px(BACK_WIDTH_DIP, dpi);
+    let ind_w = dip_to_px(INDICATOR_WIDTH_DIP, dpi);
+    let caption = Rect::new(0, 0, client.width, caption_px.min(client.height));
+    let mut buttons = vec![(Button::CaptionBack, Rect::new(0, 0, back_w, caption.bottom))];
+    let h = bar_height(bottom_bar, dpi).min((client.height - caption.bottom).max(0));
+    let bar = (h > 0).then(|| Rect::new(0, client.height - h, client.width, client.height));
+    match bar {
+        Some(b) => {
+            let (back, ind) = if rtl {
+                (
+                    Rect::new(b.right - back_w, b.top, b.right, b.bottom),
+                    Rect::new(b.left, b.top, b.left + ind_w, b.bottom),
+                )
+            } else {
+                (
+                    Rect::new(b.left, b.top, b.left + back_w, b.bottom),
+                    Rect::new(b.right - ind_w, b.top, b.right, b.bottom),
+                )
+            };
+            buttons.push((Button::BarBack, back));
+            // Never over the back button in a very narrow window.
+            if location && b.width() >= back_w + ind_w {
+                buttons.push((Button::Location, ind));
+            }
+        }
+        None => {
+            let right = buttons_left.min(client.width);
+            if location && right - ind_w >= back_w {
+                buttons.push((
+                    Button::Location,
+                    Rect::new(right - ind_w, 0, right, caption.bottom),
+                ));
+            }
+        }
+    }
+    ChromeLayout {
+        caption,
+        bar,
+        buttons,
+    }
+}
+
+/// When the location indicator shows: on while the app asks for positions,
+/// and for [`LOCATION_GRACE`] after the last sign of use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LocationLight {
+    until: Option<Instant>,
+}
+
+/// What the app did with the location (sysd's location broker reports it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocationUse {
+    /// The app got (or waits for) a position; `hold` is how long the request
+    /// covers (its interval or maximum age), capped at
+    /// [`MAX_LOCATION_HOLD`].
+    Position { hold: Duration },
+    /// A status check: keeps an indicator that is on, never turns it on.
+    Status,
+    /// The app stopped (its process ended): off at once.
+    Stopped,
+}
+
+impl LocationLight {
+    /// Records a use at `now`; true when the indicator turned on or off.
+    pub fn record(&mut self, now: Instant, u: LocationUse) -> bool {
+        let was = self.is_on(now);
+        match u {
+            LocationUse::Position { hold } => {
+                let end = now + hold.min(MAX_LOCATION_HOLD) + LOCATION_GRACE;
+                self.until = Some(self.until.filter(|t| *t > end).unwrap_or(end));
+            }
+            LocationUse::Status => {
+                if was {
+                    let end = now + LOCATION_GRACE;
+                    self.until = self.until.map(|t| t.max(end));
+                }
+            }
+            LocationUse::Stopped => self.until = None,
+        }
+        was != self.is_on(now)
+    }
+
+    pub fn is_on(&self, now: Instant) -> bool {
+        self.until.is_some_and(|t| now < t)
+    }
+
+    /// How long until the indicator goes off, while it is on.
+    pub fn remaining(&self, now: Instant) -> Option<Duration> {
+        self.until
+            .filter(|t| now < *t)
+            .map(|t| t.saturating_duration_since(now))
+    }
+}
+
+/// Where a tooltip of `size` goes for a button at `button` (screen
+/// coordinates), on a monitor whose work area is `work`: centered below
+/// the button, or above it when there is no room below (the bottom bar at
+/// the bottom of the screen), kept inside the work area.
+pub fn place_tooltip(work: Rect, button: Rect, size: Size, dpi: u32) -> Rect {
+    let gap = dip_to_px(4, dpi);
+    let mut x = button.left + (button.width() - size.width) / 2;
+    let below = button.bottom + gap;
+    let mut y = if below + size.height <= work.bottom {
+        below
+    } else {
+        button.top - gap - size.height
+    };
+    x = x.clamp(work.left, (work.right - size.width).max(work.left));
+    y = y.clamp(work.top, (work.bottom - size.height).max(work.top));
+    Rect::from_size(x, y, size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_buttons_mirror_in_rtl() {
+        let l = layout(Size::new(600, 900), 96, 32, 462, true, false, true);
+        assert_eq!(l.bar, Some(Rect::new(0, 868, 600, 900)));
+        assert_eq!(l.rect(Button::BarBack), Some(Rect::new(0, 868, 44, 900)));
+        assert_eq!(
+            l.rect(Button::Location),
+            Some(Rect::new(560, 868, 600, 900))
+        );
+        assert_eq!(l.rect(Button::CaptionBack), Some(Rect::new(0, 0, 44, 32)));
+        let r = layout(Size::new(600, 900), 96, 32, 462, true, true, true);
+        assert_eq!(r.rect(Button::BarBack), Some(Rect::new(556, 868, 600, 900)));
+        assert_eq!(r.rect(Button::Location), Some(Rect::new(0, 868, 40, 900)));
+        // The title bar's back button stays where Windows' caption has its
+        // icon.
+        assert_eq!(r.rect(Button::CaptionBack), Some(Rect::new(0, 0, 44, 32)));
+        assert_eq!(r.hit(570, 880), Some(Button::BarBack));
+        assert!(r.in_bar(300, 880) && !r.in_bar(300, 860));
+        assert_eq!(r.hit(300, 880), None);
+    }
+
+    #[test]
+    fn sized_by_dpi_and_without_a_bar() {
+        let l = layout(Size::new(900, 1350), 144, 48, 700, true, false, false);
+        assert_eq!(l.bar, Some(Rect::new(0, 1302, 900, 1350)));
+        assert_eq!(l.rect(Button::BarBack), Some(Rect::new(0, 1302, 66, 1350)));
+        assert_eq!(l.rect(Button::Location), None);
+        // No bar: the indicator goes to the title bar, left of Windows'
+        // buttons.
+        let l = layout(Size::new(900, 1350), 144, 48, 700, false, false, true);
+        assert_eq!(l.bar, None);
+        assert_eq!(l.rect(Button::Location), Some(Rect::new(640, 0, 700, 48)));
+        assert_eq!(bar_height(true, 192), 64);
+        assert_eq!(bar_height(false, 192), 0);
+    }
+
+    #[test]
+    fn location_light_follows_use() {
+        let t0 = Instant::now();
+        let mut l = LocationLight::default();
+        // A status check alone never turns it on.
+        assert!(!l.record(t0, LocationUse::Status));
+        assert!(!l.is_on(t0));
+        // A request for a position with a 1 s interval.
+        assert!(l.record(
+            t0,
+            LocationUse::Position {
+                hold: Duration::from_secs(1)
+            }
+        ));
+        assert!(l.is_on(t0 + Duration::from_secs(10)));
+        assert!(!l.is_on(t0 + Duration::from_secs(11)));
+        // A listener's status checks every 5 s keep it on.
+        let mut t = t0;
+        for _ in 0..10 {
+            t += Duration::from_secs(5);
+            l.record(t, LocationUse::Status);
+            assert!(l.is_on(t + Duration::from_secs(9)));
+        }
+        assert_eq!(l.remaining(t), Some(LOCATION_GRACE));
+        // A long request is capped.
+        l.record(
+            t,
+            LocationUse::Position {
+                hold: Duration::from_secs(3600),
+            },
+        );
+        assert_eq!(l.remaining(t), Some(MAX_LOCATION_HOLD + LOCATION_GRACE));
+        // A shorter one does not shorten it.
+        l.record(
+            t,
+            LocationUse::Position {
+                hold: Duration::ZERO,
+            },
+        );
+        assert_eq!(l.remaining(t), Some(MAX_LOCATION_HOLD + LOCATION_GRACE));
+        assert!(l.record(t, LocationUse::Stopped));
+        assert!(!l.is_on(t));
+    }
+
+    #[test]
+    fn tooltips_stay_on_screen() {
+        let work = Rect::new(0, 0, 1920, 1040);
+        let s = Size::new(120, 30);
+        // Below a title bar button.
+        assert_eq!(
+            place_tooltip(work, Rect::new(100, 100, 144, 132), s, 96),
+            Rect::from_size(62, 136, s)
+        );
+        // Above a bottom bar button at the bottom of the screen.
+        assert_eq!(
+            place_tooltip(work, Rect::new(0, 1008, 44, 1040), s, 96),
+            Rect::from_size(0, 974, s)
+        );
+        // At the right edge.
+        assert_eq!(
+            place_tooltip(work, Rect::new(1900, 500, 1920, 520), s, 192).right,
+            1920
+        );
+    }
+
+    #[test]
+    fn names() {
+        let t = ChromeText::default();
+        assert_eq!(t.name(Button::BarBack), "Back");
+        assert_eq!(t.name(Button::Location), "Location in use");
+        assert!(t.tip(Button::CaptionBack).contains("Alt+Left"));
+        assert_ne!(
+            Button::BarBack.automation_id(),
+            Button::CaptionBack.automation_id()
+        );
+    }
+}
