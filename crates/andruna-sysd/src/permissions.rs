@@ -38,6 +38,9 @@ use crate::{info, warn};
 /// The microphone's permission (sysd brokers capture, ADR 0134).
 pub const RECORD_AUDIO: &str = "android.permission.RECORD_AUDIO";
 
+/// The camera's permission (sysd brokers cameras, ADR 0151).
+pub const CAMERA: &str = "android.permission.CAMERA";
+
 /// How long a permission dialog may wait for the user.
 pub const DIALOG_TIMEOUT: Duration = Duration::from_secs(600);
 

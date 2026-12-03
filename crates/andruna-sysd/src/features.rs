@@ -11,10 +11,16 @@
 //! - `android.hardware.location.gps` only with a GNSS device (the location
 //!   service's `gps` provider, ADR 0136).
 //! - `android.hardware.type.pc`: always.
+//! - Cameras (ADR 0151): `android.hardware.camera.any` with any camera,
+//!   `android.hardware.camera` and `android.hardware.camera.front` for the
+//!   back and front cameras apps see (a PC camera is offered as both, per
+//!   the policy), `android.hardware.camera.external` for a camera plugged
+//!   into a PC that has a built-in one. Not autofocus or flash: Andruna
+//!   does not control either.
 //!
-//! Not declared, though the PC may have the hardware: a camera (no camera
-//! service yet) and a gamepad (controllers do not reach apps yet); a
-//! compass (PCs have none to speak of).
+//! Not declared, though the PC may have the hardware: a gamepad
+//! (controllers do not reach apps yet); a compass (PCs have none to speak
+//! of).
 
 /// What sysd measured.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -23,6 +29,9 @@ pub struct Hardware {
     pub touch_points: u32,
     pub microphone: bool,
     pub gnss: bool,
+    pub camera_back: bool,
+    pub camera_front: bool,
+    pub camera_external: bool,
 }
 
 /// This PC's hardware.
@@ -31,6 +40,20 @@ pub fn detect() -> Hardware {
         touch_points: touch_points(),
         microphone: andruna_media::devices::default_device(true).is_some(),
         gnss: crate::location::gnss_present(),
+        ..cameras(&andruna_media::camera::panels())
+    }
+}
+
+/// The camera part of [`Hardware`] for these devices.
+fn cameras(panels: &[andruna_media::camera::Panel]) -> Hardware {
+    use andruna_media::camera_remote::{Facing, logical};
+    let l = logical(panels);
+    let has = |f: Facing| l.iter().any(|c| c.facing == f);
+    Hardware {
+        camera_back: has(Facing::Back),
+        camera_front: has(Facing::Front),
+        camera_external: has(Facing::External),
+        ..Hardware::default()
     }
 }
 
@@ -65,6 +88,18 @@ pub fn names(h: &Hardware) -> Vec<&'static str> {
     if h.gnss {
         v.push("android.hardware.location.gps");
     }
+    if h.camera_back || h.camera_front || h.camera_external {
+        v.push("android.hardware.camera.any");
+    }
+    if h.camera_back {
+        v.push("android.hardware.camera");
+    }
+    if h.camera_front {
+        v.push("android.hardware.camera.front");
+    }
+    if h.camera_external {
+        v.push("android.hardware.camera.external");
+    }
     v
 }
 
@@ -88,6 +123,7 @@ mod tests {
             touch_points: 10,
             microphone: true,
             gnss: true,
+            ..Hardware::default()
         };
         let n = names(&all);
         for f in [
@@ -104,5 +140,26 @@ mod tests {
         });
         assert!(two.contains(&"android.hardware.touchscreen.multitouch.distinct"));
         assert!(!two.contains(&"android.hardware.touchscreen.multitouch.jazzhand"));
+        assert!(!n.iter().any(|f| f.starts_with("android.hardware.camera")));
+    }
+
+    #[test]
+    fn a_pc_camera_gives_the_back_and_front_features() {
+        use andruna_media::camera::Panel;
+        let laptop = names(&cameras(&[Panel::Front]));
+        for f in [
+            "android.hardware.camera.any",
+            "android.hardware.camera",
+            "android.hardware.camera.front",
+        ] {
+            assert!(laptop.contains(&f), "{f}");
+        }
+        assert!(!laptop.contains(&"android.hardware.camera.external"));
+        let two = names(&cameras(&[Panel::Front, Panel::External]));
+        assert!(two.contains(&"android.hardware.camera.external"));
+        let desktop = names(&cameras(&[Panel::External]));
+        assert!(desktop.contains(&"android.hardware.camera"));
+        assert!(!desktop.contains(&"android.hardware.camera.external"));
+        assert!(!names(&cameras(&[])).contains(&"android.hardware.camera.any"));
     }
 }

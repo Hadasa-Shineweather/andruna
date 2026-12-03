@@ -3,14 +3,16 @@
 //! Android.
 //!
 //! [`RUNTIME`] lists the permissions Andruna asks the user for; a
-//! permission group joins by adding its rows (the microphone; nearby
+//! permission group joins by adding its rows (the microphone; the camera,
+//! ADR 0151; nearby
 //! devices for Bluetooth, ADR 0135; location, ADR 0135 and ADR 0136).
 //! Every other permission an app requests is granted at install, as
 //! before, except the special app accesses ([`SPECIAL`], all files
 //! access): never held as permissions, their app ops follow the user's
 //! answer (ADR 0146, amendment of 2026-12-03). An app targeting an API level below 23 holds its
 //! runtime permissions from install, as on Android; sysd still asks the
-//! user before the first use of what it brokers (the microphone), and
+//! user before the first use of what it brokers (the microphone, the
+//! camera), and
 //! keeps that answer in the same [`RuntimeState`].
 //!
 //! The state lives in the package record ([`RuntimeState`]): granted
@@ -55,6 +57,12 @@ pub const RUNTIME: &[RuntimePermission] = &[
     RuntimePermission {
         name: "android.permission.RECORD_AUDIO",
         group: "android.permission-group.MICROPHONE",
+        one_time: true,
+    },
+    // The camera (ADR 0151): captured by sysd, as the microphone.
+    RuntimePermission {
+        name: "android.permission.CAMERA",
+        group: "android.permission-group.CAMERA",
         one_time: true,
     },
     // Bluetooth (ADR 0135): nearby devices, from API 31.

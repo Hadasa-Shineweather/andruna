@@ -1,0 +1,909 @@
+//! Cameras brokered by sysd (ADR 0151): the app process never opens a
+//! camera itself. It lists the PC's cameras and asks sysd to capture over
+//! two private channels sysd gave it ([`set_channels`]); sysd ([`serve`])
+//! checks the package's `CAMERA` grant (asking the user when that is due),
+//! opens the device with Media Foundation ([`crate::camera`]) and sends
+//! the frames back (NV12, tightly packed).
+//!
+//! The channels are message-mode pipes, as for audio capture
+//! ([`crate::remote`]): requests and replies on the control channel (one
+//! request at a time), frames on the data channel. Every message starts
+//! with `kind: u16, reserved: u16, stream: u32` (little endian):
+//!
+//! | kind | channel | body |
+//! | --- | --- | --- |
+//! | `LIST` 1 | control | none |
+//! | `OPEN` 2 | control | `device, width, height, max_fps` (u32 each) |
+//! | `START` 3, `STOP` 4, `CLOSE` 5 | control | none |
+//! | `REPLY` 0x81 | control | `status: i32`, then for `LIST` the devices ([`encode_list`]), for `OPEN` `width, height, fps` |
+//! | `FRAME` 0x82 | data | `sequence, total, offset, width, height` (u32 each), `time_ns: i64`, then bytes `offset..` of the frame |
+//! | `GONE` 0x83 | data | none: the device went away |
+//!
+//! A frame larger than one message ([`CHUNK`]) comes in pieces of the same
+//! sequence; the app keeps the newest complete frame of each stream.
+//!
+//! Which camera an app sees under which facing is decided here
+//! ([`logical`]): per the compatibility policy, a PC camera is offered both
+//! as a back and as a front camera.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use crate::camera::{Device, Mode, Panel};
+use crate::errno;
+
+const LIST: u16 = 1;
+const OPEN: u16 = 2;
+const START: u16 = 3;
+const STOP: u16 = 4;
+const CLOSE: u16 = 5;
+const REPLY: u16 = 0x81;
+const FRAME: u16 = 0x82;
+const GONE: u16 = 0x83;
+
+/// The most frame bytes in one data message.
+pub const CHUNK: usize = 256 * 1024;
+/// Bytes before the frame bytes of a `FRAME` message.
+const FRAME_HEADER: usize = 8 + 5 * 4 + 8;
+/// The largest message.
+const MAX_MESSAGE: usize = CHUNK + FRAME_HEADER;
+
+fn header(kind: u16, id: u32) -> Vec<u8> {
+    let mut v = Vec::with_capacity(64);
+    v.extend_from_slice(&kind.to_le_bytes());
+    v.extend_from_slice(&0u16.to_le_bytes());
+    v.extend_from_slice(&id.to_le_bytes());
+    v
+}
+
+fn put(v: &mut Vec<u8>, x: u32) {
+    v.extend_from_slice(&x.to_le_bytes());
+}
+
+fn split(m: &[u8]) -> Option<(u16, u32, &[u8])> {
+    if m.len() < 8 {
+        return None;
+    }
+    let kind = u16::from_le_bytes([m[0], m[1]]);
+    let id = u32::from_le_bytes([m[4], m[5], m[6], m[7]]);
+    Some((kind, id, &m[8..]))
+}
+
+fn word(b: &[u8], i: usize) -> Option<u32> {
+    b.get(i * 4..i * 4 + 4)
+        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+}
+
+/// Writes one message (message-mode pipe: one write is one message).
+fn send(w: &Mutex<File>, m: &[u8]) -> std::io::Result<()> {
+    let mut f = w.lock().unwrap_or_else(|e| e.into_inner());
+    let n = f.write(m)?;
+    if n != m.len() {
+        return Err(std::io::Error::other("short message write"));
+    }
+    Ok(())
+}
+
+/// The device list as `REPLY` carries it: `count`, then per device
+/// `panel, name_len`, the UTF-8 name, `mode_count`, and per mode `width,
+/// height, max_fps, min_fps`.
+pub fn encode_list(devices: &[Device]) -> Vec<u8> {
+    let mut v = Vec::new();
+    put(&mut v, devices.len() as u32);
+    for d in devices {
+        put(&mut v, d.panel.code());
+        let name = &d.name.as_bytes()[..d.name.len().min(255)];
+        put(&mut v, name.len() as u32);
+        v.extend_from_slice(name);
+        put(&mut v, d.modes.len().min(64) as u32);
+        for m in d.modes.iter().take(64) {
+            for x in [m.width, m.height, m.max_fps, m.min_fps] {
+                put(&mut v, x);
+            }
+        }
+    }
+    v
+}
+
+/// The inverse of [`encode_list`] (devices without their interface path).
+pub fn decode_list(b: &[u8]) -> Option<Vec<Device>> {
+    let mut at = 0usize;
+    let mut next = |n: usize| -> Option<&[u8]> {
+        let s = b.get(at..at + n)?;
+        at += n;
+        Some(s)
+    };
+    let u = |s: &[u8]| u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
+    let count = u(next(4)?) as usize;
+    let mut out = Vec::new();
+    for _ in 0..count.min(64) {
+        let panel = Panel::from_code(u(next(4)?));
+        let len = u(next(4)?) as usize;
+        let name = String::from_utf8_lossy(next(len.min(255))?).into_owned();
+        let modes_n = u(next(4)?) as usize;
+        let mut modes = Vec::new();
+        for _ in 0..modes_n.min(64) {
+            let (w, h, mx, mn) = (u(next(4)?), u(next(4)?), u(next(4)?), u(next(4)?));
+            modes.push(Mode {
+                width: w,
+                height: h,
+                max_fps: mx,
+                min_fps: mn,
+            });
+        }
+        out.push(Device {
+            name,
+            link: String::new(),
+            panel,
+            modes,
+        });
+    }
+    Some(out)
+}
+
+/// The direction a camera faces, as apps see it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Facing {
+    Back = 0,
+    Front = 1,
+    External = 2,
+}
+
+/// A camera as apps see it: a device under a facing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Logical {
+    pub device: usize,
+    pub facing: Facing,
+}
+
+/// The cameras apps see for these devices (policy: a PC camera is offered
+/// both as a back and as a front camera). Built-in cameras keep their
+/// panel (a camera on another panel counts as front); when no built-in
+/// camera faces back, the first built-in one is offered as the back camera
+/// too, and likewise for the front. Cameras plugged into the PC are
+/// external, except that on a PC without a built-in camera the first one
+/// is offered as back and front instead. Back cameras come first, then
+/// front, then external, as on Android (id 0 back, id 1 front).
+pub fn logical(panels: &[Panel]) -> Vec<Logical> {
+    let builtin: Vec<(usize, Facing)> = panels
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| **p != Panel::External)
+        .map(|(i, p)| {
+            (
+                i,
+                if *p == Panel::Back {
+                    Facing::Back
+                } else {
+                    Facing::Front
+                },
+            )
+        })
+        .collect();
+    let external: Vec<usize> = panels
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| **p == Panel::External)
+        .map(|(i, _)| i)
+        .collect();
+    let mut back: Vec<usize> = builtin
+        .iter()
+        .filter(|(_, f)| *f == Facing::Back)
+        .map(|(i, _)| *i)
+        .collect();
+    let mut front: Vec<usize> = builtin
+        .iter()
+        .filter(|(_, f)| *f == Facing::Front)
+        .map(|(i, _)| *i)
+        .collect();
+    let mut ext = external.clone();
+    if builtin.is_empty() {
+        if let Some(first) = external.first() {
+            back.push(*first);
+            front.push(*first);
+            ext.remove(0);
+        }
+    } else {
+        if back.is_empty() {
+            back.push(front[0]);
+        }
+        if front.is_empty() {
+            front.push(back[0]);
+        }
+    }
+    let mut out = Vec::new();
+    out.extend(back.into_iter().map(|device| Logical {
+        device,
+        facing: Facing::Back,
+    }));
+    out.extend(front.into_iter().map(|device| Logical {
+        device,
+        facing: Facing::Front,
+    }));
+    out.extend(ext.into_iter().map(|device| Logical {
+        device,
+        facing: Facing::External,
+    }));
+    out
+}
+
+// --- the app's side -------------------------------------------------------
+
+/// A frame the app received.
+#[derive(Default)]
+struct Latest {
+    data: Vec<u8>,
+    width: u32,
+    height: u32,
+    time_ns: i64,
+    sequence: u64,
+    /// The sequence and bytes of a frame being assembled into `next`.
+    assembling: Option<(u32, usize)>,
+    /// The frame being assembled; swapped with `data` when complete, so a
+    /// reader never copies a frame half overwritten by the next.
+    next: Vec<u8>,
+}
+
+struct StreamState {
+    latest: Latest,
+    started: bool,
+    gone: bool,
+    closed: bool,
+}
+
+struct Shared {
+    m: Mutex<StreamState>,
+    cv: Condvar,
+}
+
+impl Shared {
+    fn lock(&self) -> std::sync::MutexGuard<'_, StreamState> {
+        self.m.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The app process's end of the camera channels.
+pub struct Client {
+    control: Mutex<File>,
+    streams: Mutex<HashMap<u32, Weak<Shared>>>,
+    next: AtomicU32,
+    dead: AtomicBool,
+    /// The devices sysd listed, and the cameras apps see.
+    list: Mutex<Option<(Vec<Device>, Vec<Logical>)>>,
+}
+
+static CLIENT: Mutex<Option<Arc<Client>>> = Mutex::new(None);
+
+/// Sets the camera channels sysd gave the process (andruna-app, at start).
+/// Without them, the process sees no camera.
+pub fn set_channels(control: File, data: File) {
+    let c = Arc::new(Client {
+        control: Mutex::new(control),
+        streams: Mutex::new(HashMap::new()),
+        next: AtomicU32::new(1),
+        dead: AtomicBool::new(false),
+        list: Mutex::new(None),
+    });
+    let c2 = c.clone();
+    if std::thread::Builder::new()
+        .name("andruna-camera-data".into())
+        .spawn(move || c2.read_loop(data))
+        .is_ok()
+    {
+        *CLIENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(c);
+    }
+}
+
+fn client() -> Option<Arc<Client>> {
+    CLIENT.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+impl Client {
+    fn stream(&self, id: u32) -> Option<Arc<Shared>> {
+        self.streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+            .and_then(Weak::upgrade)
+    }
+
+    fn read_loop(self: Arc<Self>, mut r: File) {
+        let mut buf = vec![0u8; MAX_MESSAGE];
+        loop {
+            let n = match r.read(&mut buf) {
+                Ok(0) => break,
+                Err(e) => {
+                    crate::log(true, format_args!("camera data channel: {e}"));
+                    break;
+                }
+                Ok(n) => n,
+            };
+            let Some((kind, id, body)) = split(&buf[..n]) else {
+                continue;
+            };
+            let Some(s) = self.stream(id) else {
+                continue;
+            };
+            match kind {
+                GONE => {
+                    s.lock().gone = true;
+                    s.cv.notify_all();
+                }
+                FRAME => {
+                    let (Some(seq), Some(total), Some(offset), Some(w), Some(h)) = (
+                        word(body, 0),
+                        word(body, 1),
+                        word(body, 2),
+                        word(body, 3),
+                        word(body, 4),
+                    ) else {
+                        continue;
+                    };
+                    let Some(t) = body.get(20..28) else {
+                        continue;
+                    };
+                    let time_ns = i64::from_le_bytes(t.try_into().unwrap_or([0; 8]));
+                    let bytes = &body[28..];
+                    let (total, offset) = (total as usize, offset as usize);
+                    if offset + bytes.len() > total || total > 64 << 20 {
+                        continue;
+                    }
+                    let mut st = s.lock();
+                    let l = &mut st.latest;
+                    if offset == 0 {
+                        l.assembling = Some((seq, 0));
+                        if l.next.len() != total {
+                            l.next.resize(total, 0);
+                        }
+                    }
+                    match l.assembling {
+                        Some((sq, got)) if sq == seq && got == offset => {
+                            l.next[offset..offset + bytes.len()].copy_from_slice(bytes);
+                            let got = offset + bytes.len();
+                            if got == total {
+                                std::mem::swap(&mut l.data, &mut l.next);
+                                l.assembling = None;
+                                l.width = w;
+                                l.height = h;
+                                l.time_ns = time_ns;
+                                l.sequence += 1;
+                                drop(st);
+                                s.cv.notify_all();
+                            } else {
+                                l.assembling = Some((seq, got));
+                            }
+                        }
+                        // A piece of a frame whose start was missed.
+                        _ => l.assembling = None,
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.dead.store(true, Ordering::SeqCst);
+        for s in self
+            .streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter_map(Weak::upgrade)
+        {
+            s.lock().gone = true;
+            s.cv.notify_all();
+        }
+    }
+
+    /// Sends a request and returns its reply's body after the status.
+    fn request(&self, m: &[u8]) -> Result<Vec<u8>, i32> {
+        let mut c = self.control.lock().unwrap_or_else(|e| e.into_inner());
+        if self.dead.load(Ordering::SeqCst) {
+            return Err(errno::EIO);
+        }
+        let n = c.write(m).map_err(|_| errno::EIO)?;
+        if n != m.len() {
+            return Err(errno::EIO);
+        }
+        let mut b = vec![0u8; 64 * 1024];
+        let n = c.read(&mut b).map_err(|_| errno::EIO)?;
+        let (kind, _, body) = split(&b[..n]).ok_or(errno::EIO)?;
+        if kind != REPLY {
+            return Err(errno::EIO);
+        }
+        let status = word(body, 0).ok_or(errno::EIO)? as i32;
+        if status < 0 {
+            Err(status)
+        } else {
+            Ok(body[4..].to_vec())
+        }
+    }
+
+    /// The devices and the cameras apps see (listed once per process).
+    fn cameras(&self) -> (Vec<Device>, Vec<Logical>) {
+        let mut l = self.list.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(v) = &*l {
+            return v.clone();
+        }
+        let devices = self
+            .request(&header(LIST, 0))
+            .ok()
+            .and_then(|b| decode_list(&b))
+            .unwrap_or_default();
+        let panels: Vec<Panel> = devices.iter().map(|d| d.panel).collect();
+        let v = (devices, logical(&panels));
+        *l = Some(v.clone());
+        v
+    }
+}
+
+/// A camera as the host functions describe it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CameraInfo {
+    pub id: u32,
+    pub facing: Facing,
+    pub device: u32,
+    pub name: String,
+    pub modes: Vec<Mode>,
+}
+
+/// The cameras this process sees (none without the channels).
+pub fn cameras() -> Vec<CameraInfo> {
+    let Some(c) = client() else {
+        return vec![];
+    };
+    let (devices, logical) = c.cameras();
+    logical
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| {
+            let d = devices.get(l.device)?;
+            Some(CameraInfo {
+                id: i as u32,
+                facing: l.facing,
+                device: l.device as u32,
+                name: d.name.clone(),
+                modes: d.modes.clone(),
+            })
+        })
+        .collect()
+}
+
+/// A frame copied out of a [`RemoteCamera`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameInfo {
+    pub width: u32,
+    pub height: u32,
+    pub sequence: u64,
+    pub time_ns: i64,
+}
+
+/// A camera sysd captures from for this process.
+pub struct RemoteCamera {
+    client: Arc<Client>,
+    id: u32,
+    sh: Arc<Shared>,
+    pub mode: Mode,
+}
+
+impl RemoteCamera {
+    /// Opens camera `camera` (an id of [`cameras`]) at `want`'s size (the
+    /// best rate up to `want.max_fps`). May wait for the user (the
+    /// permission dialog). Errors: `EACCES` without the permission (or
+    /// refused by Windows), `ENODEV` for no such camera, `EINVAL` for a
+    /// size it does not have, `EBUSY` when it is held by another program.
+    pub fn open(camera: u32, want: Mode) -> Result<RemoteCamera, i32> {
+        let client = client().ok_or(errno::ENODEV)?;
+        let (_, logical) = client.cameras();
+        let l = logical.get(camera as usize).ok_or(errno::ENODEV)?;
+        let id = client.next.fetch_add(1, Ordering::Relaxed);
+        let mut m = header(OPEN, id);
+        for x in [l.device as u32, want.width, want.height, want.max_fps] {
+            put(&mut m, x);
+        }
+        let sh = Arc::new(Shared {
+            m: Mutex::new(StreamState {
+                latest: Latest::default(),
+                started: false,
+                gone: false,
+                closed: false,
+            }),
+            cv: Condvar::new(),
+        });
+        client
+            .streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, Arc::downgrade(&sh));
+        let r = client.request(&m);
+        let b = match r {
+            Ok(b) => b,
+            Err(e) => {
+                client
+                    .streams
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
+                return Err(e);
+            }
+        };
+        let (Some(w), Some(h), Some(fps)) = (word(&b, 0), word(&b, 1), word(&b, 2)) else {
+            return Err(errno::EIO);
+        };
+        Ok(RemoteCamera {
+            client,
+            id,
+            sh,
+            mode: Mode {
+                width: w,
+                height: h,
+                max_fps: fps,
+                min_fps: fps,
+            },
+        })
+    }
+
+    pub fn start(&self) -> i32 {
+        if self.sh.lock().gone {
+            return errno::ENODEV;
+        }
+        match self.client.request(&header(START, self.id)) {
+            Ok(_) => {
+                self.sh.lock().started = true;
+                0
+            }
+            Err(e) => e,
+        }
+    }
+
+    pub fn stop(&self) -> i32 {
+        let r = self.client.request(&header(STOP, self.id));
+        self.sh.lock().started = false;
+        self.sh.cv.notify_all();
+        r.map_or_else(|e| e, |_| 0)
+    }
+
+    /// Copies the next frame newer than sequence `after` into `dst` (NV12),
+    /// waiting up to `timeout`. Errors: `ETIMEDOUT`, `ENODEV` (the device
+    /// went away), `EINVAL` (stopped or closed), `ENOSPC` (`dst` too small).
+    pub fn frame(&self, after: u64, dst: &mut [u8], timeout: Duration) -> Result<FrameInfo, i32> {
+        let deadline = Instant::now() + timeout;
+        let mut st = self.sh.lock();
+        loop {
+            if st.latest.sequence > after && !st.latest.data.is_empty() {
+                let l = &st.latest;
+                if dst.len() < l.data.len() {
+                    return Err(errno::ENOSPC);
+                }
+                dst[..l.data.len()].copy_from_slice(&l.data);
+                return Ok(FrameInfo {
+                    width: l.width,
+                    height: l.height,
+                    sequence: l.sequence,
+                    time_ns: l.time_ns,
+                });
+            }
+            if st.gone {
+                return Err(errno::ENODEV);
+            }
+            if st.closed || !st.started {
+                return Err(errno::EINVAL);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(errno::ETIMEDOUT);
+            }
+            st = self
+                .sh
+                .cv
+                .wait_timeout(st, (deadline - now).min(Duration::from_millis(100)))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    /// Closes the camera (sysd closes the device).
+    pub fn close(&self) {
+        let mut st = self.sh.lock();
+        if st.closed {
+            return;
+        }
+        st.closed = true;
+        drop(st);
+        self.sh.cv.notify_all();
+        let _ = self.client.request(&header(CLOSE, self.id));
+        self.client
+            .streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id);
+    }
+}
+
+impl Drop for RemoteCamera {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+// --- sysd's side ----------------------------------------------------------
+
+/// A capture sysd runs for the app; frames go out while `started`.
+struct Served {
+    /// Stops the capture when dropped.
+    _capture: Box<dyn Send>,
+    started: Arc<AtomicBool>,
+    /// Frames sent to the app.
+    sent: Arc<AtomicU32>,
+    mode: Mode,
+}
+
+/// Opens device captures for [`serve`]; the production one is
+/// [`crate::camera::Capture::open`] (tests give a synthetic device).
+pub trait Opener: Send + Sync {
+    fn devices(&self) -> Vec<Device>;
+    /// Opens `device`; `sink` gets each frame, `ended` is called when the
+    /// device went away. Returns what stops the capture when dropped, and
+    /// the mode it runs at.
+    fn open(
+        &self,
+        device: &Device,
+        want: Mode,
+        sink: crate::camera::Sink,
+        ended: Box<dyn FnOnce() + Send>,
+    ) -> Result<(Box<dyn Send>, Mode), i32>;
+}
+
+/// The PC's cameras through Media Foundation.
+pub struct MediaFoundation;
+
+impl Opener for MediaFoundation {
+    fn devices(&self) -> Vec<Device> {
+        crate::camera::devices()
+    }
+    fn open(
+        &self,
+        device: &Device,
+        want: Mode,
+        sink: crate::camera::Sink,
+        ended: Box<dyn FnOnce() + Send>,
+    ) -> Result<(Box<dyn Send>, Mode), i32> {
+        let c = crate::camera::Capture::open(&device.link, want, sink, ended)?;
+        let mode = c.mode;
+        Ok((Box::new(c), mode))
+    }
+}
+
+/// Sends one frame as `FRAME` messages.
+fn send_frame(w: &Mutex<File>, id: u32, seq: u32, f: &crate::camera::Frame<'_>) -> bool {
+    let total = f.data.len();
+    let mut offset = 0;
+    while offset < total || (total == 0 && offset == 0) {
+        let n = (total - offset).min(CHUNK);
+        let mut m = header(FRAME, id);
+        for x in [seq, total as u32, offset as u32, f.width, f.height] {
+            put(&mut m, x);
+        }
+        m.extend_from_slice(&f.time_ns.to_le_bytes());
+        m.extend_from_slice(&f.data[offset..offset + n]);
+        if let Err(e) = send(w, &m) {
+            crate::log(true, format_args!("camera frame not sent: {e}"));
+            return false;
+        }
+        offset += n;
+        if total == 0 {
+            break;
+        }
+    }
+    true
+}
+
+/// Serves one app process's camera channels until the process closes them
+/// (sysd runs it on a thread of its own). `allow` decides each open: the
+/// package's `CAMERA` check (it may ask the user).
+pub fn serve(mut control: File, data: File, allow: impl Fn() -> bool, opener: &dyn Opener) {
+    let writer = Arc::new(Mutex::new(data));
+    let mut streams: HashMap<u32, Served> = HashMap::new();
+    let mut devices: Option<Vec<Device>> = None;
+    let mut buf = vec![0u8; 4096];
+    loop {
+        let n = match control.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        let Some((kind, id, body)) = split(&buf[..n]) else {
+            break;
+        };
+        let mut reply = header(REPLY, id);
+        let status: i32 = match kind {
+            LIST => {
+                let d = opener.devices();
+                put(&mut reply, 0);
+                reply.extend_from_slice(&encode_list(&d));
+                devices = Some(d);
+                if control.write(&reply).is_err() {
+                    break;
+                }
+                continue;
+            }
+            OPEN => {
+                let d = devices.get_or_insert_with(|| opener.devices());
+                let t0 = Instant::now();
+                let r = open_served(id, body, &allow, opener, d, &writer, &streams);
+                match &r {
+                    Ok((_, m)) => crate::log(
+                        true,
+                        format_args!(
+                            "camera {id} opened at {}x{} {} fps in {} ms",
+                            m.width,
+                            m.height,
+                            m.max_fps,
+                            t0.elapsed().as_millis()
+                        ),
+                    ),
+                    Err(e) => crate::log(true, format_args!("camera {id} not opened: {e}")),
+                }
+                match r {
+                    Ok((s, mode)) => {
+                        streams.insert(id, s);
+                        put(&mut reply, 0);
+                        for x in [mode.width, mode.height, mode.max_fps] {
+                            put(&mut reply, x);
+                        }
+                        if control.write(&reply).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    Err(e) => e,
+                }
+            }
+            START | STOP => match streams.get(&id) {
+                Some(s) => {
+                    s.started.store(kind == START, Ordering::SeqCst);
+                    0
+                }
+                None => errno::EINVAL,
+            },
+            CLOSE => match streams.remove(&id) {
+                Some(s) => {
+                    crate::log(
+                        true,
+                        format_args!(
+                            "camera {id} ({}x{}) closed after {} frames",
+                            s.mode.width,
+                            s.mode.height,
+                            s.sent.load(Ordering::SeqCst)
+                        ),
+                    );
+                    // Closing a device can take seconds (Media Foundation
+                    // shuts the source down); the app and its next open do
+                    // not wait for it.
+                    let _ = std::thread::Builder::new()
+                        .name("camera-close".into())
+                        .spawn(move || drop(s));
+                    0
+                }
+                None => errno::EINVAL,
+            },
+            _ => errno::EINVAL,
+        };
+        put(&mut reply, status as u32);
+        if control.write(&reply).is_err() {
+            break;
+        }
+    }
+    streams.clear();
+}
+
+fn open_served(
+    id: u32,
+    body: &[u8],
+    allow: &impl Fn() -> bool,
+    opener: &dyn Opener,
+    devices: &[Device],
+    writer: &Arc<Mutex<File>>,
+    streams: &HashMap<u32, Served>,
+) -> Result<(Served, Mode), i32> {
+    let (Some(dev), Some(w), Some(h), Some(fps)) =
+        (word(body, 0), word(body, 1), word(body, 2), word(body, 3))
+    else {
+        return Err(errno::EINVAL);
+    };
+    if streams.contains_key(&id) {
+        return Err(errno::EINVAL);
+    }
+    let device = devices.get(dev as usize).ok_or(errno::ENODEV)?;
+    if !device.modes.iter().any(|m| m.width == w && m.height == h) {
+        return Err(errno::EINVAL);
+    }
+    if !allow() {
+        return Err(errno::EACCES);
+    }
+    let started = Arc::new(AtomicBool::new(false));
+    let sent = Arc::new(AtomicU32::new(0));
+    let (s2, w2, w3, n2) = (
+        started.clone(),
+        writer.clone(),
+        writer.clone(),
+        sent.clone(),
+    );
+    let mut seq = 0u32;
+    let (capture, mode) = opener.open(
+        device,
+        Mode {
+            width: w,
+            height: h,
+            max_fps: fps,
+            min_fps: fps,
+        },
+        Box::new(move |f| {
+            if s2.load(Ordering::SeqCst) {
+                seq = seq.wrapping_add(1);
+                if send_frame(&w2, id, seq, f) {
+                    n2.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        }),
+        Box::new(move || {
+            let _ = send(&w3, &header(GONE, id));
+        }),
+    )?;
+    Ok((
+        Served {
+            _capture: capture,
+            started,
+            sent,
+            mode,
+        },
+        mode,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pc_camera_is_offered_as_back_and_front() {
+        use Facing::*;
+        let l = |p: &[Panel]| -> Vec<(usize, Facing)> {
+            logical(p).iter().map(|l| (l.device, l.facing)).collect()
+        };
+        // A laptop's user-facing camera: back (id 0) and front (id 1).
+        assert_eq!(l(&[Panel::Front]), vec![(0, Back), (0, Front)]);
+        // A tablet with both: each keeps its panel.
+        assert_eq!(l(&[Panel::Front, Panel::Back]), vec![(1, Back), (0, Front)]);
+        // A desktop with a USB camera: offered as back and front.
+        assert_eq!(l(&[Panel::External]), vec![(0, Back), (0, Front)]);
+        // A laptop with a USB camera too: the USB one is external.
+        assert_eq!(
+            l(&[Panel::External, Panel::Front]),
+            vec![(1, Back), (1, Front), (0, External)]
+        );
+        assert!(l(&[]).is_empty());
+    }
+
+    #[test]
+    fn device_lists_round_trip() {
+        let d = vec![Device {
+            name: "Integrated Camera".into(),
+            link: "x".into(),
+            panel: Panel::Front,
+            modes: vec![Mode {
+                width: 1280,
+                height: 720,
+                max_fps: 30,
+                min_fps: 15,
+            }],
+        }];
+        let back = decode_list(&encode_list(&d)).unwrap();
+        assert_eq!(back[0].name, d[0].name);
+        assert_eq!(back[0].panel, Panel::Front);
+        assert_eq!(back[0].modes, d[0].modes);
+        assert!(back[0].link.is_empty());
+        assert!(decode_list(&[1, 0]).is_none());
+    }
+}

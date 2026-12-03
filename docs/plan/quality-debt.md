@@ -180,7 +180,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   - a package without a task window (a background service) is shown only
     once it has one;
   - no other app lists the sessions;
-  - the media store is empty until shared storage exists.
+  - the media store holds only what each app adds to its own shared
+    storage (ADR 0128 amendment), see "The media store keeps no index".
 
   Proper: an SMTC per session (or a combined one), with timeline seeking,
   shuffle, repeat and the queue; controls for background playback without
@@ -247,19 +248,38 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   failing honestly (`prepare` throws `IOException`) for formats without
   one. (aosp/guest/jni/media_player.cpp, ADR 0134)
 - **Runtime permissions only for some groups** - `RUNTIME` lists the
-  microphone, nearby devices and location; the other dangerous
+  microphone, the camera, nearby devices and location; the other dangerous
   permissions an app requests are still granted at install, and the
   manager's app page cannot revoke a grant yet; permission change
-  listeners are not called. Proper: camera, contacts and the rest as
-  their brokers come, revocation on the app page (it stops the app, as
+  listeners are not called. Proper: contacts and the rest as their
+  brokers come, revocation on the app page (it stops the app, as
   Android's does). (ADR 0134, ADR 0135)
-- **No camera, no game controllers** - the PC's camera and connected
-  controllers do not reach apps: there is no camera service and no gamepad
-  input, so `android.hardware.camera*` and `android.hardware.gamepad` are
-  not declared even when the PC has them. Proper: a camera service on
-  Media Foundation (front and back, as decided) and controller input
-  (XInput / Windows.Gaming.Input as `SOURCE_GAMEPAD` devices), each
-  declaring its feature. (ADR 0138)
+- **No game controllers** - connected controllers do not reach apps:
+  there is no gamepad input, so `android.hardware.gamepad` is not
+  declared even when the PC has one. Proper: controller input (XInput /
+  Windows.Gaming.Input as `SOURCE_GAMEPAD` devices), declaring its
+  feature. (ADR 0138)
+- **Camera2 lists no camera** - the PC's cameras reach apps through the
+  legacy `android.hardware.Camera` API only (ADR 0151); `CameraManager`
+  lists none, so Camera2 and CameraX apps find no camera. Proper: a camera
+  device in the app process behind `ICameraService` / `ICameraDeviceUser`
+  on the same host functions, `CameraMetadataNative`'s natives on
+  libcamera_metadata (system/media), `ImageReader` natives with gralloc
+  buffers in CPU memory for YUV_420_888 and JPEG, hardware level LEGACY.
+  (`aosp/guest/jni/camera_legacy.cpp`, `aosp/guest/graphics/gralloc`)
+- **Camera gaps** - the legacy camera (ADR 0151) does not write the JPEG
+  `rotation` parameter into EXIF, has no thumbnail, no video recording
+  (`MediaRecorder` has no camera source, `CamcorderProfile` lists none), and draws the preview with the
+  CPU (a 720p NV12 to RGBA conversion per frame in the app process).
+  Proper: EXIF orientation and thumbnails in the host's encoder, a video
+  source for the encoder, and a GPU conversion into the preview buffer.
+  A camera Media Foundation reads slowly (5 to 9 frames in 15 s from a
+  laptop camera in a dim room, where DirectShow got 10 a second; ADR
+  0151) is slow in apps too. Proper: find which part of the camera's
+  Media Foundation pipeline (its device transform, the frame server)
+  limits the rate, and set it up as DirectShow's path does.
+  (`aosp/guest/jni/camera_legacy.cpp`, `aosp/guest/jni/camera_common.cpp`,
+  `crates/andruna-media/src/camera.rs`)
 - **Bluetooth gaps** - on the PC's radio (ADR 0135) these are not done:
   classic discovery (`startDiscovery` false), RFCOMM and L2CAP sockets
   (`createRfcommSocketToServiceRecord` has no socket manager), pairing
@@ -524,6 +544,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   shared storage mapped to the user's Downloads, Pictures, Music, Videos
   and Documents through sysd, indexed for the media store.
   (andruna-app `framework::prepare`, StorageManagerService, ADR 0146)
+- **The media store keeps no index** - an app's media store items (ADR
+  0128, amendment of 2026-12-03) are rows in the system server's memory:
+  they are lost when it restarts, though the files stay in the app's
+  shared storage. `update` does not rename or move an item's file; a
+  pending item's file has its final name (Android names it `.pending-`);
+  no thumbnails are made (`openTypedAssetFile` gives the item itself);
+  selections are the simple `AND`ed forms (anything else matches nothing,
+  counted as missing); `applyBatch` passes no selection. Proper: an index
+  in sysd per app (or per user folder with D-19), rebuilt from the files,
+  with MediaProvider's SQL. (MediaStoreProvider, andruna-sysd
+  `documents::shared`)
 - **All files access cannot be taken back** - the user allows all
   files access in sysd's dialog (ADR 0146, amendment of 2026-12-03), but
   the manager has no per-app permissions page with toggles, so the

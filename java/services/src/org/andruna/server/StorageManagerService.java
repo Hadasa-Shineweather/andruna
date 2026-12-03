@@ -85,7 +85,7 @@ public final class StorageManagerService extends UnsupportedIStorageManager {
     }
 
     /** The legacy external storage path, the primary volume's path. */
-    private static String volumeRoot() {
+    static String volumeRoot() {
         // Environment.getLegacyExternalStorageDirectory reads
         // EXTERNAL_STORAGE, which Android's init sets to /sdcard; the
         // system server's environment does not have it.

@@ -1,8 +1,9 @@
 //! What music, video and media apps ask of the platform at start (ADR
 //! 0128), end to end from an app (`tests/platform-app`): the storage cache
 //! quota (StorageManager.getCacheQuotaBytes, Android's default), a default
-//! network callback (onAvailable, then unregistered), the empty media store
-//! (MediaStore.Audio, its version), the platform package `android` with its
+//! network callback (onAvailable, then unregistered), the media store
+//! (an empty MediaStore.Audio, its version, a picture saved as a pending
+//! item, published, read back and deleted), the platform package `android` with its
 //! one signature, and a MediaSession whose controller reaches its callback
 //! and sees its metadata.
 //!
@@ -161,6 +162,11 @@ fn media_apps_get_what_they_ask_at_start() {
         // The three columns asked for, no rows.
         "mediastore rows 0 columns 3",
         "mediastore version true",
+        // An item of the app's own, in its shared storage (ADR 0128).
+        concat!(
+            "mediastore image hidden true updated 1 path /sdcard/Pictures/Probe/probe.jpg",
+            " size true same true file true refused yes deleted 1 gone true"
+        ),
         "platform uid 1000 signatures 1 signers 1",
         "session play true metadata true title Song state 2 listed 1",
     ] {

@@ -30,6 +30,11 @@
 //! when it changes, or report a disconnection when the client asked for
 //! that (AAudio's behavior).
 //!
+//! Cameras (ADR 0151) follow the same pattern as capture: sysd opens the
+//! PC's cameras with Media Foundation ([`camera`]) after the package's
+//! `CAMERA` check and sends the frames to the app process
+//! ([`camera_remote`]); guest code reaches them through [`camera_host`].
+//!
 //! All streams of a process share Windows' default audio session, so the
 //! volume mixer shows one entry per app; [`set_session_name`] gives it the
 //! app's label.
@@ -50,6 +55,9 @@ macro_rules! gfn {
 }
 
 pub mod analysis;
+pub mod camera;
+pub mod camera_host;
+pub mod camera_remote;
 pub mod codec;
 pub mod codecs;
 pub mod decode;
@@ -85,6 +93,7 @@ pub mod errno {
     pub const EBUSY: i32 = -16;
     pub const ENOENT: i32 = -2;
     pub const ENODEV: i32 = -19;
+    pub const ENOSPC: i32 = -28;
     pub const EINVAL: i32 = -22;
     pub const ENOSYS: i32 = -38;
     pub const EOPNOTSUPP: i32 = -95;
@@ -112,6 +121,7 @@ pub fn register() {
     R.call_once(|| {
         let mut s = host::symbols();
         s.extend(host_codec::symbols());
+        s.extend(camera_host::symbols());
         andruna_linker::host::register(&s);
     });
 }

@@ -36,6 +36,7 @@
 //! Android does), and removed when the package is uninstalled.
 
 pub mod mime;
+pub mod shared;
 mod win;
 
 use std::collections::HashMap;

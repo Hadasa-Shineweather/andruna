@@ -181,6 +181,8 @@ set(ANDRUNA_LOCAL_JNI
   # After audio_none.cpp: replaces its output natives when the host has
   # audio (WASAPI, ADR 0114).
   "audio_wasapi.cpp"            register_andruna_audio_wasapi
+  # android.hardware.Camera on the PC's cameras through the host (ADR 0151).
+  "camera_legacy.cpp"           register_andruna_camera_legacy
 )
 list(LENGTH ANDRUNA_LOCAL_JNI _n)
 math(EXPR _last "${_n} - 1")
@@ -256,6 +258,18 @@ target_link_libraries(libandroid_runtime_jni PUBLIC aosp_android libnativehelper
 # Headers AOSP's older libc++ included transitively (as the binder stage).
 target_compile_options(libandroid_runtime_jni PRIVATE
   "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include andruna/libcxx_compat.h>")
+
+# The camera natives' helpers (ADR 0151): windows of Java Surfaces through
+# libandruna_view.so, NV12 conversions. They draw into ANativeWindows, so
+# they see the window headers (searched last, shadowing nothing).
+target_sources(libandroid_runtime_jni PRIVATE "${_aj}/camera_common.cpp")
+set(_camera_window_headers
+  "-idirafter;${AOSP}/frameworks/native/libs/nativewindow/include"
+  "-idirafter;${AOSP}/frameworks/native/libs/nativebase/include"
+  "-idirafter;${AOSP}/frameworks/native/libs/arect/include"
+  "-idirafter;${AOSP}/system/core/libsystem/include")
+set_source_files_properties("${_aj}/camera_common.cpp" "${_aj}/camera_legacy.cpp"
+  PROPERTIES COMPILE_OPTIONS "${_camera_window_headers}")
 
 # --- the input natives' headers (see ANDRUNA_FRAMEWORK_JNI) --------------------
 if(_input_jni)

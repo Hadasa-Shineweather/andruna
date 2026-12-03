@@ -1011,6 +1011,13 @@ impl Supervisor {
         Arc::new(
             Broker::new(self.clipboard().clone(), self.documents.clone())
                 .with_keystore(self.keystore.clone())
+                .with_shared_storage({
+                    let layout = self.layout.clone();
+                    Box::new(move |package| {
+                        crate::appcontainer::data_dir(&layout, package)
+                            .join(crate::documents::shared::DIR)
+                    })
+                })
                 .with_permissions(Box::new(move |package, asked| {
                     me.upgrade()
                         .map(|s| s.request_permissions(package, asked))
@@ -1565,6 +1572,18 @@ impl Supervisor {
                     .is_some_and(|s| s.may_use(&name, crate::permissions::RECORD_AUDIO))
             }))
         };
+        // Cameras too, after the CAMERA check (ADR 0151).
+        let camera: Option<crate::apps::CaptureCheck> = if matches!(pkg.launch, Launchable::System)
+        {
+            None
+        } else {
+            let me = Arc::downgrade(self);
+            let name = pkg.name.clone();
+            Some(Arc::new(move || {
+                me.upgrade()
+                    .is_some_and(|s| s.may_use(&name, crate::permissions::CAMERA))
+            }))
+        };
         let ctx = StartContext {
             layout: &layout,
             config: &self.config,
@@ -1576,6 +1595,7 @@ impl Supervisor {
             label: presentation.label.as_deref(),
             icon: presentation.icon.as_deref(),
             capture,
+            camera,
         };
         // Counted before the process exists, so its exit (which may come
         // at any time) is never counted first. The system server is not

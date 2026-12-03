@@ -58,3 +58,52 @@ yet.
   an empty audio query with the asked columns, the version, a session whose
   controller reaches its callback and sees its metadata); the sweep's
   interact stage for Metro and Transistor (Media3).
+
+## Amendment, 2026-12-03: an app's own items
+Open Camera, saving a picture as camera apps do on Android 10 and later,
+inserted a pending item into `content://media/external_primary/images/media`
+and showed "failed to save" when the store returned null. Since ADR 0146
+each app has a mounted primary volume in its own data, so the store now
+keeps what an app adds there.
+
+- **Insert** into `images`, `video`, `audio`, `downloads` or `file` (of
+  `external` or `external_primary`) gives a row and creates its file, as
+  MediaProvider does: `RELATIVE_PATH` must start with a top folder the
+  collection allows (`DCIM` or `Pictures` for images, and so on;
+  `IllegalArgumentException` otherwise, as on Android) and defaults to the
+  collection's folder; the display name is cleaned as MediaProvider cleans
+  it, gets the extension of its MIME type, and is numbered (`IMG (1).jpg`)
+  when the name is taken. A legacy `_data` path in the app's shared
+  storage names the file instead.
+- **The file** is in the app's `/sdcard`. The system server, which cannot
+  open the app's data, asks sysd on the broker channel (`MEDIA_OPEN` with
+  the path relative to it and the mode; `MEDIA_DELETE`); sysd checks the
+  path, makes the folders for a write and checks that Windows resolved
+  every step inside the app's storage, then passes the handle.
+  `openFile`, `openAssetFile` and `openTypedAssetFile` (the item itself,
+  no thumbnails) give it to the app.
+- **`IS_PENDING`** hides the item from queries unless they ask
+  (`QUERY_ARG_MATCH_PENDING`); clearing it publishes the item and reads its
+  size. `IS_TRASHED` likewise.
+- **Query** answers the caller's own items: `_id`, `_display_name`,
+  `mime_type`, `relative_path`, `_data` (`/sdcard/...`), `_size`, dates,
+  bucket, owner and the other columns the app set, with `AND`ed simple
+  selections (`=`, `<`, `LIKE`, `IN`, `IS NULL`), sort order, limit and
+  offset. **Update** sets the pending, trashed and favorite flags and other
+  columns; **delete** removes the row and the file. Changes notify
+  observers. **`scan_file`** (MediaScannerConnection) adds or updates the
+  item of a file the app wrote itself.
+- An app sees only its own items: no other app's files are in its storage
+  (ADR 0146). Rows live while the system server runs.
+
+Consequences: camera, recorder and editor apps save to DCIM, Pictures,
+Movies and Music and find their items again. Not done, as quality debt:
+rows are not kept across a restart of the system server (the files stay);
+renaming or moving an item through `update`; the `.pending-` file name of
+a pending item; thumbnails; selections beyond the simple forms (a query
+with one returns no rows, an update or delete changes nothing, counted as
+missing). Tests: `crates/andruna-sysd/tests/camera_app.rs` (the captured
+JPEG saved as a pending item in DCIM/Camera, hidden, written, published,
+read back through the store, through its path and on the host, a second
+item numbered, a delete removing its file), sysd's unit tests of the path
+checks (`documents::shared`), and the broker channel's golden file.
