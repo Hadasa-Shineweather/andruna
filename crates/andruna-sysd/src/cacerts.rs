@@ -467,7 +467,8 @@ impl CaStore {
                             Ok(der) => {
                                 let name = format!("{}.crt", hex(&sha1));
                                 if std::fs::write(self.fetched_dir.join(name), der).is_ok()
-                                    && (fetched.fetch_add(1, Relaxed) + 1) % REFRESH_EVERY == 0
+                                    && (fetched.fetch_add(1, Relaxed) + 1)
+                                        .is_multiple_of(REFRESH_EVERY)
                                 {
                                     let _ = self.refresh("fetched");
                                 }
