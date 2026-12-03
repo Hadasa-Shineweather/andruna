@@ -25,8 +25,22 @@ public partial class LocalizationTests
     [InlineData(AppLanguage.System, "he", Languages.Hebrew)]
     [InlineData(AppLanguage.System, "en-GB", Languages.English)]
     [InlineData(AppLanguage.System, "fr-FR", Languages.English)]
-    public void Resolve_PicksAShippedLanguage(AppLanguage choice, string system, string expected) =>
-        Assert.Equal(expected, Languages.Resolve(choice, CultureInfo.GetCultureInfo(system)));
+    // The first language the app ships wins, as in sysd (ADR 0139).
+    [InlineData(AppLanguage.System, "he,en-US", Languages.Hebrew)]
+    [InlineData(AppLanguage.System, "en-US,he", Languages.English)]
+    [InlineData(AppLanguage.System, "fr-FR,he-IL,en-US", Languages.Hebrew)]
+    [InlineData(AppLanguage.System, "fr-FR,de-DE", Languages.English)]
+    [InlineData(AppLanguage.System, "", Languages.English)]
+    public void Resolve_PicksAShippedLanguage(AppLanguage choice, string preferred, string expected) =>
+        Assert.Equal(expected, Languages.Resolve(choice, preferred.Split(',', StringSplitOptions.RemoveEmptyEntries)));
+
+    [Fact]
+    public void WindowsPreferred_ListsLanguageTags()
+    {
+        var list = Languages.WindowsPreferred();
+        Assert.NotEmpty(list);
+        Assert.All(list, t => Assert.Matches("^[A-Za-z]{2,8}(-[A-Za-z0-9]+)*$", t));
+    }
 
     [Fact]
     public void Hebrew_IsRightToLeft_EnglishIsNot()

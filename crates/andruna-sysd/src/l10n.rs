@@ -1,14 +1,14 @@
 //! User-visible strings, one resource file per language in `res/`.
 //!
 //! The files are `key = value` lines; `\n` in a value is a line break and
-//! lines starting with `#` are comments. The language follows the user's
-//! Windows display language; English is the fallback for other languages
-//! and for keys a translation lacks.
+//! lines starting with `#` are comments. The language is the first of the
+//! user's Windows languages (the preferred languages list, the same list
+//! Android apps get, see [`crate::locales`]) that Andruna has strings for;
+//! English is the fallback for other languages and for keys a translation
+//! lacks.
 
 const EN: &str = include_str!("../res/strings.en.txt");
 const HE: &str = include_str!("../res/strings.he.txt");
-
-const LANG_HEBREW: u16 = 0x0D;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -17,11 +17,30 @@ pub enum Lang {
 }
 
 impl Lang {
+    /// The language of Andruna's UI now (read each time, so a change of
+    /// the Windows languages shows in the next window).
     pub fn current() -> Self {
-        if crate::sys::ui_primary_language() == LANG_HEBREW {
-            Self::He
-        } else {
-            Self::En
+        Self::pick(&crate::locales::current())
+    }
+
+    /// The first language of `locales` (Android tags, in the user's order)
+    /// that Andruna speaks; English when none is.
+    pub fn pick(locales: &[String]) -> Self {
+        for l in locales {
+            match crate::locales::language(l).as_str() {
+                "he" => return Self::He,
+                "en" => return Self::En,
+                _ => {}
+            }
+        }
+        Self::En
+    }
+
+    /// The language's tag (`he` or `en`).
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::En => "en",
+            Self::He => "he",
         }
     }
 
@@ -71,6 +90,17 @@ mod tests {
             .collect();
         k.sort();
         k
+    }
+
+    #[test]
+    fn the_first_supported_language_wins() {
+        let l = |v: &[&str]| Lang::pick(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(l(&["he-IL", "en-US"]), Lang::He);
+        assert_eq!(l(&["en-US", "he-IL"]), Lang::En);
+        assert_eq!(l(&["fr-FR", "he-IL", "en-US"]), Lang::He);
+        assert_eq!(l(&["fr-FR", "de-DE"]), Lang::En);
+        assert_eq!(l(&["iw"]), Lang::He);
+        assert_eq!(l(&[]), Lang::En);
     }
 
     #[test]

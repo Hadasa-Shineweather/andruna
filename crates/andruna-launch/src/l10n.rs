@@ -1,14 +1,13 @@
 //! User-visible strings, one resource file per language in `res/`.
 //!
 //! The files are `key = value` lines; `\n` in a value is a line break and
-//! lines starting with `#` are comments. The language follows the user's
-//! Windows display language; English is the fallback for other languages
-//! and for keys a translation lacks.
+//! lines starting with `#` are comments. The language is the first of the
+//! user's Windows languages (the preferred languages list) that Andruna has
+//! strings for, as in sysd; English is the fallback for other languages and
+//! for keys a translation lacks.
 
 const EN: &str = include_str!("../res/strings.en.txt");
 const HE: &str = include_str!("../res/strings.he.txt");
-
-const LANG_HEBREW: u16 = 0x0D;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -18,11 +17,22 @@ pub enum Lang {
 
 impl Lang {
     pub fn current() -> Self {
-        if crate::sys::ui_primary_language() == LANG_HEBREW {
-            Self::He
-        } else {
-            Self::En
+        Self::pick(&crate::sys::preferred_ui_languages())
+    }
+
+    /// The first language of `languages` (Windows tags, in the user's
+    /// order) that Andruna speaks; English when none is.
+    pub fn pick(languages: &[String]) -> Self {
+        for l in languages {
+            let lang = l.split(['-', '_']).next().unwrap_or("");
+            if lang.eq_ignore_ascii_case("he") || lang.eq_ignore_ascii_case("iw") {
+                return Self::He;
+            }
+            if lang.eq_ignore_ascii_case("en") {
+                return Self::En;
+            }
         }
+        Self::En
     }
 
     pub fn is_rtl(self) -> bool {
@@ -71,6 +81,16 @@ mod tests {
             .collect();
         k.sort();
         k
+    }
+
+    #[test]
+    fn the_first_supported_language_wins() {
+        let l = |v: &[&str]| Lang::pick(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(l(&["he", "en-US"]), Lang::He);
+        assert_eq!(l(&["en-US", "he"]), Lang::En);
+        assert_eq!(l(&["fr-FR", "he-IL"]), Lang::He);
+        assert_eq!(l(&["fr-FR"]), Lang::En);
+        assert_eq!(l(&[]), Lang::En);
     }
 
     #[test]

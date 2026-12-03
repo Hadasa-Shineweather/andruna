@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Picked for Hebrew: aapt2 and Android resources use the legacy code
+     iw for he (ADR 0139). ASCII, so that the log line stays plain. -->
+<resources>
+    <string name="locale_probe">hebrew</string>
+</resources>
