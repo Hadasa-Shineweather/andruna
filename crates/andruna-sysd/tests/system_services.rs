@@ -194,6 +194,8 @@ fn every_service_apps_ask_for_by_name_answers() {
         "isub active=0 count=0 default_data=-1 changed=0",
         "carrier_config null",
         "telephony_ims null",
+        // org.apache.http.legacy declared not required: on the class path.
+        "apache_http loaded host=http://example.org:80 files=1",
     ] {
         assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
     }

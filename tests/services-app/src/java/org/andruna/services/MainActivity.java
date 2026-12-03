@@ -206,6 +206,7 @@ public class MainActivity extends Activity {
         });
         telephonyListeners();
         calls();
+        apacheHttp();
         report("done");
         finish();
     }
@@ -340,6 +341,22 @@ public class MainActivity extends Activity {
             report("telephony_ims " + (im == null ? "null" : "set"));
         } catch (Throwable t) {
             report("telephony_ims threw " + t.getClass().getName() + ": " + t.getMessage());
+        }
+    }
+
+    /**
+     * org.apache.http.legacy, declared not required in the manifest: its
+     * classes load through the app's class loader, as on Android.
+     */
+    void apacheHttp() {
+        try {
+            Class<?> c = Class.forName("org.apache.http.HttpHost", true, getClassLoader());
+            Object host = c.getConstructor(String.class, int.class).newInstance("example.org", 80);
+            String[] files = getApplicationInfo().sharedLibraryFiles;
+            report("apache_http loaded host=" + host + " files="
+                    + (files == null ? 0 : files.length));
+        } catch (Throwable t) {
+            report("apache_http threw " + t.getClass().getName() + ": " + t.getMessage());
         }
     }
 

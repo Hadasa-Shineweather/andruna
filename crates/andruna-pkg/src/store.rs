@@ -453,7 +453,10 @@ impl Store {
         let result = (|| {
             std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
             std::fs::copy(&base, staging.join("base.apk")).map_err(|e| e.to_string())?;
-            let out = self.cfg.compiler.compile(&staging.join("base.apk"));
+            let libs = apk::manifest_of(&base)
+                .map(|m| crate::compile::shared_library_jars(&m))
+                .map_err(|e| e.to_string())?;
+            let out = self.cfg.compiler.compile(&staging.join("base.apk"), &libs);
             if out != Outcome::Compiled {
                 return Ok(out);
             }
@@ -700,7 +703,10 @@ impl Store {
         t.mark("icon");
         // Code.
         let compile = if set.base.manifest.has_code {
-            self.cfg.compiler.compile(&base_path)
+            self.cfg.compiler.compile(
+                &base_path,
+                &crate::compile::shared_library_jars(&set.base.manifest),
+            )
         } else {
             Outcome::NoCode
         };
