@@ -11,7 +11,10 @@
 //! `Android` interface and shows its answer; the activity then runs
 //! evaluateJavascript, lets the page follow a link (offered to
 //! shouldOverrideUrlLoading), goes back, loads a document with
-//! loadDataWithBaseURL and sets and reads a cookie. The app reports every
+//! loadDataWithBaseURL and sets and reads a cookie. Before and after it
+//! creates the WebView it reads the provider package
+//! (`WebView.getCurrentWebViewPackage`, `PackageManager.getPackageInfo`) and
+//! makes a hybrid framework's minimum version check. The app reports every
 //! callback at warning level ("webview: ..."), which sysd logs; the test
 //! checks the reports and a screenshot of the task window (the header's
 //! color above, the page's below). Then, without the foreground, keys
@@ -200,6 +203,13 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
         return;
     };
     common::stage_graphics(&system, &config.exe);
+    // The GNU builds open WebView2's loader beside the executable, where
+    // the installer puts it (andruna-webview's build script copies it
+    // beside the built one); the MSVC builds link it statically.
+    let loader = app.with_file_name("WebView2Loader.dll");
+    if loader.is_file() {
+        std::fs::copy(&loader, config.exe.with_file_name("WebView2Loader.dll")).unwrap();
+    }
     if !config
         .exe
         .with_file_name("gles")
@@ -291,6 +301,43 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
     // The provider's user agent: Android WebView's, with WebView2's version.
     let ua = r.wait("user-agent ", t);
     assert!(ua.contains("; wv) ") && ua.contains(" Chrome/"), "{ua}");
+    let chrome = ua
+        .split(" Chrome/")
+        .nth(1)
+        .and_then(|v| v.split(' ').next())
+        .unwrap_or_default()
+        .to_string();
+
+    // The provider package (ADR 0144): before and after the WebView loads,
+    // WebView.getCurrentWebViewPackage names it with WebView2's version,
+    // the user agent's; the package manager knows it as an installed,
+    // enabled system package; a hybrid framework's minimum version check
+    // passes.
+    let before = r.wait_any("package-before ", t);
+    let loaded = r.wait_any("package ", t);
+    assert_eq!(
+        before, loaded,
+        "the update service and the loaded package agree"
+    );
+    let fields: Vec<&str> = loaded.split(' ').collect();
+    assert_eq!(fields.len(), 3, "{loaded}");
+    assert_eq!(fields[0], "org.andruna.webkit", "{loaded}");
+    assert_eq!(fields[1], chrome, "versionName is the user agent's version");
+    let parts: Vec<u64> = chrome.split('.').map(|p| p.parse().unwrap()).collect();
+    assert_eq!(parts.len(), 4, "{chrome}");
+    assert_eq!(
+        fields[2].parse::<u64>().unwrap(),
+        parts[2] * 100_000 + parts[3].min(999) * 100,
+        "the version code follows Chromium's scheme"
+    );
+    assert_eq!(
+        r.wait_any("pm-package ", t),
+        format!("org.andruna.webkit {chrome} system=true installed=true enabled=true")
+    );
+    assert_eq!(
+        r.wait_any("minimum-webview ", t),
+        format!("ok major={}", parts[0])
+    );
 
     // The asset page: started, styled from an asset, its script's console
     // message and interface call (on the JavaBridge thread), its title.

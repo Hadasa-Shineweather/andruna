@@ -13,6 +13,8 @@
 //! 3. Allow, no manual location: Windows' position when Windows has one on
 //!    this PC (marked not mock), else no position.
 //! 4. A location chosen for all apps: the precise point, with no question.
+//!    Then a location chosen for the app while it listens with a ten-minute
+//!    interval reaches the listener at once (ADR 0153).
 //!
 //! Needs what crates/andruna-sysd/tests/audio_app.rs needs; skipped without
 //! it unless `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.
@@ -70,13 +72,17 @@ enum Answer {
 
 /// Starts `activity` (the launcher activity when None), answers its
 /// permission dialog, waits for "done" and stops it; returns the run's
-/// events and the dialog's note on Windows' position.
+/// events and the dialog's note on Windows' position. With `push`, that
+/// location is chosen for the app by hand once its long-interval listener
+/// has its first update.
 fn run(
     sup: &Arc<Supervisor>,
     log_file: &Path,
     activity: Option<&str>,
     answer: Answer,
+    push: Option<&ManualLocation>,
 ) -> (Vec<String>, Option<WindowsLocation>) {
+    let mut pushed = push.is_none();
     let before = events(&std::fs::read_to_string(log_file).unwrap_or_default()).len();
     let (pid, _) = match activity {
         Some(a) => sup.start_activity(PACKAGE, a),
@@ -119,6 +125,10 @@ fn run(
             "the app crashed:\n{log}"
         );
         seen = events(&log).split_off(before);
+        if !pushed && seen.iter().any(|e| e.starts_with("push first ")) {
+            sup.location().set_manual(PACKAGE, push.cloned()).unwrap();
+            pushed = true;
+        }
         if seen.iter().any(|e| e == "done") {
             break;
         }
@@ -251,6 +261,7 @@ fn location_is_asked_for_and_served_through_sysd() {
         &log_file,
         None,
         Answer::Choice(choice::DENY, None, &[FINE, COARSE]),
+        None,
     );
     // The dialog tells what Windows has (a later look may differ in kind
     // of position, not in whether a manual choice is offered).
@@ -291,8 +302,11 @@ fn location_is_asked_for_and_served_through_sysd() {
         &log_file,
         Some("org.andruna.location.CoarseActivity"),
         Answer::Choice(choice::ALLOW_ONCE, Some(haifa.clone()), &[COARSE]),
+        None,
     );
     assert_eq!(find(&seen, "result "), format!("result 9 {COARSE}=granted"));
+    // Without a change the long-interval listener gets nothing more.
+    assert_eq!(find(&seen, "push second "), "push second timeout");
     assert_eq!(
         find(&seen, "permission after "),
         "permission after fine=denied coarse=granted"
@@ -322,6 +336,7 @@ fn location_is_asked_for_and_served_through_sysd() {
         &log_file,
         None,
         Answer::Choice(choice::ALLOW, None, &[FINE, COARSE]),
+        None,
     );
     assert_eq!(
         note.map(WindowsLocation::offers_manual),
@@ -345,7 +360,11 @@ fn location_is_asked_for_and_served_through_sysd() {
     println!("fourth run (a location for all apps):");
     let tlv = ManualLocation::from_degrees(32.0853, 34.7818, 500, "Tel Aviv-Yafo, Israel").unwrap();
     sup.location().set_manual("", Some(tlv.clone())).unwrap();
-    let (seen, note) = run(&sup, &log_file, None, Answer::None);
+    // Then, while a listener with a ten-minute interval waits, a location
+    // chosen for the app alone (ADR 0153).
+    let jerusalem =
+        ManualLocation::from_degrees(31.7683, 35.2137, 800, "Jerusalem, Israel").unwrap();
+    let (seen, note) = run(&sup, &log_file, None, Answer::None, Some(&jerusalem));
     assert_eq!(note, None);
     assert_eq!(
         find(&seen, "permission fine="),
@@ -358,6 +377,18 @@ fn location_is_asked_for_and_served_through_sysd() {
         assert_eq!(num(l, "acc"), 500.0, "{l}");
         assert!(meters_from(l, &tlv) < 0.1, "{l}");
     }
+    // The listener had the all-apps point first, then the app's own at
+    // once, not after its ten-minute interval.
+    let l = find(&seen, "push first ");
+    assert!(meters_from(l, &tlv) < 0.1, "{l}");
+    let l = find(&seen, "push second ");
+    assert!(
+        !l.ends_with("timeout"),
+        "the chosen location did not reach the listener: {l}"
+    );
+    assert_eq!(field(l, "mock"), "true", "{l}");
+    assert!(meters_from(l, &jerusalem) < 0.1, "{l}");
+    sup.location().set_manual(PACKAGE, None).unwrap();
     let log = std::fs::read_to_string(&log_file).unwrap();
     assert!(log.contains("event=location_served package=org.andruna.location access=Coarse"));
     assert!(log.contains("event=location_served package=org.andruna.location access=Fine"));

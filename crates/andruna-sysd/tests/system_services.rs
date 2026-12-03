@@ -2,7 +2,13 @@
 //! an app (`tests/services-app`): each manager is non-null and answers as
 //! a PC without the hardware where that applies (no vibrator, sensors,
 //! cameras or telephony), and with the PC's own state where Andruna has
-//! it (the battery, Windows' dark theme and languages).
+//! it (the battery, Windows' dark theme and languages). The app also makes
+//! system server calls apps make that took the unsupported path before
+//! (its own services bound, component states, orientation, task
+//! description, process state and exit reasons of ADR 0142) and reports
+//! their answers. Last, it opens all files access settings: this test
+//! allows it in sysd's dialog as the manager would, and a new process of
+//! the app sees the answer kept (ADR 0146).
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs; skipped without
 //! it unless `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.
@@ -11,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use andruna_ipc::{DialogBody, choice};
 use andruna_sysd::apps::store::{DatabaseStore, RecordStore};
 use andruna_sysd::binder::{Binder, ServiceManagerConfig};
 use andruna_sysd::input::{InputConfig, InputServices, InputSetup};
@@ -20,6 +27,7 @@ use andruna_sysd::{Activity, Layout, Supervisor};
 mod common;
 
 const PACKAGE: &str = "org.andruna.services";
+const ALL_FILES: &str = "android.permission.MANAGE_EXTERNAL_STORAGE";
 
 fn framework_missing(what: &str) {
     if std::env::var_os("ANDRUNA_REQUIRE_FRAMEWORK").is_some() {
@@ -37,9 +45,10 @@ impl Drop for KillOnDrop {
     }
 }
 
-/// The app's "services: " reports in sysd's log.
-fn reports(log: &Path) -> Vec<String> {
+/// The app's "services: " reports in sysd's log, after byte `from`.
+fn reports(log: &Path, from: usize) -> Vec<String> {
     let text = std::fs::read_to_string(log).unwrap_or_default();
+    let text = text.get(from..).unwrap_or_default();
     let pkg = format!("package={PACKAGE} ");
     text.lines()
         .filter(|l| l.contains("event=app_output") && l.contains(&pkg))
@@ -51,21 +60,23 @@ fn reports(log: &Path) -> Vec<String> {
         .collect()
 }
 
-#[test]
-fn every_service_apps_ask_for_by_name_answers() {
-    let Some((art, _)) = common::guest() else {
-        return;
-    };
+/// Runs the services app to its "done" report and returns its reports,
+/// with andruna_inputd beside servicemanager (when it is built) or without
+/// it, so the system server's own `input` answers (ADR 0154). None when
+/// skipped. sysd's log is one per process, so the runs share the first
+/// run's log and each reads the part written after it started.
+fn run_app(with_inputd: bool) -> Option<Vec<String>> {
+    let (art, _) = common::guest()?;
     let system = std::env::var_os("ANDRUNA_SYSTEM_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| common::repo().join(r"out\guest\x64\system-root"));
     if let Err(e) = andruna_sysd::framework_files(&art) {
         framework_missing(&format!("the framework is not staged: {e}"));
-        return;
+        return None;
     }
     let Some(app) = common::app_exe_quiet() else {
         common::missing("andruna-app.exe");
-        return;
+        return None;
     };
     let sm_cfg = match std::env::var_os("ANDRUNA_SERVICEMANAGER") {
         Some(_) => ServiceManagerConfig::locate(app.parent().unwrap()),
@@ -78,24 +89,29 @@ fn every_service_apps_ask_for_by_name_answers() {
     };
     let Some(sm_cfg) = sm_cfg.filter(|c| c.elf_runner.is_file()) else {
         framework_missing("servicemanager or andruna-elf is not built");
-        return;
+        return None;
     };
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "andruna-sysd-system-services-{}",
-        std::process::id()
+        "andruna-sysd-system-services-{}-{}",
+        std::process::id(),
+        if with_inputd { "inputd" } else { "no-inputd" }
     ));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    let _ = andruna_sysd::log::init(&root, "sysd");
-    let log = root.join("sysd.log");
-    eprintln!("log: {}", log.display());
+    static LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let log = LOG
+        .get_or_init(|| {
+            let _ = andruna_sysd::log::init(&root, "sysd");
+            root.join("sysd.log")
+        })
+        .clone();
+    let from = std::fs::read_to_string(&log).map_or(0, |t| t.len());
+    eprintln!("log: {} (from byte {from})", log.display());
     let layout = Layout::new(root.clone());
-    let Some(config) = common::host_config(&root, &art, true) else {
-        return;
-    };
+    let config = common::host_config(&root, &art, true)?;
     common::stage_graphics(&system, &config.exe);
     let binder = Binder::start(&format!(
-        r"\\.\pipe\Andruna.binder.system-services.{}",
+        r"\\.\pipe\Andruna.binder.system-services.{}.{with_inputd}",
         std::process::id()
     ))
     .unwrap();
@@ -104,15 +120,18 @@ fn every_service_apps_ask_for_by_name_answers() {
             .start_servicemanager(&sm_cfg, &root.join("servicemanager-root"))
             .expect("servicemanager starts"),
     );
-    let _inputd = InputConfig::beside(&sm_cfg).map(|cfg| {
-        InputServices::start(
-            &binder,
-            &cfg,
-            &root.join("inputd-root"),
-            &InputSetup::current(),
-        )
-        .expect("andruna_inputd starts")
-    });
+    let inputd = with_inputd
+        .then(|| InputConfig::beside(&sm_cfg))
+        .flatten()
+        .map(|cfg| {
+            InputServices::start(
+                &binder,
+                &cfg,
+                &root.join("inputd-root"),
+                &InputSetup::current(),
+            )
+            .expect("andruna_inputd starts")
+        });
     let store = Arc::new(andruna_sysd::open_store(&layout, false).unwrap());
     let supervisor = Arc::new(
         Supervisor::with(
@@ -137,19 +156,94 @@ fn every_service_apps_ask_for_by_name_answers() {
     let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\services-app\services.apk");
     store.install(&[apk]).expect("install");
 
-    supervisor.start(PACKAGE).expect("start");
+    let (pid, _) = supervisor.start(PACKAGE).expect("start");
     let end = Instant::now() + Duration::from_secs(180);
+    let me = std::process::id();
+    let mut dialogs = 0;
     let r = loop {
-        let r = reports(&log);
+        // The all files access dialog, answered as the manager would.
+        let (_, claimed) = supervisor.dialogs().wait(me, Duration::from_millis(50));
+        if let Some(c) = claimed {
+            assert_eq!(c.package, PACKAGE);
+            let DialogBody::Permission(p) = &c.body else {
+                panic!("not a permission dialog: {:?}", c.body);
+            };
+            assert_eq!(p.group, ALL_FILES);
+            assert_eq!(p.permissions, vec![ALL_FILES.to_string()]);
+            assert!(!p.one_time);
+            supervisor.dialogs().shown(me, c.id).unwrap();
+            supervisor
+                .dialogs()
+                .finish(me, c.id, choice::ALLOW)
+                .unwrap();
+            dialogs += 1;
+        }
+        let r = reports(&log, from);
         if r.iter().any(|l| l == "done") {
             break r;
         }
         assert!(Instant::now() < end, "the app did not finish: {r:?}");
-        std::thread::sleep(Duration::from_millis(50));
     };
+    assert_eq!(dialogs, 1, "one all files access dialog");
     for l in &r {
         println!("  {l}");
     }
+    // The answer is kept with the package and announced to a new process.
+    let rec = store.get(PACKAGE).expect("installed");
+    assert_eq!(
+        rec.runtime.allowed_ops,
+        vec!["android:manage_external_storage".to_string()]
+    );
+    assert!(!rec.runtime.granted.iter().any(|p| p == ALL_FILES));
+    supervisor.stop(PACKAGE).expect("stop");
+    assert!(
+        supervisor
+            .wait_exit(PACKAGE, pid, Duration::from_secs(30))
+            .is_some(),
+        "the app did not end"
+    );
+    supervisor
+        .start_activity(PACKAGE, "org.andruna.services.AllFilesCheckActivity")
+        .expect("start the check activity");
+    let end = Instant::now() + Duration::from_secs(120);
+    let checked = loop {
+        let r = reports(&log, from);
+        if r.iter().any(|l| l == "check_done") {
+            break r;
+        }
+        assert!(Instant::now() < end, "the check did not finish: {r:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    // MODE_ALLOWED.
+    assert!(
+        checked
+            .iter()
+            .any(|l| l == "all_files_check mode=0 manager=true"),
+        "{checked:?}"
+    );
+    supervisor.shutdown();
+    drop(inputd);
+    drop(sm);
+    Some(r)
+}
+
+#[test]
+fn every_service_apps_ask_for_by_name_answers() {
+    let Some(r) = run_app(true) else {
+        return;
+    };
+    with_inputd(&r);
+    // Without andruna_inputd the system server's own `input` answers, as
+    // Android always has one: no devices, the default velocity tracker
+    // strategy, and `VelocityTracker.obtain()` does not throw (ADR 0154).
+    // One test, as the runs share sysd's log.
+    let r = run_app(false).expect("the second run is not skipped");
+    for want in ["input devices=false", "velocity_tracker moving_right=true"] {
+        assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
+    }
+}
+
+fn with_inputd(r: &[String]) {
     let line = |name: &str| -> &str {
         r.iter()
             .find(|l| l.starts_with(&format!("{name} ")))
@@ -176,8 +270,64 @@ fn every_service_apps_ask_for_by_name_answers() {
         // The default route only.
         "media_router routes=1",
         "role home_available=false browser_held=false",
-        "storage volumes=1 primary=removed",
+        // The primary volume, in the app's own data (ADR 0146).
+        "storage volumes=1 primary=mounted",
         "usagestats stats=0 inactive=false",
+        // telephony.registry (ADR 0147): registrations accepted, and with
+        // no modem no listener is called, not even with an initial state.
+        "telephony_callback registered=true calls=0 legacy=0",
+        // Precise phone state needs READ_PRECISE_PHONE_STATE.
+        "telephony_precise threw java.lang.SecurityException",
+        // No isub service: no subscriptions, nothing throws. Android
+        // builds no CarrierConfigManager or ImsManager without the
+        // telephony subscription and IMS features.
+        "isub active=0 count=0 default_data=-1 changed=0",
+        "carrier_config null",
+        "telephony_ims null",
+        // org.apache.http.legacy declared not required: on the class path.
+        "apache_http loaded host=http://example.org:80 files=1",
+    ] {
+        assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
+    }
+    // The system server calls apps make that used to take the unsupported
+    // path (java/services, ADR 0142).
+    for want in [
+        // IMPORTANCE_FOREGROUND while its activity is resumed.
+        "memory importance=100 own=true",
+        // A fresh install: no process of the package ended yet.
+        "exit_reasons count=0",
+        // SCREEN_ORIENTATION_UNSPECIFIED, then LANDSCAPE as asked.
+        "orientation before=-1 set=0 after=-1",
+        "task_description ok",
+        // Two connections (two intents, each bound and unbound once) share
+        // one instance; the first unbind keeps it, the last destroys it.
+        "bind bound=true/true connected=true same=true created=1 alive_after_one=true unbinds=2 destroyed=true",
+        // The manifest-disabled activity is found only while enabled; a
+        // disabled service is not bound; an unknown class is refused.
+        "component extra=0/1/0 state=0/1 disabled_service_bind=false unknown=IllegalArgumentException",
+        "providers count=1",
+        // A location permission comes first, as on Android.
+        "location_extra threw java.lang.SecurityException",
+        // The app makes its external files directory itself, in its own
+        // data (the system server's mkdirs is reached only when the app
+        // cannot make it).
+        "external_files dir",
+        // Shared storage is mounted with Android's standard directories,
+        // in the app's own data (ADR 0146).
+        "shared_storage state=mounted download=true wrote=true",
+        // The app requests MANAGE_EXTERNAL_STORAGE, a signature permission
+        // it does not hold; the app op is MODE_DEFAULT until the user
+        // allows it: no access (ADR 0146).
+        "all_files mode=3 manager=false permission=-1",
+        // Allowed in the dialog: the settings page sets no result, and the
+        // app op is MODE_ALLOWED when the result arrives and on resume.
+        "all_files_result code=0 data=false manager=true",
+        "all_files_resumed manager=true",
+        "network_callback ok",
+        "rectangle ok=true",
+        "dex_load ok=true",
+        // The default strategy from the input service (ADR 0154).
+        "velocity_tracker moving_right=true",
     ] {
         assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
     }
@@ -197,8 +347,4 @@ fn every_service_apps_ask_for_by_name_answers() {
         battery.contains("present=true") || battery.contains("level=100 scale=100 present=false"),
         "{battery}"
     );
-
-    supervisor.shutdown();
-    drop(_inputd);
-    drop(sm);
 }

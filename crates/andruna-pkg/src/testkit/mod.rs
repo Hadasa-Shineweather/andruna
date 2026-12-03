@@ -6,5 +6,6 @@
 pub mod apk;
 pub mod arscw;
 pub mod axmlw;
+pub mod protow;
 pub mod sign;
 pub mod zipw;

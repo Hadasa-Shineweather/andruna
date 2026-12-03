@@ -84,6 +84,15 @@ fn bad<T>(m: impl Into<String>) -> Result<T> {
     err(Code::InvalidArchive, m)
 }
 
+/// The words of the error for an encrypted entry ([`is_encryption_error`]).
+const ENCRYPTED: &str = "is encrypted";
+
+/// True when `e` is [`Archive::parse`] refusing an encrypted entry (a
+/// bundle tells the user so instead of calling the file damaged).
+pub fn is_encryption_error(e: &crate::Error) -> bool {
+    e.code == Code::InvalidArchive && e.message.ends_with(ENCRYPTED)
+}
+
 /// Checks that an entry name is a safe relative path.
 pub fn is_safe_name(name: &str) -> bool {
     !name.is_empty()
@@ -171,7 +180,7 @@ impl<'a> Archive<'a> {
                 return bad(format!("entry {i} has an empty name or a name with NUL"));
             }
             if flags & 1 != 0 {
-                return bad(format!("entry `{name}` is encrypted"));
+                return bad(format!("entry `{name}` {ENCRYPTED}"));
             }
             if method != STORED && method != DEFLATED {
                 return bad(format!("entry `{name}` uses compression method {method}"));
@@ -308,6 +317,59 @@ impl<'a> Archive<'a> {
         self.read_limited(e, 1 << 30)
     }
 
+    /// Writes the entry's uncompressed contents to `out` in pieces (an
+    /// entry of a bundle may be larger than the memory to spare), checking
+    /// size and CRC-32; returns the size.
+    pub fn extract_to(&self, e: &Entry, out: &mut dyn std::io::Write) -> Result<u64> {
+        use miniz_oxide::inflate::stream::{InflateState, inflate};
+        use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
+        let io = |x: std::io::Error| crate::Error::new(Code::Io, format!("`{}`: {x}", e.name));
+        let raw = self.raw(e);
+        let mut crc = crc32fast::Hasher::new();
+        let mut written = 0u64;
+        if e.method == STORED {
+            for chunk in raw.chunks(1 << 20) {
+                crc.update(chunk);
+                out.write_all(chunk).map_err(io)?;
+            }
+            written = raw.len() as u64;
+        } else {
+            let mut state = InflateState::new_boxed(DataFormat::Raw);
+            let mut buf = vec![0u8; 1 << 20];
+            let mut input = raw;
+            loop {
+                let r = inflate(&mut state, input, &mut buf, MZFlush::None);
+                input = &input[r.bytes_consumed..];
+                let chunk = &buf[..r.bytes_written];
+                written += chunk.len() as u64;
+                if written > e.size {
+                    return bad(format!("entry `{}` inflates past its size", e.name));
+                }
+                crc.update(chunk);
+                out.write_all(chunk).map_err(io)?;
+                match r.status {
+                    Ok(MZStatus::StreamEnd) => break,
+                    Ok(_) if r.bytes_consumed == 0 && r.bytes_written == 0 => {
+                        return bad(format!("entry `{}` ends early", e.name));
+                    }
+                    Ok(_) => {}
+                    Err(MZError::Buf) if input.is_empty() && r.bytes_written == 0 => {
+                        return bad(format!("entry `{}` ends early", e.name));
+                    }
+                    Err(MZError::Buf) => {}
+                    Err(_) => return bad(format!("entry `{}` does not inflate", e.name)),
+                }
+            }
+        }
+        if written != e.size {
+            return bad(format!("entry `{}` has the wrong size", e.name));
+        }
+        if crc.finalize() != e.crc32 {
+            return bad(format!("entry `{}` fails its CRC-32 check", e.name));
+        }
+        Ok(written)
+    }
+
     /// Reads an entry by name; `Ok(None)` when it does not exist.
     pub fn read_name(&self, name: &str) -> Result<Option<Cow<'a, [u8]>>> {
         match self.find(name) {
@@ -347,6 +409,30 @@ mod tests {
         assert_eq!(so.data_offset % 4096, 0);
         assert_eq!(a.find("AndroidManifest.xml").unwrap().data_offset % 4, 0);
         assert!(a.read_name("missing").unwrap().is_none());
+    }
+
+    #[test]
+    fn extracts_in_pieces() {
+        // Larger than the 1 MiB piece, not repetitive enough to fit one.
+        let big: Vec<u8> = (0..3_000_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let mut w = ZipWriter::new();
+        w.add(ZipEntry::deflated("big.obb", big.clone()));
+        w.add(ZipEntry::stored("stored.bin", big[..1000].to_vec()));
+        let data = w.finish();
+        let a = Archive::parse(&data).unwrap();
+        let mut out = Vec::new();
+        a.extract_to(a.find("big.obb").unwrap(), &mut out).unwrap();
+        assert!(out == big);
+        out.clear();
+        a.extract_to(a.find("stored.bin").unwrap(), &mut out)
+            .unwrap();
+        assert_eq!(out, &big[..1000]);
+        // A flipped byte in the compressed data fails the check.
+        let e = a.find("big.obb").unwrap().clone();
+        let mut bad = data.clone();
+        bad[e.data_offset as usize + 1000] ^= 0x55;
+        let a = Archive::parse(&bad).unwrap();
+        assert!(a.extract_to(&e, &mut Vec::new()).is_err());
     }
 
     #[test]

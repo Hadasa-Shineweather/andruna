@@ -321,6 +321,10 @@ pub struct WindowMetrics {
     pub dpi: u32,
     /// The caption height in physical pixels.
     pub caption_px: i32,
+    /// The height of the window's bottom bar in physical pixels (ADR
+    /// 0145), 0 without one. The bar is outside the Android window: the
+    /// app's window is the client area above it.
+    pub bottom_bar_px: i32,
 }
 
 /// `android.app.WindowConfiguration`, the fields a freeform window has.
@@ -565,8 +569,23 @@ pub fn compute(
     traits: &DeviceTraits,
 ) -> WindowLayout {
     let density = density_dpi(m.dpi);
+    let caption = m.caption_px.clamp(0, m.client.height().max(0));
+    // The bottom bar is not part of the Android window (ADR 0145): the
+    // app's window is the client area above it.
+    let bar = m
+        .bottom_bar_px
+        .clamp(0, (m.client.height() - caption).max(0));
+    let m = &WindowMetrics {
+        client: Rect::new(
+            m.client.left,
+            m.client.top,
+            m.client.right,
+            m.client.bottom - bar,
+        ),
+        bottom_bar_px: 0,
+        ..*m
+    };
     let client_size = m.client.size();
-    let caption = m.caption_px.clamp(0, client_size.height.max(0));
 
     let (bounds, content, caption_insets, scale, letterboxed, size_dp) =
         match (spec.resizeable, fixed_dp) {
@@ -796,6 +815,7 @@ mod tests {
             display: Rect::new(0, 0, 2560, 1600),
             dpi,
             caption_px: dip_to_px(CAPTION_HEIGHT_DIP, dpi),
+            bottom_bar_px: 0,
         }
     }
 
@@ -879,6 +899,50 @@ mod tests {
                 assert_eq!(c.window.app_bounds.top, c.window.bounds.top + want.5);
             }
         }
+    }
+
+    #[test]
+    fn the_bottom_bar_is_outside_the_app_window() {
+        // 800x600 at 150%: the caption is 48 px, a 48 px bottom bar.
+        let t = DeviceTraits::default();
+        let spec = ActivitySpec::default();
+        let plain = compute(&metrics(800, 600, 144), &spec, None, &t);
+        let mut m = metrics(800, 600, 144);
+        m.bottom_bar_px = 48;
+        let l = compute(&m, &spec, None, &t);
+        // The app's window ends above the bar; the caption inset is kept.
+        assert_eq!(
+            l.config.window.bounds,
+            Rect::from_size(100, 50, Size::new(800, 552))
+        );
+        assert_eq!(l.content, Rect::new(0, 0, 800, 552));
+        assert_eq!(l.caption_insets, Insets::top(48));
+        assert_eq!(l.config.screen_height_dp, 368);
+        assert_eq!(l.config.screen_width_dp, plain.config.screen_width_dp);
+        // Turning the bar on is a configuration change of the window size.
+        assert_eq!(
+            diff(&plain.config, &l.config),
+            CONFIG_SCREEN_SIZE | CONFIG_SMALLEST_SCREEN_SIZE | CONFIG_WINDOW_CONFIGURATION
+        );
+        // Legacy apps get the height without the caption and the bar.
+        let legacy = ActivitySpec {
+            target_sdk: 30,
+            ..Default::default()
+        };
+        let l = compute(&m, &legacy, None, &t);
+        assert_eq!(l.config.screen_height_dp, (552 - 48) * 2 / 3);
+        // Letterboxed content stays above the bar.
+        let fixed = ActivitySpec {
+            resizeable: false,
+            ..Default::default()
+        };
+        let l = compute(&m, &fixed, Some(Size::new(300, 300)), &t);
+        assert!(l.content.bottom <= 552, "{:?}", l.content);
+        // A bar taller than the window leaves an empty app window, never a
+        // negative one.
+        m.bottom_bar_px = 5000;
+        let l = compute(&m, &spec, None, &t);
+        assert_eq!(l.content.height(), 48);
     }
 
     #[test]

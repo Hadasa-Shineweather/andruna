@@ -27,6 +27,10 @@ pub enum Act {
     /// (a black square and bar on white), as the manager does when the
     /// user picks a file.
     PickImage,
+    /// Answers the app's permission dialog with "Allow", as the user does
+    /// in the manager; the group must be the one given (for all files
+    /// access, the permission itself, ADR 0146).
+    AllowPermission(&'static str),
     /// A key: Windows virtual-key code and scan code.
     Key(u16, u16),
     /// Ctrl together with a key (virtual-key code, scan code).
@@ -367,6 +371,9 @@ pub fn script(package: &str) -> Option<(&'static str, &'static [Act])> {
         "com.rama.teyin" => (
             "open a folder",
             &[
+                // Teyin opens all files access settings at its first
+                // start; the user allows it in sysd's dialog (ADR 0146).
+                AllowPermission("android.permission.MANAGE_EXTERNAL_STORAGE"),
                 // Shared storage holds the standard folders.
                 Expect(Text("Download"), 5000),
                 Tap(Text("Download")),

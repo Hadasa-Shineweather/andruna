@@ -76,6 +76,18 @@ fn native_abis(apk: &Archive<'_>) -> Vec<String> {
 }
 
 /// Parses and verifies one APK held in memory.
+/// The manifest of the APK at `path`, without the other checks of
+/// [`parse_file`] (for an APK already installed).
+pub fn manifest_of(path: &Path) -> Result<manifest::Manifest> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| Error::new(Code::Io, format!("{}: {e}", path.display())))?;
+    let apk = Archive::parse(&bytes)?;
+    let entry = apk
+        .find("AndroidManifest.xml")
+        .ok_or_else(|| Error::new(Code::InvalidManifest, "the APK has no AndroidManifest.xml"))?;
+    manifest::parse(&apk.read_limited(entry, MAX_META)?)
+}
+
 pub fn parse_bytes(path: &Path, bytes: &[u8]) -> Result<ParsedApk> {
     let ctx = |e: Error| {
         e.context(
@@ -172,9 +184,13 @@ impl ApkSet {
     }
 }
 
-/// The ABI a config split is for (`config.arm64_v8a` -> `arm64-v8a`).
-fn split_abi(name: &str) -> Option<String> {
-    let rest = name.strip_prefix("config.")?;
+/// The ABI a config split is for (`config.arm64_v8a` -> `arm64-v8a`; a
+/// feature module's `feature.config.x86_64` -> `x86_64`).
+pub fn split_abi(name: &str) -> Option<String> {
+    let rest = match name.strip_prefix("config.") {
+        Some(r) => r,
+        None => name.rsplit_once(".config.")?.1,
+    };
     let abi = rest.replace('_', "-");
     let known = [
         "arm64-v8a",
@@ -191,31 +207,34 @@ fn split_abi(name: &str) -> Option<String> {
         .then(|| abi.replace("x86-64", "x86_64"))
 }
 
-/// The density of a config split (`config.xxhdpi` -> 480).
-fn split_density(name: &str) -> Option<u32> {
-    Some(match name.strip_prefix("config.")? {
-        "ldpi" => 120,
-        "mdpi" => 160,
-        "tvdpi" => 213,
-        "hdpi" => 240,
-        "xhdpi" => 320,
-        "xxhdpi" => 480,
-        "xxxhdpi" => 640,
-        _ => return None,
-    })
-}
-
-/// Target density for split selection: xxhdpi, which suits PC displays at
-/// 200% to 300% scaling and downsamples cleanly at 100%.
-pub const SPLIT_DENSITY: u32 = 480;
-
-/// Checks that `apks` form one package, drops config splits for other
-/// ABIs and densities, and selects the ABI.
+/// Checks that `apks` form one package (the way Android's installer
+/// checks the APKs of one session), drops config splits for other ABIs,
+/// and selects the ABI.
+///
+/// Density and language splits are all kept (ADR 0149): a window moves
+/// between monitors of different densities, and the user or the app
+/// changes the language, without a reinstall; Android picks among the
+/// installed splits' resources at run time.
 pub fn assemble(apks: Vec<ParsedApk>, supported: &[String]) -> Result<ApkSet> {
+    let packages: BTreeSet<&str> = apks.iter().map(|a| a.manifest.package.as_str()).collect();
+    if packages.len() > 1 {
+        return Err(Error::new(
+            Code::MixedPackages,
+            format!(
+                "the files are parts of different apps: {}",
+                packages.into_iter().collect::<Vec<_>>().join(", ")
+            ),
+        ));
+    }
     let mut bases = apks.iter().filter(|a| a.manifest.split.is_none());
     let base = bases
         .next()
-        .ok_or_else(|| Error::new(Code::InvalidSplits, "the set has no base APK"))?
+        .ok_or_else(|| {
+            Error::new(
+                Code::MissingBase,
+                "the files are splits only; the app's base APK is missing",
+            )
+        })?
         .clone();
     if bases.next().is_some() {
         return Err(Error::new(
@@ -226,25 +245,19 @@ pub fn assemble(apks: Vec<ParsedApk>, supported: &[String]) -> Result<ApkSet> {
     let mut splits: Vec<ParsedApk> = Vec::new();
     for a in apks.into_iter().filter(|a| a.manifest.split.is_some()) {
         let name = a.manifest.split.clone().unwrap_or_default();
-        if a.manifest.package != base.manifest.package {
+        if a.signing.signers != base.signing.signers {
             return Err(Error::new(
-                Code::InvalidSplits,
-                format!(
-                    "split `{name}` is for package {}, not {}",
-                    a.manifest.package, base.manifest.package
-                ),
+                Code::MixedSigners,
+                format!("split `{name}` is signed by another key than the base APK"),
             ));
         }
         if a.manifest.version_code != base.manifest.version_code {
             return Err(Error::new(
                 Code::InvalidSplits,
-                format!("split `{name}` has another version code"),
-            ));
-        }
-        if a.signing.signers != base.signing.signers {
-            return Err(Error::new(
-                Code::InvalidSplits,
-                format!("split `{name}` is signed by another key"),
+                format!(
+                    "split `{name}` has version code {}, the base APK {}",
+                    a.manifest.version_code, base.manifest.version_code
+                ),
             ));
         }
         if splits.iter().any(|s| s.manifest.split == a.manifest.split) {
@@ -290,26 +303,10 @@ pub fn assemble(apks: Vec<ParsedApk>, supported: &[String]) -> Result<ApkSet> {
             }
         }
     };
-    // Keep the selected ABI's split and one density split.
-    let best_density = splits
-        .iter()
-        .filter_map(|s| s.manifest.split.as_deref().and_then(split_density))
-        .min_by_key(|&d| {
-            if d >= SPLIT_DENSITY {
-                d - SPLIT_DENSITY
-            } else {
-                10_000 + SPLIT_DENSITY - d
-            }
-        });
-    splits.retain(|s| {
-        let name = s.manifest.split.as_deref().unwrap_or("");
-        if let Some(a) = split_abi(name) {
-            return Some(a) == abi;
-        }
-        if let Some(d) = split_density(name) {
-            return Some(d) == best_density;
-        }
-        true
+    // Keep the selected ABI's splits (of the base and of feature modules).
+    splits.retain(|s| match s.manifest.split.as_deref().and_then(split_abi) {
+        Some(a) => Some(a) == abi,
+        None => true,
     });
     splits.sort_by(|a, b| a.manifest.split.cmp(&b.manifest.split));
     Ok(ApkSet { base, splits, abi })

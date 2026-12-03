@@ -31,11 +31,15 @@
 //! uid, mounts and properties of `Attach`. Without the framework in the ART
 //! root the framework entries are refused with what is missing.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
+use std::net::SocketAddr;
 use std::os::windows::io::{FromRawHandle, OwnedHandle, RawHandle};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, mpsc};
+use std::time::Duration;
 
 use andruna_ipc::host::{self, Attach, Entry, FromHost, ToHost};
 
@@ -63,6 +67,79 @@ fn send(m: &FromHost) {
         // sysd is gone; the job object ends this process soon.
         *g = None;
     }
+}
+
+/// The loopback endpoints outside the container this app may reach
+/// through sysd (ADR 0148), as sysd last sent them.
+static LOCAL_PROXIES: Mutex<Vec<SocketAddr>> = Mutex::new(Vec::new());
+
+/// A connection asked of sysd and not answered yet.
+type Waiter = mpsc::Sender<Result<Vec<u8>, i32>>;
+
+/// Connections asked of sysd and not answered yet, by id.
+static PENDING: Mutex<Option<HashMap<u32, Waiter>>> = Mutex::new(None);
+static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+
+/// How long a connection through sysd may take.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Linux `ETIMEDOUT`.
+const ETIMEDOUT: i32 = 110;
+
+fn set_local_proxies(list: &[String]) {
+    let v: Vec<SocketAddr> = list.iter().filter_map(|s| s.parse().ok()).collect();
+    *LOCAL_PROXIES.lock().unwrap_or_else(|e| e.into_inner()) = v;
+}
+
+/// Whether `target` is one of the local proxies (an IPv4-mapped IPv6
+/// address matches its IPv4 form).
+fn is_local_proxy(list: &[SocketAddr], target: &SocketAddr) -> bool {
+    list.iter()
+        .any(|p| p.port() == target.port() && p.ip().to_canonical() == target.ip().to_canonical())
+}
+
+/// lx's loopback connector: a connection to a local proxy is made by sysd.
+fn connect_through_sysd(family: i32, target: SocketAddr) -> Option<Result<Vec<u8>, i32>> {
+    let listed = is_local_proxy(
+        &LOCAL_PROXIES.lock().unwrap_or_else(|e| e.into_inner()),
+        &target,
+    );
+    if !listed {
+        return None;
+    }
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = mpsc::channel();
+    PENDING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(id, tx);
+    send(&FromHost::Connect {
+        id,
+        family,
+        target: target.to_string(),
+    });
+    let r = rx.recv_timeout(CONNECT_TIMEOUT).unwrap_or(Err(ETIMEDOUT));
+    if let Some(m) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        m.remove(&id);
+    }
+    Some(r)
+}
+
+fn on_connected(id: u32, result: Result<Vec<u8>, i32>) {
+    let tx = PENDING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+        .and_then(|m| m.remove(&id));
+    if let Some(tx) = tx {
+        let _ = tx.send(result);
+    }
+}
+
+/// Lets guest code reach the local proxies sysd names (ADR 0148).
+fn enable_local_proxies(a: &Attach) {
+    set_local_proxies(&a.local_proxies);
+    andruna_lx::inet::set_loopback_connector(Box::new(connect_through_sysd));
 }
 
 fn on_exit(code: i32) {
@@ -297,6 +374,12 @@ pub fn run() -> i32 {
     let attach = match host::recv_to_host(&mut from_sysd) {
         Ok(Some(ToHost::Attach(a))) => *a,
         Ok(Some(ToHost::Stop)) | Ok(None) => return 0,
+        Ok(Some(_)) => {
+            send(&FromHost::Refused {
+                message: "the first message is not the assignment".into(),
+            });
+            return EXIT_REFUSED;
+        }
         Err(e) => {
             send(&FromHost::Refused {
                 message: format!("cannot read the assignment: {e}"),
@@ -321,6 +404,7 @@ fn start(a: &Attach, from_sysd: File) -> Result<std::convert::Infallible, String
     // Binder calling uid that sysd registered.
     andruna_lx::process::set_ids(a.uid, a.uid);
     andruna_lx::properties::define(&properties(&a.properties)?);
+    enable_local_proxies(a);
     if let Some(b) = a.binder {
         // SAFETY: the host has not started any thread yet (the channel
         // thread starts later), so nothing reads the environment
@@ -396,6 +480,8 @@ fn run_attached(p: crate::Plan, mut from_sysd: File) -> Result<std::convert::Inf
                         andruna_linker::process::exit_process(0);
                     }
                     Ok(Some(ToHost::Attach(_))) => continue,
+                    Ok(Some(ToHost::LocalProxies(v))) => set_local_proxies(&v),
+                    Ok(Some(ToHost::Connected { id, result })) => on_connected(id, result),
                     // sysd closed the channel: it ends the process through
                     // the job when it needs to.
                     Ok(None) | Err(_) => break,
@@ -431,6 +517,20 @@ mod tests {
             system_root: String::new(),
             mounts: vec![],
             properties: vec!["servicemanager.ready=true".into()],
+            local_proxies: vec![],
+        }
+    }
+
+    #[test]
+    fn local_proxies_match_mapped_addresses() {
+        let list: Vec<SocketAddr> = vec!["127.0.0.1:8888".parse().unwrap()];
+        for (t, want) in [
+            ("127.0.0.1:8888", true),
+            ("[::ffff:127.0.0.1]:8888", true),
+            ("127.0.0.1:8889", false),
+            ("[::1]:8888", false),
+        ] {
+            assert_eq!(is_local_proxy(&list, &t.parse().unwrap()), want, "{t}");
         }
     }
 

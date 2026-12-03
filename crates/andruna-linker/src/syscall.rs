@@ -97,7 +97,7 @@ pub unsafe fn dispatch(n: i64, a: [i64; 6]) -> i64 {
     let r = unsafe { dispatch_inner(n, a) };
     // SAFETY: the arguments the call was made with (contract).
     unsafe { crate::profile::syscall(n, &a, t0) };
-    if trace() {
+    if traced(n) {
         crate::debug::report(format_args!(
             "syscall {n}({:#x}, {:#x}, {:#x}, {:#x}) = {r}",
             a[0], a[1], a[2], a[3]
@@ -106,10 +106,36 @@ pub unsafe fn dispatch(n: i64, a: [i64; 6]) -> i64 {
     r
 }
 
-/// `ANDRUNA_STRACE`: report every guest system call on standard error.
-fn trace() -> bool {
-    static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *T.get_or_init(|| std::env::var_os("ANDRUNA_STRACE").is_some())
+/// `ANDRUNA_STRACE`: report guest system calls on standard error; with
+/// `ANDRUNA_STRACE_ONLY` (comma-separated numbers, such as `62,234`) only
+/// those calls, which keeps a busy app at speed.
+fn traced(n: i64) -> bool {
+    static T: std::sync::OnceLock<Option<Vec<i64>>> = std::sync::OnceLock::new();
+    let t = T.get_or_init(|| {
+        std::env::var_os("ANDRUNA_STRACE")?;
+        Some(strace_only(
+            std::env::var("ANDRUNA_STRACE_ONLY").ok().as_deref(),
+        ))
+    });
+    match t {
+        None => false,
+        Some(only) => only.is_empty() || only.contains(&n),
+    }
+}
+
+/// The numbers of `ANDRUNA_STRACE_ONLY`; empty: every call.
+fn strace_only(v: Option<&str>) -> Vec<i64> {
+    v.unwrap_or("")
+        .split(',')
+        .filter_map(|p| p.trim().parse().ok())
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn strace_only_reads_numbers() {
+    assert_eq!(strace_only(None), Vec::<i64>::new());
+    assert_eq!(strace_only(Some("62, 234")), vec![62, 234]);
 }
 
 /// # Safety

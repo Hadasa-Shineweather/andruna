@@ -1110,6 +1110,53 @@ pub(crate) mod tests {
         );
     }
 
+    /// Windows I/O does not fault in reserved pages: reads into and writes
+    /// from lazily committed memory (ADR 0143) work as on Linux.
+    #[test]
+    fn io_on_lazily_committed_memory() {
+        use crate::linux::mman::*;
+        crate::signal::install_handler();
+        let d = test_dir("lazy-io");
+        let f = format!("{d}/data");
+        let fd = open(&f, O_CREAT | O_RDWR).unwrap();
+        let data: Vec<u8> = (0..(3 << 20) / 2).map(|i| (i % 253) as u8).collect();
+        write_all(fd, &data);
+        let len = 4 << 20;
+        let a = crate::mem::mmap(
+            0,
+            len,
+            PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS,
+            -1,
+            0,
+        )
+        .unwrap();
+        assert!(crate::mem::lazy::is_lazy(a));
+        // A read into untouched lazy memory, not block-aligned.
+        let at = a + (1 << 20) + 100;
+        // SAFETY: an lx read-write mapping of `len` bytes nothing else uses.
+        let buf = unsafe { UserBuf::new(at as *mut u8, data.len()) };
+        assert_eq!(pread(fd, buf, 0), Ok(data.len()));
+        // SAFETY: as above; the read filled it.
+        let got = unsafe { core::slice::from_raw_parts(at as *const u8, data.len()) };
+        assert!(got == &data[..]);
+        // A write from untouched lazy memory writes zeros.
+        let z = a + len - (256 << 10);
+        // SAFETY: as above.
+        let buf = unsafe { UserBuf::new(z as *mut u8, 200 << 10) };
+        assert_eq!(pwrite(fd, buf, 0), Ok(200 << 10));
+        let mut back = vec![1u8; 200 << 10];
+        pread(fd, UserBuf::from_mut(&mut back), 0).unwrap();
+        assert!(back.iter().all(|&b| b == 0));
+        // PROT_NONE lazy memory stays inaccessible to I/O.
+        crate::mem::mprotect(a, 1 << 20, PROT_NONE).unwrap();
+        // SAFETY: as above.
+        let buf = unsafe { UserBuf::new(a as *mut u8, 4096) };
+        assert_eq!(pread(fd, buf, 0), Err(Errno::EFAULT));
+        crate::mem::munmap(a, len).unwrap();
+        crate::fs::close(fd).unwrap();
+    }
+
     #[test]
     fn file_mappings() {
         use crate::linux::mman::*;

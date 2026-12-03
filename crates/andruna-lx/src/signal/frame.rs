@@ -36,6 +36,7 @@ use windows::Win32::System::Memory::{
 
 use super::{action, current, reset_action};
 use crate::linux::signal::*;
+use crate::mem::lazy::{Access, Touch};
 
 /// The exception code lx raises to run a handler for a queued signal
 /// ("customer" bit set, so it never collides with a Windows status).
@@ -172,12 +173,48 @@ unsafe extern "system" fn veh(ep: *mut EXCEPTION_POINTERS) -> i32 {
 /// `ep` is the exception information Windows passed to a vectored
 /// exception handler, and the call is made from that handler.
 pub unsafe fn handle_exception(ep: *mut EXCEPTION_POINTERS) -> bool {
+    // A first touch of lazy memory comes first, also while a frame is
+    // being written (the frame may be on such memory).
+    // SAFETY: forwarded from this function's contract.
+    let touch = unsafe { first_touch(ep) };
+    if touch == Touch::Ready {
+        return true;
+    }
     if IN_FRAME.with(Cell::get) {
         return false;
     }
+    let no_commit = touch == Touch::Failed;
     // SAFETY: forwarded from this function's contract. Panics never leave
     // the handler.
-    catch_unwind(AssertUnwindSafe(|| unsafe { handle(ep) })).unwrap_or(false)
+    catch_unwind(AssertUnwindSafe(|| unsafe { handle(ep, no_commit) })).unwrap_or(false)
+}
+
+/// Commits lazy memory on its first touch ([`crate::mem::lazy`]). Returns
+/// true when the faulting access can be retried. A host whose first
+/// vectored handler gives exceptions to other code before
+/// [`handle_exception`] (a translator probing guest memory) calls it
+/// first; [`handle_exception`] calls it too.
+///
+/// # Safety
+///
+/// As for [`handle_exception`].
+pub unsafe fn commit_on_access(ep: *mut EXCEPTION_POINTERS) -> bool {
+    // SAFETY: forwarded from this function's contract.
+    unsafe { first_touch(ep) == Touch::Ready }
+}
+
+/// # Safety
+///
+/// As for [`handle_exception`].
+unsafe fn first_touch(ep: *mut EXCEPTION_POINTERS) -> Touch {
+    // SAFETY: the system passes valid records for the handler's duration.
+    let rec = unsafe { &*(*ep).ExceptionRecord };
+    if rec.ExceptionCode.0 as u32 != STATUS_ACCESS_VIOLATION || rec.NumberParameters < 2 {
+        return Touch::NotLazy;
+    }
+    let access = Access::from_exception(rec.ExceptionInformation[0]);
+    let addr = rec.ExceptionInformation[1];
+    catch_unwind(|| crate::mem::lazy::fault(addr, access)).unwrap_or(Touch::NotLazy)
 }
 
 /// What a Windows exception means as a signal.
@@ -189,10 +226,13 @@ struct Fault {
     mem: Option<(bool, bool)>,
 }
 
+/// `no_commit`: the fault is a first touch of lazy memory Windows could
+/// not commit.
+///
 /// # Safety
 ///
 /// As for [`handle_exception`].
-unsafe fn handle(ep: *mut EXCEPTION_POINTERS) -> bool {
+unsafe fn handle(ep: *mut EXCEPTION_POINTERS, no_commit: bool) -> bool {
     // SAFETY: the system passes valid records for the handler's duration.
     let (rec, ctx) = unsafe { (&*(*ep).ExceptionRecord, &mut *(*ep).ContextRecord) };
     let code = rec.ExceptionCode.0 as u32;
@@ -224,24 +264,34 @@ unsafe fn handle(ep: *mut EXCEPTION_POINTERS) -> bool {
             if code == STATUS_ACCESS_VIOLATION && retry(addr, write) {
                 return true;
             }
-            match crate::mem::fault_kind(addr as usize) {
-                // A page of a file mapping past the end of the file.
-                Some(crate::mem::FaultKind::PastEof) => Fault {
+            if no_commit {
+                // Linux raises SIGBUS for a fault it cannot back with memory.
+                Fault {
                     sig: SIGBUS,
                     code: BUS_ADRERR,
                     addr,
                     mem: None,
-                },
-                kind => {
-                    let present = match kind {
-                        Some(k) => k == crate::mem::FaultKind::Mapped,
-                        None => mapped(addr),
-                    };
-                    Fault {
-                        sig: SIGSEGV,
-                        code: if present { SEGV_ACCERR } else { SEGV_MAPERR },
+                }
+            } else {
+                match crate::mem::fault_kind(addr as usize) {
+                    // A page of a file mapping past the end of the file.
+                    Some(crate::mem::FaultKind::PastEof) => Fault {
+                        sig: SIGBUS,
+                        code: BUS_ADRERR,
                         addr,
-                        mem: Some((write, present)),
+                        mem: None,
+                    },
+                    kind => {
+                        let present = match kind {
+                            Some(k) => k == crate::mem::FaultKind::Mapped,
+                            None => mapped(addr),
+                        };
+                        Fault {
+                            sig: SIGSEGV,
+                            code: if present { SEGV_ACCERR } else { SEGV_MAPERR },
+                            addr,
+                            mem: Some((write, present)),
+                        }
                     }
                 }
             }

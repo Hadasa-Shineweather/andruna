@@ -9,16 +9,25 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
-- **Commit charge of the managed heap** - lx commits a writable private
-  mapping when it is created, so ART's region space (twice the heap size)
-  is charged in full at start: with the 256 MB heap of ADR 0140 an app
-  process commits about 1.1 to 1.4 GB while its working set is 160 to
-  520 MB (16 MB heap: 0.4 to 0.6 GB). The heap limits are below those of
-  current phones (512 MB, growth limit 256 MB) for this reason. Proper:
-  reserve writable private mappings and commit pages on first touch in
-  the access violation handler, as Linux overcommits, then raise the
-  limits. (crates/andruna-lx/src/mem.rs, fix-framework-public-classes,
-  ADR 0140)
+- **Commit charge of the managed heap** - RESOLVED (p6-lx-lazy-commit,
+  ADR 0143): lx reserves large and `MAP_NORESERVE` private anonymous
+  mappings and commits them on first touch; peak commit of the Notes app 1164 -> 339 to 344 MB and
+  of the system server 1133 -> 248 MB, working sets unchanged. Raising the heap
+  limits to a current phone's (ADR 0140) is a separate decision.
+  (crates/andruna-lx/src/mem/lazy.rs, ADR 0140, ADR 0143)
+- **Thread stacks and I/O on lazily committed memory** - Windows writes
+  a fault's exception record onto the faulting thread's stack and cannot
+  commit a page for it, so the mapping a thread's stack or a signal stack
+  lies in is committed in full when the thread starts (`clone`) or the
+  stack is set (`sigaltstack`); a guest that switches its stack to lazy
+  memory by itself can end the process on its first fault there. Windows
+  I/O fails on reserved pages, so lx commits every guest I/O buffer
+  first (`UserBuf`), the whole buffer even when the I/O uses less of it,
+  and a buffer it cannot commit fails with `EFAULT` where Linux would
+  kill the process for lack of memory. Proper: commit stacks on demand
+  with a guard page Windows handles (stack bounds in the TEB), and
+  commit I/O buffers only for the bytes transferred. (crates/andruna-lx/src/mem/lazy.rs,
+  p6-lx-lazy-commit, ADR 0143)
 
 - **Public API classes not built** - the framework build fails when a
   public SDK class is missing from the boot class path
@@ -39,13 +48,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   The check covers classes only; public members that the repair step
   removed are not checked. Proper: build those modules (Cronet's natives
   included) and check members against the API signature files too.
-  org.apache.http.legacy is the only shared library: it goes into
-  `ApplicationInfo.sharedLibraryFiles` (no `SharedLibraryInfo`, no
-  `getSharedLibraries` answer), and andruna-pkg's dexopt class loader
-  context does not name it, so ART does not use the app's odex for such an
-  app. Proper: shared libraries as Android's package manager keeps them
-  (SharedLibraryInfo, the platform's library list) and the matching class
-  loader context. (fix-framework-public-classes)
+  org.apache.http.legacy is the only shared library, and its rule (declared
+  by `<uses-library>`, or a target SDK below 28) is written twice: in
+  java/services `Packages`/`SharedLibraries` (the app's
+  `sharedLibraryFiles` and builtin `SharedLibraryInfo`) and in andruna-pkg
+  `compile::shared_library_jars` (dex2oat's class loader context). There
+  is no `getSharedLibraries` answer. Proper: one platform library list
+  (as Android's /etc/permissions entries) that both read, and the
+  package manager's shared library queries. (fix-framework-public-classes,
+  p6-http-legacy)
 
 - **Typed order of keys and committed text** - committed text is
   acknowledged by a `getTextBeforeCursor` probe on the editor's
@@ -288,11 +299,50 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   position updates, recorders, MIDI, 3D and effects; ToneGenerator has
   the DTMF, supervisory and common proprietary tones only. Proper: each
   as an app needs it. (ADR 0114)
-- **MediaPlayer without MediaCodec** - MediaPlayer, SoundPool and OpenSL ES
-  file players decode whole files on the host with Media Foundation
-  (memory for long files, no streaming, no video, no network sources).
-  Proper: MediaCodec and MediaExtractor on Media Foundation, MediaPlayer
-  on them as on Android. (ADR 0114)
+- **Video to a Surface is copied** - MediaCodec and MediaPlayer convert
+  each NV12 picture to RGBA on the host and copy it into the window's
+  buffer through `ANativeWindow_lock` (a nearest-neighbour stretch when the
+  sizes differ). Proper: decoded textures shared with the compositor
+  (DXGI surfaces into the child surface's swap chain, zero-copy).
+  (aosp/guest/jni/media_common.cpp, ADR 0150)
+- **Software decoder transforms only** - MediaCodec uses Media
+  Foundation's synchronous transforms (most of them software; no D3D
+  device manager is given, so no hardware decoding) and copies every
+  buffer between the app's memory and the transform. Proper: asynchronous
+  hardware transforms with a D3D11 device, output in GPU memory.
+  (crates/andruna-media/src/codec.rs, ADR 0150)
+- **Codec profiles from a table** - MediaCodecList lists a decoder when
+  its transform can be activated, but its profiles, levels and size
+  limits come from a fixed table per type, not from the transform.
+  Proper: ask the transform (input types it takes, the D3D video
+  decoder's profiles). (crates/andruna-media/src/codecs.rs, ADR 0150)
+- **No encoders** - MediaCodecList lists no encoders and
+  `createEncoderByType` fails with IllegalArgumentException; encoders and
+  input surfaces fail as on a device without them. Proper: Media
+  Foundation's H.264, HEVC and AAC encoders. (ADR 0150)
+- **MediaCodec without Image, block model or NDK** - `getInputImage` and
+  `getOutputImage` answer null, the block model (LinearBlock,
+  HardwareBuffer) and secure decoding are refused, frame-rendered
+  callbacks never come, the render time of `releaseOutputBuffer` is
+  ignored (drawn at once), and the NDK's AMediaCodec/AMediaExtractor
+  (libmediandk) are not there. Proper: as apps need them, the NDK first.
+  (aosp/guest/jni/media_codec.cpp, ADR 0150)
+- **Extractor seeking** - every MediaExtractor seek mode goes to the sync
+  sample at or before the time; Ogg seeks restart the page walk from the
+  file start and sample times come from packet durations. MediaPlayer
+  takes SEEK_NEXT_SYNC and SEEK_CLOSEST_SYNC as SEEK_PREVIOUS_SYNC
+  (SEEK_CLOSEST is exact). Proper: SEEK_TO_NEXT_SYNC and
+  SEEK_TO_CLOSEST_SYNC, bisection over Ogg pages.
+  (crates/andruna-media/src/extractor.rs, aosp/guest/jni/media_player.cpp,
+  ADR 0150)
+- **MediaPlayer track list** - `getTrackInfo` lists no tracks and
+  `selectTrack` is not supported; timed text and subtitles are not
+  played. Proper: the extractor's tracks in MediaPlayer's parcel form.
+  (aosp/guest/jni/media_player.cpp, ADR 0150)
+- **OpenSL ES file players decode whole files** - OpenSL ES URI and file
+  descriptor players still decode the whole file on the host before
+  playing (ADR 0114). Proper: stream them on the extractor and decoders
+  as MediaPlayer does. (aosp/guest/media/opensles.cpp, ADR 0150)
 - **Audio focus details** - no delayed focus (AUDIOFOCUS_FLAG_DELAY_OK) and
   no external focus policy; the duck ramp is 250 ms for every usage.
   Proper: as apps need them. (ADR 0115)
@@ -444,6 +494,78 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **WebView user agent version** - the default user agent carries the
   installed WebView2's version, queried once per process. Proper: follow
   runtime updates (NewBrowserVersionAvailable). (p6-webview2, ADR 0117)
+- **Task description not on the Windows window** -
+  `Activity.setTaskDescription` (label, icon, colors) is kept by the
+  activity task service per package but does not reach sysd: the window's
+  caption and taskbar entry keep the app's label and icon, and the caption
+  does not take the description's color as ADR 0031 (D-4) describes.
+  Calls are counted as `activity_task.client.setTaskDescription.window`.
+  Proper: a sysd control line for the task's label, icon (PNG) and colors,
+  applied with the compositor's `set_title` and `WM_SETICON`.
+  (java/services ActivityClientController, p6-services-missing-calls)
+- **Requested orientation not applied** - `setRequestedOrientation` is
+  recorded (and `getRequestedOrientation` answers it) but the window never
+  changes for it; a non-resizable activity keeps the letterbox chosen at
+  launch from its manifest. Proper: re-letterbox a non-resizable task's
+  window when its top activity requests the other orientation, as
+  Android's size compatibility mode does. (ActivityClientController,
+  p6-services-missing-calls)
+- **Component state changes without `DONT_KILL_APP`** -
+  `setComponentEnabledSetting` is persisted and honored by queries and
+  launches, but the package's processes are not stopped when the caller
+  omits `DONT_KILL_APP`, and `ACTION_PACKAGE_CHANGED` is not sent (counted
+  as `package.setComponentEnabledSetting.killApp`). Package-level states
+  (`setApplicationEnabledSetting`) and `setComponentEnabledSettings` are
+  not implemented. Proper: a sysd request to stop a package's processes,
+  the broadcast through the activity manager, and the package-level state
+  in `ComponentStates`. (PackageManagerService, p6-services-missing-calls)
+- **Process exit records** - `getHistoricalProcessExitReasons` answers
+  the exits the system server saw since it started, in memory:
+  `REASON_CRASH` after the app reported a crash, else `REASON_UNKNOWN`.
+  Android keeps them across reboots and knows the reason (exit code,
+  signal, low memory, user stop). Proper: sysd reports each app process's
+  exit code and whether it stopped the app (window closed, clear data),
+  and the records are kept in the system server's data.
+  (ActivityManagerService, p6-services-missing-calls, ADR 0142)
+- **App services bind only in the caller's process** - `bindService`
+  binds the caller's own package's services in its running process;
+  another package's service (its process would have to be started) and
+  isolated instances (`instanceName`) answer 0, counted as
+  `activity.bindService.otherPackage` and
+  `activity.bindServiceInstance.instanceName`; bind flags other than
+  `BIND_AUTO_CREATE` have no effect (no process priorities). Proper:
+  sysd starts the target package's process for a bind, as for a pending
+  intent's activity (ADR 0104). (AppServices, p6-services-missing-calls)
+- **Shared storage in the app's own data** - the primary volume is
+  mounted, but each app's `/sdcard` (with the standard directories) is a
+  directory of its own data: other apps, Windows and the media store do
+  not see what it saves, and it is removed with the app. Proper: D-19,
+  shared storage mapped to the user's Downloads, Pictures, Music, Videos
+  and Documents through sysd, indexed for the media store.
+  (andruna-app `framework::prepare`, StorageManagerService, ADR 0146)
+- **All files access cannot be taken back** - the user allows all
+  files access in sysd's dialog (ADR 0146, amendment of 2026-12-03), but
+  the manager has no per-app permissions page with toggles, so the
+  access stays until the app is removed or stops requesting the
+  permission. Another package's settings page is not opened, and the
+  settings intents do not resolve through `PackageManager` (an app that
+  checks `resolveActivity` first does not open them). Proper: a toggle
+  for special app accesses on the manager's app page, through sysd's
+  package record and a new `package` line; the settings activities
+  answered in `resolveIntent`. (PermissionRequests, andruna-pkg
+  `RuntimeState::allowed_ops`)
+
+- **CA store and proxy from Windows** (ADR 0148) - running apps see a
+  changed CA store at their next lookup but get no
+  `KeyChain.ACTION_TRUST_STORE_CHANGED`; certificates under a partial
+  distrust date in Microsoft's program stay trusted; SOCKS and per-scheme
+  proxies other than HTTP(S) are not passed; a PAC answer's loopback proxy
+  becomes reachable through a list pushed to the app hosts, so the first
+  connection right after the answer can race the push (it then goes the
+  blocked way and times out once). Proper: the broadcast, honoring the
+  distrust date per chain, and asking sysd for any loopback connection
+  the list does not decide. (crates/andruna-sysd/src/cacerts.rs,
+  crates/andruna-sysd/src/proxy.rs, p6-ca-proxy)
 
 ## Performance
 
@@ -486,6 +608,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Product
 
+- **Large bundles** (ADR 0149) - the zip reader refuses zip64, so an
+  `.xapk` or `.apks` of 4 GiB or more (games with big OBB files) cannot
+  be installed. Proper: zip64 for bundle files only (APKs keep Android's
+  rule), in `crates/andruna-pkg/src/zip.rs`. An app's countries and device
+  groups are not known, so conditional modules and asset slices for them
+  are left out (`bundle.rs`).
 - **Toasts** - custom-view toasts (and text toasts from apps targeting
   Android 10 or older) are not shown; early `cancelToast` is not
   forwarded. (ADR 0096)
@@ -510,14 +638,23 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   registration and interval (at least 1 s), not one shared stream; passive
   requests get the last position every 10 s. Not done: the "Precise"
   switch of Android 12's dialog (the app gets what it asked for), the
-  `PROVIDERS_CHANGED` and `MODE_CHANGED` broadcasts, location indicators,
+  `PROVIDERS_CHANGED` and `MODE_CHANGED` broadcasts,
   geofences, GNSS status and measurements, the geocoder, and "while using
   the app" (background services also receive positions; background
   location is never granted instead). `android.hardware.location.gps` is
   never declared, even with a GNSS device. The permission dialog waits for
-  Windows' first answer (up to 4 s). Proper: a shared position stream in
+  Windows' first answer (up to 4 s). Apps that get positions only through
+  Google Play services' fused location get none until microG's location
+  (ADR 0153). Proper: a shared position stream in
   sysd (`PositionChanged`), the precise switch, foreground tracking from
   the activity manager, and the broadcasts.
+
+- **Window chrome** (ADR 0145) - the bottom bar cannot be hidden (no
+  window chrome setting in the manager); its buttons and the caption's
+  back button are UI Automation buttons but not keyboard-focusable (Back
+  is Alt+Left or Esc); the caption is not mirrored for right-to-left
+  languages. Proper: a setting kept by the manager's settings writer,
+  focusable chrome buttons with a focus ring, and a mirrored caption.
 
 - **System services of a PC** (ADR 0139) - `media_metrics` stays null
   (its AIDL is not in the pinned framework sources); downloads fail at
@@ -528,6 +665,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the running app's configuration. Proper: a download service in sysd,
   Windows print and sensor bridges, the battery broadcast on sysd's power
   line, locales stored by sysd with a configuration change.
+
+- **WebView provider package** (ADR 0144) - `org.andruna.webkit` is not
+  listed by `getInstalledPackages` (as the platform package is not), and an
+  app that loaded WebView is not stopped when WebView2 updates under it
+  (the package reports the new version within 5 seconds, the app's WebView
+  keeps the old runtime). Proper: the system packages in the installed
+  list, and sysd stopping apps with a loaded WebView on a runtime update,
+  as Android's package dependency does
+  (`java/services/src/org/andruna/server/WebViewPackage.java`).
 
 ## Tests and CI
 

@@ -34,7 +34,11 @@ impl UserBuf {
     /// No Rust reference may alias `[ptr, ptr+len)` while the buffer is in
     /// use: Windows writes into it on reads. An inaccessible range is not
     /// undefined behavior; the I/O then fails with `EFAULT`.
+    ///
+    /// Lazy memory in the range is committed first: Windows I/O fails on
+    /// reserved pages instead of faulting them in ([`crate::mem::lazy`]).
     pub unsafe fn new(ptr: *mut u8, len: usize) -> Self {
+        crate::mem::lazy::populate(ptr as usize, len);
         Self { ptr, len }
     }
 

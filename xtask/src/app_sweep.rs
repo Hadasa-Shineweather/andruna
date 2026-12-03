@@ -2744,6 +2744,45 @@ mod imp {
         )
     }
 
+    /// Acts as the manager for one permission dialog of the app: waits for
+    /// it (10 s), checks its group, says it is shown and answers "Allow".
+    fn allow_permission(sysd: &mut Sysd, group: &str) -> std::result::Result<(), String> {
+        let mut host = Client::connect(&sysd.endpoint, Duration::from_secs(10))
+            .map_err(|e| format!("sysd: {e}"))?;
+        let r = host
+            .request(&Request::WaitDialog {
+                locale: "en".into(),
+                timeout_ms: 10_000,
+            })
+            .map_err(|e| format!("sysd: {e}"))?;
+        let Response::Dialogs {
+            dialog: Some(d), ..
+        } = r
+        else {
+            return Err("no permission dialog within 10 s".into());
+        };
+        match &d.body {
+            andruna_ipc::DialogBody::Permission(p) if p.group == group => {}
+            other => return Err(format!("not a {group} dialog: {other:?}")),
+        }
+        let ask = |host: &mut Client, req: &Request| {
+            host.request(req)
+                .map_err(|e| format!("sysd: {e}"))
+                .and_then(|r| match r {
+                    Response::Error { message, .. } => Err(message),
+                    _ => Ok(()),
+                })
+        };
+        ask(&mut host, &Request::DialogShown { id: d.id })?;
+        ask(
+            &mut host,
+            &Request::FinishDialog {
+                id: d.id,
+                choice: andruna_ipc::choice::ALLOW,
+            },
+        )
+    }
+
     /// Runs the package's script (app_scripts.rs). Ok: what it did; Err:
     /// the step that failed and why. The view dumps before each step are
     /// kept in `<out>/logs/<package>.script.txt`.
@@ -2835,6 +2874,7 @@ mod imp {
                 }
                 Act::Type(t) => post_typed(pid, t),
                 Act::PickImage => pick_image(sysd, &logs_out.join(format!("{pkg}.picked.bmp"))),
+                Act::AllowPermission(group) => allow_permission(sysd, group),
                 Act::Key(vk, scan) => post_key(pid, vk, scan, false),
                 Act::Ctrl(vk, scan) => post_key(pid, vk, scan, true),
                 Act::Wait(ms) => {

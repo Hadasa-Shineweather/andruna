@@ -702,6 +702,18 @@
   <data name="SysdErrorInvalidSplits" xml:space="preserve">
     <value>הקבצים לא מרכיבים אפליקציה אחת שלמה.</value>
   </data>
+  <data name="SysdErrorEncryptedBundle" xml:space="preserve">
+    <value>הקובץ מוצפן, ולכן Andruna לא יכולה לפתוח אותו. השתמשו בעותק לא מוצפן של האפליקציה (קובץ APK, APKS או XAPK).</value>
+  </data>
+  <data name="SysdErrorMixedPackages" xml:space="preserve">
+    <value>הקבצים שייכים לאפליקציות שונות. התקינו כל אפליקציה בנפרד.</value>
+  </data>
+  <data name="SysdErrorMixedSigners" xml:space="preserve">
+    <value>חלקי האפליקציה חתומים על ידי מפתחים שונים, ולכן אי אפשר להתקין אותם יחד. הורידו את כל החלקים מאותו מקור.</value>
+  </data>
+  <data name="SysdErrorMissingBase" xml:space="preserve">
+    <value>החלק הראשי של האפליקציה (ה-APK הבסיסי) חסר. הוסיפו אותו לשאר הקבצים ונסו שוב.</value>
+  </data>
   <data name="SysdErrorInstallFailed" xml:space="preserve">
     <value>לא ניתן היה לשמור את האפליקציה במחשב. בדקו שיש מקום פנוי בדיסק ונסו שוב.</value>
   </data>
@@ -767,6 +779,12 @@
   </data>
   <data name="PermissionAskStorage" xml:space="preserve">
     <value>לאפשר לאפליקציה {0} לגשת לתמונות, למדיה ולקבצים במחשב?</value>
+  </data>
+  <data name="PermissionAskAllFiles" xml:space="preserve">
+    <value>לאפשר לאפליקציה {0} לנהל את כל הקבצים שלה?</value>
+  </data>
+  <data name="PermissionAllFilesDetail" xml:space="preserve">
+    <value>Andruna שומרת תיקיות משותפות עבור {0}, כמו Download, Pictures ו-Documents. אפליקציות אחרות ו-Windows לא רואות אותן. עם הגישה הזו {0} יכולה לקרוא, לשנות ולמחוק כל קובץ בתיקיות האלה.</value>
   </data>
   <data name="PermissionAskOther" xml:space="preserve">
     <value>לאפשר לאפליקציה {0} להשתמש בהרשאות האלה?</value>

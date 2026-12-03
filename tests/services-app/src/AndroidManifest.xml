@@ -3,7 +3,13 @@
     package="org.andruna.services">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_LOCATION_EXTRA_COMMANDS" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <application android:label="Services" android:hasCode="true">
+        <!-- Optional, as Waze declares it: the package manager still puts
+             the library on the class path, as a builtin SharedLibraryInfo. -->
+        <uses-library android:name="org.apache.http.legacy" android:required="false" />
         <activity android:name=".MainActivity" android:exported="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar">
             <intent-filter>
@@ -11,5 +17,27 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Reports all files access in a new process (ADR 0146). -->
+        <activity android:name=".AllFilesCheckActivity" android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- Disabled until the app enables it (setComponentEnabledSetting). -->
+        <activity android:name=".ExtraActivity" android:exported="false"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="org.andruna.services.EXTRA" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <service android:name=".EchoService" android:exported="false">
+            <intent-filter>
+                <action android:name="org.andruna.services.ECHO" />
+            </intent-filter>
+        </service>
+        <provider android:name=".ProbeProvider" android:exported="false"
+            android:authorities="org.andruna.services.probe">
+            <intent-filter>
+                <action android:name="org.andruna.services.PROVIDER" />
+            </intent-filter>
+        </provider>
     </application>
 </manifest>

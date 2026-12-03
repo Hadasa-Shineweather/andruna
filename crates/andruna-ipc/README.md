@@ -90,7 +90,8 @@ Error codes: 1 UnsupportedVersion, 2 Malformed, 3 UnknownRequest,
 4 InvalidPackageName, 5 NotInstalled, 6 NotRunning, 7 NoWindow,
 8 HostStartFailed, 9 Busy, 10 Internal, 11 InvalidPackage,
 12 InvalidSignature, 13 SignerMismatch, 14 IncompatibleAbi, 15 SdkTooNew,
-16 Downgrade, 17 InvalidSplits, 18 InstallFailed, 32 NotPermitted,
+16 Downgrade, 17 InvalidSplits, 18 InstallFailed, 19 EncryptedBundle,
+20 MixedPackages, 21 MixedSigners, 22 MissingBase, 32 NotPermitted,
 48 NoDialogHost, 49 UnknownDialog, 50 InvalidChoice, 51 DialogTimedOut.
 Clients treat unknown codes as failures.
 
@@ -226,6 +227,10 @@ the reply has the call's `seq`, notices have `seq` 0.
 | DocPersisted | 0x0317 | Grants (0x0387) |
 | Keystore | 0x0320: `bytes` request (`andruna_keystore::wire`, ADR 0091) | Keystore (0x0388): `bytes` response |
 | (any) | | Error (0x03FF): `u16` code (1 denied, 2 not found, 3 invalid, 4 no dialog host, 5 I/O, 6 unsupported), `str` message |
+
+Notices sysd sends on its own: ClipChanged (0x03C0), Bluetooth (0x03C1,
+`bytes` event, ADR 0135), LocationChanged (0x03C2, `str` package, empty
+for every app: the user chose or cleared a location by hand, ADR 0153).
 
 
 ## Host channel

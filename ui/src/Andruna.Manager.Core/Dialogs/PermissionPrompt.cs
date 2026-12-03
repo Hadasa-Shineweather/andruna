@@ -16,6 +16,9 @@ public sealed record PromptButton(string Text, ushort Choice);
 /// For location, when Windows has no position (or only a rough one, or
 /// location is off), <see cref="LocationNote"/> says so and the dialog offers
 /// to choose a location by hand (ADR 0136).
+/// All files access (a special app access, ADR 0146) comes with the
+/// permission itself as its group: one question and what the access covers,
+/// the shared folders Andruna keeps for that app.
 /// </summary>
 public sealed record PermissionPrompt(
     string WindowTitle,
@@ -38,6 +41,9 @@ public sealed record PermissionPrompt(
     public override int GetHashCode() => Question.GetHashCode(StringComparison.Ordinal);
 
     private const string GroupPrefix = "android.permission-group.";
+
+    /// <summary>All files access: sysd asks for it with the permission as the group.</summary>
+    public const string AllFilesAccess = "android.permission.MANAGE_EXTERNAL_STORAGE";
 
     /// <summary>The prompt for a permission dialog; the label is isolated as its own direction inside the sentence.</summary>
     public static PermissionPrompt For(SysdDialog dialog, IStrings strings)
@@ -62,11 +68,14 @@ public sealed record PermissionPrompt(
             "ACTIVITY_RECOGNITION" => strings.Format("PermissionAskActivity", label),
             "SMS" => strings.Format("PermissionAskSms", label),
             "STORAGE" => strings.Format("PermissionAskStorage", label),
+            AllFilesAccess => strings.Format("PermissionAskAllFiles", label),
             _ => null,
         };
 
         // A group without its own sentence: the generic question and what each permission does.
-        IReadOnlyList<string> details = question is null
+        IReadOnlyList<string> details = group == AllFilesAccess
+            ? [strings.Format("PermissionAllFilesDetail", label)]
+            : question is null
             ? Permissions.Describe(p.Permissions, strings).Select(i => i.Description).Distinct(StringComparer.Ordinal).ToList()
             : [];
         question ??= strings.Format("PermissionAskOther", label);

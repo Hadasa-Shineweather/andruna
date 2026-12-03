@@ -170,6 +170,17 @@ pub fn current() -> &'static mut Cpu {
     })
 }
 
+/// The calling thread's CPU while guest code runs on it (it called into
+/// the host, which is where the caller is); `None` otherwise.
+pub fn running() -> Option<&'static mut Cpu> {
+    CPU.with(|s| {
+        let p = s.0.get();
+        // SAFETY: as in `current`; only this thread uses it.
+        (!p.is_null()).then(|| unsafe { &mut *p })
+    })
+    .filter(|c| c.depth > 0)
+}
+
 impl Cpu {
     fn new() -> Box<Cpu> {
         let parts = crate::warm::take().unwrap_or_else(JitParts::new);

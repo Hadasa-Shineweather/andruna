@@ -257,7 +257,7 @@ fn splits_are_selected_and_checked() {
     let r = env.store.install(&paths).unwrap();
     assert_eq!(
         r.record.splits,
-        ["config.he", "config.x86_64", "config.xxhdpi"]
+        ["config.he", "config.mdpi", "config.x86_64", "config.xxhdpi"]
     );
     assert_eq!(r.record.abi.as_deref(), Some("x86_64"));
     let app = env.store.app_dir("org.example.split");
@@ -269,6 +269,7 @@ fn splits_are_selected_and_checked() {
             "icon.png",
             "lib/x86_64/libtest.so",
             "split_config.he.apk",
+            "split_config.mdpi.apk",
             "split_config.x86_64.apk",
             "split_config.xxhdpi.apk"
         ]
@@ -304,12 +305,12 @@ fn splits_are_selected_and_checked() {
     ];
     assert_eq!(
         env.store.install(&set).unwrap_err().code,
-        Code::InvalidSplits
+        Code::MixedSigners
     );
     let only_split = vec![paths[3].clone()];
     assert_eq!(
         env.store.install(&only_split).unwrap_err().code,
-        Code::InvalidSplits
+        Code::MissingBase
     );
 }
 

@@ -11,11 +11,17 @@ import org.andruna.server.gen.UnsupportedIAppOpsService;
 
 /**
  * {@code appops}: every operation has Android's default mode
- * ({@code AppOpsManager.opToDefaultMode}); no per-app modes are stored yet.
- * Notes are not recorded.
+ * ({@code AppOpsManager.opToDefaultMode}), except the special app accesses
+ * the user allowed for a package (all files access, ADR 0146): sysd
+ * announces their app ops with the package, and they are
+ * {@code MODE_ALLOWED}. Other per-app modes are not stored yet. Notes are
+ * not recorded.
  *
- * <p>Implemented: checkOperation, noteOperation, checkPackage. Other
- * methods: Android's unsupported path.
+ * <p>Implemented: checkOperation, checkOperationForDevice, checkOperationRaw,
+ * checkOperationRawForDevice, checkAudioOperation, noteOperation,
+ * noteOperationForDevice, checkPackage. Every check must be implemented: an
+ * unsupported int method answers 0, which is MODE_ALLOWED. Other methods:
+ * Android's unsupported path.
  */
 public final class AppOpsService extends UnsupportedIAppOpsService {
     public static final String NAME = "appops";
@@ -45,12 +51,55 @@ public final class AppOpsService extends UnsupportedIAppOpsService {
         if (packageName != null && mPackages.uid(packageName) != uid) {
             return AppOpsManager.MODE_ERRORED;
         }
+        if (Permissions.opAllowed(AppOpsManager.opToPublicName(code), uid, packageName)) {
+            return AppOpsManager.MODE_ALLOWED;
+        }
+        // All files access included: MODE_DEFAULT, which follows
+        // MANAGE_EXTERNAL_STORAGE, a signature permission no app holds,
+        // until the user allows it (ADR 0146).
         return AppOpsManager.opToDefaultMode(code);
     }
 
     @Override
     public int checkOperation(int code, int uid, String packageName) {
         return mode(code, uid, packageName);
+    }
+
+    /**
+     * The device variant AppOpsManager.checkOpNoThrow uses (Environment's
+     * isExternalStorageManager among others). Unimplemented, its caller
+     * read 0, MODE_ALLOWED: an app was told it held every operation, all
+     * files access included, which the user never granted.
+     */
+    @Override
+    public int checkOperationForDevice(int code, int uid, String packageName,
+            String attributionTag, int virtualDeviceId) {
+        return mode(code, uid, packageName);
+    }
+
+    @Override
+    public int checkOperationRaw(int code, int uid, String packageName, String attributionTag) {
+        return mode(code, uid, packageName);
+    }
+
+    @Override
+    public int checkOperationRawForDevice(int code, int uid, String packageName,
+            String attributionTag, int virtualDeviceId) {
+        return mode(code, uid, packageName);
+    }
+
+    /** No audio restrictions are set: the operation's own mode. */
+    @Override
+    public int checkAudioOperation(int code, int usage, int uid, String packageName) {
+        return mode(code, uid, packageName);
+    }
+
+    @Override
+    public SyncNotedAppOp noteOperationForDevice(int code, int uid, String packageName,
+            String attributionTag, int virtualDeviceId, boolean shouldCollectAsyncNotedOp,
+            String message, boolean shouldCollectMessage) {
+        return new SyncNotedAppOp(mode(code, uid, packageName), code, attributionTag,
+                packageName);
     }
 
     @Override

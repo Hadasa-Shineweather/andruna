@@ -31,6 +31,13 @@
 //!    or where the user left the app's window last time; when the user
 //!    moves or resizes a task window, the placement is saved for the app.
 //!
+//! 7. Every task window has the bottom bar with a back button below the
+//!    app's window (ADR 0145), its chrome named in the UI language, and a
+//!    location indicator while the app uses the location
+//!    ([`WindowManager::location_used`]); clicking it calls the location
+//!    choice handler ([`WindowManager::set_location_choice_handler`]),
+//!    which opens the manual location choice (ADR 0136).
+//!
 //! The window service (the system server's `window`, ADR 0085) builds on
 //! the same calls: the supervisor tells it each task window's main surface
 //! and frame ([`WindowNotice`], from [`WindowManager::set_listener`]), and
@@ -45,6 +52,7 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use andruna_compositor::channel::{DEFAULT_CAPACITY, InputChannel, InputPublisher};
+use andruna_compositor::chrome::{ChromeText, LocationUse};
 use andruna_compositor::compositor::{Compositor, Event, Splash, SurfaceId, WindowId, WindowSpec};
 use andruna_compositor::config::WindowLayout;
 use andruna_compositor::geom::Rect;
@@ -114,6 +122,10 @@ impl OpenedTask {
 /// Called when the user closes a task window: (package, app process id).
 pub type CloseHandler = Box<dyn Fn(&str, Option<u32>) + Send + Sync>;
 
+/// Called when the user clicks a task window's location indicator:
+/// (package, the window's title).
+pub type LocationChoiceHandler = Box<dyn Fn(&str, &str) + Send + Sync>;
+
 /// What happened to a task window whose app process has its surface.
 #[derive(Clone, Debug)]
 pub enum WindowNotice {
@@ -160,6 +172,8 @@ pub type TaskHandler = Box<dyn Fn(&str, TaskChange) + Send + Sync>;
 #[derive(Debug)]
 struct Task {
     package: String,
+    /// The window's title (the app's label).
+    title: String,
     pid: Option<u32>,
     surface: Option<SurfaceId>,
     layout: Option<WindowLayout>,
@@ -195,6 +209,7 @@ pub struct WindowManager {
     /// Window size settings (`None`: the compositor's defaults, nothing
     /// remembered).
     window_settings: Mutex<Option<WindowSettings>>,
+    on_location_choice: Mutex<Option<Arc<LocationChoiceHandler>>>,
 }
 
 fn content_rect(l: &WindowLayout) -> Rect {
@@ -216,7 +231,29 @@ impl WindowManager {
             toasts: Mutex::new(None),
             toast_monitors: Mutex::new(HashMap::new()),
             window_settings: Mutex::new(None),
+            on_location_choice: Mutex::new(None),
         })
+    }
+
+    /// What happens when the user clicks a location indicator (the
+    /// supervisor opens the manager's location choice).
+    pub fn set_location_choice_handler(&self, h: LocationChoiceHandler) {
+        *self
+            .on_location_choice
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(h));
+    }
+
+    /// `package` used the device's location (sysd's location broker): its
+    /// task window shows the location indicator while it does (ADR 0145).
+    /// Nothing happens without a window.
+    pub fn location_used(&self, package: &str, u: LocationUse) {
+        let Some(window) = self.window_of(package) else {
+            return;
+        };
+        if let Some(c) = self.running() {
+            let _ = c.location_used(window, u);
+        }
     }
 
     /// Where window sizes are chosen and remembered (ADR 0109); `None`:
@@ -380,8 +417,25 @@ impl WindowManager {
                 preset: Default::default(),
                 placement: None,
             });
+        let lang = crate::l10n::Lang::current();
+        let label = if spec.title.is_empty() {
+            spec.package.as_str()
+        } else {
+            spec.title.as_str()
+        };
+        let text = |key: &str| crate::l10n::text(lang, key, &[("app", label)]);
         let window = c.create_window(WindowSpec {
             title: spec.title.clone(),
+            // Always on: the manager has no setting for the window chrome
+            // (ADR 0145).
+            bottom_bar: true,
+            chrome_text: ChromeText {
+                back: text("chrome_back"),
+                back_tip: text("chrome_back_tip"),
+                location: text("chrome_location"),
+                location_tip: text("chrome_location_tip"),
+                rtl: lang.is_rtl(),
+            },
             splash: Some(Splash {
                 icon: splash_icon,
                 background: None,
@@ -404,6 +458,7 @@ impl WindowManager {
             window,
             Task {
                 package: spec.package.clone(),
+                title: label.to_string(),
                 pid: None,
                 surface: None,
                 layout,
@@ -868,6 +923,26 @@ impl WindowManager {
                         ),
                         Ok(false) => {}
                         Err(e) => warn!("window_placement_failed", package = package, error = e),
+                    }
+                }
+            }
+            Event::LocationIndicator { window } => {
+                let task = self
+                    .state()
+                    .tasks
+                    .get(&window)
+                    .map(|t| (t.package.clone(), t.title.clone()));
+                if let Some((package, title)) = task {
+                    info!("location_choice_requested", package = package);
+                    let h = self
+                        .on_location_choice
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                    if let Some(h) = h {
+                        let _ = std::thread::Builder::new()
+                            .name("location-choice".into())
+                            .spawn(move || h(&package, &title));
                     }
                 }
             }

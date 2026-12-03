@@ -348,6 +348,9 @@ pub enum Request {
     ChildInputRemove { package: String, id: u64 },
     /// Takes such a channel out of input while its window is hidden.
     ChildInputHide { package: String, id: u64 },
+    /// The PAC answer for `url` (ADR 0148), answered with
+    /// [`SystemServer::proxy_reply`].
+    ProxyResolve { token: u64, url: String },
 }
 
 /// Handles [`Request`]s; called on the system server's output thread, so
@@ -525,6 +528,10 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
                 rect,
             })
         }
+        "proxy-resolve" => Reply::Window(Request::ProxyResolve {
+            token: w.next()?.parse().ok()?,
+            url: w.next()?.to_string(),
+        }),
         "surface-layout" => Reply::Window(Request::SurfaceLayout {
             package: w.next()?.to_string(),
             surface: w.next()?.parse().ok()?,
@@ -715,10 +722,18 @@ pub fn network_line(n: &crate::sys::NetworkState) -> String {
     )
 }
 
-/// The control line describing a package: its granted permissions and,
-/// when there are any, the runtime permissions the user denied once (an
-/// app should show a rationale before asking again, ADR 0134).
-pub fn package_line(package: &str, uid: u32, granted: &[String], rationale: &[String]) -> String {
+/// The control line describing a package: its granted permissions, the
+/// runtime permissions the user denied once (an app should show a
+/// rationale before asking again, ADR 0134) and the app ops of special
+/// app accesses the user allowed (all files access, ADR 0146); the last
+/// two are left out when empty (`-` stands for an empty rationale).
+pub fn package_line(
+    package: &str,
+    uid: u32,
+    granted: &[String],
+    rationale: &[String],
+    ops: &[String],
+) -> String {
     let list = |v: &[String]| {
         let v: Vec<&str> = v
             .iter()
@@ -732,7 +747,13 @@ pub fn package_line(package: &str, uid: u32, granted: &[String], rationale: &[St
         }
     };
     let perms = list(granted);
-    if rationale.is_empty() {
+    if !ops.is_empty() {
+        format!(
+            "package {package} {uid} {perms} {} {}\n",
+            list(rationale),
+            list(ops)
+        )
+    } else if rationale.is_empty() {
         format!("package {package} {uid} {perms}\n")
     } else {
         format!("package {package} {uid} {perms} {}\n", list(rationale))
@@ -958,6 +979,7 @@ impl SystemServer {
         let wifi = crate::wifi::state();
         crate::info!("wifi", link = format!("{:?}", wifi.link).to_lowercase());
         s.send(&crate::wifi::line(&wifi))?;
+        s.send(&crate::proxy::line(&crate::proxy::current()))?;
         let bt = andruna_bluetooth::adapter().ok().flatten();
         crate::info!("bluetooth", state = bluetooth_line(bt.as_ref()).trim_end());
         s.send(&bluetooth_line(bt.as_ref()))?;
@@ -1047,6 +1069,9 @@ impl SystemServer {
                 }
                 (None, Request::ChildInput { token, .. }) => {
                     let _ = self.child_input_reply(token, None);
+                }
+                (None, Request::ProxyResolve { token, .. }) => {
+                    let _ = self.proxy_reply(token, "DIRECT");
                 }
                 (None, _) => {}
             }
@@ -1355,16 +1380,17 @@ impl SystemServer {
         }
     }
 
-    /// Describes a package (its uid, granted permissions and the
-    /// permissions to show a rationale for).
+    /// Describes a package (its uid, granted permissions, the permissions
+    /// to show a rationale for and the special app accesses allowed).
     pub fn announce(
         &self,
         package: &str,
         uid: u32,
         granted: &[String],
         rationale: &[String],
+        ops: &[String],
     ) -> io::Result<()> {
-        self.send(&package_line(package, uid, granted, rationale))
+        self.send(&package_line(package, uid, granted, rationale, ops))
     }
 
     /// Tells the services to forget `package`: its data was cleared, or it
@@ -1435,6 +1461,19 @@ impl SystemServer {
     /// Answers a child-input request (ADR 0108).
     pub fn child_input_reply(&self, token: u64, channel: Option<(u64, u64)>) -> io::Result<()> {
         self.send(&child_input_line(token, channel))
+    }
+
+    /// Answers a PAC request (ADR 0148): `proxy-answer <token> <answer>`.
+    pub fn proxy_reply(&self, token: u64, answer: &str) -> io::Result<()> {
+        self.send(&format!(
+            "proxy-answer {token} {}\n",
+            answer.replace('\n', " ")
+        ))
+    }
+
+    /// Tells the system server Windows' proxy settings changed (ADR 0148).
+    pub fn proxy_changed(&self, s: &crate::proxy::Settings) -> io::Result<()> {
+        self.send(&crate::proxy::line(s))
     }
 
     /// Answers a surface request (ADR 0108).
@@ -1533,8 +1572,8 @@ mod tests {
     use super::*;
 
     /// The lines the system server gets at its start: andruna-system,
-    /// display, network, power, wifi, bluetooth, features.
-    const START_LINES: usize = 7;
+    /// display, network, power, wifi, proxy, bluetooth, features.
+    const START_LINES: usize = 8;
     use std::sync::Arc;
 
     #[test]
@@ -1742,11 +1781,12 @@ mod tests {
                 "com.example.app",
                 10_001,
                 &["android.permission.INTERNET".into(), "bad name".into()],
+                &[],
                 &[]
             ),
             "package com.example.app 10001 android.permission.INTERNET\n"
         );
-        assert_eq!(package_line("a.b", 1, &[], &[]), "package a.b 1 -\n");
+        assert_eq!(package_line("a.b", 1, &[], &[], &[]), "package a.b 1 -\n");
         assert_eq!(bluetooth_line(None), "bluetooth absent - -\n");
         let a = andruna_bluetooth::Adapter {
             on: true,
@@ -1760,8 +1800,24 @@ mod tests {
         };
         assert_eq!(bluetooth_line(Some(&a)), "bluetooth on le -\n");
         assert_eq!(
-            package_line("a.b", 1, &[], &["android.permission.RECORD_AUDIO".into()]),
+            package_line(
+                "a.b",
+                1,
+                &[],
+                &["android.permission.RECORD_AUDIO".into()],
+                &[]
+            ),
             "package a.b 1 - android.permission.RECORD_AUDIO\n"
+        );
+        assert_eq!(
+            package_line(
+                "a.b",
+                1,
+                &[],
+                &[],
+                &["android:manage_external_storage".into()]
+            ),
+            "package a.b 1 - - android:manage_external_storage\n"
         );
         assert_eq!(
             package_reset_line("a.b", false),
@@ -1815,6 +1871,7 @@ mod tests {
             display: Rect::new(0, 0, 2880, 1800),
             dpi: 144,
             caption_px: 48,
+            bottom_bar_px: 0,
         };
         let l = compute(&m, &ActivitySpec::default(), None, &DeviceTraits::default());
         let w = WindowInfo::from_layout(9, &l);
@@ -1960,6 +2017,7 @@ mod tests {
             display: Rect::new(0, 0, 2880, 1800),
             dpi: 144,
             caption_px: 48,
+            bottom_bar_px: 0,
         };
         let traits = DeviceTraits {
             touchscreen: false,

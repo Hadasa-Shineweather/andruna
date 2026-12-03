@@ -4,9 +4,14 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.ComponentInfo;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.content.pm.PackageParser;
 import android.content.pm.ProviderInfo;
+import android.content.pm.SharedLibraryInfo;
+import android.content.pm.VersionedPackage;
+import android.content.pm.overlay.OverlayPaths;
 import android.content.pm.pkg.FrameworkPackageUserState;
 import android.os.Build;
 import android.os.Process;
@@ -18,6 +23,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The installed packages as the framework sees them: each APK parsed with
@@ -35,9 +41,162 @@ public final class Packages {
 
     private final Control mControl;
     private final Map<String, PackageParser.Package> mParsed = new HashMap<>();
+    private volatile ComponentStates mStates = new ComponentStates(null);
 
     public Packages(Control control) {
         mControl = control;
+    }
+
+    /** The component enabled states apps set (setComponentEnabledSetting). */
+    public void setComponentStates(ComponentStates states) {
+        mStates = states;
+    }
+
+    public ComponentStates componentStates() {
+        return mStates;
+    }
+
+    /**
+     * The user state of {@code pkg} the framework's parser reads: the
+     * components set enabled or disabled; everything else is the default
+     * state of an installed package.
+     */
+    FrameworkPackageUserState userState(String pkg) {
+        ComponentStates s = mStates;
+        return new UserState(s.classes(USER, pkg, ComponentStates.ENABLED),
+                s.classes(USER, pkg, ComponentStates.DISABLED));
+    }
+
+    /**
+     * Whether {@code info} (the parser's, of {@code pkg}) is enabled for a
+     * query with {@code flags}: its set state, else its manifest's, and
+     * always with MATCH_DISABLED_COMPONENTS, as PackageManager matches.
+     */
+    boolean enabled(String pkg, ComponentInfo info, int flags) {
+        boolean appEnabled = info.applicationInfo == null || info.applicationInfo.enabled;
+        return PackageParser.isEnabled(userState(pkg), appEnabled, info.enabled, info.name,
+                flags);
+    }
+
+    /** A package's user state with its component states set. */
+    private static final class UserState implements FrameworkPackageUserState {
+        private final Set<String> mEnabled;
+        private final Set<String> mDisabled;
+
+        UserState(Set<String> enabled, Set<String> disabled) {
+            mEnabled = enabled;
+            mDisabled = disabled;
+        }
+
+        @Override
+        public Set<String> getEnabledComponents() {
+            return mEnabled;
+        }
+
+        @Override
+        public Set<String> getDisabledComponents() {
+            return mDisabled;
+        }
+
+        @Override
+        public boolean isComponentEnabled(String componentName) {
+            return mEnabled.contains(componentName);
+        }
+
+        @Override
+        public boolean isComponentDisabled(String componentName) {
+            return mDisabled.contains(componentName);
+        }
+
+        @Override
+        public OverlayPaths getAllOverlayPaths() {
+            return DEFAULT.getAllOverlayPaths();
+        }
+
+        @Override
+        public long getCeDataInode() {
+            return DEFAULT.getCeDataInode();
+        }
+
+        @Override
+        public int getDistractionFlags() {
+            return DEFAULT.getDistractionFlags();
+        }
+
+        @Override
+        public int getEnabledState() {
+            return DEFAULT.getEnabledState();
+        }
+
+        @Override
+        public String getHarmfulAppWarning() {
+            return DEFAULT.getHarmfulAppWarning();
+        }
+
+        @Override
+        public int getInstallReason() {
+            return DEFAULT.getInstallReason();
+        }
+
+        @Override
+        public String getLastDisableAppCaller() {
+            return DEFAULT.getLastDisableAppCaller();
+        }
+
+        @Override
+        public OverlayPaths getOverlayPaths() {
+            return DEFAULT.getOverlayPaths();
+        }
+
+        @Override
+        public Map<String, OverlayPaths> getSharedLibraryOverlayPaths() {
+            return DEFAULT.getSharedLibraryOverlayPaths();
+        }
+
+        @Override
+        public int getUninstallReason() {
+            return DEFAULT.getUninstallReason();
+        }
+
+        @Override
+        public boolean isHidden() {
+            return DEFAULT.isHidden();
+        }
+
+        @Override
+        public boolean isInstalled() {
+            return DEFAULT.isInstalled();
+        }
+
+        @Override
+        public boolean isInstantApp() {
+            return DEFAULT.isInstantApp();
+        }
+
+        @Override
+        public boolean isNotLaunched() {
+            return DEFAULT.isNotLaunched();
+        }
+
+        @Override
+        public boolean isStopped() {
+            return DEFAULT.isStopped();
+        }
+
+        @Override
+        public boolean isSuspended() {
+            return DEFAULT.isSuspended();
+        }
+
+        @Override
+        public boolean isVirtualPreload() {
+            return DEFAULT.isVirtualPreload();
+        }
+
+        @Override
+        public String getSplashScreenTheme() {
+            return DEFAULT.getSplashScreenTheme();
+        }
     }
 
     public static String codeDir(String pkg) {
@@ -103,6 +262,9 @@ public final class Packages {
         if (FRAMEWORK.equals(name)) {
             return Process.SYSTEM_UID;
         }
+        if (WebViewPackage.NAME.equals(name)) {
+            return WebViewPackage.installed() ? Process.SYSTEM_UID : -1;
+        }
         Control.Pkg k = mControl.pkg(name);
         return k != null ? k.uid : -1;
     }
@@ -142,6 +304,10 @@ public final class Packages {
         ai.nativeLibraryDir = code + "/lib/"
                 + NativeAbi.instructionSet(primary != null ? primary : abi());
         ai.sharedLibraryFiles = sharedLibraryFiles(get(name), ai.targetSdkVersion);
+        // The app's class loader takes a jar library from sharedLibraryInfos
+        // (a parent loader per library); LoadedApk reads only .apk entries
+        // of sharedLibraryFiles, so the jar alone was never on the path.
+        ai.sharedLibraryInfos = sharedLibraryInfos(ai.sharedLibraryFiles);
         ai.dataDir = "/data/user/" + USER + "/" + name;
         ai.credentialProtectedDataDir = ai.dataDir;
         ai.deviceProtectedDataDir = "/data/user_de/" + USER + "/" + name;
@@ -156,9 +322,33 @@ public final class Packages {
                 : SharedLibraries.files(p.usesLibraries, p.usesOptionalLibraries, targetSdk);
     }
 
+    /**
+     * The built-in libraries of {@code files} as Android's package manager
+     * describes them (declared by the platform package, version undefined);
+     * null without any, as Android leaves it.
+     */
+    static List<SharedLibraryInfo> sharedLibraryInfos(String[] files) {
+        if (files == null) {
+            return null;
+        }
+        List<SharedLibraryInfo> infos = new ArrayList<>();
+        for (String f : files) {
+            if (SharedLibraries.APACHE_HTTP_JAR.equals(f)) {
+                infos.add(new SharedLibraryInfo(f, null, null, SharedLibraries.APACHE_HTTP,
+                        SharedLibraryInfo.VERSION_UNDEFINED, SharedLibraryInfo.TYPE_BUILTIN,
+                        new VersionedPackage(FRAMEWORK, 0L), null, null, false));
+            }
+        }
+        return infos.isEmpty() ? null : infos;
+    }
+
     public ApplicationInfo applicationInfo(String name, int flags) {
         if (FRAMEWORK.equals(name)) {
             return PlatformPackage.applicationInfo();
+        }
+        if (WebViewPackage.NAME.equals(name)) {
+            // The built-in WebView provider, while WebView2 is installed (ADR 0144).
+            return WebViewPackage.installed() ? WebViewPackage.applicationInfo() : null;
         }
         PackageParser.Package p = get(name);
         if (p == null) {
@@ -174,12 +364,16 @@ public final class Packages {
         if (FRAMEWORK.equals(name)) {
             return PlatformPackage.packageInfo(flags);
         }
+        if (WebViewPackage.NAME.equals(name)) {
+            String version = WebViewPackage.version();
+            return version != null ? WebViewPackage.packageInfo(version, flags) : null;
+        }
         PackageParser.Package p = get(name);
         if (p == null) {
             return null;
         }
         PackageInfo pi = PackageParser.generatePackageInfo(p, new int[0], flags, 0, 0,
-                Collections.emptySet(), FrameworkPackageUserState.DEFAULT, USER);
+                Collections.emptySet(), userState(name), USER);
         if (pi == null) {
             return null;
         }
@@ -223,6 +417,9 @@ public final class Packages {
         }
         categories.add(Intent.CATEGORY_DEFAULT);
         for (PackageParser.Activity a : p.activities) {
+            if (!enabled(pkg, a.info, 0)) {
+                continue;
+            }
             for (PackageParser.ActivityIntentInfo f : a.intents) {
                 if (f.match(intent.getAction(), intent.getType(), intent.getScheme(),
                         intent.getData(), categories, TAG) >= 0) {
@@ -238,7 +435,9 @@ public final class Packages {
         if (info == null || info.targetActivity == null) {
             return info;
         }
-        return activityInfo(new ComponentName(info.packageName, info.targetActivity), 0);
+        // The alias's state decides; its target is started whatever its own.
+        return activityInfo(new ComponentName(info.packageName, info.targetActivity),
+                PackageManager.MATCH_DISABLED_COMPONENTS);
     }
     /** The activity of {@code component}, or null. */
     public ActivityInfo activityInfo(ComponentName component, int flags) {
@@ -248,6 +447,9 @@ public final class Packages {
         }
         for (PackageParser.Activity a : p.activities) {
             if (a.info.name.equals(component.getClassName())) {
+                if (!enabled(component.getPackageName(), a.info, flags)) {
+                    return null;
+                }
                 ActivityInfo ai = PackageParser.generateActivityInfo(a, flags,
                         FrameworkPackageUserState.DEFAULT, USER);
                 if (ai == null) {
@@ -282,6 +484,11 @@ public final class Packages {
             return null;
         }
         for (PackageParser.Activity a : p.activities) {
+            if (!enabled(pkg, a.info, 0)) {
+                // A launcher activity (or alias) the app disabled is not
+                // launchable, as the launcher no longer lists it.
+                continue;
+            }
             for (PackageParser.ActivityIntentInfo f : a.intents) {
                 if (f.hasAction(Intent.ACTION_MAIN) && f.hasCategory(Intent.CATEGORY_LAUNCHER)) {
                     return new ComponentName(pkg, a.info.name);
@@ -306,7 +513,7 @@ public final class Packages {
                 continue;
             }
             for (PackageParser.Provider pr : p.providers) {
-                if (pr.info.authority == null) {
+                if (pr.info.authority == null || !enabled(name, pr.info, flags)) {
                     continue;
                 }
                 for (String a : pr.info.authority.split(";")) {
@@ -332,6 +539,9 @@ public final class Packages {
         }
         for (PackageParser.Service s : p.services) {
             if (s.info.name.equals(component.getClassName())) {
+                if (!enabled(component.getPackageName(), s.info, flags)) {
+                    return null;
+                }
                 android.content.pm.ServiceInfo si = PackageParser.generateServiceInfo(s, flags,
                         FrameworkPackageUserState.DEFAULT, USER);
                 if (si == null) {
@@ -352,6 +562,9 @@ public final class Packages {
         }
         for (PackageParser.Provider pr : p.providers) {
             if (pr.info.name.equals(component.getClassName())) {
+                if (!enabled(component.getPackageName(), pr.info, flags)) {
+                    return null;
+                }
                 return provider(pr, flags, applicationInfo(component.getPackageName(), flags));
             }
         }
@@ -371,7 +584,7 @@ public final class Packages {
         }
         for (PackageParser.Provider pr : p.providers) {
             String proc = pr.info.processName != null ? pr.info.processName : ai.processName;
-            if (proc.equals(ai.processName)) {
+            if (proc.equals(ai.processName) && enabled(ai.packageName, pr.info, flags)) {
                 ProviderInfo pi = provider(pr, flags, ai);
                 if (pi != null) {
                     out.add(pi);
@@ -457,6 +670,65 @@ public final class Packages {
                     ri.match = match;
                     ri.isDefault = f.hasCategory(Intent.CATEGORY_DEFAULT);
                     if ((flags & android.content.pm.PackageManager.GET_RESOLVED_FILTER) != 0) {
+                        ri.filter = f;
+                    }
+                    out.add(ri);
+                    break;
+                }
+            }
+        }
+        out.sort((a, b) -> Integer.compare(b.priority, a.priority));
+        return out;
+    }
+
+    /**
+     * The content providers whose intent filters match {@code intent}
+     * (queryIntentContentProviders), among its package or every package
+     * sysd announced; an explicit component is that provider alone.
+     * Sorted by filter priority.
+     */
+    public List<android.content.pm.ResolveInfo> queryProviders(Intent intent,
+            String resolvedType, int flags) {
+        List<android.content.pm.ResolveInfo> out = new ArrayList<>();
+        ComponentName cn = intent.getComponent();
+        if (cn != null) {
+            ProviderInfo pi = providerInfo(cn, flags);
+            if (pi != null) {
+                android.content.pm.ResolveInfo ri = new android.content.pm.ResolveInfo();
+                ri.providerInfo = pi;
+                out.add(ri);
+            }
+            return out;
+        }
+        java.util.Set<String> categories = new java.util.HashSet<>();
+        if (intent.getCategories() != null) {
+            categories.addAll(intent.getCategories());
+        }
+        String type = resolvedType != null ? resolvedType : intent.getType();
+        List<String> pkgs = intent.getPackage() != null
+                ? List.of(intent.getPackage()) : mControl.packageNames();
+        for (String pkg : pkgs) {
+            PackageParser.Package p = get(pkg);
+            if (p == null) {
+                continue;
+            }
+            for (PackageParser.Provider pr : p.providers) {
+                for (PackageParser.ProviderIntentInfo f : pr.intents) {
+                    int match = f.match(intent.getAction(), type, intent.getScheme(),
+                            intent.getData(), categories, TAG);
+                    if (match < 0) {
+                        continue;
+                    }
+                    ProviderInfo pi = providerInfo(new ComponentName(pkg, pr.className), flags);
+                    if (pi == null) {
+                        break;
+                    }
+                    android.content.pm.ResolveInfo ri = new android.content.pm.ResolveInfo();
+                    ri.providerInfo = pi;
+                    ri.priority = f.getPriority();
+                    ri.match = match;
+                    ri.isDefault = f.hasCategory(Intent.CATEGORY_DEFAULT);
+                    if ((flags & PackageManager.GET_RESOLVED_FILTER) != 0) {
                         ri.filter = f;
                     }
                     out.add(ri);

@@ -1,34 +1,67 @@
 package org.andruna.services;
 
 import android.app.Activity;
+import android.app.ActivityManager;
+import android.app.AppOpsManager;
 import android.app.DownloadManager;
 import android.app.KeyguardManager;
 import android.app.LocaleManager;
 import android.app.UiModeManager;
 import android.app.role.RoleManager;
 import android.app.usage.UsageStatsManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.ServiceConnection;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.graphics.Rect;
 import android.hardware.Sensor;
 import android.hardware.SensorManager;
 import android.hardware.camera2.CameraManager;
+import android.hardware.input.InputManager;
+import android.location.LocationManager;
 import android.media.MediaRouter;
 import android.media.metrics.MediaMetricsManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.Uri;
+import android.provider.Settings;
 import android.os.BatteryManager;
 import android.os.Bundle;
+import android.os.Environment;
+import android.os.IBinder;
 import android.os.LocaleList;
+import android.os.Process;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.os.storage.StorageManager;
 import android.print.PrintManager;
+import android.telephony.CarrierConfigManager;
+import android.telephony.PhoneStateListener;
+import android.telephony.PreciseDataConnectionState;
+import android.telephony.ServiceState;
+import android.telephony.SignalStrength;
+import android.telephony.SubscriptionManager;
+import android.telephony.TelephonyCallback;
+import android.telephony.TelephonyDisplayInfo;
 import android.telephony.TelephonyManager;
+import android.telephony.ims.ImsManager;
 import android.util.Log;
 import android.view.LayoutInflater;
+import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.CaptioningManager;
+
+import java.util.concurrent.atomic.AtomicInteger;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Asks for every system service that apps ask for by name (the services
@@ -176,7 +209,387 @@ public class MainActivity extends Activity {
             return "stats=" + m.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 86_400_000L, now).size()
                     + " inactive=" + m.isAppInactive(getPackageName());
         });
-        report("done");
-        finish();
+        telephonyListeners();
+        calls();
+        apacheHttp();
+        // Last: the user's answer on all files access (ADR 0146). The
+        // test allows it in sysd's dialog.
+        runOnUiThread(() -> {
+            try {
+                mAwaitingResume = true;
+                startActivityForResult(new Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:" + getPackageName())), ALL_FILES_REQUEST);
+            } catch (Throwable t) {
+                mAwaitingResume = false;
+                report("all_files_open threw " + t.getClass().getName());
+                report("done");
+                finish();
+            }
+        });
+    }
+
+    static final int ALL_FILES_REQUEST = 7;
+    boolean mAwaitingResume;
+    boolean mResultSeen;
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == ALL_FILES_REQUEST) {
+            mResultSeen = true;
+            report("all_files_result code=" + resultCode + " data=" + (data != null)
+                    + " manager=" + Environment.isExternalStorageManager());
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (mAwaitingResume && mResultSeen) {
+            mAwaitingResume = false;
+            report("all_files_resumed manager=" + Environment.isExternalStorageManager());
+            report("done");
+            finish();
+        }
+    }
+
+    /** Counts the calls of every telephony state listener. */
+    static final class StateCallback extends TelephonyCallback implements
+            TelephonyCallback.ServiceStateListener, TelephonyCallback.SignalStrengthsListener,
+            TelephonyCallback.DataConnectionStateListener, TelephonyCallback.DisplayInfoListener,
+            TelephonyCallback.CallStateListener {
+        final AtomicInteger calls = new AtomicInteger();
+        final StringBuffer seen = new StringBuffer();
+
+        void saw(String what) {
+            calls.incrementAndGet();
+            seen.append(' ').append(what);
+        }
+
+        @Override
+        public void onServiceStateChanged(ServiceState s) {
+            saw("service=" + s.getState());
+        }
+
+        @Override
+        public void onSignalStrengthsChanged(SignalStrength s) {
+            saw("signal=" + s.getLevel());
+        }
+
+        @Override
+        public void onDataConnectionStateChanged(int state, int networkType) {
+            saw("data=" + state);
+        }
+
+        @Override
+        public void onDisplayInfoChanged(TelephonyDisplayInfo info) {
+            saw("display=" + info.getNetworkType());
+        }
+
+        @Override
+        public void onCallStateChanged(int state) {
+            saw("call=" + state);
+        }
+    }
+
+    static final class PreciseCallback extends TelephonyCallback implements
+            TelephonyCallback.PreciseDataConnectionStateListener {
+        @Override
+        public void onPreciseDataConnectionStateChanged(PreciseDataConnectionState s) {
+        }
+    }
+
+    /**
+     * The telephony listeners apps register at startup (media libraries'
+     * network type observers, subscription and carrier configuration
+     * listeners): each is accepted, and on a device without telephony
+     * none is called, not even with an initial state.
+     */
+    void telephonyListeners() {
+        TelephonyManager tm = getSystemService(TelephonyManager.class);
+        try {
+            StateCallback cb = new StateCallback();
+            tm.registerTelephonyCallback(Runnable::run, cb);
+            AtomicInteger legacy = new AtomicInteger();
+            PhoneStateListener l = new PhoneStateListener(Runnable::run) {
+                @Override
+                public void onServiceStateChanged(ServiceState s) {
+                    legacy.incrementAndGet();
+                }
+
+                @Override
+                public void onDataConnectionStateChanged(int state) {
+                    legacy.incrementAndGet();
+                }
+            };
+            tm.listen(l, PhoneStateListener.LISTEN_SERVICE_STATE
+                    | PhoneStateListener.LISTEN_DATA_CONNECTION_STATE);
+            Thread.sleep(1500);
+            tm.unregisterTelephonyCallback(cb);
+            tm.listen(l, PhoneStateListener.LISTEN_NONE);
+            report("telephony_callback registered=true calls=" + cb.calls.get() + cb.seen
+                    + " legacy=" + legacy.get());
+        } catch (Throwable t) {
+            report("telephony_callback threw " + t.getClass().getName() + ": " + t.getMessage());
+        }
+        try {
+            tm.registerTelephonyCallback(Runnable::run, new PreciseCallback());
+            report("telephony_precise accepted");
+        } catch (Throwable t) {
+            report("telephony_precise threw " + t.getClass().getName());
+        }
+        try {
+            SubscriptionManager sm = getSystemService(SubscriptionManager.class);
+            AtomicInteger changed = new AtomicInteger();
+            SubscriptionManager.OnSubscriptionsChangedListener sl =
+                    new SubscriptionManager.OnSubscriptionsChangedListener() {
+                        @Override
+                        public void onSubscriptionsChanged() {
+                            changed.incrementAndGet();
+                        }
+                    };
+            sm.addOnSubscriptionsChangedListener(Runnable::run, sl);
+            java.util.List<?> active = sm.getActiveSubscriptionInfoList();
+            int count = sm.getActiveSubscriptionInfoCount();
+            Thread.sleep(500);
+            sm.removeOnSubscriptionsChangedListener(sl);
+            report("isub active=" + (active == null ? "null" : active.size()) + " count="
+                    + count + " default_data=" + SubscriptionManager.getDefaultDataSubscriptionId()
+                    + " changed=" + changed.get());
+        } catch (Throwable t) {
+            report("isub threw " + t.getClass().getName() + ": " + t.getMessage());
+        }
+        try {
+            CarrierConfigManager cc = getSystemService(CarrierConfigManager.class);
+            if (cc == null) {
+                // Android builds it only with FEATURE_TELEPHONY_SUBSCRIPTION.
+                report("carrier_config null");
+            } else {
+                AtomicInteger changed = new AtomicInteger();
+                CarrierConfigManager.CarrierConfigChangeListener cl =
+                        (slot, sub, carrier, specific) -> changed.incrementAndGet();
+                cc.registerCarrierConfigChangeListener(Runnable::run, cl);
+                android.os.PersistableBundle config = cc.getConfig();
+                Thread.sleep(500);
+                cc.unregisterCarrierConfigChangeListener(cl);
+                report("carrier_config config=" + (config == null ? "null" : "set")
+                        + " changed=" + changed.get());
+            }
+        } catch (Throwable t) {
+            report("carrier_config threw " + t.getClass().getName() + ": " + t.getMessage());
+        }
+        try {
+            ImsManager im = getSystemService(ImsManager.class);
+            report("telephony_ims " + (im == null ? "null" : "set"));
+        } catch (Throwable t) {
+            report("telephony_ims threw " + t.getClass().getName() + ": " + t.getMessage());
+        }
+    }
+
+    /**
+     * org.apache.http.legacy, declared not required in the manifest: its
+     * classes load through the app's class loader, as on Android.
+     */
+    void apacheHttp() {
+        try {
+            Class<?> c = Class.forName("org.apache.http.HttpHost", true, getClassLoader());
+            Object host = c.getConstructor(String.class, int.class).newInstance("example.org", 80);
+            String[] files = getApplicationInfo().sharedLibraryFiles;
+            report("apache_http loaded host=" + host + " files="
+                    + (files == null ? 0 : files.length));
+        } catch (Throwable t) {
+            report("apache_http threw " + t.getClass().getName() + ": " + t.getMessage());
+        }
+    }
+
+    interface Call {
+        String run() throws Exception;
+    }
+
+    /** Reports {@code name} with the call's answer, or the exception it threw. */
+    void call(String name, Call c) {
+        try {
+            report(name + " " + c.run());
+        } catch (Throwable t) {
+            report(name + " threw " + t.getClass().getName());
+        }
+    }
+
+    static boolean waitFor(java.util.function.BooleanSupplier cond) throws InterruptedException {
+        for (int i = 0; i < 100 && !cond.getAsBoolean(); i++) {
+            Thread.sleep(50);
+        }
+        return cond.getAsBoolean();
+    }
+
+    static final class Connection implements ServiceConnection {
+        final CountDownLatch connected = new CountDownLatch(1);
+        volatile IBinder binder;
+
+        @Override
+        public void onServiceConnected(ComponentName name, IBinder service) {
+            binder = service;
+            connected.countDown();
+        }
+
+        @Override
+        public void onServiceDisconnected(ComponentName name) {
+        }
+    }
+
+    /** The system server calls apps make that Andruna used to count as missing. */
+    void calls() {
+        call("memory", () -> {
+            // The activity is resumed (reported to the system) shortly after onCreate.
+            ActivityManager.RunningAppProcessInfo info = new ActivityManager.RunningAppProcessInfo();
+            waitFor(() -> {
+                ActivityManager.getMyMemoryState(info);
+                return info.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
+            });
+            return "importance=" + info.importance + " own=" + (info.pid == Process.myPid()
+                    && info.uid == Process.myUid());
+        });
+        call("exit_reasons", () -> "count=" + ((ActivityManager) getSystemService(ACTIVITY_SERVICE))
+                .getHistoricalProcessExitReasons(null, 0, 0).size());
+        call("orientation", () -> {
+            int before = getRequestedOrientation();
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+            int set = getRequestedOrientation();
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            return "before=" + before + " set=" + set + " after=" + getRequestedOrientation();
+        });
+        call("task_description", () -> {
+            setTaskDescription(new ActivityManager.TaskDescription("Services probe"));
+            return "ok";
+        });
+        call("bind", () -> {
+            Intent echo = new Intent(this, EchoService.class);
+            Connection a = new Connection();
+            Connection b = new Connection();
+            boolean boundA = bindService(echo, a, BIND_AUTO_CREATE);
+            // The same service by its filter, within the package.
+            boolean boundB = bindService(new Intent("org.andruna.services.ECHO")
+                    .setPackage(getPackageName()), b, BIND_AUTO_CREATE);
+            boolean connected = a.connected.await(5, TimeUnit.SECONDS)
+                    && b.connected.await(5, TimeUnit.SECONDS);
+            EchoService s = EchoService.sInstance;
+            boolean same = s != null && a.binder == s.mBinder;
+            unbindService(a);
+            Thread.sleep(200);
+            boolean aliveAfterOne = EchoService.sDestroyed == 0;
+            unbindService(b);
+            boolean destroyed = waitFor(() -> EchoService.sDestroyed == 1);
+            return "bound=" + boundA + "/" + boundB + " connected=" + connected + " same=" + same
+                    + " created=" + EchoService.sCreated + " alive_after_one=" + aliveAfterOne
+                    + " unbinds=" + EchoService.sUnbinds + " destroyed=" + destroyed;
+        });
+        call("component", () -> {
+            PackageManager pm = getPackageManager();
+            ComponentName extra = new ComponentName(this, ExtraActivity.class);
+            ComponentName echo = new ComponentName(this, EchoService.class);
+            Intent q = new Intent("org.andruna.services.EXTRA").setPackage(getPackageName());
+            int before = pm.queryIntentActivities(q, 0).size();
+            int s0 = pm.getComponentEnabledSetting(extra);
+            pm.setComponentEnabledSetting(extra, PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP);
+            int enabled = pm.queryIntentActivities(q, 0).size();
+            int s1 = pm.getComponentEnabledSetting(extra);
+            pm.setComponentEnabledSetting(extra, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+                    PackageManager.DONT_KILL_APP);
+            int restored = pm.queryIntentActivities(q, 0).size();
+            pm.setComponentEnabledSetting(echo, PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP);
+            Connection c = new Connection();
+            boolean bindDisabled = bindService(new Intent(this, EchoService.class), c,
+                    BIND_AUTO_CREATE);
+            unbindService(c);
+            pm.setComponentEnabledSetting(echo, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+                    PackageManager.DONT_KILL_APP);
+            String unknown = "none";
+            try {
+                pm.setComponentEnabledSetting(new ComponentName(getPackageName(), "x.Nope"),
+                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        PackageManager.DONT_KILL_APP);
+            } catch (RuntimeException e) {
+                unknown = e.getClass().getSimpleName();
+            }
+            return "extra=" + before + "/" + enabled + "/" + restored + " state=" + s0 + "/" + s1
+                    + " disabled_service_bind=" + bindDisabled + " unknown=" + unknown;
+        });
+        call("providers", () -> "count=" + getPackageManager().queryIntentContentProviders(
+                new Intent("org.andruna.services.PROVIDER"), 0).size());
+        call("location_extra", () -> "sent=" + ((LocationManager) getSystemService(LOCATION_SERVICE))
+                .sendExtraCommand(LocationManager.NETWORK_PROVIDER, "force_time_injection", null));
+        call("external_files", () -> {
+            File f = getExternalFilesDir(null);
+            return f == null ? "null" : "dir";
+        });
+        call("shared_storage", () -> {
+            File down = Environment.getExternalStoragePublicDirectory(
+                    Environment.DIRECTORY_DOWNLOADS);
+            File f = new File(down, "andruna-probe.txt");
+            try (FileOutputStream out = new FileOutputStream(f)) {
+                out.write(7);
+            }
+            boolean wrote = f.length() == 1 && f.delete();
+            return "state=" + Environment.getExternalStorageState() + " download="
+                    + down.isDirectory() + " wrote=" + wrote;
+        });
+        // Declared, not allowed by the user yet: no access (ADR 0146).
+        call("all_files", () -> {
+            AppOpsManager ops = (AppOpsManager) getSystemService(APP_OPS_SERVICE);
+            int mode = ops.unsafeCheckOpNoThrow("android:manage_external_storage",
+                    Process.myUid(), getPackageName());
+            return "mode=" + mode + " manager=" + Environment.isExternalStorageManager()
+                    + " permission=" + checkSelfPermission(
+                            android.Manifest.permission.MANAGE_EXTERNAL_STORAGE);
+        });
+        call("network_callback", () -> {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                }
+            };
+            cm.registerDefaultNetworkCallback(cb);
+            cm.unregisterNetworkCallback(cb);
+            return "ok";
+        });
+        call("rectangle", () -> {
+            CountDownLatch done = new CountDownLatch(1);
+            runOnUiThread(() -> {
+                getWindow().getDecorView().requestRectangleOnScreen(new Rect(0, 0, 10, 10));
+                done.countDown();
+            });
+            return "ok=" + done.await(5, TimeUnit.SECONDS);
+        });
+        call("dex_load", () -> {
+            // BaseDexClassLoader reports the load to the package manager.
+            ClassLoader l = new dalvik.system.PathClassLoader(getApplicationInfo().sourceDir,
+                    null);
+            return "ok=" + (l.loadClass(EchoService.class.getName()) != null);
+        });
+        // The input service (ADR 0054, ADR 0154): scrolling views and
+        // switches obtain a VelocityTracker, which asks it for the strategy.
+        call("input", () -> {
+            InputManager im = (InputManager) getSystemService(INPUT_SERVICE);
+            return "devices=" + (im == null ? "null" : im.getInputDeviceIds().length > 0);
+        });
+        call("velocity_tracker", () -> {
+            VelocityTracker vt = VelocityTracker.obtain();
+            long t0 = android.os.SystemClock.uptimeMillis();
+            for (int i = 0; i < 5; i++) {
+                MotionEvent e = MotionEvent.obtain(t0, t0 + i * 10L,
+                        i == 0 ? MotionEvent.ACTION_DOWN : MotionEvent.ACTION_MOVE,
+                        100f * i, 0f, 0);
+                vt.addMovement(e);
+                e.recycle();
+            }
+            vt.computeCurrentVelocity(1000);
+            // 100 px every 10 ms: 10000 px/s to the right.
+            float x = vt.getXVelocity();
+            vt.recycle();
+            return "moving_right=" + (x > 5000f);
+        });
     }
 }

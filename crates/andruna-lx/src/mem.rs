@@ -13,7 +13,10 @@
 //!   ([`file`], where a view is not possible) or the pages of a file
 //!   mapping past the end of the file. A `PROT_NONE` mapping that was never
 //!   made accessible is reserved only and charges no commit, as Linux does
-//!   not account `PROT_NONE` private mappings;
+//!   not account `PROT_NONE` private mappings. Anonymous mappings of
+//!   [`lazy::LAZY_MIN`] or more, and those made with `MAP_NORESERVE`, are
+//!   *lazy*: reserved only, their pages are committed on first touch
+//!   ([`lazy`], ADR 0143);
 //! - part of a section view of a file (`MapViewOfFile3` replacing a
 //!   placeholder; see [`file`]): a Linux file mapping, or a *hidden* page
 //!   of a view, which Linux sees as unmapped (`PROT_NONE` in Windows) but
@@ -36,9 +39,22 @@
 //! - A fixed mapping in memory lx does not own yet needs the 64 KiB blocks
 //!   around it to be free, since lx reserves whole blocks; otherwise it
 //!   fails (`ENOMEM`, or `EEXIST` with `MAP_FIXED_NOREPLACE`).
-//! - Writable private mappings are committed when created, so they count
-//!   against the Windows commit limit at once (Linux overcommits).
-//! - `madvise(MADV_DONTNEED)` decommits and recommits anonymous pages.
+//! - Small writable private mappings (below [`lazy::LAZY_MIN`], without
+//!   `MAP_NORESERVE`) and file copies are committed when created, so they
+//!   count against the Windows commit limit at once (Linux overcommits).
+//!   Mappings made with `MAP_STACK`, `MAP_GROWSDOWN`, `MAP_POPULATE` or
+//!   `MAP_LOCKED` are committed at once too.
+//! - A lazy mapping that becomes a thread's stack or a signal stack is
+//!   committed in full ([`commit_stack`]): Windows writes the exception
+//!   record of a fault onto the faulting thread's stack and cannot fault
+//!   in a page for that. A stack lx does not hear of (a guest switching
+//!   to memory of a lazy mapping by itself) can end the process on its
+//!   first fault.
+//! - A first touch Windows cannot commit (the commit limit is reached)
+//!   raises `SIGBUS`; an I/O buffer that cannot be committed fails the I/O
+//!   with `EFAULT`.
+//! - `madvise(MADV_DONTNEED)` on lazy mappings decommits their pages; on
+//!   other anonymous mappings it decommits and recommits them.
 //!   Another thread touching them during that window takes an access
 //!   violation; the signal layer waits for the window to close and retries
 //!   such faults ([`DISCARDS_ACTIVE`], [`DISCARDS_DONE`], `crate::signal`).
@@ -51,6 +67,7 @@
 //! - `MAP_32BIT` returns `ENOMEM` for now (TODO: `MEM_ADDRESS_REQUIREMENTS`).
 
 mod file;
+pub mod lazy;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -162,6 +179,8 @@ enum Kind {
         /// (`EACCES`).
         no_write: bool,
         src: Src,
+        /// Committed on first touch ([`lazy`]); `committed` is unused.
+        lazy: bool,
     },
     /// Part of the section view starting at `view`.
     View {
@@ -485,7 +504,9 @@ pub fn mremap(addr: usize, old_len: usize, new_len: usize, flags: u32) -> SysRes
         return file::remap(fm, shared, addr, old, new, prot);
     }
     let tail = addr.checked_add(old).ok_or(Errno::ENOMEM)?;
-    let anon = MAP_PRIVATE | MAP_ANONYMOUS;
+    // Grown or moved memory stays lazy if the mapping was.
+    let lazy_old = s.is_lazy_at(tail - PAGE_SIZE);
+    let anon = MAP_PRIVATE | MAP_ANONYMOUS | if lazy_old { MAP_NORESERVE } else { 0 };
     if s.mmap(tail, new - old, prot, anon | MAP_FIXED_NOREPLACE, -1, 0)
         .is_ok()
     {
@@ -500,10 +521,22 @@ pub fn mremap(addr: usize, old_len: usize, new_len: usize, flags: u32) -> SysRes
         let _ = s.munmap(to, new);
         return Err(Errno::EFAULT);
     }
-    // SAFETY: both ranges are lx mappings held under the address-space
-    // lock; the old one is readable and `old` bytes long, the new one is
-    // writable and longer.
-    unsafe { core::ptr::copy_nonoverlapping(addr as *const u8, to as *mut u8, old) };
+    // Only committed pages hold data: the reserved pages of a lazy mapping
+    // read as zero, as the new mapping's do, and stay untouched.
+    let runs = if lazy_old {
+        lazy::committed_runs(addr, tail)
+    } else {
+        vec![(addr, tail)]
+    };
+    for (a, e) in runs {
+        // SAFETY: both ranges are lx mappings held under the address-space
+        // lock; the old one is readable and `old` bytes long, the new one
+        // is writable and longer. Lazy pages of the new one are committed
+        // by the first-touch handler, which does not take this lock.
+        unsafe {
+            core::ptr::copy_nonoverlapping(a as *const u8, (to + (a - addr)) as *mut u8, e - a)
+        };
+    }
     if prot != PROT_READ | PROT_WRITE {
         s.mprotect(to, new, prot)?;
     }
@@ -709,6 +742,42 @@ pub fn madvise(addr: usize, len: usize, advice: i32) -> SysResult<()> {
     )
 }
 
+/// Whether a private anonymous mapping of `len` bytes made with `flags` is
+/// committed on first touch ([`lazy`]).
+fn wants_lazy(len: usize, flags: u32) -> bool {
+    let eager = MAP_STACK | MAP_GROWSDOWN | MAP_POPULATE | MAP_LOCKED;
+    flags & eager == 0 && (len >= lazy::LAZY_MIN || flags & MAP_NORESERVE != 0)
+}
+
+/// Commits in full the lazy memory a thread's stack lies in: the run of
+/// lazy, accessible anonymous mappings around the address just below
+/// `top`, the first byte the stack uses. Windows writes the exception
+/// record of a fault onto the faulting thread's stack and cannot fault in
+/// a page of it then, so a stack must never be lazy. The thread runtime
+/// calls it before a thread starts on a stack it was given (`clone`), and
+/// `sigaltstack` for a signal stack. Memory that is not lazy is left as
+/// it is. `ENOMEM` when Windows cannot commit the pages.
+pub fn commit_stack(top: usize) -> SysResult<()> {
+    let Some(probe) = top.checked_sub(1) else {
+        return Ok(());
+    };
+    let mut s = lock(&SPACE);
+    match s.lazy_run(probe) {
+        Some((start, end)) => s.commit_lazy(start, end),
+        None => Ok(()),
+    }
+}
+
+/// [`commit_stack`] for a signal stack `[sp, sp+size)`: its lazy pages.
+pub(crate) fn commit_signal_stack(sp: usize, size: usize) -> SysResult<()> {
+    let start = sp & !(PAGE_SIZE - 1);
+    let end = sp
+        .checked_add(size)
+        .and_then(page_round_up)
+        .ok_or(Errno::ENOMEM)?;
+    lock(&SPACE).commit_lazy(start, end)
+}
+
 impl AddressSpace {
     pub const fn new() -> Self {
         Self {
@@ -769,11 +838,12 @@ impl AddressSpace {
         src: Src,
     ) -> SysResult<usize> {
         let fixed = flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0;
+        let lazy = src == Src::Anon && wants_lazy(len, flags);
         if fixed {
             let end = check_fixed(addr, len)?;
             let noreplace = flags & MAP_FIXED_NOREPLACE != 0;
             self.prepare_fixed(addr, end, noreplace)?;
-            if let Err(e) = self.map_placeholders(addr, end, prot, src) {
+            if let Err(e) = self.map_placeholders(addr, end, prot, src, lazy) {
                 let _ = self.unmap_range(addr, end);
                 self.collect_reservations(addr, end);
                 return Err(e);
@@ -788,7 +858,7 @@ impl AddressSpace {
             && end <= USER_END
             && self.prepare_fixed(hint, end, true).is_ok()
         {
-            if self.map_placeholders(hint, end, prot, src).is_ok() {
+            if self.map_placeholders(hint, end, prot, src, lazy).is_ok() {
                 return Ok(hint);
             }
             let _ = self.unmap_range(hint, end);
@@ -806,7 +876,7 @@ impl AddressSpace {
             Some(s) => s,
             None => self.new_reservation(None, len.next_multiple_of(GRANULARITY))?,
         };
-        if let Err(e) = self.map_placeholders(start, start + len, prot, src) {
+        if let Err(e) = self.map_placeholders(start, start + len, prot, src, lazy) {
             let _ = self.unmap_range(start, start + len);
             self.collect_reservations(start, start + len);
             return Err(e);
@@ -888,6 +958,7 @@ impl AddressSpace {
                             src: Src::PastEof(_),
                             ..
                         } => {}
+                        Kind::Mapped { lazy: true, .. } => lazy::protect(start, end, prot)?,
                         Kind::Mapped { committed, .. } => {
                             let make_accessible = prot != PROT_NONE && !committed;
                             if make_accessible {
@@ -909,10 +980,11 @@ impl AddressSpace {
                             prot: p,
                             committed,
                             src,
+                            lazy,
                             ..
                         } => {
                             *p = prot;
-                            if !matches!(src, Src::PastEof(_)) {
+                            if !matches!(src, Src::PastEof(_)) && !*lazy {
                                 *committed |= prot != PROT_NONE;
                             }
                         }
@@ -965,6 +1037,11 @@ impl AddressSpace {
                 continue;
             };
             match kind {
+                Kind::Mapped {
+                    src: Src::Anon,
+                    lazy: true,
+                    ..
+                } => lazy::discard(start, end)?,
                 Kind::Mapped {
                     prot,
                     committed,
@@ -1047,6 +1124,79 @@ impl AddressSpace {
 
     // ---- internals -------------------------------------------------------
 
+    /// Whether the page at `addr` belongs to a lazy mapping.
+    fn is_lazy_at(&self, addr: usize) -> bool {
+        matches!(
+            self.pieces(addr, addr + 1).first(),
+            Some(Piece::Own {
+                kind: Kind::Mapped { lazy: true, .. },
+                ..
+            })
+        )
+    }
+
+    /// The run of adjacent lazy, accessible spans that contains `addr`.
+    fn lazy_run(&self, addr: usize) -> Option<(usize, usize)> {
+        let ok =
+            |k: &Kind| matches!(k, Kind::Mapped { lazy: true, prot, .. } if *prot != PROT_NONE);
+        let (&first, span) = self.spans.range(..=addr).next_back()?;
+        if span.end <= addr || !ok(&span.kind) {
+            return None;
+        }
+        let mut start = first;
+        while let Some((&s, sp)) = self.spans.range(..start).next_back() {
+            if sp.end != start || !ok(&sp.kind) {
+                break;
+            }
+            start = s;
+        }
+        let mut end = span.end;
+        while let Some(sp) = self.spans.get(&end) {
+            if !ok(&sp.kind) {
+                break;
+            }
+            end = sp.end;
+        }
+        Some((start, end))
+    }
+
+    /// Commits the lazy, accessible spans in `[start, end)` for good: they
+    /// stop being lazy (their committed pages keep their contents).
+    fn commit_lazy(&mut self, start: usize, end: usize) -> SysResult<()> {
+        let targets: Vec<(usize, usize, u32)> = self
+            .pieces(start, end)
+            .into_iter()
+            .filter_map(|p| match p {
+                Piece::Own {
+                    start,
+                    end,
+                    kind:
+                        Kind::Mapped {
+                            lazy: true, prot, ..
+                        },
+                } if prot != PROT_NONE => Some((start, end, prot)),
+                _ => None,
+            })
+            .collect();
+        for (s, e, prot) in targets {
+            self.split_at(s)?;
+            self.split_at(e)?;
+            os::commit(s, e - s, page_protection(prot))?;
+            lazy::remove(s, e);
+            self.update(s, e, |k| {
+                if let Kind::Mapped {
+                    lazy, committed, ..
+                } = k
+                {
+                    *lazy = false;
+                    *committed = true;
+                }
+            });
+        }
+        self.merge_around(start, end);
+        Ok(())
+    }
+
     /// Makes `[start, end)` lx-owned placeholders for a fixed mapping: the
     /// 64 KiB blocks around free foreign pieces are reserved, existing
     /// mappings are unmapped, and views with hidden pages in the range
@@ -1114,17 +1264,27 @@ impl AddressSpace {
     }
 
     /// Replaces the placeholders that make up `[start, end)` with private
-    /// allocations.
-    fn map_placeholders(&mut self, start: usize, end: usize, prot: u32, src: Src) -> SysResult<()> {
+    /// allocations; `lazy` ones are reserved only ([`lazy`]).
+    fn map_placeholders(
+        &mut self,
+        start: usize,
+        end: usize,
+        prot: u32,
+        src: Src,
+        lazy: bool,
+    ) -> SysResult<()> {
         self.split_at(start)?;
         self.split_at(end)?;
         let keys: Vec<usize> = self.spans.range(start..end).map(|(k, _)| *k).collect();
-        let commit =
-            (prot != PROT_NONE && !matches!(src, Src::PastEof(_))).then(|| page_protection(prot));
+        let commit = (!lazy && prot != PROT_NONE && !matches!(src, Src::PastEof(_)))
+            .then(|| page_protection(prot));
         for s in keys {
             let span = self.spans[&s];
             debug_assert!(span.kind.is_placeholder());
             os::replace_placeholder(s, span.end - s, commit)?;
+            if lazy {
+                lazy::insert(s, span.end, prot);
+            }
             self.spans.insert(
                 s,
                 Span {
@@ -1135,6 +1295,7 @@ impl AddressSpace {
                         committed: commit.is_some(),
                         no_write: false,
                         src,
+                        lazy,
                     },
                 },
             );
@@ -1165,7 +1326,12 @@ impl AddressSpace {
             let span = self.spans[&s];
             match span.kind {
                 Kind::Placeholder { .. } => {}
-                Kind::Mapped { alloc, src, .. } => {
+                Kind::Mapped {
+                    alloc, src, lazy, ..
+                } => {
+                    if lazy {
+                        lazy::remove(s, span.end);
+                    }
                     if let Src::Copy(f) = src {
                         self.write_back(s, span.end, f);
                     }
@@ -1792,5 +1958,380 @@ mod tests {
         assert_eq!(read(a + len - 1), 1);
         s.munmap(a, len).unwrap();
         assert!(s.reservations.is_empty());
+    }
+
+    // ---- commit on first touch (ADR 0143) -------------------------------
+
+    const MEM_RESERVE_STATE: u32 = 0x2000;
+    const MEM_COMMIT_STATE: u32 = 0x1000;
+    const MIB: usize = 1 << 20;
+
+    /// Installs lx's vectored handler, which commits first touches.
+    fn touch_ready() {
+        crate::signal::install_handler();
+    }
+
+    fn global(len: usize, prot: u32, flags: u32) -> usize {
+        mmap(0, len, prot, flags, -1, 0).unwrap()
+    }
+
+    fn prot_of(addr: usize, len: usize) -> Option<u32> {
+        lock(&SPACE).protection_of(addr, len)
+    }
+
+    #[test]
+    fn which_mappings_are_lazy() {
+        assert!(wants_lazy(lazy::LAZY_MIN, ANON));
+        assert!(!wants_lazy(lazy::LAZY_MIN - PAGE_SIZE, ANON));
+        assert!(wants_lazy(PAGE_SIZE, ANON | MAP_NORESERVE));
+        for eager in [MAP_STACK, MAP_GROWSDOWN, MAP_POPULATE, MAP_LOCKED] {
+            assert!(!wants_lazy(64 * MIB, ANON | MAP_NORESERVE | eager));
+        }
+        let small = global(64 << 10, RW, ANON);
+        assert_eq!(state(small).0, MEM_COMMIT_STATE, "small: committed at once");
+        assert!(!lazy::is_lazy(small));
+        let big = global(4 * MIB, RW, ANON);
+        assert_eq!(state(big).0, MEM_RESERVE_STATE, "large: reserved only");
+        assert!(lazy::is_lazy(big) && lazy::is_lazy(big + 4 * MIB - 1));
+        let nores = global(2 * PAGE_SIZE, RW, ANON | MAP_NORESERVE);
+        assert_eq!(state(nores).0, MEM_RESERVE_STATE, "MAP_NORESERVE honored");
+        let stack = global(4 * MIB, RW, ANON | MAP_STACK);
+        assert_eq!(state(stack).0, MEM_COMMIT_STATE);
+        // /proc/self/maps shows lazy memory as any mapping.
+        let maps = String::from_utf8(maps()).unwrap();
+        assert!(maps.lines().any(|l| {
+            let (range, rest) = l.split_once(' ').unwrap();
+            let (s, e) = range.split_once('-').unwrap();
+            let s = usize::from_str_radix(s, 16).unwrap();
+            let e = usize::from_str_radix(e, 16).unwrap();
+            s <= big && e >= big + 4 * MIB && rest.starts_with("rw-p")
+        }));
+        for (a, l) in [
+            (small, 64 << 10),
+            (big, 4 * MIB),
+            (nores, 2 * PAGE_SIZE),
+            (stack, 4 * MIB),
+        ] {
+            munmap(a, l).unwrap();
+        }
+        assert!(!lazy::is_lazy(big));
+    }
+
+    #[test]
+    fn first_touch_commits_one_block_and_reads_zero() {
+        touch_ready();
+        let len = 8 * MIB;
+        let a = global(len, RW, ANON);
+        let before = lazy::TOUCH_COMMITS.load(Ordering::Relaxed);
+        let p = a + 3 * MIB + 5 * PAGE_SIZE + 17;
+        assert_eq!(read(p), 0);
+        write(p, 0xa5);
+        assert_eq!(read(p), 0xa5);
+        // The block around the access is committed, its neighbors
+        // are not.
+        let block = p & !(lazy::CHUNK - 1);
+        let r = os::query(block).unwrap();
+        assert_eq!((r.base, r.size), (block, lazy::CHUNK));
+        assert_eq!(r.state, MEM_COMMIT);
+        assert_eq!(r.protect, PAGE_READWRITE);
+        assert_eq!(state(block - PAGE_SIZE).0, MEM_RESERVE_STATE);
+        assert_eq!(state(block + lazy::CHUNK).0, MEM_RESERVE_STATE);
+        assert!(lazy::TOUCH_COMMITS.load(Ordering::Relaxed) > before);
+        // Every page reads as zero and keeps what is written.
+        for off in (0..len).step_by(256 << 10) {
+            assert_eq!(read(a + off + 1), 0);
+            write(a + off + 1, (off >> 18) as u8 ^ 0x3c);
+        }
+        for off in (0..len).step_by(256 << 10) {
+            assert_eq!(read(a + off + 1), (off >> 18) as u8 ^ 0x3c);
+        }
+        assert_eq!(read(p), 0xa5);
+        munmap(a, len).unwrap();
+    }
+
+    #[test]
+    fn mprotect_on_lazy_memory() {
+        touch_ready();
+        let len = 2 * MIB;
+        let a = global(len, RW, ANON);
+        write(a, 7);
+        // Read-only: committed pages change protection, the others are
+        // committed read-only when read.
+        mprotect(a, len, PROT_READ).unwrap();
+        assert_eq!(state(a).1, PAGE_READONLY.0);
+        assert_eq!(read(a), 7);
+        assert_eq!(read(a + MIB), 0);
+        assert_eq!(state(a + MIB), (MEM_COMMIT_STATE, PAGE_READONLY.0));
+        // Back to read-write: the data stays, untouched pages stay lazy.
+        mprotect(a, len, RW).unwrap();
+        assert_eq!(state(a + MIB).1, PAGE_READWRITE.0);
+        assert_eq!(state(a + MIB / 2).0, MEM_RESERVE_STATE);
+        write(a + MIB / 2, 9);
+        assert_eq!(read(a), 7);
+
+        // A protection boundary inside a block: each side commits
+        // its own pages with its own protection.
+        // (Blocks are aligned to their size, mappings to 64 KiB only.)
+        let b = ((a + MIB) & !(lazy::CHUNK - 1)) + 2 * lazy::CHUNK;
+        mprotect(b + 3 * PAGE_SIZE, 2 * PAGE_SIZE, PROT_READ).unwrap();
+        assert_eq!(prot_of(b + 3 * PAGE_SIZE, 2 * PAGE_SIZE), Some(PROT_READ));
+        assert_eq!(read(b + 4 * PAGE_SIZE), 0);
+        let r = os::query(b + 3 * PAGE_SIZE).unwrap();
+        assert_eq!((r.base, r.size), (b + 3 * PAGE_SIZE, 2 * PAGE_SIZE));
+        assert_eq!(r.protect, PAGE_READONLY);
+        assert_eq!(state(b).0, MEM_RESERVE_STATE);
+        write(b + PAGE_SIZE, 1);
+        let r = os::query(b).unwrap();
+        assert_eq!((r.base, r.size), (b, 3 * PAGE_SIZE));
+        assert_eq!(r.protect, PAGE_READWRITE);
+        write(b + 6 * PAGE_SIZE, 2);
+        let r = os::query(b + 5 * PAGE_SIZE).unwrap();
+        assert_eq!(
+            (r.base, r.size),
+            (b + 5 * PAGE_SIZE, lazy::CHUNK - 5 * PAGE_SIZE)
+        );
+
+        // PROT_NONE: an access is not a first touch (the signal tests
+        // check the SIGSEGV); making it accessible again commits nothing.
+        mprotect(a, len, PROT_NONE).unwrap();
+        let untouched = a + MIB + 200 * PAGE_SIZE;
+        assert_eq!(
+            lazy::fault(untouched, lazy::Access::Read),
+            lazy::Touch::NotLazy
+        );
+        assert_eq!(state(untouched).0, MEM_RESERVE_STATE);
+        mprotect(a, len, RW).unwrap();
+        assert_eq!(state(untouched).0, MEM_RESERVE_STATE);
+        assert_eq!(read(a), 7);
+        // A write to read-only lazy memory is not a first touch either.
+        mprotect(a, len, PROT_READ).unwrap();
+        assert_eq!(
+            lazy::fault(untouched, lazy::Access::Write),
+            lazy::Touch::NotLazy
+        );
+        assert_eq!(
+            lazy::fault(untouched, lazy::Access::Execute),
+            lazy::Touch::NotLazy
+        );
+        munmap(a, len).unwrap();
+    }
+
+    #[test]
+    fn a_large_prot_none_reservation_stays_uncommitted_when_opened() {
+        touch_ready();
+        // ART and allocators reserve with PROT_NONE and open parts later.
+        let len = 16 * MIB;
+        let a = global(len, PROT_NONE, ANON | MAP_NORESERVE);
+        mprotect(a + MIB, 4 * MIB, RW).unwrap();
+        assert_eq!(state(a + MIB).0, MEM_RESERVE_STATE);
+        write(a + 2 * MIB, 3);
+        assert_eq!(read(a + 2 * MIB), 3);
+        assert_eq!(state(a + 3 * MIB).0, MEM_RESERVE_STATE);
+        munmap(a, len).unwrap();
+    }
+
+    #[test]
+    fn munmap_of_part_of_lazy_memory() {
+        touch_ready();
+        let len = 4 * MIB;
+        let a = global(len, RW, ANON);
+        write(a, 1);
+        write(a + 3 * MIB, 2);
+        munmap(a + MIB, MIB + PAGE_SIZE).unwrap();
+        assert!(!lazy::is_lazy(a + MIB) && !lazy::is_lazy(a + 2 * MIB));
+        assert!(lazy::is_lazy(a + 2 * MIB + PAGE_SIZE));
+        assert_eq!(is_mapped(a + MIB), Some(false));
+        assert_eq!(
+            lazy::fault(a + MIB + 8, lazy::Access::Write),
+            lazy::Touch::NotLazy,
+            "unmapped memory is not lazy"
+        );
+        assert_eq!(read(a), 1);
+        assert_eq!(read(a + 3 * MIB), 2);
+        write(a + 2 * MIB + PAGE_SIZE, 3);
+        assert_eq!(read(a + 2 * MIB + PAGE_SIZE), 3);
+        // MAP_FIXED over lazy memory replaces it with fresh memory.
+        let f = mmap(a + 3 * MIB, PAGE_SIZE, RW, ANON | MAP_FIXED, -1, 0).unwrap();
+        assert_eq!(f, a + 3 * MIB);
+        assert_eq!(read(f), 0);
+        assert!(!lazy::is_lazy(f), "a small fixed mapping is committed");
+        assert!(lazy::is_lazy(f + PAGE_SIZE));
+        munmap(a, len).unwrap();
+        assert!(!lazy::is_lazy(a) && !lazy::is_lazy(a + len - 1));
+    }
+
+    #[test]
+    fn dontneed_and_free_decommit_lazy_pages() {
+        touch_ready();
+        let len = 2 * MIB;
+        let a = global(len, RW, ANON);
+        for off in (0..len).step_by(PAGE_SIZE) {
+            write(a + off, 0x5a);
+        }
+        madvise(a + MIB, MIB, MADV_DONTNEED).unwrap();
+        // Decommitted: no commit charge until touched again, then zero.
+        assert_eq!(state(a + MIB).0, MEM_RESERVE_STATE);
+        assert_eq!(state(a + len - PAGE_SIZE).0, MEM_RESERVE_STATE);
+        assert_eq!(read(a + MIB - PAGE_SIZE), 0x5a);
+        assert_eq!(read(a + MIB), 0);
+        write(a + MIB, 1);
+        assert_eq!(read(a + MIB), 1);
+        // One page inside a committed block.
+        madvise(a + 5 * PAGE_SIZE, PAGE_SIZE, MADV_FREE).unwrap();
+        assert_eq!(state(a + 5 * PAGE_SIZE).0, MEM_RESERVE_STATE);
+        assert_eq!(read(a + 4 * PAGE_SIZE), 0x5a);
+        assert_eq!(read(a + 5 * PAGE_SIZE), 0);
+        assert_eq!(read(a + 6 * PAGE_SIZE), 0x5a);
+        munmap(a, len).unwrap();
+    }
+
+    #[test]
+    fn mremap_keeps_lazy_memory_lazy() {
+        touch_ready();
+        let old = 2 * MIB;
+        let a = global(old, RW, ANON);
+        write(a + 10, 1);
+        write(a + old - 1, 2);
+        // Shrink, then grow (in place or moved).
+        assert_eq!(mremap(a, old, MIB, MREMAP_MAYMOVE), Ok(a));
+        let c = mremap(a, MIB, 6 * MIB, MREMAP_MAYMOVE).unwrap();
+        assert_eq!(read(c + 10), 1);
+        assert_eq!(read(c + old - 1), 0, "the part the shrink unmapped is gone");
+        assert!(lazy::is_lazy(c + 5 * MIB));
+        assert_eq!(state(c + 5 * MIB).0, MEM_RESERVE_STATE);
+        // Occupy the page after the mapping so that it must move; moving
+        // copies only the committed pages.
+        let blocker = mmap(
+            c + 6 * MIB,
+            PAGE_SIZE,
+            RW,
+            ANON | MAP_FIXED_NOREPLACE,
+            -1,
+            0,
+        );
+        let d = mremap(c, 6 * MIB, 8 * MIB, MREMAP_MAYMOVE).unwrap();
+        if let Ok(bl) = blocker {
+            assert_ne!(d, c, "moved");
+            munmap(bl, PAGE_SIZE).unwrap();
+        }
+        assert_eq!(read(d + 10), 1);
+        assert!(lazy::is_lazy(d) && lazy::is_lazy(d + 8 * MIB - 1));
+        assert_eq!(state(d + 3 * MIB).0, MEM_RESERVE_STATE);
+        assert_eq!(read(d + 3 * MIB), 0);
+        munmap(d, 8 * MIB).unwrap();
+    }
+
+    #[test]
+    fn threads_touch_lazy_memory_at_once() {
+        touch_ready();
+        let len = 32 * MIB;
+        let a = global(len, RW, ANON);
+        let threads: Vec<_> = (0..8u8)
+            .map(|t| {
+                std::thread::spawn(move || {
+                    // Every thread touches every block (racing for each
+                    // first touch) and owns one byte per page.
+                    for off in (0..len).step_by(PAGE_SIZE) {
+                        write(a + off + t as usize, t + 1);
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        for off in (0..len).step_by(PAGE_SIZE) {
+            for t in 0..8u8 {
+                assert_eq!(read(a + off + t as usize), t + 1);
+            }
+        }
+        munmap(a, len).unwrap();
+    }
+
+    #[test]
+    fn a_stack_in_lazy_memory_is_committed() {
+        touch_ready();
+        // bionic's thread mapping: guard, stack, thread data at the top.
+        let len = 2 * MIB;
+        let a = global(len, RW, ANON | MAP_NORESERVE);
+        mprotect(a, PAGE_SIZE, PROT_NONE).unwrap();
+        write(a + len - 100, 1);
+        commit_stack(a + len - 8 * PAGE_SIZE).unwrap();
+        assert!(!lazy::is_lazy(a + PAGE_SIZE) && !lazy::is_lazy(a + len - 1));
+        let r = os::query(a + PAGE_SIZE).unwrap();
+        assert_eq!(r.state, MEM_COMMIT);
+        assert_eq!(r.base + r.size, a + len, "committed to the top");
+        assert_eq!(read(a + len - 100), 1);
+        assert_eq!(state(a).0, MEM_RESERVE_STATE, "the guard stays");
+        // Discarding stack pages decommits and recommits them, as for any
+        // committed memory.
+        madvise(a + PAGE_SIZE, PAGE_SIZE, MADV_DONTNEED).unwrap();
+        assert_eq!(state(a + PAGE_SIZE).0, MEM_COMMIT_STATE);
+        // Memory that is not lazy is left alone.
+        let v = [0u8; 64];
+        commit_stack(v.as_ptr() as usize + 64).unwrap();
+        munmap(a, len).unwrap();
+
+        // A signal stack.
+        let alt = global(MIB, RW, ANON | MAP_NORESERVE);
+        let alt_stack = crate::linux::signal::StackT {
+            ss_sp: alt as u64,
+            ss_flags: 0,
+            _pad: 0,
+            ss_size: MIB as u64,
+        };
+        std::thread::spawn(move || {
+            let here = &alt_stack as *const _ as u64;
+            crate::signal::sigaltstack(Some(alt_stack), here).unwrap();
+            assert!(!lazy::is_lazy(alt));
+            assert_eq!(state(alt).0, MEM_COMMIT_STATE);
+            let off = crate::linux::signal::StackT {
+                ss_flags: crate::linux::signal::SS_DISABLE,
+                ..Default::default()
+            };
+            crate::signal::sigaltstack(Some(off), here).unwrap();
+        })
+        .join()
+        .unwrap();
+        munmap(alt, MIB).unwrap();
+    }
+
+    /// The cost of first touches against memory committed when mapped:
+    /// maps 256 MiB, writes every page, discards it, writes it again, as
+    /// a collector filling and freeing regions does. Run with
+    /// `cargo test -p andruna-lx --release --lib -- --ignored --nocapture first_touch_cost`.
+    #[test]
+    #[ignore = "measurement"]
+    fn first_touch_cost() {
+        touch_ready();
+        let len = 256 * MIB;
+        let run = |flags: u32| {
+            let t = std::time::Instant::now();
+            let a = global(len, RW, flags);
+            for round in 0..2u8 {
+                for off in (0..len).step_by(PAGE_SIZE) {
+                    write(a + off, round + 1);
+                }
+                madvise(a, len, MADV_DONTNEED).unwrap();
+            }
+            munmap(a, len).unwrap();
+            t.elapsed().as_secs_f64() * 1e3
+        };
+        let mut eager = Vec::new();
+        let mut lazy_ms = Vec::new();
+        for _ in 0..7 {
+            eager.push(run(ANON | MAP_POPULATE));
+            lazy_ms.push(run(ANON));
+        }
+        let median = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        eprintln!(
+            "256 MiB written twice with a discard between: committed at mmap {:.1} ms, \
+             on first touch {:.1} ms (medians of 7; eager {eager:.1?}, lazy {lazy_ms:.1?})",
+            median(&mut eager.clone()),
+            median(&mut lazy_ms.clone()),
+        );
     }
 }

@@ -435,6 +435,15 @@ public class PermissionPromptTests
     }
 
     [Fact]
+    public void AllFilesAccess_AsksForTheAppsFolders_WithAllowAndDeny()
+    {
+        var p = PermissionPrompt.For(Dialog(PermissionPrompt.AllFilesAccess, false, PermissionPrompt.AllFilesAccess), Strings);
+        Assert.Equal("PermissionAskAllFiles:⁨Example⁩", p.Question);
+        Assert.Equal(["PermissionAllFilesDetail:⁨Example⁩"], p.Details);
+        Assert.Equal([new PromptButton("PermissionAllow", DialogChoice.Allow), new PromptButton("PermissionDeny", DialogChoice.Deny)], p.Buttons);
+    }
+
+    [Fact]
     public void ALabelessApp_IsNamedByItsPackage()
     {
         var p = PermissionPrompt.For(Dialog("android.permission-group.CAMERA", true) with { Label = " " }, Strings);

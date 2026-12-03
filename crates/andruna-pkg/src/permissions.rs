@@ -7,7 +7,9 @@
 //! ADR 0151; nearby
 //! devices for Bluetooth, ADR 0135; location, ADR 0135 and ADR 0136).
 //! Every other permission an app requests is granted at install, as
-//! before. An app targeting an API level below 23 holds its
+//! before, except the special app accesses ([`SPECIAL`], all files
+//! access): never held as permissions, their app ops follow the user's
+//! answer (ADR 0146, amendment of 2026-12-03). An app targeting an API level below 23 holds its
 //! runtime permissions from install, as on Android; sysd still asks the
 //! user before the first use of what it brokers (the microphone, the
 //! camera), and
@@ -97,6 +99,33 @@ pub const RUNTIME: &[RuntimePermission] = &[
     },
 ];
 
+/// "All files access" (ADR 0146, amendment of 2026-12-03).
+pub const MANAGE_EXTERNAL_STORAGE: &str = "android.permission.MANAGE_EXTERNAL_STORAGE";
+
+/// A special app access: a permission whose protection level is
+/// `signature|appop`, so an app that requests it does not hold it, and
+/// what it guards follows an app op the user allows on a settings page
+/// (Andruna asks with sysd's dialog). The op's mode is `MODE_ALLOWED` once
+/// the user allowed it, else the op's default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpecialAccess {
+    /// The permission an app requests in its manifest.
+    pub permission: &'static str,
+    /// The app op (`AppOpsManager.OPSTR_*`).
+    pub op: &'static str,
+}
+
+/// The special app accesses Andruna asks for.
+pub const SPECIAL: &[SpecialAccess] = &[SpecialAccess {
+    permission: MANAGE_EXTERNAL_STORAGE,
+    op: "android:manage_external_storage",
+}];
+
+/// The special app access of permission `name`, if it is one.
+pub fn special(name: &str) -> Option<&'static SpecialAccess> {
+    SPECIAL.iter().find(|p| p.permission == name)
+}
+
 /// The runtime permission named `name`, if it is one.
 pub fn runtime(name: &str) -> Option<&'static RuntimePermission> {
     RUNTIME.iter().find(|p| p.name == name)
@@ -114,6 +143,10 @@ pub struct RuntimeState {
     /// Denials by permission.
     #[serde(default)]
     pub denials: Vec<(String, u32)>,
+    /// The app ops of special app accesses the user allowed
+    /// ([`SpecialAccess::op`]).
+    #[serde(default)]
+    pub allowed_ops: Vec<String>,
 }
 
 impl RuntimeState {
@@ -160,6 +193,27 @@ impl RuntimeState {
         }
     }
 
+    /// Whether the user allowed the app op `op`.
+    pub fn op_allowed(&self, op: &str) -> bool {
+        self.allowed_ops.iter().any(|o| o == op)
+    }
+
+    /// The user allowed the app op `op`; whether that changed anything.
+    pub fn allow_op(&mut self, op: &str) -> bool {
+        if self.op_allowed(op) {
+            return false;
+        }
+        self.allowed_ops.push(op.to_string());
+        true
+    }
+
+    /// The user took the app op `op` back; whether that changed anything.
+    pub fn disallow_op(&mut self, op: &str) -> bool {
+        let before = self.allowed_ops.len();
+        self.allowed_ops.retain(|o| o != op);
+        before != self.allowed_ops.len()
+    }
+
     /// Drops the "only this time" grants; whether any was dropped.
     pub fn end_once(&mut self) -> bool {
         let had = !self.once.is_empty();
@@ -174,6 +228,11 @@ impl RuntimeState {
         self.granted.retain(keep);
         self.once.retain(keep);
         self.denials.retain(|(p, _)| requested.contains(p));
+        self.allowed_ops.retain(|o| {
+            SPECIAL
+                .iter()
+                .any(|s| s.op == o && requested.iter().any(|p| p == s.permission))
+        });
     }
 }
 
@@ -183,10 +242,11 @@ pub fn asks_at_runtime(rec: &PackageRecord) -> bool {
     rec.target_sdk >= RUNTIME_PERMISSIONS_SDK
 }
 
-/// Whether the package holds `name`: it requests it, and for a runtime
+/// Whether the package holds `name`: it requests it, it is not a special
+/// app access (never held, see [`SpecialAccess`]), and for a runtime
 /// permission of an app targeting API 23 or later, the user allowed it.
 pub fn holds(rec: &PackageRecord, name: &str) -> bool {
-    if !rec.permissions.iter().any(|p| p == name) {
+    if !rec.permissions.iter().any(|p| p == name) || special(name).is_some() {
         return false;
     }
     if runtime(name).is_none() || !asks_at_runtime(rec) {
@@ -201,6 +261,17 @@ pub fn granted(rec: &PackageRecord) -> Vec<String> {
         .iter()
         .filter(|p| holds(rec, p))
         .cloned()
+        .collect()
+}
+
+/// The app ops the user allowed for the package's special app accesses,
+/// for those it still requests.
+pub fn allowed_ops(rec: &PackageRecord) -> Vec<String> {
+    SPECIAL
+        .iter()
+        .filter(|s| rec.permissions.iter().any(|p| p == s.permission))
+        .filter(|s| rec.runtime.op_allowed(s.op))
+        .map(|s| s.op.to_string())
         .collect()
 }
 
@@ -269,6 +340,26 @@ mod tests {
         assert!(s.is_granted(MIC));
         s.retain_requested(&[NET.to_string()]);
         assert_eq!(s, RuntimeState::default());
+    }
+
+    #[test]
+    fn all_files_access_is_not_held_and_follows_the_user() {
+        let op = special(MANAGE_EXTERNAL_STORAGE).unwrap().op;
+        let mut r = rec(22, &[NET, MANAGE_EXTERNAL_STORAGE]);
+        // Not granted at install, at any target SDK.
+        assert_eq!(granted(&r), vec![NET]);
+        assert!(allowed_ops(&r).is_empty());
+        assert!(r.runtime.allow_op(op));
+        assert!(!r.runtime.allow_op(op));
+        assert_eq!(allowed_ops(&r), vec![op.to_string()]);
+        // Still not a held permission: the op carries the access.
+        assert!(!holds(&r, MANAGE_EXTERNAL_STORAGE));
+        // An app that no longer requests it loses the access.
+        r.runtime.retain_requested(&[NET.to_string()]);
+        assert!(!r.runtime.op_allowed(op));
+        assert!(r.runtime.allow_op(op));
+        assert!(r.runtime.disallow_op(op));
+        assert!(!r.runtime.disallow_op(op));
     }
 
     #[test]

@@ -46,7 +46,8 @@ import java.util.Map;
  * and draws at the new size into the same compositor surface.
  *
  * <p>Implemented: addToDisplay, addToDisplayAsUser, relayout, relayoutAsync,
- * finishDrawing, remove, setOnBackInvokedCallbackInfo. Other methods: Android's
+ * finishDrawing, remove, setOnBackInvokedCallbackInfo, onRectangleOnScreenRequested
+ * (nothing acts on it). Other methods: Android's
  * unsupported path.
  */
 public final class WindowSession extends UnsupportedIWindowSession
@@ -384,6 +385,13 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
     }
 
+
+    @Override
+    public void onRectangleOnScreenRequested(IBinder token, Rect rectangle, int source) {
+        // A view asked to bring a rectangle on screen (requestRectangleOnScreen).
+        // Android passes it to accessibility services for magnification;
+        // Andruna runs none (ADR 0139), so nobody acts on it.
+    }
 
     @Override
     public void remove(IBinder clientToken) {

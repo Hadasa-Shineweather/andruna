@@ -136,6 +136,14 @@ extern "sysv64" fn relay(sig: i32, info: *const u8, _uc: *mut u8) {
             // generic layout on arm64).
             unsafe { core::ptr::copy_nonoverlapping(info, si.as_mut_ptr(), 128) };
         }
+        if tracing() {
+            let code = i32::from_ne_bytes([si[8], si[9], si[10], si[11]]);
+            eprintln!(
+                "[andruna-xlate] signal {sig} (si_code {code}) to the guest handler {:#x} {}",
+                a.handler,
+                describe(a.handler)
+            );
+        }
         deliver_nested(cpu, sig, &a, &si);
     });
     if r.is_err() {
@@ -168,6 +176,15 @@ fn deliver_nested(cpu: &mut Cpu, sig: i32, a: &SigAction, si: &[u8; 128]) {
 /// resumes from the (possibly changed) ucontext. A handler that leaves
 /// with longjmp simply abandons the frame.
 fn deliver_in_loop(cpu: &mut Cpu, sig: i32, a: &SigAction, si: &[u8; 128], state: XlState) {
+    if tracing() {
+        eprintln!(
+            "[andruna-xlate] signal {sig} at {:#x} {} to the guest handler {:#x} {}",
+            state.pc,
+            describe(state.pc),
+            a.handler,
+            describe(a.handler)
+        );
+    }
     reset_if_oneshot(sig, a);
     let mut frame = vec![0u8; FRAME];
     frame[..128].copy_from_slice(si);
@@ -306,6 +323,10 @@ pub fn guest_exception(cpu: &mut Cpu, pc: u64, exception: u32) {
     if let Some(a) = guest_action(sig) {
         let mut si = [0u8; 128];
         si[0..4].copy_from_slice(&sig.to_ne_bytes());
+        // si_code as Linux sets it for these faults: ILL_ILLOPC (1) or
+        // TRAP_BRKPT (1). A handler that sees 0 (SI_USER) takes the
+        // signal for one sent with kill and re-raises it.
+        si[8..12].copy_from_slice(&1i32.to_ne_bytes());
         si[16..24].copy_from_slice(&pc.to_ne_bytes());
         deliver_in_loop(cpu, sig, &a, &si, state);
         return;
@@ -351,6 +372,51 @@ fn report(s: &XlState, what: &str) {
         }
         let _ = writeln!(e, "[andruna-xlate]  {line}");
     }
+}
+
+/// Prints where the calling thread's guest code is when the process
+/// exits with `code`: the return address into it and the frame-pointer
+/// chain above, as library and offset. The loader calls it with
+/// `ANDRUNA_TRACE`, so that an `exit(n)` or `exit_group(n)` made by
+/// translated code can be traced to its caller. Nothing is printed when
+/// no guest code runs on the thread.
+pub fn report_exit(code: i32) {
+    use std::io::Write;
+    let Some(cpu) = crate::cpu::running() else {
+        return;
+    };
+    let s = cpu.state();
+    let mut e = std::io::stderr().lock();
+    let _ = writeln!(e, "[andruna-xlate] exit({code}) from translated arm64 code");
+    let _ = writeln!(
+        e,
+        "[andruna-xlate]   #0 lr {:#x} {}",
+        s.x[30],
+        describe(s.x[30])
+    );
+    // AAPCS64 frame records: [fp] = the caller's fp, [fp + 8] = its lr.
+    let mut fp = s.x[29];
+    for i in 1..32 {
+        if fp == 0 || fp % 8 != 0 || !is_mapped(fp) || !is_mapped(fp + 8) {
+            break;
+        }
+        // SAFETY: both words are in committed memory (checked above).
+        let (next, ret) = unsafe { (*(fp as *const u64), *((fp + 8) as *const u64)) };
+        if ret == 0 {
+            break;
+        }
+        let _ = writeln!(e, "[andruna-xlate]   #{i} {ret:#x} {}", describe(ret));
+        if next <= fp {
+            break;
+        }
+        fp = next;
+    }
+}
+
+/// `ANDRUNA_TRACE` (the loader's progress trace): signal deliveries too.
+fn tracing() -> bool {
+    static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *T.get_or_init(|| std::env::var_os("ANDRUNA_TRACE").is_some())
 }
 
 fn describe(addr: u64) -> String {

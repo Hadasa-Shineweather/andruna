@@ -15,6 +15,7 @@ import android.location.LocationManager;
 import android.location.LocationRequest;
 import android.location.provider.ProviderProperties;
 import android.os.Binder;
+import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.ICancellationSignal;
 import android.os.IBinder;
@@ -54,9 +55,11 @@ import java.util.Map;
  * and delivers new positions to the listener or pending intent, keeping
  * the request's minimum distance, maximum updates and duration. Provider
  * state changes reach listeners ({@code onProviderEnabledChanged}) and
- * pending intents ({@code KEY_PROVIDER_ENABLED}).
+ * pending intents ({@code KEY_PROVIDER_ENABLED}). When the user chooses or
+ * clears a location by hand, sysd says so ({@code LOCATION_CHANGED} on the
+ * broker channel, ADR 0153) and the app's registrations ask again at once.
  *
- * <p>Implemented: getAllProviders, getProviders, getBestProvider,
+ * <p>Implemented: getAllProviders, getProviders, getBestProvider, sendExtraCommand,
  * hasProvider, getProviderProperties, isProviderEnabledForUser,
  * isLocationEnabledForUser, isAdasGnssLocationEnabledForUser,
  * isAutomotiveGnssSuspended, getLastLocation, getCurrentLocation,
@@ -91,6 +94,10 @@ public final class LocationManagerService extends UnsupportedILocationManager {
     private final List<Reg> mRegs = new ArrayList<>();
     private final Map<String, Status> mStatus = new HashMap<>();
     private Thread mThread;
+    /** The broker channel whose notices this service hears. */
+    private Broker mNoticeSource;
+    private final java.util.function.Consumer<BrokerCodec.Message> mNoticeListener =
+            this::onNotice;
 
     /** sysd's answer about the providers, for a package. */
     static final class Status {
@@ -197,6 +204,56 @@ public final class LocationManagerService extends UnsupportedILocationManager {
             throw Broker.exception(r);
         }
         return r;
+    }
+
+    /** Hears sysd's notices on the current broker channel (once per channel). */
+    private void listen() {
+        Broker b = Broker.get(0);
+        if (b == null) {
+            return;
+        }
+        synchronized (this) {
+            if (mNoticeSource != b) {
+                mNoticeSource = b;
+                b.addNoticeListener(mNoticeListener);
+            }
+        }
+    }
+
+    /**
+     * {@code LOCATION_CHANGED} (ADR 0153): the user chose or cleared a
+     * location by hand for a package (empty: every app). Its registrations
+     * ask sysd again now and deliver what it answers, instead of at their
+     * next interval; their providers' state is asked again too (a manual
+     * location enables them).
+     */
+    void onNotice(BrokerCodec.Message m) {
+        if (m.kind != BrokerCodec.LOCATION_CHANGED) {
+            return;
+        }
+        String pkg = m.name == null ? "" : m.name;
+        synchronized (mStatus) {
+            if (pkg.isEmpty()) {
+                mStatus.clear();
+            } else {
+                mStatus.remove(pkg);
+            }
+        }
+        int n = 0;
+        synchronized (mLock) {
+            for (Reg r : mRegs) {
+                if (pkg.isEmpty() || r.caller.packageName.equals(pkg)) {
+                    r.nextAt = 0;
+                    r.statusAt = 0;
+                    // The chosen point is news even within the minimum distance.
+                    r.last = null;
+                    n++;
+                }
+            }
+            mLock.notifyAll();
+        }
+        Slog.i(TAG, "manual location changed for " + (pkg.isEmpty() ? "every app" : pkg)
+                + ": " + n + " registration(s) ask again");
     }
 
     /** The providers' state for {@code caller}; disabled when sysd cannot say. */
@@ -322,6 +379,31 @@ public final class LocationManagerService extends UnsupportedILocationManager {
     @Override
     public boolean isLocationEnabledForUser(int userId) {
         return status(callerOf(null)).enabled;
+    }
+
+    /**
+     * A provider-specific command (for example GNSS aiding data): checked
+     * as Android checks it (a location permission and
+     * ACCESS_LOCATION_EXTRA_COMMANDS), then given to the provider. The
+     * providers are Windows' position, which takes no such commands, so it
+     * changes nothing and leaves {@code extras} as they are. The binder
+     * method returns nothing: LocationManager.sendExtraCommand answers true
+     * whenever the call went through, on Android too.
+     */
+    @Override
+    public void sendExtraCommand(String provider, String command, Bundle extras) {
+        int uid = Binder.getCallingUid();
+        enforceLocationPermission(uid);
+        if (Permissions.check(Manifest.permission.ACCESS_LOCATION_EXTRA_COMMANDS, uid)
+                != PackageManager.PERMISSION_GRANTED) {
+            throw new SecurityException("uid " + uid + " does not have "
+                    + Manifest.permission.ACCESS_LOCATION_EXTRA_COMMANDS + ".");
+        }
+        if (provider == null || command == null) {
+            throw new NullPointerException("provider or command is null");
+        }
+        Slog.i(TAG, "extra command " + command + " for " + provider + " from uid " + uid
+                + ": the provider takes none");
     }
 
     @Override
@@ -475,6 +557,7 @@ public final class LocationManagerService extends UnsupportedILocationManager {
                 return;
             }
         }
+        listen();
         synchronized (mLock) {
             unregisterLocked(listener, pendingIntent);
             mRegs.add(r);
@@ -639,6 +722,8 @@ public final class LocationManagerService extends UnsupportedILocationManager {
                     continue;
                 }
             }
+            // A new broker channel (sysd restarted): hear its notices.
+            listen();
             for (Reg r : due) {
                 if (!serve(r)) {
                     synchronized (mLock) {

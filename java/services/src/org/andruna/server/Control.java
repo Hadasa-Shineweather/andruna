@@ -23,7 +23,7 @@ import java.util.Map;
  * <pre>
  * andruna-system 1
  * display &lt;width&gt; &lt;height&gt; &lt;dpi&gt; &lt;refresh Hz&gt;
- * package &lt;name&gt; &lt;uid&gt; &lt;permission,...|-&gt;
+ * package &lt;name&gt; &lt;uid&gt; &lt;permission,...|-&gt; [&lt;rationale,...|-&gt; [&lt;app op,...&gt;]]
  * launch &lt;seq&gt; &lt;package&gt; &lt;uid&gt; &lt;activity|-&gt;
  * broker &lt;handle&gt;   the broker channel (ADR 0073, ADR 0089)
  * window ... / window-closed ... / input-channel ...   ({@link TaskWindows})
@@ -68,6 +68,47 @@ public final class Control {
     }
 
     private NetworkSpec mNetwork;
+
+    /**
+     * Windows' proxy settings in Android's terms (sysd's {@code proxy}
+     * line, ADR 0148): a proxy for HTTP and HTTPS with its exclusion list,
+     * or a PAC address, or neither.
+     */
+    public static final class ProxySpec {
+        /** The proxy's host, or null. */
+        public final String host;
+        public final int port;
+        /** Android exclusion list entries. */
+        public final String[] exclusions;
+        /** The PAC address, or null. */
+        public final String pac;
+
+        ProxySpec(String host, int port, String[] exclusions, String pac) {
+            this.host = host;
+            this.port = port;
+            this.exclusions = exclusions;
+            this.pac = pac;
+        }
+
+        boolean same(ProxySpec o) {
+            return o != null && java.util.Objects.equals(host, o.host) && port == o.port
+                    && Arrays.equals(exclusions, o.exclusions)
+                    && java.util.Objects.equals(pac, o.pac);
+        }
+    }
+
+    private ProxySpec mProxy;
+    private static volatile Runnable sProxyListener;
+
+    /** The proxy sysd reported, or null before its line. */
+    public synchronized ProxySpec proxy() {
+        return mProxy;
+    }
+
+    /** Called (on a thread of its own) when the proxy changes. */
+    static void setProxyListener(Runnable r) {
+        sProxyListener = r;
+    }
 
     /** The network sysd reported, or null before its line. */
     public synchronized NetworkSpec network() {
@@ -156,16 +197,24 @@ public final class Control {
         public final List<String> granted;
         /** Runtime permissions denied once: show a rationale (ADR 0134). */
         public final List<String> rationale;
+        /**
+         * The app ops of special app accesses the user allowed
+         * ({@code AppOpsManager.OPSTR_*}, all files access, ADR 0146):
+         * {@code MODE_ALLOWED}.
+         */
+        public final List<String> ops;
 
         Pkg(String name, int uid, List<String> granted) {
-            this(name, uid, granted, new ArrayList<>());
+            this(name, uid, granted, new ArrayList<>(), new ArrayList<>());
         }
 
-        Pkg(String name, int uid, List<String> granted, List<String> rationale) {
+        Pkg(String name, int uid, List<String> granted, List<String> rationale,
+                List<String> ops) {
             this.name = name;
             this.uid = uid;
             this.granted = granted;
             this.rationale = rationale;
+            this.ops = ops;
         }
     }
 
@@ -239,10 +288,22 @@ public final class Control {
     }
 
     private final List<PackageListener> mPackageListeners = new ArrayList<>();
+    /** Listeners told only when the package was removed (not when its data was cleared). */
+    private final List<PackageListener> mRemovalListeners = new ArrayList<>();
 
     public void addPackageListener(PackageListener l) {
         synchronized (mPackageListeners) {
             mPackageListeners.add(l);
+        }
+    }
+
+    /**
+     * {@code l} forgets a package only when it is uninstalled: what Android
+     * keeps across clearing an app's data (its component enabled states).
+     */
+    public void addRemovalListener(PackageListener l) {
+        synchronized (mPackageListeners) {
+            mRemovalListeners.add(l);
         }
     }
 
@@ -251,6 +312,9 @@ public final class Control {
         List<PackageListener> ls;
         synchronized (mPackageListeners) {
             ls = new ArrayList<>(mPackageListeners);
+            if (removed) {
+                ls.addAll(mRemovalListeners);
+            }
         }
         Map<String, Integer> dropped = new java.util.TreeMap<>();
         for (PackageListener l : ls) {
@@ -400,6 +464,36 @@ public final class Control {
                     mNetwork = new NetworkSpec(w[1], w[2].equals("metered"),
                             w[3].equals("roaming"), w[4]);
                     return true;
+                case "proxy": {
+                    if (w.length != 5) {
+                        return false;
+                    }
+                    ProxySpec p = new ProxySpec(w[1].equals("-") ? null : w[1],
+                            Integer.parseInt(w[2]),
+                            w[3].equals("-") ? new String[0] : w[3].split(","),
+                            w[4].equals("-") ? null : w[4]);
+                    boolean changed = mProxy != null && !p.same(mProxy);
+                    mProxy = p;
+                    Runnable l = sProxyListener;
+                    if (changed && l != null) {
+                        new Thread(l, "andruna-proxy-change").start();
+                    }
+                    return true;
+                }
+                case "proxy-answer": {
+                    if (w.length < 3) {
+                        return false;
+                    }
+                    StringBuilder b = new StringBuilder();
+                    for (int i = 2; i < w.length; i++) {
+                        if (i > 2) {
+                            b.append(' ');
+                        }
+                        b.append(w[i]);
+                    }
+                    ProxyService.onAnswer(Long.parseLong(w[1]), b.toString());
+                    return true;
+                }
                 case "wifi":
                     if (w.length != 3) {
                         return false;
@@ -444,15 +538,20 @@ public final class Control {
                     return true;
                 }
                 case "package": {
-                    if (w.length != 4 && w.length != 5) {
+                    if (w.length < 4 || w.length > 6) {
                         return false;
                     }
                     List<String> granted = w[3].equals("-") ? new ArrayList<>()
                             : Arrays.asList(w[3].split(","));
                     List<String> rationale = w.length < 5 || w[4].equals("-")
                             ? new ArrayList<>() : Arrays.asList(w[4].split(","));
-                    mPackages.put(w[1], new Pkg(w[1], Integer.parseInt(w[2]), granted,
-                            rationale));
+                    List<String> ops = w.length < 6 || w[5].equals("-")
+                            ? new ArrayList<>() : Arrays.asList(w[5].split(","));
+                    Pkg before = mPackages.put(w[1], new Pkg(w[1], Integer.parseInt(w[2]),
+                            granted, rationale, ops));
+                    if (before == null ? !ops.isEmpty() : !before.ops.equals(ops)) {
+                        opsChanged();
+                    }
                     return true;
                 }
                 case "launch": {
@@ -565,7 +664,30 @@ public final class Control {
             }
             rationale.remove(s);
         }
-        mPackages.put(name, new Pkg(name, p.uid, granted, rationale));
+        mPackages.put(name, new Pkg(name, p.uid, granted, rationale, p.ops));
+    }
+
+    /**
+     * Adds the app op of a special app access the user just allowed for
+     * {@code name} (ADR 0146); sysd's next package line says the same.
+     */
+    public synchronized void addAllowedOp(String name, String op) {
+        Pkg p = mPackages.get(name);
+        if (p == null || p.ops.contains(op)) {
+            return;
+        }
+        List<String> ops = new ArrayList<>(p.ops);
+        ops.add(op);
+        mPackages.put(name, new Pkg(name, p.uid, p.granted, p.rationale, ops));
+        opsChanged();
+    }
+
+    /**
+     * Apps cache app op modes (AppOpsManager's IpcDataCache): a mode that
+     * changed is told, as Android's AppOpsService does on every change.
+     */
+    private static void opsChanged() {
+        android.app.AppOpsManager.invalidateAppOpModeCache();
     }
 
     /** The names of the packages sysd announced. */

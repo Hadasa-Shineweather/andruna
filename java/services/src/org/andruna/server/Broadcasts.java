@@ -275,7 +275,8 @@ public final class Broadcasts {
                 for (PackageParser.Activity a : p.receivers) {
                     boolean hit = cn != null ? a.info.name.equals(cn.getClassName())
                             : matches(a.intents, intent, resolvedType);
-                    if (!hit) {
+                    if (!hit || !mPackages.enabled(pkg, a.info, 0)) {
+                        // A receiver the app disabled gets nothing.
                         continue;
                     }
                     if (proc == null) {

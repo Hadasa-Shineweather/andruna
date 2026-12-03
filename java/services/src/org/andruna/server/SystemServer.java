@@ -34,6 +34,12 @@ public final class SystemServer {
             throw new IllegalStateException("sysd sent no display line");
         }
         Packages packages = new Packages(control);
+        // Component enabled states apps set, kept across runs in the
+        // system server's data, forgotten when the package is uninstalled.
+        packages.setComponentStates(new ComponentStates(new java.io.File(
+                android.os.Environment.getDataSystemDirectory(), "component-states.txt")));
+        control.addRemovalListener(pkg -> java.util.Map.of("component-states",
+                packages.componentStates().forgetPackage(pkg)));
         ActivityTaskManagerService atm = new ActivityTaskManagerService(control);
         Map<String, Binder> s = new LinkedHashMap<>();
         s.put(PackageManagerService.NAME, new PackageManagerService(packages, control));
@@ -43,8 +49,11 @@ public final class SystemServer {
         s.put(ContentService.NAME, new ContentService());
         s.put(StorageManagerService.NAME, new StorageManagerService(packages));
         s.put(ConnectivityService.NAME, new ConnectivityService(control));
+        // Windows' PAC resolution for PacProxySelector (ADR 0148).
+        s.put(ProxyService.NAME, new ProxyService());
         s.put(PowerManagerService.NAME, new PowerManagerService(control));
         s.put(ThermalService.NAME, new ThermalService());
+        s.put(WebViewUpdateService.NAME, new WebViewUpdateService());
         s.put(WifiService.NAME, new WifiService(control));
         ShortcutService shortcuts = new ShortcutService(packages);
         control.addPackageListener(shortcuts::forgetPackage);
@@ -69,6 +78,8 @@ public final class SystemServer {
         s.put(MediaRouterService.NAME, new MediaRouterService());
         s.put(UsageStatsService.NAME, new UsageStatsService());
         s.put(TelephonyService.NAME, new TelephonyService());
+        // Telephony state listeners, never notified (ADR 0147).
+        s.put(TelephonyRegistryService.NAME, new TelephonyRegistryService(control));
         s.put(RoleService.NAME, new RoleService());
         LocationManagerService location = new LocationManagerService(control);
         control.addPackageListener(location::forgetPackage);
@@ -80,6 +91,7 @@ public final class SystemServer {
         s.put(DisplayManagerService.NAME, new DisplayManagerService(control));
         s.put(WindowManagerService.NAME, new WindowManagerService(display, control));
         s.put(InputMethodManagerService.NAME, new InputMethodManagerService());
+        s.put(InputManagerService.NAME, new InputManagerService());
         s.put(ClipboardService.NAME, new ClipboardService(control));
         s.put(KeystoreService.NAME, new KeystoreService(control));
         s.put(UriGrantsManagerService.NAME, new UriGrantsManagerService(control));
@@ -103,6 +115,9 @@ public final class SystemServer {
         downloads.setBroadcaster(am::sendSystemBroadcast);
         am.addProvider(downloads);
         s.put(ActivityManagerService.NAME, am);
+        // Windows' proxy changes reach running apps (ADR 0148).
+        Control.setProxyListener(
+                () -> am.proxyChanged(ConnectivityService.proxyInfo(control.proxy())));
         // Volume change broadcasts (ADR 0115).
         audio.setBroadcaster(am::sendSystemBroadcast);
         // The PC's Bluetooth radio through sysd (ADR 0135); without a radio
@@ -148,9 +163,11 @@ public final class SystemServer {
         Map<String, Binder> services = createServices(control);
         int registered = 0;
         for (Map.Entry<String, Binder> e : services.entrySet()) {
-            // input_method belongs to andruna_inputd when sysd runs it (ADR
-            // 0054); this one answers only on a system without it.
-            if (e.getKey().equals(InputMethodManagerService.NAME)
+            // input and input_method belong to andruna_inputd when sysd
+            // runs it (ADR 0054); these answer only on a system without it
+            // (ADR 0154).
+            if ((e.getKey().equals(InputMethodManagerService.NAME)
+                    || e.getKey().equals(InputManagerService.NAME))
                     && ServiceManager.checkService(e.getKey()) != null) {
                 Slog.i(TAG, e.getKey() + " is provided by andruna_inputd");
                 continue;

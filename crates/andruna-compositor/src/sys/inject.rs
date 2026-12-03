@@ -100,6 +100,14 @@ pub fn mouse_click(x: i32, y: i32) -> io::Result<()> {
     }
 }
 
+/// Moves the mouse cursor to screen position `(x, y)` (physical pixels),
+/// as the mouse would: the window under it gets the move (hover).
+pub fn mouse_move(x: i32, y: i32) -> io::Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
+    // SAFETY: no pointers.
+    unsafe { SetCursorPos(x, y) }.map_err(io::Error::other)
+}
+
 /// Posts a message to a window, as the keyboard input stack would after
 /// translation (tests that cannot take the foreground).
 pub fn post(h: super::win::Hwnd, msg: u32, wparam: usize, lparam: isize) -> io::Result<()> {
