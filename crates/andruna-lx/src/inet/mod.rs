@@ -715,7 +715,9 @@ impl InetSocket {
                 _ => Err(Errno::EOPNOTSUPP),
             };
         };
-        {
+        // A local proxy (ADR 0148): sysd connects; the wait for it holds
+        // no lock the watcher thread needs.
+        let brokered = {
             let mut st = lock(&i.st);
             i.refresh(&mut st);
             match st.phase {
@@ -723,31 +725,47 @@ impl InetSocket {
                 Phase::Connected | Phase::Listening => return Err(Errno::EISCONN),
                 Phase::Idle | Phase::Failed => {}
             }
-            if let Some(r) = loopback_connect(i.family, &target) {
-                let info = r.map_err(Errno)?;
-                let new = Sock::from_protocol_info(&info).map_err(errno_of)?;
-                let w = watcher().ok_or(Errno(le::ENOBUFS))?;
-                new.event_select(&w.event, fdev::ALL).map_err(errno_of)?;
-                // Options the guest set before connecting.
-                for (level, opt) in [
-                    (IPPROTO_TCP, win::TCP_NODELAY),
-                    (win::SOL_SOCKET, win::SO_KEEPALIVE),
-                ] {
-                    let mut b = [0u8; 4];
-                    if i.sock.getsockopt(level, opt, &mut b).is_ok() {
-                        let _ = new.setsockopt(level, opt, &b);
-                    }
+            drop(st);
+            loopback_connect(i.family, &target)
+        };
+        if let Some(r) = brokered {
+            let info = r.map_err(Errno)?;
+            let new = Sock::from_protocol_info(&info).map_err(errno_of)?;
+            let w = watcher().ok_or(Errno(le::ENOBUFS))?;
+            new.event_select(&w.event, fdev::ALL).map_err(errno_of)?;
+            // Options the guest set before connecting.
+            for (level, opt) in [
+                (IPPROTO_TCP, win::TCP_NODELAY),
+                (win::SOL_SOCKET, win::SO_KEEPALIVE),
+            ] {
+                let mut b = [0u8; 4];
+                if i.sock.getsockopt(level, opt, &mut b).is_ok() {
+                    let _ = new.setsockopt(level, opt, &b);
                 }
-                i.sock.adopt(new);
-                st.phase = Phase::Connected;
-                st.so_error = 0;
-                st.peer_closed = false;
-                st.reset = false;
-                st.reset_reported = false;
-                drop(st);
-                i.changed();
-                waitq::notify();
-                return Ok(());
+            }
+            let mut st = lock(&i.st);
+            if !matches!(st.phase, Phase::Idle | Phase::Failed) {
+                // Another thread connected it meanwhile.
+                return Err(Errno::EISCONN);
+            }
+            i.sock.adopt(new);
+            st.phase = Phase::Connected;
+            st.so_error = 0;
+            st.peer_closed = false;
+            st.reset = false;
+            st.reset_reported = false;
+            drop(st);
+            i.changed();
+            waitq::notify();
+            return Ok(());
+        }
+        {
+            let mut st = lock(&i.st);
+            i.refresh(&mut st);
+            match st.phase {
+                Phase::Connecting => return Err(Errno(le::EALREADY)),
+                Phase::Connected | Phase::Listening => return Err(Errno::EISCONN),
+                Phase::Idle | Phase::Failed => {}
             }
             if target.ip().is_loopback() {
                 // Best effort: without it a refused loopback connection
