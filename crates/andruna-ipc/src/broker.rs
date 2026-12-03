@@ -484,7 +484,9 @@ pub enum Reply {
     Bluetooth(Vec<u8>),
     /// Windows' handler of a [`Call::UriHandoff`]'s scheme: its display
     /// name (`Google Chrome`, `Outlook`), empty when Windows has none.
-    UriHandler { app_name: String },
+    UriHandler {
+        app_name: String,
+    },
     Error {
         code: ErrorCode,
         message: String,
@@ -1149,9 +1151,7 @@ impl Message {
                 uri: r.str()?,
                 open: r.bool()?,
             }),
-            kind::URI_HANDLER => Message::Reply(Reply::UriHandler {
-                app_name: r.str()?,
-            }),
+            kind::URI_HANDLER => Message::Reply(Reply::UriHandler { app_name: r.str()? }),
             kind::BLUETOOTH_EVENT => Message::Notice(Notice::Bluetooth(r.bytes()?)),
             kind::LOCATION_CHANGED => {
                 Message::Notice(Notice::LocationChanged { package: r.str()? })

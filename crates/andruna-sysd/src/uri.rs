@@ -169,7 +169,10 @@ pub fn host(uri: &str) -> &str {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host_port = authority.rsplit('@').next().unwrap_or("");
     if host_port.starts_with('[') {
-        return host_port.split(']').next().map_or("", |h| &host_port[..h.len() + 1]);
+        return host_port
+            .split(']')
+            .next()
+            .map_or("", |h| &host_port[..h.len() + 1]);
     }
     host_port.split(':').next().unwrap_or("")
 }
@@ -298,7 +301,11 @@ impl UriHandoff {
             host = host(&uri),
             handler = handler.name
         );
-        let opener = self.opener.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let opener = self
+            .opener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let package = caller.package.clone();
         let spawned = std::thread::Builder::new()
             .name("uri-handoff".into())
@@ -355,7 +362,11 @@ mod tests {
                     "Chrome",
                 )),
                 "mailto" => Some(handler("AppXabc", "", "Microsoft.Outlook!App")),
-                "tel" => Some(handler("Undecided", r"C:\Windows\system32\OpenWith.exe", "")),
+                "tel" => Some(handler(
+                    "Undecided",
+                    r"C:\Windows\system32\OpenWith.exe",
+                    "",
+                )),
                 "evil" => Some(handler("Evil", r"C:\Windows\System32\cmd.exe", "")),
                 _ => None,
             }),
@@ -376,7 +387,10 @@ mod tests {
     #[test]
     fn schemes() {
         assert_eq!(scheme("HTTPS://a").as_deref(), Some("https"));
-        assert_eq!(scheme("com.example.app:/cb").as_deref(), Some("com.example.app"));
+        assert_eq!(
+            scheme("com.example.app:/cb").as_deref(),
+            Some("com.example.app")
+        );
         assert_eq!(scheme("c:\\windows"), Some("c".into()));
         assert_eq!(scheme("/a/b"), None);
         assert_eq!(scheme("1abc:x"), None);
@@ -399,7 +413,9 @@ mod tests {
         ] {
             assert!(denied(s), "{s}");
         }
-        for s in ["http", "https", "mailto", "tel", "sms", "geo", "whatsapp", "tg", "zoommtg"] {
+        for s in [
+            "http", "https", "mailto", "tel", "sms", "geo", "whatsapp", "tg", "zoommtg",
+        ] {
             assert!(!denied(s), "{s}");
         }
     }
@@ -438,9 +454,18 @@ mod tests {
         assert_eq!(h.handoff(&c, "tel:+972", false), Err(Refused::NoHandler));
         assert_eq!(h.handoff(&c, "evil:x", false), Err(Refused::NoHandler));
         assert_eq!(h.handoff(&c, "geo:1,2", false), Err(Refused::NoHandler));
-        assert!(matches!(h.handoff(&c, "file:///c:/x", true), Err(Refused::Invalid(_))));
-        assert!(matches!(h.handoff(&c, "ms-msdt:/id", true), Err(Refused::Invalid(_))));
-        assert!(matches!(h.handoff(&c, r"C:\Windows\a.exe", true), Err(Refused::Invalid(_))));
+        assert!(matches!(
+            h.handoff(&c, "file:///c:/x", true),
+            Err(Refused::Invalid(_))
+        ));
+        assert!(matches!(
+            h.handoff(&c, "ms-msdt:/id", true),
+            Err(Refused::Invalid(_))
+        ));
+        assert!(matches!(
+            h.handoff(&c, r"C:\Windows\a.exe", true),
+            Err(Refused::Invalid(_))
+        ));
         // Queries open nothing.
         std::thread::sleep(Duration::from_millis(50));
         assert!(opened.lock().unwrap().is_empty());
