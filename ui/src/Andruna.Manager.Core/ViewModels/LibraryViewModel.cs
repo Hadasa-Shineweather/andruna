@@ -25,7 +25,7 @@ public sealed record PackageTile(string PackageName, string Label, string Versio
 public sealed class LibraryViewModel : ObservableObject
 {
     /// <summary>File types the install picker offers (P-3).</summary>
-    public static readonly IReadOnlyList<string> PackageFileTypes = LaunchRequest.PackageFileTypes;
+    public static readonly IReadOnlyList<string> PackageFileTypes = LaunchRequest.InstallableFileTypes;
 
     private readonly ServiceConnection _service;
     private readonly IStrings _strings;

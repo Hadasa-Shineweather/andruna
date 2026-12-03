@@ -347,6 +347,46 @@ public class InstallViewModelTests
     }
 
     [Fact]
+    public async Task SeveralFiles_AreOneInstall()
+    {
+        var requests = new List<IReadOnlyList<string>>();
+        await using var sysd = TestServices.PackageSysd([], (id, req) =>
+        {
+            if (req.Kind is SysdWire.Kind.InspectPackage or SysdWire.Kind.InstallPackage)
+            {
+                requests.Add(req.Paths!);
+            }
+
+            return req.Kind switch
+            {
+                SysdWire.Kind.InspectPackage => TestWire.Encode(new SysdResponse.Details(Details), id),
+                SysdWire.Kind.InstallPackage => TestWire.Encode(new SysdResponse.Installed(new InstallOutcome("com.example.app", 7, "1.2", false, CompileStatus.Unavailable, "no compiler", 1)), id),
+                _ => null,
+            };
+        });
+        string[] files = [@"C:\Downloads\base.apk", @"C:\Downloads\split_config.x86_64.apk"];
+        var vm = new InstallViewModel(files, new ServiceConnection(sysd.Client(), new FakeHost(true)), Strings, "en-US");
+
+        await vm.InspectAsync();
+        await vm.InstallAsync();
+
+        Assert.Equal(InstallStage.Done, vm.Stage);
+        Assert.Equal("base.apk", vm.FileName);
+        Assert.Equal(2, requests.Count);
+        Assert.All(requests, r => Assert.Equal(files, r));
+    }
+
+    [Theory]
+    [InlineData(@"C:\a\app.zip", true, false)]
+    [InlineData(@"C:\a\app.XAPK", true, true)]
+    [InlineData(@"C:\a\notes.txt", false, false)]
+    public void ZipFiles_AreInstallable_ButNotPackageFiles(string path, bool installable, bool package)
+    {
+        Assert.Equal(installable, LaunchRequest.IsInstallableFile(path));
+        Assert.Equal(package, LaunchRequest.IsPackageFile(path));
+    }
+
+    [Fact]
     public async Task Update_IsCalledUpdate()
     {
         await using var sysd = TestServices.PackageSysd([], (id, req) => req.Kind == SysdWire.Kind.InspectPackage
@@ -377,6 +417,10 @@ public class InstallViewModelTests
     [InlineData(SysdErrorCode.InvalidSignature, "SysdErrorInvalidSignature")]
     [InlineData(SysdErrorCode.SignerMismatch, "SysdErrorSignerMismatch")]
     [InlineData(SysdErrorCode.IncompatibleAbi, "SysdErrorIncompatibleAbi")]
+    [InlineData(SysdErrorCode.EncryptedBundle, "SysdErrorEncryptedBundle")]
+    [InlineData(SysdErrorCode.MixedPackages, "SysdErrorMixedPackages")]
+    [InlineData(SysdErrorCode.MixedSigners, "SysdErrorMixedSigners")]
+    [InlineData(SysdErrorCode.MissingBase, "SysdErrorMissingBase")]
     public async Task Refusals_AreExplained(SysdErrorCode code, string message)
     {
         await using var sysd = TestServices.PackageSysd([], (id, req) => req.Kind == SysdWire.Kind.InspectPackage

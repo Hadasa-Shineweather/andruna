@@ -101,7 +101,10 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Opens the install dialog for a package file (file association, drag and drop, picker).</summary>
-    public async void ShowInstall(string path)
+    public void ShowInstall(string path) => ShowInstall([path]);
+
+    /// <summary>Opens the install dialog for files that make one app (a base APK and its splits).</summary>
+    public async void ShowInstall(IReadOnlyList<string> paths)
     {
         if (ContentFrame.Content is null)
         {
@@ -116,7 +119,7 @@ public sealed partial class MainWindow : Window
             await loaded.Task;
         }
 
-        await InstallDialog.ShowAsync(Root.XamlRoot!, path, Root.ActualTheme);
+        await InstallDialog.ShowAsync(Root.XamlRoot!, paths, Root.ActualTheme);
         if (ContentFrame.Content is LibraryPage library)
         {
             await library.Vm.RefreshCommand.ExecuteAsync();

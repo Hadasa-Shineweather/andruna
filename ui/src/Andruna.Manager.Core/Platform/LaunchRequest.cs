@@ -25,6 +25,15 @@ public sealed record LaunchRequest(string Page, string? Package = null, string? 
     public static bool IsPackageFile(string path) =>
         PackageFileTypes.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// What the install picker and drag and drop take: the package files and
+    /// a .zip of split APKs (not a file association: most .zip files are no app).
+    /// </summary>
+    public static readonly IReadOnlyList<string> InstallableFileTypes = [.. PackageFileTypes, ".zip"];
+
+    public static bool IsInstallableFile(string path) =>
+        InstallableFileTypes.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Parses the arguments, without the program name.</summary>
     public static LaunchRequest Parse(IReadOnlyList<string> args)
     {
