@@ -276,6 +276,31 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      * receivers that match it, as Context.sendBroadcastAsUser does in
      * Android's system server.
      */
+    /**
+     * Windows' proxy changed (ADR 0148): every app process reloads its
+     * proxy (IApplicationThread.updateHttpProxy) and PROXY_CHANGE_ACTION
+     * goes out with the new ProxyInfo, as on Android.
+     */
+    public void proxyChanged(android.net.ProxyInfo info) {
+        java.util.List<IApplicationThread> apps = new java.util.ArrayList<>();
+        synchronized (mProcs) {
+            for (Broadcasts.Proc p : mProcs.values()) {
+                apps.add(p.app);
+            }
+        }
+        for (IApplicationThread app : apps) {
+            try {
+                app.updateHttpProxy();
+            } catch (RemoteException e) {
+                // The process is gone.
+            }
+        }
+        Intent i = new Intent(android.net.Proxy.PROXY_CHANGE_ACTION);
+        i.addFlags(Intent.FLAG_RECEIVER_REPLACE_PENDING);
+        i.putExtra(android.net.Proxy.EXTRA_PROXY_INFO, info);
+        sendSystemBroadcast(i);
+    }
+
     public void sendSystemBroadcast(Intent intent) {
         mBroadcasts.send(intent, null, null, 0, null, null, null, false,
                 android.os.Process.SYSTEM_UID, "android");

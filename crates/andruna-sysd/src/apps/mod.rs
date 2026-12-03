@@ -223,6 +223,21 @@ impl HostProcess {
         }
     }
 
+    /// Sends the loopback endpoints the app may now reach (ADR 0148); only
+    /// once the host has its assignment (the list is part of it).
+    pub fn send_local_proxies(&self, endpoints: &[String]) -> io::Result<()> {
+        if self
+            .progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .hello
+            .is_none()
+        {
+            return Ok(());
+        }
+        self.send(&ToHost::LocalProxies(endpoints.to_vec()))
+    }
+
     /// Asks the host to end; kills it if it has not ended after `grace`.
     pub fn stop(&self, grace: Duration) {
         self.stopped.store(true, Ordering::SeqCst);
@@ -395,6 +410,7 @@ fn attach_for(
             .map_or(String::new(), |p| p.display().to_string()),
         mounts: fw.map_or(vec![], |f| f.mounts.clone()),
         properties: fw.map_or(vec![], |f| f.properties.clone()),
+        local_proxies: crate::proxy::local_endpoints(),
     }
 }
 
@@ -736,8 +752,12 @@ fn spawn_channel(
                             pid = h.pid,
                             version = version
                         );
-                        if let Some(a) = attach.take()
-                            && let Err(e) = h.send(&ToHost::Attach(Box::new(a)))
+                        if let Some(mut a) = attach.take()
+                            && let Err(e) = {
+                                // The endpoints as they are now (ADR 0148).
+                                a.local_proxies = crate::proxy::local_endpoints();
+                                h.send(&ToHost::Attach(Box::new(a)))
+                            }
                         {
                             warn!("host_attach_failed", package = h.package, error = e);
                         }
@@ -768,6 +788,23 @@ fn spawn_channel(
                     }
                     FromHost::Exit { code, crash } => {
                         p.exit_status = Some((code, crash));
+                    }
+                    FromHost::Connect { id, family, target } => {
+                        drop(p);
+                        let h = h.clone();
+                        let _ = thread::Builder::new()
+                            .name("local-proxy-connect".into())
+                            .spawn(move || {
+                                let result = crate::proxy::connect_for(h.pid, family, &target);
+                                info!(
+                                    "local_proxy_connect",
+                                    package = h.package,
+                                    target = target,
+                                    ok = result.is_ok()
+                                );
+                                let _ = h.send(&ToHost::Connected { id, result });
+                            });
+                        continue;
                     }
                 }
                 h.changed.notify_all();

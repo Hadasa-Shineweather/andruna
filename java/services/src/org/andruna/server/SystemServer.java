@@ -49,6 +49,8 @@ public final class SystemServer {
         s.put(ContentService.NAME, new ContentService());
         s.put(StorageManagerService.NAME, new StorageManagerService(packages));
         s.put(ConnectivityService.NAME, new ConnectivityService(control));
+        // Windows' PAC resolution for PacProxySelector (ADR 0148).
+        s.put(ProxyService.NAME, new ProxyService());
         s.put(PowerManagerService.NAME, new PowerManagerService(control));
         s.put(ThermalService.NAME, new ThermalService());
         s.put(WebViewUpdateService.NAME, new WebViewUpdateService());
@@ -112,6 +114,9 @@ public final class SystemServer {
         downloads.setBroadcaster(am::sendSystemBroadcast);
         am.addProvider(downloads);
         s.put(ActivityManagerService.NAME, am);
+        // Windows' proxy changes reach running apps (ADR 0148).
+        Control.setProxyListener(
+                () -> am.proxyChanged(ConnectivityService.proxyInfo(control.proxy())));
         // Volume change broadcasts (ADR 0115).
         audio.setBroadcaster(am::sendSystemBroadcast);
         // The PC's Bluetooth radio through sysd (ADR 0135); without a radio
