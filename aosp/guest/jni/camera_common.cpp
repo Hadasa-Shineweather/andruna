@@ -55,6 +55,19 @@ ANativeWindow* surfaceWindow(JNIEnv* env, jobject surface) {
     return w;
 }
 
+jobject surfaceObject(JNIEnv* env, ANativeWindow* w) {
+    using Fn = jobject (*)(JNIEnv*, ANativeWindow*);
+    static Fn fn = [] {
+        void* view = dlopen("libandruna_view.so", RTLD_NOW | RTLD_NOLOAD);
+        Fn f = view != nullptr
+                ? reinterpret_cast<Fn>(dlsym(view, "andruna_view_surface_object"))
+                : nullptr;
+        if (f == nullptr) LOGE("libandruna_view.so is not loaded: no Surface objects");
+        return f;
+    }();
+    return fn != nullptr && w != nullptr ? fn(env, w) : nullptr;
+}
+
 void releaseWindow(ANativeWindow* w) {
     if (w != nullptr) w->common.decRef(&w->common);
 }

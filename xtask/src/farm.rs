@@ -476,6 +476,8 @@ pub const STAGES: &[Stage] = &[
             "system/incremental_delivery",
             "system/libhwbinder",
             "system/libprocinfo",
+            // libcamera_metadata, for CameraMetadataNative's natives.
+            "system/media",
             "system/memory/libmeminfo",
             "system/server_configurable_flags",
             "system/timezone",
