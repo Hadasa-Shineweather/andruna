@@ -1,7 +1,6 @@
-# Andruna 0.1.0-alpha.1: release notes (draft)
+# Andruna 0.1.0-alpha.1: release notes
 
-**Draft.** Not released. Contents are from main at `9909fbd`
-(2026-12-03); the installer numbers are from the signed release
+Released on 2026-12-03. Contents are from main at `9909fbd`; the installer numbers are from the signed release
 candidate built from that commit (see the [checklist](preview-checklist.md)).
 
 The first public alpha of Andruna, which runs Android apps on Windows 11
@@ -23,7 +22,7 @@ and please report them (Diagnostics, **Report a problem**).
 | --- | --- |
 | `Andruna-0.1.0-alpha.1-setup-arm64-x64.exe` (about 277 MB) | Windows 11, x64 and ARM64, one installer |
 
-SHA-256: `<to be filled in at release>`
+SHA-256: `427F2B8F1CE2E6BC172F5C59DBF1AEDB3415CFDD66E609D460B2BB477EA1D7DF`
 
 The installer is signed with the project's own certificate, which Windows
 does not recognize, so SmartScreen may warn. Compare the SHA-256 before you
