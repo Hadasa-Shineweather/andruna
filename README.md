@@ -9,12 +9,13 @@ Android's own runtime (ART) and framework, built from the Android Open Source
 Project. Everything between them and Windows is Andruna's own code, written in
 Rust.
 
-> **Status: first public alpha in preparation (0.1.0-alpha.1).** Android
+> **Status: first public alpha (0.1.0-alpha.1, released 2026-12-03).** Android
 > apps install and open in their own windows on Windows 11 x64 and ARM64,
 > each in its own AppContainer, with sound, the microphone (after you
 > allow it), web pages through WebView2 and native code (64-bit ARM code
-> translated on x64 PCs). There are no Google services, camera, location
-> or Bluetooth yet. See
+> translated on x64 PCs). Apps can use the PC's location, Bluetooth and,
+> through Android's older camera interface, its camera, after you allow
+> it. There are no Google services and no sensors yet. See
 > [what works and what does not yet](docs/user/en/status.md) and the
 > [release checklist](docs/release/preview-checklist.md).
 

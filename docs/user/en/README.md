@@ -9,8 +9,8 @@ and no virtual machine.
 > **This is the first alpha (version 0.1.0-alpha.1).** You can install Andruna,
 > install Android apps into it and open them, each in its own window.
 > Many apps work, with sound, web pages inside the app and native code;
-> apps that need Google services, a camera, location or Bluetooth do not
-> yet. Read [What works and what does not yet](status.md) before you
+> apps can use your PC's location, Bluetooth and camera after you allow
+> it. Apps that need Google services or sensors do not work yet. Read [What works and what does not yet](status.md) before you
 > install.
 
 <!-- Source for the status: status.md (its sources);
