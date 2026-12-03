@@ -101,7 +101,7 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Opens the install dialog for a package file (file association, drag and drop, picker).</summary>
-    public void ShowInstall(string path) => ShowInstall([path]);
+    public void ShowInstall(string path) => ShowInstall(new[] { path });
 
     /// <summary>Opens the install dialog for files that make one app (a base APK and its splits).</summary>
     public async void ShowInstall(IReadOnlyList<string> paths)

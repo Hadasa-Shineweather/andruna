@@ -1557,8 +1557,8 @@ mod tests {
     use super::*;
 
     /// The lines the system server gets at its start: andruna-system,
-    /// display, network, power, wifi, bluetooth, features.
-    const START_LINES: usize = 7;
+    /// display, network, power, wifi, proxy, bluetooth, features.
+    const START_LINES: usize = 8;
     use std::sync::Arc;
 
     #[test]
