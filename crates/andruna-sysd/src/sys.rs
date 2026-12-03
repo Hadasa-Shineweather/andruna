@@ -616,6 +616,41 @@ pub struct NetworkState {
     pub transport: &'static str,
 }
 
+/// The PC's traffic since its network adapters started, for the system
+/// server's `netstats` service (ADR 0155): received bytes, received
+/// packets, sent bytes and sent packets, summed over the hardware
+/// interfaces of `GetIfTable2` (the loopback interface, tunnels and the
+/// filter layers that repeat an adapter's counters are left out). None
+/// when Windows does not answer.
+pub fn network_totals() -> Option<[u64; 4]> {
+    use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
+    let mut table: *mut MIB_IF_TABLE2 = core::ptr::null_mut();
+    // SAFETY: `table` is a valid out pointer; the table is freed below.
+    if unsafe { GetIfTable2(&mut table) }.is_err() || table.is_null() {
+        return None;
+    }
+    // SAFETY: GetIfTable2 returned a table of NumEntries rows.
+    let rows = unsafe {
+        core::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize)
+    };
+    let mut t = [0u64; 4];
+    for r in rows {
+        // InterfaceAndOperStatusFlags: bit 0 is HardwareInterface, bit 1
+        // FilterInterface.
+        let flags = r.InterfaceAndOperStatusFlags._bitfield;
+        if flags & 1 == 0 || flags & 2 != 0 {
+            continue;
+        }
+        t[0] += r.InOctets;
+        t[1] += r.InUcastPkts + r.InNUcastPkts;
+        t[2] += r.OutOctets;
+        t[3] += r.OutUcastPkts + r.OutNUcastPkts;
+    }
+    // SAFETY: the table GetIfTable2 allocated, freed once.
+    unsafe { FreeMibTable(table as *const c_void) };
+    Some(t)
+}
+
 pub fn network_state() -> NetworkState {
     use windows::Win32::NetworkManagement::IpHelper::{
         GetBestInterfaceEx, GetIfEntry2, GetNetworkConnectivityHint, MIB_IF_ROW2,
@@ -680,5 +715,21 @@ pub fn network_state() -> NetworkState {
         metered: ok && hint.ConnectivityCost != NetworkConnectivityCostHintUnrestricted,
         roaming: ok && hint.Roaming,
         transport,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn network_totals_count_up() {
+        // Every Windows PC has the table; the counters never go back.
+        let a = super::network_totals().expect("GetIfTable2 answers");
+        let b = super::network_totals().expect("GetIfTable2 answers");
+        for i in 0..4 {
+            assert!(b[i] >= a[i], "counter {i}: {} then {}", a[i], b[i]);
+        }
+        // Bytes come with packets.
+        assert!(a[0] == 0 || a[1] > 0);
+        assert!(a[2] == 0 || a[3] > 0);
     }
 }

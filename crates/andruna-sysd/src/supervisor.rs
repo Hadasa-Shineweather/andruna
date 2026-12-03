@@ -765,6 +765,8 @@ impl Supervisor {
             .spawn(move || {
                 let Some(sup) = me.upgrade() else { return };
                 match r {
+                    // Answered by the system server's connection itself.
+                    framework::Request::NetStats { .. } => {}
                     framework::Request::ProxyResolve { token, url } => {
                         let answer = crate::proxy::resolve(&url);
                         if let Some(s) = sup.system_server() {

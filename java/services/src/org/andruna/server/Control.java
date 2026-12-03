@@ -480,6 +480,9 @@ public final class Control {
                     }
                     return true;
                 }
+                case "netstats-answer":
+                    // The PC's traffic counters (ADR 0155).
+                    return NetworkStatsService.onAnswer(w);
                 case "proxy-answer": {
                     if (w.length < 3) {
                         return false;

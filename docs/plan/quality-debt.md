@@ -547,6 +547,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   distrust date per chain, and asking sysd for any loopback connection
   the list does not decide. (crates/andruna-sysd/src/cacerts.rs,
   crates/andruna-sysd/src/proxy.rs, p6-ca-proxy)
+- **Network statistics per app** (ADR 0155) - `netstats` answers the PC's
+  adapter totals; per-app and per-interface counters are UNSUPPORTED and
+  no usage history is kept, so NetworkStatsManager's queries are empty.
+  Proper: per-process counts from an ETW network trace in sysd, mapped to
+  app uids, and a stored history for NetworkStatsManager.
+  (java/services NetworkStatsService, p6-netstats)
 
 ## Performance
 

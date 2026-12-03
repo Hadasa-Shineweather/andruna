@@ -286,6 +286,10 @@ fn with_inputd(r: &[String]) {
         "telephony_ims null",
         // org.apache.http.legacy declared not required: on the class path.
         "apache_http loaded host=http://example.org:80 files=1",
+        // netstats (ADR 0155): Windows' totals, no per-app counters
+        // (UNSUPPORTED), no mobile interface, no recorded history.
+        "netstats total_counted=true uid_rx=-1 mobile_rx=0",
+        "netstats_device rx=0 tx=0",
     ] {
         assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
     }
