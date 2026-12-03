@@ -58,7 +58,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-pub use frame::{DELIVERED, LX_SIGNAL, handle_exception, install_handler, sigreturn};
+pub use frame::{
+    DELIVERED, LX_SIGNAL, commit_on_access, handle_exception, install_handler, sigreturn,
+};
 
 use windows::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS;
 
@@ -321,6 +323,10 @@ pub fn sigaltstack(new: Option<StackT>, current_sp: u64) -> SysResult<StackT> {
             if (n.ss_size as usize) < MINSIGSTKSZ {
                 return Err(Errno::ENOMEM);
             }
+            // Windows writes a fault's exception record onto the stack
+            // that faulted, so a signal stack is committed in full.
+            crate::mem::commit_signal_stack(n.ss_sp as usize, n.ss_size as usize)
+                .map_err(|_| Errno::ENOMEM)?;
             t.set_alt(n.ss_sp, n.ss_size, n.ss_flags & SS_AUTODISARM);
         } else {
             return Err(Errno::EINVAL);

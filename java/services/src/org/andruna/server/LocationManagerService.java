@@ -15,6 +15,7 @@ import android.location.LocationManager;
 import android.location.LocationRequest;
 import android.location.provider.ProviderProperties;
 import android.os.Binder;
+import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.ICancellationSignal;
 import android.os.IBinder;
@@ -56,7 +57,7 @@ import java.util.Map;
  * state changes reach listeners ({@code onProviderEnabledChanged}) and
  * pending intents ({@code KEY_PROVIDER_ENABLED}).
  *
- * <p>Implemented: getAllProviders, getProviders, getBestProvider,
+ * <p>Implemented: getAllProviders, getProviders, getBestProvider, sendExtraCommand,
  * hasProvider, getProviderProperties, isProviderEnabledForUser,
  * isLocationEnabledForUser, isAdasGnssLocationEnabledForUser,
  * isAutomotiveGnssSuspended, getLastLocation, getCurrentLocation,
@@ -322,6 +323,31 @@ public final class LocationManagerService extends UnsupportedILocationManager {
     @Override
     public boolean isLocationEnabledForUser(int userId) {
         return status(callerOf(null)).enabled;
+    }
+
+    /**
+     * A provider-specific command (for example GNSS aiding data): checked
+     * as Android checks it (a location permission and
+     * ACCESS_LOCATION_EXTRA_COMMANDS), then given to the provider. The
+     * providers are Windows' position, which takes no such commands, so it
+     * changes nothing and leaves {@code extras} as they are. The binder
+     * method returns nothing: LocationManager.sendExtraCommand answers true
+     * whenever the call went through, on Android too.
+     */
+    @Override
+    public void sendExtraCommand(String provider, String command, Bundle extras) {
+        int uid = Binder.getCallingUid();
+        enforceLocationPermission(uid);
+        if (Permissions.check(Manifest.permission.ACCESS_LOCATION_EXTRA_COMMANDS, uid)
+                != PackageManager.PERMISSION_GRANTED) {
+            throw new SecurityException("uid " + uid + " does not have "
+                    + Manifest.permission.ACCESS_LOCATION_EXTRA_COMMANDS + ".");
+        }
+        if (provider == null || command == null) {
+            throw new NullPointerException("provider or command is null");
+        }
+        Slog.i(TAG, "extra command " + command + " for " + provider + " from uid " + uid
+                + ": the provider takes none");
     }
 
     @Override

@@ -2,9 +2,11 @@ package org.andruna.server;
 
 import android.app.ActivityManager;
 import android.app.ApplicationErrorReport;
+import android.app.ApplicationExitInfo;
 import android.app.ContentProviderHolder;
 import android.app.IActivityManager;
 import android.app.IApplicationThread;
+import android.app.IServiceConnection;
 import android.content.ComponentName;
 import android.content.IIntentSender;
 import android.content.IIntentReceiver;
@@ -12,6 +14,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.ParceledListSlice;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfoList;
 import android.content.pm.SystemFeaturesCache;
@@ -53,7 +56,13 @@ import java.util.Map;
  * getCurrentUserId, setRenderThread; broadcasts (registerReceiver,
  * unregisterReceiver, broadcastIntent, finishReceiver: {@link Broadcasts})
  * and pending intents (getIntentSender, cancelIntentSender,
- * sendIntentSender: {@link IntentSenders}), ADR 0104. Other methods:
+ * sendIntentSender: {@link IntentSenders}), ADR 0104; services of the
+ * caller's own package (startService, stopService, stopServiceToken,
+ * bindService, bindServiceInstance, unbindService, publishService,
+ * unbindFinished: {@link AppServices}); getMyMemoryState (the process
+ * state from its activities and services); getHistoricalProcessExitReasons
+ * (the exits this system server saw); setRequestedOrientation;
+ * frozenBinderTransactionDetected (no app is ever frozen). Other methods:
  * Android's unsupported path.
  */
 public final class ActivityManagerService extends UnsupportedIActivityManager {
@@ -81,6 +90,14 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      */
     private final Map<String, Intent> mPendingStarts = new HashMap<>();
     private AppServices mAppServices;
+    /** ApplicationExitInfo of the app processes that ended, newest last. */
+    private final java.util.ArrayDeque<ApplicationExitInfo> mExits = new java.util.ArrayDeque<>();
+    /** Crash descriptions of processes that reported a crash, by pid. */
+    private final Map<Integer, String> mCrashed = new HashMap<>();
+    /** Android's AppExitInfoTracker keeps this many records per package. */
+    static final int MAX_EXITS_PER_PACKAGE = 16;
+    /** The processes' state before they ended, by pid (for their exit record). */
+    private final Map<Integer, Integer> mLastImportance = new HashMap<>();
     private volatile android.app.INotificationManager mNotifications;
 
     public ActivityManagerService(Control control, Packages packages,
@@ -444,6 +461,189 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             mProcs.remove(proc.packageName, proc);
         }
         mBroadcasts.processDied(proc);
+        recordExit(proc);
+    }
+
+    /**
+     * The exit record of {@code proc}, as AppExitInfoTracker keeps one:
+     * {@code REASON_CRASH} after the app reported a crash, else
+     * {@code REASON_UNKNOWN} (the system server learns that the process
+     * ended, not why: sysd's exit code and the user closing the window do
+     * not reach it, docs/plan/quality-debt.md).
+     */
+    private void recordExit(Broadcasts.Proc proc) {
+        ApplicationExitInfo info = new ApplicationExitInfo();
+        info.setPid(proc.pid);
+        info.setRealUid(proc.uid);
+        info.setPackageUid(proc.uid);
+        info.setDefiningUid(proc.uid);
+        info.setPackageName(proc.packageName);
+        info.setPackageList(new String[] {proc.packageName});
+        ApplicationInfo ai = mPackages.applicationInfo(proc.packageName, 0);
+        info.setProcessName(ai != null ? ai.processName : proc.packageName);
+        info.setTimestamp(System.currentTimeMillis());
+        String crash;
+        Integer importance;
+        synchronized (mExits) {
+            crash = mCrashed.remove(proc.pid);
+            importance = mLastImportance.remove(proc.pid);
+        }
+        if (importance == null) {
+            importance = importanceOf(proc.pid, ai != null ? ai.targetSdkVersion : 0);
+        }
+        info.setImportance(importance);
+        if (crash != null) {
+            info.setReason(ApplicationExitInfo.REASON_CRASH);
+            info.setDescription(crash);
+        } else {
+            info.setReason(ApplicationExitInfo.REASON_UNKNOWN);
+        }
+        synchronized (mExits) {
+            mExits.addLast(info);
+            int n = 0;
+            for (java.util.Iterator<ApplicationExitInfo> it = mExits.descendingIterator();
+                    it.hasNext();) {
+                ApplicationExitInfo e = it.next();
+                if (e.getPackageName().equals(proc.packageName)
+                        && ++n > MAX_EXITS_PER_PACKAGE) {
+                    it.remove();
+                }
+            }
+        }
+    }
+
+    /**
+     * The process state of the app process {@code pid}, as OomAdjuster
+     * would rank it from what the system server knows: its activities
+     * first, then the services it runs; an attached process with neither
+     * is a cached empty one.
+     */
+    int processState(int pid) {
+        int st = mAtm.activityProcessState(pid);
+        if (st >= 0 && st <= ActivityManager.PROCESS_STATE_IMPORTANT_FOREGROUND) {
+            return st;
+        }
+        if (mAppServices != null && mAppServices.hasServices(pid)) {
+            return ActivityManager.PROCESS_STATE_SERVICE;
+        }
+        return st >= 0 ? st : ActivityManager.PROCESS_STATE_CACHED_EMPTY;
+    }
+
+    private int importanceOf(int pid, int targetSdk) {
+        return ActivityManager.RunningAppProcessInfo.procStateToImportanceForTargetSdk(
+                processState(pid), targetSdk);
+    }
+
+    private Broadcasts.Proc procOf(int pid) {
+        synchronized (mProcs) {
+            for (Broadcasts.Proc p : mProcs.values()) {
+                if (p.pid == pid) {
+                    return p;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The caller's own process, as ProcessList.fillInProcMemInfoLOSP fills
+     * it: its pid and uid, whether it has activities, its process state and
+     * the importance an app of its target SDK sees. The trim level is 0:
+     * Andruna sends no onTrimMemory. A caller that is not an app process
+     * of this system server gets {@code outState} unchanged, as Android.
+     */
+    @Override
+    public void getMyMemoryState(ActivityManager.RunningAppProcessInfo outState) {
+        if (outState == null) {
+            throw new IllegalArgumentException("outState is null");
+        }
+        int pid = Binder.getCallingPid();
+        Broadcasts.Proc proc = procOf(pid);
+        if (proc == null) {
+            return;
+        }
+        ApplicationInfo ai = mPackages.applicationInfo(proc.packageName, 0);
+        int state = processState(pid);
+        outState.pid = pid;
+        outState.uid = proc.uid;
+        if (mAtm.hasActivities(pid)) {
+            outState.flags |= android.app.RunningAppProcessInfo.FLAG_HAS_ACTIVITIES;
+        }
+        outState.lastTrimLevel = 0;
+        outState.importance = ActivityManager.RunningAppProcessInfo
+                .procStateToImportanceForTargetSdk(state, ai != null ? ai.targetSdkVersion : 0);
+        outState.lru = 0;
+        outState.importanceReasonCode =
+                ActivityManager.RunningAppProcessInfo.REASON_UNKNOWN;
+        outState.processState = state;
+        outState.isFocused = state == ActivityManager.PROCESS_STATE_TOP;
+    }
+
+    /**
+     * The exits of the caller's package (another package's need DUMP),
+     * newest first, as AppExitInfoTracker answers: filtered by pid when not
+     * 0, at most {@code maxNum} when not 0. Only the exits this system
+     * server saw since it started; Android keeps them across reboots.
+     */
+    @Override
+    public ParceledListSlice<ApplicationExitInfo> getHistoricalProcessExitReasons(
+            String packageName, int pid, int maxNum, int userId) {
+        if (userId == android.os.UserHandle.USER_ALL
+                || userId == android.os.UserHandle.USER_CURRENT) {
+            throw new IllegalArgumentException("Unsupported userId");
+        }
+        int uid = Binder.getCallingUid();
+        String filterPackage = null;
+        int filterUid = uid;
+        if (packageName != null && !packageName.isEmpty()) {
+            boolean own = false;
+            for (Control.Pkg p : mControl.packagesForUid(uid)) {
+                own |= p.name.equals(packageName);
+            }
+            if (!own) {
+                if (Permissions.check(android.Manifest.permission.DUMP, uid)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    throw new SecurityException("Permission Denial: "
+                            + "getHistoricalProcessExitReasons from pid="
+                            + Binder.getCallingPid() + ", uid=" + uid + " requires "
+                            + android.Manifest.permission.DUMP);
+                }
+                filterUid = mPackages.uid(packageName);
+            }
+            filterPackage = packageName;
+        }
+        java.util.List<ApplicationExitInfo> out = new java.util.ArrayList<>();
+        synchronized (mExits) {
+            for (java.util.Iterator<ApplicationExitInfo> it = mExits.descendingIterator();
+                    it.hasNext();) {
+                ApplicationExitInfo e = it.next();
+                if (e.getPackageUid() != filterUid
+                        || (filterPackage != null && !filterPackage.equals(e.getPackageName()))
+                        || (pid > 0 && e.getPid() != pid)) {
+                    continue;
+                }
+                out.add(new ApplicationExitInfo(e));
+                if (maxNum > 0 && out.size() >= maxNum) {
+                    break;
+                }
+            }
+        }
+        return new ParceledListSlice<>(out);
+    }
+
+    /**
+     * A process saw a binder transaction to a frozen process. Andruna never
+     * freezes app processes (there is no cached-app freezer), so there is
+     * nothing to unfreeze or report.
+     */
+    @Override
+    public void frozenBinderTransactionDetected(int debugPid, int code, int flags, int err) {
+    }
+
+    /** The deprecated path of Activity.setRequestedOrientation. */
+    @Override
+    public void setRequestedOrientation(IBinder token, int requestedOrientation) {
+        mAtm.client().setRequestedOrientation(token, requestedOrientation);
     }
 
     /** The attached process of {@code packageName}, or null. */
@@ -482,6 +682,75 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             return null;
         }
         return mAppServices.start(cn, service, uid);
+    }
+
+    /**
+     * The service an app's bind names: its explicit component, or the
+     * first service of the intent's package whose filters match (the
+     * client requires one of them since API 21); null when none.
+     */
+    private ComponentName resolveService(Intent service, String resolvedType) {
+        ComponentName cn = service.getComponent();
+        if (cn != null) {
+            return cn;
+        }
+        if (service.getPackage() == null) {
+            return null;
+        }
+        java.util.List<android.content.pm.ResolveInfo> r =
+                mPackages.query(service, resolvedType, 0, true, false);
+        return r.isEmpty() ? null
+                : new ComponentName(r.get(0).serviceInfo.packageName, r.get(0).serviceInfo.name);
+    }
+
+    @Override
+    public int bindService(IApplicationThread caller, IBinder token, Intent service,
+            String resolvedType, IServiceConnection connection, long flags,
+            String callingPackage, int userId) {
+        return bindServiceInstance(caller, token, service, resolvedType, connection, flags,
+                null, callingPackage, userId);
+    }
+
+    /**
+     * An app binds a service ({@link AppServices#bindApp}): one of its own
+     * package's, in its running process. 0 (bindService returns false) when
+     * no enabled service matches, as Android answers; a service of another
+     * package needs its process started, which is not done yet (0,
+     * counted), nor are isolated instances ({@code instanceName}).
+     */
+    @Override
+    public int bindServiceInstance(IApplicationThread caller, IBinder token, Intent service,
+            String resolvedType, IServiceConnection connection, long flags, String instanceName,
+            String callingPackage, int userId) {
+        int uid = Binder.getCallingUid();
+        Callers.checkPackage(mControl, uid, callingPackage);
+        if (service != null && service.hasFileDescriptors()) {
+            throw new IllegalArgumentException("File descriptors passed in Intent");
+        }
+        if (service == null || connection == null) {
+            throw new IllegalArgumentException("service or connection is null");
+        }
+        if (instanceName != null) {
+            Missing.count(uid, NAME + ".bindServiceInstance.instanceName");
+            return 0;
+        }
+        ComponentName cn = resolveService(service, resolvedType);
+        if (cn == null || mAppServices == null) {
+            return 0;
+        }
+        if (!cn.getPackageName().equals(callingPackage)) {
+            Missing.count(uid, NAME + ".bindService.otherPackage");
+            Slog.w(TAG, "bindService " + cn.flattenToShortString() + " from " + callingPackage
+                    + ": another package's service is not bound");
+            return 0;
+        }
+        return mAppServices.bindApp(cn, service, connection, flags, uid);
+    }
+
+    @Override
+    public boolean unbindService(IServiceConnection connection) {
+        return connection != null && mAppServices != null
+                && mAppServices.unbindApp(connection, Binder.getCallingUid());
     }
 
     @Override
@@ -540,6 +809,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
 
     @Override
     public void unbindFinished(IBinder token, IBinder bindToken) {
+        if (mAppServices != null) {
+            mAppServices.unbindFinished(token, bindToken);
+        }
     }
 
     @Override
@@ -618,9 +890,21 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         // Android's system server shows the crash dialog and kills the
         // process; the app's KillApplicationHandler ends it after this call
         // returns, and sysd reports the exit.
-        Slog.e(TAG, "crash of pid " + Binder.getCallingPid() + ": "
+        int pid = Binder.getCallingPid();
+        Slog.e(TAG, "crash of pid " + pid + ": "
                 + (crashInfo != null ? crashInfo.exceptionClassName + ": "
                         + crashInfo.exceptionMessage : ""));
+        // Its exit record says crash (the process ends after this call);
+        // its importance is the one it had while running.
+        Broadcasts.Proc proc = procOf(pid);
+        if (proc != null) {
+            ApplicationInfo ai = mPackages.applicationInfo(proc.packageName, 0);
+            int importance = importanceOf(pid, ai != null ? ai.targetSdkVersion : 0);
+            synchronized (mExits) {
+                mCrashed.put(pid, "crash");
+                mLastImportance.put(pid, importance);
+            }
+        }
     }
 
     @Override

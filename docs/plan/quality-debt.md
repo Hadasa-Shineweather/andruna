@@ -9,16 +9,25 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
-- **Commit charge of the managed heap** - lx commits a writable private
-  mapping when it is created, so ART's region space (twice the heap size)
-  is charged in full at start: with the 256 MB heap of ADR 0140 an app
-  process commits about 1.1 to 1.4 GB while its working set is 160 to
-  520 MB (16 MB heap: 0.4 to 0.6 GB). The heap limits are below those of
-  current phones (512 MB, growth limit 256 MB) for this reason. Proper:
-  reserve writable private mappings and commit pages on first touch in
-  the access violation handler, as Linux overcommits, then raise the
-  limits. (crates/andruna-lx/src/mem.rs, fix-framework-public-classes,
-  ADR 0140)
+- **Commit charge of the managed heap** - RESOLVED (p6-lx-lazy-commit,
+  ADR 0143): lx reserves large and `MAP_NORESERVE` private anonymous
+  mappings and commits them on first touch; peak commit of the Notes app 1164 -> 339 to 344 MB and
+  of the system server 1133 -> 248 MB, working sets unchanged. Raising the heap
+  limits to a current phone's (ADR 0140) is a separate decision.
+  (crates/andruna-lx/src/mem/lazy.rs, ADR 0140, ADR 0143)
+- **Thread stacks and I/O on lazily committed memory** - Windows writes
+  a fault's exception record onto the faulting thread's stack and cannot
+  commit a page for it, so the mapping a thread's stack or a signal stack
+  lies in is committed in full when the thread starts (`clone`) or the
+  stack is set (`sigaltstack`); a guest that switches its stack to lazy
+  memory by itself can end the process on its first fault there. Windows
+  I/O fails on reserved pages, so lx commits every guest I/O buffer
+  first (`UserBuf`), the whole buffer even when the I/O uses less of it,
+  and a buffer it cannot commit fails with `EFAULT` where Linux would
+  kill the process for lack of memory. Proper: commit stacks on demand
+  with a guard page Windows handles (stack bounds in the TEB), and
+  commit I/O buffers only for the bytes transferred. (crates/andruna-lx/src/mem/lazy.rs,
+  p6-lx-lazy-commit, ADR 0143)
 
 - **Public API classes not built** - the framework build fails when a
   public SDK class is missing from the boot class path
@@ -425,6 +434,63 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **WebView user agent version** - the default user agent carries the
   installed WebView2's version, queried once per process. Proper: follow
   runtime updates (NewBrowserVersionAvailable). (p6-webview2, ADR 0117)
+- **Task description not on the Windows window** -
+  `Activity.setTaskDescription` (label, icon, colors) is kept by the
+  activity task service per package but does not reach sysd: the window's
+  caption and taskbar entry keep the app's label and icon, and the caption
+  does not take the description's color as ADR 0031 (D-4) describes.
+  Calls are counted as `activity_task.client.setTaskDescription.window`.
+  Proper: a sysd control line for the task's label, icon (PNG) and colors,
+  applied with the compositor's `set_title` and `WM_SETICON`.
+  (java/services ActivityClientController, p6-services-missing-calls)
+- **Requested orientation not applied** - `setRequestedOrientation` is
+  recorded (and `getRequestedOrientation` answers it) but the window never
+  changes for it; a non-resizable activity keeps the letterbox chosen at
+  launch from its manifest. Proper: re-letterbox a non-resizable task's
+  window when its top activity requests the other orientation, as
+  Android's size compatibility mode does. (ActivityClientController,
+  p6-services-missing-calls)
+- **Component state changes without `DONT_KILL_APP`** -
+  `setComponentEnabledSetting` is persisted and honored by queries and
+  launches, but the package's processes are not stopped when the caller
+  omits `DONT_KILL_APP`, and `ACTION_PACKAGE_CHANGED` is not sent (counted
+  as `package.setComponentEnabledSetting.killApp`). Package-level states
+  (`setApplicationEnabledSetting`) and `setComponentEnabledSettings` are
+  not implemented. Proper: a sysd request to stop a package's processes,
+  the broadcast through the activity manager, and the package-level state
+  in `ComponentStates`. (PackageManagerService, p6-services-missing-calls)
+- **Process exit records** - `getHistoricalProcessExitReasons` answers
+  the exits the system server saw since it started, in memory:
+  `REASON_CRASH` after the app reported a crash, else `REASON_UNKNOWN`.
+  Android keeps them across reboots and knows the reason (exit code,
+  signal, low memory, user stop). Proper: sysd reports each app process's
+  exit code and whether it stopped the app (window closed, clear data),
+  and the records are kept in the system server's data.
+  (ActivityManagerService, p6-services-missing-calls, ADR 0142)
+- **App services bind only in the caller's process** - `bindService`
+  binds the caller's own package's services in its running process;
+  another package's service (its process would have to be started) and
+  isolated instances (`instanceName`) answer 0, counted as
+  `activity.bindService.otherPackage` and
+  `activity.bindServiceInstance.instanceName`; bind flags other than
+  `BIND_AUTO_CREATE` have no effect (no process priorities). Proper:
+  sysd starts the target package's process for a bind, as for a pending
+  intent's activity (ADR 0104). (AppServices, p6-services-missing-calls)
+- **Shared storage in the app's own data** - the primary volume is
+  mounted, but each app's `/sdcard` (with the standard directories) is a
+  directory of its own data: other apps, Windows and the media store do
+  not see what it saves, and it is removed with the app. Proper: D-19,
+  shared storage mapped to the user's Downloads, Pictures, Music, Videos
+  and Documents through sysd, indexed for the media store.
+  (andruna-app `framework::prepare`, StorageManagerService, ADR 0146)
+- **All files access without the user's answer** - the
+  `MANAGE_EXTERNAL_STORAGE` app op is `MODE_DEFAULT`, so an app that
+  requests the permission (granted at install) is a storage manager.
+  Proper: the special app access page (a sysd dialog for
+  `ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`), per-app op modes
+  kept by `appops`, and Android's `MODE_ERRORED` until the user allows
+  it; required before D-19 exposes the user's files. (AppOpsService,
+  ADR 0146)
 
 ## Performance
 
@@ -509,6 +575,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the running app's configuration. Proper: a download service in sysd,
   Windows print and sensor bridges, the battery broadcast on sysd's power
   line, locales stored by sysd with a configuration change.
+
+- **WebView provider package** (ADR 0144) - `org.andruna.webkit` is not
+  listed by `getInstalledPackages` (as the platform package is not), and an
+  app that loaded WebView is not stopped when WebView2 updates under it
+  (the package reports the new version within 5 seconds, the app's WebView
+  keeps the old runtime). Proper: the system packages in the installed
+  list, and sysd stopping apps with a loaded WebView on a runtime update,
+  as Android's package dependency does
+  (`java/services/src/org/andruna/server/WebViewPackage.java`).
 
 ## Tests and CI
 

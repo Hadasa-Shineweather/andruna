@@ -34,6 +34,12 @@ public final class SystemServer {
             throw new IllegalStateException("sysd sent no display line");
         }
         Packages packages = new Packages(control);
+        // Component enabled states apps set, kept across runs in the
+        // system server's data, forgotten when the package is uninstalled.
+        packages.setComponentStates(new ComponentStates(new java.io.File(
+                android.os.Environment.getDataSystemDirectory(), "component-states.txt")));
+        control.addRemovalListener(pkg -> java.util.Map.of("component-states",
+                packages.componentStates().forgetPackage(pkg)));
         ActivityTaskManagerService atm = new ActivityTaskManagerService(control);
         Map<String, Binder> s = new LinkedHashMap<>();
         s.put(PackageManagerService.NAME, new PackageManagerService(packages, control));
@@ -45,6 +51,7 @@ public final class SystemServer {
         s.put(ConnectivityService.NAME, new ConnectivityService(control));
         s.put(PowerManagerService.NAME, new PowerManagerService(control));
         s.put(ThermalService.NAME, new ThermalService());
+        s.put(WebViewUpdateService.NAME, new WebViewUpdateService());
         s.put(WifiService.NAME, new WifiService(control));
         ShortcutService shortcuts = new ShortcutService(packages);
         control.addPackageListener(shortcuts::forgetPackage);

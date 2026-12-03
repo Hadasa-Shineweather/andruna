@@ -1,8 +1,10 @@
 package org.andruna.server;
 
+import android.app.ActivityManager;
 import android.app.HandoffActivityData;
 import android.app.IActivityClientController;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.os.Binder;
 import android.os.Bundle;
@@ -23,7 +25,10 @@ import org.andruna.server.gen.UnsupportedIActivityClientController;
  *
  * <p>Implemented: activityIdle, activityResumed, activityTopResumedStateLost,
  * activityPaused, activityStopped, activityDestroyed, finishActivity,
- * reportSizeConfigurations, getDisplayId. Other methods: Android's
+ * reportSizeConfigurations, getDisplayId, setTaskDescription (kept, not
+ * shown in the Windows window yet), setRequestedOrientation and
+ * getRequestedOrientation (recorded; desktop windows keep their shape).
+ * Other methods: Android's
  * unsupported path.
  */
 public final class ActivityClientController extends UnsupportedIActivityClientController {
@@ -138,6 +143,54 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
         if (r != null) {
             mAtm.setSizeBuckets(r, sizeConfigurations);
         }
+    }
+
+    /**
+     * The activity's task description (title, icon, colors), kept for its
+     * package's task. It does not reach the Windows window yet (its caption
+     * and taskbar entry keep the app's label and icon): sysd has no line
+     * for it (docs/plan/quality-debt.md); counted.
+     */
+    @Override
+    public void setTaskDescription(IBinder token, ActivityManager.TaskDescription values) {
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        if (r == null || values == null) {
+            return;
+        }
+        mAtm.setTaskDescription(r, values);
+        Missing.count(r.uid, "activity_task.client.setTaskDescription.window");
+        Slog.i(TAG, r.component.flattenToShortString() + " task description: label="
+                + values.getLabel() + " primary color #"
+                + Integer.toHexString(values.getPrimaryColor()));
+    }
+
+    @Override
+    public void setTaskDescriptionOneWay(IBinder token, ActivityManager.TaskDescription values) {
+        setTaskDescription(token, values);
+    }
+
+    /**
+     * Records the orientation the activity asks for. The window does not
+     * rotate or change its shape for it: a resizable activity in a desktop
+     * window keeps the window's orientation, as Android's desktop windowing
+     * ignores orientation requests of resizable apps; a non-resizable one
+     * keeps the letterbox chosen at launch from its manifest (ADR 0031).
+     */
+    @Override
+    public void setRequestedOrientation(IBinder token, int requestedOrientation) {
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        if (r == null) {
+            return;
+        }
+        r.requestedOrientation = requestedOrientation;
+        Slog.i(TAG, r.component.flattenToShortString() + " requested orientation "
+                + requestedOrientation);
+    }
+
+    @Override
+    public int getRequestedOrientation(IBinder token) {
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        return r != null ? r.requestedOrientation : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
     }
 
     @Override

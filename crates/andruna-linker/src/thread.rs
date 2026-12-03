@@ -332,6 +332,11 @@ fn clone_thread(
     if stack == 0 || entry == 0 {
         return -EINVAL;
     }
+    // Windows writes exception records onto the stack a thread runs on and
+    // cannot fault in lazily committed pages for that (ADR 0143).
+    if andruna_lx::mem::commit_stack(stack as usize).is_err() {
+        return -ENOMEM;
+    }
     let start = Box::into_raw(Box::new(Start {
         flags,
         stack,
@@ -443,6 +448,8 @@ impl GuestStack {
 /// `f(arg)` there; `f` never returns (it enters guest code or ends the
 /// process). Returns once the thread runs.
 pub fn spawn_on_stack(top: u64, f: u64, arg: u64) -> crate::Result<()> {
+    // As in `clone_thread`.
+    andruna_lx::mem::commit_stack(top as usize)?;
     let start = Box::into_raw(Box::new(Start {
         flags: 0,
         stack: top,

@@ -93,6 +93,8 @@ INTERFACES = [
     "android.app.usage.IUsageStatsManager",
     "com.android.internal.telephony.ITelephony",
     "com.android.internal.telephony.ITelephonyRegistry",
+    # The WebView provider (ADR 0144).
+    "android.webkit.IWebViewUpdateService",
 ]
 # The phase 1 outputs (d8 and the boot jars); ANDRUNA_S1_OUT points to
 # another checkout's out/s1.
@@ -169,6 +171,11 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.NativeAbiTest", ["org/andruna/server/NativeAbi.java"], None),
               ("org.andruna.server.SharedLibrariesTest", ["org/andruna/server/SharedLibraries.java"],
                None),
+              # Its files go to a directory of the host test output.
+              ("org.andruna.server.ComponentStatesTest",
+               ["org/andruna/server/ComponentStates.java"], "component-states"),
+              ("org.andruna.server.WebViewVersionTest", ["org/andruna/server/WebViewVersion.java"],
+               None),
               ("org.andruna.server.BluetoothWireTest", ["org/andruna/server/BluetoothWire.java"],
                ROOT / "crates" / "andruna-bluetooth" / "tests" / "golden" / "v1-bluetooth.txt")]
 
@@ -182,6 +189,8 @@ def host_tests(out):
         test = HERE / "test" / (cls.replace(".", "/") + ".java")
         run(["javac", "-encoding", "UTF-8", "--release", "21", "-d", out, test,
              *[HERE / "src" / s for s in srcs]])
+        if arg == "component-states":
+            arg = out / arg
         run(["java", "-cp", out, cls, *([arg] if arg else [])])
     compat_host_test(out / "compat")
 

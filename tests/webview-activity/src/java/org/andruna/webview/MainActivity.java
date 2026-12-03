@@ -1,6 +1,9 @@
 package org.andruna.webview;
 
 import android.app.Activity;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
@@ -23,6 +26,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * A header and a WebView below it. The WebView loads a page from the
@@ -46,6 +51,23 @@ public class MainActivity extends Activity {
 
     static void report(String s) {
         Log.w("WebViewTest", "webview: " + s);
+    }
+
+    static void reportPackage(String what, PackageInfo p) {
+        report(what + (p == null ? "null"
+                : p.packageName + " " + p.versionName + " " + p.getLongVersionCode()));
+    }
+
+    /**
+     * The check hybrid app frameworks make before they create their
+     * WebView: the first number of the provider's versionName is the
+     * Chromium major version, at least {@code min}.
+     */
+    static String minimumWebView(PackageInfo p, int min) {
+        Matcher m = Pattern.compile("(\\d+)").matcher(p.versionName);
+        if (!m.find()) return "no-version";
+        int major = Integer.parseInt(m.group(0));
+        return (major >= min ? "ok" : "too-old") + " major=" + major;
     }
 
     /** The page's interface object ("Android"). */
@@ -82,7 +104,26 @@ public class MainActivity extends Activity {
         header.setBackgroundColor(HEADER);
         int h = (int) (64 * getResources().getDisplayMetrics().density);
         root.addView(header, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, h));
+        // The provider package before any WebView is loaded (the update
+        // service's answer), as hybrid app frameworks check it.
+        reportPackage("package-before ", WebView.getCurrentWebViewPackage());
         mWeb = new WebView(this);
+        // ... and the package WebViewFactory loaded.
+        PackageInfo loaded = WebView.getCurrentWebViewPackage();
+        reportPackage("package ", loaded);
+        if (loaded != null) {
+            try {
+                PackageInfo pm = getPackageManager().getPackageInfo(loaded.packageName, 0);
+                ApplicationInfo ai = pm.applicationInfo;
+                report("pm-package " + pm.packageName + " " + pm.versionName
+                        + " system=" + ((ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0)
+                        + " installed=" + ((ai.flags & ApplicationInfo.FLAG_INSTALLED) != 0)
+                        + " enabled=" + ai.enabled);
+            } catch (PackageManager.NameNotFoundException e) {
+                report("pm-package missing " + e.getMessage());
+            }
+            report("minimum-webview " + minimumWebView(loaded, 60));
+        }
         root.addView(mWeb, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
         setContentView(root);
 

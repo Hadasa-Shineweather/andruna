@@ -99,6 +99,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         ActivityRecord resultTo;
         String resultWho;
         int requestCode = -1;
+        /** The orientation the activity asked for (setRequestedOrientation), else its manifest's. */
+        int requestedOrientation;
+        /** The task description the activity set (title, icon, colors), or null. */
+        ActivityManager.TaskDescription taskDescription;
         /**
          * The activities below this one that startActivities asked for and
          * that are not created yet, the nearest last: going back creates
@@ -113,6 +117,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             this.pid = pid;
             this.uid = uid;
             this.app = app;
+            this.requestedOrientation = info.screenOrientation;
         }
 
         Configuration merged() {
@@ -134,6 +139,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     }
 
     private final Map<IBinder, ActivityRecord> mActivities = new HashMap<>();
+    /** The latest task description of each package's task, by package. */
+    private final Map<String, ActivityManager.TaskDescription> mTaskDescriptions =
+            new HashMap<>();
     /** The global configuration each app process has, by its thread. */
     private final Map<IBinder, Configuration> mProcessConfig = new HashMap<>();
     private final ActivityClientController mClient;
@@ -364,6 +372,66 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
     synchronized void remove(IBinder token) {
         mActivities.remove(token);
+    }
+
+    /**
+     * {@code r} set its task description: kept for its package's task (one
+     * task per package, ADR 0088), as Android keeps it on the task.
+     */
+    synchronized void setTaskDescription(ActivityRecord r, ActivityManager.TaskDescription td) {
+        r.taskDescription = td;
+        mTaskDescriptions.put(r.component.getPackageName(), td);
+    }
+
+    /** The task description of {@code packageName}'s task, or null. */
+    public synchronized ActivityManager.TaskDescription taskDescription(String packageName) {
+        return mTaskDescriptions.get(packageName);
+    }
+
+    /**
+     * The process state of the app process {@code pid} from its activities,
+     * as OomAdjuster ranks them: a resumed activity is the top app, a paused
+     * one is visible, stopped ones leave a cached process; -1 without
+     * activities.
+     */
+    synchronized int activityProcessState(int pid) {
+        int best = -1;
+        for (ActivityRecord a : mActivities.values()) {
+            if (a.pid != pid) {
+                continue;
+            }
+            int st;
+            switch (a.state) {
+                case "resumed":
+                case "idle":
+                case "launching":
+                    st = ActivityManager.PROCESS_STATE_TOP;
+                    break;
+                case "paused":
+                case "top-resumed-lost":
+                    st = ActivityManager.PROCESS_STATE_IMPORTANT_FOREGROUND;
+                    break;
+                case "stopped":
+                    st = ActivityManager.PROCESS_STATE_CACHED_ACTIVITY;
+                    break;
+                default:
+                    continue;
+            }
+            if (best < 0 || st < best) {
+                best = st;
+            }
+        }
+        return best;
+    }
+
+    /** Whether the process {@code pid} has an activity that is not destroyed. */
+    synchronized boolean hasActivities(int pid) {
+        for (ActivityRecord a : mActivities.values()) {
+            if (a.pid == pid && !"destroyed".equals(a.state)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     synchronized void setSizeBuckets(ActivityRecord r, SizeConfigurationBuckets buckets) {

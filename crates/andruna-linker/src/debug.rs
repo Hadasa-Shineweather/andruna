@@ -203,6 +203,13 @@ pub fn install_handler() {
 }
 
 unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
+    // A first touch of lazily committed guest memory (andruna-lx, ADR
+    // 0143) before anything else: the translator's memory probes and
+    // guest code expect the page to be there.
+    // SAFETY: called from the vectored handler with the system's records.
+    if unsafe { andruna_lx::signal::commit_on_access(info) } {
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
     // The arm64 translator's exceptions first: entries into translated
     // code, faults of its memory probes, faults in its generated code
     // (resolved by the JIT's own frame handler).

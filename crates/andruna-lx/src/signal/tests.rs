@@ -721,3 +721,121 @@ fn faults_in_madvise_windows_are_not_signals() {
     crate::mem::munmap(page, PAGE_SIZE).unwrap();
     restore(SIGSEGV, old);
 }
+
+// ---- lazily committed memory (ADR 0143) ---------------------------------------
+
+static BUS_ADDR: AtomicU64 = AtomicU64::new(0);
+static BUS_CODE: AtomicI32 = AtomicI32::new(0);
+
+handler!(bus_allow, |sig, info, _uc| {
+    assert_eq!(sig, SIGBUS);
+    // SAFETY: the frame's siginfo.
+    let i = unsafe { &*info };
+    BUS_ADDR.store(i.addr(), Ordering::SeqCst);
+    BUS_CODE.store(i.si_code, Ordering::SeqCst);
+    // Memory is available again: returning retries the first touch.
+    crate::mem::lazy::REFUSE_TOUCHES.store(false, Ordering::SeqCst);
+});
+
+/// A first touch Windows cannot commit is a SIGBUS at the address, never a
+/// silent retry or a zero page that is not there.
+#[test]
+fn a_first_touch_without_memory_is_sigbus() {
+    let _g = serial();
+    let old = set_action(SIGBUS, bus_allow as usize, 0);
+    let len = 4 << 20;
+    let a = anon(len, PROT_READ | PROT_WRITE);
+    let p = a + (1 << 20) + 24;
+    BUS_ADDR.store(0, Ordering::SeqCst);
+    crate::mem::lazy::REFUSE_TOUCHES.store(true, Ordering::SeqCst);
+    // SAFETY: an lx read-write mapping; the first touch fails once, the
+    // handler lets the retry commit it.
+    unsafe { core::ptr::write_volatile(p as *mut u64, 77) };
+    assert_eq!(BUS_ADDR.load(Ordering::SeqCst), p as u64);
+    assert_eq!(BUS_CODE.load(Ordering::SeqCst), BUS_ADRERR);
+    // SAFETY: as above, committed now.
+    assert_eq!(unsafe { core::ptr::read_volatile(p as *const u64) }, 77);
+    crate::mem::munmap(a, len).unwrap();
+    restore(SIGBUS, old);
+}
+
+/// Accesses lazy memory does not allow are SIGSEGV (`SEGV_ACCERR`), as for
+/// any mapping: a write to `PROT_NONE` or to read-only memory.
+#[test]
+fn forbidden_accesses_to_lazy_memory_are_sigsegv() {
+    let _g = serial();
+    let old = set_action(SIGSEGV, segv_fix as usize, 0);
+    let len = 4 << 20;
+    for prot in [PROT_NONE, PROT_READ] {
+        let a = anon(len, prot);
+        let p = a + (2 << 20) + 3 * PAGE_SIZE;
+        FIX_PAGE.store(p as u64, Ordering::SeqCst);
+        SEGV_CODE.store(0, Ordering::SeqCst);
+        // SAFETY: an lx mapping without write access; the handler makes the
+        // page writable and the write is retried.
+        unsafe { core::ptr::write_volatile((p + 8) as *mut u64, 5) };
+        assert_eq!(SEGV_ADDR.load(Ordering::SeqCst), p as u64 + 8);
+        assert_eq!(SEGV_CODE.load(Ordering::SeqCst), SEGV_ACCERR);
+        // SAFETY: now readable.
+        let v = unsafe { core::ptr::read_volatile((p + 8) as *const u64) };
+        assert_eq!(v, 5);
+        crate::mem::munmap(a, len).unwrap();
+    }
+    // An unmapped part of lazy memory is SEGV_MAPERR.
+    let a = anon(len, PROT_READ | PROT_WRITE);
+    crate::mem::munmap(a + (1 << 20), 1 << 20).unwrap();
+    let hole = a + (1 << 20) + 64;
+    FIX_PAGE.store(0, Ordering::SeqCst);
+    assert_eq!(
+        crate::mem::fault_kind(hole),
+        Some(crate::mem::FaultKind::Unmapped)
+    );
+    crate::mem::munmap(a, len).unwrap();
+    restore(SIGSEGV, old);
+}
+
+/// Faults of threads racing to touch the same lazy blocks while another
+/// thread discards them are never signals.
+#[test]
+fn racing_first_touches_and_discards_are_not_signals() {
+    let _g = serial();
+    let old = set_action(SIGSEGV, segv_count as usize, 0);
+    TRANSIENT_SEGVS.store(0, Ordering::SeqCst);
+    let len = 2 << 20;
+    let a = anon(len, PROT_READ | PROT_WRITE);
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let passes = std::sync::Arc::new(AtomicU64::new(0));
+    let writers: Vec<_> = (0..4usize)
+        .map(|t| {
+            let (stop, passes) = (stop.clone(), passes.clone());
+            std::thread::spawn(move || {
+                let mut n = 0u64;
+                while !stop.load(Ordering::Relaxed) {
+                    for off in (0..len).step_by(16 * PAGE_SIZE) {
+                        // SAFETY: an lx read-write mapping, unmapped only
+                        // after the threads are joined.
+                        unsafe { core::ptr::write_volatile((a + off + 8 * t) as *mut u64, n) };
+                    }
+                    n += 1;
+                    passes.fetch_add(1, Ordering::Relaxed);
+                }
+            })
+        })
+        .collect();
+    // The writers must run while the pages are discarded; under load they
+    // may start late, which is waited for (bounded).
+    let t = std::time::Instant::now();
+    let mut discards = 0;
+    while (discards < 2_000 || passes.load(Ordering::Relaxed) < 400) && t.elapsed().as_secs() < 30 {
+        crate::mem::madvise(a, len, MADV_DONTNEED).unwrap();
+        discards += 1;
+    }
+    stop.store(true, Ordering::SeqCst);
+    for w in writers {
+        w.join().unwrap();
+    }
+    assert!(passes.load(Ordering::Relaxed) >= 400);
+    assert_eq!(TRANSIENT_SEGVS.load(Ordering::SeqCst), 0);
+    crate::mem::munmap(a, len).unwrap();
+    restore(SIGSEGV, old);
+}
