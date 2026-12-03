@@ -87,8 +87,24 @@ andruna-launch starts it with `--background` after it started an app.
   browser at the repository's new-issue page with the title, body and
   label (`bug` or `enhancement`) filled in; no sign-in, no upload
   (`Core/Diagnostics/IssueReport.cs`). The user name, machine name,
-  profile paths, e-mail addresses and account SIDs are replaced in the
-  summary, the logs in the .zip and the issue text.
+  profile paths, e-mail addresses, account SIDs, IPv4 and IPv6 addresses
+  (not loopback), MAC addresses and `ssid=` values are replaced in the
+  summary, the logs in the .zip and the issue text. "Send report"
+  ([ADR 0161](../docs/decisions/0161-reports-sent-from-the-app.md)), shown
+  only when a report worker is configured (`ReportEndpoint` in
+  `Core/Diagnostics/ReportSender.cs`; Debug builds read
+  `ANDRUNA_REPORT_ENDPOINT` and `ANDRUNA_REPORT_KEY`): a description
+  (optional for a crash, else at least 10 characters), a review of every
+  field that is sent after redaction with "Include the log" and the
+  public-issue warning, then one HTTPS POST to the worker
+  (`services/report-worker`), 30 s timeout. The result shows the issue
+  number and link; a failure (network, timeout, 429, a refused key or
+  report, 5xx, or a non-JSON answer such as a filter's block page) is
+  explained and offers "Report through GitHub". The crash dialog has the
+  same "Send report" button. `ANDRUNA_MANAGER_DEBUG_SEND_REVIEW`
+  (a description) and `ANDRUNA_MANAGER_DEBUG_SEND_CRASH`
+  (`<hex exit code>|<reason>`) open the review screen directly, for
+  screenshots (Debug only).
 - **Settings** (M-5, M-6): language (Windows, Hebrew, English), theme
   (Windows, light, dark), app windows (the default window size, phone
   portrait unless changed, and "Remember last size per app", ADR 0109), About with version, architecture, service state and

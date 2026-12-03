@@ -68,7 +68,7 @@ public sealed partial class MainWindow : Window
                 Navigate(
                     typeof(DiagnosticsPage),
                     request.CrashSummary is { } crash
-                        ? new CrashToReport(request.Package ?? string.Empty, crash)
+                        ? new CrashToReport(request.Package ?? string.Empty, crash, request.CrashExitCode, request.CrashReason, request.SendReport)
                         : request.Package ?? string.Empty);
                 break;
             case "app" when request.Package is not null:

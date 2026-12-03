@@ -172,6 +172,18 @@ public class Screenshots
                     Volatile.Write(ref statusFaultedFirst, false);
                 }
 
+                // Send report (ADR 0161): the review screen of a crash of Notes, against a
+                // report worker that is configured but never contacted (only the review is shown).
+                Run(["--diagnostics", "com.example.notes"], settings, root, "ANDRUNA_MANAGER_SNAPSHOT", Path.Combine(output, $"send-review-{suffix}.png"), new Dictionary<string, string>
+                {
+                    ["ANDRUNA_REPORT_ENDPOINT"] = "https://reports.invalid/",
+                    ["ANDRUNA_REPORT_KEY"] = "screenshots",
+                    ["ANDRUNA_MANAGER_DEBUG_SEND_REVIEW"] = language == "hebrew"
+                        ? "פתחתי פתק חדש והאפליקציה נסגרה מיד."
+                        : "I opened a new note and the app closed at once.",
+                    ["ANDRUNA_MANAGER_DEBUG_SEND_CRASH"] = "C0000005|",
+                });
+
                 Volatile.Write(ref nextDialog, new DialogBody.Crash(8812, 0xC0000005, string.Empty));
                 Run(["--background"], settings, root, "ANDRUNA_MANAGER_SNAPSHOT_CRASH", Path.Combine(output, $"crash-{suffix}.png"));
 
@@ -207,7 +219,7 @@ public class Screenshots
     private static (string Package, string En, string He, uint Color, ulong Size) Demo(string package, string en, string he, uint color, ulong size) =>
         (package, en, he, color, size);
 
-    private static void Run(string[] args, string settings, string root, string variable, string png)
+    private static void Run(string[] args, string settings, string root, string variable, string png, IReadOnlyDictionary<string, string>? environment = null)
     {
         // ANDRUNA_SCREENSHOTS_ONLY=library,settings renders only images whose names start so.
         var only = Environment.GetEnvironmentVariable("ANDRUNA_SCREENSHOTS_ONLY");
@@ -226,6 +238,10 @@ public class Screenshots
         info.Environment["ANDRUNA_MANAGER_ROOT"] = root;
         info.Environment["ANDRUNA_MANAGER_SETTINGS"] = settings;
         info.Environment[variable] = png;
+        foreach (var (name, value) in environment ?? new Dictionary<string, string>())
+        {
+            info.Environment[name] = value;
+        }
 
         // The manager runs once per user and session: a start while the last
         // one is still ending would hand its request over and draw nothing.
