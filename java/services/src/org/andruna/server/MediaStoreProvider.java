@@ -29,8 +29,8 @@ import java.util.ArrayList;
 /**
  * The media store ({@code media}, MediaStore.AUTHORITY), empty (ADR 0128).
  *
- * <p>Andruna has no shared storage for apps yet (StorageManagerService:
- * the primary volume is "removed"), so there are no media files to index:
+ * <p>Andruna has no shared storage across apps yet (each app's primary
+ * volume is in its own data, ADR 0143), so there are no media files to index:
  * the store answers as Android's MediaProvider does on a device with no
  * media. A query returns no rows, with the columns asked for (or
  * {@code _id}); MediaStore's version is a fixed string and its generation

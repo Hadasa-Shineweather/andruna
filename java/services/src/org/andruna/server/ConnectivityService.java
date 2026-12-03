@@ -35,7 +35,8 @@ import org.andruna.server.gen.UnsupportedIConnectivityManager;
  * getActiveNetworkInfo, getActiveNetworkInfoForUid, getNetworkInfo,
  * getNetworkInfoForUid, getAllNetworkInfo, getNetworkForType,
  * getAllNetworks, isNetworkSupported, getNetworkCapabilities,
- * isActiveNetworkMetered, getProxyForNetwork, and network callbacks:
+ * isActiveNetworkMetered, getProxyForNetwork, getEnabledConnectivityManagerFeatures
+ * (none), and network callbacks:
  * requestNetwork, listenForNetwork, releaseNetworkRequest. A callback is
  * registered as on Android (the request is returned and kept until it is
  * released or its app's binder dies); when the default network satisfies
@@ -107,6 +108,19 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
         ni.setIsAvailable(true);
         ni.setRoaming(n.roaming);
         return ni;
+    }
+
+    /**
+     * The ConnectivityManager features the service turns on: none. They
+     * are optimizations of Android's own connectivity service
+     * (FEATURE_USE_DECLARED_METHODS_FOR_CALLBACKS,
+     * FEATURE_QUEUE_NETWORK_AGENT_EVENTS_IN_SYSTEM_SERVER) and network
+     * slicing, which this service does not do; with none, the manager
+     * keeps its default behavior.
+     */
+    @Override
+    public long getEnabledConnectivityManagerFeatures() {
+        return 0L;
     }
 
     @Override
