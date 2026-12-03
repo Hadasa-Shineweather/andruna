@@ -457,7 +457,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   signal, low memory, user stop). Proper: sysd reports each app process's
   exit code and whether it stopped the app (window closed, clear data),
   and the records are kept in the system server's data.
-  (ActivityManagerService, p6-services-missing-calls)
+  (ActivityManagerService, p6-services-missing-calls, ADR 0142)
 - **App services bind only in the caller's process** - `bindService`
   binds the caller's own package's services in its running process;
   another package's service (its process would have to be started) and

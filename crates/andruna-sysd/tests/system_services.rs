@@ -5,7 +5,7 @@
 //! it (the battery, Windows' dark theme and languages). The app also makes
 //! system server calls apps make that took the unsupported path before
 //! (its own services bound, component states, orientation, task
-//! description, process state and exit reasons of ADR 0141) and reports
+//! description, process state and exit reasons of ADR 0142) and reports
 //! their answers.
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs; skipped without
@@ -186,7 +186,7 @@ fn every_service_apps_ask_for_by_name_answers() {
         assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
     }
     // The system server calls apps make that used to take the unsupported
-    // path (java/services, ADR 0141).
+    // path (java/services, ADR 0142).
     for want in [
         // IMPORTANCE_FOREGROUND while its activity is resumed.
         "memory importance=100 own=true",
