@@ -76,6 +76,18 @@ fn native_abis(apk: &Archive<'_>) -> Vec<String> {
 }
 
 /// Parses and verifies one APK held in memory.
+/// The manifest of the APK at `path`, without the other checks of
+/// [`parse_file`] (for an APK already installed).
+pub fn manifest_of(path: &Path) -> Result<manifest::Manifest> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| Error::new(Code::Io, format!("{}: {e}", path.display())))?;
+    let apk = Archive::parse(&bytes)?;
+    let entry = apk
+        .find("AndroidManifest.xml")
+        .ok_or_else(|| Error::new(Code::InvalidManifest, "the APK has no AndroidManifest.xml"))?;
+    manifest::parse(&apk.read_limited(entry, MAX_META)?)
+}
+
 pub fn parse_bytes(path: &Path, bytes: &[u8]) -> Result<ParsedApk> {
     let ctx = |e: Error| {
         e.context(

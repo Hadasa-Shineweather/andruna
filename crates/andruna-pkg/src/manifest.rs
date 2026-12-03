@@ -22,6 +22,7 @@ pub mod attr {
     pub const VERSION_NAME: u32 = 0x0101_021c;
     pub const TARGET_SDK_VERSION: u32 = 0x0101_0270;
     pub const MAX_SDK_VERSION: u32 = 0x0101_0271;
+    pub const REQUIRED: u32 = 0x0101_028e;
     pub const EXTRACT_NATIVE_LIBS: u32 = 0x0101_04ea;
     pub const ROUND_ICON: u32 = 0x0101_052c;
     pub const VERSION_CODE_MAJOR: u32 = 0x0101_0576;
@@ -102,6 +103,9 @@ pub struct Manifest {
     pub extract_native_libs: bool,
     pub activities: Vec<Activity>,
     pub permissions: Vec<Permission>,
+    /// The `<uses-library>` names of `<application>`, required or not
+    /// (`android:required="false"`), in manifest order.
+    pub uses_libraries: Vec<String>,
 }
 
 impl Manifest {
@@ -246,6 +250,7 @@ pub fn from_element(root: &Element) -> Result<Manifest> {
         extract_native_libs: true,
         activities: Vec::new(),
         permissions: Vec::new(),
+        uses_libraries: Vec::new(),
     };
     let mut target = None;
     for c in &root.children {
@@ -272,6 +277,13 @@ pub fn from_element(root: &Element) -> Result<Manifest> {
                 m.has_code = bool_attr(c, attr::HAS_CODE, "hasCode").unwrap_or(true);
                 m.extract_native_libs =
                     bool_attr(c, attr::EXTRACT_NATIVE_LIBS, "extractNativeLibs").unwrap_or(true);
+                for l in c.children_named("uses-library") {
+                    if let Some(name) = str_attr(l, attr::NAME, "name")
+                        && !m.uses_libraries.contains(&name)
+                    {
+                        m.uses_libraries.push(name);
+                    }
+                }
                 for a in &c.children {
                     let alias = a.name == "activity-alias";
                     if a.name != "activity" && !alias {
@@ -384,6 +396,15 @@ mod tests {
                         false,
                     ))
                     .child(
+                        XmlElement::new("uses-library")
+                            .attr(XmlAttr::android_str(
+                                "name",
+                                attr::NAME,
+                                "org.apache.http.legacy",
+                            ))
+                            .attr(XmlAttr::android_bool("required", attr::REQUIRED, false)),
+                    )
+                    .child(
                         XmlElement::new("activity")
                             .attr(XmlAttr::android_str("name", attr::NAME, ".Main"))
                             .child(intent(ACTION_MAIN, CATEGORY_LAUNCHER)),
@@ -418,6 +439,7 @@ mod tests {
         assert_eq!(m.icon, Some(0x7f02_0000));
         assert!(!m.extract_native_libs);
         assert_eq!(m.permissions[0].name, "android.permission.INTERNET");
+        assert_eq!(m.uses_libraries, ["org.apache.http.legacy"]);
         let names: Vec<_> = m.activities.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(
             names,
