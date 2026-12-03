@@ -36,3 +36,11 @@ already served at once.
   arrive at each registration's interval.
 - The codecs in Rust and Java and the broker golden file have the new
   kind.
+- Not covered: apps that get positions only through Google Play
+  services' fused location client. DirGo is one. Its location helper calls
+  `FusedLocationProviderClient` only, and it uses `LocationManager` for
+  GNSS status, `isProviderEnabled` and `sendExtraCommand`. Binding to
+  `GoogleLocationManagerService` fails, and the app never falls back, so
+  its map stays at 0, 0. Such apps need the location part of microG
+  (tier 1, phase 7, ADR 0004), backed by this location service. Andruna
+  does not imitate Google Play services.

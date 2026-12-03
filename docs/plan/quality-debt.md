@@ -562,7 +562,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the app" (background services also receive positions; background
   location is never granted instead). `android.hardware.location.gps` is
   never declared, even with a GNSS device. The permission dialog waits for
-  Windows' first answer (up to 4 s). Proper: a shared position stream in
+  Windows' first answer (up to 4 s). Apps that get positions only through
+  Google Play services' fused location get none until microG's location
+  (ADR 0153). Proper: a shared position stream in
   sysd (`PositionChanged`), the precise switch, foreground tracking from
   the activity manager, and the broadcasts.
 
