@@ -28,7 +28,11 @@
 //!    crashed, a [`Crash`] report; then the process ends.
 //!
 //! sysd may send [`ToHost::Stop`] at any time; the host ends with status 0
-//! without a crash report. A host that ends without [`FromHost::Exit`]
+//! without a crash report. It sends [`ToHost::LocalProxies`] when the
+//! loopback endpoints the app may reach change (ADR 0148); the first list
+//! is part of [`Attach`]. The host asks for a connection to one of them
+//! with [`FromHost::Connect`]; sysd answers [`ToHost::Connected`] with the
+//! same id. A host that ends without [`FromHost::Exit`]
 //! (killed, or a fault in the host itself) is reported by sysd from its
 //! exit code.
 
@@ -37,7 +41,7 @@ use std::io::{self, Read, Write};
 use crate::proto::{DecodeError, HEADER_LEN, read_frame, write_frame};
 
 /// Version of the host channel protocol.
-pub const HOST_PROTOCOL_VERSION: u16 = 3;
+pub const HOST_PROTOCOL_VERSION: u16 = 4;
 
 /// Longest crash summary, in bytes.
 pub const MAX_SUMMARY: usize = 8192;
@@ -45,12 +49,15 @@ pub const MAX_SUMMARY: usize = 8192;
 mod kind {
     pub const ATTACH: u16 = 0x0101;
     pub const STOP: u16 = 0x0102;
+    pub const LOCAL_PROXIES: u16 = 0x0103;
+    pub const CONNECTED: u16 = 0x0104;
 
     pub const HELLO: u16 = 0x0181;
     pub const RUNNING: u16 = 0x0182;
     pub const REFUSED: u16 = 0x0183;
     pub const MISSING: u16 = 0x0184;
     pub const EXIT: u16 = 0x0185;
+    pub const CONNECT: u16 = 0x0186;
 }
 
 /// What the host runs for the package.
@@ -148,6 +155,10 @@ pub struct Attach {
     /// top of the runtime's defaults (ADR 0019): `servicemanager.ready`
     /// once servicemanager runs.
     pub properties: Vec<String>,
+    /// The loopback endpoints outside the container the app may connect
+    /// to through sysd (`ip:port`, `[ip6]:port`): the proxy Windows is
+    /// configured to use when it runs on this PC (ADR 0148).
+    pub local_proxies: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,6 +166,16 @@ pub enum ToHost {
     Attach(Box<Attach>),
     /// End the app now (status 0, no crash report).
     Stop,
+    /// The loopback endpoints the app may now reach through sysd, as in
+    /// [`Attach::local_proxies`].
+    LocalProxies(Vec<String>),
+    /// The answer to [`FromHost::Connect`] `id`: the `WSAPROTOCOL_INFOW`
+    /// bytes of the connected socket sysd duplicated into the host, or the
+    /// Linux errno of the failure.
+    Connected {
+        id: u32,
+        result: Result<Vec<u8>, i32>,
+    },
 }
 
 /// What kind of crash ended the app.
@@ -220,6 +241,14 @@ pub enum FromHost {
     Exit {
         code: i32,
         crash: Option<Crash>,
+    },
+    /// Connect a TCP socket of Linux `family` (`AF_INET`, `AF_INET6`) to
+    /// `target` (`ip:port`, one of the local proxies) and duplicate it
+    /// into this process; sysd answers [`ToHost::Connected`].
+    Connect {
+        id: u32,
+        family: i32,
+        target: String,
     },
 }
 
@@ -336,6 +365,28 @@ impl ToHost {
     pub fn encode(&self) -> Vec<u8> {
         match self {
             Self::Stop => W::new(kind::STOP).0,
+            Self::LocalProxies(v) => {
+                let mut w = W::new(kind::LOCAL_PROXIES);
+                w.strs(v);
+                w.0
+            }
+            Self::Connected { id, result } => {
+                let mut w = W::new(kind::CONNECTED);
+                w.u32(*id);
+                match result {
+                    Ok(info) => {
+                        w.u8(1);
+                        let n = info.len().min(u16::MAX as usize);
+                        w.u16(n as u16);
+                        w.0.extend_from_slice(&info[..n]);
+                    }
+                    Err(e) => {
+                        w.u8(0);
+                        w.u32(*e as u32);
+                    }
+                }
+                w.0
+            }
             Self::Attach(a) => {
                 let mut w = W::new(kind::ATTACH);
                 w.str(&a.package);
@@ -399,6 +450,7 @@ impl ToHost {
                     w.str(&m.host);
                 }
                 w.strs(&a.properties);
+                w.strs(&a.local_proxies);
                 w.0
             }
         }
@@ -408,6 +460,17 @@ impl ToHost {
         let (k, mut r) = header(payload)?;
         let m = match k {
             kind::STOP => Self::Stop,
+            kind::LOCAL_PROXIES => Self::LocalProxies(r.strs()?),
+            kind::CONNECTED => {
+                let id = r.u32()?;
+                let result = if r.bool()? {
+                    let n = r.u16()? as usize;
+                    Ok(r.take(n)?.to_vec())
+                } else {
+                    Err(r.u32()? as i32)
+                };
+                Self::Connected { id, result }
+            }
             kind::ATTACH => {
                 let package = r.str()?;
                 let data_dir = r.str()?;
@@ -477,6 +540,7 @@ impl ToHost {
                     });
                 }
                 let properties = r.strs()?;
+                let local_proxies = r.strs()?;
                 Self::Attach(Box::new(Attach {
                     package,
                     data_dir,
@@ -491,6 +555,7 @@ impl ToHost {
                     system_root,
                     mounts,
                     properties,
+                    local_proxies,
                 }))
             }
             k => return Err(DecodeError::UnknownKind(k)),
@@ -533,6 +598,13 @@ impl FromHost {
                 }
                 w.0
             }
+            Self::Connect { id, family, target } => {
+                let mut w = W::new(kind::CONNECT);
+                w.u32(*id);
+                w.u32(*family as u32);
+                w.str(target);
+                w.0
+            }
             Self::Exit { code, crash } => {
                 let mut w = W::new(kind::EXIT);
                 w.u32(*code as u32);
@@ -556,6 +628,11 @@ impl FromHost {
                 version: r.str()?,
             },
             kind::RUNNING => Self::Running,
+            kind::CONNECT => Self::Connect {
+                id: r.u32()?,
+                family: r.u32()? as i32,
+                target: r.str()?,
+            },
             kind::REFUSED => Self::Refused { message: r.str()? },
             kind::MISSING => {
                 let n = r.u16()? as usize;
@@ -647,6 +724,7 @@ mod tests {
                 host: r"C:\d\app\com.example.app".into(),
             }],
             properties: vec!["servicemanager.ready=true".into()],
+            local_proxies: vec!["127.0.0.1:8888".into(), "[::1]:8888".into()],
         }))
     }
 
@@ -654,6 +732,16 @@ mod tests {
     fn round_trips() {
         let to = [
             ToHost::Stop,
+            ToHost::LocalProxies(vec![]),
+            ToHost::LocalProxies(vec!["127.0.0.1:3128".into()]),
+            ToHost::Connected {
+                id: 3,
+                result: Ok(vec![1, 2, 3]),
+            },
+            ToHost::Connected {
+                id: 4,
+                result: Err(111),
+            },
             attach(
                 Entry::Main {
                     classpath: vec![r"C:\a\hello.dex".into(), "b.jar".into()],
@@ -701,6 +789,11 @@ mod tests {
                 version: "0.1.0".into(),
             },
             FromHost::Running,
+            FromHost::Connect {
+                id: 9,
+                family: 10,
+                target: "[::ffff:127.0.0.1]:8888".into(),
+            },
             FromHost::Refused {
                 message: "no".into(),
             },

@@ -16,8 +16,9 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Dwm::{
     DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CAPTION_COLOR,
-    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE, DwmDefWindowProc,
-    DwmExtendFrameIntoClientArea, DwmGetWindowAttribute, DwmSetWindowAttribute,
+    DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWINDOWATTRIBUTE, DwmDefWindowProc, DwmExtendFrameIntoClientArea, DwmGetColorizationColor,
+    DwmGetWindowAttribute, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
@@ -812,4 +813,61 @@ pub fn thread_focus(h: Hwnd) -> Option<isize> {
         GetGUIThreadInfo(tid, &mut info).ok()?;
         (!info.hwndFocus.is_invalid()).then_some(info.hwndFocus.0 as isize)
     }
+}
+
+/// The window's visible rectangle in screen coordinates: without the
+/// invisible resize borders DWM adds around it (the outer rectangle when
+/// DWM does not answer).
+pub fn visible_rect(h: Hwnd) -> Rect {
+    let mut r = RECT::default();
+    // SAFETY: a valid out structure of the attribute's size.
+    let ok = unsafe {
+        DwmGetWindowAttribute(
+            h.raw(),
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut r as *mut RECT as *mut c_void,
+            size_of::<RECT>() as u32,
+        )
+    }
+    .is_ok();
+    if ok && r.right > r.left && r.bottom > r.top {
+        Rect::new(r.left, r.top, r.right, r.bottom)
+    } else {
+        window_rect(h)
+    }
+}
+
+/// Windows' accent color as 0xRRGGBB (the one window borders use), if
+/// DWM gives it.
+pub fn accent_color() -> Option<u32> {
+    let mut c = 0u32;
+    let mut opaque = BOOL(0);
+    // SAFETY: valid out pointers.
+    unsafe { DwmGetColorizationColor(&mut c, &mut opaque) }.ok()?;
+    Some(c & 0x00FF_FFFF)
+}
+
+/// The top-level window at a screen point (tests: whether a window is
+/// uncovered there).
+pub fn window_at(x: i32, y: i32) -> Option<isize> {
+    // SAFETY: lookups with a point and the handle they return.
+    unsafe {
+        let h = WindowFromPoint(POINT { x, y });
+        if h.is_invalid() {
+            return None;
+        }
+        let root = GetAncestor(h, GA_ROOT);
+        (!root.is_invalid()).then_some(root.0 as isize)
+    }
+}
+
+/// The work area of the monitor nearest to a screen point.
+pub fn work_area_at(x: i32, y: i32) -> Rect {
+    monitor_at(x, y).work
+}
+
+/// A client rectangle in screen coordinates.
+pub fn client_to_screen(h: Hwnd, r: Rect) -> Rect {
+    let (ox, oy) = client_origin(h);
+    r.offset(ox, oy)
 }

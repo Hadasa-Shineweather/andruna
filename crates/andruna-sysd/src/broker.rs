@@ -63,6 +63,7 @@ pub struct Broker {
     keystore: Option<Arc<KeystoreService>>,
     permissions: Option<PermissionHandler>,
     location: Option<LocationHandler>,
+    location_changes: Option<LocationWatch>,
     /// The Bluetooth service of the channel being served (ADR 0135).
     bluetooth: Mutex<Option<Arc<andruna_bluetooth::service::Service>>>,
 }
@@ -71,6 +72,11 @@ pub struct Broker {
 /// satellite only, max age ms, timeout ms).
 pub type LocationHandler =
     Box<dyn Fn(&Caller, LocationMode, bool, u32, u32) -> Reply + Send + Sync>;
+
+/// Hands the channel's `LocationChanged` sender to the location service
+/// (ADR 0153): the function sends the notice for a package (empty for
+/// every app).
+pub type LocationWatch = Box<dyn Fn(crate::location::ChangeSink) + Send + Sync>;
 
 /// Answers `requestPermissions` for a package: whether each permission is
 /// granted (ADR 0134).
@@ -116,6 +122,7 @@ impl Broker {
             keystore: None,
             permissions: None,
             location: None,
+            location_changes: None,
             bluetooth: Mutex::new(None),
         }
     }
@@ -123,6 +130,12 @@ impl Broker {
     /// Serves the `location` service's calls too (ADR 0136).
     pub fn with_location(mut self, h: LocationHandler) -> Self {
         self.location = Some(h);
+        self
+    }
+
+    /// Tells the system server when a manual location changes (ADR 0153).
+    pub fn with_location_changes(mut self, w: LocationWatch) -> Self {
+        self.location_changes = Some(w);
         self
     }
 
@@ -326,6 +339,17 @@ impl Broker {
             s3.send(0, &Message::Notice(Notice::Bluetooth(event)));
         });
         *self.bluetooth.lock().unwrap_or_else(|e| e.into_inner()) = Some(bt);
+        if let Some(watch) = &self.location_changes {
+            let s4 = sender.clone();
+            watch(Box::new(move |package: &str| {
+                s4.send(
+                    0,
+                    &Message::Notice(Notice::LocationChanged {
+                        package: package.to_string(),
+                    }),
+                );
+            }));
+        }
         let me = self.clone();
         let peer = Arc::new(peer);
         thread::Builder::new().name("broker".into()).spawn(move || {

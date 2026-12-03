@@ -54,3 +54,7 @@ separate Android network stack (sockets go through Windows, ADR 0065).
   callbacks is the next step.
 - Windows' proxy configuration is not passed on. Apps that need a proxy
   do not get one until it is.
+
+Amended by ADR 0148 (2026-12-03): Windows' proxy settings are passed on
+(`getProxyForNetwork`, `getGlobalProxy`, PAC through Windows) and their
+changes reach running apps.

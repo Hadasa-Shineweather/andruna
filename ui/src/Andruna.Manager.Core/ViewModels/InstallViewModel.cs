@@ -44,14 +44,32 @@ public sealed class InstallViewModel : ObservableObject
     private UserMessage? _problem;
 
     public InstallViewModel(string filePath, ServiceConnection service, IStrings strings, string locale)
+        : this([filePath], service, strings, locale)
     {
-        FilePath = filePath;
+    }
+
+    /// <summary>
+    /// Several files are one install, as one Android install session: the
+    /// base APK and its splits, or bundle files of one app.
+    /// </summary>
+    public InstallViewModel(IReadOnlyList<string> filePaths, ServiceConnection service, IStrings strings, string locale)
+    {
+        if (filePaths.Count == 0)
+        {
+            throw new ArgumentException("no file to install", nameof(filePaths));
+        }
+
+        FilePaths = filePaths;
         _service = service;
         _strings = strings;
         _locale = locale;
     }
 
-    public string FilePath { get; }
+    /// <summary>All files of the install.</summary>
+    public IReadOnlyList<string> FilePaths { get; }
+
+    /// <summary>The first file (the one named in the dialog).</summary>
+    public string FilePath => FilePaths[0];
 
     public string FileName => Path.GetFileName(FilePath);
 
@@ -158,7 +176,7 @@ public sealed class InstallViewModel : ObservableObject
             return;
         }
 
-        var r = await _service.Client.InspectPackageAsync([FilePath], _locale);
+        var r = await _service.Client.InspectPackageAsync(FilePaths, _locale);
         if (r.IsOk)
         {
             Details = r.Value;
@@ -177,7 +195,7 @@ public sealed class InstallViewModel : ObservableObject
         }
 
         Stage = InstallStage.Installing;
-        var r = await _service.Client.InstallPackageAsync([FilePath]);
+        var r = await _service.Client.InstallPackageAsync(FilePaths);
         if (r.IsOk)
         {
             Outcome = r.Value;

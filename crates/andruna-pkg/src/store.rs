@@ -6,7 +6,7 @@
 //! | --- | --- |
 //! | `system\packages.json` | The package database ([`crate::db`]) |
 //! | `app\<package>\` | `base.apk`, `split_<name>.apk`, `lib\<abi>\*.so`, `oat\<isa>\base.odex`, `icon.ico`, `icon.png` |
-//! | `data\<package>\` | The app's private data |
+//! | `data\<package>\` | The app's private data (the guest's `/`); an XAPK's expansion files in `storage\emulated\0\Android\obb\<package>\` |
 //! | `cache\inspect\` | Icons of inspected (not installed) APKs |
 //!
 //! An install builds the complete package directory in
@@ -26,6 +26,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::apk::{self, ApkSet, ParsedApk};
 use crate::arsc::ResTable;
+use crate::bundle::{self, DeviceSpec, StagedObb};
 use crate::compile::{Compiler, Outcome};
 use crate::db::{Database, Launcher, PackageRecord};
 use crate::desktop::{Desktop, LauncherShortcut};
@@ -48,6 +49,12 @@ pub struct StoreConfig {
     pub abis: Vec<String>,
     /// The user's UI locale tag (`he-IL`), for shortcut names.
     pub ui_locale: String,
+    /// The display density (`densityDpi`) a bundle's variant is chosen
+    /// for; `None`: the primary monitor's at each install.
+    pub density_dpi: Option<u32>,
+    /// The features the PC declares (ADR 0138), for a bundle's modules
+    /// that require one.
+    pub features: Vec<String>,
 }
 
 impl StoreConfig {
@@ -65,6 +72,23 @@ impl StoreConfig {
             hooks: Arc::new(crate::hooks::NoHooks),
             abis: apk::supported_abis(),
             ui_locale: "en".into(),
+            density_dpi: None,
+            features: Vec::new(),
+        }
+    }
+
+    /// The PC as a device, for choosing what a bundle installs
+    /// ([`bundle::select`]). Density: `densityDpi = dpi * 160 / 96`, as
+    /// apps see it (ADR 0031).
+    pub fn device(&self) -> DeviceSpec {
+        let density = self
+            .density_dpi
+            .unwrap_or_else(|| (sys::primary_monitor_dpi() * 160 + 48) / 96);
+        DeviceSpec {
+            abis: self.abis.clone(),
+            sdk: crate::PLATFORM_SDK,
+            density,
+            features: self.features.clone(),
         }
     }
 }
@@ -86,6 +110,8 @@ pub struct InstallReport {
     pub updated: bool,
     pub compile: Outcome,
     pub shortcuts: usize,
+    /// Expansion (OBB) files placed in the app's `Android/obb/<package>/`.
+    pub obbs: usize,
     /// Non-fatal problems (icon, shortcuts, uninstall entry).
     pub warnings: Vec<String>,
     /// How long each step of the install took, in order.
@@ -213,36 +239,65 @@ impl Swap<'_> {
     }
 }
 
-/// Copies the inputs into `dir` as `in-<n>.apk`, extracting APKs from
-/// bundle files (`.apks`, `.xapk`, `.apkm`, `.zip`).
-fn stage_inputs(paths: &[PathBuf], dir: &Path) -> Result<Vec<PathBuf>> {
-    std::fs::create_dir_all(dir).map_err(io_err(dir))?;
-    let mut out = Vec::new();
-    for p in paths {
-        let ext = p
-            .extension()
-            .map(|e| e.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_default();
-        if matches!(ext.as_str(), "apks" | "xapk" | "apkm" | "zip") {
-            let map = MappedFile::open(p).map_err(io_err(p))?;
-            let z = Archive::parse(&map).map_err(|e| e.context(p.display()))?;
-            for e in z.entries() {
-                if e.name.to_ascii_lowercase().ends_with(".apk") && zip::is_safe_name(&e.name) {
-                    let dst = dir.join(format!("in-{}.apk", out.len()));
-                    std::fs::write(&dst, z.read(e)?).map_err(io_err(&dst))?;
-                    out.push(dst);
-                }
+/// The OBB directory of `package` in its data directory (the guest's
+/// `/storage/emulated/0/Android/obb/<package>`).
+pub fn obb_dir(data_dir: &Path, package: &str) -> PathBuf {
+    data_dir
+        .join("storage")
+        .join("emulated")
+        .join("0")
+        .join("Android")
+        .join("obb")
+        .join(package)
+}
+
+/// Expansion files moved into an app's OBB directory, with the files of
+/// the same names they replaced moved aside, so a failed install can put
+/// everything back.
+#[derive(Default)]
+struct ObbMoves {
+    /// (from, to) in the order done.
+    done: Vec<(PathBuf, PathBuf)>,
+    /// Replaced files, deleted at commit.
+    replaced: Vec<PathBuf>,
+}
+
+impl ObbMoves {
+    /// Moves `obbs` into `dir`; a file of the same name (an earlier
+    /// install's) goes to `aside` first.
+    fn place(&mut self, obbs: &[StagedObb], dir: &Path, aside: &Path) -> std::io::Result<()> {
+        if obbs.is_empty() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(dir)?;
+        std::fs::create_dir_all(aside)?;
+        for (i, o) in obbs.iter().enumerate() {
+            let to = dir.join(&o.name);
+            if to.exists() {
+                let old = aside.join(format!("{i}.old"));
+                tree::rename_file(&to, &old)?;
+                self.done.push((to.clone(), old.clone()));
+                self.replaced.push(old);
             }
-        } else {
-            let dst = dir.join(format!("in-{}.apk", out.len()));
-            std::fs::copy(p, &dst).map_err(io_err(p))?;
-            out.push(dst);
+            tree::rename_file(&o.path, &to)?;
+            self.done.push((o.path.clone(), to));
+        }
+        Ok(())
+    }
+
+    fn undo(&mut self) {
+        for (from, to) in self.done.drain(..).rev() {
+            let _ = tree::rename_file(&to, &from);
+        }
+        self.replaced.clear();
+    }
+
+    fn commit(&mut self) {
+        self.done.clear();
+        for f in self.replaced.drain(..) {
+            let _ = std::fs::remove_file(f);
         }
     }
-    if out.is_empty() {
-        return Err(Error::new(Code::InvalidSplits, "no APK was given"));
-    }
-    Ok(out)
 }
 
 /// Labels, icon and activity labels from the base APK's resources.
@@ -398,7 +453,10 @@ impl Store {
         let result = (|| {
             std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
             std::fs::copy(&base, staging.join("base.apk")).map_err(|e| e.to_string())?;
-            let out = self.cfg.compiler.compile(&staging.join("base.apk"));
+            let libs = apk::manifest_of(&base)
+                .map(|m| crate::compile::shared_library_jars(&m))
+                .map_err(|e| e.to_string())?;
+            let out = self.cfg.compiler.compile(&staging.join("base.apk"), &libs);
             if out != Outcome::Compiled {
                 return Ok(out);
             }
@@ -472,8 +530,9 @@ impl Store {
             .join("inspect")
             .join(random_hex(8));
         let result = (|| {
-            let staged = stage_inputs(paths, &dir.join("in"))?;
+            let staged = bundle::stage(paths, &dir.join("in"), &self.cfg.device(), None)?;
             let apks = staged
+                .apks
                 .iter()
                 .map(|p| apk::parse_file(p))
                 .collect::<Result<Vec<_>>>()?;
@@ -522,10 +581,15 @@ impl Store {
         let mut db = self.lock();
         let app_root = self.app_root();
         std::fs::create_dir_all(&app_root).map_err(io_err(&app_root))?;
-        let staging = app_root.join(format!(".staging-{}", random_hex(8)));
-        let result = self.install_locked(&mut db, paths, &staging, running);
+        let hex = random_hex(8);
+        let staging = app_root.join(format!(".staging-{hex}"));
+        // Expansion files are staged on the data directories' side (they
+        // are moved, not copied, into the app's data).
+        let obb_staging = self.cfg.root.join("data").join(format!(".staging-{hex}"));
+        let result = self.install_locked(&mut db, paths, &staging, &obb_staging, running);
         // After a successful install only empty directories are left.
         let _ = std::fs::remove_dir_all(&staging);
+        let _ = std::fs::remove_dir_all(&obb_staging);
         result
     }
 
@@ -534,18 +598,34 @@ impl Store {
         db: &mut Database,
         paths: &[PathBuf],
         staging: &Path,
+        obb_staging: &Path,
         running: &dyn Fn(&str) -> bool,
     ) -> Result<InstallReport> {
         let mut t = Timings::start();
-        let staged = stage_inputs(paths, &staging.join("in"))?;
+        let staged = bundle::stage(
+            paths,
+            &staging.join("in"),
+            &self.cfg.device(),
+            Some(&obb_staging.join("in")),
+        )?;
         t.mark("stage");
         let apks = staged
+            .apks
             .iter()
             .map(|p| apk::parse_file(p))
             .collect::<Result<Vec<_>>>()?;
         let set = apk::assemble(apks, &self.cfg.abis)?;
         t.mark("parse_verify");
         let package = set.package().to_string();
+        if let Some(o) = staged.obbs.iter().find(|o| o.package != package) {
+            return Err(Error::new(
+                Code::MixedPackages,
+                format!(
+                    "the expansion file {} is for {}, not for {package}",
+                    o.name, o.package
+                ),
+            ));
+        }
         let old = db.get(&package).cloned();
         if old.is_some() && running(&package) {
             return Err(Error::new(
@@ -623,7 +703,10 @@ impl Store {
         t.mark("icon");
         // Code.
         let compile = if set.base.manifest.has_code {
-            self.cfg.compiler.compile(&base_path)
+            self.cfg.compiler.compile(
+                &base_path,
+                &crate::compile::shared_library_jars(&set.base.manifest),
+            )
         } else {
             Outcome::NoCode
         };
@@ -705,6 +788,15 @@ impl Store {
             swap.restore();
             return Err(io_err(&data_dir)(e));
         }
+        // Expansion files, before the hook secures the data directory.
+        let mut obbs = ObbMoves::default();
+        let obb = obb_dir(&data_dir, &package);
+        if let Err(e) = obbs.place(&staged.obbs, &obb, &obb_staging.join("old")) {
+            obbs.undo();
+            swap.restore();
+            return Err(io_err(&obb)(e));
+        }
+        t.mark("obb");
         let hook = self.cfg.hooks.installed(&InstalledPackage {
             record: &rec,
             app_dir: &app_dir,
@@ -712,6 +804,7 @@ impl Store {
             update: old.is_some(),
         });
         if let Err(e) = hook {
+            obbs.undo();
             swap.restore();
             return Err(Error::new(Code::Io, format!("install hook failed: {e}")));
         }
@@ -782,12 +875,14 @@ impl Store {
                     d.remove_uninstall_entry(k);
                 }
             }
+            obbs.undo();
             swap.restore();
             return Err(e);
         }
         t.mark("database");
         swap.old.commit();
         swap.new.commit();
+        obbs.commit();
         // Already under a leftover name: no rename first.
         let _ = std::fs::remove_dir_all(&swap.old_dir);
         t.mark("cleanup");
@@ -796,6 +891,7 @@ impl Store {
             updated: old.is_some(),
             compile,
             shortcuts,
+            obbs: staged.obbs.len(),
             warnings,
             timings: t,
         })

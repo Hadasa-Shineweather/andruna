@@ -17,7 +17,10 @@
 //! - loopback capture of the default render endpoint, for tests and
 //!   measurements ([`analysis`]);
 //! - compressed sounds decoded to PCM with Media Foundation ([`decode`]),
-//!   for SoundPool and MediaPlayer.
+//!   for SoundPool and OpenSL ES file players;
+//! - MediaExtractor ([`extractor`]), MediaCodec's decoders ([`codec`]) and
+//!   MediaCodecList ([`codecs`]) on Media Foundation (ADR 0150), whose host
+//!   functions are in [`host_codec`].
 //!
 //! Each stream has its own render or capture thread (MMCSS "Pro Audio")
 //! and a ring buffer between it and the guest's writer or reader
@@ -47,15 +50,25 @@ macro_rules! gfn {
 }
 
 pub mod analysis;
+pub mod codec;
+pub mod codecs;
 pub mod decode;
 pub mod devices;
+pub mod extractor;
 pub mod format;
 pub mod host;
+pub mod host_codec;
+pub mod mformat;
+pub mod mtype;
 pub mod oggdec;
+pub mod pump;
 pub mod remote;
 pub mod ring;
 pub mod stream;
+pub mod synth;
 mod wasapi;
+pub mod worker;
+pub mod yuv;
 
 use std::sync::{Mutex, Once};
 
@@ -70,6 +83,7 @@ pub mod errno {
     pub const ENOMEM: i32 = -12;
     pub const EACCES: i32 = -13;
     pub const EBUSY: i32 = -16;
+    pub const ENOENT: i32 = -2;
     pub const ENODEV: i32 = -19;
     pub const EINVAL: i32 = -22;
     pub const ENOSYS: i32 = -38;
@@ -95,7 +109,11 @@ pub(crate) fn session_name() -> Option<(String, Option<String>)> {
 /// Call it before creating the `Linker`.
 pub fn register() {
     static R: Once = Once::new();
-    R.call_once(|| andruna_linker::host::register(&host::symbols()));
+    R.call_once(|| {
+        let mut s = host::symbols();
+        s.extend(host_codec::symbols());
+        andruna_linker::host::register(&s);
+    });
 }
 
 /// Writes a diagnostic line on standard error (`ANDRUNA_AUDIO_TRACE`), or

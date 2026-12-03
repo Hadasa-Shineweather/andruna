@@ -99,6 +99,7 @@ mod kind {
 
     pub const CLIP_CHANGED: u16 = 0x03C0;
     pub const BLUETOOTH_EVENT: u16 = 0x03C1;
+    pub const LOCATION_CHANGED: u16 = 0x03C2;
 }
 
 /// Why a message could not be decoded.
@@ -476,6 +477,11 @@ pub enum Notice {
     ClipChanged { callers: Vec<Caller> },
     /// An `andruna_bluetooth::wire::Event` (ADR 0135).
     Bluetooth(Vec<u8>),
+    /// The location sysd serves `package` changed without a new position
+    /// from Windows: the user chose or cleared a location by hand (ADR
+    /// 0136, ADR 0153). Empty: every app's. The location service asks
+    /// again for the package's registrations at once.
+    LocationChanged { package: String },
 }
 
 /// Anything on the channel.
@@ -965,6 +971,10 @@ impl Message {
                 w.bytes(b);
                 kind::BLUETOOTH_EVENT
             }
+            Message::Notice(Notice::LocationChanged { package }) => {
+                w.str(package);
+                kind::LOCATION_CHANGED
+            }
         };
         (k, w.0)
     }
@@ -1073,6 +1083,9 @@ impl Message {
             }),
             kind::BLUETOOTH_REPLY => Message::Reply(Reply::Bluetooth(r.bytes()?)),
             kind::BLUETOOTH_EVENT => Message::Notice(Notice::Bluetooth(r.bytes()?)),
+            kind::LOCATION_CHANGED => {
+                Message::Notice(Notice::LocationChanged { package: r.str()? })
+            }
             kind::PERM_RESULTS => {
                 let n = r.count(1)?;
                 let v = (0..n).map(|_| r.bool()).collect::<Result<_, _>>()?;

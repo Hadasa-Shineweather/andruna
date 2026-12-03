@@ -48,13 +48,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   The check covers classes only; public members that the repair step
   removed are not checked. Proper: build those modules (Cronet's natives
   included) and check members against the API signature files too.
-  org.apache.http.legacy is the only shared library: it goes into
-  `ApplicationInfo.sharedLibraryFiles` (no `SharedLibraryInfo`, no
-  `getSharedLibraries` answer), and andruna-pkg's dexopt class loader
-  context does not name it, so ART does not use the app's odex for such an
-  app. Proper: shared libraries as Android's package manager keeps them
-  (SharedLibraryInfo, the platform's library list) and the matching class
-  loader context. (fix-framework-public-classes)
+  org.apache.http.legacy is the only shared library, and its rule (declared
+  by `<uses-library>`, or a target SDK below 28) is written twice: in
+  java/services `Packages`/`SharedLibraries` (the app's
+  `sharedLibraryFiles` and builtin `SharedLibraryInfo`) and in andruna-pkg
+  `compile::shared_library_jars` (dex2oat's class loader context). There
+  is no `getSharedLibraries` answer. Proper: one platform library list
+  (as Android's /etc/permissions entries) that both read, and the
+  package manager's shared library queries. (fix-framework-public-classes,
+  p6-http-legacy)
 
 - **Typed order of keys and committed text** - committed text is
   acknowledged by a `getTextBeforeCursor` probe on the editor's
@@ -278,11 +280,50 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   position updates, recorders, MIDI, 3D and effects; ToneGenerator has
   the DTMF, supervisory and common proprietary tones only. Proper: each
   as an app needs it. (ADR 0114)
-- **MediaPlayer without MediaCodec** - MediaPlayer, SoundPool and OpenSL ES
-  file players decode whole files on the host with Media Foundation
-  (memory for long files, no streaming, no video, no network sources).
-  Proper: MediaCodec and MediaExtractor on Media Foundation, MediaPlayer
-  on them as on Android. (ADR 0114)
+- **Video to a Surface is copied** - MediaCodec and MediaPlayer convert
+  each NV12 picture to RGBA on the host and copy it into the window's
+  buffer through `ANativeWindow_lock` (a nearest-neighbour stretch when the
+  sizes differ). Proper: decoded textures shared with the compositor
+  (DXGI surfaces into the child surface's swap chain, zero-copy).
+  (aosp/guest/jni/media_common.cpp, ADR 0150)
+- **Software decoder transforms only** - MediaCodec uses Media
+  Foundation's synchronous transforms (most of them software; no D3D
+  device manager is given, so no hardware decoding) and copies every
+  buffer between the app's memory and the transform. Proper: asynchronous
+  hardware transforms with a D3D11 device, output in GPU memory.
+  (crates/andruna-media/src/codec.rs, ADR 0150)
+- **Codec profiles from a table** - MediaCodecList lists a decoder when
+  its transform can be activated, but its profiles, levels and size
+  limits come from a fixed table per type, not from the transform.
+  Proper: ask the transform (input types it takes, the D3D video
+  decoder's profiles). (crates/andruna-media/src/codecs.rs, ADR 0150)
+- **No encoders** - MediaCodecList lists no encoders and
+  `createEncoderByType` fails with IllegalArgumentException; encoders and
+  input surfaces fail as on a device without them. Proper: Media
+  Foundation's H.264, HEVC and AAC encoders. (ADR 0150)
+- **MediaCodec without Image, block model or NDK** - `getInputImage` and
+  `getOutputImage` answer null, the block model (LinearBlock,
+  HardwareBuffer) and secure decoding are refused, frame-rendered
+  callbacks never come, the render time of `releaseOutputBuffer` is
+  ignored (drawn at once), and the NDK's AMediaCodec/AMediaExtractor
+  (libmediandk) are not there. Proper: as apps need them, the NDK first.
+  (aosp/guest/jni/media_codec.cpp, ADR 0150)
+- **Extractor seeking** - every MediaExtractor seek mode goes to the sync
+  sample at or before the time; Ogg seeks restart the page walk from the
+  file start and sample times come from packet durations. MediaPlayer
+  takes SEEK_NEXT_SYNC and SEEK_CLOSEST_SYNC as SEEK_PREVIOUS_SYNC
+  (SEEK_CLOSEST is exact). Proper: SEEK_TO_NEXT_SYNC and
+  SEEK_TO_CLOSEST_SYNC, bisection over Ogg pages.
+  (crates/andruna-media/src/extractor.rs, aosp/guest/jni/media_player.cpp,
+  ADR 0150)
+- **MediaPlayer track list** - `getTrackInfo` lists no tracks and
+  `selectTrack` is not supported; timed text and subtitles are not
+  played. Proper: the extractor's tracks in MediaPlayer's parcel form.
+  (aosp/guest/jni/media_player.cpp, ADR 0150)
+- **OpenSL ES file players decode whole files** - OpenSL ES URI and file
+  descriptor players still decode the whole file on the host before
+  playing (ADR 0114). Proper: stream them on the extractor and decoders
+  as MediaPlayer does. (aosp/guest/media/opensles.cpp, ADR 0150)
 - **Audio focus details** - no delayed focus (AUDIOFOCUS_FLAG_DELAY_OK) and
   no external focus policy; the duck ramp is 250 ms for every usage.
   Proper: as apps need them. (ADR 0115)
@@ -495,6 +536,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   answered in `resolveIntent`. (PermissionRequests, andruna-pkg
   `RuntimeState::allowed_ops`)
 
+- **CA store and proxy from Windows** (ADR 0148) - running apps see a
+  changed CA store at their next lookup but get no
+  `KeyChain.ACTION_TRUST_STORE_CHANGED`; certificates under a partial
+  distrust date in Microsoft's program stay trusted; SOCKS and per-scheme
+  proxies other than HTTP(S) are not passed; a PAC answer's loopback proxy
+  becomes reachable through a list pushed to the app hosts, so the first
+  connection right after the answer can race the push (it then goes the
+  blocked way and times out once). Proper: the broadcast, honoring the
+  distrust date per chain, and asking sysd for any loopback connection
+  the list does not decide. (crates/andruna-sysd/src/cacerts.rs,
+  crates/andruna-sysd/src/proxy.rs, p6-ca-proxy)
+
 ## Performance
 
 - **One ANGLE lock for every GL call** - ANGLE is built with
@@ -536,6 +589,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Product
 
+- **Large bundles** (ADR 0149) - the zip reader refuses zip64, so an
+  `.xapk` or `.apks` of 4 GiB or more (games with big OBB files) cannot
+  be installed. Proper: zip64 for bundle files only (APKs keep Android's
+  rule), in `crates/andruna-pkg/src/zip.rs`. An app's countries and device
+  groups are not known, so conditional modules and asset slices for them
+  are left out (`bundle.rs`).
 - **Toasts** - custom-view toasts (and text toasts from apps targeting
   Android 10 or older) are not shown; early `cancelToast` is not
   forwarded. (ADR 0096)
@@ -560,14 +619,23 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   registration and interval (at least 1 s), not one shared stream; passive
   requests get the last position every 10 s. Not done: the "Precise"
   switch of Android 12's dialog (the app gets what it asked for), the
-  `PROVIDERS_CHANGED` and `MODE_CHANGED` broadcasts, location indicators,
+  `PROVIDERS_CHANGED` and `MODE_CHANGED` broadcasts,
   geofences, GNSS status and measurements, the geocoder, and "while using
   the app" (background services also receive positions; background
   location is never granted instead). `android.hardware.location.gps` is
   never declared, even with a GNSS device. The permission dialog waits for
-  Windows' first answer (up to 4 s). Proper: a shared position stream in
+  Windows' first answer (up to 4 s). Apps that get positions only through
+  Google Play services' fused location get none until microG's location
+  (ADR 0153). Proper: a shared position stream in
   sysd (`PositionChanged`), the precise switch, foreground tracking from
   the activity manager, and the broadcasts.
+
+- **Window chrome** (ADR 0145) - the bottom bar cannot be hidden (no
+  window chrome setting in the manager); its buttons and the caption's
+  back button are UI Automation buttons but not keyboard-focusable (Back
+  is Alt+Left or Esc); the caption is not mirrored for right-to-left
+  languages. Proper: a setting kept by the manager's settings writer,
+  focusable chrome buttons with a focus ring, and a mirrored caption.
 
 - **System services of a PC** (ADR 0139) - `media_metrics` stays null
   (its AIDL is not in the pinned framework sources); downloads fail at

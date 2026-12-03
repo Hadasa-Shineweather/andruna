@@ -702,6 +702,18 @@
   <data name="SysdErrorInvalidSplits" xml:space="preserve">
     <value>The files don't form one complete app.</value>
   </data>
+  <data name="SysdErrorEncryptedBundle" xml:space="preserve">
+    <value>This file is encrypted, so Andruna can't open it. Use an unencrypted copy of the app (an .apk, .apks or .xapk file).</value>
+  </data>
+  <data name="SysdErrorMixedPackages" xml:space="preserve">
+    <value>The files belong to different apps. Install each app on its own.</value>
+  </data>
+  <data name="SysdErrorMixedSigners" xml:space="preserve">
+    <value>The parts of this app are signed by different developers, so they can't be installed together. Get all the parts from the same source.</value>
+  </data>
+  <data name="SysdErrorMissingBase" xml:space="preserve">
+    <value>The main part of the app (the base APK) is missing. Add it to the other files and try again.</value>
+  </data>
   <data name="SysdErrorInstallFailed" xml:space="preserve">
     <value>The app couldn't be saved on this PC. Check that there is free disk space and try again.</value>
   </data>

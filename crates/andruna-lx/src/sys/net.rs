@@ -7,6 +7,7 @@
 
 use core::ffi::c_void;
 use std::sync::Once;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Networking::WinSock as ws;
@@ -58,9 +59,10 @@ pub mod fd {
     pub const CLOSE_BIT: usize = 5;
 }
 
-/// An owned Winsock socket, closed on drop.
+/// An owned Winsock socket, closed on drop. The socket behind it can be
+/// replaced once by one another process connected ([`Sock::adopt`]).
 #[derive(Debug)]
-pub struct Sock(ws::SOCKET);
+pub struct Sock(AtomicUsize);
 
 // SAFETY: a SOCKET is a kernel handle value; Winsock calls on it are safe
 // from any thread.
@@ -73,7 +75,7 @@ impl Drop for Sock {
     fn drop(&mut self) {
         // SAFETY: the socket is owned by this value and closed once. A
         // failure cannot be reported from drop.
-        let _ = unsafe { ws::closesocket(self.0) };
+        let _ = unsafe { ws::closesocket(self.raw()) };
     }
 }
 
@@ -94,6 +96,57 @@ fn count(r: i32) -> Result<usize, WsaError> {
 }
 
 impl Sock {
+    fn wrap(s: ws::SOCKET) -> Self {
+        Self(AtomicUsize::new(s.0))
+    }
+
+    fn raw(&self) -> ws::SOCKET {
+        ws::SOCKET(self.0.load(Ordering::Acquire))
+    }
+
+    /// A socket another process duplicated into this one
+    /// (`WSADuplicateSocketW`'s `WSAPROTOCOL_INFOW` bytes), not inherited
+    /// by child processes.
+    pub fn from_protocol_info(info: &[u8]) -> Result<Self, WsaError> {
+        startup();
+        if info.len() != size_of::<ws::WSAPROTOCOL_INFOW>() {
+            return Err(ws::WSAEINVAL.0);
+        }
+        let mut pi = ws::WSAPROTOCOL_INFOW::default();
+        // SAFETY: `info` holds exactly one WSAPROTOCOL_INFOW (checked
+        // above), a plain-data structure; copied into an aligned one.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                info.as_ptr(),
+                &mut pi as *mut ws::WSAPROTOCOL_INFOW as *mut u8,
+                info.len(),
+            )
+        };
+        // SAFETY: `pi` is a valid protocol info structure for the call's
+        // duration; Winsock takes the family, type and protocol from it.
+        let s = unsafe {
+            ws::WSASocketW(
+                ws::FROM_PROTOCOL_INFO,
+                ws::FROM_PROTOCOL_INFO,
+                ws::FROM_PROTOCOL_INFO,
+                Some(&pi),
+                0,
+                ws::WSA_FLAG_OVERLAPPED | ws::WSA_FLAG_NO_HANDLE_INHERIT,
+            )
+        };
+        s.map(Self::wrap).map_err(|_| last_error())
+    }
+
+    /// Puts `other`'s socket behind this value and closes the one that was
+    /// there. Calls made on the old socket at the same time fail with
+    /// `WSAENOTSOCK`.
+    pub fn adopt(&self, other: Sock) {
+        let new = other.0.load(Ordering::Acquire);
+        let old = self.0.swap(new, Ordering::AcqRel);
+        other.0.store(old, Ordering::Release);
+        // `other` now owns the old socket and closes it on drop.
+    }
+
     /// `WSASocketW` with Windows family, type and protocol numbers. The
     /// handle is not inherited by child processes.
     pub fn new(family: i32, ty: i32, protocol: i32) -> Result<Self, WsaError> {
@@ -109,7 +162,7 @@ impl Sock {
                 ws::WSA_FLAG_OVERLAPPED | ws::WSA_FLAG_NO_HANDLE_INHERIT,
             )
         };
-        s.map(Self).map_err(|_| last_error())
+        s.map(Self::wrap).map_err(|_| last_error())
     }
 
     /// Makes `event` signaled when any of the network events `mask`
@@ -119,7 +172,7 @@ impl Sock {
         // SAFETY: a live socket and a live event handle; the association
         // ends when the socket is closed, before the event is (the event
         // lives for the whole process).
-        check(unsafe { ws::WSAEventSelect(self.0, Some(ev), mask) })
+        check(unsafe { ws::WSAEventSelect(self.raw(), Some(ev), mask) })
     }
 
     /// The network events recorded since the last call (clearing them),
@@ -128,7 +181,7 @@ impl Sock {
         let mut ne = ws::WSANETWORKEVENTS::default();
         // SAFETY: a live socket; no event to reset; `ne` is a valid out
         // structure.
-        let r = unsafe { ws::WSAEnumNetworkEvents(self.0, ws::WSAEVENT(0), &mut ne) };
+        let r = unsafe { ws::WSAEnumNetworkEvents(self.raw(), ws::WSAEVENT(0), &mut ne) };
         (r == 0).then_some((ne.lNetworkEvents, ne.iErrorCode))
     }
 
@@ -136,7 +189,7 @@ impl Sock {
     /// ([`pollbits`]), 0 when the call fails.
     pub fn poll(&self, events: i16) -> i16 {
         let mut p = ws::WSAPOLLFD {
-            fd: self.0,
+            fd: self.raw(),
             events: ws::WSAPOLL_EVENT_FLAGS(events),
             revents: ws::WSAPOLL_EVENT_FLAGS(0),
         };
@@ -149,7 +202,7 @@ impl Sock {
         // SAFETY: `addr` is readable for its length, which is passed.
         check(unsafe {
             ws::bind(
-                self.0,
+                self.raw(),
                 addr.as_ptr() as *const ws::SOCKADDR,
                 addr.len() as i32,
             )
@@ -158,14 +211,14 @@ impl Sock {
 
     pub fn listen(&self, backlog: i32) -> Result<(), WsaError> {
         // SAFETY: plain values.
-        check(unsafe { ws::listen(self.0, backlog) })
+        check(unsafe { ws::listen(self.raw(), backlog) })
     }
 
     pub fn connect(&self, addr: &[u8]) -> Result<(), WsaError> {
         // SAFETY: `addr` is readable for its length, which is passed.
         check(unsafe {
             ws::connect(
-                self.0,
+                self.raw(),
                 addr.as_ptr() as *const ws::SOCKADDR,
                 addr.len() as i32,
             )
@@ -179,19 +232,19 @@ impl Sock {
         // SAFETY: `buf` is writable for `len` bytes; `len` is in-out.
         let s = unsafe {
             ws::accept(
-                self.0,
+                self.raw(),
                 Some(buf.as_mut_ptr() as *mut ws::SOCKADDR),
                 Some(&mut len),
             )
         };
         let s = s.map_err(|_| last_error())?;
-        Ok((Self(s), buf[..(len as usize).min(STORAGE)].to_vec()))
+        Ok((Self::wrap(s), buf[..(len as usize).min(STORAGE)].to_vec()))
     }
 
     pub fn send(&self, data: &[u8], flags: i32) -> Result<usize, WsaError> {
         let data = &data[..data.len().min(i32::MAX as usize)];
         // SAFETY: `data` is readable for its length.
-        count(unsafe { ws::send(self.0, data, ws::SEND_RECV_FLAGS(flags)) })
+        count(unsafe { ws::send(self.raw(), data, ws::SEND_RECV_FLAGS(flags)) })
     }
 
     pub fn sendto(&self, data: &[u8], flags: i32, to: &[u8]) -> Result<usize, WsaError> {
@@ -199,7 +252,7 @@ impl Sock {
         // SAFETY: both buffers are readable for their lengths.
         count(unsafe {
             ws::sendto(
-                self.0,
+                self.raw(),
                 data,
                 flags,
                 to.as_ptr() as *const ws::SOCKADDR,
@@ -211,7 +264,7 @@ impl Sock {
     pub fn recv(&self, buf: &mut [u8], flags: i32) -> Result<usize, WsaError> {
         let n = buf.len().min(i32::MAX as usize);
         // SAFETY: `buf` is writable for its length.
-        count(unsafe { ws::recv(self.0, &mut buf[..n], ws::SEND_RECV_FLAGS(flags)) })
+        count(unsafe { ws::recv(self.raw(), &mut buf[..n], ws::SEND_RECV_FLAGS(flags)) })
     }
 
     /// `recvfrom`: the length and the sender's address.
@@ -223,7 +276,7 @@ impl Sock {
         // in-out.
         let r = count(unsafe {
             ws::recvfrom(
-                self.0,
+                self.raw(),
                 &mut buf[..n],
                 flags,
                 Some(from.as_mut_ptr() as *mut ws::SOCKADDR),
@@ -240,7 +293,7 @@ impl Sock {
         // SAFETY: `buf` is writable for `len` bytes; `len` is in-out.
         check(unsafe {
             ws::getsockopt(
-                self.0,
+                self.raw(),
                 level,
                 opt,
                 windows::core::PSTR(buf.as_mut_ptr()),
@@ -252,7 +305,7 @@ impl Sock {
 
     pub fn setsockopt(&self, level: i32, opt: i32, val: &[u8]) -> Result<(), WsaError> {
         // SAFETY: `val` is readable for its length.
-        check(unsafe { ws::setsockopt(self.0, level, opt, Some(val)) })
+        check(unsafe { ws::setsockopt(self.raw(), level, opt, Some(val)) })
     }
 
     fn name_with(
@@ -262,7 +315,7 @@ impl Sock {
         let mut buf = [0u8; STORAGE];
         let mut len = STORAGE as i32;
         // SAFETY: `buf` is writable for `len` bytes; `len` is in-out.
-        check(unsafe { f(self.0, buf.as_mut_ptr() as *mut ws::SOCKADDR, &mut len) })?;
+        check(unsafe { f(self.raw(), buf.as_mut_ptr() as *mut ws::SOCKADDR, &mut len) })?;
         Ok(buf[..(len as usize).min(STORAGE)].to_vec())
     }
 
@@ -277,14 +330,14 @@ impl Sock {
     /// `shutdown(SD_SEND)`.
     pub fn shutdown_send(&self) -> Result<(), WsaError> {
         // SAFETY: plain values.
-        check(unsafe { ws::shutdown(self.0, ws::SD_SEND) })
+        check(unsafe { ws::shutdown(self.raw(), ws::SD_SEND) })
     }
 
     /// `ioctlsocket(FIONREAD)`: bytes that can be read now.
     pub fn nread(&self) -> Result<u32, WsaError> {
         let mut n = 0u32;
         // SAFETY: `n` is a valid in-out argument.
-        check(unsafe { ws::ioctlsocket(self.0, ws::FIONREAD, &mut n) })?;
+        check(unsafe { ws::ioctlsocket(self.raw(), ws::FIONREAD, &mut n) })?;
         Ok(n)
     }
 
@@ -294,7 +347,7 @@ impl Sock {
         // synchronous (no overlapped structure or routine).
         check(unsafe {
             ws::WSAIoctl(
-                self.0,
+                self.raw(),
                 code,
                 Some(input.as_ptr() as *const c_void),
                 input.len() as u32,
@@ -343,7 +396,7 @@ impl Sock {
         // TCP_INFO_v0; synchronous.
         check(unsafe {
             ws::WSAIoctl(
-                self.0,
+                self.raw(),
                 ws::SIO_TCP_INFO,
                 Some(&version as *const u32 as *const c_void),
                 4,

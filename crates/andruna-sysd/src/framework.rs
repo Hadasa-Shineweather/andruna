@@ -348,6 +348,9 @@ pub enum Request {
     ChildInputRemove { package: String, id: u64 },
     /// Takes such a channel out of input while its window is hidden.
     ChildInputHide { package: String, id: u64 },
+    /// The PAC answer for `url` (ADR 0148), answered with
+    /// [`SystemServer::proxy_reply`].
+    ProxyResolve { token: u64, url: String },
 }
 
 /// Handles [`Request`]s; called on the system server's output thread, so
@@ -525,6 +528,10 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
                 rect,
             })
         }
+        "proxy-resolve" => Reply::Window(Request::ProxyResolve {
+            token: w.next()?.parse().ok()?,
+            url: w.next()?.to_string(),
+        }),
         "surface-layout" => Reply::Window(Request::SurfaceLayout {
             package: w.next()?.to_string(),
             surface: w.next()?.parse().ok()?,
@@ -972,6 +979,7 @@ impl SystemServer {
         let wifi = crate::wifi::state();
         crate::info!("wifi", link = format!("{:?}", wifi.link).to_lowercase());
         s.send(&crate::wifi::line(&wifi))?;
+        s.send(&crate::proxy::line(&crate::proxy::current()))?;
         let bt = andruna_bluetooth::adapter().ok().flatten();
         crate::info!("bluetooth", state = bluetooth_line(bt.as_ref()).trim_end());
         s.send(&bluetooth_line(bt.as_ref()))?;
@@ -1061,6 +1069,9 @@ impl SystemServer {
                 }
                 (None, Request::ChildInput { token, .. }) => {
                     let _ = self.child_input_reply(token, None);
+                }
+                (None, Request::ProxyResolve { token, .. }) => {
+                    let _ = self.proxy_reply(token, "DIRECT");
                 }
                 (None, _) => {}
             }
@@ -1452,6 +1463,19 @@ impl SystemServer {
         self.send(&child_input_line(token, channel))
     }
 
+    /// Answers a PAC request (ADR 0148): `proxy-answer <token> <answer>`.
+    pub fn proxy_reply(&self, token: u64, answer: &str) -> io::Result<()> {
+        self.send(&format!(
+            "proxy-answer {token} {}\n",
+            answer.replace('\n', " ")
+        ))
+    }
+
+    /// Tells the system server Windows' proxy settings changed (ADR 0148).
+    pub fn proxy_changed(&self, s: &crate::proxy::Settings) -> io::Result<()> {
+        self.send(&crate::proxy::line(s))
+    }
+
     /// Answers a surface request (ADR 0108).
     pub fn surface_reply(&self, token: u64, surface: Option<u64>) -> io::Result<()> {
         self.send(&surface_line(token, surface))
@@ -1548,8 +1572,8 @@ mod tests {
     use super::*;
 
     /// The lines the system server gets at its start: andruna-system,
-    /// display, network, power, wifi, bluetooth, features.
-    const START_LINES: usize = 7;
+    /// display, network, power, wifi, proxy, bluetooth, features.
+    const START_LINES: usize = 8;
     use std::sync::Arc;
 
     #[test]
@@ -1847,6 +1871,7 @@ mod tests {
             display: Rect::new(0, 0, 2880, 1800),
             dpi: 144,
             caption_px: 48,
+            bottom_bar_px: 0,
         };
         let l = compute(&m, &ActivitySpec::default(), None, &DeviceTraits::default());
         let w = WindowInfo::from_layout(9, &l);
@@ -1992,6 +2017,7 @@ mod tests {
             display: Rect::new(0, 0, 2880, 1800),
             dpi: 144,
             caption_px: 48,
+            bottom_bar_px: 0,
         };
         let traits = DeviceTraits {
             touchscreen: false,

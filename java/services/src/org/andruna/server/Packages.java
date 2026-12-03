@@ -9,6 +9,8 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.PackageParser;
 import android.content.pm.ProviderInfo;
+import android.content.pm.SharedLibraryInfo;
+import android.content.pm.VersionedPackage;
 import android.content.pm.overlay.OverlayPaths;
 import android.content.pm.pkg.FrameworkPackageUserState;
 import android.os.Build;
@@ -302,6 +304,10 @@ public final class Packages {
         ai.nativeLibraryDir = code + "/lib/"
                 + NativeAbi.instructionSet(primary != null ? primary : abi());
         ai.sharedLibraryFiles = sharedLibraryFiles(get(name), ai.targetSdkVersion);
+        // The app's class loader takes a jar library from sharedLibraryInfos
+        // (a parent loader per library); LoadedApk reads only .apk entries
+        // of sharedLibraryFiles, so the jar alone was never on the path.
+        ai.sharedLibraryInfos = sharedLibraryInfos(ai.sharedLibraryFiles);
         ai.dataDir = "/data/user/" + USER + "/" + name;
         ai.credentialProtectedDataDir = ai.dataDir;
         ai.deviceProtectedDataDir = "/data/user_de/" + USER + "/" + name;
@@ -314,6 +320,26 @@ public final class Packages {
     static String[] sharedLibraryFiles(PackageParser.Package p, int targetSdk) {
         return p == null ? SharedLibraries.files(null, null, targetSdk)
                 : SharedLibraries.files(p.usesLibraries, p.usesOptionalLibraries, targetSdk);
+    }
+
+    /**
+     * The built-in libraries of {@code files} as Android's package manager
+     * describes them (declared by the platform package, version undefined);
+     * null without any, as Android leaves it.
+     */
+    static List<SharedLibraryInfo> sharedLibraryInfos(String[] files) {
+        if (files == null) {
+            return null;
+        }
+        List<SharedLibraryInfo> infos = new ArrayList<>();
+        for (String f : files) {
+            if (SharedLibraries.APACHE_HTTP_JAR.equals(f)) {
+                infos.add(new SharedLibraryInfo(f, null, null, SharedLibraries.APACHE_HTTP,
+                        SharedLibraryInfo.VERSION_UNDEFINED, SharedLibraryInfo.TYPE_BUILTIN,
+                        new VersionedPackage(FRAMEWORK, 0L), null, null, false));
+            }
+        }
+        return infos.isEmpty() ? null : infos;
     }
 
     public ApplicationInfo applicationInfo(String name, int flags) {

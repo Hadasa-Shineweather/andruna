@@ -26,6 +26,10 @@ pub fn error_code(c: Code) -> ErrorCode {
         }
         Code::SignerMismatch => ErrorCode::SignerMismatch,
         Code::InvalidSplits => ErrorCode::InvalidSplits,
+        Code::EncryptedBundle => ErrorCode::EncryptedBundle,
+        Code::MixedPackages => ErrorCode::MixedPackages,
+        Code::MixedSigners => ErrorCode::MixedSigners,
+        Code::MissingBase => ErrorCode::MissingBase,
         Code::SdkTooNew => ErrorCode::SdkTooNew,
         Code::IncompatibleAbi => ErrorCode::IncompatibleAbi,
         Code::Downgrade => ErrorCode::Downgrade,
@@ -164,6 +168,7 @@ pub fn install(ctx: &Context, raw: &[String]) -> Response {
                 compile = r.compile.as_str(),
                 compile_detail = r.compile.message(),
                 shortcuts = r.shortcuts,
+                obbs = r.obbs,
                 total_ms = format!("{:.1}", r.timings.total().as_secs_f64() * 1000.0),
                 steps_ms = r.timings.summary()
             );

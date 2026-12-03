@@ -25,12 +25,23 @@ the host side of Android's audio output in the app process.
   `aosp/guest/media/andruna_audio.h`; andruna-app registers them with
   `andruna_media::register()`.
 - `src/analysis.rs`: loopback capture and signal measures for tests.
+- MediaExtractor, MediaCodec and MediaCodecList on Media Foundation
+  ([ADR 0150](../../docs/decisions/0150-media-codec-on-media-foundation.md)):
+  `src/extractor.rs` (source reader demuxing, Ogg in the process, reads
+  served by the guest through `src/pump.rs`), `src/codec.rs` (decoders on
+  worker threads, `src/worker.rs`), `src/codecs.rs` (the codec list),
+  `src/mtype.rs` (media types and codec-specific data), `src/mformat.rs`
+  (MediaFormat's flat form), `src/yuv.rs` (NV12 to RGBA for Surfaces),
+  `src/host_codec.rs` (their host functions, declared in
+  `aosp/guest/media/andruna_codec.h`) and `src/synth.rs` (test clips made
+  with Windows' encoders).
 - `src/bin/andruna-audio.rs`: the streams from the command line.
 
 The guest side is in `aosp/guest`: `jni/audio_wasapi.cpp` (AudioTrack,
 AudioSystem, ToneGenerator), `media/aaudio.cpp` (`libaaudio.so`),
-`media/opensles.cpp` (`libOpenSLES.so`), `jni/soundpool.cpp` and
-`jni/media_player.cpp`.
+`media/opensles.cpp` (`libOpenSLES.so`), `jni/soundpool.cpp`, and
+libmedia_jni.so's `jni/media_player.cpp`, `jni/media_codec.cpp`,
+`jni/media_extractor.cpp` and `jni/media_common.cpp`.
 
 ## Tools
 
@@ -40,6 +51,7 @@ andruna-audio tone --hz 440 --check        # play, and check by loopback
 andruna-audio latency [--queue 1|2] [--normal]
 andruna-audio record --ms 10000            # what the default output plays
 andruna-audio capture --ms 500             # the default microphone's level
+andruna-audio clip out.mp4                 # an H.264 and AAC test clip
 ```
 
 `ANDRUNA_AUDIO_TRACE` prints each stream's format, period and buffer.
@@ -50,6 +62,8 @@ andruna-audio capture --ms 500             # the default microphone's level
 cargo test -p andruna-media                                  # unit tests, WAV decode
 cargo test -p andruna-sysd --test audio_appcontainer         # output from an AppContainer
 cargo test -p andruna-sysd --test audio_app                  # the test APK, checked by loopback
+cargo test -p andruna-media --test codec                     # extractor and decoders
+cargo test -p andruna-sysd --test media_codec_app            # MediaCodec in the test APK
 ```
 
 They need an active audio output and skip without one unless

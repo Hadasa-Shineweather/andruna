@@ -384,3 +384,29 @@ pub fn random_bytes(buf: &mut [u8]) -> io::Result<()> {
         .ok()
         .map_err(to_io)
 }
+
+/// The effective DPI of the primary monitor (96 at 100% scaling), or 96
+/// when Windows cannot say.
+pub fn primary_monitor_dpi() -> u32 {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
+    use windows::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
+        SetThreadDpiAwarenessContext,
+    };
+    let (mut dx, mut dy) = (96u32, 96u32);
+    // SAFETY: MonitorFromPoint takes a value and returns a handle that
+    // needs no release; GetDpiForMonitor writes the two integers. The
+    // thread is per-monitor DPI aware for the call (else Windows reports
+    // 96 for every monitor); the previous awareness is restored.
+    let r = unsafe {
+        let old = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let m = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let r = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        if !old.is_invalid() {
+            SetThreadDpiAwarenessContext(old);
+        }
+        r
+    };
+    if r.is_err() || dx == 0 { 96 } else { dx }
+}

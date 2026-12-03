@@ -24,6 +24,9 @@ use andruna_sysd::appcontainer::{self, Capability, ContainedProcess, Launch, Sal
 
 /// The environment variable that makes [`child_probes`] run.
 const PROBES_ENV: &str = "ANDRUNA_NET_PROBES";
+/// The loopback endpoints the probes may reach through the parent, as
+/// sysd lets an app reach a local proxy (ADR 0148), `,`-separated.
+const LOCAL_PROXIES_ENV: &str = "ANDRUNA_NET_LOCAL_PROXIES";
 /// The public endpoint of the internet probes.
 const PUBLIC: &str = "1.1.1.1";
 const PUBLIC_NAME: &str = "one.one.one.one";
@@ -392,6 +395,9 @@ fn child_probes() {
         return;
     };
     andruna_lx::inet::dns::register().unwrap();
+    if let Ok(eps) = std::env::var(LOCAL_PROXIES_ENV) {
+        local_proxy_connector(&eps);
+    }
     for p in list.split(';').filter(|p| !p.is_empty()) {
         let (name, arg) = p.split_once('=').unwrap_or((p, ""));
         let t = Instant::now();
@@ -429,6 +435,43 @@ fn child_probes() {
         };
         println!("probe {p} {r} {}", t.elapsed().as_millis());
     }
+}
+
+/// Installs lx's loopback connector as andruna-app does, with this
+/// process's standard streams in place of the host channel: a listed
+/// endpoint is asked of the parent (`connect <family> <target>`), which
+/// answers `connected ok <hex>` or `connected err <errno>`.
+fn local_proxy_connector(list: &str) {
+    use std::io::{BufRead, Write};
+    use std::sync::Mutex;
+    let eps: Vec<SocketAddr> = list.split(',').filter_map(|e| e.parse().ok()).collect();
+    let stdin = Mutex::new(BufReader::new(std::io::stdin()));
+    andruna_lx::inet::set_loopback_connector(Box::new(move |family, target| {
+        let listed = eps.iter().any(|e| {
+            e.port() == target.port() && e.ip().to_canonical() == target.ip().to_canonical()
+        });
+        if !listed {
+            return None;
+        }
+        let mut input = stdin.lock().unwrap();
+        {
+            let mut out = std::io::stdout().lock();
+            // On a line of its own: libtest may have written part of one.
+            writeln!(out, "\nconnect {family} {target}").unwrap();
+            out.flush().unwrap();
+        }
+        let mut line = String::new();
+        input.read_line(&mut line).unwrap();
+        let w: Vec<&str> = line.split_whitespace().collect();
+        Some(match w.as_slice() {
+            ["connected", "ok", hex] => Ok((0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect()),
+            ["connected", "err", e] => Err(e.parse().unwrap()),
+            _ => Err(5),
+        })
+    }));
 }
 
 // ---- the parent ---------------------------------------------------------------
@@ -491,11 +534,27 @@ impl Child {
     }
 
     fn start_with(pkg: &Pkg, caps: &[Capability], probes: &[String]) -> Child {
+        Self::start_full(pkg, caps, probes, None)
+    }
+
+    /// With `local` set, the child may reach those loopback endpoints and
+    /// asks this process to connect them, which answers with sysd's
+    /// production code ([`andruna_sysd::proxy::connect_for`]).
+    fn start_full(
+        pkg: &Pkg,
+        caps: &[Capability],
+        probes: &[String],
+        local: Option<&[String]>,
+    ) -> Child {
         let (out_r, out_w) = std::io::pipe().unwrap();
+        let (in_r, mut in_w) = std::io::pipe().unwrap();
         let temp = pkg.data().join("tmp");
         std::fs::create_dir_all(&temp).unwrap();
         let mut env = appcontainer::container_environment(&temp);
         env.push(format!("{PROBES_ENV}={}", probes.join(";")));
+        if let Some(l) = local {
+            env.push(format!("{LOCAL_PROXIES_ENV}={}", l.join(",")));
+        }
         env.sort_by_key(|e| e.to_ascii_uppercase());
         let args: Vec<String> = ["child_probes", "--exact", "--nocapture", "--test-threads=1"]
             .map(String::from)
@@ -505,7 +564,11 @@ impl Child {
             capabilities: caps,
             exe: &pkg.exe,
             args: &args,
-            stdio: [None, Some(out_w.as_handle()), Some(out_w.as_handle())],
+            stdio: [
+                Some(in_r.as_handle()),
+                Some(out_w.as_handle()),
+                Some(out_w.as_handle()),
+            ],
             inherit: &[],
             job: None,
             environment: Some(&env),
@@ -516,11 +579,31 @@ impl Child {
         })
         .unwrap();
         drop(out_w);
+        drop(in_r);
         let (tx, lines) = mpsc::channel();
+        let pid = p.pid;
         std::thread::spawn(move || {
+            use std::io::Write;
             for l in BufReader::new(out_r).lines() {
                 let Ok(l) = l else { break };
                 eprintln!("  [container] {l}");
+                if let Some(rest) = l.find("connect ").map(|i| &l[i + "connect ".len()..]) {
+                    let (family, target) = rest.split_once(' ').unwrap();
+                    let answer = match andruna_sysd::proxy::connect_for(
+                        pid,
+                        family.parse().unwrap(),
+                        target,
+                    ) {
+                        Ok(info) => format!(
+                            "connected ok {}",
+                            info.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                        ),
+                        Err(e) => format!("connected err {e}"),
+                    };
+                    let _ = writeln!(in_w, "{answer}");
+                    let _ = in_w.flush();
+                    continue;
+                }
                 if tx.send(l).is_err() {
                     break;
                 }
@@ -780,4 +863,63 @@ fn default_gateway() -> Option<Ipv4Addr> {
         }
     }
     best.map(|(_, g)| g)
+}
+
+/// The one loopback exemption (ADR 0148): with a proxy on this PC
+/// configured, the container reaches exactly that endpoint, through a
+/// socket sysd connects and duplicates into it, over IPv4 and over an
+/// IPv6 socket with the mapped address; another loopback port of a
+/// program outside stays unreachable, and sysd refuses to connect it.
+#[test]
+fn a_local_proxy_is_the_only_loopback_endpoint_outside() {
+    use std::io::{Read, Write};
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = proxy.local_addr().unwrap().port();
+    let other = TcpListener::bind("127.0.0.1:0").unwrap();
+    let other_port = other.local_addr().unwrap().port();
+    andruna_sysd::proxy::set_source(andruna_sysd::proxy::Source::Fixed(
+        andruna_sysd::proxy::WinConfig {
+            proxy: Some(format!("127.0.0.1:{port}")),
+            ..Default::default()
+        },
+    ));
+    assert_eq!(
+        andruna_sysd::proxy::local_endpoints(),
+        [format!("127.0.0.1:{port}")]
+    );
+    // The "proxy" answers two pings.
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut c, _) = proxy.accept().unwrap();
+            let mut b = [0u8; 4];
+            c.read_exact(&mut b).unwrap();
+            c.write_all(&b).unwrap();
+        }
+    });
+    let pkg = Pkg::install("proxy");
+    let probes = vec![
+        format!("ping=127.0.0.1:{port}"),
+        format!("ping=[::ffff:127.0.0.1]:{port}"),
+        format!("tcp=127.0.0.1:{other_port}"),
+    ];
+    let local = andruna_sysd::proxy::local_endpoints();
+    let c = Child::start_full(
+        &pkg,
+        &appcontainer::capabilities_for(&[INTERNET]),
+        &probes,
+        Some(&local),
+    );
+    let r: Vec<(String, u128)> = probes.iter().map(|p| c.result(p)).collect();
+    // sysd's own check, whatever the app asks.
+    let refused = andruna_sysd::proxy::connect_for(c.p.pid, 2, &format!("127.0.0.1:{other_port}"));
+    c.finish();
+    expect(&r, &probes, &probes[0], "ok", 5000);
+    expect(&r, &probes, &probes[1], "ok", 5000);
+    assert_ne!(r[2].0, "ok", "another loopback port was reached");
+    assert_eq!(refused, Err(111));
+    server.join().unwrap();
+    // No proxy configured: nothing is exempt.
+    andruna_sysd::proxy::set_source(andruna_sysd::proxy::Source::Fixed(Default::default()));
+    assert!(andruna_sysd::proxy::local_endpoints().is_empty());
+    drop(other);
 }

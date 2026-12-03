@@ -9,6 +9,7 @@ namespace Andruna.Manager.Core.Platform;
 /// <item><c>--install &lt;file&gt;</c>, or a package file as the only argument (the file association): the install dialog.</item>
 /// <item><c>--diagnostics &lt;package&gt;</c>: the diagnostics page for one app (from the crash dialog).</item>
 /// <item><c>--background</c>: no window; only the notification bridge (andruna-launch starts this).</item>
+/// <item><c>--choose-location &lt;package&gt; [--label &lt;label&gt;]</c>: only the manual location choice for one app (sysd starts this when the user clicks a window's location indicator, ADR 0145).</item>
 /// </list>
 /// </summary>
 public sealed record LaunchRequest(string Page, string? Package = null, string? InstallFile = null, bool Background = false)
@@ -19,11 +20,26 @@ public sealed record LaunchRequest(string Page, string? Package = null, string? 
     /// </summary>
     public string? CrashSummary { get; init; }
 
+    /// <summary>The app whose location to choose by hand, from a window's location indicator.</summary>
+    public string? ChooseLocation { get; init; }
+
+    /// <summary>The app's label, for the location choice.</summary>
+    public string? Label { get; init; }
+
     /// <summary>Package files the manager installs (P-3).</summary>
     public static readonly IReadOnlyList<string> PackageFileTypes = [".apk", ".apks", ".xapk", ".apkm"];
 
     public static bool IsPackageFile(string path) =>
         PackageFileTypes.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// What the install picker and drag and drop take: the package files and
+    /// a .zip of split APKs (not a file association: most .zip files are no app).
+    /// </summary>
+    public static readonly IReadOnlyList<string> InstallableFileTypes = [.. PackageFileTypes, ".zip"];
+
+    public static bool IsInstallableFile(string path) =>
+        InstallableFileTypes.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Parses the arguments, without the program name.</summary>
     public static LaunchRequest Parse(IReadOnlyList<string> args)
@@ -47,6 +63,14 @@ public sealed record LaunchRequest(string Page, string? Package = null, string? 
                     break;
                 case "--diagnostics" when next is not null:
                     request = request with { Page = "diagnostics", Package = next };
+                    i++;
+                    break;
+                case "--choose-location" when next is not null:
+                    request = request with { ChooseLocation = next };
+                    i++;
+                    break;
+                case "--label" when next is not null:
+                    request = request with { Label = next };
                     i++;
                     break;
                 case "--install" when next is not null:

@@ -1,0 +1,63 @@
+# 0145 - The window's bottom bar and location indicator
+
+**Status:** proposed, 2026-12-03
+
+## Context
+A task window had one way back: the small back button at the left of the
+caption (ADR 0031), far from where a phone user looks for it. Users of
+Android apps expect Back at the bottom of the screen. Separately, an app
+that reads the location gave no sign of it, and the manual location of
+ADR 0136 could be chosen only from the app's page in the manager or, when
+Windows had no precise position, from the permission dialog.
+
+## Decision
+- **Bottom bar.** Every task window has a slim bar at the bottom of its
+  client area, 32 DIP high, drawn by the compositor in the caption's
+  colors (light and dark theme, the app's caption color when it sets one)
+  with a hairline above it. It holds Back only (no Home or Recents: the
+  window's own caption and Windows' taskbar do that). The caption keeps its
+  back button.
+- **Outside the app.** The bar is not an inset over the app: the Android
+  window is the client area above the bar (`WindowMetrics::bottom_bar_px`),
+  so the app's bounds, screen size and smallest width shrink by the bar and
+  a resize is a configuration change as before. App pixels under the bar
+  are clipped. A window size preset (ADR 0109) is the app's size and the
+  window grows by the bar; a remembered size is the window's client area,
+  bar included, as the user left it.
+- **Right to left.** For Hebrew (sysd's language, as its other text) the
+  bar mirrors: Back at the right edge with the right-pointing glyph, the
+  indicator at the left.
+- **Buttons.** Segoe Fluent Icons glyphs sized by the window's DPI, hover
+  and pressed states like the caption's, a tooltip after 500 ms (a layered
+  window like the toast bubble, never activated, kept on the monitor's work
+  area), and a UI Automation button for each (name, tooltip as help text,
+  automation id, the Invoke pattern), served from the window's
+  `WM_GETOBJECT`. The caption's back button gets the same. The buttons are
+  not in the keyboard's tab order: Alt+Left and Esc are Back from the
+  keyboard, and the tooltip says so.
+- **Location indicator.** While the app uses the location, the bar shows a
+  location glyph in Windows' accent color at its trailing edge (in the
+  caption when a window has no bar). sysd's location broker reports each
+  answered request to the window manager: a position request turns the
+  indicator on for its interval (the request's maximum age, at most 60 s)
+  plus 10 s; a registered listener's status checks (every 5 s) keep it on;
+  a request for the last known position shows it for 10 s. When requests
+  stop, it goes.
+- **Manual choice from the indicator.** Clicking it (or invoking it
+  through UI Automation) starts the manager with
+  `--choose-location <package> --label <label>`, which shows only ADR
+  0136's location picker for that app (or all apps) and sets the manual
+  location through sysd. The picker is the one already used by the app
+  page and the permission dialog. The permission dialog keeps offering the
+  choice when Windows has no precise position.
+
+## Consequences
+- Every app's window is 32 DIP shorter for the same client size; layouts
+  and screenshots of tests count the bar.
+- There is no setting to hide the bar: the manager has no window chrome
+  setting, and adding one would add a key its settings writer must keep.
+- A chosen location reaches a `getCurrentLocation` at once. Registered
+  listeners get it at once too, since ADR 0153 (before that, at their
+  next interval).
+- Recorded in [quality debt](../plan/quality-debt.md): no keyboard focus
+  on chrome buttons, no setting.

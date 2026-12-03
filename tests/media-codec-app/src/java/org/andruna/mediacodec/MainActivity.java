@@ -1,0 +1,561 @@
+package org.andruna.mediacodec;
+
+import android.app.Activity;
+import android.content.res.AssetFileDescriptor;
+import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.graphics.SurfaceTexture;
+import android.media.MediaCodecList;
+import android.media.MediaDataSource;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.media.MediaPlayer;
+import android.opengl.EGL14;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
+import android.opengl.GLES11Ext;
+import android.opengl.GLES20;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.Surface;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * MediaCodec, MediaExtractor, MediaCodecList and MediaPlayer (ADR 0150) on
+ * assets/clip.mp4: 30 H.264 frames at 30 fps, 160x120, frame i a flat gray
+ * whose luma is 16 + (30 + 6 i) * 219 / 255, and an AAC 1000 Hz tone, made
+ * by `andruna-audio clip` with Windows' encoders. On start it reports:
+ *
+ * <ol>
+ *   <li>the decoders MediaCodecList lists;</li>
+ *   <li>the extractor's tracks;</li>
+ *   <li>the video track decoded in synchronous mode to ByteBuffers: the
+ *       frames, their times and how far each frame's luma is from its
+ *       level;</li>
+ *   <li>the audio track decoded in callback mode: the samples, the rate and
+ *       the tone's frequency;</li>
+ *   <li>the video track decoded to a SurfaceTexture's Surface: each frame
+ *       is drawn with OpenGL ES to a pbuffer and its center pixel read
+ *       back, so the test checks the frames that arrive and their gray;</li>
+ *   <li>the extractor on a MediaDataSource, against the file descriptor;</li>
+ *   <li>createDecoderByType for a type no decoder has;</li>
+ *   <li>the clip on a MediaPlayer (no Surface): duration, video size, the
+ *       time to completion, seekTo after the end and playing from there,
+ *       then looping (no completion while it loops, one after looping is
+ *       turned off); and the clip on a MediaPlayer from a
+ *       MediaDataSource.</li>
+ * </ol>
+ *
+ * Each report is logged at warning level (which sysd keeps), prefixed
+ * "mc: "; crates/andruna-sysd/tests/media_codec_app.rs reads them.
+ */
+public class MainActivity extends Activity {
+    static final String TAG = "MediaCodecApp";
+    static final long TIMEOUT_US = 10000;
+
+    static void report(String s) {
+        Log.w(TAG, "mc: " + s);
+    }
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        new Thread(() -> {
+            try {
+                run();
+                report("done");
+            } catch (Throwable e) {
+                Log.w(TAG, "mc: failed " + e, e);
+            }
+            finish();
+        }, "media-test").start();
+    }
+
+    void run() throws Exception {
+        listCodecs();
+        MediaExtractor ex = open();
+        int video = -1, audio = -1;
+        StringBuilder tracks = new StringBuilder();
+        for (int i = 0; i < ex.getTrackCount(); i++) {
+            String mime = ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+            tracks.append(' ').append(mime);
+            if (mime.startsWith("video/") && video < 0) video = i;
+            if (mime.startsWith("audio/") && audio < 0) audio = i;
+        }
+        report("tracks " + ex.getTrackCount() + tracks);
+        ex.release();
+        decodeVideo(video);
+        decodeAudio(audio);
+        surfaceDecode(video);
+        extractorFromDataSource();
+        unknownType();
+        player(false);
+        player(true);
+    }
+
+    MediaExtractor open() throws IOException {
+        MediaExtractor ex = new MediaExtractor();
+        try (AssetFileDescriptor fd = getAssets().openFd("clip.mp4")) {
+            ex.setDataSource(fd.getFileDescriptor(), fd.getStartOffset(), fd.getLength());
+        }
+        return ex;
+    }
+
+    void listCodecs() {
+        MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+        List<String> types = new ArrayList<>();
+        int encoders = 0;
+        for (MediaCodecInfo info : list.getCodecInfos()) {
+            if (info.isEncoder()) {
+                encoders++;
+                continue;
+            }
+            for (String t : info.getSupportedTypes()) types.add(t);
+        }
+        report("decoders " + types.size() + " encoders " + encoders + " avc "
+                + types.contains("video/avc") + " aac " + types.contains("audio/mp4a-latm"));
+        MediaFormat f = MediaFormat.createVideoFormat("video/avc", 160, 120);
+        report("find avc " + (list.findDecoderForFormat(f) != null));
+    }
+
+    /** Synchronous mode, ByteBuffer output. */
+    void decodeVideo(int track) throws Exception {
+        MediaExtractor ex = open();
+        ex.selectTrack(track);
+        MediaFormat format = ex.getTrackFormat(track);
+        MediaCodec c = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME));
+        c.configure(format, null, null, 0);
+        c.start();
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        boolean inputDone = false;
+        int frames = 0, formatChanges = 0;
+        long first = -1, last = -1;
+        boolean timesOk = true;
+        double worst = 0;
+        int stride = 160, sliceHeight = 120, width = 160, height = 120;
+        long end = SystemClock.uptimeMillis() + 20000;
+        while (SystemClock.uptimeMillis() < end) {
+            if (!inputDone) {
+                int in = c.dequeueInputBuffer(TIMEOUT_US);
+                if (in >= 0) {
+                    ByteBuffer b = c.getInputBuffer(in);
+                    int n = ex.readSampleData(b, 0);
+                    if (n < 0) {
+                        c.queueInputBuffer(in, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                        inputDone = true;
+                    } else {
+                        c.queueInputBuffer(in, 0, n, ex.getSampleTime(), 0);
+                        ex.advance();
+                    }
+                }
+            }
+            int out = c.dequeueOutputBuffer(info, TIMEOUT_US);
+            if (out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                MediaFormat f = c.getOutputFormat();
+                formatChanges++;
+                width = f.getInteger(MediaFormat.KEY_WIDTH);
+                height = f.getInteger(MediaFormat.KEY_HEIGHT);
+                stride = f.containsKey(MediaFormat.KEY_STRIDE) ? f.getInteger(MediaFormat.KEY_STRIDE) : width;
+                sliceHeight = f.containsKey(MediaFormat.KEY_SLICE_HEIGHT)
+                        ? f.getInteger(MediaFormat.KEY_SLICE_HEIGHT) : height;
+                report("video format " + width + "x" + height + " stride " + stride + " slice "
+                        + sliceHeight + " color " + f.getInteger(MediaFormat.KEY_COLOR_FORMAT));
+            } else if (out >= 0) {
+                if (info.size > 0) {
+                    ByteBuffer b = c.getOutputBuffer(out);
+                    long expected = frames * 1000000L / 30;
+                    if (Math.abs(info.presentationTimeUs - expected) > 1000) timesOk = false;
+                    if (first < 0) first = info.presentationTimeUs;
+                    last = info.presentationTimeUs;
+                    int y = b.get(info.offset + (height / 2) * stride + width / 2) & 0xff;
+                    double want = 16.0 + (30 + (frames % 30) * 6) * 219.0 / 255.0;
+                    worst = Math.max(worst, Math.abs(y - want));
+                    frames++;
+                }
+                c.releaseOutputBuffer(out, false);
+                if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
+            }
+        }
+        c.stop();
+        c.release();
+        ex.release();
+        report("video frames " + frames + " first " + first + " last " + last + " times "
+                + (timesOk ? "ok" : "wrong") + " luma error " + Math.round(worst) + " format changes "
+                + formatChanges);
+    }
+
+    /** Callback mode on a handler thread. */
+    void decodeAudio(int track) throws Exception {
+        MediaExtractor ex = open();
+        ex.selectTrack(track);
+        MediaFormat format = ex.getTrackFormat(track);
+        MediaCodec c = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME));
+        HandlerThread ht = new HandlerThread("codec-callbacks");
+        ht.start();
+        CountDownLatch done = new CountDownLatch(1);
+        final int[] rate = {0}, channels = {0};
+        final long[] samples = {0}, crossings = {0}, lastTime = {-1};
+        final short[] prev = {0};
+        final boolean[] timesOk = {true};
+        c.setCallback(new MediaCodec.Callback() {
+            @Override
+            public void onInputBufferAvailable(MediaCodec codec, int index) {
+                if (done.getCount() == 0) return;
+                ByteBuffer b = codec.getInputBuffer(index);
+                int n = ex.readSampleData(b, 0);
+                if (n < 0) {
+                    codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                } else {
+                    codec.queueInputBuffer(index, 0, n, ex.getSampleTime(), 0);
+                    ex.advance();
+                }
+            }
+
+            @Override
+            public void onOutputBufferAvailable(MediaCodec codec, int index, MediaCodec.BufferInfo info) {
+                ByteBuffer b = codec.getOutputBuffer(index);
+                if (info.size > 0 && channels[0] > 0) {
+                    if (info.presentationTimeUs <= lastTime[0]) timesOk[0] = false;
+                    lastTime[0] = info.presentationTimeUs;
+                    b.order(ByteOrder.LITTLE_ENDIAN);
+                    int n = info.size / 2 / channels[0];
+                    for (int i = 0; i < n; i++) {
+                        short s = b.getShort(info.offset + i * 2 * channels[0]);
+                        if (prev[0] < 0 && s >= 0) crossings[0]++;
+                        prev[0] = s;
+                    }
+                    samples[0] += n;
+                }
+                codec.releaseOutputBuffer(index, false);
+                if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) done.countDown();
+            }
+
+            @Override
+            public void onError(MediaCodec codec, MediaCodec.CodecException e) {
+                report("audio error " + e);
+                done.countDown();
+            }
+
+            @Override
+            public void onOutputFormatChanged(MediaCodec codec, MediaFormat f) {
+                rate[0] = f.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+                channels[0] = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+            }
+        }, new Handler(ht.getLooper()));
+        c.configure(format, null, null, 0);
+        c.start();
+        boolean finished = done.await(20, TimeUnit.SECONDS);
+        // Stopped on the callbacks' thread, so no callback runs meanwhile.
+        CountDownLatch released = new CountDownLatch(1);
+        new Handler(ht.getLooper()).post(() -> {
+            c.stop();
+            c.release();
+            released.countDown();
+        });
+        released.await(10, TimeUnit.SECONDS);
+        ht.quitSafely();
+        ex.release();
+        long hz = rate[0] > 0 && samples[0] > 0 ? crossings[0] * rate[0] / samples[0] : 0;
+        report("audio " + (finished ? "ended" : "timed out") + " rate " + rate[0] + " channels "
+                + channels[0] + " samples " + samples[0] + " hz " + hz + " times "
+                + (timesOk[0] ? "ok" : "wrong"));
+    }
+
+    void unknownType() {
+        try {
+            MediaCodec c = MediaCodec.createDecoderByType("video/x-andruna-none");
+            c.release();
+            report("unknown type created");
+        } catch (IllegalArgumentException e) {
+            report("unknown type IllegalArgumentException");
+        } catch (IOException e) {
+            report("unknown type IOException");
+        }
+    }
+
+    void player(boolean fromDataSource) throws Exception {
+        String tag = fromDataSource ? "ds player" : "player";
+        HandlerThread ht = new HandlerThread("player-events");
+        ht.start();
+        CountDownLatch prepared = new CountDownLatch(1);
+        Semaphore completions = new Semaphore(0), seeks = new Semaphore(0);
+        final int[] size = {-1, -1};
+        final String[] error = {null};
+        MediaPlayer[] holder = new MediaPlayer[1];
+        byte[] bytes = fromDataSource ? clipBytes() : null;
+        new Handler(ht.getLooper()).post(() -> {
+            MediaPlayer p = new MediaPlayer();
+            holder[0] = p;
+            p.setOnPreparedListener(mp -> prepared.countDown());
+            p.setOnCompletionListener(mp -> completions.release());
+            p.setOnSeekCompleteListener(mp -> seeks.release());
+            p.setOnVideoSizeChangedListener((mp, w, h) -> {
+                size[0] = w;
+                size[1] = h;
+            });
+            p.setOnErrorListener((mp, what, extra) -> {
+                error[0] = what + "/" + extra;
+                prepared.countDown();
+                completions.release();
+                return true;
+            });
+            try {
+                if (fromDataSource) {
+                    p.setDataSource(new BytesSource(bytes));
+                } else {
+                    try (AssetFileDescriptor fd = getAssets().openFd("clip.mp4")) {
+                        p.setDataSource(fd.getFileDescriptor(), fd.getStartOffset(), fd.getLength());
+                    }
+                }
+                p.prepareAsync();
+            } catch (IOException e) {
+                error[0] = e.toString();
+                prepared.countDown();
+            }
+        });
+        prepared.await(20, TimeUnit.SECONDS);
+        MediaPlayer p = holder[0];
+        if (error[0] != null) {
+            report(tag + " error " + error[0]);
+            p.release();
+            ht.quitSafely();
+            return;
+        }
+        report(tag + " duration " + p.getDuration() + " size " + size[0] + "x" + size[1]);
+        long t0 = SystemClock.uptimeMillis();
+        p.start();
+        Thread.sleep(300);
+        int mid = p.getCurrentPosition();
+        boolean done = completions.tryAcquire(20, TimeUnit.SECONDS);
+        long ms = SystemClock.uptimeMillis() - t0;
+        report(tag + " " + (done && error[0] == null ? "completed" : "not completed " + error[0])
+                + " after " + ms + " position at 300 ms " + mid + " end " + p.getCurrentPosition());
+        if (!fromDataSource && done) {
+            // seekTo after the end, then play from there: exactly (SEEK_CLOSEST),
+            // and to the sync sample before (seekTo(int); the clip's only one
+            // is its first frame).
+            for (int mode : new int[] {MediaPlayer.SEEK_CLOSEST, MediaPlayer.SEEK_PREVIOUS_SYNC}) {
+                p.seekTo(500, mode);
+                boolean seeked = seeks.tryAcquire(5, TimeUnit.SECONDS);
+                int at = p.getCurrentPosition();
+                t0 = SystemClock.uptimeMillis();
+                p.start();
+                Thread.sleep(200);
+                int playing = p.getCurrentPosition();
+                boolean done2 = completions.tryAcquire(20, TimeUnit.SECONDS);
+                report("player seek " + (mode == MediaPlayer.SEEK_CLOSEST ? "closest " : "sync ")
+                        + (seeked ? "completed" : "missing") + " position " + at + " at 200 ms "
+                        + playing + (done2 ? " then completed after " + (SystemClock.uptimeMillis() - t0)
+                                           : " then not completed"));
+            }
+            // Looping: no completion while it loops.
+            p.setLooping(true);
+            p.start();
+            boolean ended = completions.tryAcquire(2500, TimeUnit.MILLISECONDS);
+            boolean playing = p.isPlaying();
+            int pos = p.getCurrentPosition();
+            p.setLooping(false);
+            boolean done3 = completions.tryAcquire(5, TimeUnit.SECONDS);
+            report("player looping " + (ended ? "completed" : "kept playing") + " playing " + playing
+                    + " position " + pos + " then " + (done3 ? "completed" : "not completed"));
+        }
+        p.release();
+        ht.quitSafely();
+    }
+
+    byte[] clipBytes() throws IOException {
+        try (InputStream in = getAssets().open("clip.mp4")) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] b = new byte[16384];
+            int n;
+            while ((n = in.read(b)) > 0) out.write(b, 0, n);
+            return out.toByteArray();
+        }
+    }
+
+    /** The clip from memory, as an app's own source. */
+    static class BytesSource extends MediaDataSource {
+        final byte[] data;
+
+        BytesSource(byte[] data) {
+            this.data = data;
+        }
+
+        @Override
+        public int readAt(long position, byte[] buffer, int offset, int size) {
+            if (position >= data.length) return -1;
+            int n = (int) Math.min(size, data.length - position);
+            System.arraycopy(data, (int) position, buffer, offset, n);
+            return n;
+        }
+
+        @Override
+        public long getSize() {
+            return data.length;
+        }
+
+        @Override
+        public void close() {}
+    }
+
+    /** Samples per track: {video, audio}. */
+    static int[] countSamples(MediaExtractor ex) {
+        int[] counts = new int[2];
+        for (int i = 0; i < ex.getTrackCount(); i++) ex.selectTrack(i);
+        ByteBuffer b = ByteBuffer.allocate(1 << 20);
+        while (ex.getSampleTrackIndex() >= 0) {
+            String mime = ex.getTrackFormat(ex.getSampleTrackIndex()).getString(MediaFormat.KEY_MIME);
+            if (ex.readSampleData(b, 0) >= 0) counts[mime.startsWith("video/") ? 0 : 1]++;
+            ex.advance();
+        }
+        return counts;
+    }
+
+    void extractorFromDataSource() throws Exception {
+        MediaExtractor ds = new MediaExtractor();
+        ds.setDataSource(new BytesSource(clipBytes()));
+        int[] a = countSamples(ds);
+        ds.release();
+        MediaExtractor fd = open();
+        int[] b = countSamples(fd);
+        fd.release();
+        report("ds extractor video " + a[0] + " audio " + a[1] + " fd video " + b[0] + " audio " + b[1]);
+    }
+
+    static int shader(int type, String src) {
+        int s = GLES20.glCreateShader(type);
+        GLES20.glShaderSource(s, src);
+        GLES20.glCompileShader(s);
+        return s;
+    }
+
+    /** Video to a SurfaceTexture's Surface, read back with OpenGL ES. */
+    void surfaceDecode(int track) throws Exception {
+        EGLDisplay d = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+        int[] v = new int[2];
+        EGL14.eglInitialize(d, v, 0, v, 1);
+        int[] attrs = {EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_ALPHA_SIZE, 8, EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT, EGL14.EGL_NONE};
+        EGLConfig[] cfg = new EGLConfig[1];
+        int[] n = new int[1];
+        if (!EGL14.eglChooseConfig(d, attrs, 0, cfg, 0, 1, n, 0) || n[0] == 0) {
+            report("surface failed no EGL config");
+            return;
+        }
+        EGLContext ctx = EGL14.eglCreateContext(d, cfg[0], EGL14.EGL_NO_CONTEXT,
+                new int[] {EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE}, 0);
+        EGLSurface pb = EGL14.eglCreatePbufferSurface(d, cfg[0],
+                new int[] {EGL14.EGL_WIDTH, 160, EGL14.EGL_HEIGHT, 120, EGL14.EGL_NONE}, 0);
+        if (!EGL14.eglMakeCurrent(d, pb, pb, ctx)) {
+            report("surface failed eglMakeCurrent 0x" + Integer.toHexString(EGL14.eglGetError()));
+            return;
+        }
+        int[] tex = new int[1];
+        GLES20.glGenTextures(1, tex, 0);
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, tex[0]);
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER,
+                GLES20.GL_NEAREST);
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER,
+                GLES20.GL_NEAREST);
+        int prog = GLES20.glCreateProgram();
+        GLES20.glAttachShader(prog, shader(GLES20.GL_VERTEX_SHADER,
+                "attribute vec2 p; varying vec2 t;"
+                + " void main() { t = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }"));
+        GLES20.glAttachShader(prog, shader(GLES20.GL_FRAGMENT_SHADER,
+                "#extension GL_OES_EGL_image_external : require\n"
+                + "precision mediump float; varying vec2 t; uniform samplerExternalOES s;"
+                + " void main() { gl_FragColor = texture2D(s, t); }"));
+        GLES20.glLinkProgram(prog);
+        GLES20.glUseProgram(prog);
+        ByteBuffer quad = ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder());
+        quad.asFloatBuffer().put(new float[] {-1, -1, 1, -1, -1, 1, 1, 1});
+        int loc = GLES20.glGetAttribLocation(prog, "p");
+        GLES20.glEnableVertexAttribArray(loc);
+        GLES20.glVertexAttribPointer(loc, 2, GLES20.GL_FLOAT, false, 0, quad);
+
+        HandlerThread ht = new HandlerThread("frames");
+        ht.start();
+        Semaphore available = new Semaphore(0);
+        SurfaceTexture st = new SurfaceTexture(tex[0]);
+        st.setDefaultBufferSize(160, 120);
+        st.setOnFrameAvailableListener(t -> available.release(), new Handler(ht.getLooper()));
+        Surface surface = new Surface(st);
+
+        MediaExtractor ex = open();
+        ex.selectTrack(track);
+        MediaFormat format = ex.getTrackFormat(track);
+        MediaCodec c = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME));
+        c.configure(format, surface, null, 0);
+        c.start();
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        boolean inputDone = false, nullBuffers = true;
+        int spread = 0;
+        int frames = 0, shown = 0;
+        double worst = 0;
+        ByteBuffer px = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder());
+        long end = SystemClock.uptimeMillis() + 20000;
+        while (SystemClock.uptimeMillis() < end) {
+            if (!inputDone) {
+                int in = c.dequeueInputBuffer(TIMEOUT_US);
+                if (in >= 0) {
+                    int k = ex.readSampleData(c.getInputBuffer(in), 0);
+                    if (k < 0) {
+                        c.queueInputBuffer(in, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                        inputDone = true;
+                    } else {
+                        c.queueInputBuffer(in, 0, k, ex.getSampleTime(), 0);
+                        ex.advance();
+                    }
+                }
+            }
+            int out = c.dequeueOutputBuffer(info, TIMEOUT_US);
+            if (out < 0) continue;
+            if (c.getOutputBuffer(out) != null) nullBuffers = false;
+            boolean render = info.size > 0;
+            c.releaseOutputBuffer(out, render);
+            if (render) {
+                if (available.tryAcquire(2, TimeUnit.SECONDS)) {
+                    st.updateTexImage();
+                    GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+                    px.clear();
+                    GLES20.glReadPixels(80, 60, 1, 1, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, px);
+                    int r = px.get(0) & 0xff, g = px.get(1) & 0xff, b = px.get(2) & 0xff;
+                    int want = 30 + (frames % 30) * 6;
+                    worst = Math.max(worst, Math.max(Math.abs(r - want),
+                            Math.max(Math.abs(g - want), Math.abs(b - want))));
+                    spread = Math.max(spread, Math.max(r, Math.max(g, b)) - Math.min(r, Math.min(g, b)));
+                    shown++;
+                }
+                frames++;
+            }
+            if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
+        }
+        c.stop();
+        c.release();
+        ex.release();
+        surface.release();
+        st.release();
+        ht.quitSafely();
+        EGL14.eglMakeCurrent(d, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+        EGL14.eglDestroySurface(d, pb);
+        EGL14.eglDestroyContext(d, ctx);
+        report("surface frames " + frames + " shown " + shown + " color error " + Math.round(worst)
+                + " channel spread " + spread + " buffers " + (nullBuffers ? "null" : "present"));
+    }
+}
