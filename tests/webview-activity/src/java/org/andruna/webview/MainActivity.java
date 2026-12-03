@@ -412,7 +412,9 @@ public class MainActivity extends Activity {
         d.setOnDismissListener(x -> {
             report("dialog dismissed");
             // The app's own origin, served through shouldInterceptRequest.
-            mWeb.loadUrl(LOCAL);
+            // Later, so the test sees the first page again after the dialog
+            // before the interception pages replace it.
+            mWeb.postDelayed(() -> mWeb.loadUrl(LOCAL), 3000);
         });
         d.show();
     }
