@@ -92,6 +92,7 @@ INTERFACES = [
     "android.media.IMediaRouterService",
     "android.app.usage.IUsageStatsManager",
     "com.android.internal.telephony.ITelephony",
+    "com.android.internal.telephony.ITelephonyRegistry",
 ]
 # The phase 1 outputs (d8 and the boot jars); ANDRUNA_S1_OUT points to
 # another checkout's out/s1.

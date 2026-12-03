@@ -24,11 +24,22 @@ import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.os.storage.StorageManager;
 import android.print.PrintManager;
+import android.telephony.CarrierConfigManager;
+import android.telephony.PhoneStateListener;
+import android.telephony.PreciseDataConnectionState;
+import android.telephony.ServiceState;
+import android.telephony.SignalStrength;
+import android.telephony.SubscriptionManager;
+import android.telephony.TelephonyCallback;
+import android.telephony.TelephonyDisplayInfo;
 import android.telephony.TelephonyManager;
+import android.telephony.ims.ImsManager;
 import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.CaptioningManager;
+
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Asks for every system service that apps ask for by name (the services
@@ -176,7 +187,141 @@ public class MainActivity extends Activity {
             return "stats=" + m.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 86_400_000L, now).size()
                     + " inactive=" + m.isAppInactive(getPackageName());
         });
+        telephonyListeners();
         report("done");
         finish();
+    }
+
+    /** Counts the calls of every telephony state listener. */
+    static final class StateCallback extends TelephonyCallback implements
+            TelephonyCallback.ServiceStateListener, TelephonyCallback.SignalStrengthsListener,
+            TelephonyCallback.DataConnectionStateListener, TelephonyCallback.DisplayInfoListener,
+            TelephonyCallback.CallStateListener {
+        final AtomicInteger calls = new AtomicInteger();
+        final StringBuffer seen = new StringBuffer();
+
+        void saw(String what) {
+            calls.incrementAndGet();
+            seen.append(' ').append(what);
+        }
+
+        @Override
+        public void onServiceStateChanged(ServiceState s) {
+            saw("service=" + s.getState());
+        }
+
+        @Override
+        public void onSignalStrengthsChanged(SignalStrength s) {
+            saw("signal=" + s.getLevel());
+        }
+
+        @Override
+        public void onDataConnectionStateChanged(int state, int networkType) {
+            saw("data=" + state);
+        }
+
+        @Override
+        public void onDisplayInfoChanged(TelephonyDisplayInfo info) {
+            saw("display=" + info.getNetworkType());
+        }
+
+        @Override
+        public void onCallStateChanged(int state) {
+            saw("call=" + state);
+        }
+    }
+
+    static final class PreciseCallback extends TelephonyCallback implements
+            TelephonyCallback.PreciseDataConnectionStateListener {
+        @Override
+        public void onPreciseDataConnectionStateChanged(PreciseDataConnectionState s) {
+        }
+    }
+
+    /**
+     * The telephony listeners apps register at startup (media libraries'
+     * network type observers, subscription and carrier configuration
+     * listeners): each is accepted, and on a device without telephony
+     * none is called, not even with an initial state.
+     */
+    void telephonyListeners() {
+        TelephonyManager tm = getSystemService(TelephonyManager.class);
+        try {
+            StateCallback cb = new StateCallback();
+            tm.registerTelephonyCallback(Runnable::run, cb);
+            AtomicInteger legacy = new AtomicInteger();
+            PhoneStateListener l = new PhoneStateListener(Runnable::run) {
+                @Override
+                public void onServiceStateChanged(ServiceState s) {
+                    legacy.incrementAndGet();
+                }
+
+                @Override
+                public void onDataConnectionStateChanged(int state) {
+                    legacy.incrementAndGet();
+                }
+            };
+            tm.listen(l, PhoneStateListener.LISTEN_SERVICE_STATE
+                    | PhoneStateListener.LISTEN_DATA_CONNECTION_STATE);
+            Thread.sleep(1500);
+            tm.unregisterTelephonyCallback(cb);
+            tm.listen(l, PhoneStateListener.LISTEN_NONE);
+            report("telephony_callback registered=true calls=" + cb.calls.get() + cb.seen
+                    + " legacy=" + legacy.get());
+        } catch (Throwable t) {
+            report("telephony_callback threw " + t.getClass().getName() + ": " + t.getMessage());
+        }
+        try {
+            tm.registerTelephonyCallback(Runnable::run, new PreciseCallback());
+            report("telephony_precise accepted");
+        } catch (Throwable t) {
+            report("telephony_precise threw " + t.getClass().getName());
+        }
+        try {
+            SubscriptionManager sm = getSystemService(SubscriptionManager.class);
+            AtomicInteger changed = new AtomicInteger();
+            SubscriptionManager.OnSubscriptionsChangedListener sl =
+                    new SubscriptionManager.OnSubscriptionsChangedListener() {
+                        @Override
+                        public void onSubscriptionsChanged() {
+                            changed.incrementAndGet();
+                        }
+                    };
+            sm.addOnSubscriptionsChangedListener(Runnable::run, sl);
+            java.util.List<?> active = sm.getActiveSubscriptionInfoList();
+            int count = sm.getActiveSubscriptionInfoCount();
+            Thread.sleep(500);
+            sm.removeOnSubscriptionsChangedListener(sl);
+            report("isub active=" + (active == null ? "null" : active.size()) + " count="
+                    + count + " default_data=" + SubscriptionManager.getDefaultDataSubscriptionId()
+                    + " changed=" + changed.get());
+        } catch (Throwable t) {
+            report("isub threw " + t.getClass().getName() + ": " + t.getMessage());
+        }
+        try {
+            CarrierConfigManager cc = getSystemService(CarrierConfigManager.class);
+            if (cc == null) {
+                // Android builds it only with FEATURE_TELEPHONY_SUBSCRIPTION.
+                report("carrier_config null");
+            } else {
+                AtomicInteger changed = new AtomicInteger();
+                CarrierConfigManager.CarrierConfigChangeListener cl =
+                        (slot, sub, carrier, specific) -> changed.incrementAndGet();
+                cc.registerCarrierConfigChangeListener(Runnable::run, cl);
+                android.os.PersistableBundle config = cc.getConfig();
+                Thread.sleep(500);
+                cc.unregisterCarrierConfigChangeListener(cl);
+                report("carrier_config config=" + (config == null ? "null" : "set")
+                        + " changed=" + changed.get());
+            }
+        } catch (Throwable t) {
+            report("carrier_config threw " + t.getClass().getName() + ": " + t.getMessage());
+        }
+        try {
+            ImsManager im = getSystemService(ImsManager.class);
+            report("telephony_ims " + (im == null ? "null" : "set"));
+        } catch (Throwable t) {
+            report("telephony_ims threw " + t.getClass().getName() + ": " + t.getMessage());
+        }
     }
 }
