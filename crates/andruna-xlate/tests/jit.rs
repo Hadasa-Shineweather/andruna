@@ -159,3 +159,147 @@ fn guest_functions_passed_to_the_host_become_entry_stubs() {
         "the host got the stub"
     );
 }
+
+// ---- AT_HWCAP: every reported feature runs ----------------------------
+
+/// Runs one instruction (then `ret`) with x0/x1 and v0..v2 set, returning
+/// x0 and v0.
+fn run1(insn: u32, x: [u64; 2], v: [[u64; 2]; 3]) -> (u64, [u64; 2]) {
+    let f = guest(&[insn, RET]);
+    let mut xs = [0u64; 8];
+    xs[..2].copy_from_slice(&x);
+    let mut vs = [[0u64; 2]; 8];
+    vs[..3].copy_from_slice(&v);
+    let r = andruna_xlate::call(f, &xs, &vs);
+    (r.x0, r.v0)
+}
+
+/// Carry-less 64 x 64 -> 128 multiplication (PMULL's 1Q form).
+fn clmul(a: u64, b: u64) -> u128 {
+    (0..64)
+        .filter(|i| b >> i & 1 == 1)
+        .fold(0u128, |acc, i| acc ^ (u128::from(a) << i))
+}
+
+/// The CRC32 instructions' update: bit-reflected, no inversion, over the
+/// eight bytes of `data`, least significant first.
+fn crc_update(mut crc: u32, data: u64, poly: u32) -> u32 {
+    for byte in data.to_le_bytes() {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ poly
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    crc
+}
+
+/// SHA256SU0 Vd.4S, Vn.4S as the Arm ARM defines it.
+fn sha256su0(d: [u32; 4], n: [u32; 4]) -> [u32; 4] {
+    // T = Vn<31:0> : Vd<127:32>, as 32-bit elements from the bottom.
+    let t = [d[1], d[2], d[3], n[0]];
+    let mut r = [0u32; 4];
+    for e in 0..4 {
+        let x = t[e];
+        r[e] = (x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3)).wrapping_add(d[e]);
+    }
+    r
+}
+
+fn lanes32(v: [u64; 2]) -> [u32; 4] {
+    [
+        v[0] as u32,
+        (v[0] >> 32) as u32,
+        v[1] as u32,
+        (v[1] >> 32) as u32,
+    ]
+}
+
+fn from_lanes32(l: [u32; 4]) -> [u64; 2] {
+    [
+        u64::from(l[0]) | u64::from(l[1]) << 32,
+        u64::from(l[2]) | u64::from(l[3]) << 32,
+    ]
+}
+
+/// For each `AT_HWCAP` bit the translator reports, an instruction of that
+/// feature runs through the JIT with the result the architecture defines
+/// (encodings checked with clang's assembler). A bit reported without a
+/// case here fails the test, so the guest is never told of a feature the
+/// JIT cannot run (Waze's outline atomics took the LSE path while ATOMICS
+/// was reported and ended on SIGILL at LDADD).
+#[test]
+fn every_reported_hwcap_feature_runs() {
+    use andruna_xlate::*;
+    let mut tested = 0u64;
+
+    // FP: fadd d0, d0, d1.
+    let (_, v) = run1(
+        0x1e612800,
+        [0; 2],
+        [[1.5f64.to_bits(), 0], [2.25f64.to_bits(), 0], [0; 2]],
+    );
+    assert_eq!(f64::from_bits(v[0]), 3.75);
+    tested |= HWCAP_FP;
+
+    // ASIMD: add v0.2d, v0.2d, v1.2d.
+    let (_, v) = run1(0x4ee18400, [0; 2], [[1, u64::MAX], [2, 3], [0; 2]]);
+    assert_eq!(v, [3, 2]);
+    tested |= HWCAP_ASIMD;
+
+    // AES: aese v0.16b, v1.16b = SubBytes(ShiftRows(v0 ^ v1)); a uniform
+    // state is unchanged by ShiftRows, and S(0x00 ^ 0x01) = 0x7c.
+    let (_, v) = run1(
+        0x4e284820,
+        [0; 2],
+        [[0; 2], [0x0101_0101_0101_0101; 2], [0; 2]],
+    );
+    assert_eq!(v, [0x7c7c_7c7c_7c7c_7c7c; 2]);
+    tested |= HWCAP_AES;
+
+    // PMULL: pmull v0.1q, v0.1d, v1.1d (the 64-bit form the bit names).
+    let (a, b) = (0x8000_0000_0000_0003u64, 0x0000_0001_0000_0005u64);
+    let (_, v) = run1(0x0ee1e000, [0; 2], [[a, 0], [b, 0], [0; 2]]);
+    let want = clmul(a, b);
+    assert_eq!(v, [want as u64, (want >> 64) as u64]);
+    tested |= HWCAP_PMULL;
+
+    // SHA1: sha1h s0, s1 = ROL(s1, 30).
+    let (_, v) = run1(0x5e280820, [0; 2], [[0; 2], [0x1234_5679, 0], [0; 2]]);
+    assert_eq!(v, [u64::from(0x1234_5679u32.rotate_left(30)), 0]);
+    tested |= HWCAP_SHA1;
+
+    // SHA2: sha256su0 v0.4s, v1.4s.
+    let d = [0x0123_4567, 0x89ab_cdef, 0xdead_beef, 0x0bad_f00d];
+    let n = [0xcafe_babe, 0x1357_9bdf, 0x2468_ace0, 0xfeed_face];
+    let (_, v) = run1(
+        0x5e282820,
+        [0; 2],
+        [from_lanes32(d), from_lanes32(n), [0; 2]],
+    );
+    assert_eq!(lanes32(v), sha256su0(d, n));
+    tested |= HWCAP_SHA2;
+
+    // CRC32: crc32x w0, w0, x1 and crc32cx w0, w0, x1.
+    let (crc, data) = (0xffff_ffffu32, 0x0123_4567_89ab_cdefu64);
+    let (x, _) = run1(0x9ac14c00, [u64::from(crc), data], [[0; 2]; 3]);
+    assert_eq!(x, u64::from(crc_update(crc, data, 0xedb8_8320)));
+    let (x, _) = run1(0x9ac15c00, [u64::from(crc), data], [[0; 2]; 3]);
+    assert_eq!(x, u64::from(crc_update(crc, data, 0x82f6_3b78)));
+    tested |= HWCAP_CRC32;
+
+    assert_eq!(
+        HWCAP,
+        tested,
+        "reported AT_HWCAP bits without an instruction test: {:#x}",
+        HWCAP & !tested
+    );
+    assert_eq!(HWCAP2, 0, "AT_HWCAP2 bits need instruction tests too");
+    // Not implemented by the JIT, so never reported.
+    for bit in [HWCAP_ATOMICS, HWCAP_ASIMDRDM, HWCAP_CPUID] {
+        assert_eq!(HWCAP & bit, 0, "{bit:#x}");
+    }
+}

@@ -58,6 +58,28 @@ pub const ATTACH_TIMEOUT: Duration = Duration::from_secs(20);
 /// Output lines logged per process; the rest is counted only.
 const MAX_LOGGED_LINES: usize = 2000;
 
+/// The lines logged per process: [`MAX_LOGGED_LINES`], or for a
+/// diagnostic run (a guest system call trace with `ANDRUNA_STRACE`) the
+/// number in sysd's own `ANDRUNA_APP_LOG_LINES`.
+fn max_logged_lines() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| logged_lines_limit(std::env::var("ANDRUNA_APP_LOG_LINES").ok().as_deref()))
+}
+
+fn logged_lines_limit(v: Option<&str>) -> usize {
+    v.and_then(|v| v.trim().parse().ok())
+        .unwrap_or(MAX_LOGGED_LINES)
+}
+
+#[cfg(test)]
+#[test]
+fn the_logged_lines_limit_is_raised_only_on_request() {
+    assert_eq!(logged_lines_limit(None), MAX_LOGGED_LINES);
+    assert_eq!(logged_lines_limit(Some("")), MAX_LOGGED_LINES);
+    assert_eq!(logged_lines_limit(Some("lots")), MAX_LOGGED_LINES);
+    assert_eq!(logged_lines_limit(Some("200000")), 200_000);
+}
+
 /// Receives a host's missing-function reports (package, entries).
 pub type MissingSink = Arc<dyn Fn(&str, &[(String, u64)]) + Send + Sync>;
 
@@ -790,7 +812,7 @@ fn spawn_output(
                 let bulk = text.starts_with("@andruna views ");
                 if bulk {
                     // Not logged.
-                } else if logged < MAX_LOGGED_LINES {
+                } else if logged < max_logged_lines() {
                     logged += 1;
                     info!(
                         "app_output",

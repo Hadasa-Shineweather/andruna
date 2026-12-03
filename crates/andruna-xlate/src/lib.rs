@@ -69,18 +69,35 @@ pub enum Disposition {
     NotMine,
 }
 
-/// The guest CPU's `AT_HWCAP` (FP, ASIMD, AES, PMULL, SHA1, SHA2, CRC32,
-/// ATOMICS, ASIMDRDM: what the JIT implements) and `AT_HWCAP2`.
-pub const HWCAP: u64 = (1 << 0)
-    | (1 << 1)
-    | (1 << 3)
-    | (1 << 4)
-    | (1 << 5)
-    | (1 << 6)
-    | (1 << 7)
-    | (1 << 8)
-    | (1 << 12);
+/// The guest CPU's `AT_HWCAP`: only what the JIT runs (FP, ASIMD, AES,
+/// PMULL, SHA1, SHA2, CRC32; `tests/jit.rs` runs an instruction of each).
+///
+/// Not reported, because the pinned dynarmic's A64 decoder has no
+/// implementation, or only part of one (an instruction it lacks ends the
+/// process with SIGILL): ATOMICS (bit 8, the ARMv8.1 LSE instructions
+/// LDADD, CAS, SWP and the rest; compiler-rt's outline atomics then take
+/// their LDXR/STXR path), ASIMDRDM (bit 12, SQRDMLAH/SQRDMLSH), FPHP and
+/// ASIMDHP (half precision), ASIMDDP (part of SDOT/UDOT), JSCVT, LRCPC,
+/// FHM, SVE, and CPUID (bit 11: `mrs` of an ID register is not emulated
+/// and raises SIGILL, as on Linux without that bit). SHA3, SHA512, SM3 and
+/// SM4 are decoded but not reported until a test runs them.
+pub const HWCAP: u64 =
+    HWCAP_FP | HWCAP_ASIMD | HWCAP_AES | HWCAP_PMULL | HWCAP_SHA1 | HWCAP_SHA2 | HWCAP_CRC32;
+/// `AT_HWCAP2`: none of its features (DCPODP, SVE2, FRINT, BTI, ...) is
+/// reported.
 pub const HWCAP2: u64 = 0;
+
+/// The `AT_HWCAP` bits of Linux's arm64 `asm/hwcap.h`.
+pub const HWCAP_FP: u64 = 1 << 0;
+pub const HWCAP_ASIMD: u64 = 1 << 1;
+pub const HWCAP_AES: u64 = 1 << 3;
+pub const HWCAP_PMULL: u64 = 1 << 4;
+pub const HWCAP_SHA1: u64 = 1 << 5;
+pub const HWCAP_SHA2: u64 = 1 << 6;
+pub const HWCAP_CRC32: u64 = 1 << 7;
+pub const HWCAP_ATOMICS: u64 = 1 << 8;
+pub const HWCAP_CPUID: u64 = 1 << 11;
+pub const HWCAP_ASIMDRDM: u64 = 1 << 12;
 
 /// True when this build can run arm64 code (and `ANDRUNA_XLATE` is not
 /// `0`).
@@ -275,6 +292,17 @@ pub fn install_handler() {
             assert!(!h.is_null());
         });
     }
+}
+
+/// Diagnostics at process exit (the loader calls it with `ANDRUNA_TRACE`):
+/// when translated arm64 code on this thread made the exit, prints the
+/// code and the guest's return address and frames, as library and
+/// offset.
+pub fn report_exit(code: i32) {
+    #[cfg(xlate_jit)]
+    signal::report_exit(code);
+    #[cfg(not(xlate_jit))]
+    let _ = code;
 }
 
 /// Saves the translation cache's records (at process exit).
