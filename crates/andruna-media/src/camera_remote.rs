@@ -241,8 +241,11 @@ struct Latest {
     height: u32,
     time_ns: i64,
     sequence: u64,
-    /// The sequence and bytes of a frame being assembled.
+    /// The sequence and bytes of a frame being assembled into `next`.
     assembling: Option<(u32, usize)>,
+    /// The frame being assembled; swapped with `data` when complete, so a
+    /// reader never copies a frame half overwritten by the next.
+    next: Vec<u8>,
 }
 
 struct StreamState {
@@ -353,15 +356,16 @@ impl Client {
                     let l = &mut st.latest;
                     if offset == 0 {
                         l.assembling = Some((seq, 0));
-                        if l.data.len() != total {
-                            l.data.resize(total, 0);
+                        if l.next.len() != total {
+                            l.next.resize(total, 0);
                         }
                     }
                     match l.assembling {
                         Some((sq, got)) if sq == seq && got == offset => {
-                            l.data[offset..offset + bytes.len()].copy_from_slice(bytes);
+                            l.next[offset..offset + bytes.len()].copy_from_slice(bytes);
                             let got = offset + bytes.len();
                             if got == total {
+                                std::mem::swap(&mut l.data, &mut l.next);
                                 l.assembling = None;
                                 l.width = w;
                                 l.height = h;
@@ -726,7 +730,22 @@ pub fn serve(mut control: File, data: File, allow: impl Fn() -> bool, opener: &d
             }
             OPEN => {
                 let d = devices.get_or_insert_with(|| opener.devices());
-                match open_served(id, body, &allow, opener, d, &writer, &streams) {
+                let t0 = Instant::now();
+                let r = open_served(id, body, &allow, opener, d, &writer, &streams);
+                match &r {
+                    Ok((_, m)) => crate::log(
+                        true,
+                        format_args!(
+                            "camera {id} opened at {}x{} {} fps in {} ms",
+                            m.width,
+                            m.height,
+                            m.max_fps,
+                            t0.elapsed().as_millis()
+                        ),
+                    ),
+                    Err(e) => crate::log(true, format_args!("camera {id} not opened: {e}")),
+                }
+                match r {
                     Ok((s, mode)) => {
                         streams.insert(id, s);
                         put(&mut reply, 0);
@@ -751,7 +770,7 @@ pub fn serve(mut control: File, data: File, allow: impl Fn() -> bool, opener: &d
             CLOSE => match streams.remove(&id) {
                 Some(s) => {
                     crate::log(
-                        false,
+                        true,
                         format_args!(
                             "camera {id} ({}x{}) closed after {} frames",
                             s.mode.width,
@@ -759,7 +778,12 @@ pub fn serve(mut control: File, data: File, allow: impl Fn() -> bool, opener: &d
                             s.sent.load(Ordering::SeqCst)
                         ),
                     );
-                    drop(s);
+                    // Closing a device can take seconds (Media Foundation
+                    // shuts the source down); the app and its next open do
+                    // not wait for it.
+                    let _ = std::thread::Builder::new()
+                        .name("camera-close".into())
+                        .spawn(move || drop(s));
                     0
                 }
                 None => errno::EINVAL,

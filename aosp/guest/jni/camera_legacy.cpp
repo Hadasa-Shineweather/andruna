@@ -584,11 +584,18 @@ void takePicture(JNIEnv* env, jobject thiz, jint msgType) {
         JNIEnv* env = threadEnv();
         std::vector<uint8_t> frame(static_cast<size_t>(c->open.width) * c->open.height * 3 / 2);
         struct andruna_camera_frame info = {};
-        int64_t n = -1;
-        // A few frames first: the exposure settles after the start.
-        for (int i = 0; i < 4; i++) {
-            n = andruna_camera_frame(c->handle, frame.data(), frame.size(), 3000000000LL, &info);
-            if (n < 0) break;
+        // The first frame may take seconds (a camera starting in low
+        // light); a few more let the exposure settle, but only those that
+        // come quickly, so a slow camera still takes the picture.
+        int64_t n = andruna_camera_frame(c->handle, frame.data(), frame.size(), 20000000000LL,
+                                         &info);
+        for (int i = 0; n >= 0 && i < 3; i++) {
+            struct andruna_camera_frame next = {};
+            if (andruna_camera_frame(c->handle, frame.data(), frame.size(), 500000000LL, &next) <
+                0) {
+                break;
+            }
+            info = next;
         }
         andruna_camera_stop(c->handle);
         if (n < 0 || env == nullptr) {

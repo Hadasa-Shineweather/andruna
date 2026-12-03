@@ -24,11 +24,10 @@ use windows::Win32::Media::MediaFoundation::{
     MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
     MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
     MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING,
-    MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
-    MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR, MF_VERSION, MFCreateAttributes,
-    MFCreateDeviceSource, MFCreateMediaType, MFCreateSourceReaderFromMediaSource,
-    MFEnumDeviceSources, MFMediaType_Video, MFSTARTUP_LITE, MFShutdown, MFStartup,
-    MFVideoFormat_NV12, MFVideoFormat_YUY2,
+    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR,
+    MF_VERSION, MFCreateAttributes, MFCreateDeviceSource, MFCreateMediaType,
+    MFCreateSourceReaderFromMediaSource, MFEnumDeviceSources, MFMediaType_Video, MFSTARTUP_LITE,
+    MFShutdown, MFStartup, MFVideoFormat_NV12, MFVideoFormat_YUY2,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::core::{GUID, HSTRING, Interface, PWSTR};
@@ -519,13 +518,8 @@ fn open_reader(link: &str, want: Mode) -> Result<(IMFMediaSource, IMFSourceReade
         let mut ra: Option<IMFAttributes> = None;
         MFCreateAttributes(&mut ra, 1).map_err(fail)?;
         let ra = ra.ok_or(errno::ENOMEM)?;
-        if std::env::var_os("ANDRUNA_CAMERA_NO_ADVANCED").is_none() {
-            ra.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)
-                .map_err(fail)?;
-        } else {
-            ra.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
-                .map_err(fail)?;
-        }
+        ra.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)
+            .map_err(fail)?;
         let reader = MFCreateSourceReaderFromMediaSource(&src, &ra).map_err(fail)?;
         // The native type of that size with the best rate up to the one
         // asked for (or the lowest rate when all are above it); at the

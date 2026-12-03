@@ -60,13 +60,18 @@ same broker as the microphone (ADR 0134).
   connect to camera service").
 - Windows' camera privacy setting applies to sysd ("Let desktop apps
   access your camera"); a camera it refuses fails to open.
-- Measured on a laptop's integrated camera (1280x720 NV12): the first
-  frame arrives about 0.3 s after opening; the camera then stalls for 3
-  to 10 s while it starts, after which frames arrive every 33 ms
-  (`andruna-media` camera test). On other runs the same camera delivered
-  a frame only every 2 to 25 s for minutes, with and without Media
-  Foundation's video processing; the cause is outside Andruna and not
-  understood. Preview callbacks therefore never wait for the preview
-  window: it is drawn on its own thread with the newest frame.
+- Measured on a laptop's integrated camera (Realtek UVC driver, 1280x720
+  and 640x480): in daylight Media Foundation delivered 30 frames a second
+  after a start of about 6 s, as DirectShow did. In a dim room Media
+  Foundation delivered 5 to 9 frames in 15 s, whatever the source reader
+  was set to (advanced or plain video processing, NV12 or YUY2, auto
+  exposure priority off) and also when read directly without Andruna's
+  threads, while DirectShow delivered 10 frames a second at the same
+  time; shutting the source down then took 20 to 40 s. Andruna uses Media
+  Foundation (the API Windows' own camera stack is built on), so such a
+  camera is slow in Andruna too: preview callbacks never wait for the
+  preview window (drawn on its own thread with the newest frame), a
+  picture uses the first frame that comes, and sysd closes a device on a
+  thread of its own so neither the app nor its next open waits for it.
 - Frames cost a copy in sysd and a pipe hop (1.4 MB per 720p frame); the
   app draws into its preview window with the CPU.

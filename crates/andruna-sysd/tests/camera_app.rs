@@ -4,7 +4,8 @@
 //! camera without the permission, asks with `requestPermissions`, and this
 //! test answers sysd's permission dialog as the manager would. The first
 //! run is denied; the second is allowed "only this time" and receives
-//! preview frames from the back camera through sysd's camera channel,
+//! preview frames from the back camera through sysd's camera channel into
+//! callback buffers and a TextureView whose pixels it reads back,
 //! takes a JPEG picture and opens the front camera; when that process
 //! ends, the grant ends with it.
 //!
@@ -233,18 +234,37 @@ fn camera_is_asked_for_and_captured_through_sysd() {
     assert_eq!(find(&seen, "permission after "), "permission after granted");
     if has_camera {
         let back = find(&seen, "back ");
-        // A laptop camera may pause for seconds while it adjusts (ADR
-        // 0151); the app waits 60 s for 10 frames.
-        assert!(num(back, "frames") >= 3, "frames arrive: {back}");
+        // A camera Media Foundation reads slowly in a dim room (ADR 0151)
+        // may give few of the 10 frames the app waits 60 s for; their
+        // times still rise.
+        assert!(num(back, "frames") >= 2, "frames arrive: {back}");
         assert!(back.contains("increasing=true"), "{back}");
         assert!(
             back.contains("format=17 focus=fixed"),
             "NV21, fixed focus: {back}"
         );
+        // The preview reaches the screen: the TextureView's pixels, read
+        // back by the app, show the camera's picture (a lit scene is not
+        // drawn black).
+        // What the view shows matches the last frame on an 8x6 grid (the
+        // newest frame may differ a little from the last callback's).
+        assert!(
+            num(back, "diff") <= 24,
+            "the preview shows the frames: {back}"
+        );
+        if num(back, "luma") > 40 {
+            assert!(num(back, "lit") >= 50, "the preview is drawn: {back}");
+            assert!(num(back, "shown") > 16, "the preview is drawn: {back}");
+        } else {
+            println!(
+                "  the scene is dark (luma {}): the drawn preview is not checked",
+                num(back, "luma")
+            );
+        }
         assert!(back.contains("soi=true"), "a JPEG picture: {back}");
         assert!(num(back, "jpeg") > 1000, "{back}");
         let front = find(&seen, "front ");
-        assert!(num(front, "frames") >= 3, "frames arrive: {front}");
+        assert!(num(front, "frames") >= 2, "frames arrive: {front}");
         assert!(front.contains("increasing=true"), "{front}");
         let log = std::fs::read_to_string(&log_file).unwrap();
         assert!(log.contains("event=camera_requested package=org.andruna.camera allowed=false"));

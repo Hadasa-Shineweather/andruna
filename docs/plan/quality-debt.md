@@ -261,10 +261,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   CPU (a 720p NV12 to RGBA conversion per frame in the app process).
   Proper: EXIF orientation and thumbnails in the host's encoder, a video
   source for the encoder, and a GPU conversion into the preview buffer.
-  Stopping a camera waits for Media Foundation's source to shut down,
-  which took up to two minutes on a laptop camera that delivered a frame
-  every few seconds; the app's `stopPreview` waits for it. Proper: close
-  the device off the caller's thread and let a new open wait for it.
+  A camera Media Foundation reads slowly (5 to 9 frames in 15 s from a
+  laptop camera in a dim room, where DirectShow got 10 a second; ADR
+  0151) is slow in apps too. Proper: find which part of the camera's
+  Media Foundation pipeline (its device transform, the frame server)
+  limits the rate, and set it up as DirectShow's path does.
   (`aosp/guest/jni/camera_legacy.cpp`, `aosp/guest/jni/camera_common.cpp`,
   `crates/andruna-media/src/camera.rs`)
 - **Bluetooth gaps** - on the PC's radio (ADR 0135) these are not done:

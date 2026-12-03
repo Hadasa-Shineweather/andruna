@@ -3,12 +3,14 @@ package org.andruna.camera;
 import android.Manifest;
 import android.app.Activity;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
 import android.hardware.camera2.CameraManager;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.TextureView;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -22,8 +24,10 @@ import java.util.concurrent.TimeUnit;
  * (it must not), then asks for the permission. With the result it reports
  * the permission again and, when granted, opens the back camera, receives
  * preview frames (their arrival times must increase) into callback
- * buffers while a SurfaceTexture is the preview target, takes a JPEG
- * picture, and opens the front camera for a few frames.
+ * buffers while a TextureView on screen is the preview target, reads the
+ * TextureView's pixels back (they must show the camera's picture, not
+ * black), takes a JPEG picture, and opens the front camera for a few frames
+ * with a SurfaceTexture nobody draws as the target.
  *
  * <p>Each event is logged as a warning ("camera-app: ..."), which sysd's
  * log keeps; crates/andruna-sysd/tests/camera_app.rs answers the
@@ -35,6 +39,9 @@ public class MainActivity extends Activity {
     static final int REQUEST = 9;
     static final int FRAMES = 10;
     long mStart;
+    static TextureView sView;
+    static final CountDownLatch sViewReady = new CountDownLatch(1);
+    static MainActivity sActivity;
 
     void report(String what) {
         Log.w(TAG, "camera-app: " + what + " at " + (SystemClock.uptimeMillis() - mStart)
@@ -50,6 +57,19 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         mStart = SystemClock.uptimeMillis();
+        sActivity = this;
+        sView = new TextureView(this);
+        sView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            public void onSurfaceTextureAvailable(SurfaceTexture t, int w, int h) {
+                sViewReady.countDown();
+            }
+            public void onSurfaceTextureSizeChanged(SurfaceTexture t, int w, int h) {}
+            public boolean onSurfaceTextureDestroyed(SurfaceTexture t) {
+                return true;
+            }
+            public void onSurfaceTextureUpdated(SurfaceTexture t) {}
+        });
+        setContentView(sView);
         PackageManager pm = getPackageManager();
         report("features any=" + pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
                 + " back=" + pm.hasSystemFeature(PackageManager.FEATURE_CAMERA)
@@ -99,9 +119,9 @@ public class MainActivity extends Activity {
             if (Camera.getNumberOfCameras() == 0) {
                 report("no camera");
             } else if (held().equals("granted")) {
-                report("back " + preview(0, true));
+                report("back " + preview(0, true, true));
                 if (Camera.getNumberOfCameras() > 1) {
-                    report("front " + preview(1, false));
+                    report("front " + preview(1, false, false));
                 }
             } else {
                 report("open denied " + tryOpen(0));
@@ -111,8 +131,24 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    static final int GW = 8, GH = 6;
+
+    /** The mean luma of one cell of a GW x GH grid over an NV21 frame, 0..255. */
+    static int cellLuma(byte[] data, int w, int h, int gx, int gy) {
+        long sum = 0;
+        int n = 0;
+        for (int y = gy * h / GH; y < (gy + 1) * h / GH; y += 4) {
+            for (int x = gx * w / GW; x < (gx + 1) * w / GW; x += 4) {
+                sum += data[y * w + x] & 0xff;
+                n++;
+            }
+        }
+        int yv = (int) (sum / Math.max(n, 1));
+        return Math.max(0, Math.min(255, (yv - 16) * 255 / 219));
+    }
+
     /** Opens camera `id`, receives FRAMES preview frames; a summary line. */
-    static String preview(int id, boolean picture) {
+    static String preview(int id, boolean picture, boolean onScreen) {
         Camera c;
         try {
             c = Camera.open(id);
@@ -131,20 +167,93 @@ public class MainActivity extends Activity {
             for (int i = 0; i < 3; i++) c.addCallbackBuffer(new byte[bytes]);
             List<Long> times = new ArrayList<>();
             CountDownLatch frames = new CountDownLatch(FRAMES);
-            int[] first = new int[1];
+            int[] luma = new int[1];
+            // The last frame's luma on an 8x6 grid, as 0..255 (limited
+            // range expanded), to compare with what the view shows.
+            int[] grid = new int[GW * GH];
+            int w = size.width, h = size.height;
             c.setPreviewCallbackWithBuffer((data, cam) -> {
+                // The mean luma of the frame (NV21: the Y plane first).
+                long sum = 0;
+                int n = 0;
+                for (int y = 0; y < h; y += 8) {
+                    for (int x = 0; x < w; x += 8) {
+                        sum += data[y * w + x] & 0xff;
+                        n++;
+                    }
+                }
                 synchronized (times) {
                     times.add(SystemClock.elapsedRealtimeNanos());
-                    if (times.size() == 1) first[0] = data[0] & 0xff;
+                    luma[0] = (int) (sum / Math.max(n, 1));
+                    for (int gy = 0; gy < GH; gy++) {
+                        for (int gx = 0; gx < GW; gx++) {
+                            grid[gy * GW + gx] = cellLuma(data, w, h, gx, gy);
+                        }
+                    }
                 }
                 frames.countDown();
                 cam.addCallbackBuffer(data);
             });
-            SurfaceTexture texture = new SurfaceTexture(0);
-            texture.setDefaultBufferSize(size.width, size.height);
-            c.setPreviewTexture(texture);
+            SurfaceTexture texture = null;
+            if (onScreen) {
+                if (!sViewReady.await(30, TimeUnit.SECONDS)) return "no TextureView";
+                c.setPreviewTexture(sView.getSurfaceTexture());
+            } else {
+                texture = new SurfaceTexture(0);
+                texture.setDefaultBufferSize(size.width, size.height);
+                c.setPreviewTexture(texture);
+            }
             c.startPreview();
             boolean all = frames.await(60, TimeUnit.SECONDS);
+            String shown = "";
+            if (onScreen) {
+                // Let the view draw the newest frame, then read it back.
+                Thread.sleep(500);
+                int[] seen = new int[3];
+                int[] want;
+                synchronized (times) {
+                    want = grid.clone();
+                }
+                CountDownLatch read = new CountDownLatch(1);
+                sActivity.runOnUiThread(() -> {
+                    Bitmap b = sView.getBitmap(64, 48);
+                    if (b != null) {
+                        long sum = 0;
+                        int lit = 0;
+                        for (int y = 0; y < 48; y++) {
+                            for (int x = 0; x < 64; x++) {
+                                int px = b.getPixel(x, y);
+                                int l = (((px >> 16) & 0xff) * 3 + ((px >> 8) & 0xff) * 6
+                                        + (px & 0xff)) / 10;
+                                sum += l;
+                                if (l > 16) lit++;
+                            }
+                        }
+                        seen[0] = (int) (sum / (64 * 48));
+                        seen[1] = lit * 100 / (64 * 48);
+                        // The view's luma on the same grid against the
+                        // last frame's: the mean difference.
+                        int diff = 0;
+                        for (int gy = 0; gy < GH; gy++) {
+                            for (int gx = 0; gx < GW; gx++) {
+                                long cs = 0;
+                                for (int y = gy * 8; y < gy * 8 + 8; y++) {
+                                    for (int x = gx * 8; x < gx * 8 + 8; x++) {
+                                        int q = b.getPixel(x, y);
+                                        cs += (((q >> 16) & 0xff) * 3 + ((q >> 8) & 0xff) * 6
+                                                + (q & 0xff)) / 10;
+                                    }
+                                }
+                                diff += Math.abs((int) (cs / 64) - want[gy * GW + gx]);
+                            }
+                        }
+                        seen[2] = diff / (GW * GH);
+                    }
+                    read.countDown();
+                });
+                read.await(10, TimeUnit.SECONDS);
+                shown = " shown=" + seen[0] + " lit=" + seen[1] + " diff=" + seen[2];
+            }
             c.stopPreview();
             boolean increasing = true;
             synchronized (times) {
@@ -154,7 +263,8 @@ public class MainActivity extends Activity {
             }
             String r = "frames=" + times.size() + " all=" + all + " increasing=" + increasing
                     + " size=" + size.width + "x" + size.height + " format="
-                    + p.getPreviewFormat() + " focus=" + p.getFocusMode();
+                    + p.getPreviewFormat() + " focus=" + p.getFocusMode() + " luma=" + luma[0]
+                    + shown;
             if (picture) {
                 byte[][] jpeg = new byte[1][];
                 CountDownLatch taken = new CountDownLatch(1);
@@ -168,7 +278,7 @@ public class MainActivity extends Activity {
                         + (j != null && j.length > 2 && (j[0] & 0xff) == 0xff
                                 && (j[1] & 0xff) == 0xd8);
             }
-            texture.release();
+            if (texture != null) texture.release();
             return r;
         } catch (Exception e) {
             return "threw " + e;
