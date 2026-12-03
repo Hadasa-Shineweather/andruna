@@ -278,11 +278,50 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   position updates, recorders, MIDI, 3D and effects; ToneGenerator has
   the DTMF, supervisory and common proprietary tones only. Proper: each
   as an app needs it. (ADR 0114)
-- **MediaPlayer without MediaCodec** - MediaPlayer, SoundPool and OpenSL ES
-  file players decode whole files on the host with Media Foundation
-  (memory for long files, no streaming, no video, no network sources).
-  Proper: MediaCodec and MediaExtractor on Media Foundation, MediaPlayer
-  on them as on Android. (ADR 0114)
+- **Video to a Surface is copied** - MediaCodec and MediaPlayer convert
+  each NV12 picture to RGBA on the host and copy it into the window's
+  buffer through `ANativeWindow_lock` (a nearest-neighbour stretch when the
+  sizes differ). Proper: decoded textures shared with the compositor
+  (DXGI surfaces into the child surface's swap chain, zero-copy).
+  (aosp/guest/jni/media_common.cpp, ADR 0150)
+- **Software decoder transforms only** - MediaCodec uses Media
+  Foundation's synchronous transforms (most of them software; no D3D
+  device manager is given, so no hardware decoding) and copies every
+  buffer between the app's memory and the transform. Proper: asynchronous
+  hardware transforms with a D3D11 device, output in GPU memory.
+  (crates/andruna-media/src/codec.rs, ADR 0150)
+- **Codec profiles from a table** - MediaCodecList lists a decoder when
+  its transform can be activated, but its profiles, levels and size
+  limits come from a fixed table per type, not from the transform.
+  Proper: ask the transform (input types it takes, the D3D video
+  decoder's profiles). (crates/andruna-media/src/codecs.rs, ADR 0150)
+- **No encoders** - MediaCodecList lists no encoders and
+  `createEncoderByType` fails with IllegalArgumentException; encoders and
+  input surfaces fail as on a device without them. Proper: Media
+  Foundation's H.264, HEVC and AAC encoders. (ADR 0150)
+- **MediaCodec without Image, block model or NDK** - `getInputImage` and
+  `getOutputImage` answer null, the block model (LinearBlock,
+  HardwareBuffer) and secure decoding are refused, frame-rendered
+  callbacks never come, the render time of `releaseOutputBuffer` is
+  ignored (drawn at once), and the NDK's AMediaCodec/AMediaExtractor
+  (libmediandk) are not there. Proper: as apps need them, the NDK first.
+  (aosp/guest/jni/media_codec.cpp, ADR 0150)
+- **Extractor seeking** - every MediaExtractor seek mode goes to the sync
+  sample at or before the time; Ogg seeks restart the page walk from the
+  file start and sample times come from packet durations. MediaPlayer
+  takes SEEK_NEXT_SYNC and SEEK_CLOSEST_SYNC as SEEK_PREVIOUS_SYNC
+  (SEEK_CLOSEST is exact). Proper: SEEK_TO_NEXT_SYNC and
+  SEEK_TO_CLOSEST_SYNC, bisection over Ogg pages.
+  (crates/andruna-media/src/extractor.rs, aosp/guest/jni/media_player.cpp,
+  ADR 0150)
+- **MediaPlayer track list** - `getTrackInfo` lists no tracks and
+  `selectTrack` is not supported; timed text and subtitles are not
+  played. Proper: the extractor's tracks in MediaPlayer's parcel form.
+  (aosp/guest/jni/media_player.cpp, ADR 0150)
+- **OpenSL ES file players decode whole files** - OpenSL ES URI and file
+  descriptor players still decode the whole file on the host before
+  playing (ADR 0114). Proper: stream them on the extractor and decoders
+  as MediaPlayer does. (aosp/guest/media/opensles.cpp, ADR 0150)
 - **Audio focus details** - no delayed focus (AUDIOFOCUS_FLAG_DELAY_OK) and
   no external focus policy; the duck ramp is 250 ms for every usage.
   Proper: as apps need them. (ADR 0115)
