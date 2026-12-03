@@ -91,6 +91,7 @@ public final class SystemServer {
         s.put(DisplayManagerService.NAME, new DisplayManagerService(control));
         s.put(WindowManagerService.NAME, new WindowManagerService(display, control));
         s.put(InputMethodManagerService.NAME, new InputMethodManagerService());
+        s.put(InputManagerService.NAME, new InputManagerService());
         s.put(ClipboardService.NAME, new ClipboardService(control));
         s.put(KeystoreService.NAME, new KeystoreService(control));
         s.put(UriGrantsManagerService.NAME, new UriGrantsManagerService(control));
@@ -162,9 +163,11 @@ public final class SystemServer {
         Map<String, Binder> services = createServices(control);
         int registered = 0;
         for (Map.Entry<String, Binder> e : services.entrySet()) {
-            // input_method belongs to andruna_inputd when sysd runs it (ADR
-            // 0054); this one answers only on a system without it.
-            if (e.getKey().equals(InputMethodManagerService.NAME)
+            // input and input_method belong to andruna_inputd when sysd
+            // runs it (ADR 0054); these answer only on a system without it
+            // (ADR 0154).
+            if ((e.getKey().equals(InputMethodManagerService.NAME)
+                    || e.getKey().equals(InputManagerService.NAME))
                     && ServiceManager.checkService(e.getKey()) != null) {
                 Slog.i(TAG, e.getKey() + " is provided by andruna_inputd");
                 continue;

@@ -41,9 +41,10 @@ impl Drop for KillOnDrop {
     }
 }
 
-/// The app's "services: " reports in sysd's log.
-fn reports(log: &Path) -> Vec<String> {
+/// The app's "services: " reports in sysd's log, after byte `from`.
+fn reports(log: &Path, from: usize) -> Vec<String> {
     let text = std::fs::read_to_string(log).unwrap_or_default();
+    let text = text.get(from..).unwrap_or_default();
     let pkg = format!("package={PACKAGE} ");
     text.lines()
         .filter(|l| l.contains("event=app_output") && l.contains(&pkg))
@@ -55,21 +56,23 @@ fn reports(log: &Path) -> Vec<String> {
         .collect()
 }
 
-#[test]
-fn every_service_apps_ask_for_by_name_answers() {
-    let Some((art, _)) = common::guest() else {
-        return;
-    };
+/// Runs the services app to its "done" report and returns its reports,
+/// with andruna_inputd beside servicemanager (when it is built) or without
+/// it, so the system server's own `input` answers (ADR 0154). None when
+/// skipped. sysd's log is one per process, so the runs share the first
+/// run's log and each reads the part written after it started.
+fn run_app(with_inputd: bool) -> Option<Vec<String>> {
+    let (art, _) = common::guest()?;
     let system = std::env::var_os("ANDRUNA_SYSTEM_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| common::repo().join(r"out\guest\x64\system-root"));
     if let Err(e) = andruna_sysd::framework_files(&art) {
         framework_missing(&format!("the framework is not staged: {e}"));
-        return;
+        return None;
     }
     let Some(app) = common::app_exe_quiet() else {
         common::missing("andruna-app.exe");
-        return;
+        return None;
     };
     let sm_cfg = match std::env::var_os("ANDRUNA_SERVICEMANAGER") {
         Some(_) => ServiceManagerConfig::locate(app.parent().unwrap()),
@@ -82,24 +85,29 @@ fn every_service_apps_ask_for_by_name_answers() {
     };
     let Some(sm_cfg) = sm_cfg.filter(|c| c.elf_runner.is_file()) else {
         framework_missing("servicemanager or andruna-elf is not built");
-        return;
+        return None;
     };
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "andruna-sysd-system-services-{}",
-        std::process::id()
+        "andruna-sysd-system-services-{}-{}",
+        std::process::id(),
+        if with_inputd { "inputd" } else { "no-inputd" }
     ));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    let _ = andruna_sysd::log::init(&root, "sysd");
-    let log = root.join("sysd.log");
-    eprintln!("log: {}", log.display());
+    static LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let log = LOG
+        .get_or_init(|| {
+            let _ = andruna_sysd::log::init(&root, "sysd");
+            root.join("sysd.log")
+        })
+        .clone();
+    let from = std::fs::read_to_string(&log).map_or(0, |t| t.len());
+    eprintln!("log: {} (from byte {from})", log.display());
     let layout = Layout::new(root.clone());
-    let Some(config) = common::host_config(&root, &art, true) else {
-        return;
-    };
+    let config = common::host_config(&root, &art, true)?;
     common::stage_graphics(&system, &config.exe);
     let binder = Binder::start(&format!(
-        r"\\.\pipe\Andruna.binder.system-services.{}",
+        r"\\.\pipe\Andruna.binder.system-services.{}.{with_inputd}",
         std::process::id()
     ))
     .unwrap();
@@ -108,15 +116,18 @@ fn every_service_apps_ask_for_by_name_answers() {
             .start_servicemanager(&sm_cfg, &root.join("servicemanager-root"))
             .expect("servicemanager starts"),
     );
-    let _inputd = InputConfig::beside(&sm_cfg).map(|cfg| {
-        InputServices::start(
-            &binder,
-            &cfg,
-            &root.join("inputd-root"),
-            &InputSetup::current(),
-        )
-        .expect("andruna_inputd starts")
-    });
+    let inputd = with_inputd
+        .then(|| InputConfig::beside(&sm_cfg))
+        .flatten()
+        .map(|cfg| {
+            InputServices::start(
+                &binder,
+                &cfg,
+                &root.join("inputd-root"),
+                &InputSetup::current(),
+            )
+            .expect("andruna_inputd starts")
+        });
     let store = Arc::new(andruna_sysd::open_store(&layout, false).unwrap());
     let supervisor = Arc::new(
         Supervisor::with(
@@ -144,7 +155,7 @@ fn every_service_apps_ask_for_by_name_answers() {
     supervisor.start(PACKAGE).expect("start");
     let end = Instant::now() + Duration::from_secs(180);
     let r = loop {
-        let r = reports(&log);
+        let r = reports(&log, from);
         if r.iter().any(|l| l == "done") {
             break r;
         }
@@ -154,6 +165,29 @@ fn every_service_apps_ask_for_by_name_answers() {
     for l in &r {
         println!("  {l}");
     }
+    supervisor.shutdown();
+    drop(inputd);
+    drop(sm);
+    Some(r)
+}
+
+#[test]
+fn every_service_apps_ask_for_by_name_answers() {
+    let Some(r) = run_app(true) else {
+        return;
+    };
+    with_inputd(&r);
+    // Without andruna_inputd the system server's own `input` answers, as
+    // Android always has one: no devices, the default velocity tracker
+    // strategy, and `VelocityTracker.obtain()` does not throw (ADR 0154).
+    // One test, as the runs share sysd's log.
+    let r = run_app(false).expect("the second run is not skipped");
+    for want in ["input devices=false", "velocity_tracker moving_right=true"] {
+        assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
+    }
+}
+
+fn with_inputd(r: &[String]) {
     let line = |name: &str| -> &str {
         r.iter()
             .find(|l| l.starts_with(&format!("{name} ")))
@@ -231,6 +265,8 @@ fn every_service_apps_ask_for_by_name_answers() {
         "network_callback ok",
         "rectangle ok=true",
         "dex_load ok=true",
+        // The default strategy from the input service (ADR 0154).
+        "velocity_tracker moving_right=true",
     ] {
         assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
     }
@@ -250,8 +286,4 @@ fn every_service_apps_ask_for_by_name_answers() {
         battery.contains("present=true") || battery.contains("level=100 scale=100 present=false"),
         "{battery}"
     );
-
-    supervisor.shutdown();
-    drop(_inputd);
-    drop(sm);
 }

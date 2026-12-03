@@ -49,6 +49,7 @@ INTERFACES = [
     "android.view.IWindowSession",
     "android.hardware.display.IDisplayManager",
     "com.android.internal.view.IInputMethodManager",
+    "android.hardware.input.IInputManager",
     "android.permission.IPermissionManager",
     "com.android.internal.app.IAppOpsService",
     "android.os.IUserManager",
