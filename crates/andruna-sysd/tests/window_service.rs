@@ -57,8 +57,11 @@ fn task_window_notices_for_the_window_service() {
     assert_eq!(s2, sid);
     let info = WindowInfo::from_layout(sid.0, &layout);
     assert_eq!(info.surface, sid.0);
-    assert_eq!((info.width, info.height), (640, 480));
     assert!(info.density >= 160, "density {}", info.density);
+    // The client area holds the bottom bar below the app's window (ADR
+    // 0145).
+    let bar = andruna_compositor::chrome::bar_height(true, info.density * 96 / 160);
+    assert_eq!((info.width, info.height), (640, 480 - bar));
     // The caption bar (ADR 0031): 32 effective pixels.
     let want_caption = (32 * info.density as i32 + 80) / 160;
     assert!(
