@@ -23,7 +23,7 @@ import java.util.Map;
  * <pre>
  * andruna-system 1
  * display &lt;width&gt; &lt;height&gt; &lt;dpi&gt; &lt;refresh Hz&gt;
- * package &lt;name&gt; &lt;uid&gt; &lt;permission,...|-&gt;
+ * package &lt;name&gt; &lt;uid&gt; &lt;permission,...|-&gt; [&lt;rationale,...|-&gt; [&lt;app op,...&gt;]]
  * launch &lt;seq&gt; &lt;package&gt; &lt;uid&gt; &lt;activity|-&gt;
  * broker &lt;handle&gt;   the broker channel (ADR 0073, ADR 0089)
  * window ... / window-closed ... / input-channel ...   ({@link TaskWindows})
@@ -156,16 +156,24 @@ public final class Control {
         public final List<String> granted;
         /** Runtime permissions denied once: show a rationale (ADR 0134). */
         public final List<String> rationale;
+        /**
+         * The app ops of special app accesses the user allowed
+         * ({@code AppOpsManager.OPSTR_*}, all files access, ADR 0146):
+         * {@code MODE_ALLOWED}.
+         */
+        public final List<String> ops;
 
         Pkg(String name, int uid, List<String> granted) {
-            this(name, uid, granted, new ArrayList<>());
+            this(name, uid, granted, new ArrayList<>(), new ArrayList<>());
         }
 
-        Pkg(String name, int uid, List<String> granted, List<String> rationale) {
+        Pkg(String name, int uid, List<String> granted, List<String> rationale,
+                List<String> ops) {
             this.name = name;
             this.uid = uid;
             this.granted = granted;
             this.rationale = rationale;
+            this.ops = ops;
         }
     }
 
@@ -459,15 +467,20 @@ public final class Control {
                     return true;
                 }
                 case "package": {
-                    if (w.length != 4 && w.length != 5) {
+                    if (w.length < 4 || w.length > 6) {
                         return false;
                     }
                     List<String> granted = w[3].equals("-") ? new ArrayList<>()
                             : Arrays.asList(w[3].split(","));
                     List<String> rationale = w.length < 5 || w[4].equals("-")
                             ? new ArrayList<>() : Arrays.asList(w[4].split(","));
-                    mPackages.put(w[1], new Pkg(w[1], Integer.parseInt(w[2]), granted,
-                            rationale));
+                    List<String> ops = w.length < 6 || w[5].equals("-")
+                            ? new ArrayList<>() : Arrays.asList(w[5].split(","));
+                    Pkg before = mPackages.put(w[1], new Pkg(w[1], Integer.parseInt(w[2]),
+                            granted, rationale, ops));
+                    if (before == null ? !ops.isEmpty() : !before.ops.equals(ops)) {
+                        opsChanged();
+                    }
                     return true;
                 }
                 case "launch": {
@@ -580,7 +593,30 @@ public final class Control {
             }
             rationale.remove(s);
         }
-        mPackages.put(name, new Pkg(name, p.uid, granted, rationale));
+        mPackages.put(name, new Pkg(name, p.uid, granted, rationale, p.ops));
+    }
+
+    /**
+     * Adds the app op of a special app access the user just allowed for
+     * {@code name} (ADR 0146); sysd's next package line says the same.
+     */
+    public synchronized void addAllowedOp(String name, String op) {
+        Pkg p = mPackages.get(name);
+        if (p == null || p.ops.contains(op)) {
+            return;
+        }
+        List<String> ops = new ArrayList<>(p.ops);
+        ops.add(op);
+        mPackages.put(name, new Pkg(name, p.uid, p.granted, p.rationale, ops));
+        opsChanged();
+    }
+
+    /**
+     * Apps cache app op modes (AppOpsManager's IpcDataCache): a mode that
+     * changed is told, as Android's AppOpsService does on every change.
+     */
+    private static void opsChanged() {
+        android.app.AppOpsManager.invalidateAppOpModeCache();
     }
 
     /** The names of the packages sysd announced. */

@@ -768,6 +768,12 @@
   <data name="PermissionAskStorage" xml:space="preserve">
     <value>Allow {0} to access photos, media and files on this computer?</value>
   </data>
+  <data name="PermissionAskAllFiles" xml:space="preserve">
+    <value>Allow {0} to manage all its files?</value>
+  </data>
+  <data name="PermissionAllFilesDetail" xml:space="preserve">
+    <value>Andruna keeps shared folders for {0}, such as Download, Pictures and Documents. Other apps and Windows do not see them. With this access, {0} can read, change and delete every file in those folders.</value>
+  </data>
   <data name="PermissionAskOther" xml:space="preserve">
     <value>Allow {0} to use these permissions?</value>
   </data>

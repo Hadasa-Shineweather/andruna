@@ -133,15 +133,25 @@ fn record(store: &dyn PackageStore, package: &str, names: &[String], answer: Ans
     true
 }
 
-/// Whether the package holds `name` now (no question).
+/// Whether the package holds `name` now (no question). A special app
+/// access is never held as a permission (see [`allowed`]).
 fn holds(info: &RuntimeInfo, name: &str) -> bool {
-    if !info.requested.iter().any(|p| p == name) {
+    if !info.requested.iter().any(|p| p == name) || rt::special(name).is_some() {
         return false;
     }
     if rt::runtime(name).is_none() || !info.asks_at_runtime {
         return true;
     }
     info.state.is_granted(name)
+}
+
+/// Whether `name` is granted for a request's result: held, or a special
+/// app access whose app op the user allowed.
+fn allowed(info: &RuntimeInfo, name: &str) -> bool {
+    match rt::special(name) {
+        Some(s) => info.requested.iter().any(|p| p == name) && info.state.op_allowed(s.op),
+        None => holds(info, name),
+    }
 }
 
 /// The outcome of [`request`].
@@ -172,15 +182,27 @@ pub fn request(
             .map(|p| p.permissions)
             .unwrap_or_default();
         return Requested {
-            results: asked.iter().map(|p| listed.contains(p)).collect(),
+            results: asked
+                .iter()
+                .map(|p| listed.contains(p) && rt::special(p).is_none())
+                .collect(),
             changed: false,
         };
     };
     let mut changed = false;
+    // Special app accesses (all files access) the user has not allowed:
+    // one dialog each, as Android's settings page asks for one app op.
+    let mut specials: Vec<&'static rt::SpecialAccess> = Vec::new();
     // The groups to ask, in the order of their first permission.
     let mut groups: Vec<(&'static RuntimePermission, Vec<String>)> = Vec::new();
     for name in asked {
         if holds(&info, name) || !info.requested.contains(name) {
+            continue;
+        }
+        if let Some(sp) = rt::special(name) {
+            if !info.state.op_allowed(sp.op) && !specials.contains(&sp) {
+                specials.push(sp);
+            }
             continue;
         }
         let Some(p) = rt::runtime(name) else {
@@ -220,11 +242,36 @@ pub fn request(
         );
         changed |= record(store, package, &names, answer);
     }
+    for sp in specials {
+        // The dialog's group is the permission: a special app access has
+        // no permission group. "Deny" leaves the op as it was, as
+        // Android's settings page does when the user does not allow it.
+        let answer = ask(
+            dialogs,
+            package,
+            sp.permission,
+            vec![sp.permission.to_string()],
+            false,
+            note,
+            timeout,
+        );
+        if answer == Answer::Allow {
+            let mut stored = false;
+            let r = store.update_runtime(package, &mut |s| {
+                stored = s.allow_op(sp.op);
+                stored
+            });
+            match r {
+                Ok(()) => changed |= stored,
+                Err(e) => warn!("permission_not_stored", package = package, error = e),
+            }
+        }
+    }
     if changed && let Some(i) = store.runtime(package) {
         info = i;
     }
     Requested {
-        results: asked.iter().map(|p| holds(&info, p)).collect(),
+        results: asked.iter().map(|p| allowed(&info, p)).collect(),
         changed,
     }
 }
@@ -312,6 +359,20 @@ pub fn rationale(store: &dyn PackageStore, package: &str) -> Vec<String> {
         .filter(|p| rt::runtime(p).is_some())
         .filter(|p| !info.state.is_granted(p) && info.state.denials(p) == 1)
         .cloned()
+        .collect()
+}
+
+/// The app ops of special app accesses the user allowed for `package`
+/// (`MODE_ALLOWED` in the system server), for those it still requests.
+pub fn allowed_ops(store: &dyn PackageStore, package: &str) -> Vec<String> {
+    let Some(info) = store.runtime(package) else {
+        return Vec::new();
+    };
+    rt::SPECIAL
+        .iter()
+        .filter(|s| info.requested.iter().any(|p| p == s.permission))
+        .filter(|s| info.state.op_allowed(s.op))
+        .map(|s| s.op.to_string())
         .collect()
 }
 
@@ -422,6 +483,93 @@ mod tests {
             &no_note,
             Duration::from_secs(5),
         )
+    }
+
+    const ALL_FILES: &str = rt::MANAGE_EXTERNAL_STORAGE;
+
+    /// Answers every all files access dialog with `answer`; counts them.
+    fn special_manager(
+        d: &Arc<Dialogs>,
+        answer: u16,
+    ) -> (Arc<Mutex<u32>>, std::thread::JoinHandle<()>) {
+        let n = Arc::new(Mutex::new(0));
+        let (d, n2) = (d.clone(), n.clone());
+        let t = std::thread::spawn(move || {
+            for _ in 0..20 {
+                let (_, claimed) = d.wait(77, Duration::from_millis(100));
+                if let Some(c) = claimed {
+                    let DialogBody::Permission(p) = &c.body else {
+                        panic!("{:?}", c.body)
+                    };
+                    assert_eq!(p.group, ALL_FILES);
+                    assert_eq!(p.permissions, vec![ALL_FILES.to_string()]);
+                    assert!(!p.one_time);
+                    d.shown(77, c.id).unwrap();
+                    d.finish(77, c.id, answer).unwrap();
+                    *n2.lock().unwrap() += 1;
+                }
+            }
+        });
+        (n, t)
+    }
+
+    fn ask_all_files(s: &Fake, d: &Dialogs) -> Requested {
+        request(
+            s,
+            d,
+            "org.example.a",
+            &[ALL_FILES.into()],
+            &no_note,
+            Duration::from_secs(5),
+        )
+    }
+
+    #[test]
+    fn all_files_access_is_asked_and_allow_is_kept() {
+        let s = Fake::new(true, &[NET, ALL_FILES]);
+        let d = dialogs();
+        let (n, t) = special_manager(&d, choice::ALLOW);
+        assert!(allowed_ops(&s, "org.example.a").is_empty());
+        let r = ask_all_files(&s, &d);
+        assert_eq!(r.results, vec![true]);
+        assert!(r.changed);
+        assert_eq!(
+            allowed_ops(&s, "org.example.a"),
+            vec!["android:manage_external_storage".to_string()]
+        );
+        // Not a granted permission: the app op carries it.
+        assert!(s.state().granted.is_empty());
+        let r = ask_all_files(&s, &d);
+        assert_eq!(r.results, vec![true]);
+        assert!(!r.changed);
+        t.join().unwrap();
+        assert_eq!(*n.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn all_files_access_deny_leaves_it_and_asks_again() {
+        let s = Fake::new(false, &[ALL_FILES]);
+        let d = dialogs();
+        let (n, t) = special_manager(&d, choice::DENY);
+        for _ in 0..3 {
+            let r = ask_all_files(&s, &d);
+            assert_eq!(r.results, vec![false]);
+            assert!(!r.changed);
+        }
+        t.join().unwrap();
+        // No "don't ask again": the settings page can always be opened.
+        assert_eq!(*n.lock().unwrap(), 3);
+        assert_eq!(s.state(), RuntimeState::default());
+    }
+
+    #[test]
+    fn all_files_access_not_requested_is_not_asked() {
+        let s = Fake::new(true, &[NET]);
+        let d = dialogs();
+        let r = ask_all_files(&s, &d);
+        assert_eq!(r.results, vec![false]);
+        let (_, claimed) = d.wait(77, Duration::from_millis(100));
+        assert!(claimed.is_none());
     }
 
     #[test]
