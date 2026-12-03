@@ -353,6 +353,45 @@ fn report(s: &XlState, what: &str) {
     }
 }
 
+/// Prints where the calling thread's guest code is when the process
+/// exits with `code`: the return address into it and the frame-pointer
+/// chain above, as library and offset. The loader calls it with
+/// `ANDRUNA_TRACE`, so that an `exit(n)` or `exit_group(n)` made by
+/// translated code can be traced to its caller. Nothing is printed when
+/// no guest code runs on the thread.
+pub fn report_exit(code: i32) {
+    use std::io::Write;
+    let Some(cpu) = crate::cpu::running() else {
+        return;
+    };
+    let s = cpu.state();
+    let mut e = std::io::stderr().lock();
+    let _ = writeln!(e, "[andruna-xlate] exit({code}) from translated arm64 code");
+    let _ = writeln!(
+        e,
+        "[andruna-xlate]   #0 lr {:#x} {}",
+        s.x[30],
+        describe(s.x[30])
+    );
+    // AAPCS64 frame records: [fp] = the caller's fp, [fp + 8] = its lr.
+    let mut fp = s.x[29];
+    for i in 1..32 {
+        if fp == 0 || fp % 8 != 0 || !is_mapped(fp) || !is_mapped(fp + 8) {
+            break;
+        }
+        // SAFETY: both words are in committed memory (checked above).
+        let (next, ret) = unsafe { (*(fp as *const u64), *((fp + 8) as *const u64)) };
+        if ret == 0 {
+            break;
+        }
+        let _ = writeln!(e, "[andruna-xlate]   #{i} {ret:#x} {}", describe(ret));
+        if next <= fp {
+            break;
+        }
+        fp = next;
+    }
+}
+
 fn describe(addr: u64) -> String {
     match registry::code_at(addr) {
         Some(r) => format!("({}+{:#x})", r.name, addr - r.start),
