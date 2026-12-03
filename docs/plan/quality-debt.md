@@ -28,6 +28,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   with a guard page Windows handles (stack bounds in the TEB), and
   commit I/O buffers only for the bytes transferred. (crates/andruna-lx/src/mem/lazy.rs,
   p6-lx-lazy-commit, ADR 0143)
+- **App data directories damaged after layout 2** - sysd prepares and
+  re-secures an app's data directory only when its `dirs-layout` marker
+  names an older layout (`prepare_for_start`); a data directory damaged
+  after it was brought to layout 2 (a restore from a backup, a DACL
+  without the package SID, an inner `data` folder removed) is not
+  repaired, and the app does not start: andruna-app fails with "cannot
+  create ...\data/system: Cannot create a file when that file already
+  exists" (seen in the alpha release candidate's upgrade test with such
+  damage; the same with the payloads of `bd9b7c6` and `51fe9cd`). Proper: check the
+  directory's DACL and standard directories cheaply at each start and
+  repair them, or repair on the app's start failure and retry once.
+  (crates/andruna-sysd/src/appcontainer/mod.rs, merge 04a64c0)
 
 - **Public API classes not built** - the framework build fails when a
   public SDK class is missing from the boot class path
