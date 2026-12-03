@@ -21,7 +21,7 @@ import java.util.regex.Pattern;
 /**
  * {@code mount}: storage volumes. One emulated primary volume ("Internal
  * shared storage") at the legacy external storage path, {@code mounted}
- * (ADR 0143). Each app's process sees that path in its own data: Andruna
+ * (ADR 0146). Each app's process sees that path in its own data: Andruna
  * makes it, with Android's standard directories (Download, Pictures and
  * the others), when the app's process starts (andruna-app's
  * {@code framework::prepare}). What an app keeps there is its own: other

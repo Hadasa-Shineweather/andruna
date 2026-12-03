@@ -1,4 +1,4 @@
-# 0143 - Shared storage in each app's own data
+# 0146 - Shared storage in each app's own data
 
 **Status:** proposed, 2026-12-03
 

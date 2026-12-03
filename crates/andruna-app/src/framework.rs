@@ -90,7 +90,7 @@ pub fn data_dirs(package: &str) -> [String; 2] {
 
 /// The primary volume's path in an app process, relative to `/` (the
 /// legacy external storage path the system server reports, mounted,
-/// ADR 0143). It is in the app's own data: what the app keeps there is
+/// ADR 0146). It is in the app's own data: what the app keeps there is
 /// its own until the user folders are mapped (D-19).
 pub const SHARED_STORAGE: &str = "sdcard";
 

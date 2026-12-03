@@ -482,7 +482,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   not see what it saves, and it is removed with the app. Proper: D-19,
   shared storage mapped to the user's Downloads, Pictures, Music, Videos
   and Documents through sysd, indexed for the media store.
-  (andruna-app `framework::prepare`, StorageManagerService, ADR 0143)
+  (andruna-app `framework::prepare`, StorageManagerService, ADR 0146)
 - **All files access without the user's answer** - the
   `MANAGE_EXTERNAL_STORAGE` app op is `MODE_DEFAULT`, so an app that
   requests the permission (granted at install) is a storage manager.
@@ -490,7 +490,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`), per-app op modes
   kept by `appops`, and Android's `MODE_ERRORED` until the user allows
   it; required before D-19 exposes the user's files. (AppOpsService,
-  ADR 0143)
+  ADR 0146)
 
 ## Performance
 

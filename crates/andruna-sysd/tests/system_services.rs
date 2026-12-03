@@ -180,7 +180,7 @@ fn every_service_apps_ask_for_by_name_answers() {
         // The default route only.
         "media_router routes=1",
         "role home_available=false browser_held=false",
-        // The primary volume, in the app's own data (ADR 0143).
+        // The primary volume, in the app's own data (ADR 0146).
         "storage volumes=1 primary=mounted",
         "usagestats stats=0 inactive=false",
     ] {
@@ -210,10 +210,10 @@ fn every_service_apps_ask_for_by_name_answers() {
         // cannot make it).
         "external_files dir",
         // Shared storage is mounted with Android's standard directories,
-        // in the app's own data (ADR 0143).
+        // in the app's own data (ADR 0146).
         "shared_storage state=mounted download=true wrote=true",
         // All files access follows MANAGE_EXTERNAL_STORAGE (MODE_DEFAULT,
-        // ADR 0143), which the app does not request: no access. Before
+        // ADR 0146), which the app does not request: no access. Before
         // checkOperationForDevice was served, its empty reply read as
         // MODE_ALLOWED.
         "all_files mode=3 manager=false",
