@@ -442,7 +442,10 @@ impl Inner {
                 0 => {}
                 e => {
                     st.reset = true;
-                    if st.so_error == 0 {
+                    // A reset already returned by recv or send is not
+                    // reported again: a late close event must not make the
+                    // next send fail with ECONNRESET instead of EPIPE.
+                    if st.so_error == 0 && !st.reset_reported {
                         st.so_error = match e {
                             WSAECONNABORTED => le::ECONNRESET,
                             e => errno_of(e).0,
