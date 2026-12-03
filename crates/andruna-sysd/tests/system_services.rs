@@ -352,6 +352,24 @@ fn with_inputd(r: &[String]) {
         ui.ends_with("config_night=true"),
         "{ui}"
     );
+    // The system locales are the user's Windows languages, as sysd lists
+    // them (ADR 0139): the configuration, the default locale list, Java's
+    // and ICU's default locale, the layout direction and the resources the
+    // app gets (its only translation is values-iw, Hebrew).
+    let locales = andruna_sysd::locales::current();
+    let first = &locales[0];
+    let lang = andruna_sysd::locales::language(first);
+    let rtl = matches!(
+        lang.as_str(),
+        "he" | "ar" | "fa" | "ur" | "yi" | "ps" | "sd" | "ug" | "dv" | "ckb"
+    );
+    let want = format!(
+        "locales config=[{list}] default=[{list}] java={first} icu={first} dir={dir} string={string}",
+        list = locales.join(","),
+        dir = if rtl { "rtl" } else { "ltr" },
+        string = if lang == "he" { "hebrew" } else { "default" },
+    );
+    assert_eq!(line("locales"), want);
     // The PC's battery (sysd's power line), or none on AC.
     let battery = line("batterymanager");
     assert!(battery.contains("sticky=true"), "{battery}");

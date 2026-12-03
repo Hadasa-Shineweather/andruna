@@ -38,7 +38,8 @@ def run(*args):
 
 
 def build(src, out, name, extra=()):
-    """Builds `out` from `src` (AndroidManifest.xml, java/); also used by
+    """Builds `out` from `src` (AndroidManifest.xml, java/, and res/ when it
+    exists, whose R class is compiled with the sources); also used by
     tests/notification-app/build.py. `extra` lists (path in the APK, file)
     pairs added uncompressed, for example native libraries and assets."""
     tools, android_jar = sdk()
@@ -49,12 +50,20 @@ def build(src, out, name, extra=()):
     work = tempfile.mkdtemp(prefix="build-", dir=scratch)
     try:
         linked = os.path.join(work, "linked.apk")
+        res = os.path.join(src, "res")
+        link_res = []
+        gen = os.path.join(work, "gen")
+        if os.path.isdir(res):
+            compiled = os.path.join(work, "res.zip")
+            run(tool("aapt2.exe"), "compile", "--dir", res, "-o", compiled)
+            link_res = ["--java", gen, compiled]
         run(tool("aapt2.exe"), "link", "-o", linked, "-I", android_jar,
             "--manifest", os.path.join(src, "AndroidManifest.xml"),
             "--min-sdk-version", "26", "--target-sdk-version", "36",
-            "--version-code", "1", "--version-name", "1.0")
+            "--version-code", "1", "--version-name", "1.0", *link_res)
         classes = os.path.join(work, "classes")
         java = glob.glob(os.path.join(src, "java", "**", "*.java"), recursive=True)
+        java += glob.glob(os.path.join(gen, "**", "*.java"), recursive=True)
         run("javac", "--release", "11", "-classpath", android_jar, "-d", classes, *java)
         dex_out = os.path.join(work, "dex")
         os.makedirs(dex_out)

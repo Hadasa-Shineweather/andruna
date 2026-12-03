@@ -108,6 +108,15 @@ public class MainActivity extends Activity {
     }
 
     void probes() {
+        // The system locales as the app sees them (ADR 0139), before the
+        // locale probe below sets the app's own.
+        Configuration loc = getResources().getConfiguration();
+        report("locales config=[" + loc.getLocales().toLanguageTags() + "] default=["
+                + LocaleList.getDefault().toLanguageTags() + "] java="
+                + java.util.Locale.getDefault().toLanguageTag() + " icu="
+                + android.icu.util.ULocale.getDefault().toLanguageTag() + " dir="
+                + (loc.getLayoutDirection() == android.view.View.LAYOUT_DIRECTION_RTL ? "rtl" : "ltr")
+                + " string=" + getString(R.string.locale_probe));
         probe(Context.ACCESSIBILITY_SERVICE, o -> {
             AccessibilityManager m = (AccessibilityManager) o;
             boolean added = m.addAccessibilityStateChangeListener(e -> { });

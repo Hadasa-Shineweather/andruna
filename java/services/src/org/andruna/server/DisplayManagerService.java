@@ -165,7 +165,6 @@ public final class DisplayManagerService extends UnsupportedIDisplayManager
     public static Configuration configuration(Control.DisplaySpec s) {
         Configuration c = new Configuration();
         c.setToDefaults();
-        c.setLocales(LocaleList.getDefault());
         c.densityDpi = s.densityDpi();
         float scale = c.densityDpi / (float) android.util.DisplayMetrics.DENSITY_DEFAULT;
         c.screenWidthDp = (int) (s.width / scale + 0.5f);
@@ -176,8 +175,11 @@ public final class DisplayManagerService extends UnsupportedIDisplayManager
         int size = c.smallestScreenWidthDp >= 720 ? Configuration.SCREENLAYOUT_SIZE_XLARGE
                 : c.smallestScreenWidthDp >= 600 ? Configuration.SCREENLAYOUT_SIZE_LARGE
                 : Configuration.SCREENLAYOUT_SIZE_NORMAL;
-        c.screenLayout = size | Configuration.SCREENLAYOUT_LONG_NO
-                | Configuration.SCREENLAYOUT_LAYOUTDIR_LTR;
+        c.screenLayout = size | Configuration.SCREENLAYOUT_LONG_NO;
+        // The system locales (the user's Windows languages, ADR 0139); the
+        // layout direction follows the first, as on a phone (right to left
+        // for Hebrew).
+        c.setLocales(LocaleList.getDefault());
         c.uiMode = Configuration.UI_MODE_TYPE_NORMAL | Configuration.UI_MODE_NIGHT_NO;
         // A PC has a keyboard; touch and navigation come with the task
         // window's configuration (ADR 0031).
