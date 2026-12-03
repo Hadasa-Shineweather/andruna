@@ -36,6 +36,7 @@
             PaneDisplayMode="Left"
             OpenPaneLength="260"
             SelectionChanged="OnNavSelectionChanged"
+            ItemInvoked="OnNavItemInvoked"
             BackRequested="OnNavBackRequested">
             <NavigationView.MenuItems>
                 <NavigationViewItem x:Name="LibraryItem" Tag="library" Content="{l:Str Key=NavLibrary}">
@@ -45,6 +46,13 @@
                 </NavigationViewItem>
             </NavigationView.MenuItems>
             <NavigationView.FooterMenuItems>
+                <!-- Opens the repository in the browser; not a page, so it never becomes the selected item. -->
+                <NavigationViewItem x:Name="StarItem" Tag="star" Content="{l:Str Key=NavStarOnGitHub}" SelectsOnInvoked="False"
+                                    ToolTipService.ToolTip="{l:Str Key=NavStarOnGitHub}">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE734;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
                 <NavigationViewItem x:Name="DiagnosticsItem" Tag="diagnostics" Content="{l:Str Key=NavDiagnostics}">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE9D9;" />

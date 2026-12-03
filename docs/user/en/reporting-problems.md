@@ -18,9 +18,12 @@ some things are expected not to work in this version.
 3. Choose **Save report and open GitHub**. Andruna saves the problem report
    (`.zip`) and shows it in File Explorer, then opens a new issue on
    GitHub in your browser with that text filled in.
-4. Describe what you did and what happened, drag the `.zip` onto the
-   issue if you want to share it, and submit. You need a GitHub account
-   to submit; Andruna never signs in or sends anything itself.
+4. Andruna does not attach the `.zip` by itself, and the browser cannot
+   do it for you. Drag the `.zip` from File Explorer into the issue's text
+   box (the issue starts with a "Problem report" section that asks for
+   it): it has the full logs the maintainer needs. Then describe what you
+   did and what happened, and submit. You need a GitHub account to
+   submit; Andruna never signs in or sends anything itself.
 
 To suggest a feature, choose **Suggest a feature** on the Diagnostics
 page: it opens a new feature request with your versions filled in.

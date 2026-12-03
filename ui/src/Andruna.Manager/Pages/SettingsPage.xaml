@@ -6,6 +6,9 @@
     xmlns:l="using:Andruna.Manager.Localization">
 
     <ScrollViewer>
+        <!-- The grid fills the viewport and centers the width-limited panel: centered by the scroll
+             presenter itself, the panel moved past the left edge in right-to-left layout. -->
+        <Grid>
         <StackPanel Padding="36,20,36,36" MaxWidth="1000" HorizontalAlignment="Stretch">
             <TextBlock Text="{l:Str Key=SettingsTitle}" Style="{StaticResource TitleTextBlockStyle}" />
 
@@ -136,5 +139,6 @@
                 </Grid>
             </Border>
         </StackPanel>
+        </Grid>
     </ScrollViewer>
 </Page>

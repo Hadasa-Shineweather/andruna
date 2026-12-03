@@ -8,6 +8,9 @@
     xmlns:vm="using:Andruna.Manager.Core.ViewModels">
 
     <ScrollViewer>
+        <!-- The grid fills the viewport and centers the width-limited panel: centered by the scroll
+             presenter itself, the panel moved past the left edge in right-to-left layout. -->
+        <Grid>
         <StackPanel Padding="36,20,36,36" MaxWidth="1000" HorizontalAlignment="Stretch">
             <Grid ColumnSpacing="8">
                 <Grid.ColumnDefinitions>
@@ -165,5 +168,6 @@
                 </StackPanel>
             </Border>
         </StackPanel>
+        </Grid>
     </ScrollViewer>
 </Page>

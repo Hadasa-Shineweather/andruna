@@ -193,7 +193,7 @@ public class LibraryViewModelTests
     public async Task ServiceNotInstalled_ShowsProblemAndEmptyState_NoPackages()
     {
         var client = new SysdClient("andruna-test-absent-" + Guid.NewGuid().ToString("N"), TimeSpan.FromMilliseconds(100));
-        var vm = new LibraryViewModel(new ServiceConnection(client, new FakeHost(false)), Strings);
+        var vm = TestServices.Library(new ServiceConnection(client, new FakeHost(false)), Strings);
 
         await vm.RefreshAsync();
 
@@ -209,7 +209,7 @@ public class LibraryViewModelTests
     public async Task RunningWithoutApps_ShowsEmptyLibrary()
     {
         await using var sysd = FakeSysd.Running();
-        var vm = new LibraryViewModel(new ServiceConnection(sysd.Client(), new FakeHost(true)), Strings);
+        var vm = TestServices.Library(new ServiceConnection(sysd.Client(), new FakeHost(true)), Strings);
 
         await vm.RefreshAsync();
 
@@ -222,7 +222,7 @@ public class LibraryViewModelTests
     public async Task RunningWithApps_ListsThemByName_WithoutInventedDetails()
     {
         await using var sysd = FakeSysd.Running("org.example.zeta", "org.example.alpha");
-        var vm = new LibraryViewModel(new ServiceConnection(sysd.Client(), new FakeHost(true)), Strings);
+        var vm = TestServices.Library(new ServiceConnection(sysd.Client(), new FakeHost(true)), Strings);
 
         await vm.RefreshAsync();
 
@@ -237,7 +237,7 @@ public class LibraryViewModelTests
         await using var sysd = new FakeSysd((id, req) => req.Kind == SysdWire.Kind.Status
             ? FakeSysd.Answer(id, req, [])
             : TestWire.Encode(new SysdResponse.Error(SysdErrorCode.Internal, "cannot read the package directory"), id));
-        var vm = new LibraryViewModel(new ServiceConnection(sysd.Client(), new FakeHost(true)), Strings);
+        var vm = TestServices.Library(new ServiceConnection(sysd.Client(), new FakeHost(true)), Strings);
 
         await vm.RefreshAsync();
 
@@ -248,7 +248,7 @@ public class LibraryViewModelTests
     public async Task OlderService_ListsNamesOnly_AndSaysSo()
     {
         await using var sysd = FakeSysd.Running("org.example.one");
-        var vm = new LibraryViewModel(new ServiceConnection(sysd.Client(), new FakeHost(true)), Strings);
+        var vm = TestServices.Library(new ServiceConnection(sysd.Client(), new FakeHost(true)), Strings);
 
         await vm.RefreshAsync();
 
