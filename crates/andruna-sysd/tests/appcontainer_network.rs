@@ -456,7 +456,8 @@ fn local_proxy_connector(list: &str) {
         let mut input = stdin.lock().unwrap();
         {
             let mut out = std::io::stdout().lock();
-            writeln!(out, "connect {family} {target}").unwrap();
+            // On a line of its own: libtest may have written part of one.
+            writeln!(out, "\nconnect {family} {target}").unwrap();
             out.flush().unwrap();
         }
         let mut line = String::new();
@@ -586,7 +587,7 @@ impl Child {
             for l in BufReader::new(out_r).lines() {
                 let Ok(l) = l else { break };
                 eprintln!("  [container] {l}");
-                if let Some(rest) = l.strip_prefix("connect ") {
+                if let Some(rest) = l.find("connect ").map(|i| &l[i + "connect ".len()..]) {
                     let (family, target) = rest.split_once(' ').unwrap();
                     let answer = match andruna_sysd::proxy::connect_for(
                         pid,
