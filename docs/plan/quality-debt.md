@@ -524,14 +524,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   shared storage mapped to the user's Downloads, Pictures, Music, Videos
   and Documents through sysd, indexed for the media store.
   (andruna-app `framework::prepare`, StorageManagerService, ADR 0146)
-- **All files access without the user's answer** - the
-  `MANAGE_EXTERNAL_STORAGE` app op is `MODE_DEFAULT`, so an app that
-  requests the permission (granted at install) is a storage manager.
-  Proper: the special app access page (a sysd dialog for
-  `ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`), per-app op modes
-  kept by `appops`, and Android's `MODE_ERRORED` until the user allows
-  it; required before D-19 exposes the user's files. (AppOpsService,
-  ADR 0146)
+- **All files access cannot be taken back** - the user allows all
+  files access in sysd's dialog (ADR 0146, amendment of 2026-12-03), but
+  the manager has no per-app permissions page with toggles, so the
+  access stays until the app is removed or stops requesting the
+  permission. Another package's settings page is not opened, and the
+  settings intents do not resolve through `PackageManager` (an app that
+  checks `resolveActivity` first does not open them). Proper: a toggle
+  for special app accesses on the manager's app page, through sysd's
+  package record and a new `package` line; the settings activities
+  answered in `resolveIntent`. (PermissionRequests, andruna-pkg
+  `RuntimeState::allowed_ops`)
 
 - **CA store and proxy from Windows** (ADR 0148) - running apps see a
   changed CA store at their next lookup but get no

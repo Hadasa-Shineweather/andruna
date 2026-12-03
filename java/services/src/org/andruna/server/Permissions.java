@@ -46,6 +46,31 @@ public final class Permissions {
         return PackageManager.PERMISSION_DENIED;
     }
 
+    /**
+     * Whether the user allowed the app op {@code op} (a special app
+     * access, ADR 0146) for {@code packageName}, or for a package of
+     * {@code uid} when the package is not named.
+     */
+    public static boolean opAllowed(String op, int uid, String packageName) {
+        Control c;
+        synchronized (Permissions.class) {
+            c = sControl;
+        }
+        if (c == null || op == null) {
+            return false;
+        }
+        if (packageName != null) {
+            Control.Pkg p = c.pkg(packageName);
+            return p != null && p.uid == uid && p.ops.contains(op);
+        }
+        for (Control.Pkg p : c.packagesForUid(uid)) {
+            if (p.ops.contains(op)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Whether sysd reports {@code permission} as denied once for the package. */
     public static boolean rationale(String packageName, String permission) {
         Control c;

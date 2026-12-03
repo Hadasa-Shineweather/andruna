@@ -26,6 +26,8 @@ import android.media.MediaRouter;
 import android.media.metrics.MediaMetricsManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
+import android.net.Uri;
+import android.provider.Settings;
 import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.Environment;
@@ -207,8 +209,45 @@ public class MainActivity extends Activity {
         telephonyListeners();
         calls();
         apacheHttp();
-        report("done");
-        finish();
+        // Last: the user's answer on all files access (ADR 0146). The
+        // test allows it in sysd's dialog.
+        runOnUiThread(() -> {
+            try {
+                mAwaitingResume = true;
+                startActivityForResult(new Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:" + getPackageName())), ALL_FILES_REQUEST);
+            } catch (Throwable t) {
+                mAwaitingResume = false;
+                report("all_files_open threw " + t.getClass().getName());
+                report("done");
+                finish();
+            }
+        });
+    }
+
+    static final int ALL_FILES_REQUEST = 7;
+    boolean mAwaitingResume;
+    boolean mResultSeen;
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == ALL_FILES_REQUEST) {
+            mResultSeen = true;
+            report("all_files_result code=" + resultCode + " data=" + (data != null)
+                    + " manager=" + Environment.isExternalStorageManager());
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (mAwaitingResume && mResultSeen) {
+            mAwaitingResume = false;
+            report("all_files_resumed manager=" + Environment.isExternalStorageManager());
+            report("done");
+            finish();
+        }
     }
 
     /** Counts the calls of every telephony state listener. */
@@ -493,11 +532,14 @@ public class MainActivity extends Activity {
             return "state=" + Environment.getExternalStorageState() + " download="
                     + down.isDirectory() + " wrote=" + wrote;
         });
+        // Declared, not allowed by the user yet: no access (ADR 0146).
         call("all_files", () -> {
             AppOpsManager ops = (AppOpsManager) getSystemService(APP_OPS_SERVICE);
             int mode = ops.unsafeCheckOpNoThrow("android:manage_external_storage",
                     Process.myUid(), getPackageName());
-            return "mode=" + mode + " manager=" + Environment.isExternalStorageManager();
+            return "mode=" + mode + " manager=" + Environment.isExternalStorageManager()
+                    + " permission=" + checkSelfPermission(
+                            android.Manifest.permission.MANAGE_EXTERNAL_STORAGE);
         });
         call("network_callback", () -> {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);

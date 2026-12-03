@@ -6,7 +6,9 @@
 //! system server calls apps make that took the unsupported path before
 //! (its own services bound, component states, orientation, task
 //! description, process state and exit reasons of ADR 0142) and reports
-//! their answers.
+//! their answers. Last, it opens all files access settings: this test
+//! allows it in sysd's dialog as the manager would, and a new process of
+//! the app sees the answer kept (ADR 0146).
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs; skipped without
 //! it unless `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.
@@ -15,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use andruna_ipc::{DialogBody, choice};
 use andruna_sysd::apps::store::{DatabaseStore, RecordStore};
 use andruna_sysd::binder::{Binder, ServiceManagerConfig};
 use andruna_sysd::input::{InputConfig, InputServices, InputSetup};
@@ -24,6 +27,7 @@ use andruna_sysd::{Activity, Layout, Supervisor};
 mod common;
 
 const PACKAGE: &str = "org.andruna.services";
+const ALL_FILES: &str = "android.permission.MANAGE_EXTERNAL_STORAGE";
 
 fn framework_missing(what: &str) {
     if std::env::var_os("ANDRUNA_REQUIRE_FRAMEWORK").is_some() {
@@ -141,16 +145,35 @@ fn every_service_apps_ask_for_by_name_answers() {
     let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\services-app\services.apk");
     store.install(&[apk]).expect("install");
 
-    supervisor.start(PACKAGE).expect("start");
+    let (pid, _) = supervisor.start(PACKAGE).expect("start");
     let end = Instant::now() + Duration::from_secs(180);
+    let me = std::process::id();
+    let mut dialogs = 0;
     let r = loop {
+        // The all files access dialog, answered as the manager would.
+        let (_, claimed) = supervisor.dialogs().wait(me, Duration::from_millis(50));
+        if let Some(c) = claimed {
+            assert_eq!(c.package, PACKAGE);
+            let DialogBody::Permission(p) = &c.body else {
+                panic!("not a permission dialog: {:?}", c.body);
+            };
+            assert_eq!(p.group, ALL_FILES);
+            assert_eq!(p.permissions, vec![ALL_FILES.to_string()]);
+            assert!(!p.one_time);
+            supervisor.dialogs().shown(me, c.id).unwrap();
+            supervisor
+                .dialogs()
+                .finish(me, c.id, choice::ALLOW)
+                .unwrap();
+            dialogs += 1;
+        }
         let r = reports(&log);
         if r.iter().any(|l| l == "done") {
             break r;
         }
         assert!(Instant::now() < end, "the app did not finish: {r:?}");
-        std::thread::sleep(Duration::from_millis(50));
     };
+    assert_eq!(dialogs, 1, "one all files access dialog");
     for l in &r {
         println!("  {l}");
     }
@@ -225,11 +248,14 @@ fn every_service_apps_ask_for_by_name_answers() {
         // Shared storage is mounted with Android's standard directories,
         // in the app's own data (ADR 0146).
         "shared_storage state=mounted download=true wrote=true",
-        // All files access follows MANAGE_EXTERNAL_STORAGE (MODE_DEFAULT,
-        // ADR 0146), which the app does not request: no access. Before
-        // checkOperationForDevice was served, its empty reply read as
-        // MODE_ALLOWED.
-        "all_files mode=3 manager=false",
+        // The app requests MANAGE_EXTERNAL_STORAGE, a signature permission
+        // it does not hold; the app op is MODE_DEFAULT until the user
+        // allows it: no access (ADR 0146).
+        "all_files mode=3 manager=false permission=-1",
+        // Allowed in the dialog: the settings page sets no result, and the
+        // app op is MODE_ALLOWED when the result arrives and on resume.
+        "all_files_result code=0 data=false manager=true",
+        "all_files_resumed manager=true",
         "network_callback ok",
         "rectangle ok=true",
         "dex_load ok=true",
@@ -251,6 +277,38 @@ fn every_service_apps_ask_for_by_name_answers() {
     assert!(
         battery.contains("present=true") || battery.contains("level=100 scale=100 present=false"),
         "{battery}"
+    );
+
+    // The answer is kept with the package and announced to a new process.
+    let rec = store.get(PACKAGE).expect("installed");
+    assert_eq!(
+        rec.runtime.allowed_ops,
+        vec!["android:manage_external_storage".to_string()]
+    );
+    assert!(!rec.runtime.granted.iter().any(|p| p == ALL_FILES));
+    supervisor.stop(PACKAGE).expect("stop");
+    assert!(
+        supervisor
+            .wait_exit(PACKAGE, pid, Duration::from_secs(30))
+            .is_some(),
+        "the app did not end"
+    );
+    supervisor
+        .start_activity(PACKAGE, "org.andruna.services.AllFilesCheckActivity")
+        .expect("start the check activity");
+    let end = Instant::now() + Duration::from_secs(120);
+    let r = loop {
+        let r = reports(&log);
+        if r.iter().any(|l| l == "check_done") {
+            break r;
+        }
+        assert!(Instant::now() < end, "the check did not finish: {r:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    // MODE_ALLOWED.
+    assert!(
+        r.iter().any(|l| l == "all_files_check mode=0 manager=true"),
+        "{r:?}"
     );
 
     supervisor.shutdown();

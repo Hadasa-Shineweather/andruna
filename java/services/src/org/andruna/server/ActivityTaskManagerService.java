@@ -206,6 +206,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
         int uid = Binder.getCallingUid();
         ActivityRecord source = caller != null ? sourceOf(caller, resultTo, uid) : null;
+        if (mPermissionRequests != null && PermissionRequests.matchesAllFiles(intent)) {
+            ActivityRecord result = resultTo != null && requestCode >= 0 ? record(resultTo)
+                    : null;
+            return mPermissionRequests.startAllFiles(callingPackage, intent, source,
+                    result != null && result.uid == uid ? result : null, resultWho,
+                    requestCode);
+        }
         ActivityInfo target = source != null && mPackages != null
                 ? mPackages.resolveActivity(source.component.getPackageName(), intent) : null;
         if (target == null) {

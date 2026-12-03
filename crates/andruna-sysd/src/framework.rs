@@ -722,10 +722,18 @@ pub fn network_line(n: &crate::sys::NetworkState) -> String {
     )
 }
 
-/// The control line describing a package: its granted permissions and,
-/// when there are any, the runtime permissions the user denied once (an
-/// app should show a rationale before asking again, ADR 0134).
-pub fn package_line(package: &str, uid: u32, granted: &[String], rationale: &[String]) -> String {
+/// The control line describing a package: its granted permissions, the
+/// runtime permissions the user denied once (an app should show a
+/// rationale before asking again, ADR 0134) and the app ops of special
+/// app accesses the user allowed (all files access, ADR 0146); the last
+/// two are left out when empty (`-` stands for an empty rationale).
+pub fn package_line(
+    package: &str,
+    uid: u32,
+    granted: &[String],
+    rationale: &[String],
+    ops: &[String],
+) -> String {
     let list = |v: &[String]| {
         let v: Vec<&str> = v
             .iter()
@@ -739,7 +747,13 @@ pub fn package_line(package: &str, uid: u32, granted: &[String], rationale: &[St
         }
     };
     let perms = list(granted);
-    if rationale.is_empty() {
+    if !ops.is_empty() {
+        format!(
+            "package {package} {uid} {perms} {} {}\n",
+            list(rationale),
+            list(ops)
+        )
+    } else if rationale.is_empty() {
         format!("package {package} {uid} {perms}\n")
     } else {
         format!("package {package} {uid} {perms} {}\n", list(rationale))
@@ -1366,16 +1380,17 @@ impl SystemServer {
         }
     }
 
-    /// Describes a package (its uid, granted permissions and the
-    /// permissions to show a rationale for).
+    /// Describes a package (its uid, granted permissions, the permissions
+    /// to show a rationale for and the special app accesses allowed).
     pub fn announce(
         &self,
         package: &str,
         uid: u32,
         granted: &[String],
         rationale: &[String],
+        ops: &[String],
     ) -> io::Result<()> {
-        self.send(&package_line(package, uid, granted, rationale))
+        self.send(&package_line(package, uid, granted, rationale, ops))
     }
 
     /// Tells the services to forget `package`: its data was cleared, or it
@@ -1766,11 +1781,12 @@ mod tests {
                 "com.example.app",
                 10_001,
                 &["android.permission.INTERNET".into(), "bad name".into()],
+                &[],
                 &[]
             ),
             "package com.example.app 10001 android.permission.INTERNET\n"
         );
-        assert_eq!(package_line("a.b", 1, &[], &[]), "package a.b 1 -\n");
+        assert_eq!(package_line("a.b", 1, &[], &[], &[]), "package a.b 1 -\n");
         assert_eq!(bluetooth_line(None), "bluetooth absent - -\n");
         let a = andruna_bluetooth::Adapter {
             on: true,
@@ -1784,8 +1800,24 @@ mod tests {
         };
         assert_eq!(bluetooth_line(Some(&a)), "bluetooth on le -\n");
         assert_eq!(
-            package_line("a.b", 1, &[], &["android.permission.RECORD_AUDIO".into()]),
+            package_line(
+                "a.b",
+                1,
+                &[],
+                &["android.permission.RECORD_AUDIO".into()],
+                &[]
+            ),
             "package a.b 1 - android.permission.RECORD_AUDIO\n"
+        );
+        assert_eq!(
+            package_line(
+                "a.b",
+                1,
+                &[],
+                &[],
+                &["android:manage_external_storage".into()]
+            ),
+            "package a.b 1 - - android:manage_external_storage\n"
         );
         assert_eq!(
             package_reset_line("a.b", false),
