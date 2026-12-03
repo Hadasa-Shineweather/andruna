@@ -71,6 +71,12 @@ public final class BrokerCodec {
     public static final int CLIP_CHANGED = 0x03C0;
     /** A Bluetooth event (advertisement, connection, value, adapter state). */
     public static final int BLUETOOTH_EVENT = 0x03C1;
+    /**
+     * The location sysd serves a package changed without a new position:
+     * the user chose or cleared one by hand ({@link Message#name}, empty for
+     * every app; ADR 0153).
+     */
+    public static final int LOCATION_CHANGED = 0x03C2;
 
     // Picker actions.
     /** {@code LOCATION} modes: the state only, the last position, a current one. */
@@ -408,6 +414,7 @@ public final class BrokerCodec {
                 }
             }
             case ERROR -> w.u16(m.errorCode).str(m.errorMessage);
+            case LOCATION_CHANGED -> w.str(m.name);
             case CLIP_CHANGED -> {
                 w.u32(m.callers.size());
                 for (Caller c : m.callers) {
@@ -686,6 +693,7 @@ public final class BrokerCodec {
                 m.errorCode = r.u16();
                 m.errorMessage = r.str();
             }
+            case LOCATION_CHANGED -> m.name = r.str();
             case CLIP_CHANGED -> {
                 int n = r.count(8);
                 m.callers = new ArrayList<>(n);
