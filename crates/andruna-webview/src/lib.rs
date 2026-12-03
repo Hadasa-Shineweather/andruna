@@ -20,6 +20,7 @@
 //! - [`proto`]: the JSON messages.
 //! - [`url`]: `file://` and JavaScript interface URLs, cookies.
 //! - [`host`]: the queues and the process's [`host::Host`].
+//! - [`body`]: response bodies streamed from the Java side.
 //! - [`ui`]: the WebView2 thread.
 
 /// An (unsafe) function pointer type with the guest convention.
@@ -47,6 +48,7 @@ macro_rules! gfn {
     };
 }
 
+pub mod body;
 pub mod host;
 pub mod jni;
 mod loader;

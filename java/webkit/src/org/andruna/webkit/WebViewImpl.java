@@ -93,11 +93,15 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
     private final Map<String, Object> mInterfaces = new ConcurrentHashMap<>();
     private final boolean mRequireAnnotation;
 
-    private WebViewClient mClient = new WebViewClient();
+    private volatile WebViewClient mClient = new WebViewClient();
     private WebChromeClient mChrome;
     private DownloadListener mDownloads;
     private WebViewRenderProcessClient mRenderClient;
     private boolean mAskOverride;
+    /** Every request is offered to this side (see updateIntercept). */
+    private volatile boolean mIntercept;
+    private volatile boolean mClientIntercepts;
+    private volatile boolean mLoadResource;
 
     private volatile String mUrl;
     private volatile String mOriginalUrl;
@@ -238,6 +242,8 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         put(c, "settings", settingsJson());
         put(c, "language", java.util.Locale.getDefault().toLanguageTag());
         send(c);
+        // A service worker client may intercept before any WebViewClient.
+        updateIntercept();
         if (javaScriptInterfaces != null) {
             for (Map.Entry<String, Object> e : javaScriptInterfaces.entrySet()) {
                 addJavascriptInterface(e.getValue(), e.getKey());
@@ -626,6 +632,7 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
     public void setWebViewClient(WebViewClient client) {
         mClient = client == null ? new WebViewClient() : client;
         updateOverride();
+        updateIntercept();
     }
 
     @Override
@@ -1125,7 +1132,8 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
 
     /** Whether a navigation the page starts is offered to the app first. */
     private void updateOverride() {
-        boolean ask = overrides(mClient.getClass());
+        boolean ask = overrides(mClient.getClass(), WebViewClient.class,
+                "shouldOverrideUrlLoading");
         if (ask == mAskOverride) return;
         mAskOverride = ask;
         JSONObject c = command("override");
@@ -1133,13 +1141,89 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         send(c);
     }
 
-    private static boolean overrides(Class<?> c) {
-        for (Class<?> k = c; k != null && k != WebViewClient.class; k = k.getSuperclass()) {
+    /**
+     * Whether every request is offered to the app: its client overrides
+     * shouldInterceptRequest (either overload) or onLoadResource, or a
+     * service worker client intercepts. Otherwise only file:// requests
+     * reach this side and the rest costs nothing.
+     */
+    synchronized void updateIntercept() {
+        Class<?> k = mClient.getClass();
+        mClientIntercepts = overrides(k, WebViewClient.class, "shouldInterceptRequest");
+        mLoadResource = overrides(k, WebViewClient.class, "onLoadResource");
+        boolean on = mClientIntercepts || mLoadResource || ServiceWorkers.intercepts();
+        if (on == mIntercept) return;
+        mIntercept = on;
+        JSONObject c = command("intercept");
+        put(c, "on", on);
+        send(c);
+    }
+
+    /** Whether {@code c} (below {@code base}) declares a method {@code name}. */
+    static boolean overrides(Class<?> c, Class<?> base, String name) {
+        for (Class<?> k = c; k != null && k != base; k = k.getSuperclass()) {
             for (Method m : k.getDeclaredMethods()) {
-                if (m.getName().equals("shouldOverrideUrlLoading")) return true;
+                if (m.getName().equals(name)) return true;
             }
         }
         return false;
+    }
+
+    /** A request as the page made it (shouldInterceptRequest). */
+    private static final class Offered implements WebResourceRequest {
+        private final Uri mUrl;
+        private final boolean mMainFrame;
+        private final boolean mRedirect;
+        private final boolean mGesture;
+        private final String mMethod;
+        private final Map<String, String> mHeaders;
+
+        Offered(JSONObject e) {
+            mUrl = Uri.parse(e.optString("url"));
+            mMainFrame = e.optBoolean("mainFrame");
+            mRedirect = e.optBoolean("redirect");
+            mGesture = e.optBoolean("gesture");
+            mMethod = e.optString("method", "GET");
+            Map<String, String> h = new java.util.HashMap<>();
+            JSONObject o = e.optJSONObject("headers");
+            if (o != null) {
+                for (java.util.Iterator<String> i = o.keys(); i.hasNext(); ) {
+                    String k = i.next();
+                    h.put(k, o.optString(k));
+                }
+            }
+            mHeaders = Collections.unmodifiableMap(h);
+        }
+
+        @Override
+        public Uri getUrl() {
+            return mUrl;
+        }
+
+        @Override
+        public boolean isForMainFrame() {
+            return mMainFrame;
+        }
+
+        @Override
+        public boolean isRedirect() {
+            return mRedirect;
+        }
+
+        @Override
+        public boolean hasGesture() {
+            return mGesture;
+        }
+
+        @Override
+        public String getMethod() {
+            return mMethod;
+        }
+
+        @Override
+        public Map<String, String> getRequestHeaders() {
+            return mHeaders;
+        }
     }
 
     private static final class Request implements WebResourceRequest {
@@ -1354,35 +1438,68 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         }
     }
 
+    /**
+     * A request offered to the app (on one of the WebView's IO threads, as
+     * Android calls shouldInterceptRequest off the UI thread): first the
+     * app's client (or, for a worker's request, its ServiceWorkerClient);
+     * without its response a file:// request is served from the APK's
+     * assets or the app's files, and any other request is left to
+     * WebView2, which loads it from the network.
+     */
+    void serveResource(JSONObject e) {
+        long token = e.optLong("token");
+        String path = e.has("path") ? e.optString("path") : null;
+        boolean answered = false;
+        try {
+            WebResourceResponse r = null;
+            if (e.optBoolean("intercept")) {
+                Offered req = new Offered(e);
+                if (e.optBoolean("worker")) {
+                    r = ServiceWorkers.intercept(req);
+                } else {
+                    WebViewClient client = mClient;
+                    if (mClientIntercepts) r = client.shouldInterceptRequest(mWebView, req);
+                    if (mLoadResource) {
+                        String url = e.optString("url");
+                        HostBridge.main().post(() -> client.onLoadResource(mWebView, url));
+                    }
+                }
+            }
+            if (r != null) {
+                answered = true;
+                Responses.send(token, r);
+            } else if (path != null) {
+                answered = true;
+                serveFile(token, path);
+            } else {
+                answered = true;
+                Responses.pass(token);
+            }
+        } finally {
+            // The app's client threw: the page's request still ends (the
+            // exception goes on to the thread, as on Android).
+            if (!answered) Responses.pass(token);
+        }
+    }
+
     /** A file:// request: the APK's assets, or the app's files when file
      *  access is allowed. */
-    void serveResource(JSONObject e) {
-        String path = e.optString("path");
-        int status = 200;
-        byte[] body = new byte[0];
-        String mime = mimeOf(path);
+    private void serveFile(long token, String path) {
+        InputStream in = null;
         try {
             if (path.startsWith("/android_asset/")) {
-                body = readAll(mContext.getAssets().open(path.substring("/android_asset/".length())));
-            } else if (path.startsWith("/android_res/")) {
-                status = 404;
-            } else if (mSettings.getAllowFileAccess()) {
-                body = readAll(new FileInputStream(path));
-            } else {
-                status = 404;
+                in = mContext.getAssets().open(path.substring("/android_asset/".length()));
+            } else if (!path.startsWith("/android_res/") && mSettings.getAllowFileAccess()) {
+                in = new FileInputStream(path);
             }
         } catch (IOException | RuntimeException x) {
-            status = 404;
+            in = null;
         }
-        if (status != 200) {
-            body = new byte[0];
-            mime = "text/plain";
+        if (in == null) {
+            Responses.send(token, 404, null, "text/plain", null, null, null, true);
+        } else {
+            Responses.send(token, 200, null, mimeOf(path), null, null, in, true);
         }
-        JSONObject c = HostBridge.op("resource");
-        put(c, "token", e.optLong("token"));
-        put(c, "status", status);
-        put(c, "mime", mime);
-        HostBridge.send(c, body);
     }
 
     private static Object convert(Object v, Class<?> t) {

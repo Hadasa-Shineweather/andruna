@@ -478,8 +478,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   hosts the WebView2 visual in the composition tree once a cross-process
   visual is available. (p6-webview2, p6-webview-ime-zorder, ADR 0116)
 - **WebView API gaps** - not backed by WebView2 yet: `postUrl` bodies
-  (loaded with GET), `shouldInterceptRequest` and `onLoadResource`, web
-  message ports, saved state and `copyBackForwardList`, find in page,
+  (loaded with GET), web message ports, saved state and `copyBackForwardList`, find in page,
   printing, `capturePicture`, `goBackOrForward` beyond single steps (sent
   as repeated back or forward), DOM storage and database switches, text
   zoom, `clearCache` and `clearHistory` (no-ops), `onPermissionRequest`
@@ -487,9 +486,25 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (WebView2 shows its own), objects returned from JavaScript interface
   methods (null), `file://` links written in pages (blocked: app files
   load from an https origin). Proper: implement each on the matching
-  WebView2 API (WebResourceRequested for interception, PostWebMessage,
-  CallDevToolsProtocolMethod for find and state, ClearBrowsingData).
-  (p6-webview2, ADR 0117)
+  WebView2 API (PostWebMessage, CallDevToolsProtocolMethod for find and
+  state, ClearBrowsingData). (p6-webview2, ADR 0117)
+- **WebView request interception** - `shouldInterceptRequest`,
+  `onLoadResource` and `ServiceWorkerClient` run on WebView2's
+  WebResourceRequested with a deferral (p6-webview-intercept). Left:
+  `isRedirect` and `hasGesture` are known only for the main frame's
+  document (false for subresources and frames); a request is offered with
+  the headers WebView2 reports (it may add or omit some Chromium on Android
+  sends); `ServiceWorkerWebSettings` are kept but not applied; the app's
+  calls run on a pool of 4 Java threads, and every request of an
+  intercepting view waits for its answer (measured in
+  docs/plan/phase6/webview.md); WebView2 opens speculative connections to
+  a navigation's origin before the request is offered, kept off the PC
+  only for `localhost:80/443` and the androidx asset host by resolver
+  rules (ADR 0158), so another origin an app serves itself is still
+  connected to. Proper: frame and redirect details from
+  WebView2's frame and navigation events per request, the settings mapped
+  to the profile, a pool sized like Chromium's.
+  (crates/andruna-webview, java/webkit)
 - **WebView files, keys and permissions** - files chosen for an
   `<input type=file>` travel to the page as base64 in memory (large files
   cost memory twice); keys from Android's input path reach the page through
