@@ -54,3 +54,8 @@ capabilities, not by the per-program prompt.
 - Revisit if app compatibility testing finds loopback pairs that matter:
   a broker in sysd that forwards loopback connections between Andruna
   packages only would keep the PC's own servers closed.
+
+Amended by ADR 0148 (2026-12-03): one exemption, the proxy Windows is
+configured to use when it runs on this PC, reached through a socket sysd
+connects outside the container; with no local proxy configured nothing
+changes.

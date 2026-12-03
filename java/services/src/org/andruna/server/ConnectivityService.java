@@ -37,7 +37,8 @@ import org.andruna.server.gen.UnsupportedIConnectivityManager;
  * getActiveNetworkInfo, getActiveNetworkInfoForUid, getNetworkInfo,
  * getNetworkInfoForUid, getAllNetworkInfo, getNetworkForType,
  * getAllNetworks, isNetworkSupported, getNetworkCapabilities,
- * isActiveNetworkMetered, getProxyForNetwork, and network callbacks:
+ * isActiveNetworkMetered, getProxyForNetwork, getGlobalProxy, and network
+ * callbacks:
  * requestNetwork, listenForNetwork, releaseNetworkRequest. A callback is
  * registered as on Android (the request is returned and kept until it is
  * released or its app's binder dies); when the default network satisfies

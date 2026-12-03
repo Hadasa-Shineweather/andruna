@@ -26,8 +26,9 @@ def main():
     with tempfile.TemporaryDirectory(dir=os.path.join(HERE, "..", "..", "out")
                                      if os.path.isdir(os.path.join(HERE, "..", "..", "out"))
                                      else None) as t:
-        with open(os.path.join(t, "root.ext"), "w") as f:
-            f.write("basicConstraints=critical,CA:TRUE\n"
+        with open(os.path.join(t, "req.cnf"), "w") as f:
+            f.write("[req]\ndistinguished_name=dn\nprompt=no\n[dn]\n"
+                    "[root]\nbasicConstraints=critical,CA:TRUE\n"
                     "keyUsage=critical,keyCertSign,cRLSign\n"
                     "subjectKeyIdentifier=hash\n")
         with open(os.path.join(t, "server.ext"), "w") as f:
@@ -39,14 +40,12 @@ def main():
         run("openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout",
             "-out", "root.key", cwd=t)
         run("openssl", "req", "-new", "-x509", "-key", "root.key", "-sha256", "-days", DAYS,
-            "-subj", "/O=Andruna Tests/CN=Andruna Test Root CA", "-extensions", "v3",
-            "-config", os.devnull, "-addext", "basicConstraints=critical,CA:TRUE",
-            "-addext", "keyUsage=critical,keyCertSign,cRLSign",
-            "-out", "root.pem", cwd=t)
+            "-subj", "/O=Andruna Tests/CN=Andruna Test Root CA", "-extensions", "root",
+            "-config", "req.cnf", "-out", "root.pem", cwd=t)
         run("openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout",
             "-out", "server.key", cwd=t)
         run("openssl", "req", "-new", "-key", "server.key", "-subj",
-            "/O=Andruna Tests/CN=localhost", "-config", os.devnull, "-out", "server.csr", cwd=t)
+            "/O=Andruna Tests/CN=localhost", "-config", "req.cnf", "-out", "server.csr", cwd=t)
         run("openssl", "x509", "-req", "-in", "server.csr", "-CA", "root.pem", "-CAkey",
             "root.key", "-CAcreateserial", "-days", DAYS, "-sha256", "-extfile", "server.ext",
             "-out", "server.pem", cwd=t)

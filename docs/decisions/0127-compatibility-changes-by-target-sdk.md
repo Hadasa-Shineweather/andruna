@@ -71,3 +71,9 @@ rates.
   - `crates/andruna-sysd/tests/java_network.rs`: a lookup and an HTTPS
     request from an app;
   - the sweep's use stage for Currency.
+
+Amended by ADR 0148 (2026-12-03): the CA store is built from each of
+Windows' root stores, Microsoft's root program (missing public roots
+fetched as Windows does) and the disallowed stores, kept current while
+sysd runs, and the roots a user or an administrator added also form
+Android's user-added store.

@@ -435,6 +435,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   installed WebView2's version, queried once per process. Proper: follow
   runtime updates (NewBrowserVersionAvailable). (p6-webview2, ADR 0117)
 
+- **CA store and proxy from Windows** (ADR 0148) - running apps see a
+  changed CA store at their next lookup but get no
+  `KeyChain.ACTION_TRUST_STORE_CHANGED`; certificates under a partial
+  distrust date in Microsoft's program stay trusted; SOCKS and per-scheme
+  proxies other than HTTP(S) are not passed; a PAC answer's loopback proxy
+  becomes reachable through a list pushed to the app hosts, so the first
+  connection right after the answer can race the push (it then goes the
+  blocked way and times out once). Proper: the broadcast, honoring the
+  distrust date per chain, and asking sysd for any loopback connection
+  the list does not decide. (crates/andruna-sysd/src/cacerts.rs,
+  crates/andruna-sysd/src/proxy.rs, p6-ca-proxy)
+
 ## Performance
 
 - **One ANGLE lock for every GL call** - ANGLE is built with
