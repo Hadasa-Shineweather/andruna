@@ -445,6 +445,9 @@ namespace {
 using andruna_image::Image;
 using andruna_image::Queue;
 using andruna_image::gFields;
+using andruna_image::ACQUIRE_MAX_IMAGES;
+using andruna_image::ACQUIRE_NO_BUFS;
+using andruna_image::ACQUIRE_SUCCESS;
 
 Queue* readerQueue(JNIEnv* env, jobject thiz) {
     return reinterpret_cast<Queue*>(env->GetLongField(thiz, gFields.context));

@@ -271,16 +271,22 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   declared even when the PC has one. Proper: controller input (XInput /
   Windows.Gaming.Input as `SOURCE_GAMEPAD` devices), declaring its
   feature. (ADR 0138)
-- **Camera2 lists no camera** - the PC's cameras reach apps through the
-  legacy `android.hardware.Camera` API only (ADR 0151); `CameraManager`
-  lists none, so Camera2 and CameraX apps find no camera. Proper: a camera
-  device in the app process behind `ICameraService` / `ICameraDeviceUser`
-  on the same host functions, `CameraMetadataNative`'s natives on
-  libcamera_metadata (system/media), `ImageReader` natives with gralloc
-  buffers in CPU memory for YUV_420_888 and JPEG, hardware level LEGACY.
-  (`aosp/guest/jni/camera_legacy.cpp`, `aosp/guest/graphics/gralloc`)
+- **Camera2 without a BufferQueue** - Camera2 (ADR 0156) runs in the app
+  process: `AndrunaCameraService` and `AndrunaCameraDevice` stand in for
+  the camera service and HAL, and an `ImageReader` is a queue of images in
+  CPU memory, not a BufferQueue, because gralloc has no YCbCr or BLOB
+  buffers (ADR 0072). Other producers (`MediaCodec` output, `ImageWriter`,
+  GPU producers) cannot dequeue its buffers (`-ENOSYS`), images have no
+  `HardwareBuffer`, and frames are copied on the CPU (crop, scale, NV12
+  copy, JPEG encoding per output). Results carry no AE or AWB state
+  (Windows does not report it). Proper: gralloc buffers in CPU memory for
+  YCbCr and BLOB, ImageReader on a BufferQueue, the device writing into
+  dequeued buffers, AE and AWB state from the camera's controls.
+  (`aosp/guest/jni/image_reader.cpp`, `aosp/guest/jni/camera2_device.cpp`,
+  `patches/frameworks/base/0009-camera2-in-process-camera-service.patch`)
 - **Camera gaps** - the legacy camera (ADR 0151) does not write the JPEG
-  `rotation` parameter into EXIF, has no thumbnail, no video recording
+  `rotation` parameter into EXIF, and Camera2 (ADR 0156) does not apply
+  `JPEG_ORIENTATION`; there is no thumbnail, no video recording
   (`MediaRecorder` has no camera source, `CamcorderProfile` lists none), and draws the preview with the
   CPU (a 720p NV12 to RGBA conversion per frame in the app process).
   Proper: EXIF orientation and thumbnails in the host's encoder, a video

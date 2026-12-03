@@ -223,7 +223,7 @@ void freeFrame(JNIEnv*, jclass, jlong frame) {
 jint nextFrame(JNIEnv*, jclass, jlong handle, jlong frame, jint w, jint h, jlong timeoutNs) {
     auto* f = reinterpret_cast<Frame*>(frame);
     f->nv12.resize(static_cast<size_t>(w) * h * 3 / 2);
-    andruna_camera_frame info = {};
+    struct andruna_camera_frame info = {};
     int64_t n = andruna_camera_frame(static_cast<uint64_t>(handle), f->nv12.data(), f->nv12.size(),
                                      timeoutNs, &info);
     if (n < 0) return static_cast<jint>(n);
@@ -296,7 +296,7 @@ struct Output {
     std::vector<uint8_t> jpeg;
 };
 
-// The output of `surface`: kind, width, height in info; 0 when the
+// The output of `surface`: kind, width, height, HAL format in info; 0 when the
 // Surface has no window (abandoned).
 jlong openOutput(JNIEnv* env, jclass, jobject surface, jintArray info) {
     ANativeWindow* w = surfaceWindow(env, surface);
@@ -313,8 +313,14 @@ jlong openOutput(JNIEnv* env, jclass, jobject surface, jintArray info) {
         w->query(w, NATIVE_WINDOW_DEFAULT_WIDTH, &o->width);
         w->query(w, NATIVE_WINDOW_DEFAULT_HEIGHT, &o->height);
     }
-    jint v[3] = {o->kind, o->width, o->height};
-    env->SetIntArrayRegion(info, 0, 3, v);
+    int format = 0;
+    if (o->queue != nullptr) {
+        format = andruna_image::halFormat(o->queue);
+    } else {
+        w->query(w, NATIVE_WINDOW_FORMAT, &format);
+    }
+    jint v[4] = {o->kind, o->width, o->height, format};
+    env->SetIntArrayRegion(info, 0, 4, v);
     return reinterpret_cast<jlong>(o);
 }
 

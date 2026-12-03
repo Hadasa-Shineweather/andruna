@@ -1,0 +1,1497 @@
+Camera2: an in-process camera service on the PC's cameras.
+
+Under ANDRUNA there is no camera service process: when ServiceManager has
+no "media.camera" service, CameraManager connects to
+android.hardware.camera2.impl.AndrunaCameraService, a local
+ICameraService.Stub whose devices (AndrunaCameraDevice, a local
+ICameraDeviceUser.Stub) are LEGACY camera devices on the cameras the host
+lists, opened through sysd after the CAMERA check (docs/decisions/0151,
+0156). The binder is local, so nothing is parceled. AndrunaCameraNative's
+natives are Andruna's (aosp/guest/jni/camera2_device.cpp). When the host
+lists no camera, getIfAvailable returns null and CameraManager behaves as
+without a camera service. The new classes are hidden.
+
+--- a/core/java/android/hardware/camera2/CameraManager.java
++++ b/core/java/android/hardware/camera2/CameraManager.java
+@@ -2378,6 +2378,13 @@ public final class CameraManager {
+             Log.i(TAG, "Connecting to camera service");
+ 
+             IBinder cameraServiceBinder = ServiceManager.getService(CAMERA_SERVICE_BINDER_NAME);
++            if (cameraServiceBinder == null) {
++                // ANDRUNA (docs/decisions/0156): no camera service process;
++                // the PC's cameras are served in this process when the host
++                // has any. Elsewhere this is null and nothing changes.
++                cameraServiceBinder =
++                        android.hardware.camera2.impl.AndrunaCameraService.getIfAvailable();
++            }
+             if (cameraServiceBinder == null) {
+                 // Camera service is now down, leave mCameraService as null
+                 return;
+--- /dev/null
++++ b/core/java/android/hardware/camera2/impl/AndrunaCameraDevice.java
+@@ -0,0 +1,788 @@
++package android.hardware.camera2.impl;
++
++import android.hardware.ICameraService;
++import android.hardware.camera2.CameraMetadata;
++import android.hardware.camera2.CameraMetadataInfo;
++import android.hardware.camera2.CaptureRequest;
++import android.hardware.camera2.CaptureResult;
++import android.hardware.camera2.ICameraDeviceCallbacks;
++import android.hardware.camera2.ICameraDeviceUser;
++import android.hardware.camera2.ICameraOfflineSession;
++import android.hardware.camera2.params.OutputConfiguration;
++import android.hardware.camera2.params.SessionConfiguration;
++import android.hardware.camera2.utils.OutputAndInputStreamIds;
++import android.hardware.camera2.utils.SessionConfigurationAndStreamIds;
++import android.hardware.camera2.utils.SubmitInfo;
++import android.hardware.camera2.utils.SurfaceUtils;
++import android.hardware.common.fmq.GrantorDescriptor;
++import android.hardware.common.fmq.MQDescriptor;
++import android.os.RemoteException;
++import android.os.ServiceSpecificException;
++import android.util.Log;
++import android.util.Range;
++import android.view.Surface;
++
++import java.util.ArrayDeque;
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++
++/**
++ * A LEGACY camera device on one of the PC's cameras, in the app's process
++ * (ANDRUNA, docs/decisions/0156). It does what the camera service and its
++ * HAL do for CameraDeviceImpl:
++ *
++ * <ul>
++ * <li>streams: an output Surface is a window (a SurfaceTexture's or a
++ * SurfaceView's; frames are drawn into it) or an ImageReader's queue
++ * (YUV_420_888 or PRIVATE frames, or JPEG pictures the host encodes);
++ * each gets the camera's frame cropped to its aspect ratio around the
++ * centre and scaled to its size. The camera is opened at the smallest
++ * Media Foundation size that covers every stream;</li>
++ * <li>requests: single requests first, in order, then the repeating
++ * request; each takes the camera's next frame, which goes to the request's
++ * targets, with onCaptureStarted (the frame's time) and one final result
++ * (the request's settings with what the device actually did);</li>
++ * <li>callbacks go out on a thread of their own, in order, as the camera
++ * service's one-way binder calls arrive.</li>
++ * </ul>
++ *
++ * @hide
++ */
++final class AndrunaCameraDevice extends ICameraDeviceUser.Stub {
++    private static final String TAG = "AndrunaCameraDevice";
++    private static final long FRAME_WAIT_NS = 500_000_000L;
++    private static final long IDLE_WAIT_MS = 30_000L;
++
++    private final AndrunaCameraService mService;
++    private final AndrunaCameraService.Camera mCamera;
++    private final ICameraDeviceCallbacks mCallbacks;
++    private final ExecutorService mCallbackThread = Executors.newSingleThreadExecutor(
++            r -> new Thread(r, "AndrunaCameraCallbacks"));
++    private final Object mLock = new Object();
++
++    /** A configured stream: its outputs (one per Surface). */
++    private static final class Stream {
++        final OutputConfiguration config;
++        final List<Long> outputs = new ArrayList<>();
++        final List<Long> surfaceIds = new ArrayList<>();
++        int kind = AndrunaCameraNative.KIND_WINDOW;
++        int width;
++        int height;
++
++        Stream(OutputConfiguration config) {
++            this.config = config;
++        }
++    }
++
++    /** One capture to make: a request of a submitted list. */
++    private static final class Capture {
++        final int requestId;
++        final int subsequenceId;
++        final CaptureRequest request;
++        final CameraMetadataNative settings;
++        long frameNumber;
++
++        Capture(int requestId, int subsequenceId, CaptureRequest request, long frameNumber) {
++            this.requestId = requestId;
++            this.subsequenceId = subsequenceId;
++            this.request = request;
++            this.settings = request.getNativeCopy();
++            this.frameNumber = frameNumber;
++        }
++    }
++
++    /** The repeating request list. */
++    private static final class Repeating {
++        final int requestId;
++        final CaptureRequest[] requests;
++        int next;
++        long lastFrameNumber = ICameraDeviceUser.NO_IN_FLIGHT_REPEATING_FRAMES;
++
++        Repeating(int requestId, CaptureRequest[] requests) {
++            this.requestId = requestId;
++            this.requests = requests;
++        }
++    }
++
++    // Guarded by mLock.
++    private final Map<Integer, Stream> mStreams = new HashMap<>();
++    private int mNextStreamId;
++    private int mNextRequestId;
++    private long mNextFrameNumber;
++    private long mLastCompleted = -1;
++    private final ArrayDeque<Capture> mPending = new ArrayDeque<>();
++    private Repeating mRepeating;
++    private Capture mInFlight;
++    private boolean mConfiguring;
++    private boolean mClosed;
++    private boolean mIdleSent = true;
++    private int mAudioRestriction;
++    // The open camera.
++    private long mHandle;
++    private int mOpenWidth;
++    private int mOpenHeight;
++    private boolean mStarted;
++    private final long mFrame = AndrunaCameraNative.nativeNewFrame();
++    private Thread mWorker;
++
++    private AndrunaCameraDevice(AndrunaCameraService service, AndrunaCameraService.Camera camera,
++            ICameraDeviceCallbacks callbacks) {
++        mService = service;
++        mCamera = camera;
++        mCallbacks = callbacks;
++    }
++
++    /**
++     * Opens the camera through sysd, which checks CAMERA (asking the user
++     * when that is due), at the default preview size.
++     */
++    static AndrunaCameraDevice open(AndrunaCameraService service,
++            AndrunaCameraService.Camera camera, ICameraDeviceCallbacks callbacks) {
++        AndrunaCameraDevice d = new AndrunaCameraDevice(service, camera, callbacks);
++        int m = camera.previewMode();
++        synchronized (d.mLock) {
++            try {
++                d.openLocked(camera.width(m), camera.height(m));
++            } catch (ServiceSpecificException e) {
++                AndrunaCameraNative.nativeFreeFrame(d.mFrame);
++                d.mCallbackThread.shutdown();
++                throw e;
++            }
++        }
++        d.mWorker = new Thread(d::work, "AndrunaCamera" + camera.id);
++        d.mWorker.start();
++        return d;
++    }
++
++    private static ServiceSpecificException openError(int r, int cameraId) {
++        switch (-r) {
++            case AndrunaCameraNative.EACCES:
++                return new ServiceSpecificException(ICameraService.ERROR_PERMISSION_DENIED,
++                        "No permission to open camera " + cameraId);
++            case AndrunaCameraNative.EBUSY:
++                return new ServiceSpecificException(ICameraService.ERROR_CAMERA_IN_USE,
++                        "Camera " + cameraId + " is in use");
++            case AndrunaCameraNative.EINVAL:
++                return new ServiceSpecificException(ICameraService.ERROR_ILLEGAL_ARGUMENT,
++                        "Camera " + cameraId + " has no such size");
++            default:
++                return new ServiceSpecificException(ICameraService.ERROR_DISCONNECTED,
++                        "Camera " + cameraId + " is not available (" + r + ")");
++        }
++    }
++
++    /** Opens (or reopens) the camera at w x h. */
++    private void openLocked(int w, int h) {
++        if (mHandle != 0 && mOpenWidth == w && mOpenHeight == h) return;
++        if (mHandle != 0) {
++            AndrunaCameraNative.nativeClose(mHandle);
++            mHandle = 0;
++            mStarted = false;
++        }
++        long[] handle = new long[1];
++        int[] mode = new int[3];
++        int r = AndrunaCameraNative.nativeOpen(mCamera.id, w, h, mCamera.maxFps(), handle, mode);
++        if (r != 0) throw openError(r, mCamera.id);
++        mHandle = handle[0];
++        mOpenWidth = mode[0];
++        mOpenHeight = mode[1];
++    }
++
++    private void checkOpenLocked() {
++        if (mClosed) {
++            throw new ServiceSpecificException(ICameraService.ERROR_DISCONNECTED,
++                    "The camera device was closed");
++        }
++    }
++
++    private CaptureResultExtras extras(Capture c, int errorStreamId, long lastCompleted) {
++        return new CaptureResultExtras(c.requestId, c.subsequenceId, 0, 0, c.frameNumber,
++                /*partialResultCount*/ 1, errorStreamId, null, lastCompleted, -1, -1, false, 0);
++    }
++
++    /** Sends a callback on the callbacks thread, in order. */
++    private void send(CallbackCall call) {
++        try {
++            mCallbackThread.execute(() -> {
++                try {
++                    call.run();
++                } catch (RemoteException | RuntimeException e) {
++                    Log.w(TAG, "camera callback failed", e);
++                }
++            });
++        } catch (java.util.concurrent.RejectedExecutionException e) {
++            // Closed: no more callbacks.
++        }
++    }
++
++    private interface CallbackCall {
++        void run() throws RemoteException;
++    }
++
++    // ---- the capture loop ---------------------------------------------------
++
++    private Capture nextCaptureLocked() {
++        Capture c = mPending.poll();
++        if (c != null) return c;
++        Repeating r = mRepeating;
++        CaptureRequest request = r.requests[r.next];
++        c = new Capture(r.requestId, r.next, request, mNextFrameNumber++);
++        r.next = (r.next + 1) % r.requests.length;
++        r.lastFrameNumber = c.frameNumber;
++        return c;
++    }
++
++    private void work() {
++        while (true) {
++            Capture c;
++            long handle;
++            int w, h;
++            synchronized (mLock) {
++                while (!mClosed && (mConfiguring || mHandle == 0
++                        || (mPending.isEmpty() && mRepeating == null))) {
++                    if (!mIdleSent) {
++                        mIdleSent = true;
++                        mLock.notifyAll();
++                        send(mCallbacks::onDeviceIdle);
++                    }
++                    try {
++                        mLock.wait();
++                    } catch (InterruptedException e) {
++                        // Checked again.
++                    }
++                }
++                if (mClosed) break;
++                c = nextCaptureLocked();
++                mInFlight = c;
++                mIdleSent = false;
++                handle = mHandle;
++                w = mOpenWidth;
++                h = mOpenHeight;
++                if (!mStarted) {
++                    int r = AndrunaCameraNative.nativeStart(handle);
++                    if (r != 0) {
++                        Log.w(TAG, "camera " + mCamera.id + " did not start: " + r);
++                    }
++                    mStarted = true;
++                }
++            }
++            capture(c, handle, w, h);
++            synchronized (mLock) {
++                mInFlight = null;
++                mLastCompleted = Math.max(mLastCompleted, c.frameNumber);
++                mLock.notifyAll();
++            }
++        }
++    }
++
++    /** Takes the next frame for `c` and delivers it. */
++    private void capture(Capture c, long handle, int w, int h) {
++        int r;
++        while (true) {
++            r = AndrunaCameraNative.nativeNextFrame(handle, mFrame, w, h, FRAME_WAIT_NS);
++            if (r != -AndrunaCameraNative.ETIMEDOUT) break;
++            synchronized (mLock) {
++                if (mClosed || mHandle != handle) return;
++            }
++        }
++        final long lastCompleted;
++        synchronized (mLock) {
++            lastCompleted = mLastCompleted;
++        }
++        if (r != 0) {
++            synchronized (mLock) {
++                if (mClosed) return;
++            }
++            Log.w(TAG, "camera " + mCamera.id + " stopped giving frames: " + r);
++            CaptureResultExtras e = extras(c, -1, lastCompleted);
++            final boolean gone = r == -AndrunaCameraNative.ENODEV;
++            send(() -> mCallbacks.onDeviceError(gone
++                    ? ICameraDeviceCallbacks.ERROR_CAMERA_DISCONNECTED
++                    : ICameraDeviceCallbacks.ERROR_CAMERA_DEVICE, e));
++            synchronized (mLock) {
++                mPending.clear();
++                mRepeating = null;
++            }
++            return;
++        }
++        long timestamp = AndrunaCameraNative.nativeFrameTimestamp(mFrame);
++        CaptureResultExtras started = extras(c, -1, lastCompleted);
++        send(() -> mCallbacks.onCaptureStarted(started, timestamp));
++        Byte q = c.settings.get(CaptureRequest.JPEG_QUALITY);
++        int quality = q != null ? q & 0xff : 95;
++        for (Surface s : c.request.getTargets()) {
++            long id = SurfaceUtils.getSurfaceId(s);
++            int streamId = -1;
++            long output = 0;
++            synchronized (mLock) {
++                for (Map.Entry<Integer, Stream> e : mStreams.entrySet()) {
++                    int k = e.getValue().surfaceIds.indexOf(id);
++                    if (k >= 0) {
++                        streamId = e.getKey();
++                        output = e.getValue().outputs.get(k);
++                        break;
++                    }
++                }
++                if (output != 0) {
++                    int d = AndrunaCameraNative.nativeDeliver(mFrame, output, quality);
++                    if (d != 0) {
++                        // The consumer holds every image, or it went away:
++                        // the buffer is lost, as the camera service reports.
++                        CaptureResultExtras lost = extras(c, streamId, lastCompleted);
++                        send(() -> mCallbacks.onDeviceError(
++                                ICameraDeviceCallbacks.ERROR_CAMERA_BUFFER, lost));
++                    }
++                }
++            }
++        }
++        CameraMetadataNative result = result(c, timestamp);
++        CaptureResultExtras done = extras(c, -1, lastCompleted);
++        send(() -> mCallbacks.onResultReceived(CameraMetadataInfo.metadata(result), done,
++                new PhysicalCaptureResultInfo[0]));
++    }
++
++    /** The request's settings with what the device did. */
++    private CameraMetadataNative result(Capture c, long timestamp) {
++        CameraMetadataNative m = new CameraMetadataNative(c.settings);
++        m.set(CaptureResult.SENSOR_TIMESTAMP, timestamp);
++        m.set(CaptureResult.REQUEST_PIPELINE_DEPTH, (byte) 1);
++        m.set(CaptureResult.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
++        m.set(CaptureResult.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON);
++        m.set(CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION, 0);
++        m.set(CaptureResult.CONTROL_AE_LOCK, false);
++        m.set(CaptureResult.CONTROL_AE_ANTIBANDING_MODE,
++                CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO);
++        // Windows' auto exposure runs at the camera's open rate.
++        Range<Integer> fps = c.settings.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE);
++        if (fps == null) fps = new Range<>(mCamera.minFps(), mCamera.maxFps());
++        m.set(CaptureResult.CONTROL_AE_TARGET_FPS_RANGE, fps);
++        // Fixed focus: AF is off and its state inactive.
++        m.set(CaptureResult.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
++        m.set(CaptureResult.CONTROL_AF_STATE, CameraMetadata.CONTROL_AF_STATE_INACTIVE);
++        m.set(CaptureResult.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO);
++        m.set(CaptureResult.CONTROL_AWB_LOCK, false);
++        m.set(CaptureResult.CONTROL_EFFECT_MODE, CameraMetadata.CONTROL_EFFECT_MODE_OFF);
++        m.set(CaptureResult.CONTROL_SCENE_MODE, CameraMetadata.CONTROL_SCENE_MODE_DISABLED);
++        m.set(CaptureResult.CONTROL_VIDEO_STABILIZATION_MODE,
++                CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
++        m.set(CaptureResult.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF);
++        m.set(CaptureResult.FLASH_STATE, CameraMetadata.FLASH_STATE_UNAVAILABLE);
++        m.set(CaptureResult.SCALER_CROP_REGION, mCamera.activeArray());
++        m.set(CaptureResult.STATISTICS_FACE_DETECT_MODE,
++                CameraMetadata.STATISTICS_FACE_DETECT_MODE_OFF);
++        m.set(CaptureResult.LENS_FOCAL_LENGTH, AndrunaCameraService.FOCAL_LENGTH_MM);
++        m.set(CaptureResult.LENS_STATE, CameraMetadata.LENS_STATE_STATIONARY);
++        // No thumbnail is written (the host's encoder has none).
++        m.set(CaptureResult.JPEG_THUMBNAIL_SIZE, new android.util.Size(0, 0));
++        return m;
++    }
++
++    // ---- streams --------------------------------------------------------------
++
++    private static ServiceSpecificException illegal(String why) {
++        return new ServiceSpecificException(ICameraService.ERROR_ILLEGAL_ARGUMENT, why);
++    }
++
++    /** Why a stream of this kind, format and size cannot be made, or null. */
++    private static String unsupported(AndrunaCameraService.Camera camera, int kind, int format,
++            int w, int h) {
++        if (kind == AndrunaCameraNative.KIND_WINDOW) return null;
++        if (format != AndrunaCameraService.HAL_BLOB
++                && format != AndrunaCameraService.HAL_YCBCR_420_888
++                && format != AndrunaCameraService.HAL_PRIVATE) {
++            return "Format 0x" + Integer.toHexString(format) + " is not supported";
++        }
++        if (!camera.hasSize(w, h)) {
++            return "Size " + w + "x" + h + " is not supported by camera " + camera.id;
++        }
++        return null;
++    }
++
++    /** Whether a session of these outputs can be configured. */
++    static boolean isSupported(AndrunaCameraService.Camera camera, SessionConfiguration config) {
++        if (config.getSessionType() != SessionConfiguration.SESSION_REGULAR
++                || config.getInputConfiguration() != null) {
++            return false;
++        }
++        int processed = 0, jpeg = 0;
++        for (OutputConfiguration o : config.getOutputConfigurations()) {
++            for (Surface s : o.getSurfaces()) {
++                int[] info = new int[4];
++                long out = AndrunaCameraNative.nativeOpenOutput(s, info);
++                if (out == 0) return false;
++                AndrunaCameraNative.nativeReleaseOutput(out);
++                if (unsupported(camera, info[0], info[3], info[1], info[2]) != null) return false;
++                if (info[0] == AndrunaCameraNative.KIND_JPEG) jpeg++; else processed++;
++            }
++        }
++        return processed <= 3 && jpeg <= 1;
++    }
++
++    private void addSurfacesLocked(Stream st, List<Surface> surfaces) {
++        for (Surface s : surfaces) {
++            int[] info = new int[4];
++            long out = AndrunaCameraNative.nativeOpenOutput(s, info);
++            if (out == 0) throw illegal("The output Surface was abandoned");
++            String why = unsupported(mCamera, info[0], info[3], info[1], info[2]);
++            if (why != null) {
++                AndrunaCameraNative.nativeReleaseOutput(out);
++                throw illegal(why);
++            }
++            st.outputs.add(out);
++            st.surfaceIds.add(SurfaceUtils.getSurfaceId(s));
++            st.kind = info[0];
++            st.width = info[1];
++            st.height = info[2];
++        }
++    }
++
++    private static void releaseStream(Stream st) {
++        for (long out : st.outputs) AndrunaCameraNative.nativeReleaseOutput(out);
++        st.outputs.clear();
++        st.surfaceIds.clear();
++    }
++
++    @Override
++    public void beginConfigure() {
++        synchronized (mLock) {
++            checkOpenLocked();
++            mConfiguring = true;
++        }
++    }
++
++    @Override
++    public int createStream(OutputConfiguration config) {
++        synchronized (mLock) {
++            checkOpenLocked();
++            Stream st = new Stream(config);
++            if (config.isDeferredConfiguration() && config.getSurfaces().isEmpty()) {
++                st.width = config.getConfiguredSize().getWidth();
++                st.height = config.getConfiguredSize().getHeight();
++            } else {
++                try {
++                    addSurfacesLocked(st, config.getSurfaces());
++                } catch (ServiceSpecificException e) {
++                    releaseStream(st);
++                    throw e;
++                }
++            }
++            int id = mNextStreamId++;
++            mStreams.put(id, st);
++            return id;
++        }
++    }
++
++    @Override
++    public void deleteStream(int streamId) {
++        synchronized (mLock) {
++            checkOpenLocked();
++            Stream st = mStreams.remove(streamId);
++            if (st == null) throw illegal("Stream " + streamId + " does not exist");
++            releaseStream(st);
++        }
++    }
++
++    @Override
++    public int[] endConfigure(int operatingMode, CameraMetadataNative sessionParams,
++            long startTimeMs) {
++        synchronized (mLock) {
++            checkOpenLocked();
++            mConfiguring = false;
++            if (operatingMode != ICameraDeviceUser.NORMAL_MODE) {
++                mLock.notifyAll();
++                throw illegal("Operating mode " + operatingMode + " is not supported");
++            }
++            int processed = 0, jpeg = 0, w = 0, h = 0;
++            for (Stream st : mStreams.values()) {
++                if (st.kind == AndrunaCameraNative.KIND_JPEG) jpeg++; else processed++;
++                w = Math.max(w, st.width);
++                h = Math.max(h, st.height);
++            }
++            if (processed > 3 || jpeg > 1) {
++                mLock.notifyAll();
++                throw illegal("Too many streams: " + processed + " processed, " + jpeg + " JPEG");
++            }
++            if (!mStreams.isEmpty()) {
++                int m = mCamera.modeCovering(w, h);
++                openLocked(mCamera.width(m), mCamera.height(m));
++            }
++            mLock.notifyAll();
++            return new int[0];
++        }
++    }
++
++    @Override
++    public OutputAndInputStreamIds configureStreams(SessionConfigurationAndStreamIds config) {
++        beginConfigure();
++        if (config.deletedStreamIds != null) {
++            for (int id : config.deletedStreamIds) deleteStream(id);
++        }
++        SessionConfiguration session = config.sessionConfigurationDelta;
++        if (session.getInputConfiguration() != null) {
++            throw illegal("Reprocessing is not supported");
++        }
++        List<OutputConfiguration> outputs = session.getOutputConfigurations();
++        int[] ids = new int[outputs.size()];
++        for (int i = 0; i < ids.length; i++) ids[i] = createStream(outputs.get(i));
++        CaptureRequest params = session.getSessionParameters();
++        endConfigure(session.getSessionType(), params != null ? params.getNativeCopy() : null,
++                config.createSessionTime);
++        OutputAndInputStreamIds r = new OutputAndInputStreamIds();
++        r.outputStreamIds = ids;
++        r.inputStreamId = -1;
++        r.offlineStreamIds = new int[0];
++        return r;
++    }
++
++    @Override
++    public boolean isSessionConfigurationSupported(SessionConfiguration sessionConfig) {
++        return isSupported(mCamera, sessionConfig);
++    }
++
++    @Override
++    public int createInputStream(int width, int height, int format, boolean isMultiResolution) {
++        throw illegal("Reprocessing is not supported by a LEGACY device");
++    }
++
++    @Override
++    public Surface getInputSurface() {
++        throw new ServiceSpecificException(ICameraService.ERROR_INVALID_OPERATION,
++                "No input stream");
++    }
++
++    @Override
++    public void finalizeOutputConfigurations(int streamId, OutputConfiguration config) {
++        synchronized (mLock) {
++            checkOpenLocked();
++            Stream st = mStreams.get(streamId);
++            if (st == null) throw illegal("Stream " + streamId + " does not exist");
++            List<Surface> added = new ArrayList<>();
++            for (Surface s : config.getSurfaces()) {
++                if (!st.surfaceIds.contains(SurfaceUtils.getSurfaceId(s))) added.add(s);
++            }
++            addSurfacesLocked(st, added);
++        }
++    }
++
++    @Override
++    public void updateOutputConfiguration(int streamId, OutputConfiguration config) {
++        throw new ServiceSpecificException(ICameraService.ERROR_INVALID_OPERATION,
++                "Surface sharing is not supported");
++    }
++
++    @Override
++    public void updateOutputConfigurations(int[] streamIds, OutputConfiguration[] configs) {
++        throw new ServiceSpecificException(ICameraService.ERROR_INVALID_OPERATION,
++                "Surface sharing is not supported");
++    }
++
++    @Override
++    public void prepare(int streamId) {
++        prepare2(1, streamId);
++    }
++
++    @Override
++    public void prepare2(int maxCount, int streamId) {
++        synchronized (mLock) {
++            checkOpenLocked();
++            if (!mStreams.containsKey(streamId)) {
++                throw illegal("Stream " + streamId + " does not exist");
++            }
++        }
++        // Nothing to allocate ahead: outputs take frames as they come.
++        send(() -> mCallbacks.onPrepared(streamId));
++    }
++
++    @Override
++    public void tearDown(int streamId) {}
++
++    // ---- requests -------------------------------------------------------------
++
++    @Override
++    public SubmitInfo submitRequest(CaptureRequest request, boolean streaming) {
++        return submitRequestList(new CaptureRequest[] {request}, streaming);
++    }
++
++    @Override
++    public SubmitInfo submitRequestList(CaptureRequest[] requests, boolean streaming) {
++        synchronized (mLock) {
++            checkOpenLocked();
++            if (requests == null || requests.length == 0) throw illegal("No requests");
++            for (CaptureRequest r : requests) {
++                if (r.isReprocess()) throw illegal("Reprocessing is not supported");
++                for (Surface s : r.getTargets()) {
++                    long id = SurfaceUtils.getSurfaceId(s);
++                    boolean found = false;
++                    for (Stream st : mStreams.values()) {
++                        if (st.surfaceIds.contains(id)) found = true;
++                    }
++                    if (!found) throw illegal("Request targets a Surface that is not configured");
++                }
++            }
++            int requestId = mNextRequestId++;
++            long last;
++            if (streaming) {
++                last = mRepeating != null ? mRepeating.lastFrameNumber
++                        : ICameraDeviceUser.NO_IN_FLIGHT_REPEATING_FRAMES;
++                mRepeating = new Repeating(requestId, requests.clone());
++            } else {
++                for (int i = 0; i < requests.length; i++) {
++                    mPending.add(new Capture(requestId, i, requests[i], mNextFrameNumber++));
++                }
++                last = mNextFrameNumber - 1;
++            }
++            mLock.notifyAll();
++            return new SubmitInfo(requestId, last);
++        }
++    }
++
++    @Override
++    public SubmitInfo startStreaming(int[] streamIdxArray, int[] surfaceIdxArray) {
++        throw new ServiceSpecificException(ICameraService.ERROR_INVALID_OPERATION,
++                "Shared camera access is not supported");
++    }
++
++    @Override
++    public long cancelRequest(int requestId) {
++        synchronized (mLock) {
++            checkOpenLocked();
++            if (mRepeating == null || mRepeating.requestId != requestId) {
++                throw illegal("Request " + requestId + " is not repeating");
++            }
++            long last = mRepeating.lastFrameNumber;
++            mRepeating = null;
++            mLock.notifyAll();
++            return last;
++        }
++    }
++
++    @Override
++    public void waitUntilIdle() {
++        synchronized (mLock) {
++            checkOpenLocked();
++            if (mRepeating != null) {
++                throw new ServiceSpecificException(ICameraService.ERROR_INVALID_OPERATION,
++                        "The camera cannot be idle with a repeating request");
++            }
++            long end = System.currentTimeMillis() + IDLE_WAIT_MS;
++            while (!mClosed && (!mPending.isEmpty() || mInFlight != null)) {
++                long left = end - System.currentTimeMillis();
++                if (left <= 0) {
++                    throw new ServiceSpecificException(ICameraService.ERROR_TIMED_OUT,
++                            "The camera did not become idle");
++                }
++                try {
++                    mLock.wait(left);
++                } catch (InterruptedException e) {
++                    // Checked again.
++                }
++            }
++        }
++    }
++
++    @Override
++    public long flush() {
++        synchronized (mLock) {
++            checkOpenLocked();
++            long last = mRepeating != null ? mRepeating.lastFrameNumber
++                    : ICameraDeviceUser.NO_IN_FLIGHT_REPEATING_FRAMES;
++            mRepeating = null;
++            long lastCompleted = mLastCompleted;
++            for (Capture c : mPending) {
++                CaptureResultExtras e = extras(c, -1, lastCompleted);
++                send(() -> mCallbacks.onDeviceError(
++                        ICameraDeviceCallbacks.ERROR_CAMERA_REQUEST, e));
++            }
++            mPending.clear();
++            mLock.notifyAll();
++            return last;
++        }
++    }
++
++    @Override
++    public CameraMetadataNative createDefaultRequest(int templateId) {
++        synchronized (mLock) {
++            checkOpenLocked();
++        }
++        return AndrunaCameraService.template(mCamera, templateId);
++    }
++
++    @Override
++    public CameraMetadataNative getCameraInfo() {
++        return mService.characteristicsOf(mCamera);
++    }
++
++    @Override
++    public MQDescriptor<Byte, Byte> getCaptureResultMetadataQueue() {
++        // Results come inline with each callback: an empty queue.
++        MQDescriptor<Byte, Byte> d = new MQDescriptor<>();
++        d.grantors = new GrantorDescriptor[0];
++        return d;
++    }
++
++    @Override
++    public void setCameraAudioRestriction(int mode) {
++        synchronized (mLock) {
++            mAudioRestriction = mode;
++        }
++    }
++
++    @Override
++    public int getGlobalAudioRestriction() {
++        synchronized (mLock) {
++            return mAudioRestriction;
++        }
++    }
++
++    @Override
++    public ICameraOfflineSession switchToOffline(ICameraDeviceCallbacks callbacks,
++            int[] offlineOutputIds) {
++        throw new ServiceSpecificException(ICameraService.ERROR_INVALID_OPERATION,
++                "Offline processing is not supported");
++    }
++
++    @Override
++    public boolean isPrimaryClient() {
++        return true;
++    }
++
++    @Override
++    public void disconnect() {
++        Thread worker;
++        synchronized (mLock) {
++            if (mClosed) return;
++            mClosed = true;
++            mPending.clear();
++            mRepeating = null;
++            mLock.notifyAll();
++            worker = mWorker;
++        }
++        // The worker ends at its next frame wait (at most FRAME_WAIT_NS).
++        if (worker != null && worker != Thread.currentThread()) {
++            try {
++                worker.join(2000);
++            } catch (InterruptedException e) {
++                // Close anyway.
++            }
++        }
++        synchronized (mLock) {
++            for (Stream st : mStreams.values()) releaseStream(st);
++            mStreams.clear();
++            if (mHandle != 0) {
++                AndrunaCameraNative.nativeStop(mHandle);
++                // sysd closes the device on a thread of its own
++                // (docs/decisions/0151).
++                AndrunaCameraNative.nativeClose(mHandle);
++                mHandle = 0;
++            }
++            if (worker == null || !worker.isAlive()) {
++                AndrunaCameraNative.nativeFreeFrame(mFrame);
++            }
++        }
++        mCallbackThread.shutdown();
++    }
++}
+--- /dev/null
++++ b/core/java/android/hardware/camera2/impl/AndrunaCameraNative.java
+@@ -0,0 +1,73 @@
++package android.hardware.camera2.impl;
++
++import android.view.Surface;
++
++/**
++ * The host side of the in-process camera service (ANDRUNA,
++ * docs/decisions/0156): the PC's cameras as the host lists them, opening
++ * one through the system daemon (which checks the CAMERA permission), its
++ * NV12 frames, and delivering a frame to an output Surface. Without the
++ * host's camera functions there are no cameras.
++ *
++ * @hide
++ */
++final class AndrunaCameraNative {
++    private AndrunaCameraNative() {}
++
++    /** {@link #nativeOpenOutput} kinds. */
++    static final int KIND_WINDOW = 0;
++    static final int KIND_YUV = 1;
++    static final int KIND_JPEG = 2;
++
++    /** Linux errno values the natives return negated. */
++    static final int EACCES = 13;
++    static final int EBUSY = 16;
++    static final int ENODEV = 19;
++    static final int EINVAL = 22;
++    static final int ENOBUFS = 105;
++    static final int ETIMEDOUT = 110;
++
++    /** The number of cameras; 0 without the host's camera functions. */
++    static native int nativeCameraCount();
++
++    /** {id, facing, device} of camera {@code index}. */
++    static native int[] nativeCameraInfo(int index);
++
++    static native String nativeCameraName(int index);
++
++    /** {width, height, maxFps, minFps} per mode, largest first. */
++    static native int[] nativeCameraModes(int index);
++
++    /**
++     * Opens camera {@code id} at w x h; 0 with handle[0] and mode[0..2]
++     * (width, height, fps), or a negative errno.
++     */
++    static native int nativeOpen(int id, int w, int h, int fps, long[] handle, int[] mode);
++
++    static native int nativeStart(long handle);
++
++    static native int nativeStop(long handle);
++
++    static native int nativeClose(long handle);
++
++    static native long nativeNewFrame();
++
++    static native void nativeFreeFrame(long frame);
++
++    /** The next frame (w x h, the open size): 0 or a negative errno. */
++    static native int nativeNextFrame(long handle, long frame, int w, int h, long timeoutNs);
++
++    /** The frame's CLOCK_MONOTONIC time. */
++    static native long nativeFrameTimestamp(long frame);
++
++    /**
++     * The output of a Surface: info = {kind, width, height, HAL format};
++     * 0 when the Surface is abandoned.
++     */
++    static native long nativeOpenOutput(Surface surface, int[] info);
++
++    static native void nativeReleaseOutput(long output);
++
++    /** Delivers a frame: 0, -ENOBUFS, -ENODEV, -EIO. */
++    static native int nativeDeliver(long frame, long output, int jpegQuality);
++}
+--- /dev/null
++++ b/core/java/android/hardware/camera2/impl/AndrunaCameraService.java
+@@ -0,0 +1,598 @@
++package android.hardware.camera2.impl;
++
++import android.content.AttributionSourceState;
++import android.content.res.CameraCompatibilityInfo;
++import android.graphics.ImageFormat;
++import android.graphics.Rect;
++import android.hardware.CameraExtensionSessionStats;
++import android.hardware.CameraInfo;
++import android.hardware.CameraStatus;
++import android.hardware.ICamera;
++import android.hardware.ICameraClient;
++import android.hardware.ICameraService;
++import android.hardware.ICameraServiceListener;
++import android.hardware.camera2.CameraCharacteristics;
++import android.hardware.camera2.CameraMetadata;
++import android.hardware.camera2.CaptureRequest;
++import android.hardware.camera2.ICameraDeviceCallbacks;
++import android.hardware.camera2.ICameraDeviceUser;
++import android.hardware.camera2.ICameraInjectionCallback;
++import android.hardware.camera2.ICameraInjectionSession;
++import android.hardware.camera2.params.SessionConfiguration;
++import android.hardware.camera2.params.StreamConfiguration;
++import android.hardware.camera2.params.StreamConfigurationDuration;
++import android.hardware.camera2.params.VendorTagDescriptor;
++import android.hardware.camera2.params.VendorTagDescriptorCache;
++import android.hardware.camera2.utils.CameraIdAndSessionConfiguration;
++import android.hardware.camera2.utils.ConcurrentCameraIdCombination;
++import android.os.IBinder;
++import android.os.ServiceSpecificException;
++import android.util.Range;
++import android.util.Size;
++import android.util.SizeF;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.TreeSet;
++
++/**
++ * The camera service of an Andruna app process (ANDRUNA,
++ * docs/decisions/0156): CameraManager uses it when no "media.camera"
++ * service is registered and the host has cameras. The PC's cameras are the
++ * ones the legacy API has (docs/decisions/0151), with their Media
++ * Foundation sizes and frame rates; each is a LEGACY camera device
++ * ({@link AndrunaCameraDevice}) whose frames sysd brokers after the
++ * CAMERA check.
++ *
++ * <p>What the characteristics claim is what the device does: auto
++ * exposure and white balance run in Windows' camera stack and cannot be
++ * changed (AE mode ON, AWB AUTO only, no compensation, no locks), the
++ * focus is fixed (AF mode OFF), there is no flash, zoom, face detection,
++ * manual control or reprocessing. Windows does not report the optics, so
++ * the focal length, view angle and sensor size are a typical webcam's (as
++ * the legacy API reports them).
++ *
++ * @hide
++ */
++public final class AndrunaCameraService extends ICameraService.Stub {
++    private static final String TAG = "AndrunaCameraService";
++
++    /** Typical webcam optics (Windows does not report them). */
++    static final float FOCAL_LENGTH_MM = 3.0f;
++    static final double HORIZONTAL_VIEW_DEGREES = 60.0;
++
++    /** HAL pixel formats of the stream configurations. */
++    static final int HAL_BLOB = 0x21;
++    static final int HAL_PRIVATE = 0x22;
++    static final int HAL_YCBCR_420_888 = 0x23;
++
++    /** One camera of the host. */
++    static final class Camera {
++        final int index;
++        final int id;
++        final int facing; // the host's: 0 back, 1 front, 2 external
++        final int[] modes; // {w, h, maxFps, minFps} per mode, largest first
++        final String name;
++
++        Camera(int index, int id, int facing, int[] modes, String name) {
++            this.index = index;
++            this.id = id;
++            this.facing = facing;
++            this.modes = modes;
++            this.name = name;
++        }
++
++        int modeCount() {
++            return modes.length / 4;
++        }
++
++        int width(int m) {
++            return modes[m * 4];
++        }
++
++        int height(int m) {
++            return modes[m * 4 + 1];
++        }
++
++        int maxFps(int m) {
++            return modes[m * 4 + 2];
++        }
++
++        int minFps(int m) {
++            return modes[m * 4 + 3];
++        }
++
++        boolean hasSize(int w, int h) {
++            for (int m = 0; m < modeCount(); m++) {
++                if (width(m) == w && height(m) == h) return true;
++            }
++            return false;
++        }
++
++        /** The largest mode up to 1280x720 (the default preview size). */
++        int previewMode() {
++            for (int m = 0; m < modeCount(); m++) {
++                if (width(m) <= 1280 && height(m) <= 720) return m;
++            }
++            return 0;
++        }
++
++        /** The smallest mode covering w x h; the largest when none does. */
++        int modeCovering(int w, int h) {
++            int best = 0;
++            long bestArea = Long.MAX_VALUE;
++            for (int m = 0; m < modeCount(); m++) {
++                long area = (long) width(m) * height(m);
++                if (width(m) >= w && height(m) >= h && area < bestArea) {
++                    best = m;
++                    bestArea = area;
++                }
++            }
++            return best;
++        }
++
++        int maxFps() {
++            int f = 1;
++            for (int m = 0; m < modeCount(); m++) f = Math.max(f, maxFps(m));
++            return f;
++        }
++
++        int minFps() {
++            int f = Integer.MAX_VALUE;
++            for (int m = 0; m < modeCount(); m++) f = Math.min(f, Math.max(1, minFps(m)));
++            return f == Integer.MAX_VALUE ? 1 : f;
++        }
++
++        Rect activeArray() {
++            return new Rect(0, 0, width(0), height(0));
++        }
++    }
++
++    private static AndrunaCameraService sInstance;
++    private static boolean sProbed;
++
++    private final List<Camera> mCameras;
++    private final List<CameraMetadataNative> mCharacteristics = new ArrayList<>();
++
++    private AndrunaCameraService(List<Camera> cameras) {
++        mCameras = cameras;
++        for (Camera c : cameras) mCharacteristics.add(characteristics(c));
++    }
++
++    /**
++     * The service, or null when the host lists no camera (a PC without
++     * one, or a process without the host's camera functions).
++     */
++    public static synchronized IBinder getIfAvailable() {
++        if (!sProbed) {
++            sProbed = true;
++            List<Camera> cameras = new ArrayList<>();
++            try {
++                int n = AndrunaCameraNative.nativeCameraCount();
++                for (int i = 0; i < n; i++) {
++                    int[] info = AndrunaCameraNative.nativeCameraInfo(i);
++                    int[] modes = AndrunaCameraNative.nativeCameraModes(i);
++                    if (info == null || modes == null || modes.length < 4) continue;
++                    cameras.add(new Camera(i, info[0], info[1], modes,
++                            AndrunaCameraNative.nativeCameraName(i)));
++                }
++            } catch (UnsatisfiedLinkError e) {
++                android.util.Log.w(TAG, "no camera natives: " + e);
++            }
++            if (!cameras.isEmpty()) sInstance = new AndrunaCameraService(cameras);
++        }
++        return sInstance;
++    }
++
++    Camera camera(String cameraId) {
++        for (Camera c : mCameras) {
++            if (String.valueOf(c.id).equals(cameraId)) return c;
++        }
++        return null;
++    }
++
++    private Camera cameraOrThrow(String cameraId) {
++        Camera c = camera(cameraId);
++        if (c == null) {
++            throw new ServiceSpecificException(ERROR_ILLEGAL_ARGUMENT,
++                    "Camera \"" + cameraId + "\" does not exist");
++        }
++        return c;
++    }
++
++    CameraMetadataNative characteristicsOf(Camera c) {
++        return new CameraMetadataNative(mCharacteristics.get(mCameras.indexOf(c)));
++    }
++
++    // ---- characteristics and request templates ------------------------------
++
++    private static final class Builder {
++        final CameraMetadataNative m = new CameraMetadataNative();
++        final TreeSet<Integer> tags = new TreeSet<>();
++
++        <T> void put(CameraCharacteristics.Key<T> key, T value) {
++            m.set(key, value);
++            tags.add(CameraMetadataNative.getTag(key.getName()));
++        }
++    }
++
++    /** The request keys the device reads or reports. */
++    private static final CaptureRequest.Key<?>[] REQUEST_KEYS = {
++        CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_AE_MODE,
++        CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
++        CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, CaptureRequest.CONTROL_AE_LOCK,
++        CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AF_MODE,
++        CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AWB_MODE,
++        CaptureRequest.CONTROL_AWB_LOCK, CaptureRequest.CONTROL_CAPTURE_INTENT,
++        CaptureRequest.CONTROL_EFFECT_MODE, CaptureRequest.CONTROL_SCENE_MODE,
++        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.FLASH_MODE,
++        CaptureRequest.JPEG_QUALITY, CaptureRequest.JPEG_ORIENTATION,
++        CaptureRequest.JPEG_THUMBNAIL_SIZE, CaptureRequest.JPEG_THUMBNAIL_QUALITY,
++        CaptureRequest.SCALER_CROP_REGION, CaptureRequest.STATISTICS_FACE_DETECT_MODE,
++        CaptureRequest.LENS_FOCAL_LENGTH,
++    };
++
++    /** The result keys of every result (AndrunaCameraDevice.result). */
++    static final String[] RESULT_KEYS = {
++        "android.sensor.timestamp", "android.request.pipelineDepth",
++        "android.control.mode", "android.control.aeMode", "android.control.aeTargetFpsRange",
++        "android.control.aeAntibandingMode", "android.control.aeExposureCompensation",
++        "android.control.aeLock", "android.control.afMode", "android.control.afState",
++        "android.control.afTriggerId", "android.control.awbMode", "android.control.awbLock",
++        "android.control.captureIntent", "android.control.effectMode",
++        "android.control.sceneMode", "android.control.videoStabilizationMode",
++        "android.flash.mode", "android.flash.state", "android.jpeg.quality",
++        "android.jpeg.orientation", "android.jpeg.thumbnailSize",
++        "android.scaler.cropRegion", "android.statistics.faceDetectMode",
++        "android.lens.focalLength", "android.lens.state",
++    };
++
++    static CameraMetadataNative characteristics(Camera c) {
++        Builder b = new Builder();
++        b.put(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL,
++                CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY);
++        b.put(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES,
++                new int[] {CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE});
++        b.put(CameraCharacteristics.LENS_FACING, c.facing == 1
++                ? CameraMetadata.LENS_FACING_FRONT
++                : c.facing == 2 ? CameraMetadata.LENS_FACING_EXTERNAL
++                        : CameraMetadata.LENS_FACING_BACK);
++        // Windows delivers upright frames (docs/decisions/0151).
++        b.put(CameraCharacteristics.SENSOR_ORIENTATION, 0);
++
++        // Streams: every size Media Foundation reports, as PRIVATE, YUV
++        // and JPEG; the minimum frame duration from the size's best rate;
++        // a JPEG stalls the stream for one frame while it is encoded.
++        List<StreamConfiguration> configs = new ArrayList<>();
++        List<StreamConfigurationDuration> durations = new ArrayList<>();
++        List<StreamConfigurationDuration> stalls = new ArrayList<>();
++        for (int m = 0; m < c.modeCount(); m++) {
++            int w = c.width(m), h = c.height(m);
++            long frame = 1_000_000_000L / Math.max(1, c.maxFps(m));
++            for (int format : new int[] {HAL_PRIVATE, HAL_YCBCR_420_888, HAL_BLOB}) {
++                configs.add(new StreamConfiguration(format, w, h, false));
++                durations.add(new StreamConfigurationDuration(format, w, h, frame));
++                stalls.add(new StreamConfigurationDuration(format, w, h,
++                        format == HAL_BLOB ? frame : 0));
++            }
++        }
++        b.put(CameraCharacteristics.SCALER_AVAILABLE_STREAM_CONFIGURATIONS,
++                configs.toArray(new StreamConfiguration[0]));
++        b.put(CameraCharacteristics.SCALER_AVAILABLE_MIN_FRAME_DURATIONS,
++                durations.toArray(new StreamConfigurationDuration[0]));
++        b.put(CameraCharacteristics.SCALER_AVAILABLE_STALL_DURATIONS,
++                stalls.toArray(new StreamConfigurationDuration[0]));
++        b.put(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM, 1.0f);
++        b.put(CameraCharacteristics.SCALER_CROPPING_TYPE,
++                CameraMetadata.SCALER_CROPPING_TYPE_CENTER_ONLY);
++        // Three processed streams and a JPEG at a time.
++        b.put(CameraCharacteristics.REQUEST_MAX_NUM_OUTPUT_STREAMS, new int[] {0, 3, 1});
++        b.put(CameraCharacteristics.REQUEST_PARTIAL_RESULT_COUNT, 1);
++        b.put(CameraCharacteristics.REQUEST_PIPELINE_MAX_DEPTH, (byte) 1);
++        b.put(CameraCharacteristics.SYNC_MAX_LATENCY, CameraMetadata.SYNC_MAX_LATENCY_UNKNOWN);
++
++        // Frame rates: each rate Media Foundation reports as a fixed
++        // range, and the camera's whole range.
++        TreeSet<Integer> rates = new TreeSet<>();
++        for (int m = 0; m < c.modeCount(); m++) rates.add(Math.max(1, c.maxFps(m)));
++        List<Range<Integer>> ranges = new ArrayList<>();
++        if (c.minFps() < c.maxFps()) ranges.add(new Range<>(c.minFps(), c.maxFps()));
++        for (int f : rates) ranges.add(new Range<>(f, f));
++        @SuppressWarnings("unchecked")
++        Range<Integer>[] fps = ranges.toArray(new Range[0]);
++        b.put(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES, fps);
++        b.put(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION,
++                1_000_000_000L / c.minFps());
++
++        // 3A as Windows' camera stack runs it: automatic, not adjustable.
++        b.put(CameraCharacteristics.CONTROL_AVAILABLE_MODES,
++                new int[] {CameraMetadata.CONTROL_MODE_AUTO});
++        b.put(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES,
++                new int[] {CameraMetadata.CONTROL_AE_MODE_ON});
++        b.put(CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES,
++                new int[] {CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO});
++        b.put(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE, new Range<>(0, 0));
++        b.put(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP,
++                new android.util.Rational(1, 1));
++        b.put(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE, false);
++        b.put(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES,
++                new int[] {CameraMetadata.CONTROL_AF_MODE_OFF});
++        b.put(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES,
++                new int[] {CameraMetadata.CONTROL_AWB_MODE_AUTO});
++        b.put(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE, false);
++        b.put(CameraCharacteristics.CONTROL_AVAILABLE_EFFECTS,
++                new int[] {CameraMetadata.CONTROL_EFFECT_MODE_OFF});
++        b.put(CameraCharacteristics.CONTROL_AVAILABLE_SCENE_MODES,
++                new int[] {CameraMetadata.CONTROL_SCENE_MODE_DISABLED});
++        b.put(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
++                new int[] {CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF});
++        b.put(CameraCharacteristics.CONTROL_MAX_REGIONS, new int[] {0, 0, 0});
++        b.put(CameraCharacteristics.FLASH_INFO_AVAILABLE, false);
++        b.put(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES,
++                new int[] {CameraMetadata.STATISTICS_FACE_DETECT_MODE_OFF});
++        b.put(CameraCharacteristics.STATISTICS_INFO_MAX_FACE_COUNT, 0);
++        b.put(CameraCharacteristics.JPEG_AVAILABLE_THUMBNAIL_SIZES, new Size[] {new Size(0, 0)});
++
++        // Fixed focus and a typical webcam's optics.
++        b.put(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE, 0.0f);
++        b.put(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION,
++                CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED);
++        b.put(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS,
++                new float[] {FOCAL_LENGTH_MM});
++        b.put(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION,
++                new int[] {CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF});
++        float sensorWidth = (float) (2 * FOCAL_LENGTH_MM
++                * Math.tan(Math.toRadians(HORIZONTAL_VIEW_DEGREES / 2)));
++        b.put(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE,
++                new SizeF(sensorWidth, sensorWidth * c.height(0) / c.width(0)));
++        b.put(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE, new Size(c.width(0), c.height(0)));
++        b.put(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE, c.activeArray());
++        b.put(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE,
++                c.activeArray());
++        // Frame times are CLOCK_MONOTONIC, not elapsedRealtime.
++        b.put(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE,
++                CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_UNKNOWN);
++
++        int[] requestKeys = new int[REQUEST_KEYS.length];
++        for (int i = 0; i < REQUEST_KEYS.length; i++) {
++            requestKeys[i] = CameraMetadataNative.getTag(REQUEST_KEYS[i].getName());
++        }
++        int[] resultKeys = new int[RESULT_KEYS.length];
++        for (int i = 0; i < RESULT_KEYS.length; i++) {
++            resultKeys[i] = CameraMetadataNative.getTag(RESULT_KEYS[i]);
++        }
++        b.put(CameraCharacteristics.REQUEST_AVAILABLE_REQUEST_KEYS, requestKeys);
++        b.put(CameraCharacteristics.REQUEST_AVAILABLE_RESULT_KEYS, resultKeys);
++        b.put(CameraCharacteristics.REQUEST_AVAILABLE_SESSION_KEYS, new int[0]);
++        b.tags.add(CameraMetadataNative.getTag(
++                CameraCharacteristics.REQUEST_AVAILABLE_CHARACTERISTICS_KEYS.getName()));
++        int[] characteristicsKeys = new int[b.tags.size()];
++        int k = 0;
++        for (int t : b.tags) characteristicsKeys[k++] = t;
++        b.m.set(CameraCharacteristics.REQUEST_AVAILABLE_CHARACTERISTICS_KEYS, characteristicsKeys);
++        return b.m;
++    }
++
++    /** A request template; LEGACY devices have no manual or ZSL template. */
++    static CameraMetadataNative template(Camera c, int templateId) {
++        int intent;
++        switch (templateId) {
++            case ICameraDeviceUser.TEMPLATE_PREVIEW:
++                intent = CameraMetadata.CONTROL_CAPTURE_INTENT_PREVIEW;
++                break;
++            case ICameraDeviceUser.TEMPLATE_STILL_CAPTURE:
++                intent = CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE;
++                break;
++            case ICameraDeviceUser.TEMPLATE_RECORD:
++                intent = CameraMetadata.CONTROL_CAPTURE_INTENT_VIDEO_RECORD;
++                break;
++            case ICameraDeviceUser.TEMPLATE_VIDEO_SNAPSHOT:
++                intent = CameraMetadata.CONTROL_CAPTURE_INTENT_VIDEO_SNAPSHOT;
++                break;
++            default:
++                throw new ServiceSpecificException(ERROR_ILLEGAL_ARGUMENT,
++                        "Template " + templateId + " is not supported by a LEGACY device");
++        }
++        CameraMetadataNative m = new CameraMetadataNative();
++        m.set(CaptureRequest.CONTROL_CAPTURE_INTENT, intent);
++        m.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
++        m.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON);
++        boolean video = templateId == ICameraDeviceUser.TEMPLATE_RECORD
++                || templateId == ICameraDeviceUser.TEMPLATE_VIDEO_SNAPSHOT;
++        m.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, video
++                ? new Range<>(c.maxFps(), c.maxFps()) : new Range<>(c.minFps(), c.maxFps()));
++        m.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
++                CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO);
++        m.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, 0);
++        m.set(CaptureRequest.CONTROL_AE_LOCK, false);
++        m.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER,
++                CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_IDLE);
++        m.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
++        m.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
++        m.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO);
++        m.set(CaptureRequest.CONTROL_AWB_LOCK, false);
++        m.set(CaptureRequest.CONTROL_EFFECT_MODE, CameraMetadata.CONTROL_EFFECT_MODE_OFF);
++        m.set(CaptureRequest.CONTROL_SCENE_MODE, CameraMetadata.CONTROL_SCENE_MODE_DISABLED);
++        m.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
++                CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
++        m.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF);
++        m.set(CaptureRequest.JPEG_QUALITY, (byte) 95);
++        m.set(CaptureRequest.JPEG_ORIENTATION, 0);
++        m.set(CaptureRequest.JPEG_THUMBNAIL_SIZE, new Size(0, 0));
++        m.set(CaptureRequest.JPEG_THUMBNAIL_QUALITY, (byte) 90);
++        m.set(CaptureRequest.SCALER_CROP_REGION, c.activeArray());
++        m.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE,
++                CameraMetadata.STATISTICS_FACE_DETECT_MODE_OFF);
++        m.set(CaptureRequest.LENS_FOCAL_LENGTH, FOCAL_LENGTH_MM);
++        return m;
++    }
++
++    // ---- ICameraService ----------------------------------------------------
++
++    @Override
++    public int getNumberOfCameras(int type, AttributionSourceState clientAttribution,
++            int devicePolicy) {
++        return mCameras.size();
++    }
++
++    @Override
++    public CameraInfo getCameraInfo(int cameraId, CameraCompatibilityInfo compatInfo,
++            AttributionSourceState clientAttribution, int devicePolicy) {
++        // android.hardware.Camera has its own natives (docs/decisions/0151).
++        throw new ServiceSpecificException(ERROR_INVALID_OPERATION,
++                "The legacy camera API does not use the camera service");
++    }
++
++    @Override
++    public ICamera connect(ICameraClient client, int cameraId, int targetSdkVersion,
++            CameraCompatibilityInfo compatInfo, boolean forceSlowJpegMode,
++            AttributionSourceState clientAttribution, int devicePolicy) {
++        throw new ServiceSpecificException(ERROR_INVALID_OPERATION,
++                "The legacy camera API does not use the camera service");
++    }
++
++    @Override
++    public ICameraDeviceUser connectDevice(ICameraDeviceCallbacks callbacks, String cameraId,
++            int oomScoreOffset, int targetSdkVersion, CameraCompatibilityInfo compatInfo,
++            AttributionSourceState clientAttribution, int devicePolicy, boolean sharedMode) {
++        Camera c = cameraOrThrow(cameraId);
++        if (sharedMode) {
++            throw new ServiceSpecificException(ERROR_ILLEGAL_ARGUMENT,
++                    "Shared camera access is not supported");
++        }
++        return AndrunaCameraDevice.open(this, c, callbacks);
++    }
++
++    @Override
++    public CameraStatus[] addListener(ICameraServiceListener listener) {
++        CameraStatus[] s = new CameraStatus[mCameras.size()];
++        for (int i = 0; i < s.length; i++) {
++            s[i] = new CameraStatus();
++            s[i].cameraId = String.valueOf(mCameras.get(i).id);
++            s[i].status = ICameraServiceListener.STATUS_PRESENT;
++            s[i].unavailablePhysicalCameras = new String[0];
++            s[i].clientPackage = "";
++            s[i].deviceId = 0;
++        }
++        return s;
++    }
++
++    @Override
++    public void removeListener(ICameraServiceListener listener) {}
++
++    @Override
++    public ConcurrentCameraIdCombination[] getConcurrentCameraIds() {
++        return new ConcurrentCameraIdCombination[0];
++    }
++
++    @Override
++    public boolean isConcurrentSessionConfigurationSupported(
++            CameraIdAndSessionConfiguration[] sessions, int targetSdkVersion,
++            AttributionSourceState clientAttribution, int devicePolicy) {
++        return false;
++    }
++
++    @Override
++    public void injectSessionParams(String cameraId, CameraMetadataNative sessionParams) {
++        throw new ServiceSpecificException(ERROR_INVALID_OPERATION,
++                "Session parameters cannot be injected");
++    }
++
++    @Override
++    public CameraMetadataNative getCameraCharacteristics(String cameraId, int targetSdkVersion,
++            CameraCompatibilityInfo compatInfo, AttributionSourceState clientAttribution,
++            int devicePolicy) {
++        return characteristicsOf(cameraOrThrow(cameraId));
++    }
++
++    @Override
++    public VendorTagDescriptor getCameraVendorTagDescriptor() {
++        throw new ServiceSpecificException(ERROR_DISCONNECTED, "No vendor tags");
++    }
++
++    @Override
++    public VendorTagDescriptorCache getCameraVendorTagCache() {
++        throw new ServiceSpecificException(ERROR_DISCONNECTED, "No vendor tags");
++    }
++
++    @Override
++    public String getLegacyParameters(int cameraId) {
++        throw new ServiceSpecificException(ERROR_INVALID_OPERATION,
++                "The legacy camera API does not use the camera service");
++    }
++
++    @Override
++    public boolean isHiddenPhysicalCamera(String cameraId) {
++        return false;
++    }
++
++    @Override
++    public ICameraInjectionSession injectCamera(String packageName, String internalCamId,
++            String externalCamId, ICameraInjectionCallback callback) {
++        throw new ServiceSpecificException(ERROR_INVALID_OPERATION,
++                "Camera injection is not supported");
++    }
++
++    @Override
++    public void setTorchMode(String cameraId, boolean enabled, IBinder clientBinder,
++            AttributionSourceState clientAttribution, int devicePolicy) {
++        cameraOrThrow(cameraId);
++        throw new ServiceSpecificException(ERROR_ILLEGAL_ARGUMENT,
++                "Camera " + cameraId + " has no flash unit");
++    }
++
++    @Override
++    public void turnOnTorchWithStrengthLevel(String cameraId, int strengthLevel,
++            IBinder clientBinder, AttributionSourceState clientAttribution, int devicePolicy) {
++        cameraOrThrow(cameraId);
++        throw new ServiceSpecificException(ERROR_ILLEGAL_ARGUMENT,
++                "Camera " + cameraId + " has no flash unit");
++    }
++
++    @Override
++    public int getTorchStrengthLevel(String cameraId, AttributionSourceState clientAttribution,
++            int devicePolicy) {
++        cameraOrThrow(cameraId);
++        throw new ServiceSpecificException(ERROR_ILLEGAL_ARGUMENT,
++                "Camera " + cameraId + " has no flash unit");
++    }
++
++    @Override
++    public void notifySystemEvent(int eventId, int[] args) {}
++
++    @Override
++    public void notifyDisplayConfigurationChange() {}
++
++    @Override
++    public void notifyDeviceStateChange(long newState) {}
++
++    @Override
++    public String reportExtensionSessionStats(CameraExtensionSessionStats stats) {
++        return "";
++    }
++
++    @Override
++    public CameraMetadataNative createDefaultRequest(String cameraId, int templateId,
++            AttributionSourceState clientAttribution, int devicePolicy) {
++        return template(cameraOrThrow(cameraId), templateId);
++    }
++
++    @Override
++    public boolean isSessionConfigurationWithParametersSupported(String cameraId,
++            int targetSdkVersion, SessionConfiguration sessionConfig,
++            AttributionSourceState clientAttribution, int devicePolicy) {
++        return AndrunaCameraDevice.isSupported(cameraOrThrow(cameraId), sessionConfig);
++    }
++
++    @Override
++    public CameraMetadataNative getSessionCharacteristics(String cameraId, int targetSdkVersion,
++            CameraCompatibilityInfo compatInfo, SessionConfiguration sessionConfig,
++            AttributionSourceState clientAttribution, int devicePolicy) {
++        // No session changes what the camera can do.
++        return characteristicsOf(cameraOrThrow(cameraId));
++    }
++
++    @Override
++    public void warmUp(String cameraId, AttributionSourceState clientAttribution,
++            int devicePolicy) {}
++}
