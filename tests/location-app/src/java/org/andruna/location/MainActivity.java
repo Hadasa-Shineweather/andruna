@@ -28,7 +28,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * for {@link #permissions()} with {@code requestPermissions}. With the
  * result it reports the last known location, the first update of a
  * listener, a current location and the first update of a pending intent,
- * or that each is refused.
+ * or that each is refused. Last, a listener with a ten-minute interval
+ * reports its first update ("push first") and the next one within
+ * {@link #PUSH_WAIT_S} seconds ("push second"): only a location chosen by
+ * hand in between (sysd's LOCATION_CHANGED notice, ADR 0153) brings one.
  *
  * <p>Each event is logged as a warning ("location-app: ..."), which sysd's
  * log keeps; crates/andruna-sysd/tests/location_app.rs answers the
@@ -40,6 +43,8 @@ public class MainActivity extends Activity {
     static final int REQUEST = 9;
     static final String ACTION = "org.andruna.location.UPDATE";
     static final long WAIT_S = 40;
+    static final long PUSH_WAIT_S = 15;
+    static final long PUSH_INTERVAL_MS = 600_000;
     long mStart;
     LocationManager mLm;
 
@@ -101,6 +106,39 @@ public class MainActivity extends Activity {
         report("permission after fine=" + held(Manifest.permission.ACCESS_FINE_LOCATION)
                 + " coarse=" + held(Manifest.permission.ACCESS_COARSE_LOCATION));
         new Thread(this::positions).start();
+    }
+
+    /** The first two updates of a listener with a long interval. */
+    void push(HandlerThread ht) {
+        CountDownLatch first = new CountDownLatch(1);
+        CountDownLatch second = new CountDownLatch(2);
+        AtomicReference<Location> one = new AtomicReference<>();
+        AtomicReference<Location> two = new AtomicReference<>();
+        LocationListener l = loc -> {
+            if (one.compareAndSet(null, loc)) {
+                first.countDown();
+            } else {
+                two.compareAndSet(null, loc);
+            }
+            second.countDown();
+        };
+        try {
+            mLm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, PUSH_INTERVAL_MS, 0, l,
+                    ht.getLooper());
+            if (!first.await(WAIT_S, TimeUnit.SECONDS)) {
+                mLm.removeUpdates(l);
+                report("push first none");
+                return;
+            }
+            report("push first " + describe(one.get()));
+            boolean got = second.await(PUSH_WAIT_S, TimeUnit.SECONDS);
+            mLm.removeUpdates(l);
+            report("push second " + (got ? describe(two.get()) : "timeout"));
+        } catch (SecurityException e) {
+            report("push threw SecurityException");
+        } catch (InterruptedException e) {
+            report("push interrupted");
+        }
     }
 
     void positions() {
@@ -175,6 +213,7 @@ public class MainActivity extends Activity {
             report("pending interrupted");
         }
         unregisterReceiver(r);
+        push(ht);
         ht.quitSafely();
         report("done");
         finish();

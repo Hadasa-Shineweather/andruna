@@ -56,8 +56,8 @@ Windows had no precise position, from the permission dialog.
   and screenshots of tests count the bar.
 - There is no setting to hide the bar: the manager has no window chrome
   setting, and adding one would add a key its settings writer must keep.
-- A chosen location reaches a `getCurrentLocation` at once and a
-  registered listener at its next interval, as the Java location service
-  polls sysd; there is no push from sysd to existing registrations.
-- Recorded in [quality debt](../plan/quality-debt.md): no push of the
-  manual location, no keyboard focus on chrome buttons, no setting.
+- A chosen location reaches a `getCurrentLocation` at once. Registered
+  listeners get it at once too, since ADR 0153 (before that, at their
+  next interval).
+- Recorded in [quality debt](../plan/quality-debt.md): no keyboard focus
+  on chrome buttons, no setting.

@@ -224,6 +224,13 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             0,
             Message::Notice(Notice::Bluetooth(vec![4, 2])),
         ),
+        (
+            "notice.location_changed",
+            0,
+            Message::Notice(Notice::LocationChanged {
+                package: "com.example.maps".into(),
+            }),
+        ),
         ("reply.done", 17, Message::Reply(Reply::Done)),
         ("reply.clip", 18, Message::Reply(Reply::Clip(Some(clip())))),
         ("reply.clip_none", 19, Message::Reply(Reply::Clip(None))),

@@ -251,7 +251,13 @@ pub struct LocationService {
     status: Mutex<Option<Cached<(bool, bool)>>>,
     probe: Mutex<Option<Cached<WindowsLocation>>>,
     probing: std::sync::atomic::AtomicBool,
+    /// Told when a manual location changes (ADR 0153).
+    changed: Mutex<Option<ChangeSink>>,
 }
+
+/// Where manual location changes go: the package (empty for every app).
+/// The broker channel's `LocationChanged` notice (ADR 0153).
+pub type ChangeSink = Box<dyn Fn(&str) + Send + Sync>;
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -285,7 +291,14 @@ impl LocationService {
             status: Mutex::new(None),
             probe: Mutex::new(None),
             probing: std::sync::atomic::AtomicBool::new(false),
+            changed: Mutex::new(None),
         }
+    }
+
+    /// Sets where manual location changes are told (the system server's
+    /// broker channel; a new channel replaces the old one).
+    pub fn set_change_sink(&self, f: ChangeSink) {
+        *self.changed.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
     }
 
     /// Looks at Windows' position in the background when the last look is
@@ -437,7 +450,18 @@ impl LocationService {
             }
         }
         m.save()?;
+        drop(m);
         info!("manual_location_set", package = key);
+        // The app's registrations get the new location now, not at their
+        // next interval (ADR 0153).
+        if let Some(f) = self
+            .changed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            f(package);
+        }
         Ok(())
     }
 

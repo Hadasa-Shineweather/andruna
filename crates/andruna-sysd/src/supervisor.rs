@@ -1013,6 +1013,10 @@ impl Supervisor {
                         .map(|s| s.request_permissions(package, asked))
                         .unwrap_or_else(|| vec![false; asked.len()])
                 }))
+                .with_location_changes({
+                    let location = self.location.clone();
+                    Box::new(move |sink| location.set_change_sink(sink))
+                })
                 .with_location({
                     let me = Arc::downgrade(self);
                     Box::new(move |caller, mode, satellite, max_age_ms, timeout_ms| {

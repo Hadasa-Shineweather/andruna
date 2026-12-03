@@ -278,3 +278,79 @@ fn the_system_server_brokers_documents_and_the_clipboard() {
     drop(c);
     served.join().unwrap();
 }
+
+/// A location chosen or cleared by hand reaches the system server at once
+/// as a `LocationChanged` notice (ADR 0153), so the location service asks
+/// again for that app's registrations instead of waiting for their next
+/// interval.
+#[test]
+fn a_manual_location_change_is_a_notice() {
+    let root = std::env::temp_dir().join(format!("andruna-broker-loc-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let dialogs = Arc::new(Dialogs::new(Box::new(|_| true)));
+    let documents = Arc::new(Documents::new(root.join("state"), dialogs));
+    let clipboard = Arc::new(Clipboard::new(
+        Box::new(Memory::default()),
+        root.join("clip"),
+    ));
+    let location = Arc::new(andruna_sysd::location::LocationService::windows(&root));
+    let l2 = location.clone();
+    let b = Arc::new(
+        Broker::new(clipboard, documents)
+            .with_location_changes(Box::new(move |sink| l2.set_change_sink(sink))),
+    );
+    let (ours, theirs) = SeqPacket::pair().unwrap();
+    let served = b.serve(ours, Peer::current().unwrap()).unwrap();
+    let mut asm = Assembler::default();
+    let mut next_notice = || loop {
+        let part = theirs.recv(Some(Duration::from_secs(10))).unwrap();
+        if let Some((0, Message::Notice(n))) = asm.push(&part).unwrap() {
+            return n;
+        }
+    };
+
+    let haifa = andruna_ipc::ManualLocation {
+        latitude_e7: 327_940_000,
+        longitude_e7: 349_896_000,
+        accuracy_m: 6_600,
+        label: "Haifa, Israel".into(),
+    };
+    location
+        .set_manual("com.example.maps", Some(haifa.clone()))
+        .unwrap();
+    assert_eq!(
+        next_notice(),
+        Notice::LocationChanged {
+            package: "com.example.maps".into()
+        }
+    );
+    // For every app, and cleared: told too.
+    location.set_manual("", Some(haifa)).unwrap();
+    assert_eq!(
+        next_notice(),
+        Notice::LocationChanged {
+            package: String::new()
+        }
+    );
+    location.set_manual("com.example.maps", None).unwrap();
+    assert_eq!(
+        next_notice(),
+        Notice::LocationChanged {
+            package: "com.example.maps".into()
+        }
+    );
+    // An invalid location changes nothing and tells nothing.
+    let bad = andruna_ipc::ManualLocation {
+        latitude_e7: 999_999_999,
+        longitude_e7: 0,
+        accuracy_m: 1,
+        label: String::new(),
+    };
+    assert!(location.set_manual("com.example.maps", Some(bad)).is_err());
+    assert!(theirs.recv(Some(Duration::from_millis(300))).is_err());
+
+    drop(theirs);
+    served.join().unwrap();
+    let _ = fs::remove_dir_all(&root);
+}

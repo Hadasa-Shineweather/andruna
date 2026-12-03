@@ -228,6 +228,10 @@ the reply has the call's `seq`, notices have `seq` 0.
 | Keystore | 0x0320: `bytes` request (`andruna_keystore::wire`, ADR 0091) | Keystore (0x0388): `bytes` response |
 | (any) | | Error (0x03FF): `u16` code (1 denied, 2 not found, 3 invalid, 4 no dialog host, 5 I/O, 6 unsupported), `str` message |
 
+Notices sysd sends on its own: ClipChanged (0x03C0), Bluetooth (0x03C1,
+`bytes` event, ADR 0135), LocationChanged (0x03C2, `str` package, empty
+for every app: the user chose or cleared a location by hand, ADR 0153).
+
 
 ## Host channel
 

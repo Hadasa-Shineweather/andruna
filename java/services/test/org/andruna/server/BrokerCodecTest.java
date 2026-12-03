@@ -54,6 +54,10 @@ public final class BrokerCodecTest {
                 check(m.docs.size() == 2 && m.docs.get(1).lastModifiedMs == -1
                         && m.docs.get(1).mimeType.equals(BrokerCodec.MIME_DIR), name + ": fields");
             }
+            if (name.equals("notice.location_changed")) {
+                check(m.kind == BrokerCodec.LOCATION_CHANGED
+                        && m.name.equals("com.example.maps"), name + ": fields");
+            }
             if (name.equals("notice.clip_changed")) {
                 check(m.callers.size() == 2 && m.callers.get(1).uid == 10_050, name + ": fields");
             }
