@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-mjILPSAcjyDDGIbfEPKkjAm31fKqwQ6NyETAKRNQ/14='; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>Download: Andruna</title>
+<meta name="description" content="Download Andruna 0.1.0-alpha.1 for Windows 11, x64 and ARM64: file, size, SHA-256, system requirements and known issues.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b57d0'/%3E%3Cpath d='M9.5 24 16 8l6.5 16M12 18.5h8' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="alternate" hreflang="he" href="../../download/">
+<link rel="alternate" hreflang="en" href="./">
+<link rel="stylesheet" href="../../assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("andruna-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}})();</script>
+<script src="../../assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../" aria-label="Andruna, home">
+      <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect class="mark-bg" width="32" height="32" rx="8"/><path class="mark-fg" d="M9.5 24 16 8l6.5 16M12 18.5h8" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>Andruna</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../">Home</a></li>
+        <li><a href="./" aria-current="page">Download</a></li>
+        <li><a href="../changelog/">Changelog</a></li>
+      </ul>
+    </nav>
+    <div class="tools">
+      <a class="lang-switch" href="../../download/" hreflang="he" lang="he">עברית</a>
+      <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Dark mode" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+  <div class="wrap">
+    <h1>Download Andruna</h1>
+    <p class="lead">The current version is <span class="ltr">0.1.0-alpha.1</span>, the first public alpha. One installer is for both x64 and ARM64 PCs.</p>
+
+    <section class="card" aria-labelledby="file-title">
+      <h2 id="file-title">Version <span class="ltr">0.1.0-alpha.1</span></h2>
+      <dl class="facts">
+        <dt>File</dt>
+        <dd><code>Andruna-0.1.0-alpha.1-setup-arm64-x64.exe</code></dd>
+        <dt>Size</dt>
+        <dd>263.8 MiB (about 277 MB)</dd>
+        <dt>For</dt>
+        <dd>Windows 11 on an x64 or ARM64 processor</dd>
+        <dt>SHA-256</dt>
+        <dd class="copy-row">
+          <code class="hash" id="sha256">427F2B8F1CE2E6BC172F5C59DBF1AEDB3415CFDD66E609D460B2BB477EA1D7DF</code>
+          <button type="button" class="copy" data-copy="sha256" data-copied="Copied" hidden>Copy</button>
+        </dd>
+      </dl>
+      <p><a class="button" href="https://github.com/abaye123/andruna/releases/download/v0.1.0-alpha.1/Andruna-0.1.0-alpha.1-setup-arm64-x64.exe">Download (263.8 MiB)</a></p>
+      <p class="small muted">The file is hosted on the project's GitHub releases page, where you also find <a href="https://github.com/abaye123/andruna/releases">all releases</a>.</p>
+    </section>
+
+    <h2 id="verify">Check the file</h2>
+    <p>Before you run the installer, make sure the file you downloaded is exactly the file we published. Open PowerShell in the folder where you saved it (usually Downloads) and run:</p>
+    <div class="copy-row">
+      <pre><code id="ps-hash">Get-FileHash .\Andruna-0.1.0-alpha.1-setup-arm64-x64.exe -Algorithm SHA256</code></pre>
+      <button type="button" class="copy" data-copy="ps-hash" data-copied="Copied" hidden>Copy</button>
+    </div>
+    <p>The value in the <code>Hash</code> column must be the same as the SHA-256 above. You can also let PowerShell compare for you; this prints <code>True</code> when the file is right:</p>
+    <div class="copy-row">
+      <pre><code id="ps-compare">(Get-FileHash .\Andruna-0.1.0-alpha.1-setup-arm64-x64.exe -Algorithm SHA256).Hash -eq '427F2B8F1CE2E6BC172F5C59DBF1AEDB3415CFDD66E609D460B2BB477EA1D7DF'</code></pre>
+      <button type="button" class="copy" data-copy="ps-compare" data-copied="Copied" hidden>Copy</button>
+    </div>
+
+    <h2 id="publisher">"Unknown publisher" warning</h2>
+    <div class="note">
+      <p>The installer is signed with the project's own certificate, which Windows does not recognize yet. Windows may therefore show "Windows protected your PC" or name an unknown publisher. If the SHA-256 matched, choose "More info" and then "Run anyway".</p>
+    </div>
+    <p>The installer asks for no administrator rights and installs Andruna for your user only. While it installs, Andruna prepares Android's runtime for your PC, which takes a few seconds. When an antivirus scans the new files, the install can take up to a minute. More in <a href="https://github.com/abaye123/andruna/blob/main/docs/user/en/install.md">Installing and uninstalling Andruna</a>.</p>
+
+    <h2 id="requirements">System requirements</h2>
+    <div class="table-wrap">
+      <table>
+        <tbody>
+          <tr><th scope="row">Windows</th><td>Windows 11 (build 22000 or later). Windows 10 is not supported; on older Windows the installer stops with a message.</td></tr>
+          <tr><th scope="row">Processor</th><td>64-bit: x64 (Intel or AMD) or ARM64. The installer installs the build for your processor.</td></tr>
+          <tr><th scope="row">Account</th><td>A normal user account, no administrator rights.</td></tr>
+          <tr><th scope="row">Disk space</th><td>About 725 MB once installed (measured on x64), plus room for each app: often two to three times the size of its APK. We suggest at least 1 GB free.</td></tr>
+          <tr><th scope="row">Memory</th><td>At least 8 GB of RAM; 16 GB recommended if you want to run several apps next to other programs.</td></tr>
+          <tr><th scope="row">Graphics</th><td>A graphics processor with Direct3D 11.</td></tr>
+          <tr><th scope="row">Web pages in apps</th><td>Microsoft Edge WebView2 Runtime, which is part of Windows 11.</td></tr>
+          <tr><th scope="row">Internet</th><td>Andruna itself does not need a connection. Apps you install may.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="small muted">This version was tested on x64 PCs. ARM64 was tested only on CI machines, not on a physical ARM64 PC. All details are on <a href="https://github.com/abaye123/andruna/blob/main/docs/user/en/requirements.md">System requirements</a>.</p>
+
+    <h2 id="known-issues">Known issues</h2>
+    <ul>
+      <li>The first app after Android's services start takes several seconds to open; later apps open in one to two seconds. After Andruna's service stopped (45 seconds after you closed the last app), the next app is a "first app" again.</li>
+      <li>A few of the tested apps end at start or do nothing on some actions.</li>
+      <li>Installing Andruna can take up to a minute when an antivirus scans the new files.</li>
+      <li>If you uninstall Andruna, keep your apps and install Andruna again, the apps' Start menu entries are not recreated. They are still listed in the Andruna app's library.</li>
+      <li>APK signature scheme v4 is not supported yet.</li>
+      <li>The app install dialog shows no progress bar.</li>
+      <li>No PDF rendering inside apps: <code>PdfRenderer</code> reports that PDF rendering is not available yet.</li>
+      <li>No <code>media_metrics</code> service: media libraries that ask for it carry on without metrics.</li>
+    </ul>
+    <p>Found a problem? In the Andruna app, Diagnostics has a <strong>Report a problem</strong> button that prepares a report and shows you exactly what will be shared. Nothing is sent unless you decide to. Everything in this version is on the <a href="../changelog/">changelog</a>.</p>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Andruna is free software under <span class="ltr">AGPL-3.0-only</span>, with an additional permission for the Windows App SDK (<a href="https://github.com/abaye123/andruna/blob/main/LICENSING.md">LICENSING.md</a>). <a href="https://github.com/abaye123/andruna">Source code on GitHub</a>.</p>
+    <p>Android is a trademark of Google LLC. Andruna is not affiliated with Google or Microsoft. This site has no cookies, no analytics and no tracking.</p>
+  </div>
+</footer>
+</body>
+</html>

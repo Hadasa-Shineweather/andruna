@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-mjILPSAcjyDDGIbfEPKkjAm31fKqwQ6NyETAKRNQ/14='; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>Andruna: אפליקציות Android כתוכנות של Windows</title>
+<meta name="description" content="Andruna מריצה אפליקציות Android ב-Windows 11 כמו כל תוכנה רגילה: כל אפליקציה בחלון משלה, בלי אמולטור ובלי מכונה וירטואלית.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b57d0'/%3E%3Cpath d='M9.5 24 16 8l6.5 16M12 18.5h8' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="alternate" hreflang="he" href="./">
+<link rel="alternate" hreflang="en" href="en/">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("andruna-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}})();</script>
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">דילוג לתוכן</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="./" aria-label="Andruna, דף הבית">
+      <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect class="mark-bg" width="32" height="32" rx="8"/><path class="mark-fg" d="M9.5 24 16 8l6.5 16M12 18.5h8" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>Andruna</span>
+    </a>
+    <nav class="site-nav" aria-label="ראשי">
+      <ul>
+        <li><a href="./" aria-current="page">בית</a></li>
+        <li><a href="download/">הורדה</a></li>
+        <li><a href="changelog/">מה חדש</a></li>
+      </ul>
+    </nav>
+    <div class="tools">
+      <a class="lang-switch" href="en/" hreflang="en" lang="en">English</a>
+      <button type="button" class="theme-toggle" id="theme-toggle" aria-label="מצב כהה" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+  <div class="wrap">
+    <h1>אפליקציות Android, כמו כל תוכנה ב-Windows 11</h1>
+    <p class="lead">Andruna מריצה אפליקציות Android במחשב עם Windows 11. כל אפליקציה נפתחת בחלון משלה, מקבלת קיצור בתפריט התחל ושולחת התראות של Windows. אין אמולטור, אין מכונה וירטואלית ואין מערכת Android שצריך להפעיל ולחכות לה.</p>
+    <p>בתוך כל אפליקציה רצים סביבת הריצה והמסגרת המקוריות של Android, מתוך Android Open Source Project. החיבור ביניהן לבין Windows הוא קוד של Andruna עצמה. כל אפליקציה רצה במכל מבודד משלה (AppContainer), רחוק מהקבצים שלכם ומאפליקציות אחרות.</p>
+    <p>זו גרסת האלפא הציבורית הראשונה. הרבה אפליקציות כבר עובדות, אבל לא הכול: אפליקציות שצריכות את שירותי Google או חיישנים עוד לא יעבדו. צפו לבעיות, ונשמח אם תספרו לנו עליהן.</p>
+
+    <div class="cta">
+      <a class="button" href="download/">הורדת Andruna</a>
+      <p class="cta-meta">גרסה <span class="ltr">0.1.0-alpha.1</span>, ל-Windows 11 במעבדי x64 ו-ARM64. חינם וקוד פתוח.</p>
+    </div>
+
+    <h2>מה יש בגרסת האלפא</h2>
+    <ul class="features">
+      <li><strong>כל אפליקציה בחלון משלה</strong>אפשר לשנות את גודל החלון, להצמיד אותו לצד המסך ולהגדיל אותו. Andruna זוכרת איפה השארתם כל חלון.</li>
+      <li><strong>התקנה בלחיצה כפולה</strong>קובצי <code>.apk</code> וחבילות <code>.apks</code>, <code>.xapk</code> ו-<code>.apkm</code>, בגרירה או מסייר הקבצים. לפני ההתקנה רואים את השם, הגרסה, המפתח וההרשאות שהאפליקציה מבקשת.</li>
+      <li><strong>קול, וידאו ודפי אינטרנט</strong>הקול יוצא דרך Windows, ולכל אפליקציה יש מקום משלה במערבל עוצמת הקול. וידאו מנוגן עם המפענחים של Windows, ודפי אינטרנט בתוך אפליקציות מוצגים דרך Microsoft Edge WebView2.</li>
+      <li><strong>מיקרופון, מצלמה, מיקום ו-Bluetooth, רק באישור שלכם</strong>בפעם הראשונה שאפליקציה מבקשת, Andruna שואלת אתכם. המצלמה עובדת עם ממשק המצלמה הישן של Android.</li>
+      <li><strong>אפליקציות עם קוד מקומי</strong>גם אפליקציות שכוללות קוד מקומי. במחשבי x64, קוד שנכתב רק ל-ARM של 64 סיביות רץ דרך תרגום; במחשבי ARM64 הוא רץ ישירות.</li>
+      <li><strong>פרטיות ובידוד</strong>אין טלמטריה ו-Andruna לא מתחברת לאינטרנט בעצמה. אפליקציה מגיעה לרשת רק אם יש לה את הרשאת האינטרנט של Android.</li>
+      <li><strong>תוכנית התקנה אחת, בלי הרשאות מנהל</strong>אותו קובץ למחשבי x64 ו-ARM64. ההתקנה היא למשתמש שלכם בלבד, וההסרה שואלת אם לשמור את האפליקציות והנתונים.</li>
+      <li><strong>בעברית ובאנגלית</strong>האפליקציה Andruna מדברת עברית (מימין לשמאל) ואנגלית, במצב בהיר ובמצב כהה.</li>
+    </ul>
+
+    <h2>מה עוד לא עובד</h2>
+    <ul>
+      <li>אין שירותי Google: אפליקציות שצריכות Google Play services, כניסה עם Google או הודעות push של Google לא יעבדו.</li>
+      <li>אין חיישנים, ואפליקציות שמשתמשות בממשק המצלמה החדש (Camera2) לא רואות מצלמה.</li>
+      <li>אין עדכונים אוטומטיים. גרסה חדשה מתקינים מעל הקיימת, והאפליקציות והנתונים נשמרים.</li>
+    </ul>
+    <p>בבדיקות שלנו, כל 49 אפליקציות הקוד הפתוח מ-F-Droid בלי קוד מקומי שניסינו, וכל 11 האפליקציות עם קוד מקומי, נפתחות וממשיכות לרוץ. הרשימה המלאה נמצאת בעמוד <a href="https://github.com/abaye123/andruna/blob/main/docs/user/he/status.md">מה עובד ומה עוד לא</a>.</p>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Andruna היא תוכנה חופשית ברישיון <span class="ltr">AGPL-3.0-only</span>, עם הרשאה נוספת עבור Windows App SDK (<a href="https://github.com/abaye123/andruna/blob/main/LICENSING.md">LICENSING.md</a>). <a href="https://github.com/abaye123/andruna">קוד המקור ב-GitHub</a>.</p>
+    <p>Android הוא סימן מסחרי של Google LLC. ל-Andruna אין קשר ל-Google או ל-Microsoft. באתר הזה אין עוגיות, אין סטטיסטיקות ואין מעקב.</p>
+  </div>
+</footer>
+</body>
+</html>

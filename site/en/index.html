@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-mjILPSAcjyDDGIbfEPKkjAm31fKqwQ6NyETAKRNQ/14='; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>Andruna: Android apps as Windows programs</title>
+<meta name="description" content="Andruna runs Android apps on Windows 11 as ordinary Windows programs: each app in its own window, with no emulator and no virtual machine.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b57d0'/%3E%3Cpath d='M9.5 24 16 8l6.5 16M12 18.5h8' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="alternate" hreflang="he" href="../">
+<link rel="alternate" hreflang="en" href="./">
+<link rel="stylesheet" href="../assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("andruna-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}})();</script>
+<script src="../assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="./" aria-label="Andruna, home">
+      <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect class="mark-bg" width="32" height="32" rx="8"/><path class="mark-fg" d="M9.5 24 16 8l6.5 16M12 18.5h8" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>Andruna</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="./" aria-current="page">Home</a></li>
+        <li><a href="download/">Download</a></li>
+        <li><a href="changelog/">Changelog</a></li>
+      </ul>
+    </nav>
+    <div class="tools">
+      <a class="lang-switch" href="../" hreflang="he" lang="he">עברית</a>
+      <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Dark mode" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+  <div class="wrap">
+    <h1>Android apps, as ordinary Windows 11 programs</h1>
+    <p class="lead">Andruna runs Android apps on a Windows 11 PC. Each app opens in its own window, gets its own Start menu entry and shows Windows notifications. There is no emulator, no virtual machine and no Android system to boot and wait for.</p>
+    <p>Inside each app run Android's own runtime and framework, built from the Android Open Source Project. Everything between them and Windows is Andruna's own code. Every app runs in its own isolated container (an AppContainer), away from your files and from other apps.</p>
+    <p>This is the first public alpha. Many apps already work, but not everything: apps that need Google services or sensors do not work yet. Expect problems, and please tell us about them.</p>
+
+    <div class="cta">
+      <a class="button" href="download/">Download Andruna</a>
+      <p class="cta-meta">Version <span class="ltr">0.1.0-alpha.1</span>, for Windows 11 on x64 and ARM64. Free and open source.</p>
+    </div>
+
+    <h2>What is in the alpha</h2>
+    <ul class="features">
+      <li><strong>Every app in its own window</strong>Resize, snap and maximize it like any other window. Andruna remembers where you left each app's window.</li>
+      <li><strong>Install with a double click</strong><code>.apk</code> files and <code>.apks</code>, <code>.xapk</code> and <code>.apkm</code> bundles, by drag and drop or from File Explorer. Before installing you see the app's name, version, developer certificate and the permissions it asks for.</li>
+      <li><strong>Sound, video and web pages</strong>Sound plays through Windows, with each app in the volume mixer under its own name. Video plays with the decoders Windows has, and web pages inside apps show through Microsoft Edge WebView2.</li>
+      <li><strong>Microphone, camera, location and Bluetooth, only if you allow it</strong>The first time an app asks, Andruna asks you. The camera works with Android's older camera interface.</li>
+      <li><strong>Apps with native code</strong>Apps that ship native libraries run them. On x64 PCs, code built only for 64-bit ARM runs through translation; on ARM64 PCs it runs directly.</li>
+      <li><strong>Privacy and isolation</strong>No telemetry, and Andruna makes no connections of its own. An app reaches the network only if it has Android's Internet permission.</li>
+      <li><strong>One installer, no administrator rights</strong>The same file for x64 and ARM64 PCs. It installs for your user only, and the uninstaller asks whether to keep your apps and their data.</li>
+      <li><strong>English and Hebrew</strong>The Andruna app speaks English and Hebrew (right to left), in light and dark.</li>
+    </ul>
+
+    <h2>What does not work yet</h2>
+    <ul>
+      <li>No Google services: apps that need Google Play services, Google sign-in or Google push messages will not work.</li>
+      <li>No sensors, and apps that use the newer camera interface (Camera2) see no camera.</li>
+      <li>No automatic updates. Install a newer version over the current one; your apps and data stay.</li>
+    </ul>
+    <p>In our tests, all 49 open-source apps from F-Droid without native code that we tried, and all 11 with native code, open and keep running. The full list is on <a href="https://github.com/abaye123/andruna/blob/main/docs/user/en/status.md">what works and what does not yet</a>.</p>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Andruna is free software under <span class="ltr">AGPL-3.0-only</span>, with an additional permission for the Windows App SDK (<a href="https://github.com/abaye123/andruna/blob/main/LICENSING.md">LICENSING.md</a>). <a href="https://github.com/abaye123/andruna">Source code on GitHub</a>.</p>
+    <p>Android is a trademark of Google LLC. Andruna is not affiliated with Google or Microsoft. This site has no cookies, no analytics and no tracking.</p>
+  </div>
+</footer>
+</body>
+</html>
