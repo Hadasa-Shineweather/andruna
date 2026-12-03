@@ -55,7 +55,8 @@ BufferQueue; neither was registered.
   (platform/system/media, Apache-2.0, built into libandroid_runtime), with
   no vendor tags. `ImageReader` and `SurfaceImage` natives on a queue of
   images in CPU memory that is itself an `ANativeWindow`, so the framework
-  sees an ordinary Surface. `SurfaceUtils` answers from the window's
+  sees an ordinary Surface; `PublicFormatUtils` maps formats itself (libui is
+  not linked into libandroid_runtime). `SurfaceUtils` answers from the window's
   queries. The result metadata queue is empty: results come with each
   callback.
 
