@@ -85,3 +85,34 @@ fn a_root_added_then_disallowed_reaches_both_stores_then_neither() {
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Windows' own stores with the program's missing public roots fetched
+/// (network; run by hand: `--ignored`). Reports the stores' sizes.
+#[test]
+#[ignore]
+fn windows_stores_with_fetched_public_roots() {
+    let dir: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("andruna-ca-windows-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = CaStore::start(&dir, StoreSet::windows(), |_| Ok(())).unwrap();
+    let before = files(store.system_dir()).len();
+    let t = Instant::now();
+    // The fetch runs in the background; wait until the store stops growing.
+    let mut last = before;
+    let mut stable = Instant::now();
+    while stable.elapsed() < Duration::from_secs(90) && t.elapsed() < Duration::from_secs(900) {
+        std::thread::sleep(Duration::from_millis(500));
+        let n = files(store.system_dir()).len();
+        if n != last {
+            last = n;
+            stable = Instant::now();
+        }
+    }
+    let fetched = std::fs::read_dir(dir.join("cacerts-public")).map_or(0, |d| d.count());
+    println!(
+        "system store {before} -> {last} roots ({fetched} fetched) in {:.1} s; user-added {}",
+        t.elapsed().as_secs_f64(),
+        files(store.user_dir()).len()
+    );
+    assert!(last >= before);
+}

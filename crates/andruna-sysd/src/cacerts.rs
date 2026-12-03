@@ -435,36 +435,71 @@ impl CaStore {
                 return;
             }
         };
-        let mut have: HashSet<Sha1> = match collect(&self.set, Some(&self.fetched_dir)) {
+        let have: HashSet<Sha1> = match collect(&self.set, Some(&self.fetched_dir)) {
             Ok(s) => s.roots.iter().map(|r| r.sha1).collect(),
             Err(_) => return,
         };
         let _ = std::fs::create_dir_all(&self.fetched_dir);
-        let mut fetched = 0;
-        for (sha1, server_auth) in list.entries() {
-            if !server_auth || !have.insert(sha1) {
-                continue;
-            }
-            match win::fetch_root(&sha1) {
-                Ok(der) => {
-                    let name = format!("{}.crt", hex(&sha1));
-                    if std::fs::write(self.fetched_dir.join(name), der).is_ok() {
-                        fetched += 1;
+        let todo: Vec<Sha1> = list
+            .entries()
+            .into_iter()
+            .filter(|(h, server_auth)| *server_auth && !have.contains(h))
+            .map(|(h, _)| h)
+            .collect();
+        drop(list);
+        let t = std::time::Instant::now();
+        let queue = Mutex::new(todo.into_iter());
+        let fetched = std::sync::atomic::AtomicUsize::new(0);
+        let failed = std::sync::atomic::AtomicBool::new(false);
+        use std::sync::atomic::Ordering::Relaxed;
+        std::thread::scope(|scope| {
+            for _ in 0..FETCH_THREADS {
+                scope.spawn(|| {
+                    loop {
+                        if failed.load(Relaxed) {
+                            return;
+                        }
+                        let Some(sha1) = queue.lock().unwrap_or_else(|e| e.into_inner()).next()
+                        else {
+                            return;
+                        };
+                        match win::fetch_root(&sha1) {
+                            Ok(der) => {
+                                let name = format!("{}.crt", hex(&sha1));
+                                if std::fs::write(self.fetched_dir.join(name), der).is_ok()
+                                    && (fetched.fetch_add(1, Relaxed) + 1) % REFRESH_EVERY == 0
+                                {
+                                    let _ = self.refresh("fetched");
+                                }
+                            }
+                            Err(e) => {
+                                // Offline or blocked: try again at the next
+                                // start.
+                                warn!("cacerts_fetch_failed", root = hex(&sha1), error = e);
+                                failed.store(true, Relaxed);
+                            }
+                        }
                     }
-                }
-                Err(e) => {
-                    // Offline or blocked: try again at the next start.
-                    warn!("cacerts_fetch_failed", root = hex(&sha1), error = e);
-                    break;
-                }
+                });
             }
-        }
-        info!("cacerts_fetched", roots = fetched);
+        });
+        let fetched = fetched.into_inner();
+        info!(
+            "cacerts_fetched",
+            roots = fetched,
+            s = format!("{:.1}", t.elapsed().as_secs_f64())
+        );
         if fetched > 0 {
             let _ = self.refresh("fetched");
         }
     }
 }
+
+/// Fetches at the same time (each takes about a second).
+const FETCH_THREADS: usize = 4;
+/// Rewrites the stores after this many fetched roots, so that apps get
+/// them while the rest are fetched.
+const REFRESH_EVERY: usize = 50;
 
 /// Upper-case hexadecimal, as Windows names thumbprints.
 pub fn hex(b: &[u8]) -> String {
@@ -1080,6 +1115,30 @@ mod tests {
         // Every machine that ever updated its roots has the list.
         if let Some(p) = &s.program {
             assert!(p.len() > 100, "{} program roots", p.len());
+        }
+        let p = plan(&s);
+        eprintln!(
+            "{} roots read, {} in the program list, {} disallowed; system store {}, user-added {}",
+            s.roots.len(),
+            s.program.as_ref().map_or(0, HashSet::len),
+            s.disallowed.len(),
+            p.system.len(),
+            p.user.len()
+        );
+        for r in &p.user {
+            // The subject's printable bytes are enough to recognize it.
+            let text: String = r
+                .subject
+                .iter()
+                .map(|&b| {
+                    if b.is_ascii_graphic() || b == b' ' {
+                        b as char
+                    } else {
+                        '.'
+                    }
+                })
+                .collect();
+            eprintln!("  user-added: {}", text);
         }
     }
 }
