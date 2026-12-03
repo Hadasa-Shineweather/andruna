@@ -99,10 +99,17 @@ pub fn parse_channel(v: &str) -> Result<(usize, usize), String> {
 /// value at the position `ANDRUNA_CAPTURE_CHANNEL` names among
 /// `ANDRUNA_HOST_CHANNEL`'s, the data channel the next one.
 pub fn capture_channels() -> Option<(File, File)> {
-    let at: usize = std::env::var("ANDRUNA_CAPTURE_CHANNEL")
-        .ok()?
-        .parse()
-        .ok()?;
+    channel_pair("ANDRUNA_CAPTURE_CHANNEL")
+}
+
+/// The camera channels sysd passed (ADR 0151), named by
+/// `ANDRUNA_CAMERA_CHANNEL` as the capture channels are.
+pub fn camera_channels() -> Option<(File, File)> {
+    channel_pair("ANDRUNA_CAMERA_CHANNEL")
+}
+
+fn channel_pair(env: &str) -> Option<(File, File)> {
+    let at: usize = std::env::var(env).ok()?.parse().ok()?;
     let v = std::env::var(CHANNEL_ENV).ok()?;
     let values: Vec<usize> = v
         .split(';')
@@ -114,7 +121,8 @@ pub fn capture_channels() -> Option<(File, File)> {
         return None;
     };
     // SAFETY: sysd passes these handles in the process's handle list for
-    // this process alone; nothing else takes them, and this runs once.
+    // this process alone; nothing else takes them, and each pair is taken
+    // once (at start).
     Some(unsafe {
         (
             File::from(OwnedHandle::from_raw_handle(control as RawHandle)),

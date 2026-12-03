@@ -751,6 +751,10 @@ pub fn execute(plan: Plan) -> Result<std::convert::Infallible, String> {
     if let Some((control, data)) = host::capture_channels() {
         andruna_media::remote::set_channels(control, data);
     }
+    // The camera channels (ADR 0151).
+    if let Some((control, data)) = host::camera_channels() {
+        andruna_media::camera_remote::set_channels(control, data);
+    }
     let _ = andruna_lx::fs::set_cwd("/data/local/tmp");
     let config = andruna_linker::Config {
         search: plan.search,

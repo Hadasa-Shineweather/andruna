@@ -3,7 +3,8 @@
 // AndroidRuntime.cpp, whose registration table (andruna_reg_jni.inc) names
 // them. Each answers as the device without the feature does: tracing
 // disabled, no sensors, no performance hints, no fs-verity, no incremental
-// file system, no audio output. Natives of these classes that are not listed stay
+// file system, no audio output; the camera on the host's cameras. Natives
+// of these classes that are not listed stay
 // unregistered and throw UnsatisfiedLinkError.
 
 #pragma once
@@ -42,3 +43,5 @@ int register_andruna_features_unavailable(JNIEnv* env);
 int register_andruna_audio_none(JNIEnv* env);
 // audio_wasapi.cpp
 int register_andruna_audio_wasapi(JNIEnv* env);
+// camera_legacy.cpp
+int register_andruna_camera_legacy(JNIEnv* env);

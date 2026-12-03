@@ -284,6 +284,9 @@ pub struct StartContext<'a> {
     /// Decides each capture the app opens (the package's `RECORD_AUDIO`
     /// check, ADR 0134); `None`: the process gets no capture channel.
     pub capture: Option<CaptureCheck>,
+    /// Decides each camera the app opens (the package's `CAMERA` check,
+    /// ADR 0151); `None`: the process gets no camera channel.
+    pub camera: Option<CaptureCheck>,
 }
 
 /// Whether the app may capture now (it may ask the user first).
@@ -293,6 +296,11 @@ pub type CaptureCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 /// channel's handle among the values of [`CHANNEL_ENV`]; the data
 /// channel's follows it (andruna-media's `remote`, ADR 0134).
 pub const CAPTURE_CHANNEL_ENV: &str = "ANDRUNA_CAPTURE_CHANNEL";
+
+/// The environment entry naming the position of the camera control
+/// channel's handle among the values of [`CHANNEL_ENV`]; the data
+/// channel's follows it (andruna-media's `camera_remote`, ADR 0151).
+pub const CAMERA_CHANNEL_ENV: &str = "ANDRUNA_CAMERA_CHANNEL";
 
 /// The environment entries that name the app's audio session.
 pub const AUDIO_SESSION_NAME_ENV: &str = "ANDRUNA_AUDIO_SESSION_NAME";
@@ -458,12 +466,21 @@ pub fn start_host(
         Some(_) => Some((channel()?, channel()?)),
         None => None,
     };
+    let camera_channel = match &ctx.camera {
+        Some(_) => Some((channel()?, channel()?)),
+        None => None,
+    };
     let mut inherit = vec![host_in_r.as_handle(), host_out_w.as_handle()];
     if let Some(w) = ctx.window {
         inherit.extend(w.app_channel().handles());
     }
     if let Some(((_, control), (_, data))) = &capture_channel {
         env.push(format!("{CAPTURE_CHANNEL_ENV}={}", inherit.len()));
+        inherit.push(control.as_handle());
+        inherit.push(data.as_handle());
+    }
+    if let Some(((_, control), (_, data))) = &camera_channel {
+        env.push(format!("{CAMERA_CHANNEL_ENV}={}", inherit.len()));
         inherit.push(control.as_handle());
         inherit.push(data.as_handle());
     }
@@ -518,6 +535,32 @@ pub fn start_host(
             p.kill();
             return Err(StartError::Launch(format!(
                 "cannot serve the capture channel: {e}"
+            )));
+        }
+    }
+    if let (Some(check), Some(((control, control_client), (data, data_client)))) =
+        (ctx.camera.clone(), camera_channel)
+    {
+        drop((control_client, data_client));
+        let package = pkg.name.clone();
+        let served = thread::Builder::new()
+            .name(format!("camera-{}", p.pid))
+            .spawn(move || {
+                andruna_media::camera_remote::serve(
+                    File::from(control),
+                    File::from(data),
+                    move || {
+                        let ok = check();
+                        info!("camera_requested", package = package, allowed = ok);
+                        ok
+                    },
+                    &andruna_media::camera_remote::MediaFoundation,
+                )
+            });
+        if let Err(e) = served {
+            p.kill();
+            return Err(StartError::Launch(format!(
+                "cannot serve the camera channel: {e}"
             )));
         }
     }

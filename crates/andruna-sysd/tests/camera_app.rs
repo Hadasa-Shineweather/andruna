@@ -1,0 +1,261 @@
+//! The camera and the CAMERA runtime permission through the real guest
+//! (ADR 0151): the test APK (tests/camera-app, targetSdk 36) reports the
+//! camera features and the cameras the legacy API lists, cannot open a
+//! camera without the permission, asks with `requestPermissions`, and this
+//! test answers sysd's permission dialog as the manager would. The first
+//! run is denied; the second is allowed "only this time" and receives
+//! preview frames from the back camera through sysd's camera channel,
+//! takes a JPEG picture and opens the front camera; when that process
+//! ends, the grant ends with it.
+//!
+//! On a PC without a camera (CI) the app lists none and the permission
+//! flow is still checked; the capture is skipped and says so. Needs what
+//! crates/andruna-sysd/tests/audio_app.rs needs; skipped without it unless
+//! `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use andruna_ipc::{DialogBody, choice};
+use andruna_sysd::apps::store::{DatabaseStore, RecordStore};
+use andruna_sysd::binder::{Binder, ServiceManagerConfig};
+use andruna_sysd::supervisor::FrameworkRuntime;
+use andruna_sysd::{Activity, Layout, Supervisor};
+
+mod common;
+
+const PACKAGE: &str = "org.andruna.camera";
+const CAMERA: &str = "android.permission.CAMERA";
+
+fn framework_missing(what: &str) {
+    if std::env::var_os("ANDRUNA_REQUIRE_FRAMEWORK").is_some() {
+        panic!("{what}");
+    }
+    eprintln!("skipped: {what}");
+}
+
+struct KillOnDrop(std::process::Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The app's events in sysd's log: "camera-app: <event> at <ms> ms".
+fn events(log: &str) -> Vec<String> {
+    log.lines()
+        .filter_map(|l| {
+            let s = l.split("camera-app: ").nth(1)?;
+            Some(s.split(" at ").next()?.to_string())
+        })
+        .collect()
+}
+
+/// Starts the app, answers its permission dialog with `answer` as the
+/// manager would, waits for "done" and stops it; returns the run's events.
+fn run(sup: &Arc<Supervisor>, log_file: &Path, answer: u16) -> Vec<String> {
+    let before = events(&std::fs::read_to_string(log_file).unwrap_or_default()).len();
+    let (pid, _) = sup.start(PACKAGE).expect("start");
+    let me = std::process::id();
+    let t = Instant::now();
+    let mut answered = false;
+    let mut seen = Vec::new();
+    while t.elapsed() < Duration::from_secs(240) {
+        if !answered {
+            let (_, claimed) = sup.dialogs().wait(me, Duration::from_millis(200));
+            if let Some(c) = claimed {
+                assert_eq!(c.package, PACKAGE);
+                let DialogBody::Permission(p) = &c.body else {
+                    panic!("not a permission dialog: {:?}", c.body);
+                };
+                assert_eq!(p.group, "android.permission-group.CAMERA");
+                assert_eq!(p.permissions, vec![CAMERA.to_string()]);
+                assert!(p.one_time, "the camera offers \"only this time\"");
+                sup.dialogs().shown(me, c.id).unwrap();
+                sup.dialogs().finish(me, c.id, answer).unwrap();
+                answered = true;
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let log = std::fs::read_to_string(log_file).unwrap_or_default();
+        assert!(
+            !log.contains(&format!("event=app_crashed package={PACKAGE}")),
+            "the app crashed:\n{log}"
+        );
+        seen = events(&log).split_off(before);
+        if seen.iter().any(|e| e == "done") {
+            break;
+        }
+    }
+    for e in &seen {
+        println!("  {e}");
+    }
+    assert!(answered, "no permission dialog within 120 s; seen {seen:?}");
+    assert!(seen.iter().any(|e| e == "done"), "no `done`; seen {seen:?}");
+    sup.stop(PACKAGE).expect("stop");
+    assert!(
+        sup.wait_exit(PACKAGE, pid, Duration::from_secs(30))
+            .is_some(),
+        "the app did not end"
+    );
+    seen
+}
+
+fn find<'a>(seen: &'a [String], prefix: &str) -> &'a str {
+    seen.iter()
+        .find(|e| e.starts_with(prefix))
+        .unwrap_or_else(|| panic!("no `{prefix}`; seen {seen:?}"))
+}
+
+/// The number after `key=` in `line`.
+fn num(line: &str, key: &str) -> i64 {
+    line.split(' ')
+        .find_map(|w| w.strip_prefix(&format!("{key}=")))
+        .and_then(|v| v.split(':').next()?.parse().ok())
+        .unwrap_or_else(|| panic!("no {key}= in `{line}`"))
+}
+
+#[test]
+fn camera_is_asked_for_and_captured_through_sysd() {
+    let Some((art, _)) = common::guest() else {
+        return;
+    };
+    let has_camera = !andruna_media::camera::panels().is_empty();
+    let system: PathBuf = std::env::var_os("ANDRUNA_SYSTEM_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| common::repo().join(r"out\guest\x64\system-root"));
+    if let Err(e) = andruna_sysd::framework_files(&art) {
+        framework_missing(&format!("the framework is not staged: {e}"));
+        return;
+    }
+    let Some(app) = common::app_exe_quiet() else {
+        common::missing("andruna-app.exe");
+        return;
+    };
+    let Some(sm_cfg) = ServiceManagerConfig::in_system_root(
+        std::env::var_os("ANDRUNA_ELF")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| app.with_file_name("andruna-elf.exe")),
+        &system,
+    )
+    .filter(|c| c.elf_runner.is_file()) else {
+        framework_missing("servicemanager or andruna-elf is not built");
+        return;
+    };
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("andruna-sysd-camera-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let _ = andruna_sysd::log::init(&root, "sysd");
+    eprintln!("log: {}", root.join("sysd.log").display());
+    let layout = Layout::new(root.clone());
+    let Some(config) = common::host_config(&root, &art, true) else {
+        return;
+    };
+    common::stage_graphics(&system, &config.exe);
+    let binder = Binder::start(&format!(
+        r"\\.\pipe\Andruna.binder.camera.{}",
+        std::process::id()
+    ))
+    .unwrap();
+    let _sm = KillOnDrop(
+        binder
+            .start_servicemanager(&sm_cfg, &root.join("servicemanager-root"))
+            .expect("servicemanager starts"),
+    );
+    assert!(binder.servicemanager_ready());
+    let store = Arc::new(andruna_sysd::open_store(&layout, false).unwrap());
+    let sup = Arc::new(
+        Supervisor::with(
+            config,
+            layout.clone(),
+            Box::new(DatabaseStore::new(
+                store.clone(),
+                RecordStore::new(layout.clone()),
+            )),
+            Arc::new(Activity::new(Duration::from_secs(3600))),
+        )
+        .unwrap(),
+    );
+    sup.enable_framework(FrameworkRuntime::new(
+        binder.server().clone(),
+        system
+            .join("lib64")
+            .is_dir()
+            .then(|| std::path::absolute(&system).unwrap()),
+        vec!["servicemanager.ready=true".into()],
+    ));
+    let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\camera-app\camera.apk");
+    let report = store.install(&[apk]).expect("install");
+    assert_eq!(report.record.package, PACKAGE);
+    assert!(report.record.permissions.iter().any(|p| p == CAMERA));
+    let log_file = root.join("sysd.log");
+
+    // Denied: no camera opens, before or after the question.
+    println!("first run (Don't allow):");
+    let seen = run(&sup, &log_file, choice::DENY);
+    let features = find(&seen, "features ");
+    let legacy = find(&seen, "legacy cameras=");
+    if has_camera {
+        assert_eq!(features, "features any=true back=true front=true");
+        assert!(
+            legacy.starts_with("legacy cameras=2 back:0 front:0"),
+            "a PC camera is offered as back and front: {legacy}"
+        );
+        assert_eq!(
+            find(&seen, "open before "),
+            "open before threw Fail to connect to camera service"
+        );
+        assert_eq!(
+            find(&seen, "open denied "),
+            "open denied threw Fail to connect to camera service"
+        );
+    } else {
+        eprintln!("no camera on this machine: the capture is not tested");
+        assert_eq!(features, "features any=false back=false front=false");
+        assert_eq!(legacy, "legacy cameras=0");
+    }
+    assert_eq!(find(&seen, "permission "), "permission denied");
+    assert_eq!(find(&seen, "result "), format!("result 9 {CAMERA}=denied"));
+    assert_eq!(find(&seen, "permission after "), "permission after denied");
+    let rec = store.get(PACKAGE).unwrap();
+    assert!(!rec.runtime.is_granted(CAMERA));
+    assert_eq!(rec.runtime.denials(CAMERA), 1);
+
+    // Allowed only this time: frames arrive through sysd.
+    println!("second run (Only this time):");
+    let seen = run(&sup, &log_file, choice::ALLOW_ONCE);
+    assert_eq!(find(&seen, "result "), format!("result 9 {CAMERA}=granted"));
+    assert_eq!(find(&seen, "permission after "), "permission after granted");
+    if has_camera {
+        let back = find(&seen, "back ");
+        assert!(
+            back.contains("frames=10 all=true increasing=true"),
+            "{back}"
+        );
+        assert!(
+            back.contains("format=17 focus=fixed"),
+            "NV21, fixed focus: {back}"
+        );
+        assert!(back.contains("soi=true"), "a JPEG picture: {back}");
+        assert!(num(back, "jpeg") > 1000, "{back}");
+        let front = find(&seen, "front ");
+        assert!(
+            front.contains("frames=10 all=true increasing=true"),
+            "{front}"
+        );
+        let log = std::fs::read_to_string(&log_file).unwrap();
+        assert!(log.contains("event=camera_requested package=org.andruna.camera allowed=false"));
+        assert!(log.contains("event=camera_requested package=org.andruna.camera allowed=true"));
+    } else {
+        find(&seen, "no camera");
+    }
+    // The process ended: so did "only this time".
+    let rec = store.get(PACKAGE).unwrap();
+    assert!(!rec.runtime.is_granted(CAMERA), "{:?}", rec.runtime);
+    assert_eq!(rec.runtime.denials(CAMERA), 0);
+}

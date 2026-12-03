@@ -1,0 +1,715 @@
+// Andruna: android.hardware.Camera's natives on the PC's cameras (ADR 0151).
+//
+// AOSP's android_hardware_Camera.cpp talks to the camera service through
+// libcamera_client; Andruna has no camera service. These natives open the
+// camera through the host (sysd captures it after the CAMERA check) and do
+// what the camera service and its legacy HAL do for the app:
+//
+// - cameras: the back and front cameras the host lists (a PC camera is
+//   both, per the compatibility policy); external cameras are left out, as
+//   the legacy API does. Orientation 0: Windows delivers upright frames.
+// - parameters: the sizes and frame rates Media Foundation reports; fixed
+//   focus, no flash, no zoom, no exposure compensation, no face detection;
+//   the focal length and view angles are typical webcam values (Windows
+//   does not report the optics).
+// - preview: frames drawn into the preview Surface or SurfaceTexture
+//   (scaled to its buffers, rotated by setDisplayOrientation, mirrored for
+//   a front camera as the camera service does); preview callbacks in NV21
+//   or YV12, with or without callback buffers.
+// - takePicture: the next frame at the picture size, encoded as JPEG by
+//   the host; the preview stops, as on Android.
+// - autoFocus: answered at once with success (a fixed-focus camera, as
+//   the class documents).
+
+#include <errno.h>
+#include <jni.h>
+#include <nativehelper/JNIHelp.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "andruna_jni.h"
+#include "camera_common.h"
+
+#undef LOG_TAG
+#define LOG_TAG "AndrunaCamera"
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
+
+using namespace andruna_camera;
+
+namespace {
+
+// android.hardware.Camera's message types.
+constexpr int MSG_ERROR = 0x001;
+constexpr int MSG_SHUTTER = 0x002;
+constexpr int MSG_FOCUS = 0x004;
+constexpr int MSG_PREVIEW_FRAME = 0x010;
+constexpr int MSG_RAW_IMAGE = 0x080;
+constexpr int MSG_COMPRESSED_IMAGE = 0x100;
+constexpr int MSG_RAW_IMAGE_NOTIFY = 0x200;
+// CAMERA_ERROR_SERVER_DIED-like: the device went away.
+constexpr int ERROR_EVICTED = 2;
+
+struct Fields {
+    jfieldID context;
+    jfieldID facing;
+    jfieldID orientation;
+    jfieldID canDisableShutterSound;
+    jmethodID postEvent;
+    jclass camera;
+} gFields;
+
+// The cameras the legacy API sees: back and front.
+std::vector<const Camera*> legacyCameras() {
+    std::vector<const Camera*> v;
+    for (const Camera& c : cameras()) {
+        if (c.info.facing != ANDRUNA_CAMERA_FACING_EXTERNAL) v.push_back(&c);
+    }
+    return v;
+}
+
+using Params = std::map<std::string, std::string>;
+
+std::string flatten(const Params& p) {
+    std::string s;
+    for (const auto& [k, v] : p) {
+        if (!s.empty()) s += ';';
+        s += k + '=' + v;
+    }
+    return s;
+}
+
+Params unflatten(const std::string& s) {
+    Params p;
+    size_t at = 0;
+    while (at < s.size()) {
+        size_t end = s.find(';', at);
+        if (end == std::string::npos) end = s.size();
+        std::string kv = s.substr(at, end - at);
+        size_t eq = kv.find('=');
+        if (eq != std::string::npos) p[kv.substr(0, eq)] = kv.substr(eq + 1);
+        at = end + 1;
+    }
+    return p;
+}
+
+bool parseSize(const std::string& s, int* w, int* h) {
+    return sscanf(s.c_str(), "%dx%d", w, h) == 2 && *w > 0 && *h > 0;
+}
+
+std::string sizeStr(int w, int h) {
+    return std::to_string(w) + "x" + std::to_string(h);
+}
+
+struct Context {
+    const Camera* camera = nullptr;
+    jobject weakThis = nullptr;  // global ref of the WeakReference Java passes
+    std::mutex lock;
+    Params params;
+    uint64_t handle = 0;
+    andruna_camera_mode open = {};  // the size the camera is open at
+    ANativeWindow* window = nullptr;
+    jobject textureSurface = nullptr;  // global ref, for setPreviewTexture
+    int displayOrientation = 0;
+    bool previewCallback = false;
+    bool manualBuffers = false;
+    std::deque<jbyteArray> buffers;  // global refs
+    std::thread thread;
+    std::atomic<bool> running{false};
+    std::atomic<bool> previewing{false};
+    bool released = false;
+};
+
+Context* context(JNIEnv* env, jobject thiz) {
+    return reinterpret_cast<Context*>(env->GetLongField(thiz, gFields.context));
+}
+
+void post(Context* c, int what, int arg1, int arg2, jobject obj) {
+    JNIEnv* env = threadEnv();
+    if (env == nullptr || c->weakThis == nullptr) return;
+    env->CallStaticVoidMethod(gFields.camera, gFields.postEvent, c->weakThis, what, arg1, arg2,
+                              obj);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+Params defaults(const Camera& cam) {
+    Params p;
+    std::string sizes, fpsValues, ranges;
+    int maxFps = 1, minFps = 1000;
+    std::vector<int> rates;
+    for (const auto& m : cam.modes) {
+        if (!sizes.empty()) sizes += ',';
+        sizes += sizeStr(static_cast<int>(m.width), static_cast<int>(m.height));
+        maxFps = std::max<int>(maxFps, m.max_fps);
+        minFps = std::min<int>(minFps, m.min_fps);
+        for (int f : {static_cast<int>(m.min_fps), static_cast<int>(m.max_fps)}) {
+            if (std::find(rates.begin(), rates.end(), f) == rates.end()) rates.push_back(f);
+        }
+    }
+    std::sort(rates.begin(), rates.end());
+    for (int f : rates) {
+        if (!fpsValues.empty()) fpsValues += ',';
+        fpsValues += std::to_string(f);
+        if (!ranges.empty()) ranges += ',';
+        ranges += "(" + std::to_string(f * 1000) + "," + std::to_string(f * 1000) + ")";
+    }
+    if (minFps < maxFps) {
+        ranges += ",(" + std::to_string(minFps * 1000) + "," + std::to_string(maxFps * 1000) + ")";
+    }
+    // The preview: the largest size up to 1280x720 at the best rate.
+    const andruna_camera_mode* preview = &cam.modes.front();
+    for (const auto& m : cam.modes) {
+        if (m.width <= 1280 && m.height <= 720) {
+            preview = &m;
+            break;
+        }
+    }
+    const andruna_camera_mode& largest = cam.modes.front();
+    p["preview-size"] = sizeStr(preview->width, preview->height);
+    p["preview-size-values"] = sizes;
+    p["preferred-preview-size-for-video"] = sizeStr(preview->width, preview->height);
+    p["preview-format"] = "yuv420sp";
+    p["preview-format-values"] = "yuv420sp,yuv420p";
+    p["preview-frame-rate"] = std::to_string(preview->max_fps);
+    p["preview-frame-rate-values"] = fpsValues;
+    p["preview-fps-range"] = std::to_string(minFps * 1000) + "," + std::to_string(maxFps * 1000);
+    p["preview-fps-range-values"] = ranges;
+    p["picture-size"] = sizeStr(largest.width, largest.height);
+    p["picture-size-values"] = sizes;
+    p["picture-format"] = "jpeg";
+    p["picture-format-values"] = "jpeg";
+    p["jpeg-quality"] = "90";
+    p["jpeg-thumbnail-width"] = "0";
+    p["jpeg-thumbnail-height"] = "0";
+    p["jpeg-thumbnail-size-values"] = "0x0";
+    p["jpeg-thumbnail-quality"] = "90";
+    p["focus-mode"] = "fixed";
+    p["focus-mode-values"] = "fixed";
+    p["focus-distances"] = "Infinity,Infinity,Infinity";
+    p["whitebalance"] = "auto";
+    p["whitebalance-values"] = "auto";
+    p["effect"] = "none";
+    p["effect-values"] = "none";
+    p["antibanding"] = "auto";
+    p["antibanding-values"] = "auto";
+    p["scene-mode"] = "auto";
+    p["scene-mode-values"] = "auto";
+    p["exposure-compensation"] = "0";
+    p["max-exposure-compensation"] = "0";
+    p["min-exposure-compensation"] = "0";
+    p["exposure-compensation-step"] = "0";
+    p["auto-exposure-lock-supported"] = "false";
+    p["auto-whitebalance-lock-supported"] = "false";
+    p["zoom-supported"] = "false";
+    p["smooth-zoom-supported"] = "false";
+    p["video-stabilization-supported"] = "false";
+    p["video-snapshot-supported"] = "false";
+    p["max-num-focus-areas"] = "0";
+    p["max-num-metering-areas"] = "0";
+    p["max-num-detected-faces-hw"] = "0";
+    p["max-num-detected-faces-sw"] = "0";
+    // Typical webcam optics (Windows does not report them).
+    p["focal-length"] = "3.0";
+    p["horizontal-view-angle"] = "60.0";
+    const double vertical =
+            60.0 * static_cast<double>(largest.height) / static_cast<double>(largest.width);
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%.1f", vertical);
+    p["vertical-view-angle"] = buf;
+    return p;
+}
+
+bool hasSize(const Camera& cam, int w, int h) {
+    for (const auto& m : cam.modes) {
+        if (static_cast<int>(m.width) == w && static_cast<int>(m.height) == h) return true;
+    }
+    return false;
+}
+
+// Opens the camera at w x h, closing it first when it is open at another
+// size. Returns 0 or a negative errno.
+int openAt(Context* c, int w, int h) {
+    if (c->handle != 0 && static_cast<int>(c->open.width) == w &&
+        static_cast<int>(c->open.height) == h) {
+        return 0;
+    }
+    if (c->handle != 0) {
+        andruna_camera_close(c->handle);
+        c->handle = 0;
+    }
+    int maxFps = 30;
+    int lo = 0, hi = 0;
+    if (sscanf(c->params["preview-fps-range"].c_str(), "%d,%d", &lo, &hi) == 2 && hi > 0) {
+        maxFps = hi / 1000;
+    }
+    andruna_camera_mode want = {static_cast<uint32_t>(w), static_cast<uint32_t>(h),
+                                static_cast<uint32_t>(maxFps), 0};
+    andruna_camera_mode got = {};
+    uint64_t h2 = 0;
+    int r = andruna_camera_open(c->camera->info.id, &want, &got, &h2);
+    if (r == 0) {
+        c->handle = h2;
+        c->open = got;
+    }
+    return r;
+}
+
+jbyteArray previewBytes(JNIEnv* env, Context* c, const uint8_t* nv12, int w, int h) {
+    const bool yv12 = c->params["preview-format"] == "yuv420p";
+    const size_t size = yv12 ? yv12Size(w, h) : static_cast<size_t>(w) * h * 3 / 2;
+    jbyteArray arr = nullptr;
+    if (c->manualBuffers) {
+        while (!c->buffers.empty()) {
+            jbyteArray b = c->buffers.front();
+            c->buffers.pop_front();
+            if (static_cast<size_t>(env->GetArrayLength(b)) >= size) {
+                arr = static_cast<jbyteArray>(env->NewLocalRef(b));
+                env->DeleteGlobalRef(b);
+                break;
+            }
+            // Too small: dropped, as the camera service does.
+            env->DeleteGlobalRef(b);
+        }
+        if (arr == nullptr) return nullptr;
+    } else {
+        arr = env->NewByteArray(static_cast<jsize>(size));
+        if (arr == nullptr) {
+            env->ExceptionClear();
+            return nullptr;
+        }
+    }
+    jbyte* p = env->GetByteArrayElements(arr, nullptr);
+    if (p == nullptr) return nullptr;
+    if (yv12) {
+        nv12ToYv12(nv12, w, h, reinterpret_cast<uint8_t*>(p));
+    } else {
+        nv12ToNv21(nv12, w, h, reinterpret_cast<uint8_t*>(p));
+    }
+    env->ReleaseByteArrayElements(arr, p, 0);
+    return arr;
+}
+
+void previewLoop(Context* c) {
+    JNIEnv* env = threadEnv();
+    std::vector<uint8_t> frame;
+    while (c->running.load()) {
+        uint64_t handle;
+        int w, h;
+        {
+            std::lock_guard<std::mutex> g(c->lock);
+            handle = c->handle;
+            w = static_cast<int>(c->open.width);
+            h = static_cast<int>(c->open.height);
+        }
+        frame.resize(static_cast<size_t>(w) * h * 3 / 2);
+        andruna_camera_frame info = {};
+        int64_t n = andruna_camera_frame(handle, frame.data(), frame.size(), 200000000LL, &info);
+        if (n == -ETIMEDOUT) continue;
+        if (n < 0) {
+            if (n == -ENODEV && c->running.load()) {
+                post(c, MSG_ERROR, ERROR_EVICTED, 0, nullptr);
+            }
+            break;
+        }
+        std::lock_guard<std::mutex> g(c->lock);
+        if (c->window != nullptr) {
+            drawFrame(c->window, frame.data(), static_cast<int>(info.width),
+                      static_cast<int>(info.height), c->displayOrientation,
+                      c->camera->info.facing == ANDRUNA_CAMERA_FACING_FRONT);
+        }
+        if (c->previewCallback && env != nullptr) {
+            jbyteArray arr = previewBytes(env, c, frame.data(), static_cast<int>(info.width),
+                                          static_cast<int>(info.height));
+            if (arr != nullptr) {
+                post(c, MSG_PREVIEW_FRAME, 0, 0, arr);
+                env->DeleteLocalRef(arr);
+            }
+        }
+    }
+}
+
+// Stops the preview thread (the lock is not held).
+void stopPreview(Context* c) {
+    c->running.store(false);
+    if (c->thread.joinable()) c->thread.join();
+    if (c->handle != 0) andruna_camera_stop(c->handle);
+    c->previewing.store(false);
+}
+
+int startPreview(Context* c) {
+    if (c->previewing.load()) return 0;
+    int w = 0, h = 0;
+    {
+        std::lock_guard<std::mutex> g(c->lock);
+        if (!parseSize(c->params["preview-size"], &w, &h)) return -EINVAL;
+        int r = openAt(c, w, h);
+        if (r != 0) return r;
+        r = andruna_camera_start(c->handle);
+        if (r != 0) return r;
+    }
+    c->running.store(true);
+    c->previewing.store(true);
+    c->thread = std::thread(previewLoop, c);
+    return 0;
+}
+
+void setWindow(Context* c, ANativeWindow* w, jobject textureSurface, JNIEnv* env) {
+    std::lock_guard<std::mutex> g(c->lock);
+    if (c->window != nullptr) {
+        disconnectWindow(c->window);
+        releaseWindow(c->window);
+    }
+    c->window = w;
+    if (c->textureSurface != nullptr) {
+        env->DeleteGlobalRef(c->textureSurface);
+    }
+    c->textureSurface = textureSurface != nullptr ? env->NewGlobalRef(textureSurface) : nullptr;
+}
+
+// ---- natives -----------------------------------------------------------
+
+jint getNumberOfCameras(JNIEnv*, jclass, jobject, jint) {
+    return static_cast<jint>(legacyCameras().size());
+}
+
+void getCameraInfo(JNIEnv* env, jclass, jint id, jobject, jobject, jint, jobject info) {
+    auto v = legacyCameras();
+    if (id < 0 || static_cast<size_t>(id) >= v.size()) {
+        jniThrowRuntimeException(env, "Fail to get camera info");
+        return;
+    }
+    // CameraInfo.CAMERA_FACING_BACK 0, CAMERA_FACING_FRONT 1.
+    env->SetIntField(info, gFields.facing,
+                     v[id]->info.facing == ANDRUNA_CAMERA_FACING_FRONT ? 1 : 0);
+    env->SetIntField(info, gFields.orientation, 0);
+    env->SetBooleanField(info, gFields.canDisableShutterSound, JNI_TRUE);
+}
+
+jint setup(JNIEnv* env, jobject thiz, jobject weakThis, jint id, jobject, jboolean, jobject,
+           jint) {
+    auto v = legacyCameras();
+    if (id < 0 || static_cast<size_t>(id) >= v.size()) return -ENODEV;
+    auto* c = new Context();
+    c->camera = v[id];
+    c->params = defaults(*c->camera);
+    int w = 0, h = 0;
+    parseSize(c->params["preview-size"], &w, &h);
+    // Opening asks sysd, which checks the CAMERA permission (it may ask
+    // the user); -EACCES ends in "Fail to connect to camera service".
+    int r = openAt(c, w, h);
+    if (r != 0) {
+        delete c;
+        return r == -EACCES ? -EACCES : (r == -EBUSY ? -EBUSY : -ENODEV);
+    }
+    c->weakThis = env->NewGlobalRef(weakThis);
+    env->SetLongField(thiz, gFields.context, reinterpret_cast<jlong>(c));
+    return 0;
+}
+
+void release(JNIEnv* env, jobject thiz) {
+    Context* c = context(env, thiz);
+    if (c == nullptr) return;
+    env->SetLongField(thiz, gFields.context, 0);
+    stopPreview(c);
+    if (c->handle != 0) andruna_camera_close(c->handle);
+    setWindow(c, nullptr, nullptr, env);
+    for (jbyteArray b : c->buffers) env->DeleteGlobalRef(b);
+    if (c->weakThis != nullptr) env->DeleteGlobalRef(c->weakThis);
+    delete c;
+}
+
+Context* live(JNIEnv* env, jobject thiz) {
+    Context* c = context(env, thiz);
+    if (c == nullptr) jniThrowRuntimeException(env, "Camera is being used after Camera.release() was called");
+    return c;
+}
+
+void setPreviewSurface(JNIEnv* env, jobject thiz, jobject surface) {
+    Context* c = live(env, thiz);
+    if (c == nullptr) return;
+    ANativeWindow* w = surfaceWindow(env, surface);
+    if (surface != nullptr && w == nullptr) {
+        jniThrowException(env, "java/io/IOException", "setPreviewSurface failed");
+        return;
+    }
+    setWindow(c, w, nullptr, env);
+}
+
+void setPreviewTexture(JNIEnv* env, jobject thiz, jobject texture) {
+    Context* c = live(env, thiz);
+    if (c == nullptr) return;
+    if (texture == nullptr) {
+        setWindow(c, nullptr, nullptr, env);
+        return;
+    }
+    jobject s = surfaceOfTexture(env, texture);
+    ANativeWindow* w = s != nullptr ? surfaceWindow(env, s) : nullptr;
+    if (w == nullptr) {
+        if (s != nullptr) env->DeleteLocalRef(s);
+        jniThrowException(env, "java/io/IOException", "setPreviewTexture failed");
+        return;
+    }
+    setWindow(c, w, s, env);
+    env->DeleteLocalRef(s);
+}
+
+void setPreviewCallbackSurface(JNIEnv* env, jobject, jobject) {
+    // Preview callbacks into a Surface are not offered (no app was seen to
+    // use this hidden method).
+    jniThrowRuntimeException(env, "setPreviewCallbackSurface is not supported");
+}
+
+void startPreviewNative(JNIEnv* env, jobject thiz) {
+    Context* c = live(env, thiz);
+    if (c == nullptr) return;
+    if (startPreview(c) != 0) jniThrowRuntimeException(env, "startPreview failed");
+}
+
+void stopPreviewNative(JNIEnv* env, jobject thiz) {
+    Context* c = context(env, thiz);
+    if (c != nullptr) stopPreview(c);
+}
+
+jboolean previewEnabled(JNIEnv* env, jobject thiz) {
+    Context* c = context(env, thiz);
+    return c != nullptr && c->previewing.load() ? JNI_TRUE : JNI_FALSE;
+}
+
+void setHasPreviewCallback(JNIEnv* env, jobject thiz, jboolean installed, jboolean manual) {
+    Context* c = context(env, thiz);
+    if (c == nullptr) return;
+    std::lock_guard<std::mutex> g(c->lock);
+    c->previewCallback = installed;
+    c->manualBuffers = manual;
+    if (!manual) {
+        for (jbyteArray b : c->buffers) env->DeleteGlobalRef(b);
+        c->buffers.clear();
+    }
+}
+
+void addCallbackBuffer(JNIEnv* env, jobject thiz, jbyteArray buffer, jint msgType) {
+    Context* c = context(env, thiz);
+    if (c == nullptr || buffer == nullptr) return;
+    if (msgType != MSG_PREVIEW_FRAME) return;  // no raw images
+    std::lock_guard<std::mutex> g(c->lock);
+    c->buffers.push_back(static_cast<jbyteArray>(env->NewGlobalRef(buffer)));
+}
+
+void autoFocus(JNIEnv* env, jobject thiz) {
+    Context* c = live(env, thiz);
+    if (c == nullptr) return;
+    // Fixed focus: the "fake" callback the class documents, from another
+    // thread as the camera service sends it.
+    std::thread([c] { post(c, MSG_FOCUS, 1, 0, nullptr); }).detach();
+}
+
+void cancelAutoFocus(JNIEnv*, jobject) {}
+
+void takePicture(JNIEnv* env, jobject thiz, jint msgType) {
+    Context* c = live(env, thiz);
+    if (c == nullptr) return;
+    stopPreview(c);
+    int w = 0, h = 0, quality = 90;
+    {
+        std::lock_guard<std::mutex> g(c->lock);
+        if (!parseSize(c->params["picture-size"], &w, &h)) {
+            jniThrowRuntimeException(env, "takePicture failed");
+            return;
+        }
+        quality = atoi(c->params["jpeg-quality"].c_str());
+        int r = openAt(c, w, h);
+        if (r == 0) r = andruna_camera_start(c->handle);
+        if (r != 0) {
+            jniThrowRuntimeException(env, "takePicture failed");
+            return;
+        }
+    }
+    std::thread([c, msgType, quality] {
+        JNIEnv* env = threadEnv();
+        std::vector<uint8_t> frame(static_cast<size_t>(c->open.width) * c->open.height * 3 / 2);
+        andruna_camera_frame info = {};
+        int64_t n = -1;
+        // A few frames first: the exposure settles after the start.
+        for (int i = 0; i < 4; i++) {
+            n = andruna_camera_frame(c->handle, frame.data(), frame.size(), 3000000000LL, &info);
+            if (n < 0) break;
+        }
+        andruna_camera_stop(c->handle);
+        if (n < 0 || env == nullptr) {
+            post(c, MSG_ERROR, 1 /* CAMERA_ERROR_UNKNOWN */, 0, nullptr);
+            return;
+        }
+        if (msgType & MSG_SHUTTER) post(c, MSG_SHUTTER, 0, 0, nullptr);
+        // No raw images: the notification without data, as the camera
+        // service sends when raw is not available.
+        if (msgType & MSG_RAW_IMAGE) post(c, MSG_RAW_IMAGE, 0, 0, nullptr);
+        if (msgType & MSG_RAW_IMAGE_NOTIFY) post(c, MSG_RAW_IMAGE_NOTIFY, 0, 0, nullptr);
+        if (msgType & MSG_COMPRESSED_IMAGE) {
+            std::vector<uint8_t> jpeg(frame.size() + (1 << 16));
+            int64_t j = andruna_camera_jpeg(frame.data(), info.width, info.height,
+                                            static_cast<uint32_t>(quality), jpeg.data(),
+                                            jpeg.size());
+            if (j <= 0) {
+                post(c, MSG_ERROR, 1, 0, nullptr);
+                return;
+            }
+            jbyteArray arr = env->NewByteArray(static_cast<jsize>(j));
+            if (arr == nullptr) {
+                env->ExceptionClear();
+                return;
+            }
+            env->SetByteArrayRegion(arr, 0, static_cast<jsize>(j),
+                                    reinterpret_cast<const jbyte*>(jpeg.data()));
+            post(c, MSG_COMPRESSED_IMAGE, 0, 0, arr);
+            env->DeleteLocalRef(arr);
+        }
+    }).detach();
+}
+
+void setParameters(JNIEnv* env, jobject thiz, jstring params) {
+    Context* c = live(env, thiz);
+    if (c == nullptr) return;
+    const char* s = params != nullptr ? env->GetStringUTFChars(params, nullptr) : nullptr;
+    if (s == nullptr) {
+        jniThrowRuntimeException(env, "setParameters failed");
+        return;
+    }
+    Params p = unflatten(s);
+    env->ReleaseStringUTFChars(params, s);
+    std::lock_guard<std::mutex> g(c->lock);
+    int w = 0, h = 0;
+    bool ok = true;
+    if (p.count("preview-size") && !(parseSize(p["preview-size"], &w, &h) && hasSize(*c->camera, w, h))) ok = false;
+    if (p.count("picture-size") && !(parseSize(p["picture-size"], &w, &h) && hasSize(*c->camera, w, h))) ok = false;
+    if (p.count("preview-format") && p["preview-format"] != "yuv420sp" && p["preview-format"] != "yuv420p") ok = false;
+    if (p.count("focus-mode") && p["focus-mode"] != "fixed") ok = false;
+    if (p.count("flash-mode") && !p["flash-mode"].empty() && p["flash-mode"] != "off") ok = false;
+    if (!ok) {
+        jniThrowRuntimeException(env, "setParameters failed");
+        return;
+    }
+    // The supported-value lists stay ours; the settings are the app's.
+    for (auto& [k, v] : p) {
+        if (k.size() > 7 && k.compare(k.size() - 7, 7, "-values") == 0) continue;
+        if (k.rfind("max-", 0) == 0 || k.rfind("min-", 0) == 0 || k.find("supported") != std::string::npos) continue;
+        c->params[k] = v;
+    }
+}
+
+jstring getParameters(JNIEnv* env, jobject thiz) {
+    Context* c = live(env, thiz);
+    if (c == nullptr) return nullptr;
+    std::lock_guard<std::mutex> g(c->lock);
+    return env->NewStringUTF(flatten(c->params).c_str());
+}
+
+void reconnect(JNIEnv*, jobject) {}
+void lockNative(JNIEnv*, jobject) {}
+void unlockNative(JNIEnv*, jobject) {}
+
+void startSmoothZoom(JNIEnv* env, jobject, jint) {
+    jniThrowRuntimeException(env, "start smooth zoom failed");
+}
+void stopSmoothZoom(JNIEnv* env, jobject) {
+    jniThrowRuntimeException(env, "stop smooth zoom failed");
+}
+
+void setDisplayOrientation(JNIEnv* env, jobject thiz, jint degrees) {
+    Context* c = live(env, thiz);
+    if (c == nullptr) return;
+    std::lock_guard<std::mutex> g(c->lock);
+    c->displayOrientation = ((degrees % 360) + 360) % 360 / 90 * 90;
+}
+
+jboolean enableShutterSound(JNIEnv*, jobject, jboolean) {
+    return JNI_TRUE;
+}
+
+void startFaceDetection(JNIEnv* env, jobject, jint) {
+    jniThrowRuntimeException(env, "start face detection failed");
+}
+void stopFaceDetection(JNIEnv*, jobject) {}
+void enableFocusMoveCallback(JNIEnv*, jobject, jint) {}
+void setAudioRestriction(JNIEnv*, jobject, jint) {}
+jint getAudioRestriction(JNIEnv*, jobject) {
+    return 0;
+}
+
+const JNINativeMethod kMethods[] = {
+        {"_getNumberOfCameras", "(Landroid/os/Parcel;I)I", (void*)getNumberOfCameras},
+        {"_getCameraInfo",
+         "(ILandroid/content/res/CameraCompatibilityInfo;Landroid/os/Parcel;ILandroid/hardware/"
+         "Camera$CameraInfo;)V",
+         (void*)getCameraInfo},
+        {"native_setup",
+         "(Ljava/lang/Object;ILandroid/content/res/CameraCompatibilityInfo;ZLandroid/os/Parcel;I)I",
+         (void*)setup},
+        {"native_release", "()V", (void*)release},
+        {"setPreviewSurface", "(Landroid/view/Surface;)V", (void*)setPreviewSurface},
+        {"setPreviewTexture", "(Landroid/graphics/SurfaceTexture;)V", (void*)setPreviewTexture},
+        {"setPreviewCallbackSurface", "(Landroid/view/Surface;)V",
+         (void*)setPreviewCallbackSurface},
+        {"startPreview", "()V", (void*)startPreviewNative},
+        {"_stopPreview", "()V", (void*)stopPreviewNative},
+        {"previewEnabled", "()Z", (void*)previewEnabled},
+        {"setHasPreviewCallback", "(ZZ)V", (void*)setHasPreviewCallback},
+        {"_addCallbackBuffer", "([BI)V", (void*)addCallbackBuffer},
+        {"native_autoFocus", "()V", (void*)autoFocus},
+        {"native_cancelAutoFocus", "()V", (void*)cancelAutoFocus},
+        {"native_takePicture", "(I)V", (void*)takePicture},
+        {"native_setParameters", "(Ljava/lang/String;)V", (void*)setParameters},
+        {"native_getParameters", "()Ljava/lang/String;", (void*)getParameters},
+        {"reconnect", "()V", (void*)reconnect},
+        {"lock", "()V", (void*)lockNative},
+        {"unlock", "()V", (void*)unlockNative},
+        {"startSmoothZoom", "(I)V", (void*)startSmoothZoom},
+        {"stopSmoothZoom", "()V", (void*)stopSmoothZoom},
+        {"setDisplayOrientation", "(I)V", (void*)setDisplayOrientation},
+        {"_enableShutterSound", "(Z)Z", (void*)enableShutterSound},
+        {"_startFaceDetection", "(I)V", (void*)startFaceDetection},
+        {"_stopFaceDetection", "()V", (void*)stopFaceDetection},
+        {"enableFocusMoveCallback", "(I)V", (void*)enableFocusMoveCallback},
+        {"setAudioRestriction", "(I)V", (void*)setAudioRestriction},
+        {"getAudioRestriction", "()I", (void*)getAudioRestriction},
+};
+
+}  // namespace
+
+int register_andruna_camera_legacy(JNIEnv* env) {
+    jclass cls = env->FindClass("android/hardware/Camera");
+    if (cls == nullptr) {
+        env->ExceptionClear();
+        return 0;
+    }
+    gFields.camera = static_cast<jclass>(env->NewGlobalRef(cls));
+    gFields.context = env->GetFieldID(cls, "mNativeContext", "J");
+    gFields.postEvent = env->GetStaticMethodID(
+            cls, "postEventFromNative", "(Ljava/lang/Object;IIILjava/lang/Object;)V");
+    jclass info = env->FindClass("android/hardware/Camera$CameraInfo");
+    if (info != nullptr) {
+        gFields.facing = env->GetFieldID(info, "facing", "I");
+        gFields.orientation = env->GetFieldID(info, "orientation", "I");
+        gFields.canDisableShutterSound = env->GetFieldID(info, "canDisableShutterSound", "Z");
+        env->DeleteLocalRef(info);
+    }
+    if (env->ExceptionCheck() || gFields.context == nullptr || gFields.postEvent == nullptr ||
+        gFields.facing == nullptr) {
+        env->ExceptionClear();
+        LOGW("android.hardware.Camera changed: natives not registered");
+        env->DeleteLocalRef(cls);
+        return 0;
+    }
+    env->DeleteLocalRef(cls);
+    return andrunaRegisterNatives(env, "android/hardware/Camera", kMethods,
+                                  sizeof(kMethods) / sizeof(kMethods[0]));
+}
