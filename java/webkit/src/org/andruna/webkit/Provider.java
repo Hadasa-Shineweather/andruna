@@ -52,12 +52,18 @@ public final class Provider implements WebViewFactoryProvider {
         return mDelegate;
     }
 
-    /** Android WebView's user agent with the installed WebView2's version. */
+    /**
+     * Android WebView's user agent with the installed WebView2's version.
+     * WebViewFactory creates the provider only when the update service
+     * names a provider package, that is with a WebView2 runtime, so the
+     * placeholder version is not reached in practice.
+     */
     static String defaultUserAgent() {
         String ua = sUserAgent;
         if (ua != null) return ua;
-        String version = HostBridge.query(HostBridge.op("version")).optString("version", "");
-        if (version.isEmpty()) version = "0.0.0.0";
+        // The provider package's versionName (RuntimeInfo, ADR 0144).
+        String version = RuntimeInfo.version();
+        if (version == null) version = "0.0.0.0";
         ua = "Mozilla/5.0 (Linux; Android " + Build.VERSION.RELEASE + "; " + Build.MODEL
                 + " Build/" + Build.ID + "; wv) AppleWebKit/537.36 (KHTML, like Gecko)"
                 + " Version/4.0 Chrome/" + version + " Mobile Safari/537.36";

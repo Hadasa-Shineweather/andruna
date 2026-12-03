@@ -23,8 +23,10 @@ import java.util.List;
  * getProviderInfo, resolveContentProvider (the providers of announced
  * packages), getInstalledPackages, getInstalledApplications,
  * queryIntentActivities (sysd announces every installed package),
- * getPackagesForUid, getNameForUid, resolveIntent (explicit components and
- * a package's launcher activity), hasSystemFeature (the features of
+ * getPackagesForUid, getNameForUid (the platform and the WebView provider,
+ * {@link WebViewPackage}, are system packages sysd does not announce),
+ * resolveIntent (explicit components and a package's launcher activity),
+ * hasSystemFeature (the features of
  * {@link SystemFeatures}). Every
  * other method is Android's unsupported path ({@link Coverage}).
  */
@@ -123,7 +125,10 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     @Override
     public String[] getPackagesForUid(int uid) {
         if (uid == android.os.Process.SYSTEM_UID) {
-            return new String[] {Packages.FRAMEWORK};
+            // The platform and the built-in WebView provider (ADR 0144).
+            return WebViewPackage.installed()
+                    ? new String[] {Packages.FRAMEWORK, WebViewPackage.NAME}
+                    : new String[] {Packages.FRAMEWORK};
         }
         List<Control.Pkg> p = mControl.packagesForUid(uid);
         if (p.isEmpty()) {

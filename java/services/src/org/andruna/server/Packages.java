@@ -103,6 +103,9 @@ public final class Packages {
         if (FRAMEWORK.equals(name)) {
             return Process.SYSTEM_UID;
         }
+        if (WebViewPackage.NAME.equals(name)) {
+            return WebViewPackage.installed() ? Process.SYSTEM_UID : -1;
+        }
         Control.Pkg k = mControl.pkg(name);
         return k != null ? k.uid : -1;
     }
@@ -160,6 +163,10 @@ public final class Packages {
         if (FRAMEWORK.equals(name)) {
             return PlatformPackage.applicationInfo();
         }
+        if (WebViewPackage.NAME.equals(name)) {
+            // The built-in WebView provider, while WebView2 is installed (ADR 0144).
+            return WebViewPackage.installed() ? WebViewPackage.applicationInfo() : null;
+        }
         PackageParser.Package p = get(name);
         if (p == null) {
             return null;
@@ -173,6 +180,10 @@ public final class Packages {
     public PackageInfo packageInfo(String name, int flags) {
         if (FRAMEWORK.equals(name)) {
             return PlatformPackage.packageInfo(flags);
+        }
+        if (WebViewPackage.NAME.equals(name)) {
+            String version = WebViewPackage.version();
+            return version != null ? WebViewPackage.packageInfo(version, flags) : null;
         }
         PackageParser.Package p = get(name);
         if (p == null) {

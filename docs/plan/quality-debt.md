@@ -510,6 +510,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Windows print and sensor bridges, the battery broadcast on sysd's power
   line, locales stored by sysd with a configuration change.
 
+- **WebView provider package** (ADR 0144) - `org.andruna.webkit` is not
+  listed by `getInstalledPackages` (as the platform package is not), and an
+  app that loaded WebView is not stopped when WebView2 updates under it
+  (the package reports the new version within 5 seconds, the app's WebView
+  keeps the old runtime). Proper: the system packages in the installed
+  list, and sysd stopping apps with a loaded WebView on a runtime update,
+  as Android's package dependency does
+  (`java/services/src/org/andruna/server/WebViewPackage.java`).
+
 ## Tests and CI
 
 - **arm64 translation test objects** - `crates/andruna-linker/tests/xlate`

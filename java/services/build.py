@@ -92,6 +92,8 @@ INTERFACES = [
     "android.media.IMediaRouterService",
     "android.app.usage.IUsageStatsManager",
     "com.android.internal.telephony.ITelephony",
+    # The WebView provider (ADR 0144).
+    "android.webkit.IWebViewUpdateService",
 ]
 # The phase 1 outputs (d8 and the boot jars); ANDRUNA_S1_OUT points to
 # another checkout's out/s1.
@@ -167,6 +169,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                None),
               ("org.andruna.server.NativeAbiTest", ["org/andruna/server/NativeAbi.java"], None),
               ("org.andruna.server.SharedLibrariesTest", ["org/andruna/server/SharedLibraries.java"],
+               None),
+              ("org.andruna.server.WebViewVersionTest", ["org/andruna/server/WebViewVersion.java"],
                None),
               ("org.andruna.server.BluetoothWireTest", ["org/andruna/server/BluetoothWire.java"],
                ROOT / "crates" / "andruna-bluetooth" / "tests" / "golden" / "v1-bluetooth.txt")]
