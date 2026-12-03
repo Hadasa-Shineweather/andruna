@@ -2,7 +2,7 @@
 
 [עברית](../he/status.md) | [User guide](README.md)
 
-State of version 0.1.0-alpha.1, 2 December 2026 (main at `c88952d`). This
+State of version 0.1.0-alpha.1, 3 December 2026 (main at `9909fbd`). This
 page is derived from the project's plan documents; each line names its
 source in a hidden comment. When a plan document changes, this page is
 updated with it.
@@ -12,9 +12,9 @@ updated with it.
 You can install Andruna, install Android apps into it and open them: each
 app runs in its own window on your desktop, isolated from your files and
 from other apps, with sound, web pages inside the app and native code. Many
-open-source apps work, and apps can use your PC's location and Bluetooth
-after you allow it; apps that need Google services, a camera or sensors do
-not yet. This is an alpha: expect problems.
+open-source apps work, and apps can use your PC's location, Bluetooth
+and camera after you allow it; apps that need Google services or sensors
+do not yet. This is an alpha: expect problems.
 
 <!-- Installed product: docs/plan/phase4/e2e.md "The framework in the
 installer"; release candidate checks: docs/release/preview-checklist.md.
@@ -26,8 +26,8 @@ Native code: ADR 0112, 0113, 0118. -->
 We test Andruna with 49 open-source apps from F-Droid that have no native
 code, and 11 that have native code. In the latest runs (x64):
 
-- **49 apps without native code:** all install; 42 open their window and
-  41 keep running for 8 seconds while text is typed into them. 17 of them
+- **49 apps without native code:** all install, open their window and
+  keep running while text is typed into them. 17 of them
   were also used end to end, each for one task, checked by what the app
   shows:
   - **writing:** a note written in Notally and Notes, a file created and
@@ -56,7 +56,9 @@ code, and 11 that have native code. In the latest runs (x64):
 the known issues below.
 
 <!-- docs/plan/phase3/app-sweep.md "Wide sweep: 49 apps" (49 install, 42
-first frames, 41 survive typed input; median 1.7 s to the first frame),
+first frames, 41 survive typed input; median 1.7 s to the first frame;
+the release candidate of 9909fbd: 49 of 49 to their first frame and
+through typed input, preview-checklist.md R5),
 "Usable end to end", "Currency and FOSDEM", "Hebrew layout keys and
 Diary", "Usable apps of the wide sweep" (AnDraw, Simple Counter, Todo
 List, Clock, Notes), "Alpha use run" (17 of 20 scripted apps usable on
@@ -79,6 +81,9 @@ DirGo also in ADR 0140. -->
 | Graphics | Apps that draw through `SurfaceView`, `GLSurfaceView` or `TextureView`, or with OpenGL ES from native code, show their content in the window. |
 | Input | Mouse, touch, keyboard and text typing, including Hebrew with the Windows keyboard layout. |
 | Sound | Apps play sound through Windows: music and media players, game sounds and tones, and audio files (WAV, MP3, AAC, FLAC, Ogg Vorbis and Opus). Each app has its own entry, under its name, in the Windows volume mixer. When an app changes its media volume it changes your PC's volume, as on a phone; media apps pause or lower their sound for each other as on a phone. |
+| Video and media | `MediaPlayer`, `MediaCodec` and `MediaExtractor` decode audio and video with the decoders Windows has (H.264 and the common sound formats; HEVC and others when their Windows extension is installed), from files and from the internet; video plays in the app's window. |
+| Camera | Apps that use Android's older camera interface see your PC's cameras (front and back) after you allow the camera: Andruna asks with the same dialog as for the microphone. Pictures an app saves to the shared Pictures or DCIM folders are kept in that app's shared storage. Windows' camera privacy setting for desktop apps applies. |
+| Shared storage | Each app has shared storage of its own, inside its data. An app that asks for access to all files gets it only after you allow it in Andruna's dialog. |
 | Microphone | Apps can record from your PC's microphone after you allow it: Andruna asks with an Android-style dialog ("While using the app", "Only this time", "Don't allow") the first time an app asks. |
 | Location | Apps can ask for your location: Andruna asks with the same kind of dialog, where you can also allow only an approximate location. The position comes from Windows' location service. When Windows has none, you can choose a location by hand, from an offline list of cities or on a map, for one app or for all apps. |
 | Bluetooth | Apps can use your PC's Bluetooth after you allow "nearby devices": they see the paired devices, scan for Bluetooth Low Energy devices and talk to them. Apps cannot switch Bluetooth on or off; Windows' settings do that. |
@@ -116,20 +121,21 @@ Wi-Fi: ADR 0124 (SSID and BSSID redacted, no scans). Power: ADR 0123.
 Keys: ADR 0091. Clipboard and file picker: ADR 0073, 0074, 0090. Clear
 data: merges 7a60ac4, 4bfa0b8. Isolation: ADR 0100, 0101, 0134.
 Problem reports: ui/README.md "Diagnostics", merge ca1182a. Idle stop:
-ADR 0132. -->
+ADR 0132. Video and media: ADR 0150. Camera: ADR 0151; media store:
+ADR 0128 amendment. Shared storage and all files access: ADR 0146 and its
+amendment. Proxy and CA stores: ADR 0148. -->
 
 ## What does not work yet
 
 | Area | State in this version | Planned |
 | --- | --- | --- |
 | **Google services** | None. Apps that need Google Play services, Google sign-in or Google push messages will not work. | Phase 7 |
-| Camera | Not available yet: apps see no camera. | Phase 6 |
+| Camera: gaps | Apps that use the newer camera interface (Camera2) see no camera; video recording, autofocus and flash are not there yet. | Phase 6 |
 | Sensors | Not available: apps see a device without them. | Phase 6 |
 | Bluetooth: gaps | Classic Bluetooth connections (sockets), pairing from an app, advertising and acting as a Bluetooth LE device are not there yet; headphones and speakers work through Windows itself. | Later |
 | Location: gaps | No "Allow all the time": apps get positions only as Android's "while using the app". No address lookup (geocoder), geofences or satellite details. | Later |
-| Other permissions | The microphone, location and nearby devices are asked for; other permissions are granted when the app is installed. Revoking a permission in the Andruna app is not there yet. | Later |
+| Other permissions | The microphone, the camera, location, nearby devices and all files access are asked for; other permissions are granted when the app is installed. Revoking a permission in the Andruna app is not there yet. | Later |
 | Native code: gaps | Apps that need Vulkan, or the NDK's media, camera or neural network libraries, do not load their native code. Translated 64-bit ARM code on x64 is several times slower than native code in compute-heavy work (about 4 to 6 times in our measurements); app start is not noticeably slower. | Phase 5 |
-| Video in media players | Android's media player plays audio files, not video or streams from the internet. | Phase 6 |
 | Alarms while the PC sleeps or Andruna is closed | An alarm does not wake a sleeping PC; one that came due while the PC slept goes off when it wakes. Alarms set by apps are kept only while Andruna's service runs: they are lost when it stops, which it does by itself 45 seconds after the last app and the Andruna app were closed, and when you sign out or restart the PC. | Later |
 | Graphics processor choice | The app page shows "Not available yet". | Later |
 | Install progress | The install dialog shows no progress bar; it says the install can take a minute. | Later |
@@ -138,16 +144,15 @@ ADR 0132. -->
 | Developer tools (`adb`) | Not available. | Later |
 
 <!-- Google services: docs/spec/07-google-services.md; roadmap phase 7
-(microG deferred, maintainer decision 5fbf1f6). Camera: compatibility
-policy (front and rear from the PC camera, 2310006), not built. Sensors:
+(microG deferred, maintainer decision 5fbf1f6). Camera: ADR 0151
+(Camera2 not offered yet; no recording, autofocus or flash). Sensors:
 ADR 0125 (services answer as a device without the feature). Bluetooth:
 ADR 0135 "Not yet". Location: ADR 0136 "Consequences" (not done: precise
 switch, geocoder, geofences, GNSS status; background location never
 granted). Permissions: ADR 0134, 0135, 0136 (revoking comes later). Native gaps: native-libraries.md "Not
 done"; ADR 0121 (Vulkan designed, not built); translation speed: ADR 0118
 amendment (merge 650747d: compute 5.5x to 3.8x native),
-native-libraries.md (first frames within the run-to-run spread). Video:
-ADR 0114 "Not covered here". Alarms: ADR 0105, 0132. GPU choice:
+native-libraries.md (first frames within the run-to-run spread). Alarms: ADR 0105, 0132. GPU choice:
 ui/README.md "App page". Install progress: pkg.md. Updates: roadmap phase
 8. Reinstall: e2e.md "Not done / not verified". adb: 01-product.md P-40. -->
 
@@ -172,16 +177,10 @@ ui/README.md "App page". Install progress: pkg.md. Updates: roadmap phase
   certificate, which Windows does not know. Windows SmartScreen may warn
   before the installer runs. See [Installing Andruna](install.md).
 - **Signatures.** APK signature schemes v1, v2, v3 and v3.1 are checked.
-  Scheme v4 is not supported yet. Apps signed only with DSA (for example
-  Waze) are refused at install; DSA verification comes after this
-  release.
+  Scheme v4 is not supported yet. RSA, EC and DSA keys are verified.
 - **Tested machines.** x64 was tested on a development PC and on CI
   machines; ARM64 only on CI machines, not on a physical ARM64 PC. The
   app tests above ran on x64.
-- **Memory commit.** Each app process commits about 1.1 to 1.4 GB of
-  virtual memory while it uses 200 to 500 MB, so a PC with little RAM and
-  a small page file runs fewer apps at once
-  ([System requirements](requirements.md)).
 - **No PDF rendering inside apps** (`PdfRenderer`), and no
   `media_metrics` service.
 - This guide has no screenshots yet.
