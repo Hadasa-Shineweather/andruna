@@ -180,7 +180,8 @@ fn every_service_apps_ask_for_by_name_answers() {
         // The default route only.
         "media_router routes=1",
         "role home_available=false browser_held=false",
-        "storage volumes=1 primary=removed",
+        // The primary volume, in the app's own data (ADR 0143).
+        "storage volumes=1 primary=mounted",
         "usagestats stats=0 inactive=false",
     ] {
         assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
@@ -205,9 +206,17 @@ fn every_service_apps_ask_for_by_name_answers() {
         // A location permission comes first, as on Android.
         "location_extra threw java.lang.SecurityException",
         // The app makes its external files directory itself, in its own
-        // data (the volume is reported removed; the system server's mkdirs
-        // is reached only when the app cannot make it).
+        // data (the system server's mkdirs is reached only when the app
+        // cannot make it).
         "external_files dir",
+        // Shared storage is mounted with Android's standard directories,
+        // in the app's own data (ADR 0143).
+        "shared_storage state=mounted download=true wrote=true",
+        // All files access follows MANAGE_EXTERNAL_STORAGE (MODE_DEFAULT,
+        // ADR 0143), which the app does not request: no access. Before
+        // checkOperationForDevice was served, its empty reply read as
+        // MODE_ALLOWED.
+        "all_files mode=3 manager=false",
         "network_callback ok",
         "rectangle ok=true",
         "dex_load ok=true",

@@ -2,6 +2,7 @@ package org.andruna.services;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.AppOpsManager;
 import android.app.DownloadManager;
 import android.app.KeyguardManager;
 import android.app.LocaleManager;
@@ -27,6 +28,7 @@ import android.net.ConnectivityManager;
 import android.net.Network;
 import android.os.BatteryManager;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.IBinder;
 import android.os.LocaleList;
 import android.os.Process;
@@ -42,6 +44,7 @@ import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.CaptioningManager;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -317,6 +320,23 @@ public class MainActivity extends Activity {
         call("external_files", () -> {
             File f = getExternalFilesDir(null);
             return f == null ? "null" : "dir";
+        });
+        call("shared_storage", () -> {
+            File down = Environment.getExternalStoragePublicDirectory(
+                    Environment.DIRECTORY_DOWNLOADS);
+            File f = new File(down, "andruna-probe.txt");
+            try (FileOutputStream out = new FileOutputStream(f)) {
+                out.write(7);
+            }
+            boolean wrote = f.length() == 1 && f.delete();
+            return "state=" + Environment.getExternalStorageState() + " download="
+                    + down.isDirectory() + " wrote=" + wrote;
+        });
+        call("all_files", () -> {
+            AppOpsManager ops = (AppOpsManager) getSystemService(APP_OPS_SERVICE);
+            int mode = ops.unsafeCheckOpNoThrow("android:manage_external_storage",
+                    Process.myUid(), getPackageName());
+            return "mode=" + mode + " manager=" + Environment.isExternalStorageManager();
         });
         call("network_callback", () -> {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);

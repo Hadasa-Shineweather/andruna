@@ -88,6 +88,30 @@ pub fn data_dirs(package: &str) -> [String; 2] {
     ]
 }
 
+/// The primary volume's path in an app process, relative to `/` (the
+/// legacy external storage path the system server reports, mounted,
+/// ADR 0143). It is in the app's own data: what the app keeps there is
+/// its own until the user folders are mapped (D-19).
+pub const SHARED_STORAGE: &str = "sdcard";
+
+/// Android's standard directories of shared storage
+/// (`Environment.STANDARD_DIRECTORIES`), which Android makes on every
+/// primary volume.
+pub const STANDARD_DIRECTORIES: [&str; 12] = [
+    "Music",
+    "Podcasts",
+    "Ringtones",
+    "Alarms",
+    "Notifications",
+    "Pictures",
+    "Movies",
+    "Download",
+    "DCIM",
+    "Documents",
+    "Audiobooks",
+    "Recordings",
+];
+
 /// Checks what `start` needs in the ART root.
 pub fn validate(start: &Start, layout: &Layout) -> Result<(), String> {
     layout.art.validate_framework()?;
@@ -189,6 +213,11 @@ pub fn prepare(start: &Start, data: &Path) -> Result<(), String> {
     let mut dirs = vec!["data/system".to_string(), "data/misc".to_string()];
     if let Role::App { package, .. } = &start.role {
         dirs.extend(data_dirs(package));
+        dirs.extend(
+            STANDARD_DIRECTORIES
+                .iter()
+                .map(|d| format!("{SHARED_STORAGE}/{d}")),
+        );
     }
     for d in dirs {
         let p = data.join(d);
@@ -301,6 +330,9 @@ mod tests {
         prepare(&start, &layout.data).unwrap();
         assert!(layout.data.join("data/user/0/com.example.app").is_dir());
         assert!(layout.data.join("data/user_de/0/com.example.app").is_dir());
+        for d in STANDARD_DIRECTORIES {
+            assert!(layout.data.join(SHARED_STORAGE).join(d).is_dir(), "{d}");
+        }
     }
 
     #[test]

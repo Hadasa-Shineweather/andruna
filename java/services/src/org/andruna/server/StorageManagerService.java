@@ -19,13 +19,14 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * {@code mount}: storage volumes. Andruna has no shared storage for apps
- * yet (the user folders of 02-architecture.md are not mapped into app
- * processes), so the volume list is what Android's StorageManagerService
- * answers when no primary storage is defined: one emulated primary volume
- * at the legacy external storage path in state {@code removed}. Apps see
- * {@code Environment.getExternalStorageState()} as "removed" and keep
- * their files in their own data directory.
+ * {@code mount}: storage volumes. One emulated primary volume ("Internal
+ * shared storage") at the legacy external storage path, {@code mounted}
+ * (ADR 0143). Each app's process sees that path in its own data: Andruna
+ * makes it, with Android's standard directories (Download, Pictures and
+ * the others), when the app's process starts (andruna-app's
+ * {@code framework::prepare}). What an app keeps there is its own: other
+ * apps and Windows do not see it until the user folders of
+ * 02-architecture.md (D-19) are mapped.
  *
  * <p>The cache quota of an app is Android's default: StorageStatsService
  * answers {@code DEFAULT_QUOTA} (64 MiB) until its cache quota strategy
@@ -36,8 +37,8 @@ import java.util.regex.Pattern;
  * ({@code Android/data/<package>} and the like) are made by the app's
  * process itself, in its own data ({@code getExternalFilesDir} creates
  * them). It asks {@code mkdirs} only when it cannot; the system server
- * cannot make a directory in an app's data either, so that is refused as
- * Android refuses it while its storage is not available:
+ * cannot make a directory in an app's data either, so that is refused the
+ * way Android refuses a directory vold could not prepare:
  * {@code IllegalStateException} ("Failed to prepare"), and the app gets
  * null for that directory.
  *
@@ -105,9 +106,9 @@ public final class StorageManagerService extends UnsupportedIStorageManager {
      * The app's own directory on shared storage, as Android checks it (a
      * known app directory of the calling package and user). The app could
      * not make it in its own data, and the system server cannot either
-     * (the primary volume is removed, getVolumeList), so this throws
-     * {@code IllegalStateException} as Android does while storage is not
-     * available.
+     * (the volume's path is in the app's own data), so this throws
+     * {@code IllegalStateException} as Android does when vold cannot
+     * prepare it.
      */
     @Override
     public void mkdirs(String callingPkg, String appPath) {
@@ -140,13 +141,14 @@ public final class StorageManagerService extends UnsupportedIStorageManager {
                     + " does not match calling user id " + userId);
         }
         throw new IllegalStateException("Failed to prepare " + path
-                + ": shared storage is " + Environment.MEDIA_REMOVED);
+                + ": the app's storage is in its own process");
     }
 
     /**
      * Android asks vold to repair the owner and modes of an app's directory
-     * on shared storage. There is no shared storage and no vold: nothing to
-     * repair; a path that is not an app directory is logged, as Android.
+     * on shared storage. The app's shared storage is in its own data, owned
+     * by it, and there is no vold: nothing to repair; a path that is not an
+     * app directory is logged, as Android.
      */
     @Override
     public void fixupAppDir(String path) {
@@ -164,12 +166,13 @@ public final class StorageManagerService extends UnsupportedIStorageManager {
             throw new SecurityException("callingPackage does not match UID");
         }
         File path = new File(volumeRoot());
-        String description = Resources.getSystem().getString(android.R.string.unknownName);
+        String description = Resources.getSystem().getString(
+                com.android.internal.R.string.storage_internal);
         return new StorageVolume[] {
             new StorageVolume("stub_primary", path, path, description, true /* primary */,
                     false /* removable */, true /* emulated */, false /* externallyManaged */,
                     false /* allowMassStorage */, 0L /* maxFileSize */, new UserHandle(userId),
-                    null /* uuid */, null /* fsUuid */, Environment.MEDIA_REMOVED)
+                    null /* uuid */, null /* fsUuid */, Environment.MEDIA_MOUNTED)
         };
     }
 }

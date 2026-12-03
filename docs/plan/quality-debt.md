@@ -467,6 +467,21 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `BIND_AUTO_CREATE` have no effect (no process priorities). Proper:
   sysd starts the target package's process for a bind, as for a pending
   intent's activity (ADR 0104). (AppServices, p6-services-missing-calls)
+- **Shared storage in the app's own data** - the primary volume is
+  mounted, but each app's `/sdcard` (with the standard directories) is a
+  directory of its own data: other apps, Windows and the media store do
+  not see what it saves, and it is removed with the app. Proper: D-19,
+  shared storage mapped to the user's Downloads, Pictures, Music, Videos
+  and Documents through sysd, indexed for the media store.
+  (andruna-app `framework::prepare`, StorageManagerService, ADR 0143)
+- **All files access without the user's answer** - the
+  `MANAGE_EXTERNAL_STORAGE` app op is `MODE_DEFAULT`, so an app that
+  requests the permission (granted at install) is a storage manager.
+  Proper: the special app access page (a sysd dialog for
+  `ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`), per-app op modes
+  kept by `appops`, and Android's `MODE_ERRORED` until the user allows
+  it; required before D-19 exposes the user's files. (AppOpsService,
+  ADR 0143)
 
 ## Performance
 
