@@ -463,6 +463,30 @@ public final class Packages {
         return null;
     }
 
+    /** The broadcast receiver of {@code component}, or null. */
+    public ActivityInfo receiverInfo(ComponentName component, int flags) {
+        PackageParser.Package p = get(component.getPackageName());
+        if (p == null) {
+            return null;
+        }
+        for (PackageParser.Activity r : p.receivers) {
+            if (r.info.name.equals(component.getClassName())) {
+                if (!enabled(component.getPackageName(), r.info, flags)) {
+                    return null;
+                }
+                ActivityInfo ai = PackageParser.generateActivityInfo(r, flags,
+                        FrameworkPackageUserState.DEFAULT, USER);
+                if (ai == null) {
+                    return null;
+                }
+                ai = new ActivityInfo(ai);
+                ai.applicationInfo = applicationInfo(component.getPackageName(), flags);
+                return ai;
+            }
+        }
+        return null;
+    }
+
     /**
      * The activity {@code name} names in {@code pkg} ({@code .Main},
      * {@code Main} or a full class name), or its launcher activity

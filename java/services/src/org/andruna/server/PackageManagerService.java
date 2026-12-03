@@ -78,6 +78,24 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     }
 
     @Override
+    public ActivityInfo getReceiverInfo(ComponentName className, long flags, int userId) {
+        return mPackages.receiverInfo(className, (int) flags);
+    }
+
+    /**
+     * No installer: packages are installed by Andruna from a file the user
+     * chose, as Android answers for a package installed by adb (null). An
+     * unknown package throws, as on Android.
+     */
+    @Override
+    public String getInstallerPackageName(String packageName) {
+        if (packageName == null || mPackages.get(packageName) == null) {
+            throw new IllegalArgumentException("Unknown package: " + packageName);
+        }
+        return null;
+    }
+
+    @Override
     public android.content.pm.ServiceInfo getServiceInfo(ComponentName className, long flags,
             int userId) {
         return mPackages.serviceInfo(className, (int) flags);

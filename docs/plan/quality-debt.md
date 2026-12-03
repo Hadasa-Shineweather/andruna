@@ -680,3 +680,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   there. (p4-clear-data-followups)
 - **Window reference image** - one reference screenshot with a tolerant
   comparison. Proper: per-DPI references and a pixel-diff policy.
+- **Memory threshold** - `ActivityManagerService.getMemoryInfo` reports
+  a sixteenth of physical memory as `threshold` (and `lowMemory` below
+  it), since no low memory killer level exists. Proper: a threshold from
+  Windows' memory resource notifications (low-memory state) through
+  sysd. (p6-waze-next)

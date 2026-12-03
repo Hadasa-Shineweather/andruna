@@ -298,6 +298,14 @@ fn with_inputd(r: &[String]) {
     for want in [
         // IMPORTANCE_FOREGROUND while its activity is resumed.
         "memory importance=100 own=true",
+        // The caller's own process only, as Android answers an app.
+        "running count=1 own=true importance=100",
+        // The PC's memory from sysinfo (GlobalMemoryStatusEx).
+        "meminfo sane=true",
+        // A manifest receiver, from the parsed package.
+        "receiver_info name=org.andruna.services.ProbeReceiver exported=false",
+        // Installed by Andruna, not by an installer app: null.
+        "installer name=null",
         // A fresh install: no process of the package ended yet.
         "exit_reasons count=0",
         // SCREEN_ORIENTATION_UNSPECIFIED, then LANDSCAPE as asked.

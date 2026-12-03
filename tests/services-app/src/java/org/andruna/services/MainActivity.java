@@ -57,6 +57,7 @@ import android.view.VelocityTracker;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.CaptioningManager;
 
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -478,6 +479,26 @@ public class MainActivity extends Activity {
             return "importance=" + info.importance + " own=" + (info.pid == Process.myPid()
                     && info.uid == Process.myUid());
         });
+        call("running", () -> {
+            List<ActivityManager.RunningAppProcessInfo> procs =
+                    ((ActivityManager) getSystemService(ACTIVITY_SERVICE)).getRunningAppProcesses();
+            ActivityManager.RunningAppProcessInfo p = procs.get(0);
+            return "count=" + procs.size() + " own=" + (p.pid == Process.myPid()
+                    && p.uid == Process.myUid() && getPackageName().equals(p.processName))
+                    + " importance=" + p.importance;
+        });
+        call("meminfo", () -> {
+            ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+            ((ActivityManager) getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(mi);
+            return "sane=" + (mi.totalMem > (256L << 20) && mi.availMem > 0
+                    && mi.availMem <= mi.totalMem && mi.threshold > 0 && mi.threshold < mi.totalMem);
+        });
+        call("receiver_info", () -> {
+            ActivityInfo ri = getPackageManager().getReceiverInfo(
+                    new ComponentName(this, ProbeReceiver.class), 0);
+            return "name=" + ri.name + " exported=" + ri.exported;
+        });
+        call("installer", () -> "name=" + getPackageManager().getInstallerPackageName(getPackageName()));
         call("exit_reasons", () -> "count=" + ((ActivityManager) getSystemService(ACTIVITY_SERVICE))
                 .getHistoricalProcessExitReasons(null, 0, 0).size());
         call("orientation", () -> {
