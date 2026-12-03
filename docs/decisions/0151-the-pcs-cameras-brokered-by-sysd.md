@@ -46,6 +46,9 @@ same broker as the microphone (ADR 0134).
   camera), preview callbacks in NV21 or YV12, JPEG pictures encoded by
   Windows Imaging Component. Focal length and view angles are typical
   webcam values, since Windows does not report the optics.
+- **Media profiles.** `CamcorderProfile` lists no profile (no camera
+  records video yet); `CameraProfile` has AOSP's default JPEG quality
+  levels (70, 80, 90) for each legacy camera.
 - **Camera2 is not offered yet.** `CameraManager` still lists no camera:
   `CameraMetadataNative`, a camera device and YUV and JPEG `ImageReader`
   buffers need more than this change (quality debt).
@@ -58,8 +61,12 @@ same broker as the microphone (ADR 0134).
 - Windows' camera privacy setting applies to sysd ("Let desktop apps
   access your camera"); a camera it refuses fails to open.
 - Measured on a laptop's integrated camera (1280x720 NV12): the first
-  frame arrives about 0.1 s after opening; the camera then stalls for 3
-  to 10 s while it starts (as it does without Andruna), after which frames
-  arrive every 33 ms (`andruna-media` camera test).
+  frame arrives about 0.3 s after opening; the camera then stalls for 3
+  to 10 s while it starts, after which frames arrive every 33 ms
+  (`andruna-media` camera test). On other runs the same camera delivered
+  a frame only every 2 to 25 s for minutes, with and without Media
+  Foundation's video processing; the cause is outside Andruna and not
+  understood. Preview callbacks therefore never wait for the preview
+  window: it is drawn on its own thread with the newest frame.
 - Frames cost a copy in sysd and a pipe hop (1.4 MB per 720p frame); the
   app draws into its preview window with the CPU.

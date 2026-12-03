@@ -373,9 +373,28 @@ pub fn nv12_bytes(width: u32, height: u32) -> usize {
 /// Receives the frames of a [`Capture`] on its thread.
 pub type Sink = Box<dyn FnMut(&Frame<'_>) + Send>;
 
+/// A media source shared with the thread that stops a capture.
+struct SharedSource(IMFMediaSource);
+
+// SAFETY: Media Foundation's media sources are free-threaded; the source is
+// only shut down through it, once, under the mutex that holds it.
+unsafe impl Send for SharedSource {}
+
+type SourceSlot = Arc<std::sync::Mutex<Option<SharedSource>>>;
+
+/// Shuts the source in `slot` down, once.
+fn shut_down(slot: &SourceSlot) {
+    let taken = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(SharedSource(src)) = taken {
+        // SAFETY: a source this capture opened; Shutdown is called once.
+        let _ = unsafe { src.Shutdown() };
+    }
+}
+
 /// A running capture of one device.
 pub struct Capture {
     stop: Arc<AtomicBool>,
+    source: SourceSlot,
     thread: Option<JoinHandle<()>>,
     pub mode: Mode,
 }
@@ -400,6 +419,8 @@ impl Capture {
         let link = link.to_string();
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
+        let source: SourceSlot = Arc::default();
+        let source2 = source.clone();
         let (tx, rx) = mpsc::channel::<Result<Mode, i32>>();
         let thread = std::thread::Builder::new()
             .name("andruna-camera".into())
@@ -415,11 +436,12 @@ impl Capture {
                         let _ = tx.send(Err(e));
                     }
                     Ok((src, reader, mode)) => {
+                        *source2.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(SharedSource(src));
                         let _ = tx.send(Ok(mode));
                         let gone = pump(&reader, mode, &stop2, &mut sink);
                         drop(reader);
-                        // SAFETY: the source this thread created.
-                        let _ = unsafe { src.Shutdown() };
+                        shut_down(&source2);
                         if gone {
                             ended();
                         }
@@ -432,6 +454,7 @@ impl Capture {
         match rx.recv() {
             Ok(Ok(mode)) => Ok(Capture {
                 stop,
+                source,
                 thread: Some(thread),
                 mode,
             }),
@@ -447,8 +470,13 @@ impl Capture {
     }
 
     /// Stops the capture and closes the device.
+    ///
+    /// A camera may deliver a frame only every few seconds; shutting its
+    /// source down ends the read that waits for one, so stopping does not
+    /// wait for the next frame.
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        shut_down(&self.source);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -582,6 +610,9 @@ fn pump(r: &IMFSourceReader, mode: Mode, stop: &AtomicBool, sink: &mut Sink) -> 
         let mut sample: Option<IMFSample> = None;
         // SAFETY: a synchronous read with valid out pointers.
         let r = unsafe { r.ReadSample(stream, 0, None, Some(&mut flags), None, Some(&mut sample)) };
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
         if let Err(e) = r {
             crate::log(true, format_args!("camera read: {e}"));
             errors += 1;
@@ -861,5 +892,32 @@ mod tests {
             assert_eq!(w, mode.width);
             last = t;
         }
+        // Closing and opening the device again at another size, as an app
+        // does when it changes the preview size.
+        let t0 = std::time::Instant::now();
+        drop(cap);
+        eprintln!("closed in {:?}", t0.elapsed());
+        let Some(other) = d.modes.iter().find(|m| m.width != mode.width).copied() else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        let t0 = std::time::Instant::now();
+        let cap = Capture::open(
+            &d.link,
+            other,
+            Box::new(move |f: &Frame<'_>| {
+                let _ = tx.send(f.width);
+            }),
+            Box::new(|| {}),
+        )
+        .expect("the camera opens again");
+        eprintln!("opened again {:?} in {:?}", cap.mode, t0.elapsed());
+        for _ in 0..3 {
+            let w = rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("a frame after opening again");
+            assert_eq!(w, other.width);
+        }
+        eprintln!("3 frames after opening again in {:?}", t0.elapsed());
     }
 }

@@ -125,6 +125,15 @@ struct Context {
     bool manualBuffers = false;
     std::deque<jbyteArray> buffers;  // global refs
     std::thread thread;
+    // The preview window is drawn on its own thread with the newest frame,
+    // so a window whose consumer stops taking buffers (a SurfaceTexture
+    // nobody updates) delays neither the callbacks nor the next frames.
+    std::thread drawThread;
+    std::mutex drawLock;
+    std::condition_variable drawWake;
+    std::vector<uint8_t> drawBuf;
+    int drawWidth = 0, drawHeight = 0;
+    bool drawPending = false;
     std::atomic<bool> running{false};
     std::atomic<bool> previewing{false};
     bool released = false;
@@ -312,7 +321,7 @@ void previewLoop(Context* c) {
             h = static_cast<int>(c->open.height);
         }
         frame.resize(static_cast<size_t>(w) * h * 3 / 2);
-        andruna_camera_frame info = {};
+        struct andruna_camera_frame info = {};
         int64_t n = andruna_camera_frame(handle, frame.data(), frame.size(), 200000000LL, &info);
         if (n == -ETIMEDOUT) continue;
         if (n < 0) {
@@ -323,9 +332,12 @@ void previewLoop(Context* c) {
         }
         std::lock_guard<std::mutex> g(c->lock);
         if (c->window != nullptr) {
-            drawFrame(c->window, frame.data(), static_cast<int>(info.width),
-                      static_cast<int>(info.height), c->displayOrientation,
-                      c->camera->info.facing == ANDRUNA_CAMERA_FACING_FRONT);
+            std::lock_guard<std::mutex> d(c->drawLock);
+            c->drawBuf.assign(frame.begin(), frame.begin() + n);
+            c->drawWidth = static_cast<int>(info.width);
+            c->drawHeight = static_cast<int>(info.height);
+            c->drawPending = true;
+            c->drawWake.notify_one();
         }
         if (c->previewCallback && env != nullptr) {
             jbyteArray arr = previewBytes(env, c, frame.data(), static_cast<int>(info.width),
@@ -338,10 +350,43 @@ void previewLoop(Context* c) {
     }
 }
 
-// Stops the preview thread (the lock is not held).
+void drawLoop(Context* c) {
+    std::vector<uint8_t> frame;
+    while (true) {
+        int w, h;
+        {
+            std::unique_lock<std::mutex> d(c->drawLock);
+            c->drawWake.wait(d, [c] { return c->drawPending || !c->running.load(); });
+            if (!c->running.load()) break;
+            frame.swap(c->drawBuf);
+            w = c->drawWidth;
+            h = c->drawHeight;
+            c->drawPending = false;
+        }
+        ANativeWindow* window;
+        int orientation;
+        {
+            std::lock_guard<std::mutex> g(c->lock);
+            window = c->window;
+            orientation = c->displayOrientation;
+            if (window != nullptr) window->common.incRef(&window->common);
+        }
+        if (window == nullptr) continue;
+        drawFrame(window, frame.data(), w, h, orientation,
+                  c->camera->info.facing == ANDRUNA_CAMERA_FACING_FRONT);
+        releaseWindow(window);
+    }
+}
+
+// Stops the preview threads (the lock is not held).
 void stopPreview(Context* c) {
     c->running.store(false);
+    {
+        std::lock_guard<std::mutex> d(c->drawLock);
+        c->drawWake.notify_all();
+    }
     if (c->thread.joinable()) c->thread.join();
+    if (c->drawThread.joinable()) c->drawThread.join();
     if (c->handle != 0) andruna_camera_stop(c->handle);
     c->previewing.store(false);
 }
@@ -360,6 +405,7 @@ int startPreview(Context* c) {
     c->running.store(true);
     c->previewing.store(true);
     c->thread = std::thread(previewLoop, c);
+    c->drawThread = std::thread(drawLoop, c);
     return 0;
 }
 
@@ -537,7 +583,7 @@ void takePicture(JNIEnv* env, jobject thiz, jint msgType) {
     std::thread([c, msgType, quality] {
         JNIEnv* env = threadEnv();
         std::vector<uint8_t> frame(static_cast<size_t>(c->open.width) * c->open.height * 3 / 2);
-        andruna_camera_frame info = {};
+        struct andruna_camera_frame info = {};
         int64_t n = -1;
         // A few frames first: the exposure settles after the start.
         for (int i = 0; i < 4; i++) {
@@ -685,7 +731,72 @@ const JNINativeMethod kMethods[] = {
 
 }  // namespace
 
+// ---- CamcorderProfile and CameraProfile ---------------------------------
+//
+// The media profiles of the cameras (libmedia_jni's MediaProfiles natives
+// in AOSP). Andruna records no video from a camera yet (quality debt), so
+// no camera has a camcorder profile, as on a device whose cameras do not
+// record; the JPEG quality levels are AOSP's defaults for a device without
+// media_profiles.xml.
+
+namespace profiles {
+
+void nativeInit(JNIEnv*, jclass) {}
+
+jboolean hasCamcorderProfile(JNIEnv*, jclass, jint, jint) {
+    return JNI_FALSE;
+}
+
+jobject getCamcorderProfile(JNIEnv* env, jclass, jint, jint) {
+    // What AOSP does when a camera has no profile at that quality.
+    jniThrowRuntimeException(env, "Error retrieving camcorder profile params");
+    return nullptr;
+}
+
+jobject getCamcorderProfiles(JNIEnv*, jclass, jint, jint, jboolean) {
+    return nullptr;
+}
+
+constexpr jint kJpegQuality[] = {70, 80, 90};  // low, medium, high
+
+jint numImageEncodingQualityLevels(JNIEnv*, jclass, jint cameraId) {
+    return cameraId >= 0 && static_cast<size_t>(cameraId) < legacyCameras().size()
+            ? static_cast<jint>(sizeof(kJpegQuality) / sizeof(kJpegQuality[0]))
+            : 0;
+}
+
+jint imageEncodingQualityLevel(JNIEnv* env, jclass c, jint cameraId, jint index) {
+    if (index < 0 || index >= numImageEncodingQualityLevels(env, c, cameraId)) {
+        jniThrowException(env, "java/lang/IllegalArgumentException", "Invalid index");
+        return -1;
+    }
+    return kJpegQuality[index];
+}
+
+const JNINativeMethod kCamcorder[] = {
+        {"native_init", "()V", reinterpret_cast<void*>(nativeInit)},
+        {"native_get_camcorder_profile", "(II)Landroid/media/CamcorderProfile;",
+         reinterpret_cast<void*>(getCamcorderProfile)},
+        {"native_get_camcorder_profiles", "(IIZ)Landroid/media/EncoderProfiles;",
+         reinterpret_cast<void*>(getCamcorderProfiles)},
+        {"native_has_camcorder_profile", "(II)Z", reinterpret_cast<void*>(hasCamcorderProfile)},
+};
+
+const JNINativeMethod kCamera[] = {
+        {"native_init", "()V", reinterpret_cast<void*>(nativeInit)},
+        {"native_get_num_image_encoding_quality_levels", "(I)I",
+         reinterpret_cast<void*>(numImageEncodingQualityLevels)},
+        {"native_get_image_encoding_quality_level", "(II)I",
+         reinterpret_cast<void*>(imageEncodingQualityLevel)},
+};
+
+}  // namespace profiles
+
 int register_andruna_camera_legacy(JNIEnv* env) {
+    andrunaRegisterNatives(env, "android/media/CamcorderProfile", profiles::kCamcorder,
+                           sizeof(profiles::kCamcorder) / sizeof(profiles::kCamcorder[0]));
+    andrunaRegisterNatives(env, "android/media/CameraProfile", profiles::kCamera,
+                           sizeof(profiles::kCamera) / sizeof(profiles::kCamera[0]));
     jclass cls = env->FindClass("android/hardware/Camera");
     if (cls == nullptr) {
         env->ExceptionClear();

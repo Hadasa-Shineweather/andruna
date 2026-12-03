@@ -257,11 +257,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (`aosp/guest/jni/camera_legacy.cpp`, `aosp/guest/graphics/gralloc`)
 - **Camera gaps** - the legacy camera (ADR 0151) does not write the JPEG
   `rotation` parameter into EXIF, has no thumbnail, no video recording
-  (`MediaRecorder` has no camera source), and draws the preview with the
+  (`MediaRecorder` has no camera source, `CamcorderProfile` lists none), and draws the preview with the
   CPU (a 720p NV12 to RGBA conversion per frame in the app process).
   Proper: EXIF orientation and thumbnails in the host's encoder, a video
   source for the encoder, and a GPU conversion into the preview buffer.
-  (`aosp/guest/jni/camera_legacy.cpp`, `aosp/guest/jni/camera_common.cpp`)
+  Stopping a camera waits for Media Foundation's source to shut down,
+  which took up to two minutes on a laptop camera that delivered a frame
+  every few seconds; the app's `stopPreview` waits for it. Proper: close
+  the device off the caller's thread and let a new open wait for it.
+  (`aosp/guest/jni/camera_legacy.cpp`, `aosp/guest/jni/camera_common.cpp`,
+  `crates/andruna-media/src/camera.rs`)
 - **Bluetooth gaps** - on the PC's radio (ADR 0135) these are not done:
   classic discovery (`startDiscovery` false), RFCOMM and L2CAP sockets
   (`createRfcommSocketToServiceRecord` has no socket manager), pairing

@@ -148,7 +148,11 @@ bool drawFrame(ANativeWindow* w, const uint8_t* nv12, int width, int height, int
             }
         }
     }
-    return w->perform(w, NATIVE_WINDOW_UNLOCK_AND_POST) == 0;
+    const bool posted = w->perform(w, NATIVE_WINDOW_UNLOCK_AND_POST) == 0;
+    // The first lock connected the window to the CPU; the dequeue timeout
+    // set before that may not have reached its buffer queue.
+    w->perform(w, NATIVE_WINDOW_SET_DEQUEUE_TIMEOUT, static_cast<int64_t>(200000000));
+    return posted;
 }
 
 void disconnectWindow(ANativeWindow* w) {
