@@ -2,7 +2,7 @@
 
 What must be true before Andruna 0.1.0-alpha.1 is published as the first
 public alpha (roadmap phase 4, with what phases 5 and 6 brought). Each row
-has its status on main as of 2026-12-02 (main at `c88952d`; the candidate from `bd9b7c6`) and a footnote
+has its status on main as of 2026-12-03 (main at `9909fbd`, the candidate's commit) and a footnote
 with the evidence. The
 maintainer closes each phase and decides the release.
 
@@ -57,19 +57,31 @@ of the earlier summary (`2b48840`, `213432d`, `9f0040d`, `fe077da`,
   honest PdfRenderer and RTP failures, managed heap 256m/192m (`c88952d`,
   ADR 0140).
 
-**The alpha's release candidate** is built from main `bd9b7c6`, which
-adds only a CI fix of the compatibility scanner to `c88952d`: the shipped
-files are identical to `c88952d`'s, with the guest stages of its farm run
-46940084633. Signed, every binary checked (R1), its x64 payload
-smoke-tested with a private root and installed over an existing install
-(R5), its numbers in the release notes (R9). The compatibility scan gate,
-which failed in CI only on `ANativeWindow_*` gaps (its list of native
-directories), is fixed by that CI change: green on `bd9b7c6` (run
-46987810075). The `f9d6be7` candidate is superseded (console windows, the upgrade
-of app data directories, the unmapped extension; `04a64c0`). Known issues
-added for this main: about 1.1 to 1.4 GB of commit charge per app process
-(working set 200 to 500 MB; quality debt "Commit charge of the managed
-heap"), no PDF rendering, no `media_metrics`.
+- **Since `c88952d`:** DSA APK signatures (ADR 0141); the arm64
+  translator's HWCAP; commit on first touch (ADR 0143: about 310 MB of
+  commit per app process instead of 1.1 to 1.4 GB); system server calls
+  real apps make and shared storage in each app's data (ADR 0142, 0146,
+  all files access only with the user's consent); the WebView package
+  (ADR 0144); `telephony.registry` (ADR 0147); the bottom bar, the
+  location indicator and toasts that fit (ADR 0145); bundle installs
+  (ADR 0149); the CA stores and proxy from Windows (ADR 0148);
+  MediaCodec, MediaExtractor and MediaPlayer with video and streams (ADR
+  0150); manual location reaching listeners (ADR 0153);
+  `org.apache.http.legacy` in dex2oat's class loader context; the system
+  server's input without andruna_inputd (ADR 0154); libsigchain in the
+  global group, so crash handlers apps install no longer take ART's
+  implicit null checks; netstats (ADR 0155); the PC's cameras through the
+  legacy Camera API and a media store that keeps an app's own items (ADR
+  0151, ADR 0128 amendment); system server calls Waze makes (`9909fbd`).
+
+**The alpha's release candidate** is built from the final main `9909fbd`
+with the guest stages of its farm runs (47156818726 and the Installer
+workflow's 47156818915, both green): signed, every binary checked (R1),
+its x64 payload smoke-tested with a private root and installed over the
+`bd9b7c6` candidate (R5), ARM64 smoke-tested only in CI, its numbers in
+the release notes (R9). The `bd9b7c6` candidate is superseded. Known
+issues removed for this main: the commit charge per app process (ADR
+0143) and DSA-only apps (ADR 0141).
 
 ## Phase 2: headless framework and system server
 
@@ -110,15 +122,15 @@ heap"), no PDF rendering, no `media_metrics`.
 
 | # | Item | Status | Evidence |
 | --- | --- | --- | --- |
-| R1 | Installer built from main at the release commit, both architectures, signed and timestamped; signer and timestamp verified | Done: the candidate from `bd9b7c6` (shipped files identical to `c88952d`), 259.5 MiB, SHA-256 `B3173E33C5CC26C7824459E99A913A9D629F3792DB3E9A1EBAAE3DD86888E16E`; 505 files checked, none unsigned. Superseded: `f9d6be7` (258.2 MiB) | [^r1] |
+| R1 | Installer built from main at the release commit, both architectures, signed and timestamped; signer and timestamp verified | Done: the candidate from `9909fbd`, 263.8 MiB, SHA-256 `427F2B8F1CE2E6BC172F5C59DBF1AEDB3415CFDD66E609D460B2BB477EA1D7DF`; 505 files checked, none unsigned. Superseded: `bd9b7c6` (259.5 MiB) | [^r1] |
 | R2 | Signing certificate Windows trusts (today a self-signed certificate: SmartScreen warns) | Decision | [^r2] |
 | R3 | SHA-256 of the installer published with the release | Not done (the user docs ask users to compare it) | [^r3] |
-| R4 | Symbol archives of the release build kept (not published in the installer) | Written for the alpha's candidate (x64 122.9 MiB, ARM64 119.0 MiB); to be kept with the release | [^r4] |
-| R5 | End-to-end test green on the release installer, x64 and ARM64 | Partial: on x64 the candidate's payload with a private root (48 of 49 apps to their first frame, 18 of 21 scripted apps usable, 11 of 11 native apps open) and installed over the previous candidate (three apps open again, data directories upgraded); ARM64 only through CI. The NSIS installer itself was not run on this PC | [^r5] |
+| R4 | Symbol archives of the release build kept (not published in the installer) | Written for the alpha's candidate (x64 125.3 MiB, ARM64 121.7 MiB); to be kept with the release | [^r4] |
+| R5 | End-to-end test green on the release installer, x64 and ARM64 | Partial: on x64 the candidate's payload with a private root (49 of 49 apps to their first frame and through typed input, 17 of 20 scripted apps usable, 11 of 11 native apps open, the camera test passing) and installed over the `bd9b7c6` candidate; ARM64 smoke-tested only (CI end-to-end on 9909fbd). The NSIS installer itself was not run on this PC | [^r5] |
 | R6 | Isolation stated honestly to users (04-security.md) | Done: user docs, Permissions and isolation, Privacy (network access and app keys) | [^r6] |
 | R7 | User docs in English and Hebrew, matching the product | Done for main at `f9d6be7` (location, Bluetooth, the map's OpenStreetMap connection in Privacy), without screenshots | [^r7] |
 | R8 | Screenshots in the user docs (01-product.md asks for them) | Not done | [^r8] |
-| R9 | Release notes | Draft for `c88952d`: [RELEASE_NOTES-0.1.0-alpha.1.md](RELEASE_NOTES-0.1.0-alpha.1.md) and [Hebrew](RELEASE_NOTES-0.1.0-alpha.1.he.md); installer size and numbers from the candidate (`bd9b7c6`), the SHA-256 line at release | |
+| R9 | Release notes | Draft for `9909fbd`: [RELEASE_NOTES-0.1.0-alpha.1.md](RELEASE_NOTES-0.1.0-alpha.1.md) and [Hebrew](RELEASE_NOTES-0.1.0-alpha.1.he.md), numbers from the candidate; the SHA-256 line at release | |
 | R10 | Third-party notices complete for everything in the installer (ART, ANGLE, ICU, the system root, .NET, Windows App SDK) | To verify against the staged files | [^r10] |
 | R11 | Version 0.1.0-alpha.1 in the product (installer name, About page, sysd) | Done | [^r11] |
 | R12 | Product name check (trademarks, domains) | Decision (open question 13) | [^r12] |
@@ -129,7 +141,7 @@ heap"), no PDF rendering, no `media_metrics`.
 
 ## Open questions for the maintainer
 
-1. Release the candidate built from `bd9b7c6` (R1; shipped files identical to `c88952d`)?
+1. Release the candidate built from `9909fbd` (R1)?
 2. Signing certificate for the public installer (R2).
 3. Issue tracker (R13): public issues on the repository, with the bug and
    enhancement labels the forms use.
@@ -272,28 +284,27 @@ branch `p4-idle-stop`).
     `crates/andruna-sysd/tests/keystore_app.rs` end to end from two apps)
     and "The system server's service" (branch `p4-keystore-java`); ADR
     0091, 0092.
-[^r1]: Alpha release candidate, 2026-12-03: main `bd9b7c6`, which adds
-    only a CI fix of the compatibility scanner to `c88952d`; Rust built
-    with `cargo xtask build --release` from `c88952d` for x64 (3.6 min)
-    and arm64 (4.2 min), then `installer\build.ps1 -SkipRustBuild`
-    (signing included), NSIS 3.11, signing thumbprint
-    EBAE118B2C6434273890DE749EC457C34FE1A882. Guest stages from farm run
-    46940084633 (built at `c88952d`; ANGLE from 46809309587, services built
-    locally, no boot image extension), staged with `fetch-guest --stage
-    binder` and then `cargo xtask stage-dev --arch x64|arm64 --drop-local`.
+[^r1]: Alpha release candidate, 2026-12-03: main `9909fbd`; Rust built with
+    `cargo xtask build --release` for x64 (9.0 min) and arm64 (8.3 min),
+    then `installer\build.ps1 -SkipRustBuild` (signing included), NSIS
+    3.11, signing thumbprint EBAE118B2C6434273890DE749EC457C34FE1A882.
+    Guest stages staged with `fetch-guest --stage binder` and then `cargo
+    xtask stage-dev --arch x64|arm64 --drop-local`: framework from
+    9909fbd (farm 47156818726, Installer workflow 47156818915), ART root
+    with the libsigchain change (built at 3e49809), boot image of 7f0a289,
+    the other stages unchanged and reused (input and hwui 5ee6f2e, gles
+    c88952d, ANGLE c3dc842); services built locally, no boot image
+    extension.
     `C:\dev\andruna\out\installer\Andruna-0.1.0-alpha.1-setup-arm64-x64.exe`,
-    272105952 bytes (259.5 MiB), SHA-256
-    B3173E33C5CC26C7824459E99A913A9D629F3792DB3E9A1EBAAE3DD86888E16E;
-    ProductVersion 0.1.0-alpha.1; staged x64 448.3 MiB, arm64 440.9 MiB.
+    276562600 bytes (263.8 MiB), SHA-256
+    427F2B8F1CE2E6BC172F5C59DBF1AEDB3415CFDD66E609D460B2BB477EA1D7DF;
+    ProductVersion 0.1.0-alpha.1; staged x64 457.4 MiB, arm64 451.3 MiB.
     Signatures (`Get-AuthenticodeSignature` over the installer and every
     .exe and .dll of both staged payloads): 505 files, 19 signed with the
     thumbprint and timestamped (DigiCert), 486 signed by their vendor
-    (.NET, Microsoft), 0 unsigned. The x64 payload smoke-tested (R5) is
-    file for file the installer's x64 stage (PE files compared by size,
-    the others by hash). Superseded: `f9d6be7` (258.2 MiB, SHA-256
-    74698B0F...4B17E3BD67; console windows, data directories not upgraded,
-    the extension unmapped); withdrawn: `c334066`; first candidate
-    `2498431`. installer/README.md "Signing".
+    (.NET, Microsoft), 0 unsigned. Superseded: `bd9b7c6` (259.5 MiB,
+    SHA-256 B3173E33...6888E16E), `f9d6be7`; withdrawn: `c334066`; first
+    candidate `2498431`. installer/README.md "Signing".
 [^r2]: installer/README.md "Signing" (a self-signed development certificate
     makes `Get-AuthenticodeSignature` report `UnknownError`);
     [docs/spec/08-build-test-ci.md](../spec/08-build-test-ci.md#code-signing).
@@ -301,41 +312,44 @@ branch `p4-idle-stop`).
     published with the release); docs/user/en/install.md step 2.
 [^r4]: installer/README.md "Symbol archive"; symbols.md (ADR 0063; CI
     artifact `symbols`). Alpha candidate: `out\symbols\Andruna-0.1.0-alpha.1-symbols-x64.zip`
-    (122.9 MiB) and `-arm64.zip` (119.0 MiB) in the build worktree.
-[^r5]: Alpha candidate from `bd9b7c6`, x64, this PC (a loaded laptop),
+    (125.3 MiB) and `-arm64.zip` (121.7 MiB) in the build worktree.
+[^r5]: Alpha candidate from `9909fbd`, x64, this PC (a loaded laptop),
     2026-12-03: the installer's x64 stage copied to a scratch folder,
-    `andruna-sysd --prepare-runtime --root <private root>` (14.3 s: boot
-    image 2.3 s, framework extension 10.5 s; installed size 682.2 MiB),
+    `andruna-sysd --prepare-runtime --root <private root>` (12.1 s: boot
+    image 2.5 s, framework extension 7.8 s; installed size 691.4 MiB),
     then `cargo xtask app-sweep --runtime <folder>` with its private
-    instance and data root. `--stage window --survive 10`: 48 of 49 apps
-    reach their first frame and run 10 s (install 0.4 to 3.1 s; first
-    frame 3.7 s for Editor with the system server's start, median 1.1 s);
-    Open Camera stops at onResume (`UnsatisfiedLinkError` in
-    `android.hardware.Camera`, no camera). `--stage use`: 18 of the 21
-    scripted apps usable; FOSDEM Companion's schedule did not load in 30 s,
-    Teyin showed no "Download" folder, Open Camera drew no frame.
-    `--native --stage window --survive 10`: 11 of 11 reach their first
-    frame and run 10 s (RetroArch, GLXY, Nikki, Sokoban(g) and TIC-80
-    among them). No "has a console window" line and no "Failed to load
-    boot image extension" in any of the three runs. Upgrade: the x64
-    payload of `f9d6be7` with Notally, 2048 and Editor installed by it
-    (its logs show the console windows and the extension failure),
-    overlaid by the new payload as the installer does (`art\` and
-    `system\` removed, the rest copied over), Notally's inner data
-    folder deleted and the package SID taken out of its data directory's
-    DACL; `--prepare-runtime` with the same root (16.9 s), then
-    `andruna-launch` for each app: the three apps' code recompiled
-    (`app_code_stale`, `app_recompiled`), their data directories upgraded
-    (`appcontainer_dirs_upgraded` to layout 2, the package SID back,
-    Notally's data folder recreated), first frames in 1.6 s (Notally,
-    with the system server's start), 0.5 s and 0.5 s; no console window
-    line and no extension failure after the upgrade. Not run: the NSIS
-    installer on this PC (it registers per-user entries next to the
-    maintainer's installed product), anything on an ARM64 PC, location and
-    Bluetooth on the payload. The compatibility scan gate failed in CI
-    only, on `ANativeWindow_*` gaps (its native directory list); fixed in
-    `bd9b7c6`, which changes no shipped file (compat-scan run 46987810075
-    green).
+    instance and data root, three runs in parallel. `--stage window
+    --survive 10`: 49 of 49 apps reach their first frame and run 10 s
+    (install 0.4 to 2.6 s; first frame 4.3 s for Editor with the system
+    server's start, median 0.9 s), Open Camera included. `--stage use`:
+    49 of 49 through typed input; 17 of the 20 scripted apps usable:
+    Editor and Markor request `MANAGE_EXTERNAL_STORAGE` and now show the
+    all files access consent first (ADR 0146 amendment), which their
+    scripts do not answer (the same when run alone), and FOSDEM
+    Companion's schedule did not load in 30 s. `--native --stage window
+    --survive 10`: 11 of 11. No "has a console window" line and no
+    "Failed to load boot image extension" in these runs. Tests on x64
+    with the farm stages (development layout, release build,
+    `ANDRUNA_REQUIRE_GUEST=1`, `ANDRUNA_REQUIRE_FRAMEWORK=1`):
+    `system_services`, `input_services` and `camera_app` pass; the camera
+    test got 26 frames from the back camera and 11 from the front (640x480
+    NV21), took a 79936-byte JPEG and saved it through the media store
+    (`DCIM/Camera`); the scene was dark, so the drawn preview was not
+    checked. Upgrade: the x64 payload of the `bd9b7c6` candidate with
+    Notally, 2048 and Editor installed by it, overlaid by the new payload
+    as the installer does (`art\` and `system\` removed, the rest copied
+    over), `--prepare-runtime` with the same root (16.0 s), then
+    `andruna-launch` for each app: the three apps recompiled and reached
+    their first frame (1.5, 1.0 and 0.9 s); commit 306 to 320 MB and
+    working set about 253 MB per app process, system server 250 MB and
+    163 MB. ARM64: the Installer workflow's end-to-end job on
+    `windows-11-arm` for 9909fbd (run 47156818915: silent install, four
+    APKs compiled, an activity reaching onResume, uninstall) is green; no
+    app sweep on ARM64. Not run: the NSIS installer on this PC (it
+    registers per-user entries next to the maintainer's installed
+    product), anything on an ARM64 PC, location and Bluetooth on the
+    payload. A data folder damaged after layout 2 is not repaired
+    (quality debt "App data directories damaged after layout 2").
 [^r6]: docs/spec/04-security.md "Honest limits, stated to users";
     [docs/user/en/permissions-and-isolation.md](../user/en/permissions-and-isolation.md);
     [docs/user/en/privacy.md](../user/en/privacy.md) "What network access
