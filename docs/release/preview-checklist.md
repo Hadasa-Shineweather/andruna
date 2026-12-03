@@ -62,9 +62,10 @@ adds only a CI fix of the compatibility scanner to `c88952d`: the shipped
 files are identical to `c88952d`'s, with the guest stages of its farm run
 46940084633. Signed, every binary checked (R1), its x64 payload
 smoke-tested with a private root and installed over an existing install
-(R5), its numbers in the release notes (R9). The compatibility scan gate
-on main can fail in CI only, on `ANativeWindow_*` gaps (its list of native
-directories); a fix is in progress and does not change the installer. The `f9d6be7` candidate is superseded (console windows, the upgrade
+(R5), its numbers in the release notes (R9). The compatibility scan gate,
+which failed in CI only on `ANativeWindow_*` gaps (its list of native
+directories), is fixed by that CI change: green on `bd9b7c6` (run
+46987810075). The `f9d6be7` candidate is superseded (console windows, the upgrade
 of app data directories, the unmapped extension; `04a64c0`). Known issues
 added for this main: about 1.1 to 1.4 GB of commit charge per app process
 (working set 200 to 500 MB; quality debt "Commit charge of the managed
@@ -331,9 +332,10 @@ branch `p4-idle-stop`).
     line and no extension failure after the upgrade. Not run: the NSIS
     installer on this PC (it registers per-user entries next to the
     maintainer's installed product), anything on an ARM64 PC, location and
-    Bluetooth on the payload. The compatibility scan gate on main fails
-    in CI only, on `ANativeWindow_*` gaps (its native directory list); the
-    fix is in progress and changes no shipped file.
+    Bluetooth on the payload. The compatibility scan gate failed in CI
+    only, on `ANativeWindow_*` gaps (its native directory list); fixed in
+    `bd9b7c6`, which changes no shipped file (compat-scan run 46987810075
+    green).
 [^r6]: docs/spec/04-security.md "Honest limits, stated to users";
     [docs/user/en/permissions-and-isolation.md](../user/en/permissions-and-isolation.md);
     [docs/user/en/privacy.md](../user/en/privacy.md) "What network access
