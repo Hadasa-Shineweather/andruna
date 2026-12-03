@@ -33,6 +33,11 @@
                 <action android:name="org.andruna.services.ECHO" />
             </intent-filter>
         </service>
+        <receiver android:name=".ProbeReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="org.andruna.services.PROBE" />
+            </intent-filter>
+        </receiver>
         <provider android:name=".ProbeProvider" android:exported="false"
             android:authorities="org.andruna.services.probe">
             <intent-filter>

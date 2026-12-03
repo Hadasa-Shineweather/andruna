@@ -605,6 +605,56 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     }
 
     /**
+     * The caller's own processes, as Android answers an app without
+     * REAL_GET_TASKS since API 21: the one process of its package here,
+     * with its process name, pid, uid and importance
+     * ({@link #getMyMemoryState}). A caller that is not an app process of
+     * this system server gets an empty list.
+     */
+    @Override
+    public List<ActivityManager.RunningAppProcessInfo> getRunningAppProcesses() {
+        int pid = Binder.getCallingPid();
+        Broadcasts.Proc proc = procOf(pid);
+        List<ActivityManager.RunningAppProcessInfo> list = new java.util.ArrayList<>();
+        if (proc == null) {
+            return list;
+        }
+        ApplicationInfo ai = mPackages.applicationInfo(proc.packageName, 0);
+        String name = ai != null && ai.processName != null ? ai.processName : proc.packageName;
+        ActivityManager.RunningAppProcessInfo info = new ActivityManager.RunningAppProcessInfo(
+                name, pid, new String[] {proc.packageName});
+        getMyMemoryState(info);
+        list.add(info);
+        return list;
+    }
+
+    /**
+     * The PC's memory, as ActivityManager.MemoryInfo describes a device's:
+     * total and available physical memory from the kernel's sysinfo
+     * (andruna-lx answers it from Windows' GlobalMemoryStatusEx). Android's
+     * threshold is the low memory killer's level for cached apps; Andruna
+     * kills no app for memory, so the threshold is a sixteenth of the
+     * total, and {@code lowMemory} says the available memory is below it.
+     */
+    @Override
+    public void getMemoryInfo(ActivityManager.MemoryInfo outInfo) {
+        long page = android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE);
+        long total = android.system.Os.sysconf(android.system.OsConstants._SC_PHYS_PAGES) * page;
+        long avail = android.system.Os.sysconf(android.system.OsConstants._SC_AVPHYS_PAGES) * page;
+        long threshold = total / 16;
+        outInfo.totalMem = total;
+        outInfo.advertisedMem = total;
+        outInfo.availMem = avail;
+        outInfo.freeMem = avail;
+        outInfo.threshold = threshold;
+        outInfo.lowMemory = avail < threshold;
+        outInfo.hiddenAppThreshold = threshold;
+        outInfo.secondaryServerThreshold = threshold;
+        outInfo.visibleAppThreshold = threshold;
+        outInfo.foregroundAppThreshold = threshold;
+    }
+
+    /**
      * The exits of the caller's package (another package's need DUMP),
      * newest first, as AppExitInfoTracker answers: filtered by pid when not
      * 0, at most {@code maxNum} when not 0. Only the exits this system
