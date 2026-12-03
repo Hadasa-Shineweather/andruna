@@ -47,7 +47,7 @@ use std::os::windows::io::{AsHandle, BorrowedHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub use win::Sid;
+pub use win::{Ace, EntrySecurity, Sid};
 
 use crate::Layout;
 
@@ -295,60 +295,187 @@ pub fn set_descriptor(path: &Path, sddl: &str) -> Result<(), SandboxError> {
     })
 }
 
-/// Version of the directory layout [`prepare_for_start`] makes; kept in
-/// `app\<package>\dirs-layout` (read-only to the app). A package whose
-/// directories were made by an older sysd, or changed since, is
-/// re-secured once.
-const DIRS_LAYOUT: &str = "2";
+/// The DACL and mandatory label of `path` (a reparse point is not
+/// followed); `None` when it does not exist.
+pub fn entry_security(path: &Path) -> Result<Option<EntrySecurity>, SandboxError> {
+    win::entry_security(path).map_err(|e| SandboxError::Access {
+        path: path.to_path_buf(),
+        source: e,
+    })
+}
 
-/// Before every start: makes sure the package's data directory has its
-/// security descriptor (re-applied, with its contents, once per layout
-/// version) and creates the guest directories `guest_dirs` in it
-/// (`/`-separated, relative to the data directory) as sysd, so they carry
-/// the package's access. The app process never has to create a directory
-/// that an older layout lacked: a data directory from an earlier version,
-/// or one whose access was changed, made the container's own
-/// `create_dir_all` fail with "Access is denied".
+/// `FILE_ALL_ACCESS`.
+const FULL_ACCESS: u32 = 0x001F_01FF;
+/// `OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE`, and `INHERIT_ONLY_ACE`
+/// (an entry that does not apply to the directory itself).
+const INHERIT_BOTH: u8 = 0x3;
+const INHERIT_ONLY: u8 = 0x8;
+/// `SYSTEM_MANDATORY_LABEL_NO_WRITE_UP`.
+const NO_WRITE_UP: u32 = 0x1;
+/// LocalSystem and the low mandatory level.
+const SYSTEM_SID: &str = "S-1-5-18";
+const LOW_LABEL_SID: &str = "S-1-16-4096";
+/// The label of the data directory ([`data_dir_sddl`]), for a directory
+/// below it that lost its own.
+const LOW_LABEL_SDDL: &str = "S:(ML;OICI;NW;;;LW)";
+
+/// The access the package's data directories must have: what
+/// [`data_dir_sddl`] grants, explicit on the data directory and
+/// inherited below it.
+struct Expected {
+    user: Sid,
+    system: Sid,
+    package: Sid,
+    low: Sid,
+}
+
+impl Expected {
+    fn new(package: &Sid) -> Result<Self, SandboxError> {
+        let sid = |s| Sid::parse(s).map_err(SandboxError::System);
+        Ok(Self {
+            user: win::current_user_sid().map_err(SandboxError::Identity)?,
+            system: sid(SYSTEM_SID)?,
+            package: package.clone(),
+            low: sid(LOW_LABEL_SID)?,
+        })
+    }
+
+    fn grants(e: &win::EntrySecurity, sid: &Sid) -> bool {
+        e.allowed.iter().any(|a| {
+            a.sid == *sid
+                && a.mask & FULL_ACCESS == FULL_ACCESS
+                && a.flags & INHERIT_BOTH == INHERIT_BOTH
+                && a.flags & INHERIT_ONLY == 0
+        })
+    }
+
+    /// A directory the package uses: no deny entry, full access for the
+    /// package and the user, passed on to its contents, and the low label
+    /// (so the low-integrity container may write).
+    fn holds(&self, e: &win::EntrySecurity) -> bool {
+        !e.denied
+            && Self::grants(e, &self.package)
+            && Self::grants(e, &self.user)
+            && e.labels.iter().any(|l| {
+                l.sid == self.low
+                    && l.mask & NO_WRITE_UP != 0
+                    && l.flags & INHERIT_BOTH == INHERIT_BOTH
+                    && l.flags & INHERIT_ONLY == 0
+            })
+    }
+
+    /// The data directory itself: also protected and granting SYSTEM, as
+    /// [`data_dir_sddl`] makes it.
+    fn holds_at_root(&self, e: &win::EntrySecurity) -> bool {
+        e.protected && Self::grants(e, &self.system) && self.holds(e)
+    }
+}
+
+/// What [`prepare_for_start`] changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DirsPrepared {
+    /// Directories re-secured, relative to the data directory (`.`: the
+    /// data directory itself, also when it was created again).
+    pub repaired: Vec<String>,
+    /// Directories created (missing guest directories).
+    pub created: Vec<String>,
+}
+
+/// Before every start: makes sure the package's data directory, the guest
+/// directories `guest_dirs` in it (`/`-separated, relative to the data
+/// directory) and its `tmp` exist and carry the package's access, whatever
+/// made or changed them (an older sysd, a restored backup, the user). The
+/// app process never has to create or reach a directory it has no access
+/// to: a data directory from an earlier version, or one whose access was
+/// changed, made the container's own `create_dir_all` fail.
+///
+/// The check reads each directory's descriptor once; nothing is written
+/// when it is intact. A data directory whose descriptor differs gets
+/// [`data_dir_sddl`] again (Windows passes the change on to its contents);
+/// a directory below it whose access differs gets exactly what it inherits
+/// from its parent. Missing directories are created by sysd and inherit.
+/// Nothing is deleted, and a reparse point (a junction or link inside the
+/// data) is neither followed nor changed.
 pub fn prepare_for_start(
     layout: &Layout,
     sb: &Sandbox,
     guest_dirs: &[String],
-) -> Result<(), SandboxError> {
-    let marker = app_dir(layout, &sb.package).join("dirs-layout");
-    let current = std::fs::read_to_string(&marker).ok();
-    if current.as_deref() != Some(DIRS_LAYOUT) {
-        let started = std::time::Instant::now();
-        // The data directory only: the APK directory also carries the
-        // system server's grant ([`grant_system`]), which re-securing it
-        // here would drop.
-        let user = win::current_user_sid().map_err(SandboxError::Identity)?;
-        ensure_dir(
-            &data_dir(layout, &sb.package),
-            &data_dir_sddl(&user, &sb.sid),
-        )?;
-        std::fs::write(&marker, DIRS_LAYOUT).map_err(|e| SandboxError::Access {
-            path: marker.clone(),
-            source: e,
-        })?;
-        crate::info!(
-            "appcontainer_dirs_upgraded",
-            package = sb.package,
-            from = current.as_deref().unwrap_or("-"),
-            to = DIRS_LAYOUT,
-            ms = format!("{:.1}", started.elapsed().as_secs_f64() * 1000.0)
-        );
-    }
-    let data = data_dir(layout, &sb.package);
+) -> Result<DirsPrepared, SandboxError> {
     for d in guest_dirs {
         if d.split('/').any(|c| c.is_empty() || c == "." || c == "..") {
             return Err(SandboxError::InvalidPackage(format!(
                 "invalid guest directory `{d}`"
             )));
         }
-        let path = d.split('/').fold(data.clone(), |p, c| p.join(c));
-        std::fs::create_dir_all(&path).map_err(|e| SandboxError::Access { path, source: e })?;
     }
-    Ok(())
+    let started = std::time::Instant::now();
+    let want = Expected::new(&sb.sid)?;
+    let data = data_dir(layout, &sb.package);
+    let access = |path: &Path| {
+        let path = path.to_path_buf();
+        move |e| SandboxError::Access { path, source: e }
+    };
+    let mut done = DirsPrepared::default();
+    match win::entry_security(&data).map_err(access(&data))? {
+        Some(e) if e.reparse_point => {
+            return Err(SandboxError::Access {
+                path: data,
+                source: io::Error::other("the data directory is a reparse point"),
+            });
+        }
+        Some(e) if want.holds_at_root(&e) => {}
+        Some(_) => {
+            // The data directory only: the APK directory also carries the
+            // system server's grant ([`grant_system`]), which re-securing
+            // it here would drop.
+            set_descriptor(&data, &data_dir_sddl(&want.user, &sb.sid))?;
+            done.repaired.push(".".into());
+        }
+        None => {
+            ensure_dir(&data, &data_dir_sddl(&want.user, &sb.sid))?;
+            done.repaired.push(".".into());
+        }
+    }
+    let mut checked = std::collections::HashSet::new();
+    'dirs: for d in guest_dirs.iter().map(String::as_str).chain(["tmp"]) {
+        let mut path = data.clone();
+        let mut rel = String::new();
+        for c in d.split('/') {
+            path.push(c);
+            if !rel.is_empty() {
+                rel.push('/');
+            }
+            rel.push_str(c);
+            if !checked.insert(rel.clone()) {
+                continue;
+            }
+            match win::entry_security(&path).map_err(access(&path))? {
+                None => match std::fs::create_dir(&path) {
+                    Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+                        return Err(SandboxError::Access { path, source: e });
+                    }
+                    _ => done.created.push(rel.clone()),
+                },
+                // Not followed: what it points to is not the package's.
+                Some(e) if e.reparse_point => continue 'dirs,
+                Some(e) if want.holds(&e) => {}
+                Some(_) => {
+                    win::inherit_from_parent(&path, LOW_LABEL_SDDL).map_err(access(&path))?;
+                    done.repaired.push(rel.clone());
+                }
+            }
+        }
+    }
+    if !done.repaired.is_empty() {
+        crate::info!(
+            "appcontainer_dirs_repaired",
+            package = sb.package,
+            dirs = done.repaired.join(","),
+            created = done.created.len(),
+            ms = format!("{:.1}", started.elapsed().as_secs_f64() * 1000.0)
+        );
+    }
+    Ok(done)
 }
 
 /// Creates (or re-secures) the package's data and APK directories. Applied

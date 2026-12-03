@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-mjILPSAcjyDDGIbfEPKkjAm31fKqwQ6NyETAKRNQ/14='; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>Andruna: Android apps as Windows programs</title>
+<meta name="description" content="Andruna runs Android apps on Windows 11 as ordinary Windows programs: each app in its own window, with no emulator and no virtual machine.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232ea043'/%3E%3Cpath d='M9.5 24 16 8l6.5 16M12 18.5h8' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="alternate" hreflang="he" href="../">
+<link rel="alternate" hreflang="en" href="../en/">
+<link rel="stylesheet" href="../assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("andruna-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}})();</script>
+<script src="../assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="container">
+    <a class="brand" href="./" aria-label="Andruna, home">
+      <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect class="mark-bg" width="32" height="32" rx="7"/><path class="mark-fg" d="M9.5 24 16 8l6.5 16M12 18.5h8" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>Andruna</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="./" aria-current="page"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2 7.5 8 2.5l6 5"/><path d="M3.5 6.5v7h9v-7"/></svg>Home</a></li>
+        <li><a href="download/"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2v8"/><path d="M4.5 6.5 8 10l3.5-3.5"/><path d="M2.5 13.5h11"/></svg>Download</a></li>
+        <li><a href="changelog/"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg>Changelog</a></li>
+      </ul>
+    </nav>
+    <div class="tools">
+      <a class="header-button" href="../" hreflang="he" lang="he"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M1.5 8h13"/><path d="M8 1.5c-2 2-2.5 4.5-2.5 6.5s.5 4.5 2.5 6.5c2-2 2.5-4.5 2.5-6.5S10 3.5 8 1.5z"/></svg><span>עברית</span></a>
+      <button type="button" class="header-button theme-toggle" id="theme-toggle" aria-label="Dark mode" aria-pressed="false">
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+  <div class="container">
+    <section class="hero" aria-labelledby="hero-title">
+      <h1 id="hero-title">Android apps, as ordinary Windows 11 programs</h1>
+      <div class="labels"><span class="label label-attention">Pre-release</span><span class="label">x64</span><span class="label">ARM64</span></div>
+      <div class="prose">
+      <p class="lead">Andruna runs Android apps on a Windows 11 PC. Each app opens in its own window, gets its own Start menu entry and shows Windows notifications. There is no emulator, no virtual machine and no Android system to boot and wait for.</p>
+      <p>Inside each app run Android's own runtime and framework, built from the Android Open Source Project. Everything between them and Windows is Andruna's own code. Every app runs in its own isolated container (an AppContainer), away from your files and from other apps.</p>
+      <p>This is the first public alpha. Many apps already work, but not everything: apps that need Google services or sensors do not work yet. Expect problems, and please tell us about them.</p>
+      </div>
+      <div class="actions">
+      <a class="btn btn-primary btn-large" href="download/"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2v8"/><path d="M4.5 6.5 8 10l3.5-3.5"/><path d="M2.5 13.5h11"/></svg><span>Download Andruna</span></a>
+      <a class="btn btn-large" href="changelog/"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg><span>Changelog</span></a>
+      <a class="btn btn-large" href="https://github.com/abaye123/andruna"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.5 4 1.5 8l4 4"/><path d="M10.5 4l4 4-4 4"/></svg><span>Source code</span></a>
+      </div>
+      <p class="muted small">Version <span class="ltr">0.1.0-alpha.1</span> for Windows 11. Free and open source.</p>
+    </section>
+
+    <h2 class="section-title">What is in the alpha</h2>
+    <ul class="grid">
+      <li><h3><span class="feature-icon"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 5.5h13"/></svg></span>Every app in its own window</h3><p>Resize, snap and maximize it like any window. Andruna remembers where you left each one.</p></li>
+      <li><h3><span class="feature-icon"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 1.5 14 4.5v7L8 14.5 2 11.5v-7z"/><path d="M2 4.5l6 3 6-3"/><path d="M8 7.5v7"/></svg></span>Install with a double click</h3><p><code>.apk</code> files and <code>.apks</code>, <code>.xapk</code> and <code>.apkm</code> bundles. You see the name, developer and permissions first.</p></li>
+      <li><h3><span class="feature-icon"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 6H5l3.5-3v10L5 10H2.5z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5"/><path d="M12.8 3.8a6 6 0 0 1 0 8.4"/></svg></span>Sound, video and web pages</h3><p>Sound through Windows with its own volume mixer entry, video with Windows' decoders, web pages through Microsoft Edge WebView2.</p></li>
+      <li><h3><span class="feature-icon"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 14.5S3.5 10.3 3.5 7a4.5 4.5 0 0 1 9 0c0 3.3-4.5 7.5-4.5 7.5z"/><circle cx="8" cy="7" r="1.5"/></svg></span>Only if you allow it</h3><p>Microphone, camera, location and Bluetooth: the first time an app asks, Andruna asks you.</p></li>
+      <li><h3><span class="feature-icon"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="4" y="4" width="8" height="8" rx="1"/><path d="M6 1.5V4M10 1.5V4M6 12v2.5M10 12v2.5M1.5 6H4M1.5 10H4M12 6h2.5M12 10h2.5"/></svg></span>Native code</h3><p>On x64 PCs, code built only for 64-bit ARM runs through translation; on ARM64 PCs it runs directly.</p></li>
+      <li><h3><span class="feature-icon"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 1.5l5.5 2v4c0 3.5-2.4 5.9-5.5 7-3.1-1.1-5.5-3.5-5.5-7v-4z"/><path d="M5.5 8l2 2 3-3.5"/></svg></span>Privacy and isolation</h3><p>Every app in its own AppContainer. No telemetry, and Andruna makes no connections of its own.</p></li>
+      <li><h3><span class="feature-icon"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2v8"/><path d="M4.5 6.5 8 10l3.5-3.5"/><path d="M2.5 13.5h11"/></svg></span>One installer</h3><p>The same file for x64 and ARM64, no administrator rights. The uninstaller asks whether to keep your apps and data.</p></li>
+      <li><h3><span class="feature-icon"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 3h11v7.5H7l-3 2.5v-2.5H2.5z"/></svg></span>English and Hebrew</h3><p>The Andruna app speaks English and Hebrew (right to left), in light and dark.</p></li>
+    </ul>
+
+    <section class="box" aria-labelledby="status-title">
+      <div class="box-header"><h2 class="box-title" id="status-title"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.5 4h9M5.5 8h9M5.5 12h9"/><path d="M2 4h.5M2 8h.5M2 12h.5"/></svg>What works and what does not yet</h2></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Area</th><th scope="col">State</th><th scope="col">Details</th></tr></thead>
+          <tbody>
+          <tr><th scope="row">App windows</th><td class="state"><span class="label label-success">Works</span></td><td>Resize, snap, maximize, dialogs and menus.</td></tr>
+          <tr><th scope="row">Installing apps</th><td class="state"><span class="label label-success">Works</span></td><td><code>.apk</code>, <code>.apks</code>, <code>.xapk</code>, <code>.apkm</code>, with signature checks.</td></tr>
+          <tr><th scope="row">Sound, video, media controls</th><td class="state"><span class="label label-success">Works</span></td><td>Through Windows, with the decoders it has.</td></tr>
+          <tr><th scope="row">Web pages in apps</th><td class="state"><span class="label label-success">Works</span></td><td>Through Microsoft Edge WebView2.</td></tr>
+          <tr><th scope="row">Microphone and location</th><td class="state"><span class="label label-success">Works</span></td><td>After you allow it. No "Allow all the time".</td></tr>
+          <tr><th scope="row">Camera</th><td class="state"><span class="label label-attention">Partly</span></td><td>Only the older camera interface; Camera2 not yet.</td></tr>
+          <tr><th scope="row">Bluetooth</th><td class="state"><span class="label label-attention">Partly</span></td><td>Paired devices and Bluetooth Low Energy; classic connections not yet.</td></tr>
+          <tr><th scope="row">Native code</th><td class="state"><span class="label label-success">Works</span></td><td>x64, and 64-bit ARM through translation on x64 PCs.</td></tr>
+          <tr><th scope="row">Google services</th><td class="state"><span class="label">Not yet</span></td><td>Apps that need Google Play services will not work.</td></tr>
+          <tr><th scope="row">Sensors</th><td class="state"><span class="label">Not yet</span></td><td>Apps see a device without sensors.</td></tr>
+          <tr><th scope="row">Automatic updates</th><td class="state"><span class="label">Not yet</span></td><td>Install a newer version over the current one; apps and data stay.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+    <p class="muted small">In our tests, all 49 open-source apps from F-Droid without native code that we tried, and all 11 with native code, open and keep running. The full list: <a href="https://github.com/abaye123/andruna/blob/main/docs/user/en/status.md">what works and what does not yet</a>.</p>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="container">
+    <p>Andruna is free software under <span class="ltr">AGPL-3.0-only</span>, with an additional permission for the Windows App SDK. Android is a trademark of Google LLC. Andruna is not affiliated with Google or Microsoft. This site has no cookies, no analytics and no tracking.</p>
+    <p class="footer-links"><a href="https://github.com/abaye123/andruna/blob/main/LICENSING.md">LICENSING.md</a> <a href="https://github.com/abaye123/andruna">Source code</a> <a href="https://github.com/abaye123/andruna/releases">Releases</a></p>
+  </div>
+</footer>
+</body>
+</html>

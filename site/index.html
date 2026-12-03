@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-mjILPSAcjyDDGIbfEPKkjAm31fKqwQ6NyETAKRNQ/14='; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>Andruna: אפליקציות Android כתוכנות של Windows</title>
+<meta name="description" content="Andruna מריצה אפליקציות Android ב-Windows 11 כמו כל תוכנה רגילה: כל אפליקציה בחלון משלה, בלי אמולטור ובלי מכונה וירטואלית.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232ea043'/%3E%3Cpath d='M9.5 24 16 8l6.5 16M12 18.5h8' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="alternate" hreflang="he" href="./">
+<link rel="alternate" hreflang="en" href="en/">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("andruna-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}})();</script>
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">דילוג לתוכן</a>
+<header class="site-header">
+  <div class="container">
+    <a class="brand" href="./" aria-label="Andruna, דף הבית">
+      <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect class="mark-bg" width="32" height="32" rx="7"/><path class="mark-fg" d="M9.5 24 16 8l6.5 16M12 18.5h8" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>Andruna</span>
+    </a>
+    <nav class="site-nav" aria-label="ראשי">
+      <ul>
+        <li><a href="./" aria-current="page"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2 7.5 8 2.5l6 5"/><path d="M3.5 6.5v7h9v-7"/></svg>בית</a></li>
+        <li><a href="download/"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2v8"/><path d="M4.5 6.5 8 10l3.5-3.5"/><path d="M2.5 13.5h11"/></svg>הורדה</a></li>
+        <li><a href="changelog/"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg>מה חדש</a></li>
+      </ul>
+    </nav>
+    <div class="tools">
+      <a class="header-button" href="en/" hreflang="en" lang="en"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M1.5 8h13"/><path d="M8 1.5c-2 2-2.5 4.5-2.5 6.5s.5 4.5 2.5 6.5c2-2 2.5-4.5 2.5-6.5S10 3.5 8 1.5z"/></svg><span>English</span></a>
+      <button type="button" class="header-button theme-toggle" id="theme-toggle" aria-label="מצב כהה" aria-pressed="false">
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+  <div class="container">
+    <section class="hero" aria-labelledby="hero-title">
+      <h1 id="hero-title">אפליקציות Android, כמו כל תוכנה ב-Windows 11</h1>
+      <div class="labels"><span class="label label-attention">טרום הפצה</span><span class="label">x64</span><span class="label">ARM64</span></div>
+      <div class="prose">
+      <p class="lead">Andruna מריצה אפליקציות Android במחשב עם Windows 11. כל אפליקציה נפתחת בחלון משלה, מקבלת קיצור בתפריט התחל ושולחת התראות של Windows. אין אמולטור, אין מכונה וירטואלית ואין מערכת Android שצריך להפעיל ולחכות לה.</p>
+      <p>בתוך כל אפליקציה רצים סביבת הריצה והמסגרת המקוריות של Android, מתוך Android Open Source Project. החיבור ביניהן לבין Windows הוא קוד של Andruna עצמה. כל אפליקציה רצה במכל מבודד משלה (AppContainer), רחוק מהקבצים שלכם ומאפליקציות אחרות.</p>
+      <p>זו גרסת האלפא הציבורית הראשונה. הרבה אפליקציות כבר עובדות, אבל לא הכול: אפליקציות שצריכות את שירותי Google או חיישנים עוד לא יעבדו. צפו לבעיות, ונשמח אם תספרו לנו עליהן.</p>
+      </div>
+      <div class="actions">
+      <a class="btn btn-primary btn-large" href="download/"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2v8"/><path d="M4.5 6.5 8 10l3.5-3.5"/><path d="M2.5 13.5h11"/></svg><span>הורדת Andruna</span></a>
+      <a class="btn btn-large" href="changelog/"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg><span>מה חדש</span></a>
+      <a class="btn btn-large" href="https://github.com/abaye123/andruna"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.5 4 1.5 8l4 4"/><path d="M10.5 4l4 4-4 4"/></svg><span>קוד המקור</span></a>
+      </div>
+      <p class="muted small">גרסה <span class="ltr">0.1.0-alpha.1</span> ל-Windows 11. חינם וקוד פתוח.</p>
+    </section>
+
+    <h2 class="section-title">מה יש בגרסת האלפא</h2>
+    <ul class="grid">
+      <li><h3><span class="feature-icon"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 5.5h13"/></svg></span>כל אפליקציה בחלון משלה</h3><p>שינוי גודל, הצמדה לצד המסך והגדלה, כמו כל חלון. Andruna זוכרת איפה השארתם כל חלון.</p></li>
+      <li><h3><span class="feature-icon"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 1.5 14 4.5v7L8 14.5 2 11.5v-7z"/><path d="M2 4.5l6 3 6-3"/><path d="M8 7.5v7"/></svg></span>התקנה בלחיצה כפולה</h3><p>קובצי <code>.apk</code> וחבילות <code>.apks</code>, <code>.xapk</code> ו-<code>.apkm</code>. לפני ההתקנה רואים את השם, המפתח וההרשאות.</p></li>
+      <li><h3><span class="feature-icon"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 6H5l3.5-3v10L5 10H2.5z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5"/><path d="M12.8 3.8a6 6 0 0 1 0 8.4"/></svg></span>קול, וידאו ודפי אינטרנט</h3><p>קול דרך Windows עם מקום משלו במערבל, וידאו עם המפענחים של Windows, ודפי אינטרנט דרך Microsoft Edge WebView2.</p></li>
+      <li><h3><span class="feature-icon"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 14.5S3.5 10.3 3.5 7a4.5 4.5 0 0 1 9 0c0 3.3-4.5 7.5-4.5 7.5z"/><circle cx="8" cy="7" r="1.5"/></svg></span>רק באישור שלכם</h3><p>מיקרופון, מצלמה, מיקום ו-Bluetooth: בפעם הראשונה שאפליקציה מבקשת, Andruna שואלת אתכם.</p></li>
+      <li><h3><span class="feature-icon"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="4" y="4" width="8" height="8" rx="1"/><path d="M6 1.5V4M10 1.5V4M6 12v2.5M10 12v2.5M1.5 6H4M1.5 10H4M12 6h2.5M12 10h2.5"/></svg></span>קוד מקומי</h3><p>במחשבי x64, קוד שנכתב רק ל-ARM של 64 סיביות רץ דרך תרגום; במחשבי ARM64 הוא רץ ישירות.</p></li>
+      <li><h3><span class="feature-icon"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 1.5l5.5 2v4c0 3.5-2.4 5.9-5.5 7-3.1-1.1-5.5-3.5-5.5-7v-4z"/><path d="M5.5 8l2 2 3-3.5"/></svg></span>פרטיות ובידוד</h3><p>כל אפליקציה ב-AppContainer משלה. אין טלמטריה, ו-Andruna לא מתחברת לאינטרנט בעצמה.</p></li>
+      <li><h3><span class="feature-icon"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2v8"/><path d="M4.5 6.5 8 10l3.5-3.5"/><path d="M2.5 13.5h11"/></svg></span>תוכנית התקנה אחת</h3><p>אותו קובץ ל-x64 ול-ARM64, בלי הרשאות מנהל. ההסרה שואלת אם לשמור את האפליקציות והנתונים.</p></li>
+      <li><h3><span class="feature-icon"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 3h11v7.5H7l-3 2.5v-2.5H2.5z"/></svg></span>בעברית ובאנגלית</h3><p>האפליקציה Andruna מדברת עברית (מימין לשמאל) ואנגלית, במצב בהיר ובמצב כהה.</p></li>
+    </ul>
+
+    <section class="box" aria-labelledby="status-title">
+      <div class="box-header"><h2 class="box-title" id="status-title"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.5 4h9M5.5 8h9M5.5 12h9"/><path d="M2 4h.5M2 8h.5M2 12h.5"/></svg>מה עובד ומה עוד לא</h2></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">תחום</th><th scope="col">מצב</th><th scope="col">פרטים</th></tr></thead>
+          <tbody>
+          <tr><th scope="row">חלונות של אפליקציות</th><td class="state"><span class="label label-success">עובד</span></td><td>שינוי גודל, הצמדה, הגדלה, חלונות דו-שיח ותפריטים.</td></tr>
+          <tr><th scope="row">התקנת אפליקציות</th><td class="state"><span class="label label-success">עובד</span></td><td><code>.apk</code>, <code>.apks</code>, <code>.xapk</code>, <code>.apkm</code> עם בדיקת חתימה.</td></tr>
+          <tr><th scope="row">קול, וידאו ופקדי מדיה</th><td class="state"><span class="label label-success">עובד</span></td><td>דרך Windows, עם המפענחים שמותקנים בו.</td></tr>
+          <tr><th scope="row">דפי אינטרנט באפליקציות</th><td class="state"><span class="label label-success">עובד</span></td><td>דרך Microsoft Edge WebView2.</td></tr>
+          <tr><th scope="row">מיקרופון ומיקום</th><td class="state"><span class="label label-success">עובד</span></td><td>אחרי שאישרתם. בלי "לאפשר כל הזמן".</td></tr>
+          <tr><th scope="row">מצלמה</th><td class="state"><span class="label label-attention">חלקי</span></td><td>רק בממשק המצלמה הישן; Camera2 עוד לא.</td></tr>
+          <tr><th scope="row">Bluetooth</th><td class="state"><span class="label label-attention">חלקי</span></td><td>מכשירים מותאמים ו-Bluetooth Low Energy; חיבורים קלאסיים עוד לא.</td></tr>
+          <tr><th scope="row">קוד מקומי</th><td class="state"><span class="label label-success">עובד</span></td><td>x64, ו-ARM של 64 סיביות דרך תרגום במחשבי x64.</td></tr>
+          <tr><th scope="row">שירותי Google</th><td class="state"><span class="label">עוד לא</span></td><td>אפליקציות שצריכות Google Play services לא יעבדו.</td></tr>
+          <tr><th scope="row">חיישנים</th><td class="state"><span class="label">עוד לא</span></td><td>אפליקציות רואות מכשיר בלי חיישנים.</td></tr>
+          <tr><th scope="row">עדכונים אוטומטיים</th><td class="state"><span class="label">עוד לא</span></td><td>מתקינים גרסה חדשה מעל הקיימת; האפליקציות והנתונים נשמרים.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+    <p class="muted small">בבדיקות שלנו, כל 49 אפליקציות הקוד הפתוח מ-F-Droid בלי קוד מקומי שניסינו, וכל 11 האפליקציות עם קוד מקומי, נפתחות וממשיכות לרוץ. הרשימה המלאה: <a href="https://github.com/abaye123/andruna/blob/main/docs/user/he/status.md">מה עובד ומה עוד לא</a>.</p>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="container">
+    <p>Andruna היא תוכנה חופשית ברישיון <span class="ltr">AGPL-3.0-only</span>, עם הרשאה נוספת עבור Windows App SDK. Android הוא סימן מסחרי של Google LLC. ל-Andruna אין קשר ל-Google או ל-Microsoft. באתר הזה אין עוגיות, אין סטטיסטיקות ואין מעקב.</p>
+    <p class="footer-links"><a href="https://github.com/abaye123/andruna/blob/main/LICENSING.md">LICENSING.md</a> <a href="https://github.com/abaye123/andruna">קוד המקור</a> <a href="https://github.com/abaye123/andruna/releases">גרסאות</a></p>
+  </div>
+</footer>
+</body>
+</html>
