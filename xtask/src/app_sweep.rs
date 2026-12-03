@@ -1507,6 +1507,21 @@ pub fn required_steps(stage: Stage) -> Vec<&'static str> {
     v
 }
 
+/// The `lParam` of a posted `WM_KEYDOWN` or `WM_KEYUP` for `scan` (set 1,
+/// `0xE0xx` for an extended key): a repeat count of 1, the scan code's low
+/// byte in bits 16-23, bit 24 for an extended key, and bits 30 and 31 for
+/// a release, as Windows reports keys.
+pub fn key_lparam(scan: u16, down: bool) -> isize {
+    let mut l = 1isize | (((scan & 0xFF) as isize) << 16);
+    if scan & 0xFF00 == 0xE000 {
+        l |= 1 << 24;
+    }
+    if !down {
+        l |= (1 << 30) | (1 << 31);
+    }
+    l
+}
+
 /// Compares what sysd read from the APK with apps.toml.
 pub fn differences(app: &App, i: &Inspected, package: &str) -> Vec<String> {
     let mut d = vec![];
@@ -2636,13 +2651,7 @@ mod imp {
         const WM_KEYDOWN: u32 = 0x100;
         const WM_KEYUP: u32 = 0x101;
         let h = task_window(sysd_pid).ok_or("no task window")?;
-        let lp = |scan: u16, down: bool| {
-            let mut l = 1isize | ((scan as isize) << 16);
-            if !down {
-                l |= (1 << 30) | (1 << 31);
-            }
-            LPARAM(l)
-        };
+        let lp = |scan: u16, down: bool| LPARAM(super::key_lparam(scan, down));
         let post = |msg, vk: u16, l| {
             // SAFETY: posting plain values to a window of this user.
             unsafe { PostMessageW(Some(h), msg, WPARAM(vk as usize), l) }.map_err(|e| e.to_string())
@@ -3288,6 +3297,16 @@ mod imp {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn key_lparam_marks_extended_keys_and_releases() {
+        // Backspace: scan 0x0E, not extended.
+        assert_eq!(key_lparam(0x0E, true), 0x000E_0001);
+        assert_eq!(key_lparam(0x0E, false) as u32, 0xC00E_0001);
+        // End: E0 4F, the low byte with bit 24.
+        assert_eq!(key_lparam(0xE04F, true), 0x014F_0001);
+        assert_eq!(key_lparam(0xE04F, false) as u32, 0xC14F_0001);
+    }
 
     fn manifest() -> Manifest {
         Manifest::load(&crate::util::repo_root().join(APPS_FILE)).unwrap()
