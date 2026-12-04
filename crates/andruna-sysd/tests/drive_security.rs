@@ -138,7 +138,8 @@ fn only_the_user_and_no_app_container() {
     fs::create_dir_all(&root).unwrap();
     let name = format!("org.andruna.test.drive.p{}", std::process::id());
     let salt = Salt::generate().unwrap();
-    let sb = appcontainer::install(&Layout::new(root.clone()), &name, &salt).unwrap();
+    let layout = Layout::new(root.clone());
+    let sb = appcontainer::install(&layout, &name, &salt).unwrap();
     let cmd = PathBuf::from(std::env::var("SystemRoot").unwrap())
         .join("System32")
         .join("cmd.exe");
@@ -187,7 +188,7 @@ fn only_the_user_and_no_app_container() {
             "a contained process opened the driver: {out}"
         );
     }
-    let _ = appcontainer::uninstall(&name, &salt);
+    let _ = appcontainer::uninstall(&layout, &name, &salt);
 }
 
 fn process_id(p: &appcontainer::ContainedProcess) -> u32 {
