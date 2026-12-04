@@ -46,7 +46,7 @@ impl Fixture {
 
     fn make(name: &str, apps: bool, test_dialogs: bool) -> Option<Self> {
         let instance = format!("t{}-{name}", std::process::id());
-        let root = std::env::temp_dir().join(format!("andruna-sysd-{instance}"));
+        let root = andruna_sysd::appcontainer::ledger::test_data_dir(&format!("sysd-{name}"));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let endpoint = Endpoint::for_current_user(&instance).unwrap();
@@ -136,7 +136,11 @@ impl Drop for Fixture {
             s.stop();
         }
         for (p, salt) in self.salts.lock().unwrap().iter() {
-            let _ = andruna_sysd::appcontainer::uninstall(p, salt);
+            let _ = andruna_sysd::appcontainer::uninstall(
+                &andruna_sysd::Layout::new(self.root.clone()),
+                p,
+                salt,
+            );
         }
         let _ = fs::remove_dir_all(&self.root);
     }

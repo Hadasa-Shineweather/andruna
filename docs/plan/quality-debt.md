@@ -795,3 +795,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   it), since no low memory killer level exists. Proper: a threshold from
   Windows' memory resource notifications (low-memory state) through
   sysd. (p6-waze-next)
+- **Test directories outside the profile ledger's sweep** - tests that make
+  AppContainer profiles take their data directory from
+  `appcontainer::ledger::test_data_dir` (`%TEMP%\andruna-t\<pid>-<start>`,
+  swept by the next test process when its owner no longer runs). Tests
+  without profiles still use their own `%TEMP%` names (for example
+  `andruna-pkg-db-<pid>`, `andruna-docs-*`) and leak them when killed; spike
+  S7's fixed profile `andruna.s7.test` is not in a ledger and is only
+  removed by `cargo xtask clean-profiles --apply` or `s7 cleanup`. The
+  proper fix: one shared test-directory helper (a small dev-only crate)
+  used by every crate's tests. (p6-profile-ledger, ADR 0162)
