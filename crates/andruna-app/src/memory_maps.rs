@@ -8,8 +8,9 @@
 //! without the variable.
 //!
 //! Lines without a name that lie in an ELF object the linker loaded get
-//! the object's path, prefixed with `[elf]`: the linker fills segments into
-//! anonymous memory, so lx alone does not know their file.
+//! the object's path, prefixed with `[elf]`: segments the linker copied
+//! into anonymous memory (objects not opened through lx, and `.bss`), whose
+//! file lx does not know.
 
 use std::path::PathBuf;
 use std::time::Duration;

@@ -606,7 +606,7 @@ mod tests {
 
     /// Linked for 64 KiB pages: every segment's address agrees with its
     /// file offset modulo 64 KiB.
-    fn object_64k() -> String {
+    fn object_64k(name: &str) -> String {
         let mut dynamic = Phdr {
             p_type: PT_DYNAMIC,
             p_vaddr: 0x28000,
@@ -620,12 +620,12 @@ mod tests {
             load(0x28000, 0x8000, 0x800, 0x3000, PF_R | PF_W),
             dynamic,
         ];
-        object("o64", &ph, 0x8800)
+        object(name, &ph, 0x8800)
     }
 
     #[test]
     fn segments_of_a_64k_object_are_views() {
-        let path = object_64k();
+        let path = object_64k("o64-views");
         let (mut img, h) = map_lx(&path);
         let b = img.bias;
         assert!(img.file_mapped);
@@ -741,12 +741,26 @@ mod tests {
         img.unmap();
     }
 
+    #[test]
+    fn a_windows_path_under_a_mount_is_opened_through_lx() {
+        let path = object_64k("o64-path");
+        let win = lx_dir().join("o64-path");
+        assert_eq!(
+            crate::guestfs::guest_path_of(&win).as_deref(),
+            Some(path.as_str())
+        );
+        assert_eq!(
+            crate::guestfs::guest_path_of(std::path::Path::new(r"C:\no-mount-here\x.so")),
+            None
+        );
+    }
+
     /// Two processes load the same object: its code pages are the same
     /// shareable pages, and a write in one (after `mprotect`) is seen
     /// neither by the other nor in the file.
     #[test]
     fn a_library_in_two_processes() {
-        let path = object_64k();
+        let path = object_64k("o64-two");
         let (mut img, _) = map_lx(&path);
         let a = img.bias + 0x15000;
         assert_eq!(at(a), 0x15);

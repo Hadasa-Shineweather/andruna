@@ -15,6 +15,44 @@ pub fn exists(path: &str) -> bool {
     andruna_lx::fs::fstatat(AT_FDCWD, path.as_bytes(), 0).is_ok()
 }
 
+/// The guest path of the Windows file `path`: the path through the mount
+/// whose Windows directory holds it, when that guest path leads back to
+/// `path` (no longer mount hides it). `None` otherwise.
+///
+/// Objects found on Windows search paths are opened by this path, so that
+/// lx maps their segments from the file (shared views, named in
+/// `/proc/self/maps`) instead of copying them.
+pub fn guest_path_of(path: &std::path::Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    let abs = std::path::absolute(path).ok()?;
+    let s = abs.to_string_lossy().replace('/', "\\");
+    let verbatim = if s.starts_with(r"\\?\") {
+        s
+    } else if let Some(unc) = s.strip_prefix(r"\\") {
+        format!(r"\\?\UNC\{unc}")
+    } else {
+        format!(r"\\?\{s}")
+    };
+    let w: Vec<u16> = std::ffi::OsStr::new(&verbatim).encode_wide().collect();
+    let mounts = andruna_lx::fs::mount::MOUNTS.read().ok()?;
+    let linux = mounts.unresolve(&w)?;
+    let lp = andruna_lx::fs::path::normalize(b"/", &linux).ok()?;
+    let back = mounts.resolve(&lp).ok()?;
+    let back = back.strip_suffix(&[0]).unwrap_or(&back);
+    let fold = |c: u16| {
+        if (u16::from(b'A')..=u16::from(b'Z')).contains(&c) {
+            c + 32
+        } else {
+            c
+        }
+    };
+    let same = back.len() == w.len() && back.iter().zip(&w).all(|(a, b)| fold(*a) == fold(*b));
+    if !same {
+        return None;
+    }
+    String::from_utf8(linux).ok()
+}
+
 /// A file opened through lx; segments can be file-mapped by lx when it
 /// supports it, otherwise they are read with `pread`.
 pub struct GuestFile {
