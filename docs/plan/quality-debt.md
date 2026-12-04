@@ -746,6 +746,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (crates/andruna-sysd/src/appcontainer/mod.rs `prepare_for_start`,
   p4-data-dir-repair)
 
+- **Report worker rate limits and tests** - the worker counts reports per
+  hour in the Cache API of each Cloudflare data center (best effort: a
+  burst spread over data centers, or an entry the cache drops early, gets
+  through), and only its pure functions are unit tested; the request
+  handler (key check, GitHub calls, deduplication lookup) was not run
+  against a Workers runtime. Proper: a Durable Object or KV counter, and
+  handler tests in a local Workers runtime with a fake GitHub.
+  (services/report-worker, p4-report-send, ADR 0161)
+
 ## Tests and CI
 
 - **arm64 translation test objects** - `crates/andruna-linker/tests/xlate`
