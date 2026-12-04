@@ -38,6 +38,7 @@ pub mod cacerts;
 pub mod events;
 pub mod features;
 pub mod framework;
+pub mod hello;
 pub mod host;
 pub mod input;
 pub mod keystore;

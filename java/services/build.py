@@ -98,6 +98,7 @@ INTERFACES = [
     "com.android.internal.telephony.ITelephonyRegistry",
     # The WebView provider (ADR 0144).
     "android.webkit.IWebViewUpdateService",
+    "android.hardware.biometrics.IAuthService",
 ]
 # The phase 1 outputs (d8 and the boot jars); ANDRUNA_S1_OUT points to
 # another checkout's out/s1.
@@ -172,6 +173,9 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                ["org/andruna/server/AlarmQueue.java", "org/andruna/server/ExactAlarms.java"],
                None),
               ("org.andruna.server.NativeAbiTest", ["org/andruna/server/NativeAbi.java"], None),
+              ("org.andruna.server.BiometricRulesTest",
+               ["org/andruna/server/BiometricRules.java", "org/andruna/server/BrokerCodec.java"],
+               os.environ.get("ANDRUNA_HELLO_STATE")),
               ("org.andruna.server.SharedLibrariesTest", ["org/andruna/server/SharedLibraries.java"],
                None),
               # Its files go to a directory of the host test output.

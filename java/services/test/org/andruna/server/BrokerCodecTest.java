@@ -81,6 +81,25 @@ public final class BrokerCodecTest {
                 check(m.kind == BrokerCodec.URI_HANDLER && m.name.equals("Google Chrome"),
                         name + ": fields");
             }
+            if (name.equals("call.hello_verify")) {
+                check(m.kind == BrokerCodec.HELLO_VERIFY && m.request == 7
+                        && m.name.endsWith(" Notes") && m.challenge == 0x8877665544332211L
+                        && m.caller.packageName.equals("com.example.notes"), name + ": fields");
+            }
+            if (name.equals("call.hello_cancel")) {
+                check(m.kind == BrokerCodec.HELLO_CANCEL && m.request == 7, name + ": fields");
+            }
+            if (name.equals("reply.hello_state")) {
+                check(m.kind == BrokerCodec.HELLO_STATE
+                        && m.availability == BrokerCodec.HELLO_AVAILABLE
+                        && m.sensors == (BrokerCodec.HELLO_FINGERPRINT | BrokerCodec.HELLO_FACE)
+                        && m.enrolled == BrokerCodec.HELLO_FACE
+                        && m.secureUserId == 0x1122334455667788L, name + ": fields");
+            }
+            if (name.equals("reply.hello_result")) {
+                check(m.kind == BrokerCodec.HELLO_RESULT
+                        && m.outcome == BrokerCodec.HELLO_RETRIES_EXHAUSTED, name + ": fields");
+            }
             if (name.equals("reply.error")) {
                 check(m.errorCode == BrokerCodec.E_DENIED, name + ": fields");
             }

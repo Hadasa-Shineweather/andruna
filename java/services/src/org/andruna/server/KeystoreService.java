@@ -17,6 +17,7 @@ import android.system.keystore2.KeyDescriptor;
 import android.system.keystore2.KeyEntryResponse;
 import android.system.keystore2.KeyMetadata;
 import android.system.keystore2.KeyParameters;
+import android.system.keystore2.OperationChallenge;
 import android.system.keystore2.ResponseCode;
 import android.util.Slog;
 
@@ -410,6 +411,14 @@ public final class KeystoreService extends UnsupportedIKeystoreService {
             KeystoreWire.Response resp = expect(ask(r), KeystoreWire.STARTED);
             CreateOperationResponse out = new CreateOperationResponse();
             out.iOperation = new Operation(resp.op);
+            if (resp.challenge != null) {
+                // A key that needs the user's authentication for this use:
+                // BiometricPrompt verifies the user for this challenge
+                // (ADR 0169).
+                OperationChallenge c = new OperationChallenge();
+                c.challenge = resp.challenge;
+                out.operationChallenge = c;
+            }
             if (!resp.params.isEmpty()) {
                 KeyParameters ps = new KeyParameters();
                 ps.keyParameter = new KeyParameter[resp.params.size()];

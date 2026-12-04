@@ -1020,6 +1020,20 @@ impl Supervisor {
             Broker::new(self.clipboard().clone(), self.documents.clone())
                 .with_keystore(self.keystore.clone())
                 .with_uri_handoff(self.uri_handoff.clone())
+                .with_hello({
+                    // Windows Hello's dialog is owned by the app's task
+                    // window (ADR 0169).
+                    let windows = self.windows.clone();
+                    crate::hello::HelloService::new(
+                        Box::new(crate::hello::WindowsVerifier),
+                        self.keystore.clone(),
+                        Box::new(move |package| {
+                            windows
+                                .window_of(package)
+                                .and_then(|w| windows.native_window(w))
+                        }),
+                    )
+                })
                 .with_shared_storage({
                     let layout = self.layout.clone();
                     Box::new(move |package| {

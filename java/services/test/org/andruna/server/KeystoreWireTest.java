@@ -55,6 +55,12 @@ public final class KeystoreWireTest {
                 if (name.equals("resp.aliases")) {
                     check(r.aliases.get(1).equals("מפתח"), name + " UTF-8 alias");
                 }
+                if (name.equals("resp.started")) {
+                    check(r.op == 11 && r.challenge == null, name + " no challenge");
+                }
+                if (name.equals("resp.started_challenge")) {
+                    check(r.op == 12 && r.challenge == 0x0102030405060708L, name + " challenge");
+                }
                 if (name.equals("resp.error")) {
                     check(r.code == -38, name + " code");
                 }

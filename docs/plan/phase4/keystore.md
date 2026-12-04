@@ -108,4 +108,5 @@ in sysd (`pkg::uninstall` clears the namespace).
   garbage collector runs, not as soon as the process dies.
 - ECDH (`AGREE_KEY`), wrapped-key import, grants, 3DES, P-224 and
   Curve25519.
-- User authentication bound keys (Windows Hello, phase 6).
+- Keys bound to the user's authentication: done with Windows Hello
+  (ADR 0169), except keys only a strong biometric may unlock.

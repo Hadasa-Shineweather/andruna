@@ -87,6 +87,9 @@ mod kind {
     pub const LOCATION: u16 = 0x0350;
     pub const BLUETOOTH: u16 = 0x0340;
     pub const URI_HANDOFF: u16 = 0x0360;
+    pub const HELLO_STATUS: u16 = 0x0370;
+    pub const HELLO_VERIFY: u16 = 0x0371;
+    pub const HELLO_CANCEL: u16 = 0x0372;
 
     pub const DONE: u16 = 0x0381;
     pub const CLIP: u16 = 0x0382;
@@ -99,6 +102,8 @@ mod kind {
     pub const LOCATION_REPLY: u16 = 0x038B;
     pub const BLUETOOTH_REPLY: u16 = 0x038A;
     pub const URI_HANDLER: u16 = 0x038C;
+    pub const HELLO_STATE: u16 = 0x038D;
+    pub const HELLO_RESULT: u16 = 0x038E;
     pub const ERROR: u16 = 0x03FF;
 
     pub const CLIP_CHANGED: u16 = 0x03C0;
@@ -279,6 +284,61 @@ pub struct LocationAnswer {
     pub fix: Option<Fix>,
 }
 
+/// Windows Hello for the apps (ADR 0169): what sysd saw of Windows'
+/// user consent verifier, and how a verification ended.
+pub mod hello {
+    /// `UserConsentVerifierAvailability`: Windows Hello can verify the
+    /// user (a PIN, a password or a biometric is set up).
+    pub const AVAILABLE: u8 = 0;
+    /// No Windows Hello verifier on this PC.
+    pub const DEVICE_NOT_PRESENT: u8 = 1;
+    /// Windows Hello is not set up for the user.
+    pub const NOT_CONFIGURED: u8 = 2;
+    /// A policy turned Windows Hello off.
+    pub const DISABLED_BY_POLICY: u8 = 3;
+    /// The verifier is busy with another operation.
+    pub const DEVICE_BUSY: u8 = 4;
+    /// Windows did not answer (the call failed or timed out).
+    pub const UNKNOWN: u8 = 5;
+
+    /// Biometric factors, as bits of [`super::HelloState`]'s `sensors`
+    /// and `enrolled`.
+    pub const FINGERPRINT: u8 = 1;
+    pub const FACE: u8 = 2;
+    pub const IRIS: u8 = 4;
+
+    /// How a [`super::Call::HelloVerify`] ended: the user was verified.
+    pub const VERIFIED: u8 = 0;
+    // 1 to 4: the availability codes above, which Windows can also
+    // answer a verification with.
+    /// Too many failed attempts: Windows locked the verifier out.
+    pub const RETRIES_EXHAUSTED: u8 = 5;
+    /// The user closed the dialog, or the request was canceled.
+    pub const CANCELED: u8 = 6;
+    /// The caller has no task window to own the dialog.
+    pub const NO_WINDOW: u8 = 7;
+    /// Another verification is showing.
+    pub const BUSY: u8 = 8;
+    /// The verification could not be started or did not finish.
+    pub const FAILED: u8 = 9;
+}
+
+/// Windows Hello as sysd sees it (ADR 0169), the answer to a
+/// [`Call::HelloStatus`].
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct HelloState {
+    /// [`hello::AVAILABLE`] and the other availability codes.
+    pub availability: u8,
+    /// Biometric sensors Windows has ([`hello::FINGERPRINT`] and so on).
+    pub sensors: u8,
+    /// Biometric factors the user enrolled in Windows Hello.
+    pub enrolled: u8,
+    /// The user's secure id (the gatekeeper's root SID keys requiring
+    /// user authentication are bound to); 0 when Windows Hello cannot
+    /// verify the user.
+    pub secure_user_id: u64,
+}
+
 /// The Storage Access Framework intent a picker serves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PickAction {
@@ -410,6 +470,26 @@ pub enum Call {
         uri: String,
         open: bool,
     },
+    /// Whether Windows Hello can verify the user (ADR 0169): answered
+    /// with [`Reply::HelloState`].
+    HelloStatus { caller: Caller },
+    /// Shows Windows Hello's dialog over the caller's task window with
+    /// `message` and waits for the user (ADR 0169). On success sysd
+    /// records the verification in the keystore: keys bound to the user's
+    /// authentication with a timeout become usable, and with `challenge`
+    /// (not 0) the caller's operation that has this challenge. Answered
+    /// with [`Reply::HelloResult`]; `request` names it for
+    /// [`Call::HelloCancel`].
+    HelloVerify {
+        caller: Caller,
+        request: u32,
+        message: String,
+        challenge: u64,
+    },
+    /// Cancels the caller's verification `request`: its dialog closes and
+    /// it ends with [`hello::CANCELED`], recording nothing. [`Reply::Done`]
+    /// (also when it already ended).
+    HelloCancel { caller: Caller, request: u32 },
 }
 
 /// Error codes of [`Reply::Error`], with the exception the system server
@@ -486,6 +566,12 @@ pub enum Reply {
     /// name (`Google Chrome`, `Outlook`), empty when Windows has none.
     UriHandler {
         app_name: String,
+    },
+    HelloState(HelloState),
+    /// How a [`Call::HelloVerify`] ended ([`hello::VERIFIED`] and the
+    /// other outcome codes).
+    HelloResult {
+        outcome: u8,
     },
     Error {
         code: ErrorCode,
@@ -937,6 +1023,27 @@ impl Message {
                     w.bool(*open);
                     kind::URI_HANDOFF
                 }
+                Call::HelloStatus { caller } => {
+                    w.caller(caller);
+                    kind::HELLO_STATUS
+                }
+                Call::HelloVerify {
+                    caller,
+                    request,
+                    message,
+                    challenge,
+                } => {
+                    w.caller(caller);
+                    w.u32(*request);
+                    w.str(message);
+                    w.u64(*challenge);
+                    kind::HELLO_VERIFY
+                }
+                Call::HelloCancel { caller, request } => {
+                    w.caller(caller);
+                    w.u32(*request);
+                    kind::HELLO_CANCEL
+                }
             },
             Message::Reply(r) => match r {
                 Reply::Done => kind::DONE,
@@ -1008,6 +1115,17 @@ impl Message {
                 Reply::UriHandler { app_name } => {
                     w.str(app_name);
                     kind::URI_HANDLER
+                }
+                Reply::HelloState(h) => {
+                    w.u8(h.availability);
+                    w.u8(h.sensors);
+                    w.u8(h.enrolled);
+                    w.u64(h.secure_user_id);
+                    kind::HELLO_STATE
+                }
+                Reply::HelloResult { outcome } => {
+                    w.u8(*outcome);
+                    kind::HELLO_RESULT
                 }
                 Reply::Error { code, message } => {
                     w.u16(code.to_u16());
@@ -1152,6 +1270,26 @@ impl Message {
                 open: r.bool()?,
             }),
             kind::URI_HANDLER => Message::Reply(Reply::UriHandler { app_name: r.str()? }),
+            kind::HELLO_STATUS => Message::Call(Call::HelloStatus {
+                caller: r.caller()?,
+            }),
+            kind::HELLO_VERIFY => Message::Call(Call::HelloVerify {
+                caller: r.caller()?,
+                request: r.u32()?,
+                message: r.str()?,
+                challenge: r.u64()?,
+            }),
+            kind::HELLO_CANCEL => Message::Call(Call::HelloCancel {
+                caller: r.caller()?,
+                request: r.u32()?,
+            }),
+            kind::HELLO_STATE => Message::Reply(Reply::HelloState(HelloState {
+                availability: r.u8()?,
+                sensors: r.u8()?,
+                enrolled: r.u8()?,
+                secure_user_id: r.u64()?,
+            })),
+            kind::HELLO_RESULT => Message::Reply(Reply::HelloResult { outcome: r.u8()? }),
             kind::BLUETOOTH_EVENT => Message::Notice(Notice::Bluetooth(r.bytes()?)),
             kind::LOCATION_CHANGED => {
                 Message::Notice(Notice::LocationChanged { package: r.str()? })
@@ -1417,6 +1555,26 @@ mod tests {
             }),
             Message::Reply(Reply::UriHandler {
                 app_name: "Outlook".into(),
+            }),
+            Message::Call(Call::HelloStatus { caller: c.clone() }),
+            Message::Call(Call::HelloVerify {
+                caller: c.clone(),
+                request: 3,
+                message: "Sign in".into(),
+                challenge: 0x0123_4567_89ab_cdef,
+            }),
+            Message::Call(Call::HelloCancel {
+                caller: c.clone(),
+                request: 3,
+            }),
+            Message::Reply(Reply::HelloState(HelloState {
+                availability: hello::AVAILABLE,
+                sensors: hello::FACE,
+                enrolled: hello::FACE,
+                secure_user_id: u64::MAX,
+            })),
+            Message::Reply(Reply::HelloResult {
+                outcome: hello::CANCELED,
             }),
             Message::Reply(Reply::Done),
             Message::Reply(Reply::Clip(Some(clip()))),
