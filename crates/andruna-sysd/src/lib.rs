@@ -57,6 +57,7 @@ pub mod runtime;
 pub mod server;
 pub mod supervisor;
 mod sys;
+pub mod uri;
 pub mod wifi;
 pub mod wm;
 
@@ -137,6 +138,17 @@ pub enum Mode {
     /// providers (the uninstaller's step when the user removes Andruna's
     /// data; [`andruna_keystore::backend::remove_all_keys`]).
     RemoveKeystoreKeys,
+    /// Deletes every AppContainer profile of the data directory (the
+    /// uninstaller's step when the user removes Andruna's data;
+    /// [`appcontainer::ledger::remove_all`], ADR 0162).
+    RemoveProfiles {
+        root: Option<PathBuf>,
+    },
+    /// Runs the profile ledger's reconcile now
+    /// ([`appcontainer::ledger::reconcile`], ADR 0162).
+    ReconcileProfiles {
+        root: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug)]
@@ -155,7 +167,7 @@ pub struct ServerConfig {
     /// `--test-dialogs`: clients may queue system dialogs with
     /// `RequestDialog` (tests and measurements; never in the product).
     pub test_dialogs: bool,
-    /// `--drive`: the background driver's pipe (ADR 0162), for
+    /// `--drive`: the background driver's pipe (ADR 0163), for
     /// development tools and tests; also `ANDRUNA_DRIVE=1`. Off by
     /// default.
     pub drive: bool,
@@ -166,7 +178,9 @@ usage: andruna-sysd [--instance <name>] [--root <dir>] [--idle-timeout-ms <n>] [
                     [--app-exe <andruna-app.exe>] [--art-root <dir>] [--test-dialogs] [--drive]
        andruna-sysd --host <package> [--activity <name>] [--root <dir>]
        andruna-sysd --prepare-runtime [--root <dir>]
-       andruna-sysd --remove-keystore-keys";
+       andruna-sysd --remove-keystore-keys
+       andruna-sysd --remove-profiles [--root <dir>]
+       andruna-sysd --reconcile-profiles [--root <dir>]";
 
 /// Parses the command line (without the program name).
 pub fn parse_args(args: &[String]) -> Result<Mode, String> {
@@ -179,6 +193,7 @@ pub fn parse_args(args: &[String]) -> Result<Mode, String> {
     let mut app_exe = None;
     let mut art_root = None;
     let mut prepare_runtime = false;
+    let mut profiles: Option<&str> = None;
     let mut test_dialogs = false;
     let mut drive = false;
     let mut it = args.iter();
@@ -227,6 +242,7 @@ pub fn parse_args(args: &[String]) -> Result<Mode, String> {
                 activity = Some(a);
             }
             "--prepare-runtime" => prepare_runtime = true,
+            "--remove-profiles" | "--reconcile-profiles" => profiles = Some(a.as_str()),
             "--remove-keystore-keys" => {
                 if args.len() != 1 {
                     return Err("--remove-keystore-keys takes no other argument".into());
@@ -237,6 +253,16 @@ pub fn parse_args(args: &[String]) -> Result<Mode, String> {
             "--drive" => drive = true,
             other => return Err(format!("unexpected argument `{other}`")),
         }
+    }
+    if let Some(p) = profiles {
+        if host.is_some() || prepare_runtime {
+            return Err(format!("{p} takes only --root"));
+        }
+        return Ok(if p == "--remove-profiles" {
+            Mode::RemoveProfiles { root }
+        } else {
+            Mode::ReconcileProfiles { root }
+        });
     }
     if prepare_runtime {
         if host.is_some() {
@@ -291,6 +317,8 @@ pub fn main_with_args(args: &[String]) -> i32 {
         },
         Ok(Mode::PrepareRuntime { root }) => prepare_runtime(root),
         Ok(Mode::RemoveKeystoreKeys) => remove_keystore_keys(),
+        Ok(Mode::RemoveProfiles { root }) => profiles_command(root, true),
+        Ok(Mode::ReconcileProfiles { root }) => profiles_command(root, false),
         Ok(Mode::Server(cfg)) => run_server(cfg),
     }
 }
@@ -329,6 +357,61 @@ fn remove_keystore_keys() -> i32 {
             let _ = writeln!(out, "keystore keys not removed: {e}");
             EXIT_STARTUP_FAILED
         }
+    }
+}
+
+/// `--remove-profiles`: run by the uninstaller when the user removes
+/// Andruna's data, after it stopped sysd and before it removes the data
+/// folder: deletes every AppContainer profile of the data directory (its
+/// ledger's, and those of its installed packages). `--reconcile-profiles`:
+/// the reconcile sysd runs at start (ADR 0162). Both write what they did
+/// to stdout; a profile that cannot be deleted is a failure.
+fn profiles_command(root: Option<PathBuf>, remove: bool) -> i32 {
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    let layout = match layout(root) {
+        Ok(l) => l,
+        Err(_) => return EXIT_STARTUP_FAILED,
+    };
+    let user = match appcontainer::ledger::Ledger::user() {
+        Ok(u) => u,
+        Err(e) => {
+            let _ = writeln!(out, "profile ledger unavailable: {e}");
+            return EXIT_STARTUP_FAILED;
+        }
+    };
+    let r = if remove {
+        appcontainer::ledger::remove_all(
+            &layout.root,
+            &user,
+            &mut appcontainer::ledger::delete_profile,
+        )
+    } else {
+        let local = appcontainer::ledger::Ledger::local(&layout.root);
+        appcontainer::ledger::reconcile(
+            &user,
+            Some((&layout.root, &local)),
+            appcontainer::ledger::GRACE,
+            &|_| true,
+            &mut appcontainer::ledger::delete_profile,
+        )
+    };
+    let _ = writeln!(
+        out,
+        "AppContainer profiles of {}: {} deleted, {} kept, {} failed ({:.0} ms)",
+        layout.root.display(),
+        r.deleted.len(),
+        r.kept,
+        r.failed.len(),
+        r.ms
+    );
+    for (e, err) in &r.failed {
+        let _ = writeln!(out, "not deleted: {} ({}): {err}", e.profile, e.package);
+    }
+    if r.failed.is_empty() {
+        EXIT_OK
+    } else {
+        EXIT_STARTUP_FAILED
     }
 }
 
@@ -646,6 +729,14 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         activity.clone(),
     )?);
     runtime::prepare_in_background(&layout, &store);
+    // Profiles that lost their package or their data directory (ADR 0162),
+    // off the start path.
+    {
+        let root = layout.root.clone();
+        let _ = std::thread::Builder::new()
+            .name("profile-ledger".into())
+            .spawn(move || appcontainer::ledger::reconcile_at_start(&root));
+    }
     // App secrets (ADR 0091). A development or test root opens its keystore
     // at the first keystore call, so that runs without one make no wrapping
     // key. App data is never encrypted (ADR 0092).
@@ -675,7 +766,7 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
             )
         },
     ));
-    // The background driver (ADR 0162): only when asked for.
+    // The background driver (ADR 0163): only when asked for.
     let _drive = if drive::enabled(cfg.drive) {
         match drive::DriveServer::start(&endpoint, drive::DriveTarget::of(&supervisor)) {
             Ok(s) => {

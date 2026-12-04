@@ -209,7 +209,7 @@ enum Cmd {
     SetAppProcess(WindowId, usize),
     SetTitle(WindowId, String),
     LocationUsed(WindowId, LocationUse),
-    /// Input straight into the window's input path (ADR 0162).
+    /// Input straight into the window's input path (ADR 0163).
     Drive(WindowId, Step, Sender<io::Result<()>>),
     /// Whether the window's input is all handled (`None`: no window).
     InputIdle(WindowId, Sender<Option<bool>>),
@@ -457,7 +457,7 @@ impl Compositor {
     }
 
     /// Input for `w`'s app straight into the window's input path, as if
-    /// it came from Windows' input stack but without it (ADR 0162): no
+    /// it came from Windows' input stack but without it (ADR 0163): no
     /// foreground change, no activation, the cursor stays. See
     /// [`crate::drive`]; [`crate::drive::perform`] runs whole gestures.
     pub fn drive(&self, w: WindowId, step: Step) -> io::Result<()> {
@@ -593,7 +593,7 @@ impl Compositor {
     /// The client area as DWM composes it (DirectComposition content
     /// included), whether the window is in front, covered, on another
     /// virtual desktop or minimized (then composed off screen at its
-    /// restored size, ADR 0162). Never a grab of the screen.
+    /// restored size, ADR 0163). Never a grab of the screen.
     pub fn screenshot(&self, w: WindowId) -> io::Result<Image> {
         self.call(|r| Cmd::Screenshot(w, r))?
     }
@@ -654,7 +654,7 @@ struct Win {
     touch: PointerTracker,
     pen: PointerTracker,
     keys: KeyTracker,
-    /// Keys of the virtual keyboard a driver holds down (ADR 0162), with
+    /// Keys of the virtual keyboard a driver holds down (ADR 0163), with
     /// their down times.
     virtual_keys: Vec<(i32, i64)>,
     last_touch_frame: Option<u32>,
@@ -736,7 +736,7 @@ struct State {
     /// Display event connections of every window, started with the first.
     display_events: std::cell::OnceCell<DisplayEventServer>,
     /// The window minimized windows are composed in for screenshots
-    /// (ADR 0162), made when first needed.
+    /// (ADR 0163), made when first needed.
     capture_host: Option<(Hwnd, crate::sys::gfx::CaptureTarget)>,
 }
 
@@ -1574,7 +1574,7 @@ fn screenshot(h: Hwnd) -> io::Result<Image> {
 
 /// A minimized window's client area: its content tree is shown for a
 /// moment in the capture host (a cloaked window that is never seen) at
-/// the window's restored size, composed there and taken back (ADR 0162).
+/// the window's restored size, composed there and taken back (ADR 0163).
 fn screenshot_minimized(w: WindowId) -> io::Result<Image> {
     let (host, size) = with_state(|s| -> io::Result<(Hwnd, Size)> {
         let h = *s
@@ -1628,7 +1628,7 @@ fn screenshot_minimized(w: WindowId) -> io::Result<Image> {
     shot
 }
 
-/// Applies one driver step to a window (ADR 0162): the same trackers and
+/// Applies one driver step to a window (ADR 0163): the same trackers and
 /// delivery Windows' input goes through, with the coordinates given.
 fn drive_step(s: &State, w: &mut Win, step: Step) -> io::Result<()> {
     use crate::android::key as ak;
@@ -2804,6 +2804,12 @@ fn hit_test(m: Msg) -> isize {
     }
     if y >= caption {
         return HTCLIENT;
+    }
+    // DWM's caption buttons, which DwmDefWindowProc did not claim (it
+    // does not for a maximized window): the system's minimize, maximize
+    // and close, so clicks and Snap Layouts work.
+    if let Some(ht) = win::caption_button_at(m.hwnd, x, y) {
+        return ht;
     }
     let border = win::frame_y(dpi);
     if y < border && !win::is_maximized(m.hwnd) && win::is_resizable(m.hwnd) {

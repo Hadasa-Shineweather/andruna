@@ -947,3 +947,47 @@ pub fn open_process_for_query(pid: u32) -> io::Result<OwnedHandle> {
         Ok(OwnedHandle::from_raw_handle(h.0))
     }
 }
+
+/// The creation time (FILETIME, 100 ns since 1601) of process `pid`, or
+/// `None` when no such process runs (it never existed, or it has ended).
+pub fn process_start_time(pid: u32) -> io::Result<Option<u64>> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::GetProcessTimes;
+    let h = match open_process_for_query(pid) {
+        Ok(h) => h,
+        // No such process, or one this user cannot open (not ours).
+        Err(_) => return Ok(None),
+    };
+    // The query handle has no SYNCHRONIZE right: a process that ended
+    // reports an exit code other than STILL_ACTIVE.
+    let mut code = 0u32;
+    // SAFETY: a process handle this process owns; a valid out pointer.
+    unsafe {
+        windows::Win32::System::Threading::GetExitCodeProcess(HANDLE(h.as_raw_handle()), &mut code)
+            .map_err(to_io)?;
+    }
+    const STILL_ACTIVE: u32 = 259;
+    if code != STILL_ACTIVE {
+        return Ok(None);
+    }
+    let (mut created, mut exited, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: a process handle this process owns; four valid out pointers.
+    unsafe {
+        GetProcessTimes(
+            HANDLE(h.as_raw_handle()),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+        .map_err(to_io)?;
+    }
+    Ok(Some(
+        (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime),
+    ))
+}

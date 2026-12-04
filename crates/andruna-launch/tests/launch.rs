@@ -72,7 +72,7 @@ impl Env {
     fn new(test: &str) -> Self {
         sysd_exe();
         let instance = format!("l{}-{test}", std::process::id());
-        let root = std::env::temp_dir().join(format!("andruna-launch-{instance}"));
+        let root = andruna_sysd::appcontainer::ledger::test_data_dir(&format!("launch-{test}"));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         Self {
@@ -164,7 +164,11 @@ impl Drop for Env {
             std::thread::sleep(Duration::from_millis(20));
         }
         for (p, salt) in &self.packages {
-            let _ = andruna_sysd::appcontainer::uninstall(p, salt);
+            let _ = andruna_sysd::appcontainer::uninstall(
+                &andruna_sysd::Layout::new(self.root.clone()),
+                p,
+                salt,
+            );
         }
         let _ = fs::remove_dir_all(&self.root);
     }

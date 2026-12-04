@@ -492,7 +492,7 @@ impl andruna_pkg::hooks::InstallHooks for AppContainerHooks {
         // and so a new identity, and re-secures the kept data directory
         // for it.
         let result = crate::appcontainer::Salt::parse(&record.install_salt)
-            .and_then(|salt| crate::appcontainer::uninstall(&record.package, &salt));
+            .and_then(|salt| crate::appcontainer::uninstall(&self.layout, &record.package, &salt));
         if let Err(e) = result {
             warn!(
                 "appcontainer_delete_failed",

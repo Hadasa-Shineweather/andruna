@@ -108,7 +108,7 @@ impl PipeSecurity {
 
     /// Full access for the endpoint's user only, and explicitly none for
     /// any AppContainer or less privileged AppContainer process, even one
-    /// of the same user (the background driver's pipe, ADR 0162).
+    /// of the same user (the background driver's pipe, ADR 0163).
     pub fn current_user_no_app_containers(endpoint: &Endpoint) -> Self {
         Self {
             deny_app_packages: true,

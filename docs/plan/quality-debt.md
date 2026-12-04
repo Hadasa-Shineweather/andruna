@@ -617,6 +617,25 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Proper: per-process counts from an ETW network trace in sysd, mapped to
   app uids, and a stored history for NetworkStatsManager.
   (java/services NetworkStatsService, p6-netstats)
+- **Windows to Android URIs** (ADR 0160, part B; spec D-17) - an app's
+  custom schemes (OAuth redirects, `whatsapp:`) are not registered with
+  Windows, so a sign-in that returns through a redirect URI opens in the
+  browser and never comes back. Proper: the HKCU registration with an
+  ownership value, andruna-launch delivering `ACTION_VIEW`, the user's
+  consent at install and per-scheme switches on the app page, removal on
+  uninstall. (crates/andruna-sysd, ui/manager, crates/andruna-launch,
+  p6-view-intent-browser)
+- **Handoff details** (ADR 0160, part A) - other apps' `https` filters
+  never win, as there is no domain verification (assetlinks.json);
+  the calling activity is not paused while Windows' handler opens, so it
+  sees no onPause/onResume around a browser trip (AppAuth-style flows
+  that wait for onResume do not notice the return); a pending intent of a
+  URI (a notification's content intent) is not handed off; the denylist
+  is a fixed list. Proper: domain verification through sysd, pausing the
+  activity while its window is in the background, the handoff in
+  `startPendingActivity`, and a denylist kept with Windows' own list of
+  dangerous protocols. (java/services UriHandoff.java,
+  crates/andruna-sysd/src/uri.rs, p6-view-intent-browser)
 
 ## Performance
 
@@ -780,7 +799,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   "input handled and two screenshots 150 ms apart equal", not the app's
   message queue being idle. Proper: WebView2's own capture
   (`CapturePreview`) composited in, and an idle signal from the app's
-  looper through the system server. (p6-background-driver, ADR 0162)
+  looper through the system server. (p6-background-driver, ADR 0163)
 
 - **arm64 translation test objects** - `crates/andruna-linker/tests/xlate`
   is compiled by the test itself with llvm-mingw's clang against the farm's
@@ -803,3 +822,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   it), since no low memory killer level exists. Proper: a threshold from
   Windows' memory resource notifications (low-memory state) through
   sysd. (p6-waze-next)
+- **Test directories outside the profile ledger's sweep** - tests that make
+  AppContainer profiles take their data directory from
+  `appcontainer::ledger::test_data_dir` (`%TEMP%\andruna-t\<pid>-<start>`,
+  swept by the next test process when its owner no longer runs). Tests
+  without profiles still use their own `%TEMP%` names (for example
+  `andruna-pkg-db-<pid>`, `andruna-docs-*`) and leak them when killed; spike
+  S7's fixed profile `andruna.s7.test` is not in a ledger and is only
+  removed by `cargo xtask clean-profiles --apply` or `s7 cleanup`. The
+  proper fix: one shared test-directory helper (a small dev-only crate)
+  used by every crate's tests. (p6-profile-ledger, ADR 0162)

@@ -684,7 +684,7 @@ fn an_activity_draws_into_its_task_window() {
     // The dialog's own InputChannel (ADR 0108): keys go to the topmost
     // focusable window, the dialog. Escape falls back to BACK (Android's
     // key character map), which cancels it; its window and surface go and
-    // the activity is seen again. The background driver (ADR 0162) gives
+    // the activity is seen again. The background driver (ADR 0163) gives
     // the task window Android's focus and the key, without Windows'
     // foreground or keyboard focus on a shared desktop.
     use andruna_compositor::android::keycode;

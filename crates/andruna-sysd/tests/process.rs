@@ -18,7 +18,7 @@ struct Instance {
 impl Instance {
     fn new(test: &str) -> Self {
         let name = format!("p{}-{test}", std::process::id());
-        let root = std::env::temp_dir().join(format!("andruna-sysd-{name}"));
+        let root = andruna_sysd::appcontainer::ledger::test_data_dir(&format!("sysd-{test}"));
         let _ = fs::remove_dir_all(&root);
         Self { name, root }
     }
@@ -267,7 +267,11 @@ fn start_right_after_launch_waits_for_the_framework() {
     let _ = sysd.kill();
     let _ = sysd.wait();
     if let Some(salt) = &salt {
-        let _ = andruna_sysd::appcontainer::uninstall(&package, salt);
+        let _ = andruna_sysd::appcontainer::uninstall(
+            &andruna_sysd::Layout::new(inst.root.clone()),
+            &package,
+            salt,
+        );
     }
     eprintln!("answered after {answered:?}: {r:?}");
     assert!(
