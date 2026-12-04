@@ -1014,24 +1014,33 @@ fn window_at(x: i32, y: i32) -> isize {
     unsafe { WindowFromPoint(POINT { x, y }) }.0 as isize
 }
 
-/// Puts the task window above all other windows (or back among them),
-/// without activating it.
-fn set_topmost(task: win::Hwnd, on: bool) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
-    };
+/// Brings the task window to the foreground; whether it is there now.
+fn foreground(task: win::Hwnd) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
     // SAFETY: a window of this process; no pointers.
-    let _ = unsafe {
-        SetWindowPos(
-            task.raw(),
-            Some(if on { HWND_TOPMOST } else { HWND_NOTOPMOST }),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        )
-    };
+    unsafe {
+        let _ = SetForegroundWindow(task.raw());
+        std::thread::sleep(Duration::from_millis(300));
+        GetForegroundWindow() == task.raw()
+    }
+}
+
+/// A left click posted to window `target` at screen position `(x, y)`:
+/// the button's messages only, no real input.
+fn post_click(target: isize, x: i32, y: i32) {
+    use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP};
+    let h = HWND(target as *mut _);
+    let mut p = POINT { x, y };
+    // SAFETY: a window handle and a valid point; posting to a window.
+    unsafe {
+        let _ = ScreenToClient(h, &mut p);
+        let lp = LPARAM(((p.y as isize & 0xFFFF) << 16) | (p.x as isize & 0xFFFF));
+        let _ = PostMessageW(Some(h), WM_LBUTTONDOWN, WPARAM(1), lp);
+        std::thread::sleep(Duration::from_millis(80));
+        let _ = PostMessageW(Some(h), WM_LBUTTONUP, WPARAM(0), lp);
+    }
 }
 
 /// The screen rectangle of the task window's WebView host window
@@ -1120,23 +1129,30 @@ fn an_html_button_in_a_webview_takes_a_real_mouse_click() {
         assert_eq!(c.hit, 1, "{c:?} does not answer HTCLIENT");
         assert!(!c.disabled && !c.transparent && !c.layered, "{c:?}");
     }
+    // A click posted to the browser's window at the button (no real
+    // input): the page gets the whole click.
+    let target = chain.last().expect("a window").hwnd;
+    post_click(target, x, y);
+    for want in ["event pointerdown", "event mousedown", "event click"] {
+        r.wait_any(want, Duration::from_secs(10));
+    }
+    let clicks = |r: &Reports| r.all().iter().filter(|l| *l == "event click").count();
+    let posted = clicks(&r);
     if std::env::var("ANDRUNA_TEST_REAL_INPUT").as_deref() != Ok("1") {
         eprintln!("skipped: the real click (ANDRUNA_TEST_REAL_INPUT=1 on a clear desktop)");
         supervisor.shutdown();
         return;
     }
-    // The task window goes above the other windows (topmost, not
-    // activated: taking the foreground may be refused), and the click is
-    // made only when the window under the button is the task window or one
-    // of its children, so it never lands in another program's window.
-    let _ = supervisor.windows().focus_package(PACKAGE);
-    set_topmost(task, true);
-    std::thread::sleep(Duration::from_millis(500));
+    // The page puts its overlay back (it reloads after a click).
+    r.wait("button ", Duration::from_secs(20));
+    std::thread::sleep(Duration::from_millis(300));
+    // One real click, only when the task window took the foreground and is
+    // the window under the button: it never lands in another program.
+    let fg = foreground(task);
     let under = window_at(x, y);
-    if under != task.0 && !win::is_descendant(task, under) {
-        set_topmost(task, false);
+    if !fg || (under != task.0 && !win::is_descendant(task, under)) {
         eprintln!(
-            "skipped: another window ({under:#x}) is above the WebView at {x},{y}; a real click needs an unlocked desktop"
+            "skipped: the real click: the task window is not in the foreground ({fg}) or not under the button ({under:#x})"
         );
         supervisor.shutdown();
         return;
@@ -1145,21 +1161,17 @@ fn an_html_button_in_a_webview_takes_a_real_mouse_click() {
     write_png(&env.root.join("click-before.png"), &img);
     eprintln!("click: the button at {bx},{by} in the WebView {rect:?}, screen {x},{y}");
     let trace = mouse_trace::start();
-    // As a hand does: the pointer rests over the button, then clicks.
-    inject::mouse_move(x, y).expect("move");
-    std::thread::sleep(Duration::from_millis(300));
     eprintln!("click: input state before: {}", input_state(x, y));
     inject::mouse_click(x, y).expect("SendInput");
     std::thread::sleep(Duration::from_millis(100));
     eprintln!("click: input state after: {}", input_state(x, y));
     let end = Instant::now() + Duration::from_secs(5);
-    while !r.any("event click") && Instant::now() < end {
+    while clicks(&r) == posted && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(50));
     }
     std::thread::sleep(Duration::from_millis(300));
     let mouse = trace.lines.lock().unwrap().clone();
     drop(trace);
-    set_topmost(task, false);
     let img = supervisor.windows().screenshot(window).expect("screenshot");
     write_png(&env.root.join("click-after.png"), &img);
     let page: Vec<String> = r
@@ -1171,7 +1183,7 @@ fn an_html_button_in_a_webview_takes_a_real_mouse_click() {
         .collect();
     eprintln!("click: the mouse: {mouse:#?}");
     eprintln!("click: the page: {page:#?}");
-    let clicked = r.any("event click");
+    let clicked = clicks(&r) > posted;
     supervisor.shutdown();
     assert!(
         clicked,

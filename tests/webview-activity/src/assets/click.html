@@ -33,6 +33,8 @@
     document.getElementById('overlay').remove();
     document.title = 'Closed';
     Android.event('click');
+    // The overlay comes back for the next click.
+    setTimeout(function () { location.reload(); }, 1000);
   };
   // The button's center in the WebView, in its window's pixels.
   function where() {

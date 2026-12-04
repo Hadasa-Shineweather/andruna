@@ -262,9 +262,24 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             adopted(wp.0 as u32, lp.0 != 0);
             LRESULT(0)
         }
-        // A host window gets focus from a click: give it to the WebView.
+        // A host window that gets the focus from outside (the task window,
+        // a tab key) gives it to the WebView. Focus that comes from the
+        // browser's own windows (inside the host) is the browser moving it
+        // itself, as during a press: moving it again would reset the
+        // page's focus between the press and the release, and the page
+        // would lose the click.
         WM_SETFOCUS => {
-            log(format_args!("focus: the host window got the focus"));
+            let from = HWND(wp.0 as *mut _);
+            // SAFETY: a query with two window handles.
+            let inside = !from.0.is_null() && unsafe { IsChild(h, from) }.as_bool();
+            log(format_args!(
+                "focus: the host window got the focus from {:#x}{}",
+                wp.0,
+                if inside { " (inside the WebView)" } else { "" }
+            ));
+            if inside {
+                return LRESULT(0);
+            }
             let c = with_ui(|ui| {
                 ui.views
                     .values()
