@@ -653,6 +653,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Product
 
+- **WebView2 crash reporter off** - the host starts WebView2 with
+  `--disable-breakpad`. In a package's AppContainer on a PC whose
+  antivirus holds file opens and process starts for a scan, the crash
+  handler's start stalled now and then; the browser and every renderer
+  wait for it, so the first page never committed and the view was
+  reported unresponsive (`processFailed`, kind 2, exit code 0x103). With
+  the reporter off, WebView2 writes no minidumps of its own processes.
+  Proper: when problem reports need WebView2 dumps, collect them from
+  sysd (a dump of the failed process when `processFailed` arrives) rather
+  than through WebView2's in-container handler.
+  (`crates/andruna-webview/src/ui.rs`, `BROWSER_ARGUMENTS`)
 - **Large bundles** (ADR 0149) - the zip reader refuses zip64, so an
   `.xapk` or `.apks` of 4 GiB or more (games with big OBB files) cannot
   be installed. Proper: zip64 for bundle files only (APKs keep Android's
