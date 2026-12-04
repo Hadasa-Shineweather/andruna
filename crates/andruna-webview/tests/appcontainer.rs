@@ -70,7 +70,7 @@ impl Pkg {
 
 impl Drop for Pkg {
     fn drop(&mut self) {
-        let _ = appcontainer::uninstall(&Layout::new(self.root.clone()), &self.name, &self.salt);
+        let _ = appcontainer::uninstall(&self.name, &self.salt);
         let _ = std::fs::remove_dir_all(&self.root);
     }
 }

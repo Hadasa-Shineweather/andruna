@@ -31,7 +31,7 @@ struct Env {
 
 impl Env {
     fn new(test: &str, art_root: &Path, map_boot_image: bool) -> Option<Env> {
-        let root = andruna_sysd::appcontainer::ledger::test_data_dir(&format!("life-{test}"));
+        let root = std::env::temp_dir().join(format!("andruna-life-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let config = common::host_config(&root, art_root, map_boot_image)?;
         let layout = Layout::new(root);
@@ -69,7 +69,7 @@ impl Drop for Env {
     fn drop(&mut self) {
         self.sup.shutdown();
         for (p, s) in &self.packages {
-            let _ = appcontainer::uninstall(&self.layout, p, s);
+            let _ = appcontainer::uninstall(p, s);
         }
         let _ = std::fs::remove_dir_all(&self.layout.root);
     }

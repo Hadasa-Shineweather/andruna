@@ -39,7 +39,6 @@
 //! Every failure is reported as a [`SandboxError`] naming what failed;
 //! nothing falls back to running outside the container.
 
-pub mod ledger;
 mod win;
 
 use std::fmt;
@@ -184,16 +183,11 @@ pub fn sandbox(package: &str, salt: &Salt) -> Result<Sandbox, SandboxError> {
     })
 }
 
-/// Install-time hook: records the profile in the ledgers ([`ledger`]),
-/// creates the package's AppContainer profile (an existing one is reused)
-/// and prepares its directories ([`prepare_dirs`]). A profile that cannot
-/// be recorded is not created.
+/// Install-time hook: creates the package's AppContainer profile (an
+/// existing one is reused) and prepares its directories
+/// ([`prepare_dirs`]).
 pub fn install(layout: &Layout, package: &str, salt: &Salt) -> Result<Sandbox, SandboxError> {
     let profile = profile_name(package, salt)?;
-    record_profile(layout, package, &profile).map_err(|e| SandboxError::Profile {
-        package: package.to_string(),
-        source: io::Error::new(e.kind(), format!("cannot record it in the ledger: {e}")),
-    })?;
     let started = std::time::Instant::now();
     let (sid, created) = win::create_profile(
         &profile,
@@ -227,33 +221,14 @@ pub fn install(layout: &Layout, package: &str, salt: &Salt) -> Result<Sandbox, S
     Ok(sb)
 }
 
-/// Records `profile` in the data directory's ledger, then in the user's
-/// (the data directory's first: it creates the directory, which a
-/// reconcile reads as "installed after"). An entry already in both is
-/// kept as it is, with its creation time.
-fn record_profile(layout: &Layout, package: &str, profile: &str) -> io::Result<()> {
-    let local = ledger::Ledger::local(&layout.root);
-    let user = ledger::Ledger::user()?;
-    if local.contains(profile) && user.contains(profile) {
-        return Ok(());
-    }
-    let entry = ledger::Entry::new(profile, package, &layout.root);
-    local.record(&entry)?;
-    user.record(&entry)
-}
-
-/// Uninstall hook: deletes the profile (a missing one is fine), then its
-/// ledger entries. The package's directories are removed by the caller.
-pub fn uninstall(layout: &Layout, package: &str, salt: &Salt) -> Result<(), SandboxError> {
+/// Uninstall hook: deletes the profile (a missing one is fine). The
+/// package's directories are removed by the caller.
+pub fn uninstall(package: &str, salt: &Salt) -> Result<(), SandboxError> {
     let profile = profile_name(package, salt)?;
     win::delete_profile(&profile).map_err(|e| SandboxError::Profile {
         package: package.to_string(),
         source: e,
     })?;
-    let _ = ledger::Ledger::local(&layout.root).remove(&profile);
-    if let Ok(user) = ledger::Ledger::user() {
-        let _ = user.remove(&profile);
-    }
     crate::info!("appcontainer_deleted", package = package, profile = profile);
     Ok(())
 }
@@ -828,12 +803,6 @@ pub fn launch(l: &Launch<'_>) -> Result<ContainedProcess, SandboxError> {
 /// an AppContainer). For identifying Binder peers.
 pub fn process_sid(process: BorrowedHandle<'_>) -> Result<Option<Sid>, SandboxError> {
     win::process_app_container_sid(process).map_err(SandboxError::Identity)
-}
-
-/// The creation time (FILETIME) of process `pid`, `None` when it does not
-/// run (test data directories are named after their process with it).
-pub fn process_start_time(pid: u32) -> io::Result<Option<u64>> {
-    win::process_start_time(pid)
 }
 
 /// [`process_sid`] of process `pid`.

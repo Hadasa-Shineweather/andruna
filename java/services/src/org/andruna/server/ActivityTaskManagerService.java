@@ -59,10 +59,8 @@ import java.util.Map;
  * Storage Access Framework's pickers ({@link Pickers}) and for activities of
  * the caller's own package (resolved by component or intent filter; the
  * caller's activity pauses and is resumed, with the result, when the new
- * one finishes). An implicit intent no installed app handles goes to
- * Windows' handler for its URI's scheme ({@link UriHandoff}, ADR 0160);
- * one another app's exported activity handles starts that activity. Other
- * intents of startActivity are not started yet: the caller gets
+ * one finishes). Other intents of startActivity are not started yet: the
+ * caller gets
  * {@code START_INTENT_NOT_RESOLVED} (ActivityNotFoundException) and the
  * call is counted. The activity of an app sysd started is launched when
  * the process attaches ({@link ActivityManagerService}). Other methods:
@@ -152,12 +150,6 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private Pickers mPickers;
     private PermissionRequests mPermissionRequests;
     private Packages mPackages;
-    private OtherApps mOtherApps;
-
-    /** Starts another package's activity, starting its process when needed. */
-    interface OtherApps {
-        int start(String creator, Intent intent);
-    }
 
     public ActivityTaskManagerService(Control control) {
         super(Permissions.Enforcer.INSTANCE);
@@ -187,11 +179,6 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /** Where startActivity resolves activities. */
     void setPackages(Packages packages) {
         mPackages = packages;
-    }
-
-    /** Starts other apps' activities for the URI handoff's choices (ADR 0160). */
-    void setOtherApps(OtherApps apps) {
-        mOtherApps = apps;
     }
 
     /** Answers the pickers' intents with sysd's file dialog. */
@@ -228,14 +215,6 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
         ActivityInfo target = source != null && mPackages != null
                 ? mPackages.resolveActivity(source.component.getPackageName(), intent) : null;
-        if (target == null && mPackages != null) {
-            String caller0 = source != null ? source.component.getPackageName() : callingPackage;
-            UriHandoff.Choice choice = UriHandoff.choose(mPackages, caller0, uid, intent);
-            if (choice != null) {
-                return handOff(choice, callingPackage, uid, source, intent, resultTo, resultWho,
-                        requestCode);
-            }
-        }
         if (target == null) {
             // Activities of other packages (another app's process, a chooser)
             // are not started yet.
@@ -263,87 +242,6 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             Binder.restoreCallingIdentity(ident);
         }
         return ActivityManager.START_SUCCESS;
-    }
-
-    /**
-     * Carries out the URI handoff's choice (ADR 0160) for the caller's
-     * activity {@code source}: only while the caller is in the foreground,
-     * as Android lets only visible apps start activities. Windows' handler
-     * and other apps start in tasks of their own, so a result the caller
-     * asked for is RESULT_CANCELED at once, as Android answers a start into
-     * a new task.
-     */
-    private int handOff(UriHandoff.Choice choice, String callingPackage, int uid,
-            ActivityRecord source, Intent intent, IBinder resultTo, String resultWho,
-            int requestCode) {
-        int state = source != null ? activityProcessState(source.pid) : -1;
-        if (state != ActivityManager.PROCESS_STATE_TOP
-                && state != ActivityManager.PROCESS_STATE_IMPORTANT_FOREGROUND) {
-            // Android blocks background activity starts the same way: no
-            // exception, nothing started.
-            Slog.w(TAG, "startActivity " + intent.getAction() + " from " + callingPackage
-                    + " in the background: not started");
-            return ActivityManager.START_ABORTED;
-        }
-        long ident = Binder.clearCallingIdentity();
-        try {
-            if (choice.app != null) {
-                ActivityInfo a = choice.app;
-                if (a.permission != null && Permissions.check(a.permission, uid)
-                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                    return ActivityManager.START_PERMISSION_DENIED;
-                }
-                if (a.packageName.equals(source.component.getPackageName())) {
-                    // The caller's own activity: as for an explicit start.
-                    return ActivityManager.START_INTENT_NOT_RESOLVED;
-                }
-                if (mOtherApps == null) {
-                    return ActivityManager.START_INTENT_NOT_RESOLVED;
-                }
-                int r = mOtherApps.start(callingPackage, new Intent(intent)
-                        .setComponent(new ComponentName(a.packageName, a.name))
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                if (r != ActivityManager.START_SUCCESS) {
-                    return r;
-                }
-                Slog.i(TAG, intent.getAction() + " from " + callingPackage + " started "
-                        + a.packageName + "/" + a.name);
-            } else {
-                try {
-                    UriHandoff.open(new BrokerCodec.Caller(uid,
-                            source.component.getPackageName()), choice.uri);
-                } catch (java.io.FileNotFoundException | IllegalArgumentException e) {
-                    Slog.w(TAG, "startActivity " + intent.getAction() + " from " + callingPackage
-                            + ": Windows has no handler: " + e.getMessage());
-                    return ActivityManager.START_INTENT_NOT_RESOLVED;
-                } catch (SecurityException e) {
-                    Slog.w(TAG, "startActivity " + intent.getAction() + " from " + callingPackage
-                            + ": " + e.getMessage());
-                    return ActivityManager.START_ABORTED;
-                } catch (java.io.IOException | RuntimeException e) {
-                    Slog.w(TAG, "startActivity " + intent.getAction() + " from " + callingPackage
-                            + ": sysd did not open it: " + e.getMessage());
-                    return ActivityManager.START_ABORTED;
-                }
-                Slog.i(TAG, intent.getAction() + " from " + callingPackage + ": "
-                        + android.net.Uri.parse(choice.uri).getScheme() + " handed to "
-                        + choice.handler);
-            }
-            ActivityRecord result = resultTo != null && requestCode >= 0 ? record(resultTo)
-                    : null;
-            if (result != null && result.uid == uid) {
-                ClientTransaction t = new ClientTransaction(result.app);
-                t.addTransactionItem(new ActivityResultItem(result.token, java.util.List.of(
-                        new ResultInfo(resultWho, requestCode,
-                                android.app.Activity.RESULT_CANCELED, null))));
-                result.app.scheduleTransaction(t);
-            }
-            return ActivityManager.START_SUCCESS;
-        } catch (RemoteException e) {
-            return ActivityManager.START_SUCCESS;
-        } finally {
-            Binder.restoreCallingIdentity(ident);
-        }
     }
 
     /**

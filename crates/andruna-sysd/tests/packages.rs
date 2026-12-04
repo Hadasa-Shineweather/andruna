@@ -27,7 +27,7 @@ struct Fixture {
 impl Fixture {
     fn new(name: &str) -> Self {
         let instance = format!("p{}-{name}", std::process::id());
-        let root = andruna_sysd::appcontainer::ledger::test_data_dir(&format!("sysd-{name}"));
+        let root = std::env::temp_dir().join(format!("andruna-sysd-{instance}"));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let endpoint = Endpoint::for_current_user(&instance).unwrap();

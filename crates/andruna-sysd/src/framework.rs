@@ -9,7 +9,7 @@
 //! UTF-8 lines:
 //!
 //! ```text
-//! andruna-system 1                                    first line, protocol version
+//! andruna-system 2                                    first line, protocol version
 //! display <width> <height> <dpi> <refresh Hz>         the PC's primary monitor
 //! network <none|local|internet> <metered|unmetered> <roaming|home> <wifi|ethernet|other|->
 //! power <ac|battery|unknown> <percent|-> <saver|normal>   the PC's power state (ADR 0123)
@@ -19,7 +19,7 @@
 //! package <name> <uid> <permission,...|->             a package and its granted permissions
 //! launch <seq> <package> <uid> <activity|->           before the app's process starts
 //! broker <handle>                                     the broker channel's end (ADR 0073, ADR 0089)
-//! window <package> <pid> <surface> <left> <top> <width> <height> <density> <caption>
+//! window <package> <pid> <surface> <left> <top> <width> <height> <density>
 //!                                                     the app's task window: its surface and frame
 //! window-closed <package> <pid>                       the task window is gone
 //! input-channel <token> <handle|->                    the answer to an input-channel request
@@ -33,8 +33,9 @@
 //! task window's main surface and again after each configuration change of
 //! the window: `surface` is the compositor's surface id (the window service
 //! puts it in the app's `SurfaceControl`), the frame is the window's
-//! bounds in display pixels, `density` the configuration's `densityDpi`
-//! and `caption` the height of the caption bar inset in pixels (ADR 0031).
+//! bounds in display pixels (the client area below the title bar: the
+//! app's window has no insets, ADR 0163) and `density` the configuration's
+//! `densityDpi`.
 //! A package without a `window` line has no task window: its windows stay
 //! headless.
 //!
@@ -119,7 +120,7 @@ pub const SYSTEM_PACKAGE: &str = "android";
 /// Its uid (`AID_SYSTEM`).
 pub const SYSTEM_UID: u32 = crate::binder::AID_SYSTEM;
 /// Version of the control protocol.
-pub const CONTROL_VERSION: u32 = 1;
+pub const CONTROL_VERSION: u32 = 2;
 /// Prefix of the system server's replies.
 pub const REPLY_PREFIX: &str = "@andruna ";
 /// How long the system server may take from `Running` to `ready`.
@@ -372,13 +373,11 @@ pub struct WindowInfo {
     pub height: i32,
     /// `Configuration.densityDpi`.
     pub density: u32,
-    /// The caption bar inset at the top, in pixels.
-    pub caption: i32,
 }
 
 impl WindowInfo {
-    /// The window of a compositor layout (ADR 0031): Android's window is
-    /// the window's bounds; the caption is an inset at its top.
+    /// The window of a compositor layout (ADR 0031, ADR 0163): Android's
+    /// window is the window's bounds, below the title bar, without insets.
     pub fn from_layout(surface: u64, l: &andruna_compositor::config::WindowLayout) -> Self {
         let b = l.config.window.bounds;
         Self {
@@ -388,7 +387,6 @@ impl WindowInfo {
             width: b.width().max(1),
             height: b.height().max(1),
             density: l.config.density_dpi,
-            caption: l.caption_insets.top.max(0),
         }
     }
 }
@@ -788,8 +786,8 @@ pub fn broker_line(handle: u64) -> String {
 /// The control line describing a package's task window.
 pub fn window_line(package: &str, pid: u32, w: &WindowInfo) -> String {
     format!(
-        "window {package} {pid} {} {} {} {} {} {} {}\n",
-        w.surface, w.left, w.top, w.width, w.height, w.density, w.caption
+        "window {package} {pid} {} {} {} {} {} {}\n",
+        w.surface, w.left, w.top, w.width, w.height, w.density
     )
 }
 
@@ -1808,7 +1806,7 @@ mod tests {
         ] {
             assert_eq!(parse_reply(bad), None, "{bad}");
         }
-        assert_eq!(hello_line(), "andruna-system 1\n");
+        assert_eq!(hello_line(), "andruna-system 2\n");
         assert_eq!(
             launch_line(3, "com.example.app", 10_001, None),
             "launch 3 com.example.app 10001 -\n"
@@ -1889,11 +1887,10 @@ mod tests {
             width: 1600,
             height: 1000,
             density: 240,
-            caption: 48,
         };
         assert_eq!(
             window_line("com.example.app", 42, &w),
-            "window com.example.app 42 5 0 0 1600 1000 240 48\n"
+            "window com.example.app 42 5 0 0 1600 1000 240\n"
         );
         assert_eq!(
             window_closed_line("com.example.app", 42),
@@ -1916,16 +1913,16 @@ mod tests {
         };
         let l = compute(&m, &ActivitySpec::default(), None, &DeviceTraits::default());
         let w = WindowInfo::from_layout(9, &l);
+        // The app's window is below the 48 px title bar (ADR 0163).
         assert_eq!(
             w,
             WindowInfo {
                 surface: 9,
                 left: 100,
-                top: 50,
+                top: 98,
                 width: 1600,
-                height: 1000,
+                height: 952,
                 density: 240,
-                caption: 48,
             }
         );
     }
@@ -1972,12 +1969,11 @@ mod tests {
             width: 3,
             height: 4,
             density: 160,
-            caption: 32,
         };
         s.window("com.example.app", 8, &w).unwrap();
         assert_eq!(
             next(&mut reader),
-            "window com.example.app 8 2 1 2 3 4 160 32\n"
+            "window com.example.app 8 2 1 2 3 4 160\n"
         );
         s.window_closed("com.example.app", 8).unwrap();
         assert_eq!(next(&mut reader), "window-closed com.example.app 8\n");
@@ -2072,11 +2068,13 @@ mod tests {
         let w: Vec<&str> = line.trim_end().split(' ').collect();
         assert_eq!(w.len(), 21, "{line}");
         assert_eq!(&w[..4], ["task-config", "com.example.app", "1152", "240"]);
-        // 1200 x 900 px at 240 dpi: 800 x 600 dp, landscape.
-        assert_eq!(&w[4..8], ["800", "600", "600", "2"]);
+        // 1200 x 900 px at 240 dpi, less the 48 px title bar: 800 x 568
+        // dp, landscape.
+        assert_eq!(&w[4..8], ["800", "568", "568", "2"]);
         assert_eq!(w[16], "1");
-        // Bounds are the window's place on its monitor, as in freeform.
-        assert_eq!(w[17], "100,100,1300,1000");
+        // Bounds are the window's place on its monitor, as in freeform,
+        // below the title bar.
+        assert_eq!(w[17], "100,148,1300,1000");
         assert_eq!(w[20], "5");
     }
 
@@ -2136,7 +2134,7 @@ mod tests {
         for _ in 0..START_LINES + 1 {
             io::BufRead::read_line(&mut reader, &mut text).unwrap();
         }
-        assert!(text.starts_with("andruna-system 1\ndisplay "), "{text}");
+        assert!(text.starts_with("andruna-system 2\ndisplay "), "{text}");
         assert!(text.contains("\nnetwork "), "{text}");
         assert!(
             text.ends_with("\nlaunch 1 com.example.app 10001 .Main\n"),

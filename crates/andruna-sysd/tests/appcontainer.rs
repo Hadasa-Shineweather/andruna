@@ -34,7 +34,7 @@ struct Pkg {
 impl Pkg {
     fn install(test: &str) -> Pkg {
         let name = format!("org.andruna.test.{test}.p{}", std::process::id());
-        let root = andruna_sysd::appcontainer::ledger::test_data_dir(&format!("ac-{test}"));
+        let root = std::env::temp_dir().join(format!("andruna-ac-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let layout = Layout::new(root);
@@ -63,7 +63,7 @@ impl Pkg {
 
 impl Drop for Pkg {
     fn drop(&mut self) {
-        let _ = appcontainer::uninstall(&self.layout, &self.name, &self.salt);
+        let _ = appcontainer::uninstall(&self.name, &self.salt);
         let _ = std::fs::remove_dir_all(&self.layout.root);
     }
 }
@@ -143,9 +143,9 @@ fn profile_lifecycle_and_directory_security() {
     // The user still owns and uses the directories.
     std::fs::write(pkg.data().join("x"), b"1").unwrap();
     std::fs::write(pkg.app().join("y"), b"2").unwrap();
-    appcontainer::uninstall(&pkg.layout, &pkg.name, &pkg.salt).unwrap();
+    appcontainer::uninstall(&pkg.name, &pkg.salt).unwrap();
     // Deleting a profile that does not exist is not an error.
-    appcontainer::uninstall(&pkg.layout, &pkg.name, &pkg.salt).unwrap();
+    appcontainer::uninstall(&pkg.name, &pkg.salt).unwrap();
 }
 
 #[test]

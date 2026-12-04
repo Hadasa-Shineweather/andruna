@@ -86,7 +86,6 @@ mod kind {
     pub const PERM_REQUEST: u16 = 0x0330;
     pub const LOCATION: u16 = 0x0350;
     pub const BLUETOOTH: u16 = 0x0340;
-    pub const URI_HANDOFF: u16 = 0x0360;
 
     pub const DONE: u16 = 0x0381;
     pub const CLIP: u16 = 0x0382;
@@ -98,7 +97,6 @@ mod kind {
     pub const PERM_RESULTS: u16 = 0x0389;
     pub const LOCATION_REPLY: u16 = 0x038B;
     pub const BLUETOOTH_REPLY: u16 = 0x038A;
-    pub const URI_HANDLER: u16 = 0x038C;
     pub const ERROR: u16 = 0x03FF;
 
     pub const CLIP_CHANGED: u16 = 0x03C0;
@@ -397,19 +395,6 @@ pub enum Call {
     /// (ADR 0135): `request` is an `andruna_bluetooth::wire::Request`;
     /// answered with [`Reply::Bluetooth`].
     Bluetooth { caller: Caller, request: Vec<u8> },
-    /// An implicit intent no installed Android app handles, for Windows'
-    /// handler of its URI's scheme (ADR 0160). Without `open`, sysd only
-    /// says whether Windows has a handler it would use; with `open`, it
-    /// also checks the caller's rate and starts the handler with `uri`
-    /// (outside the AppContainers). Answered with [`Reply::UriHandler`];
-    /// [`ErrorCode::NotFound`] when Windows has no handler,
-    /// [`ErrorCode::Invalid`] for a malformed, too long or denied URI,
-    /// [`ErrorCode::Denied`] when the caller opened too many.
-    UriHandoff {
-        caller: Caller,
-        uri: String,
-        open: bool,
-    },
 }
 
 /// Error codes of [`Reply::Error`], with the exception the system server
@@ -482,11 +467,6 @@ pub enum Reply {
     Location(LocationAnswer),
     /// An `andruna_bluetooth::wire::Response`.
     Bluetooth(Vec<u8>),
-    /// Windows' handler of a [`Call::UriHandoff`]'s scheme: its display
-    /// name (`Google Chrome`, `Outlook`), empty when Windows has none.
-    UriHandler {
-        app_name: String,
-    },
     Error {
         code: ErrorCode,
         message: String,
@@ -931,12 +911,6 @@ impl Message {
                     w.bytes(request);
                     kind::BLUETOOTH
                 }
-                Call::UriHandoff { caller, uri, open } => {
-                    w.caller(caller);
-                    w.str(uri);
-                    w.bool(*open);
-                    kind::URI_HANDOFF
-                }
             },
             Message::Reply(r) => match r {
                 Reply::Done => kind::DONE,
@@ -1004,10 +978,6 @@ impl Message {
                 Reply::Bluetooth(b) => {
                     w.bytes(b);
                     kind::BLUETOOTH_REPLY
-                }
-                Reply::UriHandler { app_name } => {
-                    w.str(app_name);
-                    kind::URI_HANDLER
                 }
                 Reply::Error { code, message } => {
                     w.u16(code.to_u16());
@@ -1146,12 +1116,6 @@ impl Message {
                 request: r.bytes()?,
             }),
             kind::BLUETOOTH_REPLY => Message::Reply(Reply::Bluetooth(r.bytes()?)),
-            kind::URI_HANDOFF => Message::Call(Call::UriHandoff {
-                caller: r.caller()?,
-                uri: r.str()?,
-                open: r.bool()?,
-            }),
-            kind::URI_HANDLER => Message::Reply(Reply::UriHandler { app_name: r.str()? }),
             kind::BLUETOOTH_EVENT => Message::Notice(Notice::Bluetooth(r.bytes()?)),
             kind::LOCATION_CHANGED => {
                 Message::Notice(Notice::LocationChanged { package: r.str()? })
@@ -1410,14 +1374,6 @@ mod tests {
             }),
             Message::Reply(Reply::Bluetooth(vec![0, 0, 0, 0])),
             Message::Notice(Notice::Bluetooth(vec![4, 2])),
-            Message::Call(Call::UriHandoff {
-                caller: c.clone(),
-                uri: "https://example.org/a?b=1".into(),
-                open: true,
-            }),
-            Message::Reply(Reply::UriHandler {
-                app_name: "Outlook".into(),
-            }),
             Message::Reply(Reply::Done),
             Message::Reply(Reply::Clip(Some(clip()))),
             Message::Reply(Reply::Clip(None)),

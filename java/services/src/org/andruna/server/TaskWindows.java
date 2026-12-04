@@ -8,10 +8,12 @@ import java.util.Map;
 /**
  * The apps' task windows as sysd announced them (ADR 0085): one per
  * package, with the compositor surface sysd handed to the app's process
- * and the window's frame, density and caption inset. Control lines:
+ * and the window's frame and density. The frame is the app's window,
+ * below the task window's title bar: it has no insets (ADR 0163). Control
+ * lines:
  *
  * <pre>
- * window &lt;package&gt; &lt;pid&gt; &lt;surface&gt; &lt;left&gt; &lt;top&gt; &lt;width&gt; &lt;height&gt; &lt;density&gt; &lt;caption&gt;
+ * window &lt;package&gt; &lt;pid&gt; &lt;surface&gt; &lt;left&gt; &lt;top&gt; &lt;width&gt; &lt;height&gt; &lt;density&gt;
  * window-closed &lt;package&gt; &lt;pid&gt;
  * input-channel &lt;token&gt; &lt;fd|-&gt;
  * surface &lt;token&gt; &lt;id|-&gt;
@@ -39,11 +41,9 @@ public final class TaskWindows {
         public final int width;
         public final int height;
         public final int density;
-        /** The caption bar inset at the top, in pixels (ADR 0031). */
-        public final int caption;
 
         Window(String packageName, int pid, long surface, int left, int top, int width,
-                int height, int density, int caption) {
+                int height, int density) {
             this.packageName = packageName;
             this.pid = pid;
             this.surface = surface;
@@ -52,14 +52,12 @@ public final class TaskWindows {
             this.width = width;
             this.height = height;
             this.density = density;
-            this.caption = caption;
         }
 
         @Override
         public String toString() {
             return packageName + " pid " + pid + " surface " + surface + " " + width + "x"
-                    + height + "+" + left + "," + top + " density " + density + " caption "
-                    + caption;
+                    + height + "+" + left + "," + top + " density " + density;
         }
     }
 
@@ -78,13 +76,13 @@ public final class TaskWindows {
         try {
             switch (w[0]) {
                 case "window": {
-                    if (w.length != 10) {
+                    if (w.length != 9) {
                         return false;
                     }
                     Window win = new Window(w[1], Integer.parseInt(w[2]), Long.parseLong(w[3]),
                             Integer.parseInt(w[4]), Integer.parseInt(w[5]),
                             Integer.parseInt(w[6]), Integer.parseInt(w[7]),
-                            Integer.parseInt(w[8]), Integer.parseInt(w[9]));
+                            Integer.parseInt(w[8]));
                     if (win.width <= 0 || win.height <= 0 || win.density <= 0) {
                         return false;
                     }
@@ -173,7 +171,7 @@ public final class TaskWindows {
 
     private static boolean sameFrame(Window a, Window b) {
         return a.left == b.left && a.top == b.top && a.width == b.width
-                && a.height == b.height && a.density == b.density && a.caption == b.caption;
+                && a.height == b.height && a.density == b.density;
     }
 
     /** Reports a task window's new frame to the window that draws into it. */

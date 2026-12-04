@@ -28,10 +28,12 @@ public class MainActivity extends Activity {
      */
     public static final int BACKGROUND_CONFIGURED = 0xFF00695C;
     /**
-     * A strip at the top of the content that fits the system bar insets
-     * (the caption bar on Andruna): the screenshot shows the inset.
+     * The app's top bar, 24 dp high at the top of the content, padded by
+     * the status bars' insets only, as an edge-to-edge app that uses
+     * {@code statusBarsPadding} does: the screenshot shows it whole below
+     * the window's title bar (ADR 0163).
      */
-    public static final int INSET_STRIP = 0xFFFFC107;
+    public static final int TOP_BAR = 0xFFFFC107;
     public static final String TEXT = "שלום מאנדרונה\nHello from Andruna";
 
     private boolean mDrawn;
@@ -70,19 +72,29 @@ public class MainActivity extends Activity {
         root.addView(mDamage, new FrameLayout.LayoutParams(side, side,
                 Gravity.BOTTOM | Gravity.END));
         // The window is edge to edge (target SDK 36): the content is padded
-        // by the system bars' insets, the caption bar's included, as an app
-        // that keeps its content clear of them does.
-        android.view.View strip = new android.view.View(this);
-        strip.setBackgroundColor(INSET_STRIP);
-        int stripHeight = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 6,
+        // by the status bars' insets only (not the caption bar's or the
+        // navigation bars'), as an app that uses statusBarsPadding does. On
+        // Andruna the window is below the title bar and has no insets, so
+        // the top bar starts right below the title bar (ADR 0163).
+        android.view.View topBar = new android.view.View(this);
+        topBar.setBackgroundColor(TOP_BAR);
+        int barHeight = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 24,
                 getResources().getDisplayMetrics());
-        root.addView(strip, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
-                stripHeight, Gravity.TOP));
+        root.addView(topBar, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                barHeight, Gravity.TOP));
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            android.graphics.Insets bars =
-                    insets.getInsets(android.view.WindowInsets.Type.systemBars());
-            v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-            step("system bar insets " + bars);
+            android.graphics.Insets status =
+                    insets.getInsets(android.view.WindowInsets.Type.statusBars());
+            v.setPadding(status.left, status.top, status.right, status.bottom);
+            // The insets the window reports, for the test to check (a
+            // warning, so it reaches sysd's log at the default priority).
+            Log.w(TAG, "window: insets status=" + status
+                    + " navigation=" + insets.getInsets(
+                            android.view.WindowInsets.Type.navigationBars())
+                    + " caption=" + insets.getInsets(
+                            android.view.WindowInsets.Type.captionBar())
+                    + " system=" + insets.getInsets(
+                            android.view.WindowInsets.Type.systemBars()));
             return android.view.WindowInsets.CONSUMED;
         });
         setContentView(root);

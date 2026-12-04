@@ -19,14 +19,14 @@ public sealed record ReportEndpointConfig(Uri BaseUri, string Key);
 public static class ReportEndpoint
 {
     /// <summary>The worker's address, for example <c>https://andruna-report.example.workers.dev</c>.</summary>
-    public const string Url = "https://andruna-report.8140hp.workers.dev";
+    public const string Url = "";
 
     /// <summary>
     /// The value sent in <c>X-Report-Key</c>. It ships in the app, so it is
     /// readable by anyone and is no authentication: it keeps casual
     /// scanners away from the worker, nothing more.
     /// </summary>
-    public const string Key = "f2d5cc022df55d0d2db8725359321373a00d755df82575a5d5da94d681e138b4";
+    public const string Key = "";
 
     /// <summary>Environment variables that override the two values (Debug builds and tests).</summary>
     public const string UrlVariable = "ANDRUNA_REPORT_ENDPOINT";

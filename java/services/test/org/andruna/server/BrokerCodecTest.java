@@ -73,14 +73,6 @@ public final class BrokerCodecTest {
                 check(m.locationMode == BrokerCodec.LOC_CURRENT && !m.satellite
                         && m.timeoutMs == 30_000, name + ": fields");
             }
-            if (name.equals("call.uri_handoff")) {
-                check(m.kind == BrokerCodec.URI_HANDOFF && m.flag
-                        && m.uri.startsWith("mailto:a@example.org?"), name + ": fields");
-            }
-            if (name.equals("reply.uri_handler")) {
-                check(m.kind == BrokerCodec.URI_HANDLER && m.name.equals("Google Chrome"),
-                        name + ": fields");
-            }
             if (name.equals("reply.error")) {
                 check(m.errorCode == BrokerCodec.E_DENIED, name + ": fields");
             }

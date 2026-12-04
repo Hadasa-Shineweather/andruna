@@ -4,7 +4,7 @@
 //! - `task_window_notices_for_the_window_service`: a task window whose app
 //!   has its main surface reports the surface id and layout
 //!   (`surface_of`), which become the `window` control line
-//!   (`WindowInfo::from_layout`: bounds, density, caption inset); a resize
+//!   (`WindowInfo::from_layout`: bounds below the title bar, density); a resize
 //!   of the Windows window is a `Layout` notice with the new frame; the
 //!   window's `InputChannel` is a sequenced-packet pipe (what the system
 //!   server's host installs as a descriptor); closing the window is a
@@ -58,18 +58,13 @@ fn task_window_notices_for_the_window_service() {
     let info = WindowInfo::from_layout(sid.0, &layout);
     assert_eq!(info.surface, sid.0);
     assert!(info.density >= 160, "density {}", info.density);
-    // The client area holds the bottom bar below the app's window (ADR
-    // 0145).
-    let bar = andruna_compositor::chrome::bar_height(true, info.density * 96 / 160);
-    assert_eq!((info.width, info.height), (640, 480 - bar));
-    // The caption bar (ADR 0031): 32 effective pixels.
-    let want_caption = (32 * info.density as i32 + 80) / 160;
-    assert!(
-        (info.caption - want_caption).abs() <= 1,
-        "caption {} at density {}",
-        info.caption,
-        info.density
-    );
+    // The client area holds the title bar above the app's window (ADR
+    // 0163) and the bottom bar below it (ADR 0145).
+    let dpi = info.density * 96 / 160;
+    let bar = andruna_compositor::chrome::bar_height(true, dpi);
+    let caption = andruna_compositor::config::dip_to_px(32, dpi);
+    assert_eq!((info.width, info.height), (640, 480 - caption - bar));
+    assert_eq!(layout.content.top, caption);
     let line = andruna_sysd::framework::window_line("org.andruna.windowservice", 7, &info);
     assert!(
         line.starts_with(&format!("window org.andruna.windowservice 7 {} ", sid.0)),
@@ -94,10 +89,9 @@ fn task_window_notices_for_the_window_service() {
     };
     assert_eq!(n.0, sid);
     let resized = WindowInfo::from_layout(sid.0, &n.1);
-    // The bottom bar (ADR 0145) is below the app's window.
-    let dpi = resized.density * 96 / 160;
-    let bar = andruna_compositor::chrome::bar_height(true, dpi);
-    assert_eq!((resized.width, resized.height), (400, 600 - bar));
+    // The title bar (ADR 0163) is above the app's window, the bottom bar
+    // (ADR 0145) below it.
+    assert_eq!((resized.width, resized.height), (400, 600 - caption - bar));
 
     // The window's InputChannel for addToDisplay.
     let pipe = wm.input_channel(w).expect("input channel");

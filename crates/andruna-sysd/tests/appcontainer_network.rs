@@ -489,7 +489,7 @@ struct Pkg {
 impl Pkg {
     fn install(test: &str) -> Pkg {
         let name = format!("org.andruna.test.net{test}.p{}", std::process::id());
-        let root = andruna_sysd::appcontainer::ledger::test_data_dir(&format!("acn-{test}"));
+        let root = std::env::temp_dir().join(format!("andruna-acn-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let layout = Layout::new(root.clone());
@@ -516,7 +516,7 @@ impl Pkg {
 
 impl Drop for Pkg {
     fn drop(&mut self) {
-        let _ = appcontainer::uninstall(&self.layout, &self.name, &self.salt);
+        let _ = appcontainer::uninstall(&self.name, &self.salt);
         let _ = std::fs::remove_dir_all(&self.layout.root);
     }
 }

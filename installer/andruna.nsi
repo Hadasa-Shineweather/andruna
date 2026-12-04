@@ -270,11 +270,6 @@ Section "Uninstall"
     !insertmacro StopAndruna
     nsExec::ExecToLog '"$INSTDIR\andruna-sysd.exe" --remove-keystore-keys'
     Pop $0
-    ; The AppContainer profiles of the apps live in the registry and in
-    ; %LOCALAPPDATA%\Packages, outside the data folder: they go before it
-    ; (ADR 0162).
-    nsExec::ExecToLog '"$INSTDIR\andruna-sysd.exe" --remove-profiles'
-    Pop $0
   ${EndIf}
   RMDir /r "$INSTDIR"
   DeleteRegKey HKCU "${UNINST_KEY}"

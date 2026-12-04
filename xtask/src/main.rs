@@ -7,13 +7,11 @@ mod app_scripts;
 mod app_sweep;
 mod app_views;
 mod build_cmd;
-mod clean_profiles;
 mod compat_scan;
 mod farm;
 mod farm_runs;
 mod guest_check;
 mod guest_dev;
-mod mem_regions;
 mod sign;
 mod symbols;
 mod toolchain;
@@ -35,13 +33,6 @@ Commands:
         out/angle/<arch>/bin. Needs `fetch --project external/angle
         --project external/zlib`. Uses $CMAKE_BUILD_PARALLEL_LEVEL jobs
         (default 4). Sign the DLLs with `sign <file>...`.
-  mem-regions --pid <pid> [--guest-maps <file>] [--out <csv>]
-        Where a process's memory goes: every committed region with its
-        working set, private, shareable and shared pages (QueryWorkingSetEx),
-        mapped file, and, with --guest-maps (lx's /proc/self/maps, written
-        by andruna-app with ANDRUNA_MEMORY_MAPS set), the guest mapping and
-        a category (boot image, Java heap, .so text, scudo, stacks...).
-        Writes <csv> and <csv>.summary.csv (default: prints both).
   app-sweep [--app <package>]... [--stage install|start|resume|window|interact]
             [--arch x64|arm64] [--out <dir>] [--cache <dir>] [--runtime <dir>]
             [--bin-dir <dir>] [--art-root <dir>] [--survive <s>] [--timeout <s>]
@@ -151,16 +142,6 @@ Commands:
         in $ANDRUNA_SIGN_THUMBPRINT. Without files, signs the shipped
         executables of `build` for that arch and profile. signtool is
         $ANDRUNA_SIGNTOOL, else the newest Windows SDK's.
-  clean-profiles [--apply] [--root <dir>]... [--recent-minutes <n>] [--list]
-        Find the AppContainer profiles that Andruna's tests leaked before the
-        profile ledger existed (ADR 0162) and, only with --apply, delete
-        them. Protects every profile of a package of a data directory that
-        exists (the installed one, --root, running processes' --root, data
-        directories in the repository, its worktrees and %TEMP%, those the
-        profile ledger names) and profiles written within --recent-minutes
-        (default 30) or in use; never touches a profile not named
-        Andruna.<32 hex digits> (or the spike profile andruna.s7.test).
-        Dry run by default: prints the counts per class.
   compat-scan [--sweep [--fetch]] [--arch x64|arm64] [--out <dir>] [--sdk-jar <android.jar>]
               [--baseline [<file>]] [--write-baseline [<file>]] [<apk or dir>]...
         Scan APKs statically before they run (crates/andruna-compat): the
@@ -515,18 +496,6 @@ fn run(args: &[String]) -> Result<()> {
                 dry_run,
             })
         }
-        "mem-regions" => {
-            let pid = required(opts.value("--pid")?, "--pid")?;
-            let o = mem_regions::Options {
-                pid: pid
-                    .parse()
-                    .map_err(|_| Error::msg(format!("`--pid` `{pid}` is not a process id")))?,
-                guest_maps: opts.value("--guest-maps")?.map(PathBuf::from),
-                out: opts.value("--out")?.map(PathBuf::from),
-            };
-            opts.finish()?;
-            mem_regions::run(&o)
-        }
         "app-sweep" => {
             let arch = match opts.value("--arch")? {
                 Some(a) => build_cmd::Arch::parse(&a)?,
@@ -574,25 +543,6 @@ fn run(args: &[String]) -> Result<()> {
             };
             opts.finish()?;
             app_sweep::run(&o)
-        }
-        "clean-profiles" => {
-            let o = clean_profiles::Options {
-                apply: opts.flag("--apply"),
-                list: opts.flag("--list"),
-                roots: opts
-                    .values("--root")?
-                    .into_iter()
-                    .map(PathBuf::from)
-                    .collect(),
-                recent_minutes: match opts.value("--recent-minutes")? {
-                    Some(v) => v.parse().map_err(|_| {
-                        Error::msg(format!("`--recent-minutes` `{v}` is not a number"))
-                    })?,
-                    None => 30,
-                },
-            };
-            opts.finish()?;
-            clean_profiles::run(&o)
         }
         "toolchain" => {
             let dir = opts.value("--dir")?.map(PathBuf::from);

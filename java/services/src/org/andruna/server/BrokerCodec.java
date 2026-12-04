@@ -61,12 +61,6 @@ public final class BrokerCodec {
     public static final int LOCATION = 0x0350;
     /** A Bluetooth request (andruna-bluetooth's wire format) for the caller (ADR 0135). */
     public static final int BLUETOOTH = 0x0340;
-    /**
-     * An intent's URI for Windows' handler of its scheme (ADR 0160):
-     * {@code uri}, and {@code flag} to open it (else only asked whether
-     * Windows has a handler).
-     */
-    public static final int URI_HANDOFF = 0x0360;
     public static final int DONE = 0x0381;
     public static final int CLIP = 0x0382;
     public static final int HAS = 0x0384;
@@ -80,8 +74,6 @@ public final class BrokerCodec {
     public static final int LOCATION_REPLY = 0x038B;
     /** The Bluetooth response bytes. */
     public static final int BLUETOOTH_REPLY = 0x038A;
-    /** Windows' handler of a URI_HANDOFF's scheme: its name in {@link Message#name}. */
-    public static final int URI_HANDLER = 0x038C;
     public static final int ERROR = 0x03FF;
     public static final int CLIP_CHANGED = 0x03C0;
     /** A Bluetooth event (advertisement, connection, value, adapter state). */
@@ -385,8 +377,7 @@ public final class BrokerCodec {
                     .str(m.name).str(m.uri);
             case DOC_OPEN, MEDIA_OPEN -> w.caller(m.caller).str(m.uri).str(m.mode);
             case DOC_CREATE -> w.caller(m.caller).str(m.uri).str(m.mimeType).str(m.name);
-            case DOC_PERSIST, URI_HANDOFF -> w.caller(m.caller).str(m.uri).bool(m.flag);
-            case URI_HANDLER -> w.str(m.name);
+            case DOC_PERSIST -> w.caller(m.caller).str(m.uri).bool(m.flag);
             case KEYSTORE -> w.caller(m.caller).bytes(m.data);
             case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT -> w.bytes(m.data);
             case BLUETOOTH -> w.caller(m.caller).bytes(m.data);
@@ -628,12 +619,11 @@ public final class BrokerCodec {
                 m.mimeType = r.str();
                 m.name = r.str();
             }
-            case DOC_PERSIST, URI_HANDOFF -> {
+            case DOC_PERSIST -> {
                 m.caller = r.caller();
                 m.uri = r.str();
                 m.flag = r.bool();
             }
-            case URI_HANDLER -> m.name = r.str();
             case KEYSTORE -> {
                 m.caller = r.caller();
                 m.data = r.bytes();

@@ -104,8 +104,6 @@ pub struct Supervisor {
     /// The Android Keystore (ADR 0091), opened by [`Supervisor::keystore`]'s
     /// `start` at sysd start.
     keystore: Arc<crate::keystore::KeystoreService>,
-    /// Windows' handlers for intents no Android app handles (ADR 0160).
-    uri_handoff: Arc<crate::uri::UriHandoff>,
     /// Set by [`Supervisor::shutdown`]: hosts ending after it did not crash.
     stopping: AtomicBool,
     /// Windows' media controls of the packages' sessions (ADR 0133).
@@ -239,7 +237,6 @@ impl Supervisor {
                 layout_root.join("cache").join("clipboard"),
             )),
             clipboard_wired: Once::new(),
-            uri_handoff: Arc::new(crate::uri::UriHandoff::default()),
             keystore: crate::keystore::KeystoreService::new(crate::Layout::new(
                 layout_root.clone(),
             )),
@@ -1008,18 +1005,12 @@ impl Supervisor {
         &self.keystore
     }
 
-    /// The URI handoff to Windows' handlers (ADR 0160).
-    pub fn uri_handoff(&self) -> &Arc<crate::uri::UriHandoff> {
-        &self.uri_handoff
-    }
-
     /// The services of the broker channel to the system server.
     pub fn broker(self: &Arc<Self>) -> Arc<Broker> {
         let me = Arc::downgrade(self);
         Arc::new(
             Broker::new(self.clipboard().clone(), self.documents.clone())
                 .with_keystore(self.keystore.clone())
-                .with_uri_handoff(self.uri_handoff.clone())
                 .with_shared_storage({
                     let layout = self.layout.clone();
                     Box::new(move |package| {

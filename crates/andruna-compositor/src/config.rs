@@ -2,26 +2,27 @@
 //!
 //! Pure functions: the Windows side measures the window (client rectangle,
 //! monitor, DPI, caption height) and this module computes what the
-//! application sees - `Configuration` with its `WindowConfiguration`, the
-//! caption bar inset, where the app's surface goes in the window, and the
-//! window's minimum size. The rules are recorded in
-//! [ADR 0031](../../../docs/decisions/0031-freeform-window-configuration.md):
+//! application sees - `Configuration` with its `WindowConfiguration`,
+//! where the app's surface goes in the window, and the window's minimum
+//! size. The rules are recorded in
+//! [ADR 0031](../../../docs/decisions/0031-freeform-window-configuration.md)
+//! and [ADR 0163](../../../docs/decisions/0163-app-window-below-the-title-bar.md):
 //!
 //! - **Density.** `densityDpi = dpi * 160 / 96`, rounded: one Android `dp` is
 //!   one Windows effective pixel, so Android UI has the size Windows UI has
 //!   on the same monitor and scale (100% = 160, 125% = 200, 150% = 240,
 //!   200% = 320). No rounding to density buckets.
-//! - **Bounds.** The Android window is the whole client area of the
-//!   Windows window, caption included. The caption is reported as a
-//!   `captionBar` inset at the top; the app draws under it like under a
-//!   status bar. Apps targeting SDK 35 or later get screen sizes from the
-//!   full bounds (edge to edge); older apps get them without the caption,
-//!   as Android computes them without decor insets for those apps.
+//! - **Bounds.** The Android window is the client area of the Windows
+//!   window below the caption (title bar) and above the bottom bar (ADR
+//!   0145), like the client area of any Windows program. The caption is
+//!   not part of the app's window, so the app gets no inset for it: no
+//!   `captionBar`, `statusBars` or `navigationBars` inset, whatever its
+//!   target SDK (ADR 0163).
 //! - **Orientation** from the aspect: portrait when width <= height.
 //! - **Not resizable** (`resizeableActivity="false"`): a fixed content size
 //!   in dp, chosen once at launch from the requested orientation and
 //!   aspect ratio limits; the window is sized to it, and when the window is
-//!   larger (maximized), the content is centered below the caption and the
+//!   larger (maximized), the content is centered in the app's area and the
 //!   rest is the window's backdrop. If the window is smaller (a smaller
 //!   monitor), the content is scaled down uniformly, never stretched, and
 //!   the configuration stays the same (Android's size compatibility mode).
@@ -37,7 +38,7 @@
 //! chose, never given a locked frame.
 
 use crate::android::config::*;
-use crate::geom::{Insets, Rect, Size};
+use crate::geom::{Rect, Size};
 
 /// Windows' baseline DPI (100% scale).
 pub const BASELINE_DPI: u32 = 96;
@@ -48,8 +49,9 @@ pub const MIN_FREEFORM_DP: i32 = 220;
 /// The height of the caption (title bar) in Windows effective pixels.
 pub const CAPTION_HEIGHT_DIP: i32 = 32;
 
-/// The first SDK level whose apps are laid out edge to edge by default and
-/// get screen sizes that include system bar and caption insets.
+/// The first SDK level whose apps are laid out edge to edge by default.
+/// The window's layout does not depend on it (ADR 0163): the app's window
+/// has no insets, so edge to edge and inset layouts look the same.
 pub const EDGE_TO_EDGE_SDK: u32 = 35;
 
 /// Aspect ratio (long side / short side) of a non-resizable app's content
@@ -358,13 +360,13 @@ pub struct Configuration {
 }
 
 /// Everything an Android window gets from one state of its Windows window.
+/// The app's window has no insets (ADR 0163): the caption and the bottom
+/// bar are outside it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowLayout {
     pub config: Configuration,
-    /// `WindowInsets.Type.captionBar()`, in the window's coordinates.
-    pub caption_insets: Insets,
-    /// Where the app's surfaces go, in client coordinates. The whole client
-    /// area unless letterboxed.
+    /// Where the app's surfaces go, in client coordinates: the client area
+    /// below the caption and above the bottom bar, unless letterboxed.
     pub content: Rect,
     /// Content pixels per app pixel: 1.0 unless the fixed content does not
     /// fit (size compatibility scaling).
@@ -484,8 +486,8 @@ pub fn fixed_content_dp(
 /// The client size of a new window for `spec` on a monitor with this
 /// work area, with the size preset `preset` (ADR 0109). `fixed_dp` is the
 /// content size of a non-resizable app: its window fits the content. A
-/// resizable app gets the preset's size in the orientation it requests,
-/// plus the caption; `Large` is 3/4 of the work area (a portrait window
+/// resizable app gets the preset's size in the orientation it requests
+/// for its window, plus the caption above it; `Large` is 3/4 of the work area (a portrait window
 /// at 16:9 for an app that requests portrait). A window larger than the
 /// work area is scaled down to fit; none is smaller than the minimum.
 pub fn initial_client_size(
@@ -528,17 +530,16 @@ pub fn initial_client_size(
 }
 
 /// The smallest client size the window may be resized to: Android's
-/// freeform minimum, or the activity's declared minimum when larger, plus
-/// the caption. Every app's window can be made this small (ADR 0110): the
+/// freeform minimum, or the activity's declared minimum when larger, for
+/// the app's window, plus the caption above it. Every app's window can be made this small (ADR 0110): the
 /// fixed content of a non-resizable app is scaled down to fit.
 pub fn min_client_size(spec: &ActivitySpec, dpi: u32) -> Size {
     let density = density_dpi(dpi);
     let caption = dip_to_px(CAPTION_HEIGHT_DIP, dpi);
     let w = spec.min_width_dp.unwrap_or(0).max(MIN_FREEFORM_DP);
     let h = spec.min_height_dp.unwrap_or(0).max(MIN_FREEFORM_DP);
-    // The app's minimum height is for its content, below the caption for
-    // apps that are not edge to edge; the caption is added for all, so the
-    // content area is never smaller than asked.
+    // The app's window is below the caption (ADR 0163): the minimum height
+    // is the app's, the caption comes on top of it.
     Size::new(dp_to_px(w, density), dp_to_px(h, density) + caption)
 }
 
@@ -570,93 +571,68 @@ pub fn compute(
 ) -> WindowLayout {
     let density = density_dpi(m.dpi);
     let caption = m.caption_px.clamp(0, m.client.height().max(0));
-    // The bottom bar is not part of the Android window (ADR 0145): the
-    // app's window is the client area above it.
+    // The caption and the bottom bar are not part of the Android window
+    // (ADR 0145, ADR 0163): the app's window is the client area between
+    // them, here in client coordinates.
     let bar = m
         .bottom_bar_px
         .clamp(0, (m.client.height() - caption).max(0));
-    let m = &WindowMetrics {
-        client: Rect::new(
-            m.client.left,
-            m.client.top,
-            m.client.right,
-            m.client.bottom - bar,
-        ),
-        bottom_bar_px: 0,
-        ..*m
-    };
-    let client_size = m.client.size();
+    let area = Rect::new(0, caption, m.client.width(), m.client.height() - bar);
+    let in_display = |r: Rect| r.offset(m.client.left, m.client.top);
 
-    let (bounds, content, caption_insets, scale, letterboxed, size_dp) =
-        match (spec.resizeable, fixed_dp) {
-            (false, Some(f)) => {
-                // Below the caption, centered, scaled down only if needed.
-                let area = Rect::new(0, caption, client_size.width, client_size.height);
-                let want = Size::new(dp_to_px(f.width, density), dp_to_px(f.height, density));
-                let scale = if want.width > area.width() || want.height > area.height() {
-                    (area.width() as f32 / want.width as f32)
-                        .min(area.height() as f32 / want.height as f32)
-                        .max(0.0)
-                } else {
-                    1.0
-                };
-                let shown = Size::new(
-                    (want.width as f32 * scale).round() as i32,
-                    (want.height as f32 * scale).round() as i32,
-                );
-                let content = area.center(shown);
-                // Android sees its unscaled window at the content's origin.
-                let bounds = Rect::from_size(
-                    m.client.left + content.left,
-                    m.client.top + content.top,
-                    want,
-                );
-                let letterboxed = content != area;
-                (bounds, content, Insets::NONE, scale, letterboxed, f)
-            }
-            _ => {
-                let content = Rect::new(0, 0, client_size.width, client_size.height);
-                let insets = Insets::top(caption);
-                // Legacy apps get sizes without the caption (non-decor
-                // bounds); edge-to-edge apps get the full window.
-                let sized = if spec.target_sdk >= EDGE_TO_EDGE_SDK {
-                    m.client
-                } else {
-                    m.client.inset(insets)
-                };
-                let size_dp = Size::new(
-                    px_to_dp(sized.width(), density),
-                    px_to_dp(sized.height(), density),
-                );
-                let wanted = match spec.orientation {
-                    RequestedOrientation::Unspecified => None,
-                    RequestedOrientation::Portrait => Some(ORIENTATION_PORTRAIT),
-                    RequestedOrientation::Landscape => Some(ORIENTATION_LANDSCAPE),
-                };
-                match wanted {
-                    Some(o) if o != orientation(size_dp.width, size_dp.height) => {
-                        // The window has the other orientation: the app
-                        // keeps its own, letterboxed below the caption at
-                        // its real size (ADR 0110).
-                        let area = Rect::new(0, caption, client_size.width, client_size.height);
-                        let content = orientation_letterbox(spec, area);
-                        let bounds = content.offset(m.client.left, m.client.top);
-                        let size_dp = Size::new(
-                            px_to_dp(content.width(), density),
-                            px_to_dp(content.height(), density),
-                        );
-                        (bounds, content, Insets::NONE, 1.0, true, size_dp)
-                    }
-                    _ => (m.client, content, insets, 1.0, false, size_dp),
+    let (bounds, content, scale, letterboxed, size_dp) = match (spec.resizeable, fixed_dp) {
+        (false, Some(f)) => {
+            // Centered in the app's area, scaled down only if needed.
+            let want = Size::new(dp_to_px(f.width, density), dp_to_px(f.height, density));
+            let scale = if want.width > area.width() || want.height > area.height() {
+                (area.width() as f32 / want.width as f32)
+                    .min(area.height() as f32 / want.height as f32)
+                    .max(0.0)
+            } else {
+                1.0
+            };
+            let shown = Size::new(
+                (want.width as f32 * scale).round() as i32,
+                (want.height as f32 * scale).round() as i32,
+            );
+            let content = area.center(shown);
+            // Android sees its unscaled window at the content's origin.
+            let bounds = Rect::from_size(
+                m.client.left + content.left,
+                m.client.top + content.top,
+                want,
+            );
+            let letterboxed = content != area;
+            (bounds, content, scale, letterboxed, f)
+        }
+        _ => {
+            let size_dp = Size::new(
+                px_to_dp(area.width(), density),
+                px_to_dp(area.height(), density),
+            );
+            let wanted = match spec.orientation {
+                RequestedOrientation::Unspecified => None,
+                RequestedOrientation::Portrait => Some(ORIENTATION_PORTRAIT),
+                RequestedOrientation::Landscape => Some(ORIENTATION_LANDSCAPE),
+            };
+            match wanted {
+                Some(o) if o != orientation(size_dp.width, size_dp.height) => {
+                    // The window has the other orientation: the app keeps
+                    // its own, letterboxed in the app's area at its real
+                    // size (ADR 0110).
+                    let content = orientation_letterbox(spec, area);
+                    let size_dp = Size::new(
+                        px_to_dp(content.width(), density),
+                        px_to_dp(content.height(), density),
+                    );
+                    (in_display(content), content, 1.0, true, size_dp)
                 }
+                _ => (in_display(area), area, 1.0, false, size_dp),
             }
-        };
-
-    let app_bounds = if spec.target_sdk >= EDGE_TO_EDGE_SDK || letterboxed {
-        bounds
-    } else {
-        bounds.inset(caption_insets)
+        }
     };
+    // No decor insets: the app's bounds are its window's bounds.
+    let app_bounds = bounds;
 
     let config = Configuration {
         font_scale: traits.font_scale,
@@ -703,7 +679,6 @@ pub fn compute(
     };
     WindowLayout {
         config,
-        caption_insets,
         content,
         scale,
         letterboxed,
@@ -822,14 +797,16 @@ mod tests {
     #[test]
     fn resizable_window_table() {
         // (client w, h, dpi, target sdk) ->
-        // (density, w dp, h dp, smallest, orientation, caption px)
+        // (density, w dp, h dp, smallest, orientation, caption px). The
+        // app's window is the client area below the caption, for every
+        // target SDK (ADR 0163).
         let table = [
             (
                 800,
                 600,
                 96,
                 35,
-                (160, 800, 600, 600, ORIENTATION_LANDSCAPE, 32),
+                (160, 800, 568, 568, ORIENTATION_LANDSCAPE, 32),
             ),
             (
                 800,
@@ -843,7 +820,7 @@ mod tests {
                 900,
                 144,
                 36,
-                (240, 400, 600, 400, ORIENTATION_PORTRAIT, 48),
+                (240, 400, 568, 400, ORIENTATION_PORTRAIT, 48),
             ),
             (
                 600,
@@ -857,14 +834,14 @@ mod tests {
                 1000,
                 120,
                 35,
-                (200, 800, 800, 800, ORIENTATION_PORTRAIT, 40),
+                (200, 800, 768, 768, ORIENTATION_LANDSCAPE, 40),
             ),
             (
                 2560,
                 1528,
                 192,
                 35,
-                (320, 1280, 764, 764, ORIENTATION_LANDSCAPE, 64),
+                (320, 1280, 732, 732, ORIENTATION_LANDSCAPE, 64),
             ),
         ];
         let traits = DeviceTraits::default();
@@ -875,6 +852,7 @@ mod tests {
             };
             let l = compute(&metrics(w, h, dpi), &spec, None, &traits);
             let c = &l.config;
+            let caption = want.5;
             assert_eq!(
                 (
                     c.density_dpi,
@@ -882,22 +860,23 @@ mod tests {
                     c.screen_height_dp,
                     c.smallest_screen_width_dp,
                     c.orientation,
-                    l.caption_insets.top
+                    l.content.top
                 ),
                 want,
                 "{w}x{h} at {dpi} dpi, sdk {sdk}"
             );
             assert!(!l.letterboxed);
             assert_eq!(l.scale, 1.0);
-            assert_eq!(l.content, Rect::new(0, 0, w, h));
-            assert_eq!(c.window.bounds, Rect::from_size(100, 50, Size::new(w, h)));
+            // The surface starts below the caption and fills the rest.
+            assert_eq!(l.content, Rect::new(0, caption, w, h));
+            assert_eq!(
+                c.window.bounds,
+                Rect::from_size(100, 50 + caption, Size::new(w, h - caption))
+            );
             assert_eq!(c.window.windowing_mode, WINDOWING_MODE_FREEFORM);
             assert_eq!(c.window.max_bounds, Rect::new(0, 0, 2560, 1600));
-            if sdk >= EDGE_TO_EDGE_SDK {
-                assert_eq!(c.window.app_bounds, c.window.bounds);
-            } else {
-                assert_eq!(c.window.app_bounds.top, c.window.bounds.top + want.5);
-            }
+            // No decor insets: the app bounds are the bounds.
+            assert_eq!(c.window.app_bounds, c.window.bounds);
         }
     }
 
@@ -910,27 +889,26 @@ mod tests {
         let mut m = metrics(800, 600, 144);
         m.bottom_bar_px = 48;
         let l = compute(&m, &spec, None, &t);
-        // The app's window ends above the bar; the caption inset is kept.
+        // The app's window is between the caption and the bar.
         assert_eq!(
             l.config.window.bounds,
-            Rect::from_size(100, 50, Size::new(800, 552))
+            Rect::from_size(100, 98, Size::new(800, 504))
         );
-        assert_eq!(l.content, Rect::new(0, 0, 800, 552));
-        assert_eq!(l.caption_insets, Insets::top(48));
-        assert_eq!(l.config.screen_height_dp, 368);
+        assert_eq!(l.content, Rect::new(0, 48, 800, 552));
+        assert_eq!(l.config.screen_height_dp, 336);
         assert_eq!(l.config.screen_width_dp, plain.config.screen_width_dp);
         // Turning the bar on is a configuration change of the window size.
         assert_eq!(
             diff(&plain.config, &l.config),
             CONFIG_SCREEN_SIZE | CONFIG_SMALLEST_SCREEN_SIZE | CONFIG_WINDOW_CONFIGURATION
         );
-        // Legacy apps get the height without the caption and the bar.
+        // Legacy apps get the same window.
         let legacy = ActivitySpec {
             target_sdk: 30,
             ..Default::default()
         };
         let l = compute(&m, &legacy, None, &t);
-        assert_eq!(l.config.screen_height_dp, (552 - 48) * 2 / 3);
+        assert_eq!(l.config.screen_height_dp, 336);
         // Letterboxed content stays above the bar.
         let fixed = ActivitySpec {
             resizeable: false,
@@ -942,7 +920,7 @@ mod tests {
         // negative one.
         m.bottom_bar_px = 5000;
         let l = compute(&m, &spec, None, &t);
-        assert_eq!(l.content.height(), 48);
+        assert_eq!(l.content, Rect::new(0, 48, 800, 48));
     }
 
     #[test]
@@ -1027,7 +1005,6 @@ mod tests {
         );
         assert!(!l.letterboxed);
         assert_eq!(l.content, Rect::new(0, 32, 425, 788));
-        assert_eq!(l.caption_insets, Insets::NONE);
         assert_eq!(
             (l.config.screen_width_dp, l.config.screen_height_dp),
             (425, 756)
@@ -1183,7 +1160,8 @@ mod tests {
         );
         assert_eq!(uhd, Size::new(824, 1894));
 
-        // The window's configuration: a portrait phone.
+        // The window's configuration: a portrait phone, the preset's size
+        // exactly, for every target SDK (ADR 0163).
         let l = compute(
             &metrics(412, 947, 96),
             &spec,
@@ -1191,6 +1169,10 @@ mod tests {
             &DeviceTraits::default(),
         );
         assert_eq!(l.config.orientation, ORIENTATION_PORTRAIT);
+        assert_eq!(
+            (l.config.screen_width_dp, l.config.screen_height_dp),
+            (412, 915)
+        );
         assert_eq!(l.config.smallest_screen_width_dp, 412);
         assert_eq!(l.config.screen_layout & 0x0f, SCREENLAYOUT_SIZE_NORMAL);
     }
@@ -1281,7 +1263,6 @@ mod tests {
         assert_eq!(tall.content.width(), 412);
         assert_eq!(tall.content.height(), 232);
         assert_eq!(tall.content.top, 32 + (915 - 232) / 2);
-        assert_eq!(tall.caption_insets, Insets::NONE);
         assert_eq!(
             (tall.config.screen_width_dp, tall.config.screen_height_dp),
             (412, 232)

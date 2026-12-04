@@ -237,31 +237,6 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             Message::Reply(Reply::Bluetooth(vec![0, 0, 0, 0])),
         ),
         (
-            "call.uri_handoff",
-            46,
-            Message::Call(Call::UriHandoff {
-                caller: c.clone(),
-                uri: "mailto:a@example.org?subject=%D7%A9%D7%9C%D7%95%D7%9D".into(),
-                open: true,
-            }),
-        ),
-        (
-            "call.uri_handoff_query",
-            47,
-            Message::Call(Call::UriHandoff {
-                caller: c.clone(),
-                uri: "https://example.org/".into(),
-                open: false,
-            }),
-        ),
-        (
-            "reply.uri_handler",
-            46,
-            Message::Reply(Reply::UriHandler {
-                app_name: "Google Chrome".into(),
-            }),
-        ),
-        (
             "notice.bluetooth",
             0,
             Message::Notice(Notice::Bluetooth(vec![4, 2])),

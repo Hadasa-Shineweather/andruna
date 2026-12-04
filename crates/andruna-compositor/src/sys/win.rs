@@ -242,30 +242,6 @@ pub fn caption_button_bounds(h: Hwnd) -> Option<Rect> {
     Some(Rect::new(r.left, r.top, r.right, r.bottom))
 }
 
-/// The caption button (`HTMINBUTTON`, `HTMAXBUTTON` or `HTCLOSE`) at a
-/// client point, from the bounds DWM reports.
-///
-/// `DwmDefWindowProc` answers `WM_NCHITTEST` for its buttons only while
-/// the window is restored: a maximized window, whose client area starts
-/// below the screen edge (see [`nccalcsize`]), gets no answer and the
-/// buttons would be caption. The window style is always
-/// `WS_OVERLAPPEDWINDOW` without a mirrored layout, so DWM shows the three
-/// buttons in this order, of equal width, in every language.
-pub fn caption_button_at(h: Hwnd, x: i32, y: i32) -> Option<isize> {
-    const HTMINBUTTON: isize = 8;
-    const HTMAXBUTTON: isize = 9;
-    const HTCLOSE: isize = 20;
-    let b = caption_button_bounds(h)?;
-    if b.width() < 3 || x < b.left || x >= b.right || y < b.top || y >= b.bottom {
-        return None;
-    }
-    Some(match (x - b.left) * 3 / b.width() {
-        0 => HTMINBUTTON,
-        1 => HTMAXBUTTON,
-        _ => HTCLOSE,
-    })
-}
-
 /// DWM's handling of caption button messages (hover, press, snap layouts).
 pub fn dwm_def_window_proc(m: Msg) -> Option<isize> {
     let mut r = LRESULT(0);
@@ -894,11 +870,4 @@ pub fn work_area_at(x: i32, y: i32) -> Rect {
 pub fn client_to_screen(h: Hwnd, r: Rect) -> Rect {
     let (ox, oy) = client_origin(h);
     r.offset(ox, oy)
-}
-
-/// The window's answer to `WM_NCHITTEST` at a screen point (tests).
-pub fn nc_hit_test(h: Hwnd, x: i32, y: i32) -> isize {
-    let l = (((y as u16 as u32) << 16) | x as u16 as u32) as i32 as isize;
-    // SAFETY: no pointers; the window's thread handles the message.
-    unsafe { SendMessageW(h.raw(), WM_NCHITTEST, None, Some(LPARAM(l))).0 }
 }

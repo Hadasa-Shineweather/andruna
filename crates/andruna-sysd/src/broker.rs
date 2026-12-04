@@ -69,8 +69,6 @@ pub struct Broker {
     bluetooth: Mutex<Option<Arc<andruna_bluetooth::service::Service>>>,
     /// A package's shared storage directory, for the media store's files.
     shared_storage: Option<SharedStorage>,
-    /// Windows' handlers for intents no Android app handles (ADR 0160).
-    uri: Option<Arc<crate::uri::UriHandoff>>,
 }
 
 /// The directory of a package's shared storage (its `sdcard`).
@@ -133,14 +131,7 @@ impl Broker {
             location_changes: None,
             bluetooth: Mutex::new(None),
             shared_storage: None,
-            uri: None,
         }
-    }
-
-    /// Serves the URI handoff to Windows' handlers too (ADR 0160).
-    pub fn with_uri_handoff(mut self, uri: Arc<crate::uri::UriHandoff>) -> Self {
-        self.uri = Some(uri);
-        self
     }
 
     /// Serves the media store's files too (ADR 0128).
@@ -195,8 +186,7 @@ impl Broker {
             | Call::Keystore { caller, .. }
             | Call::PermissionRequest { caller, .. }
             | Call::Location { caller, .. }
-            | Call::Bluetooth { caller, .. }
-            | Call::UriHandoff { caller, .. } => caller,
+            | Call::Bluetooth { caller, .. } => caller,
         }
     }
 
@@ -348,10 +338,6 @@ impl Broker {
                     None => Reply::error(ErrorCode::Unsupported, "no Bluetooth service"),
                 }
             }
-            Call::UriHandoff { caller, uri, open } => match &self.uri {
-                Some(u) => u.call(&caller, &uri, open),
-                None => Reply::error(ErrorCode::Unsupported, "no URI handoff in this sysd"),
-            },
             Call::Keystore { caller, request } => match &self.keystore {
                 Some(k) => Reply::Keystore(k.handle(&caller.package, &request)),
                 None => Reply::error(ErrorCode::Unsupported, "no keystore in this sysd"),

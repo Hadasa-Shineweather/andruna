@@ -2574,12 +2574,6 @@ fn hit_test(m: Msg) -> isize {
     if y >= caption {
         return HTCLIENT;
     }
-    // DWM's caption buttons, which DwmDefWindowProc did not claim (it
-    // does not for a maximized window): the system's minimize, maximize
-    // and close, so clicks and Snap Layouts work.
-    if let Some(ht) = win::caption_button_at(m.hwnd, x, y) {
-        return ht;
-    }
     let border = win::frame_y(dpi);
     if y < border && !win::is_maximized(m.hwnd) && win::is_resizable(m.hwnd) {
         let corner = win::frame_x(dpi) * 2;

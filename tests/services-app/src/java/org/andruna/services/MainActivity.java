@@ -223,7 +223,6 @@ public class MainActivity extends Activity {
         calls();
         apacheHttp();
         netstats();
-        uriHandoff();
         // Last: the user's answer on all files access (ADR 0146). The
         // test allows it in sysd's dialog.
         runOnUiThread(() -> {
@@ -239,82 +238,6 @@ public class MainActivity extends Activity {
                 finish();
             }
         });
-    }
-
-    /** What resolveActivity answers for {@code i}: its package, or null. */
-    String resolved(Intent i) {
-        android.content.pm.ResolveInfo ri = getPackageManager().resolveActivity(i,
-                PackageManager.MATCH_DEFAULT_ONLY);
-        return ri == null || ri.activityInfo == null ? "null" : ri.activityInfo.packageName;
-    }
-
-    /** startActivity of {@code i}: "ok" or the exception's class. */
-    String start(Intent i) {
-        try {
-            startActivity(i);
-            return "ok";
-        } catch (Throwable t) {
-            return t.getClass().getName();
-        }
-    }
-
-    /**
-     * Implicit intents no installed app handles go to Windows' handler for
-     * their scheme (ADR 0160): resolveActivity and queryIntentActivities
-     * report the system handler exactly when startActivity will open the
-     * URI; ACTION_CALL, Android's own schemes and denied ones resolve to
-     * nothing and throw ActivityNotFoundException.
-     */
-    void uriHandoff() {
-        PackageManager pm = getPackageManager();
-        try {
-            Intent web = new Intent(Intent.ACTION_VIEW,
-                    Uri.parse("https://example.org/andruna-test?q=a b"))
-                    .addCategory(Intent.CATEGORY_BROWSABLE);
-            List<android.content.pm.ResolveInfo> all = pm.queryIntentActivities(web,
-                    PackageManager.MATCH_DEFAULT_ONLY);
-            android.content.pm.ResolveInfo ri = pm.resolveActivity(web,
-                    PackageManager.MATCH_DEFAULT_ONLY);
-            String label = ri != null ? String.valueOf(ri.loadLabel(pm)) : "";
-            report("uri_view resolve=" + resolved(web) + " query=" + all.size()
-                    + " labeled=" + !label.isEmpty() + " start=" + start(web));
-            // Custom Tabs: no browser offers the service, so the bind fails
-            // and the library falls back to a plain VIEW with its extras.
-            String browser = ri != null ? ri.activityInfo.packageName : "none";
-            Intent service = new Intent("android.support.customtabs.action.CustomTabsService")
-                    .setPackage(browser);
-            boolean bound = bindService(service, new ServiceConnection() {
-                @Override
-                public void onServiceConnected(ComponentName name, IBinder s) { }
-
-                @Override
-                public void onServiceDisconnected(ComponentName name) { }
-            }, Context.BIND_AUTO_CREATE);
-            Intent tab = new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.org/custom-tab"));
-            Bundle extras = new Bundle();
-            extras.putBinder("android.support.customtabs.extra.SESSION", null);
-            tab.putExtras(extras);
-            report("uri_custom_tabs services=" + pm.queryIntentServices(service, 0).size()
-                    + " bound=" + bound + " start=" + start(tab));
-            Intent market = new Intent(Intent.ACTION_VIEW,
-                    Uri.parse("market://details?id=" + getPackageName()));
-            report("uri_market resolve=" + resolved(market) + " start=" + start(market));
-            Intent sendto = new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:a@example.org"))
-                    .putExtra(Intent.EXTRA_SUBJECT, "Hi there");
-            report("uri_mailto resolve=" + resolved(sendto) + " start=" + start(sendto));
-            Intent call = new Intent(Intent.ACTION_CALL, Uri.parse("tel:+97230000000"));
-            report("uri_call resolve=" + resolved(call) + " start=" + start(call));
-            Intent file = new Intent(Intent.ACTION_VIEW,
-                    Uri.parse("file:///C:/Windows/System32/notepad.exe"));
-            report("uri_file resolve=" + resolved(file) + " start=" + start(file));
-            Intent denied = new Intent(Intent.ACTION_VIEW, Uri.parse("ms-msdt:/id PCWDiagnostic"));
-            report("uri_denied resolve=" + resolved(denied) + " start=" + start(denied));
-            Intent none = new Intent(Intent.ACTION_VIEW, Uri.parse("andruna-no-handler:x"));
-            report("uri_none resolve=" + resolved(none) + " query="
-                    + pm.queryIntentActivities(none, 0).size() + " start=" + start(none));
-        } catch (Throwable t) {
-            report("uri_view threw " + t.getClass().getName() + ": " + t.getMessage());
-        }
     }
 
     static final int ALL_FILES_REQUEST = 7;

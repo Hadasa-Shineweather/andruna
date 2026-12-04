@@ -98,7 +98,7 @@ fn caller(p: &str) -> Caller {
 
 #[test]
 fn the_system_server_brokers_documents_and_the_clipboard() {
-    let root = andruna_sysd::appcontainer::ledger::test_data_dir("broker");
+    let root = std::env::temp_dir().join(format!("andruna-broker-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
     let file = root.join("\u{5d3}\u{5d5}\u{5d7}.txt");
@@ -285,7 +285,7 @@ fn the_system_server_brokers_documents_and_the_clipboard() {
 /// interval.
 #[test]
 fn a_manual_location_change_is_a_notice() {
-    let root = andruna_sysd::appcontainer::ledger::test_data_dir("broker-loc");
+    let root = std::env::temp_dir().join(format!("andruna-broker-loc-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
     let dialogs = Arc::new(Dialogs::new(Box::new(|_| true)));

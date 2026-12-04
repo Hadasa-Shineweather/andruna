@@ -33,7 +33,6 @@ pub mod fonts;
 pub mod framework;
 pub mod host;
 pub mod layout;
-pub mod memory_maps;
 pub mod surfaces;
 
 pub use layout::{ArtRoot, Layout};

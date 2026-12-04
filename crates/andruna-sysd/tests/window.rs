@@ -134,7 +134,7 @@ struct Env {
 impl Env {
     fn new(test: &str) -> Option<Env> {
         let (angle, guest) = gles_inputs()?;
-        let root = andruna_sysd::appcontainer::ledger::test_data_dir(&format!("wm-{test}"));
+        let root = std::env::temp_dir().join(format!("andruna-wm-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         // The install directory: andruna-app with angle\ and gles\ beside it
         // (granted to the containers); no ART root (a native program).
@@ -222,7 +222,7 @@ impl Env {
 impl Drop for Env {
     fn drop(&mut self) {
         self.sup.shutdown();
-        let _ = appcontainer::uninstall(&self.layout, &self.package, &self.salt);
+        let _ = appcontainer::uninstall(&self.package, &self.salt);
         let _ = std::fs::remove_dir_all(&self.layout.root);
     }
 }

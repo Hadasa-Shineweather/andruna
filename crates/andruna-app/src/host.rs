@@ -489,7 +489,6 @@ fn run_attached(p: crate::Plan, mut from_sysd: File) -> Result<std::convert::Inf
             }
         })
         .map_err(|e| format!("cannot start the channel thread: {e}"))?;
-    crate::memory_maps::start();
     send(&FromHost::Running);
     andruna_linker::profile::mark("host attached");
     execute(p)
