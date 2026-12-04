@@ -84,6 +84,50 @@ public class MainActivity extends Activity {
         String run(Object manager) throws Exception;
     }
 
+    /**
+     * Generates an AES key needing the user's authentication and encrypts
+     * with it: "ok", or the simple names of what was thrown (the cause too).
+     */
+    static String authKey(String alias, int timeoutSeconds, int types) {
+        try {
+            javax.crypto.KeyGenerator g = javax.crypto.KeyGenerator.getInstance(
+                    android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+            g.init(new android.security.keystore.KeyGenParameterSpec.Builder(alias,
+                    android.security.keystore.KeyProperties.PURPOSE_ENCRYPT)
+                    .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(
+                            android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setUserAuthenticationRequired(true)
+                    .setUserAuthenticationParameters(timeoutSeconds, types)
+                    .build());
+            javax.crypto.SecretKey k;
+            try {
+                k = g.generateKey();
+            } catch (Throwable t) {
+                return "generate:" + names(t);
+            }
+            javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+            try {
+                c.init(javax.crypto.Cipher.ENCRYPT_MODE, k);
+            } catch (Throwable t) {
+                return "init:" + names(t);
+            }
+            try {
+                c.doFinal(new byte[16]);
+                return "ok";
+            } catch (Throwable t) {
+                return "use:" + names(t);
+            }
+        } catch (Throwable t) {
+            return "setup:" + names(t);
+        }
+    }
+
+    static String names(Throwable t) {
+        String s = t.getClass().getSimpleName();
+        return t.getCause() == null ? s : s + "/" + t.getCause().getClass().getSimpleName();
+    }
+
     void probe(String name, Probe p) {
         Object m;
         try {
@@ -215,6 +259,28 @@ public class MainActivity extends Activity {
             KeyguardManager m = (KeyguardManager) o;
             return "locked=" + m.isKeyguardLocked() + " secure=" + m.isDeviceSecure();
         });
+        // Windows Hello (ADR 0169): what this PC offers, and keys that need
+        // the user's authentication. No prompt is shown.
+        probe(Context.BIOMETRIC_SERVICE, o -> {
+            android.hardware.biometrics.BiometricManager m =
+                    (android.hardware.biometrics.BiometricManager) o;
+            int weak = android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK;
+            int strong =
+                    android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG;
+            int cred =
+                    android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL;
+            return "weak=" + m.canAuthenticate(weak) + " strong=" + m.canAuthenticate(strong)
+                    + " credential=" + m.canAuthenticate(cred)
+                    + " strong_or_credential=" + m.canAuthenticate(strong | cred);
+        });
+        report("auth_key timed=" + authKey("timed", 30,
+                android.security.keystore.KeyProperties.AUTH_DEVICE_CREDENTIAL
+                        | android.security.keystore.KeyProperties.AUTH_BIOMETRIC_STRONG)
+                + " per_use=" + authKey("each", 0,
+                        android.security.keystore.KeyProperties.AUTH_DEVICE_CREDENTIAL
+                                | android.security.keystore.KeyProperties.AUTH_BIOMETRIC_STRONG)
+                + " biometric_only=" + authKey("bio", 0,
+                        android.security.keystore.KeyProperties.AUTH_BIOMETRIC_STRONG));
         probe(Context.TELEPHONY_SERVICE, o -> {
             TelephonyManager m = (TelephonyManager) o;
             return "type=" + m.getPhoneType() + " sim=" + m.getSimState() + " operator=["

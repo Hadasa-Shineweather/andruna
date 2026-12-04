@@ -857,6 +857,9 @@ impl Supervisor {
                             let _ = sup.windows.unplace_child_input(w, id);
                         }
                     }
+                    framework::Request::Caption { package, color } => {
+                        sup.windows.set_app_color(&package, color);
+                    }
                     framework::Request::SurfaceRemove { package, surface } => {
                         if let Some(w) = sup.windows.window_of(&package)
                             && let Err(e) = sup.windows.remove_child_surface(
@@ -1020,6 +1023,20 @@ impl Supervisor {
             Broker::new(self.clipboard().clone(), self.documents.clone())
                 .with_keystore(self.keystore.clone())
                 .with_uri_handoff(self.uri_handoff.clone())
+                .with_hello({
+                    // Windows Hello's dialog is owned by the app's task
+                    // window (ADR 0169).
+                    let windows = self.windows.clone();
+                    crate::hello::HelloService::new(
+                        Box::new(crate::hello::WindowsVerifier),
+                        self.keystore.clone(),
+                        Box::new(move |package| {
+                            windows
+                                .window_of(package)
+                                .and_then(|w| windows.native_window(w))
+                        }),
+                    )
+                })
                 .with_shared_storage({
                     let layout = self.layout.clone();
                     Box::new(move |package| {
@@ -1569,6 +1586,8 @@ impl Supervisor {
                 splash_icon: splash_icon.is_file().then_some(splash_icon),
                 splash_light: colors(look.light),
                 splash_dark: colors(look.night),
+                caption_light: look.light.caption,
+                caption_dark: look.night.caption,
                 client_size: None,
             };
             match self.windows.open_task(&spec) {

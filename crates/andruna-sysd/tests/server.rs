@@ -81,6 +81,7 @@ impl Fixture {
             started: Instant::now(),
             test_dialogs,
             test_automation: false,
+            installs: Default::default(),
         });
         let server = Server::spawn(listener, ctx.clone()).unwrap();
         Some(Self {

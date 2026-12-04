@@ -8,6 +8,7 @@ mod common;
 
 use andruna_keystore::cert::Public;
 use andruna_keystore::cng::{self, Hash};
+use andruna_keystore::keystore::authenticator;
 use andruna_keystore::params::{
     algorithm, block_mode, digest, ec_curve, error, padding, purpose, security_level, tag,
 };
@@ -756,16 +757,18 @@ fn refused_parameters_and_limits() {
         ks.generate(A, "rr", &rr, false).unwrap_err().code,
         error::ROLLBACK_RESISTANCE_UNAVAILABLE
     );
-    // Keys that need user authentication cannot be used yet.
+    // A key bound to a secure user id that is not the user's.
     let mut auth = aes_params(128, block_mode::CBC, padding::PKCS7);
     auth.retain(|p| p.tag != tag::NO_AUTH_REQUIRED);
     auth.push(KeyParam::long(tag::USER_SECURE_ID, 42));
+    auth.push(int(tag::USER_AUTH_TYPE, authenticator::PASSWORD));
     ks.generate(A, "auth", &auth, false).unwrap();
     let enc = [
         int(tag::PURPOSE, purpose::ENCRYPT),
         int(tag::BLOCK_MODE, block_mode::CBC),
         int(tag::PADDING, padding::PKCS7),
     ];
+    ks.record_user_auth(now_ms());
     assert_eq!(
         ks.begin(A, &alias("auth"), &enc).unwrap_err().code,
         error::KEY_USER_NOT_AUTHENTICATED
@@ -828,6 +831,192 @@ fn refused_parameters_and_limits() {
     unlocked.push(KeyParam::flag(tag::UNLOCKED_DEVICE_REQUIRED));
     ks.generate(A, "unlocked", &unlocked, false).unwrap();
     run(ks, A, &alias("unlocked"), &enc, b"x", None).unwrap();
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+/// An AES key that needs the user's authentication (ADR 0169), as the
+/// framework generates it: bound to the user's secure id, with these
+/// authenticator types and timeout.
+fn user_auth_key(sid: u64, types: i32, timeout_s: Option<i32>) -> Vec<KeyParam> {
+    let mut p = aes_params(128, block_mode::CBC, padding::PKCS7);
+    p.retain(|p| p.tag != tag::NO_AUTH_REQUIRED);
+    p.push(KeyParam::long(tag::USER_SECURE_ID, sid as i64));
+    p.push(int(tag::USER_AUTH_TYPE, types));
+    if let Some(t) = timeout_s {
+        p.push(int(tag::AUTH_TIMEOUT, t));
+    }
+    p
+}
+
+const CBC_ENC: [KeyParam; 3] = [
+    KeyParam {
+        tag: tag::PURPOSE,
+        value: andruna_keystore::Value::Int(purpose::ENCRYPT),
+    },
+    KeyParam {
+        tag: tag::BLOCK_MODE,
+        value: andruna_keystore::Value::Int(block_mode::CBC),
+    },
+    KeyParam {
+        tag: tag::PADDING,
+        value: andruna_keystore::Value::Int(padding::PKCS7),
+    },
+];
+
+#[test]
+fn user_secure_id_is_kept_and_not_zero() {
+    let mut t = open("sid", Choice::Software).unwrap();
+    let sid = t.ks().user_secure_id();
+    assert_ne!(sid, 0);
+    assert!(sid as i64 > 0, "positive as a Java long");
+    t.reopen(Choice::Software);
+    assert_eq!(t.ks().user_secure_id(), sid);
+}
+
+#[test]
+fn time_bound_keys_need_a_verification_within_their_timeout() {
+    let mut t = open("auth-timeout", Choice::Software).unwrap();
+    let ks = t.ks();
+    let sid = ks.user_secure_id();
+    ks.generate(
+        A,
+        "t30",
+        &user_auth_key(
+            sid,
+            authenticator::PASSWORD | authenticator::FINGERPRINT,
+            Some(30),
+        ),
+        false,
+    )
+    .unwrap();
+    // Never verified: refused.
+    assert_eq!(
+        ks.begin(A, &alias("t30"), &CBC_ENC).unwrap_err().code,
+        error::KEY_USER_NOT_AUTHENTICATED
+    );
+    // Verified 31 s ago: out of the window.
+    ks.record_user_auth(now_ms() - 31_000);
+    assert_eq!(
+        ks.begin(A, &alias("t30"), &CBC_ENC).unwrap_err().code,
+        error::KEY_USER_NOT_AUTHENTICATED
+    );
+    // Verified 5 s ago: usable, by every package's keys of the user (as
+    // Android's auth tokens), with no challenge.
+    ks.record_user_auth(now_ms() - 5_000);
+    let started = ks.begin(A, &alias("t30"), &CBC_ENC).unwrap();
+    assert_eq!(started.challenge, None);
+    ks.abort(A, started.op).unwrap();
+    run(ks, A, &alias("t30"), &CBC_ENC, b"x", None).unwrap();
+    ks.generate(
+        B,
+        "t30",
+        &user_auth_key(sid, authenticator::PASSWORD, Some(30)),
+        false,
+    )
+    .unwrap();
+    run(ks, B, &alias("t30"), &CBC_ENC, b"x", None).unwrap();
+    // An older verification does not move the time back.
+    ks.record_user_auth(now_ms() - 60_000);
+    run(ks, A, &alias("t30"), &CBC_ENC, b"x", None).unwrap();
+    // A key that only a strong biometric may unlock stays unusable:
+    // Windows Hello's verification may be the PIN.
+    ks.generate(
+        A,
+        "bio",
+        &user_auth_key(sid, authenticator::FINGERPRINT, Some(30)),
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        ks.begin(A, &alias("bio"), &CBC_ENC).unwrap_err().code,
+        error::KEY_USER_NOT_AUTHENTICATED
+    );
+    // The verification lives in this keystore instance only: a new sysd
+    // (a reopened keystore) needs a new one.
+    t.reopen(Choice::Software);
+    assert_eq!(
+        t.ks().begin(A, &alias("t30"), &CBC_ENC).unwrap_err().code,
+        error::KEY_USER_NOT_AUTHENTICATED
+    );
+}
+
+#[test]
+fn per_use_keys_need_a_verification_for_each_operation() {
+    let t = open("auth-per-use", Choice::Software).unwrap();
+    let ks = t.ks();
+    let sid = ks.user_secure_id();
+    ks.generate(
+        A,
+        "each",
+        &user_auth_key(sid, authenticator::PASSWORD, None),
+        false,
+    )
+    .unwrap();
+    // A recent verification does not unlock a per-use key.
+    ks.record_user_auth(now_ms());
+    let s = ks.begin(A, &alias("each"), &CBC_ENC).unwrap();
+    let challenge = s
+        .challenge
+        .expect("a per-use key's operation has a challenge");
+    assert_ne!(challenge, 0);
+    // Before the verification: update fails and ends the operation.
+    assert_eq!(
+        ks.update(A, s.op, b"data").unwrap_err().code,
+        error::KEY_USER_NOT_AUTHENTICATED
+    );
+    assert_eq!(
+        ks.finish(A, s.op, b"", None).unwrap_err().code,
+        error::INVALID_OPERATION_HANDLE
+    );
+    // Finish without a verification fails too.
+    let s = ks.begin(A, &alias("each"), &CBC_ENC).unwrap();
+    assert_eq!(
+        ks.finish(A, s.op, b"data", None).unwrap_err().code,
+        error::KEY_USER_NOT_AUTHENTICATED
+    );
+    // Another package cannot authorize it, nor an unknown challenge.
+    let s = ks.begin(A, &alias("each"), &CBC_ENC).unwrap();
+    let c = s.challenge.unwrap();
+    assert!(!ks.authorize_challenge(B, c));
+    assert!(!ks.authorize_challenge(A, c ^ 1));
+    assert_eq!(
+        ks.update(A, s.op, b"data").unwrap_err().code,
+        error::KEY_USER_NOT_AUTHENTICATED
+    );
+    // A verification for this operation's challenge lets it run once.
+    let s = ks.begin(A, &alias("each"), &CBC_ENC).unwrap();
+    let c = s.challenge.unwrap();
+    assert!(ks.authorize_challenge(A, c));
+    ks.update(A, s.op, b"0123456789abcdef").unwrap();
+    let out = ks.finish(A, s.op, b"tail", None).unwrap();
+    assert!(!out.is_empty());
+    // The finished operation's challenge authorizes nothing more, and the
+    // next operation needs its own verification.
+    assert!(!ks.authorize_challenge(A, c));
+    let s = ks.begin(A, &alias("each"), &CBC_ENC).unwrap();
+    assert_ne!(s.challenge, Some(c));
+    assert_eq!(
+        ks.finish(A, s.op, b"x", None).unwrap_err().code,
+        error::KEY_USER_NOT_AUTHENTICATED
+    );
+    // Through the wire, as the system server sees it.
+    match wire::handle(
+        ks,
+        A,
+        Request::Begin {
+            key: alias("each"),
+            params: CBC_ENC.to_vec(),
+        },
+    ) {
+        Response::Started(s) => assert!(s.challenge.is_some()),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]

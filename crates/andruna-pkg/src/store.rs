@@ -13,7 +13,10 @@
 //! `app\.staging-<random>\` from copies of the given files (so the files
 //! verified are the files installed), then swaps it in and records it; any
 //! failure before the record is written rolls back, and an update restores
-//! the previous version. Installs and uninstalls are serialized.
+//! the previous version. Installs and uninstalls are serialized. An
+//! install reports its progress and can be cancelled until it registers
+//! the package ([`crate::progress`]); a cancel is a failure like any
+//! other and rolls back the same way.
 //!
 //! The swap moves files, never directories: the previous version's files
 //! go to `app\.old-<random>\`, the new ones from staging into
@@ -32,6 +35,7 @@ use crate::db::{Database, Launcher, PackageRecord};
 use crate::desktop::{Desktop, LauncherShortcut};
 use crate::error::{Code, Error, Result};
 use crate::hooks::{InstallHooks, InstalledPackage};
+use crate::progress::{self, InstallObserver, NoObserver, Progress, Step, Tracker};
 use crate::sys::{self, MappedFile};
 use crate::tree::{self, Moves};
 use crate::zip::{self, Archive};
@@ -360,23 +364,41 @@ fn framework_table(art_root: Option<PathBuf>) -> Option<ResTable> {
     ResTable::parse(&a.read(a.find("resources.arsc")?).ok()?).ok()
 }
 
-/// Extracts `lib/<abi>/*.so` of `apk` into `dir`.
-fn extract_libs(apk: &Path, abi: &str, dir: &Path) -> Result<u64> {
+/// The file name of a native library entry (`lib/<abi>/x.so`, `prefix`
+/// being `lib/<abi>/`).
+fn library_name<'a>(e: &'a zip::Entry, prefix: &str) -> Option<&'a str> {
+    let file = e.name.strip_prefix(prefix)?;
+    (!file.contains('/') && file.ends_with(".so") && zip::is_safe_name(file)).then_some(file)
+}
+
+/// The uncompressed bytes of `lib/<abi>/*.so` in `apk`.
+fn library_bytes(apk: &Path, abi: &str) -> Result<u64> {
+    let map = MappedFile::open(apk).map_err(io_err(apk))?;
+    let a = Archive::parse(&map)?;
+    let prefix = format!("lib/{abi}/");
+    Ok(a.entries()
+        .iter()
+        .filter(|e| library_name(e, &prefix).is_some())
+        .map(|e| e.size)
+        .sum())
+}
+
+/// Extracts `lib/<abi>/*.so` of `apk` into `dir`, each library's bytes
+/// reported to `t`.
+fn extract_libs(apk: &Path, abi: &str, dir: &Path, t: &mut Tracker<'_>) -> Result<u64> {
     let map = MappedFile::open(apk).map_err(io_err(apk))?;
     let a = Archive::parse(&map)?;
     let prefix = format!("lib/{abi}/");
     let mut n = 0;
     for e in a.entries() {
-        let Some(file) = e.name.strip_prefix(&prefix) else {
+        let Some(file) = library_name(e, &prefix) else {
             continue;
         };
-        if file.contains('/') || !file.ends_with(".so") || !zip::is_safe_name(file) {
-            continue;
-        }
         std::fs::create_dir_all(dir).map_err(io_err(dir))?;
         let dst = dir.join(file);
         std::fs::write(&dst, a.read(e)?).map_err(io_err(&dst))?;
         n += 1;
+        t.advance(e.size)?;
     }
     Ok(n)
 }
@@ -424,6 +446,36 @@ impl Store {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Database> {
         self.db.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The database lock for an install: while another install or an
+    /// uninstall holds it, [`Step::Waiting`] is reported and a cancel
+    /// ends the wait.
+    fn lock_observed(
+        &self,
+        observer: &dyn InstallObserver,
+    ) -> Result<std::sync::MutexGuard<'_, Database>> {
+        let mut reported = false;
+        loop {
+            match self.db.try_lock() {
+                Ok(g) => return Ok(g),
+                Err(std::sync::TryLockError::Poisoned(p)) => return Ok(p.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    if !reported {
+                        reported = true;
+                        observer.progress(Progress {
+                            step: Step::Waiting,
+                            done: 0,
+                            total: 0,
+                        });
+                    }
+                    if observer.cancelled() {
+                        return Err(progress::cancelled_error());
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
     }
 
     /// Removes staging, trash and old directories a crash left behind.
@@ -649,7 +701,20 @@ impl Store {
         paths: &[PathBuf],
         running: &dyn Fn(&str) -> bool,
     ) -> Result<InstallReport> {
-        let mut db = self.lock();
+        self.install_observed(paths, running, &NoObserver)
+    }
+
+    /// [`Store::install_unless_running`] reporting its progress to
+    /// `observer`, which can cancel it until the package is registered
+    /// ([`crate::progress`]). A cancelled install fails with
+    /// [`Code::Cancelled`] and leaves nothing behind.
+    pub fn install_observed(
+        &self,
+        paths: &[PathBuf],
+        running: &dyn Fn(&str) -> bool,
+        observer: &dyn InstallObserver,
+    ) -> Result<InstallReport> {
+        let mut db = self.lock_observed(observer)?;
         let app_root = self.app_root();
         std::fs::create_dir_all(&app_root).map_err(io_err(&app_root))?;
         let hex = random_hex(8);
@@ -657,7 +722,7 @@ impl Store {
         // Expansion files are staged on the data directories' side (they
         // are moved, not copied, into the app's data).
         let obb_staging = self.cfg.root.join("data").join(format!(".staging-{hex}"));
-        let result = self.install_locked(&mut db, paths, &staging, &obb_staging, running);
+        let result = self.install_locked(&mut db, paths, &staging, &obb_staging, running, observer);
         // After a successful install only empty directories are left.
         let _ = std::fs::remove_dir_all(&staging);
         let _ = std::fs::remove_dir_all(&obb_staging);
@@ -671,20 +736,34 @@ impl Store {
         staging: &Path,
         obb_staging: &Path,
         running: &dyn Fn(&str) -> bool,
+        observer: &dyn InstallObserver,
     ) -> Result<InstallReport> {
         let mut t = Timings::start();
-        let staged = bundle::stage(
+        let staged = bundle::stage_observed(
             paths,
             &staging.join("in"),
             &self.cfg.device(),
             Some(&obb_staging.join("in")),
+            observer,
         )?;
         t.mark("stage");
-        let apks = staged
+        // One APK's check reports no fraction; several report their bytes.
+        let sizes: Vec<u64> = staged
             .apks
             .iter()
-            .map(|p| apk::parse_file(p))
-            .collect::<Result<Vec<_>>>()?;
+            .map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+            .collect();
+        let total = if sizes.len() > 1 {
+            sizes.iter().sum()
+        } else {
+            0
+        };
+        let mut verify = Tracker::start(observer, Step::Verifying, total)?;
+        let mut apks = Vec::with_capacity(staged.apks.len());
+        for (p, size) in staged.apks.iter().zip(&sizes) {
+            apks.push(apk::parse_file(p)?);
+            verify.advance(*size)?;
+        }
         let set = apk::assemble(apks, &self.cfg.abis)?;
         t.mark("parse_verify");
         let package = set.package().to_string();
@@ -748,17 +827,7 @@ impl Store {
         t.mark("name_files");
 
         let mut warnings = Vec::new();
-        // Native libraries.
-        if let Some(abi) = &set.abi
-            && set.base.manifest.extract_native_libs
-        {
-            let dir = staging.join("lib").join(apk::instruction_set(abi));
-            for a in set.all() {
-                extract_libs(&a.path, abi, &dir)?;
-            }
-        }
-        t.mark("libs");
-        // Icon.
+        // Icon (still part of reading the package).
         let pres = presentation(&set.base, self.framework())?;
         let has_icon = match &pres.icon {
             Ok(i) => {
@@ -779,16 +848,49 @@ impl Store {
             std::fs::write(&p, &i.ico).map_err(io_err(&p))?;
         }
         t.mark("icon");
-        // Code.
+        verify.check()?;
+        // Native libraries.
+        if let Some(abi) = &set.abi
+            && set.base.manifest.extract_native_libs
+        {
+            let mut total = 0;
+            for a in set.all() {
+                total += library_bytes(&a.path, abi)?;
+            }
+            let mut libs = Tracker::start(observer, Step::ExtractingLibraries, total)?;
+            let dir = staging.join("lib").join(apk::instruction_set(abi));
+            for a in set.all() {
+                extract_libs(&a.path, abi, &dir, &mut libs)?;
+            }
+        }
+        t.mark("libs");
+        // Code. dex2oat reports nothing while it runs: no fraction.
         let compile = if set.base.manifest.has_code {
-            self.cfg.compiler.compile(
-                &base_path,
-                &crate::compile::shared_library_jars(&set.base.manifest),
-            )
+            Tracker::start(observer, Step::Compiling, 0)?;
+            self.cfg
+                .compiler
+                .compile_until(
+                    &base_path,
+                    &crate::compile::shared_library_jars(&set.base.manifest),
+                    &|| observer.cancelled(),
+                )
+                .ok_or_else(progress::cancelled_error)?
         } else {
             Outcome::NoCode
         };
         t.mark("compile");
+        // The last moment a cancel is honored: from here on the package
+        // is moved into place and recorded. Asked after the report, so an
+        // observer that refuses cancels once it has seen it never answers
+        // a cancel the install then ignores.
+        observer.progress(Progress {
+            step: Step::Registering,
+            done: 0,
+            total: 0,
+        });
+        if observer.cancelled() {
+            return Err(progress::cancelled_error());
+        }
         let now = now_ms();
         let m = &set.base.manifest;
         let launchers: Vec<Launcher> = m
@@ -964,6 +1066,11 @@ impl Store {
         // Already under a leftover name: no rename first.
         let _ = std::fs::remove_dir_all(&swap.old_dir);
         t.mark("cleanup");
+        observer.progress(Progress {
+            step: Step::Finished,
+            done: 0,
+            total: 0,
+        });
         Ok(InstallReport {
             record: rec,
             updated: old.is_some(),

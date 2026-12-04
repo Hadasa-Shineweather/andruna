@@ -118,6 +118,11 @@ impl Sid {
         }
     }
 
+    /// The SID's bytes (its binary form).
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
     pub(super) fn psid(&self) -> PSID {
         PSID(self.0.as_ptr() as *mut c_void)
     }

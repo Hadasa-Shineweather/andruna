@@ -181,6 +181,8 @@ public final class KeystoreWire {
         // STARTED
         public long op;
         public List<Param> params = new ArrayList<>();
+        /** The operation's challenge, for a key needing the user's authentication for each use. */
+        public Long challenge;
         // DATA
         public byte[] data;
         // ERROR
@@ -299,7 +301,14 @@ public final class KeystoreWire {
                 }
             }
             case COUNT_REPLY -> w.u32(r.count);
-            case STARTED -> w.u64(r.op).params(r.params);
+            case STARTED -> {
+                w.u64(r.op).params(r.params);
+                if (r.challenge == null) {
+                    w.u8(0);
+                } else {
+                    w.u8(1).u64(r.challenge);
+                }
+            }
             case DATA -> w.optBytes(r.data);
             case ERROR -> w.u32(r.code).str(r.message);
             default -> throw new IllegalArgumentException("response kind " + r.kind);
@@ -490,6 +499,11 @@ public final class KeystoreWire {
             case STARTED -> {
                 s.op = r.u64();
                 s.params = r.params();
+                int has = r.u8();
+                if (has > 1) {
+                    throw new DecodeException("bad challenge flag " + has);
+                }
+                s.challenge = has == 1 ? r.u64() : null;
             }
             case DATA -> s.data = r.optBytes();
             case ERROR -> {

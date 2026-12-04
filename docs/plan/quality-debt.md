@@ -9,6 +9,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
+- **Windows Hello: which factor verified the user** - a prompt for a
+  biometric only shows Windows Hello's dialog, which always offers the
+  PIN too, and its result does not say which factor was used; the app is
+  told a biometric. Verification times are kept in sysd's memory only,
+  and the prompt's negative button and `BiometricManager.Strings` labels
+  are not served. Proper: Windows' biometric framework (WinBio) for
+  biometric-only prompts with Andruna's own dialog, which could also
+  offer `BIOMETRIC_STRONG` with keys bound to the enrolled templates.
+  (crates/andruna-sysd/src/hello.rs, java/services AuthService,
+  p6-windows-hello, ADR 0169)
+
 - **Commit charge of the managed heap** - RESOLVED (p6-lx-lazy-commit,
   ADR 0143): lx reserves large and `MAP_NORESERVE` private anonymous
   mappings and commits them on first touch; peak commit of the Notes app 1164 -> 339 to 344 MB and
@@ -528,13 +539,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **WebView user agent version** - the default user agent carries the
   installed WebView2's version, queried once per process. Proper: follow
   runtime updates (NewBrowserVersionAvailable). (p6-webview2, ADR 0117)
-- **Task description not on the Windows window** -
-  `Activity.setTaskDescription` (label, icon, colors) is kept by the
-  activity task service per package but does not reach sysd: the window's
-  caption and taskbar entry keep the app's label and icon, and the caption
-  does not take the description's color as ADR 0031 (D-4) describes.
-  Calls are counted as `activity_task.client.setTaskDescription.window`.
-  Proper: a sysd control line for the task's label, icon (PNG) and colors,
+- **Task description label and icon not on the Windows window** -
+  `Activity.setTaskDescription` is kept by the activity task service per
+  package; its colors reach the title bar (ADR 0166), but its label and
+  icon do not: the window's caption and taskbar entry keep the app's label
+  and icon. Calls are counted as
+  `activity_task.client.setTaskDescription.window`.
+  Proper: a sysd control line for the task's label and icon (PNG),
   applied with the compositor's `set_title` and `WM_SETICON`.
   (java/services ActivityClientController, p6-services-missing-calls)
 - **Requested orientation not applied** - `setRequestedOrientation` is

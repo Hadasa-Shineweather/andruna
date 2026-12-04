@@ -637,3 +637,202 @@ fn inspect_reports_without_installing() {
     assert!(env.store.list().is_empty());
     assert_eq!(env.store.inspect(&[p], "fr").unwrap().label, "Test App");
 }
+
+/// Records an install's progress; cancels once it sees `cancel_at`.
+#[derive(Default)]
+struct Watch {
+    seen: Mutex<Vec<andruna_pkg::progress::Progress>>,
+    cancel_at: Option<andruna_pkg::progress::Step>,
+    flag: andruna_pkg::progress::CancelFlag,
+}
+
+impl andruna_pkg::progress::InstallObserver for Watch {
+    fn progress(&self, p: andruna_pkg::progress::Progress) {
+        if Some(p.step) == self.cancel_at {
+            self.flag.cancel();
+        }
+        self.seen.lock().unwrap().push(p);
+    }
+
+    fn cancelled(&self) -> bool {
+        self.flag.is_set()
+    }
+}
+
+fn spec_with_everything(package: &str) -> ApkSpec {
+    let mut spec = ApkSpec::new(package);
+    spec.native_abis = vec!["x86_64".into(), "arm64-v8a".into()];
+    spec.dex = Some(b"dex\n035\0not a real dex".to_vec());
+    spec
+}
+
+#[test]
+fn progress_arrives_in_order_and_ends_at_completion() {
+    use andruna_pkg::progress::Step;
+    let env = Env::new("progress");
+    let apk = env.apk(
+        "p.apk",
+        &spec_with_everything("org.example.progress"),
+        key(),
+    );
+    let size = std::fs::metadata(&apk).unwrap().len();
+    let w = Watch::default();
+    let r = env
+        .store
+        .install_observed(std::slice::from_ref(&apk), &|_| false, &w)
+        .unwrap();
+    assert_eq!(r.record.package, "org.example.progress");
+    let seen = w.seen.lock().unwrap().clone();
+    let steps: Vec<Step> = seen.iter().map(|p| p.step).collect();
+    let mut distinct = steps.clone();
+    distinct.dedup();
+    assert_eq!(
+        distinct,
+        [
+            Step::Copying,
+            Step::Verifying,
+            Step::ExtractingLibraries,
+            Step::Compiling,
+            Step::Registering,
+            Step::Finished
+        ],
+        "{seen:?}"
+    );
+    // Within a step the count never goes back nor past the total.
+    for pair in seen.windows(2) {
+        if pair[0].step == pair[1].step {
+            assert!(pair[0].done <= pair[1].done, "{seen:?}");
+        }
+    }
+    assert!(seen.iter().all(|p| p.done <= p.total || p.total == 0));
+    let last_of = |s: Step| *seen.iter().rfind(|p| p.step == s).unwrap();
+    // Copying counts the given file's bytes, to the end.
+    let c = last_of(Step::Copying);
+    assert_eq!((c.done, c.total), (size, size));
+    // One APK: its signature check reports no fraction.
+    assert_eq!(last_of(Step::Verifying).total, 0);
+    // The x86_64 libraries' bytes, to the end.
+    let l = last_of(Step::ExtractingLibraries);
+    assert!(l.total > 0 && l.done == l.total, "{l:?}");
+    // dex2oat and the registration report no fraction.
+    assert_eq!(last_of(Step::Compiling).total, 0);
+    assert_eq!(last_of(Step::Registering).total, 0);
+    assert_eq!(seen.last().unwrap().step, Step::Finished);
+
+    // Several APKs: their check reports bytes.
+    let mut base = ApkSpec::new("org.example.progress.split");
+    base.version_code = 3;
+    let mut split = ApkSpec::new("org.example.progress.split");
+    split.version_code = 3;
+    split.split = Some("config.xxhdpi".into());
+    let paths = [
+        env.apk("b.apk", &base, key()),
+        env.apk("s.apk", &split, key()),
+    ];
+    let w = Watch::default();
+    env.store.install_observed(&paths, &|_| false, &w).unwrap();
+    let seen = w.seen.lock().unwrap().clone();
+    let v = *seen.iter().rfind(|p| p.step == Step::Verifying).unwrap();
+    assert!(v.total > 0 && v.done == v.total, "{seen:?}");
+}
+
+#[test]
+fn a_cancelled_install_leaves_no_files_and_no_record() {
+    use andruna_pkg::progress::Step;
+    for (i, step) in [
+        Step::Copying,
+        Step::Verifying,
+        Step::ExtractingLibraries,
+        Step::Compiling,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let env = Env::new(&format!("cancel-{i}"));
+        let apk = env.apk("c.apk", &spec_with_everything("org.example.cancel"), key());
+        let w = Watch {
+            cancel_at: Some(step),
+            ..Default::default()
+        };
+        let e = env
+            .store
+            .install_observed(std::slice::from_ref(&apk), &|_| false, &w)
+            .unwrap_err();
+        assert_eq!(e.code, Code::Cancelled, "cancel at {step:?}: {e}");
+        let seen = w.seen.lock().unwrap().clone();
+        assert_eq!(seen.last().unwrap().step, step, "{seen:?}");
+        assert!(env.store.get("org.example.cancel").is_none());
+        let root = env.dir.join("root");
+        // Nothing in the app directories (staging included) nor in the data
+        // directories; no shortcut, no uninstall entry.
+        assert_eq!(files(&root.join("app")), Vec::<String>::new());
+        assert_eq!(
+            std::fs::read_dir(root.join("app")).unwrap().count(),
+            0,
+            "cancel at {step:?}"
+        );
+        assert!(
+            !root.join("data").exists()
+                || std::fs::read_dir(root.join("data")).unwrap().count() == 0
+        );
+        assert!(!env.dir.join("Programs").exists() || files(&env.dir.join("Programs")).is_empty());
+        // The database on disk has no record either.
+        let reopened = Store::open(StoreConfig::new(root)).unwrap();
+        assert!(reopened.list().is_empty());
+    }
+}
+
+#[test]
+fn a_cancelled_update_keeps_the_installed_version() {
+    use andruna_pkg::progress::Step;
+    let env = Env::new("cancel-update");
+    let mut v1 = spec_with_everything("org.example.cupdate");
+    v1.version_code = 1;
+    env.store.install(&[env.apk("v1.apk", &v1, key())]).unwrap();
+    let app = env.store.app_dir("org.example.cupdate");
+    let before = files(&app);
+    let base_before = std::fs::read(app.join("base.apk")).unwrap();
+
+    let mut v2 = spec_with_everything("org.example.cupdate");
+    v2.version_code = 2;
+    let v2 = env.apk("v2.apk", &v2, key());
+    let w = Watch {
+        cancel_at: Some(Step::ExtractingLibraries),
+        ..Default::default()
+    };
+    let e = env
+        .store
+        .install_observed(std::slice::from_ref(&v2), &|_| false, &w)
+        .unwrap_err();
+    assert_eq!(e.code, Code::Cancelled);
+    assert_eq!(files(&app), before);
+    assert_eq!(std::fs::read(app.join("base.apk")).unwrap(), base_before);
+    assert_eq!(
+        env.store.get("org.example.cupdate").unwrap().version_code,
+        1
+    );
+
+    // A cancel that comes with the registration report is still honored
+    // (the store asks once more after it); the installed version stays.
+    let w = Watch {
+        cancel_at: Some(Step::Registering),
+        ..Default::default()
+    };
+    let e = env
+        .store
+        .install_observed(std::slice::from_ref(&v2), &|_| false, &w)
+        .unwrap_err();
+    assert_eq!(e.code, Code::Cancelled);
+    assert_eq!(files(&app), before);
+    assert_eq!(
+        env.store.get("org.example.cupdate").unwrap().version_code,
+        1
+    );
+
+    // Without a cancel the update goes through.
+    let r = env
+        .store
+        .install_observed(std::slice::from_ref(&v2), &|_| false, &Watch::default())
+        .unwrap();
+    assert_eq!(r.record.version_code, 2);
+}

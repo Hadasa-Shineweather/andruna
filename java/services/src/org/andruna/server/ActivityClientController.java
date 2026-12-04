@@ -25,8 +25,8 @@ import org.andruna.server.gen.UnsupportedIActivityClientController;
  *
  * <p>Implemented: activityIdle, activityResumed, activityTopResumedStateLost,
  * activityPaused, activityStopped, activityDestroyed, finishActivity,
- * reportSizeConfigurations, getDisplayId, setTaskDescription (kept, not
- * shown in the Windows window yet), setRequestedOrientation and
+ * reportSizeConfigurations, getDisplayId, setTaskDescription (kept; its
+ * colors color the Windows title bar, ADR 0166), setRequestedOrientation and
  * getRequestedOrientation (recorded; desktop windows keep their shape).
  * Other methods: Android's
  * unsupported path.
@@ -86,6 +86,8 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
         r.state = "resumed";
         Control.reply("resumed " + r.component.getPackageName() + " "
                 + r.component.flattenToShortString() + " " + r.pid);
+        // The title bar follows the resumed activity's colors (ADR 0166).
+        mAtm.reportCaption(r);
     }
 
     @Override
@@ -147,9 +149,11 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
 
     /**
      * The activity's task description (title, icon, colors), kept for its
-     * package's task. It does not reach the Windows window yet (its caption
-     * and taskbar entry keep the app's label and icon): sysd has no line
-     * for it (docs/plan/quality-debt.md); counted.
+     * package's task. Its colors (the status bar color, else the primary
+     * color) color the Windows title bar (ADR 0166). Its label and icon do
+     * not reach the Windows window yet (its caption and taskbar entry keep
+     * the app's label and icon): sysd has no line for them
+     * (docs/plan/quality-debt.md); counted.
      */
     @Override
     public void setTaskDescription(IBinder token, ActivityManager.TaskDescription values) {

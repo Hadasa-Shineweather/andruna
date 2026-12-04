@@ -53,6 +53,8 @@ features = [
     "Foundation",
     "Media",
     "Storage_Streams",
+    "Security_Credentials_UI",
+    "Win32_Devices_BiometricFramework",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Foundation",
     "Win32_Globalization",

@@ -30,6 +30,9 @@ Every other method is a report from the lock screen and takes Android's
 unsupported path (ADR 0052).
 
 ## Consequences
+- Amended by ADR 0169: `isDeviceSecure` is true while Windows Hello can
+  verify the user (a Windows Hello PIN is set up), and keys bound to the
+  user's authentication are supported.
 - `KeyguardManager` exists, and apps that check for a secure lock screen
   run. They see a device without one.
 - Locking Windows is not shown to apps as a locked device. Android also

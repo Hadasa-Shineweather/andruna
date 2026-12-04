@@ -38,8 +38,13 @@ Before anything is installed, Andruna reads and checks the file and shows:
   short explanation.
 
 Choose **Install** (or **Update**). Installing can take a minute: Andruna
-compiles the app for your PC so that it starts faster. When it is done the
-app is in Start, under All apps, and in Andruna's library.
+compiles the app for your PC so that it starts faster. The dialog shows
+each step and how far it is; while Andruna prepares the app for your PC
+the bar moves without a percentage, because that step cannot tell how far
+it is. **Cancel** stops the install and removes what it had written; near
+the end, when Andruna registers the app, it can no longer be cancelled.
+When it is done the app is in Start, under All apps, and in Andruna's
+library.
 
 ## When Andruna refuses an app
 

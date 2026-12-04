@@ -66,7 +66,11 @@ public final class SystemServer {
         s.put(DevicePolicyManagerService.NAME, new DevicePolicyManagerService());
         s.put(AppWidgetService.NAME, new AppWidgetService());
         s.put(StatusBarService.NAME, new StatusBarService());
-        s.put(TrustService.NAME, new TrustService());
+        // Windows Hello as the device credential and biometrics (ADR 0169).
+        WindowsHello hello = new WindowsHello(control);
+        s.put(TrustService.NAME, new TrustService(hello));
+        s.put(AuthService.NAME, new AuthService(control, hello));
+        s.put(GateKeeperService.NAME, new GateKeeperService(hello));
         s.put(MediaSessionService.NAME, new MediaSessionService(control));
         // The services apps ask for by name (ADR 0139).
         s.put(UiModeManagerService.NAME, new UiModeManagerService());

@@ -25,6 +25,23 @@ public interface ISysdClient
     /// <summary>Installs or updates a package (InstallPackage, 0x0007). Can take minutes (compilation).</summary>
     Task<SysdResult<InstallOutcome>> InstallPackageAsync(IReadOnlyList<string> paths, CancellationToken ct = default);
 
+    /// <summary>
+    /// Starts an install that reports its progress (BeginInstall, 0x0060); the
+    /// handle for <see cref="WaitInstallAsync"/> and <see cref="CancelInstallAsync"/>.
+    /// An older sysd answers <see cref="SysdErrorCode.UnknownRequest"/>.
+    /// </summary>
+    Task<SysdResult<ulong>> BeginInstallAsync(IReadOnlyList<string> paths, CancellationToken ct = default);
+
+    /// <summary>
+    /// The install's progress once there is a report after <paramref name="after"/>,
+    /// or its result (WaitInstall, 0x0061): <see cref="SysdResponse.Progress"/>,
+    /// <see cref="SysdResponse.Installed"/>, or a service error.
+    /// </summary>
+    Task<SysdResult<SysdResponse>> WaitInstallAsync(ulong install, uint after, uint timeoutMs, CancellationToken ct = default);
+
+    /// <summary>Stops an install (CancelInstall, 0x0062); false when it can no longer be stopped.</summary>
+    Task<SysdResult<bool>> CancelInstallAsync(ulong install, CancellationToken ct = default);
+
     /// <summary>Removes a package (UninstallPackage, 0x0008).</summary>
     Task<SysdResult<bool>> UninstallPackageAsync(string package, bool keepData, CancellationToken ct = default);
 
@@ -177,6 +194,26 @@ public sealed class SysdClient : ISysdClient, IDialogClient, IDisposable
     {
         var r = await RequestAsync(SysdRequest.InstallPackage(paths), ct, InstallTimeout).ConfigureAwait(false);
         return r.Value is SysdResponse.Installed i ? SysdResult<InstallOutcome>.Ok(i.Value) : Unexpected<InstallOutcome>(r);
+    }
+
+    public async Task<SysdResult<ulong>> BeginInstallAsync(IReadOnlyList<string> paths, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(SysdRequest.BeginInstall(paths), ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.InstallBegun b ? SysdResult<ulong>.Ok(b.Install) : Unexpected<ulong>(r);
+    }
+
+    public async Task<SysdResult<SysdResponse>> WaitInstallAsync(ulong install, uint after, uint timeoutMs, CancellationToken ct = default)
+    {
+        // The answer may take the whole wait; the call timeout comes on top.
+        var r = await RequestAsync(SysdRequest.WaitInstall(install, after, timeoutMs), ct, TimeSpan.FromMilliseconds(timeoutMs) + _callTimeout)
+            .ConfigureAwait(false);
+        return r.Value is SysdResponse.Progress or SysdResponse.Installed ? r : Unexpected<SysdResponse>(r);
+    }
+
+    public async Task<SysdResult<bool>> CancelInstallAsync(ulong install, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(SysdRequest.CancelInstall(install), ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.InstallCancelNoted c ? SysdResult<bool>.Ok(c.Cancelling) : Unexpected<bool>(r);
     }
 
     public async Task<SysdResult<bool>> UninstallPackageAsync(string package, bool keepData, CancellationToken ct = default)
