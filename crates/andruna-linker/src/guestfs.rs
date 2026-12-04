@@ -66,6 +66,28 @@ impl GuestFile {
         Ok(Self { fd })
     }
 
+    /// The Windows file `path` as an lx descriptor (no guest path leads to
+    /// it, for example a library on a Windows search path outside every
+    /// mount), so that lx can map its segments as views of the file.
+    pub fn from_host(path: &std::path::Path) -> Result<Self> {
+        use std::os::windows::io::IntoRawHandle;
+        let f = std::fs::File::open(path)
+            .map_err(|e| Error::new(format!("cannot open \"{}\": {e}", path.display())))?;
+        let h = windows::Win32::Foundation::HANDLE(f.into_raw_handle());
+        // SAFETY: `h` is the handle of the file just opened, released by
+        // `into_raw_handle`; the lx file owns and closes it from here.
+        let ops = unsafe { andruna_lx::fs::file::RegularFile::from_raw_handle(h) };
+        let file = std::sync::Arc::new(andruna_lx::fd::OpenFile::new(Box::new(ops), O_RDONLY));
+        let fd = andruna_lx::fd::FDS.insert(file, true, 0).map_err(|e| {
+            Error::new(format!(
+                "no descriptor for \"{}\": errno {}",
+                path.display(),
+                e.0
+            ))
+        })?;
+        Ok(Self { fd })
+    }
+
     /// The file's size in bytes.
     pub fn size(&self) -> Result<u64> {
         andruna_lx::fs::fstat(self.fd)

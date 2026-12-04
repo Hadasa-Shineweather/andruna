@@ -40,15 +40,17 @@ if(NOT ANDRUNA_ELF_API)
   set(ANDRUNA_ELF_API 10000)
 endif()
 
+# Segments aligned to 64 KiB, the Windows allocation granularity: every
+# segment's address then agrees with its file offset modulo 64 KiB, so
+# andruna-linker maps each one as a view of the file, shared between
+# processes (ADR 0171). The file is not larger; only the address span is.
+set(_maxpage 65536)
 if(ANDRUNA_ARCH STREQUAL "x64")
   set(CMAKE_SYSTEM_PROCESSOR x86_64)
   set(ANDRUNA_TRIPLE x86_64-linux-android${ANDRUNA_ELF_API})
-  set(_maxpage 4096)
 elseif(ANDRUNA_ARCH STREQUAL "arm64")
   set(CMAKE_SYSTEM_PROCESSOR aarch64)
   set(ANDRUNA_TRIPLE aarch64-linux-android${ANDRUNA_ELF_API})
-  # Android arm64 builds support 16 KiB pages.
-  set(_maxpage 16384)
 else()
   message(FATAL_ERROR "ANDRUNA_ARCH must be x64 or arm64, not '${ANDRUNA_ARCH}'")
 endif()

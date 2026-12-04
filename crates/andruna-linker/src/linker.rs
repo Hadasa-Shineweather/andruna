@@ -1709,6 +1709,9 @@ fn open_file(path: &str, host: bool) -> Result<Box<dyn SizedSource>> {
         {
             return Ok(Box::new(f));
         }
+        if let Ok(f) = crate::guestfs::GuestFile::from_host(Path::new(path)) {
+            return Ok(Box::new(f));
+        }
         let f = std::fs::File::open(path)
             .map_err(|e| Error::new(format!("cannot open \"{path}\": {e}")))?;
         Ok(Box::new(HostFile { file: f }))

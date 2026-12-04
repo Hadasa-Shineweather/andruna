@@ -755,6 +755,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_object_outside_every_mount_is_mapped_from_its_windows_handle() {
+        let dir = std::env::temp_dir().join(format!("andruna-linker-host-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = lx_dir().join(object_64k("o64-host").rsplit('/').next().unwrap());
+        let win = dir.join("o64-host");
+        std::fs::copy(&src, &win).unwrap();
+        assert_eq!(crate::guestfs::guest_path_of(&win), None);
+        let mut f = crate::guestfs::GuestFile::from_host(&win).unwrap();
+        let mut head = vec![0u8; 4096];
+        // SAFETY: `head` is writable for its length.
+        unsafe { f.copy_to(0, 4096, head.as_mut_ptr()).unwrap() };
+        let eh = parse_ehdr(&head, EM_NATIVE, "t").unwrap();
+        let h = parse_phdrs(&head, &eh, PAGE, "t").unwrap();
+        let mut img = Image::map(&h, &mut f, "t").unwrap();
+        let a = img.bias + 0x14000;
+        assert_eq!(region(a), (MEM_MAPPED, 0x20), "a view, PAGE_EXECUTE_READ");
+        assert_eq!(at(a), 0x14);
+        drop(f);
+        img.unmap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Two processes load the same object: its code pages are the same
     /// shareable pages, and a write in one (after `mprotect`) is seen
     /// neither by the other nor in the file.
