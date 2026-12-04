@@ -362,7 +362,11 @@ fn windows_hello(r: &[String]) {
             key.starts_with("auth_key timed=init:UserNotAuthenticatedException per_use=use:"),
             "{key}"
         );
-        assert!(key.contains(" biometric_only=generate:"), "{key}");
+        assert!(
+            key.contains("/KeyStoreException biometric_only=")
+                && key.ends_with("/IllegalStateException"),
+            "{key}"
+        );
     } else {
         assert!(bio.contains(" strong=12 credential="), "{bio}");
         assert!(!bio.contains(" credential=0"), "{bio}");
