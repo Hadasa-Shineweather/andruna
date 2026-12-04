@@ -17,6 +17,13 @@
 //! present) followed by the value only when present, so every message
 //! has exactly one encoding. Trailing bytes are an error.
 //!
+//! Versions: both ends are built from the same tree (sysd starts the
+//! `andruna-app` of its own installation), so the version changes only
+//! when the encoding of an existing kind changes. A new kind does not
+//! change it: a side that does not know a kind refuses the message
+//! ([`DecodeError::UnknownKind`]) and ends the channel, as for any
+//! malformed message. Nothing negotiates kinds at run time.
+//!
 //! The app is not trusted. sysd reads its messages with
 //! [`FromApp::decode_untrusted`], which decodes and then checks every
 //! field against [`FromApp::validate`] (ranges, lengths, enums), and keeps
@@ -36,7 +43,7 @@
 //!    starting window was shown over it.
 //! 4. Any time: sysd sends [`ToApp::SetTitle`], [`ToApp::SetCaptionColor`],
 //!    [`ToApp::Settings`], [`ToApp::LocationUsed`], [`ToApp::Focus`],
-//!    [`ToApp::ImeCommitted`]; the app reports [`FromApp::Placement`],
+//!    [`ToApp::ImeCommitted`], [`ToApp::Activity`]; the app reports [`FromApp::Placement`],
 //!    [`FromApp::CloseRequested`], [`FromApp::LocationIndicator`], IME
 //!    events and keyboard layout changes.
 //! 5. Requests with an id that the app answers with the same id:
@@ -85,6 +92,7 @@ mod kind {
     pub const CAPTURE_MINIMIZED: u16 = 0x0209;
     pub const CLOSE: u16 = 0x020A;
     pub const IME_COMMITTED: u16 = 0x020B;
+    pub const ACTIVITY: u16 = 0x020C;
 
     pub const CREATED: u16 = 0x0281;
     pub const CONFIGURATION: u16 = 0x0282;
@@ -414,6 +422,10 @@ pub enum ToApp {
     ImeCommitted {
         id: u32,
     },
+    /// The window's activity changed (another activity came to the front
+    /// of the task): what it declares replaces [`Spec::activity`], and the
+    /// window lays out again.
+    Activity(ActivitySpec),
 }
 
 /// The app to sysd. Untrusted: see [`FromApp::decode_untrusted`].
@@ -783,20 +795,35 @@ fn read_step(r: &mut R<'_>) -> Result<Step, DecodeError> {
     })
 }
 
+fn write_activity(w: &mut W, a: &ActivitySpec) {
+    w.bool(a.resizeable);
+    w.opt(a.min_width_dp, W::i32);
+    w.opt(a.min_height_dp, W::i32);
+    w.u8(a.orientation.code());
+    w.opt(a.min_aspect_ratio, W::f32);
+    w.opt(a.max_aspect_ratio, W::f32);
+    w.u32(a.target_sdk);
+}
+
+fn read_activity(r: &mut R<'_>) -> Result<ActivitySpec, DecodeError> {
+    Ok(ActivitySpec {
+        resizeable: r.bool()?,
+        min_width_dp: r.opt(R::i32)?,
+        min_height_dp: r.opt(R::i32)?,
+        orientation: Orientation::from_code(r.u8()?)?,
+        min_aspect_ratio: r.opt(R::f32)?,
+        max_aspect_ratio: r.opt(R::f32)?,
+        target_sdk: r.u32()?,
+    })
+}
+
 impl ToApp {
     pub fn encode(&self) -> Vec<u8> {
         match self {
             Self::Spec(s) => {
                 let mut w = W::new(kind::SPEC);
                 w.str(&s.title);
-                let a = &s.activity;
-                w.bool(a.resizeable);
-                w.opt(a.min_width_dp, W::i32);
-                w.opt(a.min_height_dp, W::i32);
-                w.u8(a.orientation.code());
-                w.opt(a.min_aspect_ratio, W::f32);
-                w.opt(a.max_aspect_ratio, W::f32);
-                w.u32(a.target_sdk);
+                write_activity(&mut w, &s.activity);
                 w.opt(s.caption_color, W::u32);
                 w.opt(s.splash, |w, sp| {
                     write_colors(w, sp.light);
@@ -886,6 +913,11 @@ impl ToApp {
                 w.u32(*id);
                 w.0
             }
+            Self::Activity(a) => {
+                let mut w = W::new(kind::ACTIVITY);
+                write_activity(&mut w, a);
+                w.0
+            }
         }
     }
 
@@ -894,15 +926,7 @@ impl ToApp {
         let m = match k {
             kind::SPEC => {
                 let title = r.str()?;
-                let activity = ActivitySpec {
-                    resizeable: r.bool()?,
-                    min_width_dp: r.opt(R::i32)?,
-                    min_height_dp: r.opt(R::i32)?,
-                    orientation: Orientation::from_code(r.u8()?)?,
-                    min_aspect_ratio: r.opt(R::f32)?,
-                    max_aspect_ratio: r.opt(R::f32)?,
-                    target_sdk: r.u32()?,
-                };
+                let activity = read_activity(&mut r)?;
                 let caption_color = r.opt(R::u32)?;
                 let splash = r.opt(|r| {
                     Ok(Splash {
@@ -981,6 +1005,7 @@ impl ToApp {
             kind::CAPTURE_MINIMIZED => Self::CaptureMinimized { id: r.u32()? },
             kind::CLOSE => Self::Close,
             kind::IME_COMMITTED => Self::ImeCommitted { id: r.u32()? },
+            kind::ACTIVITY => Self::Activity(read_activity(&mut r)?),
             k => return Err(DecodeError::UnknownKind(k)),
         };
         r.end()?;
