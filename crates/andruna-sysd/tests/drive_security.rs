@@ -91,6 +91,8 @@ fn only_the_user_and_no_app_container() {
     let s = Sysd::start("drive-acl", &["--drive"], None);
     let e = s.endpoint();
     let user = e.user().to_string_sid();
+    // sysd's main pipe answers before the driver's exists: wait for it.
+    drop(DriveClient::connect(&e, Duration::from_secs(10)).expect("driver"));
 
     // The DACL as Windows has it: owner the user, deny ACEs for all
     // AppContainers first, then the user's own allow ACE and nothing else.
