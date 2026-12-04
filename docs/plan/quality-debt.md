@@ -528,13 +528,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **WebView user agent version** - the default user agent carries the
   installed WebView2's version, queried once per process. Proper: follow
   runtime updates (NewBrowserVersionAvailable). (p6-webview2, ADR 0117)
-- **Task description not on the Windows window** -
-  `Activity.setTaskDescription` (label, icon, colors) is kept by the
-  activity task service per package but does not reach sysd: the window's
-  caption and taskbar entry keep the app's label and icon, and the caption
-  does not take the description's color as ADR 0031 (D-4) describes.
-  Calls are counted as `activity_task.client.setTaskDescription.window`.
-  Proper: a sysd control line for the task's label, icon (PNG) and colors,
+- **Task description label and icon not on the Windows window** -
+  `Activity.setTaskDescription` is kept by the activity task service per
+  package; its colors reach the title bar (ADR 0166), but its label and
+  icon do not: the window's caption and taskbar entry keep the app's label
+  and icon. Calls are counted as
+  `activity_task.client.setTaskDescription.window`.
+  Proper: a sysd control line for the task's label and icon (PNG),
   applied with the compositor's `set_title` and `WM_SETICON`.
   (java/services ActivityClientController, p6-services-missing-calls)
 - **Requested orientation not applied** - `setRequestedOrientation` is

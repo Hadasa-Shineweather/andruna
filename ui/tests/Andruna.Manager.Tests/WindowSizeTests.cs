@@ -58,7 +58,7 @@ public sealed class WindowSizeTests : IDisposable
         {
             ["org.example.notes"] = WindowSizePreset.Large,
             ["com.example.game"] = WindowSizePreset.PhoneLandscape,
-        });
+        }) { AppTitleBar = false };
 
         Store.Save(choices);
 
@@ -66,6 +66,7 @@ public sealed class WindowSizeTests : IDisposable
         var back = Store.Load();
         Assert.Equal(choices.Default, back.Default);
         Assert.Equal(choices.Remember, back.Remember);
+        Assert.False(back.AppTitleBar);
         Assert.Equal(choices.Apps.OrderBy(a => a.Key), back.Apps.OrderBy(a => a.Key));
         Assert.False(File.Exists(Store.SettingsFile + ".tmp"));
     }
@@ -75,11 +76,46 @@ public sealed class WindowSizeTests : IDisposable
     {
         Assert.Equal(WindowSizePreset.PhonePortrait, Store.Load().Default);
         Assert.True(Store.Load().Remember);
-        WriteFile(Store.SettingsFile, "default=huge\nremember=maybe\nnonsense\napp.x=tiny\n");
+        Assert.True(Store.Load().AppTitleBar);
+        WriteFile(Store.SettingsFile, "default=huge\nremember=maybe\ntitlebar=purple\nnonsense\napp.x=tiny\n");
         var c = Store.Load();
         Assert.Equal(WindowSizePreset.PhonePortrait, c.Default);
         Assert.True(c.Remember);
+        Assert.True(c.AppTitleBar);
         Assert.Empty(c.Apps);
+    }
+
+    /// <summary>
+    /// "Title bar in the app's color" (ADR 0166): on by default, saved as
+    /// <c>titlebar=windows</c> when turned off (sysd applies it to open
+    /// windows), and the other choices are kept.
+    /// </summary>
+    [Fact]
+    public void Settings_AppColoredTitleBar_IsSavedForSysd()
+    {
+        var vm = Settings();
+        Assert.True(vm.AppColoredTitleBar);
+        var changed = new List<string?>();
+        vm.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+        Store.SetApp("com.example.game", WindowSizePreset.Large);
+
+        vm.AppColoredTitleBar = false;
+
+        Assert.Equal("default=phone_portrait\nremember=yes\ntitlebar=windows\napp.com.example.game=large\n", File.ReadAllText(Store.SettingsFile));
+        Assert.Contains(nameof(SettingsViewModel.AppColoredTitleBar), changed);
+        Assert.False(vm.HasSaveError);
+        Assert.False(Settings().AppColoredTitleBar);
+        Assert.False(Store.Load().AppTitleBar);
+
+        // Other choices keep it.
+        vm.RememberWindowSize = false;
+        Assert.Contains("titlebar=windows\n", File.ReadAllText(Store.SettingsFile));
+        Store.SetApp("com.example.other", WindowSizePreset.PhoneLandscape);
+        Assert.False(Store.Load().AppTitleBar);
+
+        vm.AppColoredTitleBar = true;
+        Assert.Contains("titlebar=app\n", File.ReadAllText(Store.SettingsFile));
+        Assert.True(Settings().AppColoredTitleBar);
     }
 
     [Fact]
@@ -96,7 +132,7 @@ public sealed class WindowSizeTests : IDisposable
         Store.SetApp("com.example.game", WindowSizePreset.PhoneLandscape);
         vm.RememberWindowSize = false;
 
-        Assert.Equal("default=large\nremember=no\napp.com.example.game=phone_landscape\n", File.ReadAllText(Store.SettingsFile));
+        Assert.Equal("default=large\nremember=no\ntitlebar=app\napp.com.example.game=phone_landscape\n", File.ReadAllText(Store.SettingsFile));
         Assert.Contains(nameof(SettingsViewModel.WindowSizeIndex), changed);
         Assert.Contains(nameof(SettingsViewModel.RememberWindowSize), changed);
         Assert.False(vm.HasSaveError);

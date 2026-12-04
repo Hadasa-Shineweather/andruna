@@ -115,6 +115,24 @@
                                       AutomationProperties.Name="{l:Str Key=SettingsRememberWindowTitle}" />
                     </Grid>
                 </Border>
+                <Border Style="{StaticResource CardStyle}">
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE790;" FontSize="20" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="{l:Str Key=SettingsAppTitleBarTitle}" />
+                            <TextBlock Text="{l:Str Key=SettingsAppTitleBarDescription}" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch Grid.Column="2" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent=""
+                                      IsOn="{x:Bind Vm.AppColoredTitleBar, Mode=TwoWay}"
+                                      AutomationProperties.Name="{l:Str Key=SettingsAppTitleBarTitle}" />
+                    </Grid>
+                </Border>
             </StackPanel>
 
             <TextBlock Text="{l:Str Key=SettingsAboutHeader}" Style="{StaticResource SectionHeaderStyle}" />

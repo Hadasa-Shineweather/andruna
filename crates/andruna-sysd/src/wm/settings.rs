@@ -1,5 +1,6 @@
-//! Window size settings (ADR 0109): what size a task window opens at, and
-//! the size and position the user left each app's window at.
+//! Window settings (ADR 0109, ADR 0166): what size a task window opens
+//! at, the size and position the user left each app's window at, and
+//! whether its title bar takes the app's color.
 //!
 //! Two kinds of files under `system\`:
 //!
@@ -9,12 +10,16 @@
 //!   ```text
 //!   default=phone_portrait        the preset of every app without its own
 //!   remember=yes|no               open where the user left the window (yes)
+//!   titlebar=app|windows          the title bar in the app's color (app) or
+//!                                 in the Windows style (ADR 0166)
 //!   app.<package>=tablet_landscape   one app's preset
 //!   ```
 //!
 //!   Presets: `phone_portrait`, `phone_landscape`, `tablet_portrait`,
 //!   `tablet_landscape`, `large`. A missing or unreadable file, an unknown
-//!   key or value gives the defaults: phone portrait, remembered.
+//!   key or value gives the defaults: phone portrait, remembered, the
+//!   app's color. sysd reads `titlebar` again when the file changes, so it
+//!   applies to open windows (ADR 0166).
 //! - `window-sizes\<package>.txt`, written by sysd when the user moves or
 //!   resizes the app's window (while remembering is on), deleted by the
 //!   manager to reset it ("Reset saved size", or another preset for the
@@ -40,6 +45,9 @@ use andruna_ipc::is_valid_package_name;
 pub struct WindowSizeChoices {
     pub default: SizePreset,
     pub remember: bool,
+    /// The title bar takes the app's color (ADR 0166); else the Windows
+    /// style.
+    pub app_title_bar: bool,
     /// Per-package presets.
     pub apps: HashMap<String, SizePreset>,
 }
@@ -49,6 +57,7 @@ impl Default for WindowSizeChoices {
         Self {
             default: SizePreset::PhonePortrait,
             remember: true,
+            app_title_bar: true,
             apps: HashMap::new(),
         }
     }
@@ -73,6 +82,11 @@ impl WindowSizeChoices {
                 "remember" => match v {
                     "yes" => c.remember = true,
                     "no" => c.remember = false,
+                    _ => {}
+                },
+                "titlebar" => match v {
+                    "app" => c.app_title_bar = true,
+                    "windows" => c.app_title_bar = false,
                     _ => {}
                 },
                 _ => {
@@ -133,6 +147,16 @@ impl WindowSettings {
         fs::read_to_string(self.settings_file())
             .map(|t| WindowSizeChoices::parse(&t))
             .unwrap_or_default()
+    }
+
+    /// Whether title bars take the app's color (ADR 0166).
+    pub fn app_title_bar(&self) -> bool {
+        self.choices().app_title_bar
+    }
+
+    /// When the manager last wrote its file (`None`: there is none).
+    pub fn modified(&self) -> Option<std::time::SystemTime> {
+        fs::metadata(self.settings_file()).ok()?.modified().ok()
     }
 
     /// How `package`'s next window opens.
@@ -262,6 +286,24 @@ mod tests {
         assert_eq!(c.preset_for("com.example.game"), SizePreset::PhoneLandscape);
         assert_eq!(c.preset_for("org.example.notes"), SizePreset::Large);
         assert_eq!(c.apps.len(), 2);
+        assert!(!c.app_title_bar);
+    }
+
+    #[test]
+    fn title_bar_takes_the_app_color_by_default() {
+        assert!(WindowSizeChoices::default().app_title_bar);
+        assert!(WindowSizeChoices::parse("titlebar=app\n").app_title_bar);
+        assert!(!WindowSizeChoices::parse("titlebar=windows\n").app_title_bar);
+        assert!(WindowSizeChoices::parse("titlebar=purple\n").app_title_bar);
+        let d = dir("titlebar");
+        let s = WindowSettings::new(d.clone());
+        assert!(s.app_title_bar());
+        assert_eq!(s.modified(), None);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(s.settings_file(), "titlebar=windows\n").unwrap();
+        assert!(!s.app_title_bar());
+        assert!(s.modified().is_some());
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

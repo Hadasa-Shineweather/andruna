@@ -957,6 +957,8 @@ fn an_activity_draws_into_its_task_window() {
         ms(t_texture.elapsed())
     );
 
+    caption_follows_the_status_bar_color(&supervisor, &store, &root, top);
+
     supervisor.shutdown();
     drop(_inputd);
     drop(sm);
@@ -1038,4 +1040,115 @@ fn surfaces_shown(img: &Image, caption: u32, gl: bool, texture: bool) -> Result<
         }
     }
     Ok(())
+}
+
+/// MainActivity.STATUS_DARK and STATUS_LIGHT (window_caption.apk).
+const STATUS_DARK: (u8, u8, u8) = (0x4A, 0x14, 0x8C);
+const STATUS_LIGHT: (u8, u8, u8) = (0xFF, 0xE0, 0x82);
+const PACKAGE_CAPTION: &str = "org.andruna.window.caption";
+
+/// The caption's background (the middle of its top rows) and whether its
+/// title text has a pixel close to `fg` (black or white).
+fn caption_of(img: &Image, caption: u32) -> ((u8, u8, u8), bool) {
+    let bg = rgb(img, img.width / 2, 2);
+    let text = (0..caption).any(|y| {
+        (img.width / 8..img.width / 2).any(|x| {
+            let p = rgb(img, x, y);
+            near(p, (0, 0, 0), 48) || near(p, (0xFF, 0xFF, 0xFF), 48)
+        })
+    });
+    (bg, text)
+}
+
+/// The title bar takes the app's color (ADR 0166): window_caption.apk sets
+/// its status bar color with `Window.setStatusBarColor` after its first
+/// draw and on each tap; the window service reports it and the caption
+/// shows it, its title in white on the dark color and in black on the
+/// light one. The manager's setting (`titlebar=windows` in
+/// `system\window-settings.txt`) turns it off for the open window and on
+/// again.
+fn caption_follows_the_status_bar_color(
+    supervisor: &Arc<Supervisor>,
+    store: &andruna_pkg::store::Store,
+    root: &Path,
+    caption: u32,
+) {
+    use andruna_compositor::drive::{Gesture, Point};
+    let t = Instant::now();
+    let (window, shot) = start_and_wait(
+        supervisor,
+        store,
+        "window_caption.apk",
+        PACKAGE_CAPTION,
+        root,
+        // The color, and the app's frame fully shown (the splash gone).
+        |shot| {
+            near(rgb(shot, shot.width / 2, 2), STATUS_DARK, 8) && drawn_at_size(shot, BACKGROUND)
+        },
+    );
+    write_png(&root.join("caption_dark.png"), &shot);
+    println!(
+        "window activity caption: start to the status bar color in the title bar {:.1} ms",
+        ms(t.elapsed())
+    );
+    // White text on the dark color.
+    let white = (0..caption)
+        .any(|y| (0..shot.width / 2).any(|x| near(rgb(&shot, x, y), (0xFF, 0xFF, 0xFF), 48)));
+    assert!(white, "no white title on the dark caption");
+
+    let wait = |what: &str, ok: &dyn Fn(&Image) -> bool| -> Image {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let shot = supervisor.windows().screenshot(window).expect("screenshot");
+            if ok(&shot) {
+                return shot;
+            }
+            if Instant::now() >= end {
+                let last = root.join(format!("caption_{what}_failed.png"));
+                write_png(&last, &shot);
+                panic!("caption {what}: not shown ({})", last.display());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    // A tap: the light color, black text.
+    let size = shot.width as f32;
+    let t = Instant::now();
+    supervisor
+        .windows()
+        .drive(
+            window,
+            &Gesture::Tap {
+                at: Point::app(size / 2.0, 200.0),
+                hold: Duration::from_millis(60),
+            },
+        )
+        .unwrap();
+    let shot = wait("light", &|s| near(rgb(s, s.width / 2, 2), STATUS_LIGHT, 8));
+    println!(
+        "window activity caption: setStatusBarColor to the title bar {:.1} ms",
+        ms(t.elapsed())
+    );
+    write_png(&root.join("caption_light.png"), &shot);
+    let black =
+        (0..caption).any(|y| (0..shot.width / 2).any(|x| near(rgb(&shot, x, y), (0, 0, 0), 48)));
+    assert!(black, "no black title on the light caption");
+    let (_, text) = caption_of(&shot, caption);
+    assert!(text);
+
+    // The manager turns it off: the open window gets the Windows style.
+    // The supervisor's window settings are in the data root's system\.
+    let settings = root.join("system").join("window-settings.txt");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, "titlebar=windows\n").unwrap();
+    let shot = wait("off", &|s| {
+        let bg = rgb(s, s.width / 2, 2);
+        !near(bg, STATUS_LIGHT, 24) && !near(bg, STATUS_DARK, 24)
+    });
+    write_png(&root.join("caption_off.png"), &shot);
+    // And on again.
+    std::fs::write(&settings, "titlebar=app\n").unwrap();
+    wait("on", &|s| near(rgb(s, s.width / 2, 2), STATUS_LIGHT, 8));
+    let _ = std::fs::remove_file(&settings);
 }

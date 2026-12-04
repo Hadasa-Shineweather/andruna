@@ -35,6 +35,13 @@ public class MainActivity extends Activity {
      */
     public static final int TOP_BAR = 0xFFFFC107;
     public static final String TEXT = "שלום מאנדרונה\nHello from Andruna";
+    /**
+     * The status bar colors window_caption.apk sets (ADR 0166): the dark
+     * one after the first draw, then the light and the dark one in turn
+     * on each tap.
+     */
+    public static final int STATUS_DARK = 0xFF4A148C;
+    public static final int STATUS_LIGHT = 0xFFFFE082;
 
     private boolean mDrawn;
     private FrameLayout mRoot;
@@ -109,6 +116,12 @@ public class MainActivity extends Activity {
                     if (showsDialog()) {
                         root.post(MainActivity.this::showDialog);
                     }
+                    if (meta("org.andruna.window.caption")) {
+                        root.post(() -> setStatus(STATUS_DARK));
+                        root.setOnClickListener(v -> setStatus(
+                                getWindow().getStatusBarColor() == STATUS_DARK
+                                        ? STATUS_LIGHT : STATUS_DARK));
+                    }
                 }
             }
         });
@@ -116,13 +129,24 @@ public class MainActivity extends Activity {
 
     /** window_dialog.apk's manifest asks for the dialog (meta-data). */
     private boolean showsDialog() {
+        return meta("org.andruna.window.dialog");
+    }
+
+    /** A boolean meta-data value of the activity in its manifest. */
+    private boolean meta(String name) {
         try {
             android.os.Bundle meta = getPackageManager().getActivityInfo(getComponentName(),
                     android.content.pm.PackageManager.GET_META_DATA).metaData;
-            return meta != null && meta.getBoolean("org.andruna.window.dialog");
+            return meta != null && meta.getBoolean(name);
         } catch (android.content.pm.PackageManager.NameNotFoundException e) {
             return false;
         }
+    }
+
+    /** Sets the status bar color (window_caption.apk). */
+    private void setStatus(int color) {
+        getWindow().setStatusBarColor(color);
+        step("status bar color " + Integer.toHexString(color));
     }
 
     /** A second window of the task: an AlertDialog over the activity. */

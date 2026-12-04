@@ -165,6 +165,12 @@
   <data name="SettingsRememberWindowDescription" xml:space="preserve">
     <value>כל אפליקציה נפתחת בגודל ובמקום שבהם השארת את החלון שלה לאחרונה</value>
   </data>
+  <data name="SettingsAppTitleBarTitle" xml:space="preserve">
+    <value>שורת כותרת בצבע האפליקציה</value>
+  </data>
+  <data name="SettingsAppTitleBarDescription" xml:space="preserve">
+    <value>שורת הכותרת של חלון כל אפליקציה מקבלת את צבע האפליקציה. כשהאפשרות כבויה: סגנון Windows. חלונות פתוחים משתנים מיד</value>
+  </data>
   <data name="AppSectionGpu" xml:space="preserve">
     <value>מעבד גרפי</value>
   </data>

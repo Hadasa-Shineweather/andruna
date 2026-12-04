@@ -38,6 +38,13 @@
 //!    choice handler ([`WindowManager::set_location_choice_handler`]),
 //!    which opens the manual location choice (ADR 0136).
 //!
+//! 8. The title bar takes the app's color (ADR 0166): the cached theme
+//!    color of the package's install when the window opens, then the
+//!    color the window service reports for the resumed activity
+//!    ([`WindowManager::set_app_color`]). The manager's setting
+//!    (`titlebar=windows` in the window settings) turns it off; a change
+//!    of the setting applies to open windows within a second.
+//!
 //! The window service (the system server's `window`, ADR 0085) builds on
 //! the same calls: the supervisor tells it each task window's main surface
 //! and frame ([`WindowNotice`], from [`WindowManager::set_listener`]), and
@@ -86,6 +93,11 @@ pub struct TaskSpec {
     pub splash_icon: Option<PathBuf>,
     pub splash_light: SplashColors,
     pub splash_dark: SplashColors,
+    /// The title bar's color in the app's theme, light and dark mode, from
+    /// the same file (ADR 0166): the window starts with it until the
+    /// window service reports the running activity's.
+    pub caption_light: Option<u32>,
+    pub caption_dark: Option<u32>,
     /// Client size in pixels instead of the default (tests).
     pub client_size: Option<andruna_compositor::geom::Size>,
 }
@@ -204,6 +216,9 @@ struct Task {
     /// Shown: false while the window waits hidden to replace a
     /// launcher's starting window (ADR 0165).
     shown: bool,
+    /// The app's title bar color (ADR 0166), shown while the manager's
+    /// setting is on.
+    app_color: Option<u32>,
 }
 
 #[derive(Default)]
@@ -235,7 +250,20 @@ pub struct WindowManager {
     /// Starting windows offered by launchers for the next task window of
     /// a package (ADR 0165).
     starting: Mutex<HashMap<String, StartingWindow>>,
+    /// Whether title bars take the app's color (ADR 0166), and the
+    /// settings file's time when that was read.
+    title_bar: Mutex<TitleBarSetting>,
 }
+
+/// The manager's title bar setting as last read (ADR 0166).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TitleBarSetting {
+    app_color: bool,
+    file_time: Option<std::time::SystemTime>,
+}
+
+/// How often open windows look for a change of the title bar setting.
+const SETTINGS_POLL: Duration = Duration::from_millis(500);
 
 fn content_rect(l: &WindowLayout) -> Rect {
     let b = l.config.window.app_bounds;
@@ -258,6 +286,10 @@ impl WindowManager {
             window_settings: Mutex::new(None),
             on_location_choice: Mutex::new(None),
             starting: Mutex::new(HashMap::new()),
+            title_bar: Mutex::new(TitleBarSetting {
+                app_color: true,
+                file_time: None,
+            }),
         })
     }
 
@@ -285,10 +317,82 @@ impl WindowManager {
     /// Where window sizes are chosen and remembered (ADR 0109); `None`:
     /// every window opens at the default preset and nothing is saved.
     pub fn set_window_settings(&self, s: Option<WindowSettings>) {
+        let setting = TitleBarSetting {
+            app_color: s.as_ref().is_none_or(WindowSettings::app_title_bar),
+            file_time: s.as_ref().and_then(WindowSettings::modified),
+        };
         *self
             .window_settings
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = s;
+        *self.title_bar.lock().unwrap_or_else(|e| e.into_inner()) = setting;
+    }
+
+    /// Whether title bars take the app's color now (ADR 0166).
+    fn app_title_bar(&self) -> bool {
+        self.title_bar
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .app_color
+    }
+
+    /// The color `window`'s title bar shows for the app's color `c`.
+    fn shown_color(&self, c: Option<u32>) -> Option<u32> {
+        c.filter(|_| self.app_title_bar())
+    }
+
+    /// The app's title bar color (ADR 0166): the resumed activity's status
+    /// bar color, else its theme's primary color (`None`: neither, the
+    /// Windows style). The window shows it while the manager's setting is
+    /// on; the app is told nothing.
+    pub fn set_app_color(&self, package: &str, color: Option<u32>) {
+        let window = {
+            let mut g = self.state();
+            let Some((w, t)) = g.tasks.iter_mut().find(|(_, t)| t.package == package) else {
+                return;
+            };
+            if t.app_color == color {
+                return;
+            }
+            t.app_color = color;
+            *w
+        };
+        if let Some(c) = self.running() {
+            let _ = c.set_caption_color(window, self.shown_color(color));
+        }
+    }
+
+    /// Reads the title bar setting again when the manager's file changed
+    /// and applies a new value to every open window.
+    fn check_title_bar_setting(&self) {
+        let Some(s) = self.window_settings() else {
+            return;
+        };
+        let file_time = s.modified();
+        {
+            let mut g = self.title_bar.lock().unwrap_or_else(|e| e.into_inner());
+            if g.file_time == file_time {
+                return;
+            }
+            g.file_time = file_time;
+            let app_color = s.app_title_bar();
+            if g.app_color == app_color {
+                return;
+            }
+            g.app_color = app_color;
+            info!("title_bar_setting", app_color = app_color);
+        }
+        let colors: Vec<(WindowId, Option<u32>)> = self
+            .state()
+            .tasks
+            .iter()
+            .map(|(w, t)| (*w, t.app_color))
+            .collect();
+        if let Some(c) = self.running() {
+            for (w, color) in colors {
+                let _ = c.set_caption_color(w, self.shown_color(color));
+            }
+        }
     }
 
     fn window_settings(&self) -> Option<WindowSettings> {
@@ -484,6 +588,12 @@ impl WindowManager {
                 placement: None,
             });
         let lang = crate::l10n::Lang::current();
+        // The theme's color until the app reports its own (ADR 0166).
+        let app_color = if andruna_compositor::sys::win::apps_use_dark_theme() {
+            spec.caption_dark
+        } else {
+            spec.caption_light
+        };
         let label = if spec.title.is_empty() {
             spec.package.as_str()
         } else {
@@ -509,6 +619,7 @@ impl WindowManager {
             placement: opening.placement,
             app_user_model_id: Some(andruna_pkg::desktop::app_user_model_id(&spec.package)),
             icon: spec.icon.clone(),
+            caption_color: self.shown_color(app_color),
             ..Default::default()
         })?;
         let (comp_end, app_end) =
@@ -531,6 +642,7 @@ impl WindowManager {
                 first_frame: None,
                 children: Vec::new(),
                 shown: starting.is_none(),
+                app_color,
             },
         );
         info!(
@@ -1215,10 +1327,23 @@ impl WindowManager {
 }
 
 fn event_loop(wm: Weak<WindowManager>, events: Receiver<Event>) {
+    use std::sync::mpsc::RecvTimeoutError;
     // Ends when the compositor thread ends (its sender is dropped).
-    for e in events {
+    let mut checked = Instant::now();
+    loop {
+        let e = events.recv_timeout(SETTINGS_POLL);
         let Some(wm) = wm.upgrade() else { break };
-        wm.handle(e);
+        // The manager's title bar setting, at most every SETTINGS_POLL (a
+        // file time read).
+        if checked.elapsed() >= SETTINGS_POLL {
+            checked = Instant::now();
+            wm.check_title_bar_setting();
+        }
+        match e {
+            Ok(e) => wm.handle(e),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
     }
     if let Some(wm) = wm.upgrade() {
         // The compositor is gone: so are its windows.
