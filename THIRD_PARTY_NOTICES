@@ -204,6 +204,9 @@ they ship.
   headers: Apache-2.0 or MIT, file headers) - NOTICE
 - libutils (RefBase, String8, Looper, Threads), libvndksupport -
   platform/system/core - Apache-2.0 - libutils/NOTICE, file headers
+- libcamera_metadata (camera/src/camera_metadata.c and its tag tables,
+  built into libandroid_runtime.so) - platform/system/media - Apache-2.0
+  - NOTICE
 - Android framework (framework.jar, framework-location.jar,
   framework-telecom.jar, framework-res.apk; libandroidfw.so, libandroid.so,
   libandroid_runtime.so) - platform/frameworks/base - Apache-2.0 - NOTICE.

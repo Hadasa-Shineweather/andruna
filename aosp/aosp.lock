@@ -343,6 +343,12 @@ commit = "d35ba620451b28512f46ebb5421f783fd77968d5"
 purpose = "liblog"
 
 [[project]]
+name = "platform/system/media"
+path = "system/media"
+commit = "440eb272fd3da0ca7bdae932e61e7fd9be1fd324"
+purpose = "libcamera_metadata (camera/), the camera metadata buffers and tag tables of CameraMetadataNative's natives (Apache-2.0; ADR 0156)"
+
+[[project]]
 name = "platform/system/server_configurable_flags"
 path = "system/server_configurable_flags"
 commit = "5069ba739faebf91ae72096577ae17e13061af72"
