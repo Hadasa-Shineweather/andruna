@@ -31,7 +31,8 @@ Windows.Data.Pdf.
   `libpdfclient.so` from MediaProvider's pdfClient sources (fetched by
   `aosp/framework/build.py` at the commit framework.jar's classes come
   from), linked against libpdfium_static, libjnigraphics (the stage's
-  own), liblog, libbase, the ART root's ICU and libz, with its `jni.lds`
+  own), liblog, libbase, the NDK's ICU (the ART root's libicu.so, as on
+  Android) and libz, with its `jni.lds`
   version script. framework-pdf's Java is no longer rewritten:
   `PdfDocumentProxy.loadLibPdf()` loads the library as on Android.
 - **No host code.** Rendering, parsing, passwords, text, links, forms and

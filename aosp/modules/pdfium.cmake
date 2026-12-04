@@ -12,9 +12,9 @@
 #
 # FreeType, libpng and libjpeg are the modules the hwui stage builds for Skia
 # (skia_deps.cmake); they are built here again under their own names so that
-# the two stages keep separate inputs. libz is libz.cmake's, ICU's headers
-# are icu.cmake's (the ART root's libicuuc.so is linked, as Android's
-# libpdfium links libicu).
+# the two stages keep separate inputs. libz is libz.cmake's; ICU is the NDK's
+# libicu, as Android's libpdfium links it: icu.cmake's libicu_ndk_headers,
+# and the ART root's libicu.so at link time.
 #
 # Sources and flags come from the Android.bp files (blueprint.py); pdfium's
 # own flags (-fexceptions, -fvisibility=hidden, gnu++20) are kept.
@@ -112,7 +112,7 @@ foreach(m ${_pdfium_modules})
     INCLUDES "${_ext}/libjpeg-turbo" "${_ext}/zlib" "${_ext}/freetype/include")
   get_target_property(_type ${var}_obj TYPE)
   if(_type STREQUAL "OBJECT_LIBRARY")
-    target_link_libraries(${var}_obj PUBLIC aosp_android libicuuc_headers)
+    target_link_libraries(${var}_obj PUBLIC aosp_android libicu_ndk_headers)
     set_target_properties(${var}_obj PROPERTIES CXX_STANDARD 20 CXX_EXTENSIONS ON)
     list(APPEND _pdfium_objs $<TARGET_OBJECTS:${var}_obj>)
   endif()

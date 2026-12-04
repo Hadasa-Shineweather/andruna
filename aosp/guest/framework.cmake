@@ -39,7 +39,7 @@ if(NOT EXISTS "${ANDRUNA_ART_ROOT}/lib64/libnativehelper.so")
 endif()
 
 # ICU (libicuuc, libicui18n) for libandroid_runtime's SQLite.
-foreach(n log base nativehelper icuuc icui18n sigchain)
+foreach(n log base nativehelper icuuc icui18n icu sigchain)
   add_library(art_root_${n} SHARED IMPORTED)
   set_target_properties(art_root_${n} PROPERTIES IMPORTED_LOCATION "${ANDRUNA_ART_ROOT}/lib64/lib${n}.so")
 endforeach()
@@ -291,7 +291,7 @@ endforeach()
 # aosp/framework/build.py, its test data left out) on PDFium
 # (aosp/modules/pdfium.cmake), as Android builds it: libpdfium_static,
 # libjnigraphics for the bitmaps, liblog, libbase's logging, libicu
-# (here the ART root's libicuuc), libz; only Java_* and JNI_* exported
+# (the ART root's libicu.so, the NDK's ICU), libz; only Java_* and JNI_* exported
 # (jni.lds). android.graphics.pdf.PdfDocumentProxy loads it with
 # System.loadLibrary("pdfclient").
 include("${ANDRUNA_ROOT}/aosp/modules/pdfium.cmake")
@@ -309,7 +309,7 @@ target_include_directories(pdfclient PRIVATE "${_pdfc}"
   "${AOSP}/system/libbase/include"
   $<TARGET_PROPERTY:liblog,INTERFACE_INCLUDE_DIRECTORIES>)
 target_link_libraries(pdfclient PRIVATE aosp_android libpdfium_static libft2_pdf libpng_pdf
-  libjpeg_pdf libz jnigraphics_so art_root_log art_root_base art_root_icuuc -ldl)
+  libjpeg_pdf libz jnigraphics_so art_root_log art_root_base art_root_icu -ldl)
 target_compile_options(pdfclient PRIVATE -w -Wno-error)
 set_target_properties(pdfclient PROPERTIES CXX_STANDARD 20 CXX_EXTENSIONS ON
   OUTPUT_NAME "libpdfclient.so")
