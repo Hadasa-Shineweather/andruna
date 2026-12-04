@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The same activity in another package, built for target SDK 34 (where
+     Window.setStatusBarColor still works): it sets its status bar color
+     after its first draw and another one on each tap. The Windows title bar
+     takes these colors (ADR 0166). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.window.caption">
+    <application android:label="Window" android:hasCode="true">
+        <activity android:name="org.andruna.window.MainActivity" android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+            <meta-data android:name="org.andruna.window.caption" android:value="true" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

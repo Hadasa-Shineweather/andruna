@@ -75,7 +75,7 @@ DirGo also in ADR 0140. -->
 | Area | What you can do |
 | --- | --- |
 | Installing Andruna | One installer for x64 and ARM64 PCs, per user, without administrator rights. It picks the build for your processor and prepares Android's runtime and framework for your PC while it installs. |
-| Installing apps | `.apk` files and the bundle formats `.apks`, `.xapk`, `.apkm` and `.zip` (not encrypted). Andruna checks the developer's signature, shows the app's name, icon, version, certificate and requested permissions before installing, and compiles the app for your PC. |
+| Installing apps | `.apk` files and the bundle formats `.apks`, `.xapk`, `.apkm` and `.zip` (not encrypted). Andruna checks the developer's signature, shows the app's name, icon, version, certificate and requested permissions before installing, and compiles the app for your PC. While it installs, the dialog shows each step (copying, checking the signature, native libraries, preparing the app for your PC, finishing) with how far it is; preparing the app shows a moving bar, because that step cannot tell how far it is. Cancel stops the install and removes what it wrote. |
 | Opening apps | From the Start menu or the Andruna library. Each app opens in its own window with a title bar. |
 | App windows | Every app window can be resized, snapped and maximized. Apps that support it adapt to the new size; apps that do not keep their layout, centered or scaled down. A new window opens in a phone portrait size by default; you can choose another size (phone or tablet, portrait or landscape, or large) for all apps or per app, and Andruna remembers where you last left each app's window. |
 | Dialogs and menus | An app's dialogs, pop-up menus and drop-down lists open in its window and take input. |
@@ -139,7 +139,6 @@ amendment. Proxy and CA stores: ADR 0148. -->
 | Native code: gaps | Apps that need Vulkan, or the NDK's media, camera or neural network libraries, do not load their native code. Translated 64-bit ARM code on x64 is several times slower than native code in compute-heavy work (about 4 to 6 times in our measurements); app start is not noticeably slower. | Phase 5 |
 | Alarms while the PC sleeps or Andruna is closed | An alarm does not wake a sleeping PC; one that came due while the PC slept goes off when it wakes. Alarms set by apps are kept only while Andruna's service runs: they are lost when it stops, which it does by itself 45 seconds after the last app and the Andruna app were closed, and when you sign out or restart the PC. | Later |
 | Graphics processor choice | The app page shows "Not available yet". | Later |
-| Install progress | The install dialog shows no progress bar; it says the install can take a minute. | Later |
 | Updating Andruna | No automatic updates. Install a newer version over the current one; your apps and data stay. | Phase 8 |
 | Reinstalling over kept data | If you uninstall Andruna, keep your apps, and install Andruna again, the apps' Start menu entries are not recreated. | Later |
 | Developer tools (`adb`) | Not available. | Later |
@@ -154,7 +153,7 @@ granted). Permissions: ADR 0134, 0135, 0136 (revoking comes later). Native gaps:
 done"; ADR 0121 (Vulkan designed, not built); translation speed: ADR 0118
 amendment (merge 650747d: compute 5.5x to 3.8x native),
 native-libraries.md (first frames within the run-to-run spread). Alarms: ADR 0105, 0132. GPU choice:
-ui/README.md "App page". Install progress: pkg.md. Updates: roadmap phase
+ui/README.md "App page". Updates: roadmap phase
 8. Reinstall: e2e.md "Not done / not verified". adb: 01-product.md P-40. -->
 
 ## Known issues

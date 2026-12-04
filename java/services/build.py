@@ -181,6 +181,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                ["org/andruna/server/AppLocales.java"], "app-locales"),
               ("org.andruna.server.WebViewVersionTest", ["org/andruna/server/WebViewVersion.java"],
                None),
+              ("org.andruna.server.CaptionColorsTest", ["org/andruna/server/CaptionColors.java"],
+               None),
               ("org.andruna.server.BluetoothWireTest", ["org/andruna/server/BluetoothWire.java"],
                ROOT / "crates" / "andruna-bluetooth" / "tests" / "golden" / "v1-bluetooth.txt"),
               ("org.andruna.server.SensorWireTest", ["org/andruna/server/SensorWire.java"],

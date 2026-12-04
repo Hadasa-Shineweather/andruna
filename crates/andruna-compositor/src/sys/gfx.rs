@@ -71,6 +71,23 @@ impl Rgb {
         };
         0.2126 * c(16) + 0.7152 * c(8) + 0.0722 * c(0)
     }
+
+    /// The WCAG 2 contrast ratio of two colors, 1..21.
+    pub fn contrast(self, other: Rgb) -> f32 {
+        let (a, b) = (self.luminance(), other.luminance());
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// Text and glyphs on this background: white or black, whichever has
+    /// the higher contrast with it (WCAG 2; white on a tie).
+    pub fn foreground(self) -> Rgb {
+        let (white, black) = (Rgb(0xFF_FFFF), Rgb(0));
+        if self.contrast(white) >= self.contrast(black) {
+            white
+        } else {
+            black
+        }
+    }
 }
 
 /// An image in premultiplied BGRA, rows of `width * 4` bytes.
@@ -1064,5 +1081,31 @@ pub fn dwm_flush() {
     // SAFETY: no arguments.
     unsafe {
         let _ = DwmFlush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Rgb;
+
+    #[test]
+    fn caption_foreground_has_the_higher_contrast() {
+        let (white, black) = (Rgb(0xFF_FFFF), Rgb(0));
+        assert!((white.contrast(black) - 21.0).abs() < 0.01);
+        // Light colors take black, dark ones white.
+        for light in [0xFF_FFFF, 0xFF_E082, 0xFF_C107, 0x81_D4FA, 0x00_E676] {
+            assert_eq!(Rgb(light).foreground(), black, "#{light:06X}");
+        }
+        for dark in [0, 0x4A_148C, 0x15_65C0, 0x00_695C, 0xB7_1C1C, 0x62_00EE] {
+            assert_eq!(Rgb(dark).foreground(), white, "#{dark:06X}");
+        }
+        // Every gray takes the side with more contrast, which is always
+        // at least 4.5:1 (WCAG AA for text).
+        for c in (0..=0xFFu32).map(|v| v * 0x01_0101) {
+            let fg = Rgb(c).foreground();
+            let other = if fg == white { black } else { white };
+            assert!(Rgb(c).contrast(fg) >= Rgb(c).contrast(other));
+            assert!(Rgb(c).contrast(fg) >= 4.5, "#{c:06X}");
+        }
     }
 }
