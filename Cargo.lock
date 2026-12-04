@@ -1244,6 +1244,7 @@ name = "xtask"
 version = "0.1.0-alpha.1"
 dependencies = [
  "andruna-ipc",
+ "png",
  "serde",
  "serde_json",
  "sha2",

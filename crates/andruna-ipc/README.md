@@ -252,3 +252,18 @@ and an id of 0.
 | Exit | 0x0185 | host to sysd | `u32` status, `u8` crash kind (0 none, 1 uncaught exception, 2 native fault, 3 abort, 4 other) and summary when not 0 |
 
 Lists are a `u16` count and their items.
+
+## Driver channel
+
+The background driver's pipe (ADR 0164), a development tool:
+`\.\pipe\Andruna.drive.<user SID>.<session>.<instance>`. sysd creates it
+only with `--drive` or `ANDRUNA_DRIVE=1`. Its DACL allows the user alone,
+after deny ACEs for all AppContainers; sysd also refuses a client that
+runs as another user or in an AppContainer.
+
+Frames are a `u32` little-endian length and the payload (at most 256 MiB).
+A request is the command and its arguments in UTF-8, separated by NUL
+bytes. A reply is a status byte (0 ok, 1 error), a `u32` text length, the
+text (UTF-8) and binary data to the end: for `screenshot`, `u32` width,
+`u32` height and the BGRA rows, top first. The commands are listed in
+`andruna_sysd::drive` and by `cargo xtask drive`.

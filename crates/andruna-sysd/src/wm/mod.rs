@@ -170,6 +170,21 @@ pub struct TaskDisplay {
     pub refresh_hz: f32,
 }
 
+/// A task window as the background driver lists it (ADR 0164).
+#[derive(Clone, Debug)]
+pub struct TaskInfo {
+    pub window: WindowId,
+    pub package: String,
+    pub title: String,
+    pub pid: Option<u32>,
+    /// The app window's size in pixels, once laid out.
+    pub size: Option<(i32, i32)>,
+    /// The app showed its first frame.
+    pub drawn: bool,
+    /// Windows' window handle.
+    pub native: Option<isize>,
+}
+
 /// Called with each [`TaskChange`] of a package's task window.
 pub type TaskHandler = Box<dyn Fn(&str, TaskChange) + Send + Sync>;
 
@@ -708,6 +723,86 @@ impl WindowManager {
             return Err(io::Error::other("not a child surface of the window"));
         }
         self.compositor()?.remove_surface(window, sid)
+    }
+
+    /// The open task windows, oldest first (the background driver's
+    /// `list`).
+    pub fn tasks(&self) -> Vec<TaskInfo> {
+        let mut v: Vec<(Instant, TaskInfo)> = self
+            .state()
+            .tasks
+            .iter()
+            .map(|(w, t)| {
+                let size = t.layout.map(|l| {
+                    let b = l.config.window.bounds;
+                    (b.width(), b.height())
+                });
+                (
+                    t.opened,
+                    TaskInfo {
+                        window: *w,
+                        package: t.package.clone(),
+                        title: t.title.clone(),
+                        pid: t.pid,
+                        size,
+                        drawn: t.first_frame.is_some(),
+                        native: None,
+                    },
+                )
+            })
+            .collect();
+        v.sort_by_key(|(at, _)| *at);
+        v.into_iter()
+            .map(|(_, mut t)| {
+                t.native = self.native_window(t.window);
+                t
+            })
+            .collect()
+    }
+
+    /// Input for the task's app straight into its window's input path,
+    /// without Windows' input stack: no foreground change, no activation,
+    /// no cursor move (ADR 0164, [`andruna_compositor::drive`]).
+    pub fn drive(
+        &self,
+        window: WindowId,
+        g: &andruna_compositor::drive::Gesture,
+    ) -> io::Result<()> {
+        let c = self
+            .running()
+            .ok_or_else(|| io::Error::other("no compositor"))?;
+        andruna_compositor::drive::perform(&c, window, g)
+    }
+
+    /// Waits until the window's input is all handled and its picture
+    /// stays the same for `quiet` (two screenshots that far apart are
+    /// equal). False when `timeout` passed first.
+    pub fn wait_idle(
+        &self,
+        window: WindowId,
+        quiet: Duration,
+        timeout: Duration,
+    ) -> io::Result<bool> {
+        let c = self
+            .running()
+            .ok_or_else(|| io::Error::other("no compositor"))?;
+        let end = Instant::now() + timeout;
+        let mut last: Option<Image> = None;
+        loop {
+            let idle = c.input_idle(window)?;
+            let shot = c.screenshot(window)?;
+            let same = last.as_ref().is_some_and(|l| {
+                (l.width, l.height) == (shot.width, shot.height) && l.bgra == shot.bgra
+            });
+            if idle && same {
+                return Ok(true);
+            }
+            last = Some(shot);
+            if Instant::now() + quiet > end {
+                return Ok(false);
+            }
+            std::thread::sleep(quiet);
+        }
     }
 
     /// The task window of `package`.

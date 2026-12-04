@@ -9,6 +9,7 @@ mod app_views;
 mod build_cmd;
 mod clean_profiles;
 mod compat_scan;
+mod drive;
 mod farm;
 mod farm_runs;
 mod guest_check;
@@ -75,6 +76,10 @@ Commands:
   build [--arch x64|arm64] [--release]
         Build the Rust workspace for <arch>-pc-windows-gnullvm with llvm-mingw.
         The default arch is the host's.
+  drive [--instance <name>] <command> [arguments]
+        The background driver (ADR 0164): screenshots of an app's task
+        window and input for it while it stays in the background.
+        `cargo xtask drive` alone lists the commands.
   farm-key [--stage <name>]... [--arch x64|arm64]... [--commit <rev>] [--material]
         Print the input key of guest farm stages at a commit (default HEAD;
         ADR 0059). --material prints what the key is the hash of.
@@ -213,6 +218,9 @@ fn run(args: &[String]) -> Result<()> {
         print!("{USAGE}");
         return Ok(());
     };
+    if command == "drive" {
+        return drive::command(rest);
+    }
     if command == "compat-scan" {
         return compat_scan::command(rest);
     }

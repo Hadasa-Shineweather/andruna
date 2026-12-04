@@ -70,7 +70,12 @@ public final class SystemServer {
         s.put(MediaSessionService.NAME, new MediaSessionService(control));
         // The services apps ask for by name (ADR 0139).
         s.put(UiModeManagerService.NAME, new UiModeManagerService());
-        LocaleManagerService locales = new LocaleManagerService(control);
+        // Apps' own locales, kept across runs in the system server's data;
+        // a change reconfigures the app's activities.
+        LocaleManagerService locales = new LocaleManagerService(control, new AppLocales(
+                new java.io.File(android.os.Environment.getDataSystemDirectory(),
+                        "app-locales.txt")));
+        locales.setChangeListener(atm::onAppLocalesChanged);
         control.addPackageListener(locales::forgetPackage);
         s.put(LocaleManagerService.NAME, locales);
         s.put(AccessibilityManagerService.NAME, new AccessibilityManagerService());
@@ -128,6 +133,8 @@ public final class SystemServer {
                 () -> am.proxyChanged(ConnectivityService.proxyInfo(control.proxy())));
         // Volume change broadcasts (ADR 0115).
         audio.setBroadcaster(am::sendSystemBroadcast);
+        // ACTION_LOCALE_CHANGED to an app whose own locales changed (ADR 0139).
+        locales.setBroadcaster(am::sendSystemBroadcast);
         // The PC's Bluetooth radio through sysd (ADR 0135); without a radio
         // no bluetooth_manager runs, as on a device without Bluetooth.
         BluetoothRadio radio = new BluetoothRadio(control, packages);

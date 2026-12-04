@@ -684,25 +684,27 @@ fn an_activity_draws_into_its_task_window() {
     // The dialog's own InputChannel (ADR 0108): keys go to the topmost
     // focusable window, the dialog. Escape falls back to BACK (Android's
     // key character map), which cancels it; its window and surface go and
-    // the activity is seen again. The task window gets the keyboard focus
-    // as Windows tells a window that gains it (WM_SETFOCUS), without
-    // taking the foreground of a shared desktop.
-    use andruna_compositor::sys::{inject, win};
-    const WM_SETFOCUS: u32 = 0x0007;
-    const WM_KEYDOWN: u32 = 0x0100;
-    const WM_KEYUP: u32 = 0x0101;
-    const VK_ESCAPE: usize = 0x1B;
-    let hwnd = win::Hwnd(
-        supervisor
-            .windows()
-            .native_window(window_dialog)
-            .expect("the dialog app's window"),
-    );
-    inject::post(hwnd, WM_SETFOCUS, 0, 0).unwrap();
+    // the activity is seen again. The background driver (ADR 0164) gives
+    // the task window Android's focus and the key, without Windows'
+    // foreground or keyboard focus on a shared desktop.
+    use andruna_compositor::android::keycode;
+    use andruna_compositor::drive::{Gesture, Point};
+    supervisor
+        .windows()
+        .drive(window_dialog, &Gesture::Focus(true))
+        .unwrap();
     std::thread::sleep(Duration::from_millis(300));
     let t_escape = Instant::now();
-    inject::post(hwnd, WM_KEYDOWN, VK_ESCAPE, inject::key_lparam(0x01, true)).unwrap();
-    inject::post(hwnd, WM_KEYUP, VK_ESCAPE, inject::key_lparam(0x01, false)).unwrap();
+    supervisor
+        .windows()
+        .drive(
+            window_dialog,
+            &Gesture::Key {
+                code: keycode::ESCAPE,
+                modifiers: vec![],
+            },
+        )
+        .unwrap();
     let end = Instant::now() + Duration::from_secs(30);
     let shot = loop {
         let shot = supervisor
@@ -782,14 +784,16 @@ fn an_activity_draws_into_its_task_window() {
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    let compositor = supervisor.windows().compositor().expect("compositor");
     let t_tap = Instant::now();
-    compositor
-        .inject_touch(window_dialog, 0, ok.0, ok.1)
-        .unwrap();
-    std::thread::sleep(Duration::from_millis(60));
-    compositor
-        .inject_touch(window_dialog, 2, ok.0, ok.1)
+    supervisor
+        .windows()
+        .drive(
+            window_dialog,
+            &Gesture::Tap {
+                at: Point::app(ok.0, ok.1),
+                hold: Duration::from_millis(60),
+            },
+        )
         .unwrap();
     let end = Instant::now() + Duration::from_secs(30);
     loop {

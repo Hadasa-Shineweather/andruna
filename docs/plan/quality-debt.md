@@ -762,10 +762,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   once instead of downloading through sysd; no printing through Windows;
   Windows' assistive technology is not bridged to accessibility; no
   sensors from Windows; `ACTION_BATTERY_CHANGED` is current when read but
-  not sent on changes; per-app locales live in memory and do not change
-  the running app's configuration. Proper: a download service in sysd,
+  not sent on changes; a change of an app's own locales reaches a process
+  of the app without a running activity only at its next activity or
+  process; an activity that handles `locale` gets the new resources but
+  its `onConfigurationChanged` was not seen to run in the services test
+  (the change was sent as an activity configuration change; the cause in
+  the client is not found yet). Proper: a download service in sysd,
   Windows print and sensor bridges, the battery broadcast on sysd's power
-  line, locales stored by sysd with a configuration change.
+  line, the process configuration sent to every process of the package,
+  the handled locale change reaching `onConfigurationChanged` (then
+  check `changed=true` in `system_services.rs` again).
 
 - **System locales follow a Windows language change only on restart**
   (ADR 0139, amendment of 2026-12-03) - sysd reads Windows' preferred
@@ -812,6 +818,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (services/report-worker, p4-report-send, ADR 0161)
 
 ## Tests and CI
+
+- **Background driver pictures and idleness** - a minimized window's
+  screenshot is its DirectComposition tree composed in a capture host, so
+  WebView2 views (separate windows) are missing from it; `wait-idle` means
+  "input handled and two screenshots 150 ms apart equal", not the app's
+  message queue being idle. Proper: WebView2's own capture
+  (`CapturePreview`) composited in, and an idle signal from the app's
+  looper through the system server. (p6-background-driver, ADR 0164)
 
 - **arm64 translation test objects** - `crates/andruna-linker/tests/xlate`
   is compiled by the test itself with llvm-mingw's clang against the farm's

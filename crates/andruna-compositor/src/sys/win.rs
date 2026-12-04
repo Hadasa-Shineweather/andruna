@@ -945,6 +945,106 @@ pub fn client_to_screen(h: Hwnd, r: Rect) -> Rect {
     r.offset(ox, oy)
 }
 
+const CAPTURE_CLASS: PCWSTR = w!("Andruna.CaptureHost");
+
+extern "system" fn plain_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // SAFETY: forwarding the message as received.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// Cloaks or uncloaks a window (`DWMWA_CLOAK`): a cloaked window is not
+/// displayed, but DWM still composes it for [`super::capture::window`],
+/// as it does for the windows of another virtual desktop.
+pub fn set_cloaked(h: Hwnd, cloaked: bool) -> io::Result<()> {
+    let v = BOOL::from(cloaked);
+    // SAFETY: a BOOL of the size passed.
+    unsafe {
+        DwmSetWindowAttribute(
+            h.raw(),
+            windows::Win32::Graphics::Dwm::DWMWA_CLOAK,
+            &v as *const BOOL as *const c_void,
+            size_of::<BOOL>() as u32,
+        )
+    }
+    .map_err(to_io)
+}
+
+/// A window that is never seen and never takes focus, for composing a
+/// minimized task window's content off screen (ADR 0164): a cloaked
+/// borderless tool window (no taskbar button, no Alt+Tab entry), shown
+/// without activation so that DWM composes it.
+pub fn create_capture_host(size: Size) -> io::Result<Hwnd> {
+    // SAFETY: the module handle of this executable.
+    let inst: HINSTANCE = unsafe { GetModuleHandleW(None) }.map_err(to_io)?.into();
+    let wc = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(plain_wndproc),
+        hInstance: inst,
+        lpszClassName: CAPTURE_CLASS,
+        ..Default::default()
+    };
+    // SAFETY: `wc` is fully initialized; registering twice fails harmlessly.
+    unsafe { RegisterClassExW(&wc) };
+    // SAFETY: class registered above.
+    let h = unsafe {
+        CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+            CAPTURE_CLASS,
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            size.width.max(1),
+            size.height.max(1),
+            None,
+            None,
+            Some(inst),
+            None,
+        )
+    }
+    .map_err(to_io)?;
+    let h = Hwnd::from(h);
+    if let Err(e) = set_cloaked(h, true) {
+        destroy(h);
+        return Err(e);
+    }
+    // SAFETY: no pointers.
+    unsafe {
+        let _ = ShowWindow(h.raw(), SW_SHOWNOACTIVATE);
+    }
+    Ok(h)
+}
+
+/// The client size the window has when restored (its normal position),
+/// whatever its state now.
+pub fn restored_client_size(h: Hwnd) -> Size {
+    let mut p = WINDOWPLACEMENT {
+        length: size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: a valid out pointer with its length set.
+    if unsafe { GetWindowPlacement(h.raw(), &mut p) }.is_err() {
+        return client_size(h);
+    }
+    let r = p.rcNormalPosition;
+    let d = dpi(h);
+    Size::new(
+        (r.right - r.left - 2 * frame_x(d)).max(1),
+        (r.bottom - r.top - frame_y(d)).max(1),
+    )
+}
+
+/// The window Windows has in the foreground, and where the cursor is
+/// (tests check that driving a window changes neither).
+pub fn foreground_and_cursor() -> (isize, (i32, i32)) {
+    let mut p = POINT::default();
+    // SAFETY: a valid out pointer.
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+        (GetForegroundWindow().0 as isize, (p.x, p.y))
+    }
+}
+
 /// The window's answer to `WM_NCHITTEST` at a screen point (tests).
 pub fn nc_hit_test(h: Hwnd, x: i32, y: i32) -> isize {
     let l = (((y as u16 as u32) << 16) | x as u16 as u32) as i32 as isize;

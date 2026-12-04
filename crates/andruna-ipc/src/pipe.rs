@@ -90,6 +90,9 @@ impl Endpoint {
 pub struct PipeSecurity {
     user: String,
     app_containers: Vec<String>,
+    /// Deny ACEs for every AppContainer (`ALL APPLICATION PACKAGES` and
+    /// `ALL RESTRICTED APPLICATION PACKAGES`) ahead of the user's.
+    deny_app_packages: bool,
 }
 
 impl PipeSecurity {
@@ -99,6 +102,17 @@ impl PipeSecurity {
         Self {
             user: endpoint.user.to_string_sid(),
             app_containers: Vec::new(),
+            deny_app_packages: false,
+        }
+    }
+
+    /// Full access for the endpoint's user only, and explicitly none for
+    /// any AppContainer or less privileged AppContainer process, even one
+    /// of the same user (the background driver's pipe, ADR 0164).
+    pub fn current_user_no_app_containers(endpoint: &Endpoint) -> Self {
+        Self {
+            deny_app_packages: true,
+            ..Self::current_user_only(endpoint)
         }
     }
 
@@ -119,7 +133,12 @@ impl PipeSecurity {
 
     /// The SDDL string of the pipe's security descriptor.
     pub fn sddl(&self) -> String {
-        let mut s = format!("O:{0}D:P(A;;GA;;;{0})", self.user);
+        let mut s = format!("O:{0}D:P", self.user);
+        if self.deny_app_packages {
+            // Deny ACEs first (canonical order): AC is S-1-15-2-1.
+            s.push_str("(D;;GA;;;AC)(D;;GA;;;S-1-15-2-2)");
+        }
+        s.push_str(&format!("(A;;GA;;;{})", self.user));
         for ac in &self.app_containers {
             s.push_str(&format!("(A;;GRGW;;;{ac})"));
         }
@@ -141,7 +160,13 @@ impl PipeListener {
     /// Creates the first pipe instance. Fails with `PermissionDenied` (or
     /// `ERROR_ACCESS_DENIED`) when the name already exists.
     pub fn bind(endpoint: &Endpoint, security: &PipeSecurity) -> io::Result<Self> {
-        let name = sys::wide(&endpoint.pipe_name());
+        Self::bind_name(&endpoint.pipe_name(), security)
+    }
+
+    /// [`PipeListener::bind`] for a pipe of another name
+    /// (`\\.\pipe\...`).
+    pub fn bind_name(pipe_name: &str, security: &PipeSecurity) -> io::Result<Self> {
+        let name = sys::wide(pipe_name);
         let sd = SecurityDescriptor::from_sddl(&security.sddl())?;
         let pending = sys::create_pipe_instance(&name, true, &sd)?;
         Ok(Self { name, sd, pending })
@@ -199,6 +224,11 @@ impl Connection {
 
     pub fn write_frame(&mut self, payload: &[u8]) -> io::Result<()> {
         proto::write_frame(&mut self.file, payload)
+    }
+
+    /// The pipe, for the background driver's own framing.
+    pub(crate) fn file(&mut self) -> &mut File {
+        &mut self.file
     }
 }
 
@@ -353,6 +383,12 @@ mod tests {
         let user = e.user().to_string_sid();
         assert_eq!(s.sddl(), format!("O:{user}D:P(A;;GA;;;{user})"));
         SecurityDescriptor::from_sddl(&s.sddl()).unwrap();
+        let d = PipeSecurity::current_user_no_app_containers(&e);
+        assert_eq!(
+            d.sddl(),
+            format!("O:{user}D:P(D;;GA;;;AC)(D;;GA;;;S-1-15-2-2)(A;;GA;;;{user})")
+        );
+        SecurityDescriptor::from_sddl(&d.sddl()).unwrap();
 
         assert!(s.allow_app_container("S-1-5-32-544").is_err());
         assert!(s.allow_app_container("S-1-15-2-1-x)(A;;GA;;;WD").is_err());
