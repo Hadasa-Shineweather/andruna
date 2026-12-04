@@ -31,6 +31,8 @@ pub struct Context {
     /// A development or test instance (`--root`): the app sweep's
     /// automation (`InjectTouch`, `DumpViews`) is answered.
     pub test_automation: bool,
+    /// Installs that report progress (`BeginInstall`).
+    pub installs: Arc<crate::installs::Installs>,
 }
 
 impl Context {
@@ -335,6 +337,39 @@ impl Context {
                     &package,
                     Duration::from_millis(u64::from(timeout_ms.min(proto::MAX_WAIT_MS))),
                 ),
+            },
+            Request::BeginInstall { paths } => {
+                // Only a known process can follow its install.
+                let Some(owner) = peer_pid else {
+                    return Response::error(
+                        ErrorCode::NotPermitted,
+                        "the caller's process is not known",
+                    );
+                };
+                match pkg::paths(&paths) {
+                    Ok(paths) => self.installs.begin(
+                        owner,
+                        crate::installs::Work {
+                            store: self.store.clone(),
+                            supervisor: self.supervisor.clone(),
+                            activity: self.activity.clone(),
+                            paths,
+                        },
+                    ),
+                    Err(r) => *r,
+                }
+            }
+            Request::WaitInstall {
+                install,
+                after,
+                timeout_ms,
+            } => match peer_pid {
+                Some(owner) => self.installs.wait(owner, install, after, timeout_ms),
+                None => Response::error(ErrorCode::UnknownInstall, "the caller is not known"),
+            },
+            Request::CancelInstall { install } => match peer_pid {
+                Some(owner) => self.installs.cancel(owner, install),
+                None => Response::error(ErrorCode::UnknownInstall, "the caller is not known"),
             },
             Request::StartActivity { package, activity } => {
                 match self.supervisor.start_activity(&package, &activity) {

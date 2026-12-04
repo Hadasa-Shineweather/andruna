@@ -9,8 +9,8 @@
 //! rewrites the file after an intended change.
 
 use andruna_ipc::{
-    CompileStatus, ErrorCode, InstallOutcome, PackageDetails, PackageInfo, Request, Response,
-    Status,
+    CompileStatus, ErrorCode, InstallOutcome, InstallProgress, InstallStage, PackageDetails,
+    PackageInfo, Request, Response, Status,
 };
 
 fn requests() -> Vec<(&'static str, u32, Request)> {
@@ -149,6 +149,29 @@ fn pkg_requests() -> Vec<(&'static str, u32, Request)> {
                 cache_only: true,
             },
         ),
+        (
+            "request.begin_install",
+            17,
+            Request::BeginInstall {
+                paths: vec!["C:\\x\\app.apk".into(), "C:\\x\\split.apk".into()],
+            },
+        ),
+        (
+            "request.wait_install",
+            18,
+            Request::WaitInstall {
+                install: 0x0102_0304_0506_0708,
+                after: 7,
+                timeout_ms: 500,
+            },
+        ),
+        (
+            "request.cancel_install",
+            19,
+            Request::CancelInstall {
+                install: 0x0102_0304_0506_0708,
+            },
+        ),
     ]
 }
 
@@ -219,6 +242,48 @@ fn pkg_responses() -> Vec<(&'static str, u32, Response)> {
             Response::DataCleared {
                 freed_bytes: 5_000_000_123,
             },
+        ),
+        (
+            "response.install_begun",
+            17,
+            Response::InstallBegun {
+                install: 0x0102_0304_0506_0708,
+            },
+        ),
+        (
+            "response.install_progress",
+            18,
+            Response::InstallProgress(InstallProgress {
+                seq: 7,
+                stage: InstallStage::ExtractingLibraries,
+                done: 3_000_000_000,
+                total: 5_000_000_123,
+                cancellable: true,
+            }),
+        ),
+        (
+            "response.install_progress_compiling",
+            18,
+            Response::InstallProgress(InstallProgress {
+                seq: 9,
+                stage: InstallStage::Compiling,
+                done: 0,
+                total: 0,
+                cancellable: true,
+            }),
+        ),
+        (
+            "response.install_cancel_noted",
+            19,
+            Response::InstallCancelNoted { cancelling: true },
+        ),
+        (
+            "response.error_cancelled",
+            18,
+            Response::error(
+                ErrorCode::Cancelled,
+                "the install was cancelled (cancelled)",
+            ),
         ),
     ]
 }

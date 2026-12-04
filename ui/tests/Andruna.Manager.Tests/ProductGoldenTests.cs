@@ -28,6 +28,9 @@ public class ProductGoldenTests
         { "request.start_activity", SysdRequest.StartActivity("com.example.app", "com.example.app.Second") },
         { "request.clear_package_data", SysdRequest.ClearPackageData("com.example.app", false) },
         { "request.clear_package_cache", SysdRequest.ClearPackageData("com.example.app", true) },
+        { "request.begin_install", SysdRequest.BeginInstall([@"C:\x\app.apk", @"C:\x\split.apk"]) },
+        { "request.wait_install", SysdRequest.WaitInstall(0x0102030405060708, 7, 500) },
+        { "request.cancel_install", SysdRequest.CancelInstall(0x0102030405060708) },
         { "request.wait_events", SysdRequest.WaitEvents(0x0102030405060708, 41, 25_000) },
         { "request.wait_events_now", SysdRequest.WaitEvents(0, ulong.MaxValue, 0) },
         { "request.get_missing_functions", SysdRequest.GetMissingFunctions("com.example.app") },
@@ -44,6 +47,11 @@ public class ProductGoldenTests
         { "response.installed", new SysdResponse.Installed(new InstallOutcome("com.example.app", 7, "1.0", false, CompileStatus.Unavailable, "andruna-app.exe not found", 1)) },
         { "response.uninstalled", new SysdResponse.Uninstalled() },
         { "response.data_cleared", new SysdResponse.DataCleared(5_000_000_123) },
+        { "response.install_begun", new SysdResponse.InstallBegun(0x0102030405060708) },
+        { "response.install_progress", new SysdResponse.Progress(new InstallProgress(7, InstallProgressStage.ExtractingLibraries, 3_000_000_000, 5_000_000_123, true)) },
+        { "response.install_progress_compiling", new SysdResponse.Progress(new InstallProgress(9, InstallProgressStage.Compiling, 0, 0, true)) },
+        { "response.install_cancel_noted", new SysdResponse.InstallCancelNoted(true) },
+        { "response.error_cancelled", new SysdResponse.Error(SysdErrorCode.Cancelled, "the install was cancelled (cancelled)") },
         {
             "response.package_infos", new SysdResponse.PackageInfos([new PackageInfo(
                 "com.example.app", "Example", 7, "1.0", @"C:\a\icon.ico", @"C:\a\icon.png", ["com.example.app.Main"],

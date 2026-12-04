@@ -52,6 +52,10 @@ pub struct Look {
     pub splash_icon: Option<PathBuf>,
     pub light: SplashColors,
     pub dark: SplashColors,
+    /// The title bar's color from the app's theme in light and dark mode
+    /// (ADR 0166), as sysd's window starts with it.
+    pub caption_light: Option<u32>,
+    pub caption_dark: Option<u32>,
 }
 
 /// The look of `package` from its directory under `root`; `None` when it
@@ -76,6 +80,8 @@ pub fn look(root: &Path, package: &str, languages: &[String]) -> Option<Look> {
         splash_icon: file(theme::ICON_FILE_NAME).or_else(|| file("icon.ico")),
         light: colors(cached.light),
         dark: colors(cached.night),
+        caption_light: cached.light.caption,
+        caption_dark: cached.night.caption,
     })
 }
 
@@ -88,7 +94,20 @@ pub fn show(root: &Path, package: &str, languages: &[String], lang: Lang) -> Opt
     if shell::find_window(&id).is_some() {
         return None;
     }
-    let opening = window_settings::WindowSettings::new(root.join("system")).opening(package);
+    let settings = window_settings::WindowSettings::new(root.join("system"));
+    let opening = settings.opening(package);
+    // The title bar in the theme's color when the manager's setting is on
+    // (ADR 0166), the color sysd's task window starts with.
+    let caption_color = settings
+        .app_title_bar()
+        .then(|| {
+            if andruna_compositor::sys::win::apps_use_dark_theme() {
+                look.caption_dark
+            } else {
+                look.caption_light
+            }
+        })
+        .flatten();
     let text = |key: &str| l10n::text(lang, key, &[("app", &look.title)]);
     let (compositor, events) = Compositor::start().ok()?;
     let window = compositor
@@ -111,6 +130,7 @@ pub fn show(root: &Path, package: &str, languages: &[String], lang: Lang) -> Opt
             placement: opening.placement,
             app_user_model_id: Some(id),
             icon: look.icon.clone(),
+            caption_color,
             ..Default::default()
         })
         .ok()?;
@@ -145,7 +165,7 @@ mod tests {
         std::fs::write(
             dir.join(theme::FILE_NAME),
             "background=FAFAFA\nbackground.night=303030\nicon_background.night=1565C0\n\
-             label=Look\nlabel.iw=\u{05de}\u{05e8}\u{05d0}\u{05d4}\n",
+             caption=6200EE\nlabel=Look\nlabel.iw=\u{05de}\u{05e8}\u{05d0}\u{05d4}\n",
         )
         .unwrap();
         std::fs::write(dir.join("icon.ico"), b"ico").unwrap();
@@ -154,6 +174,8 @@ mod tests {
         assert_eq!(l.light.background, Some(0xFA_FAFA));
         assert_eq!(l.dark.background, Some(0x30_3030));
         assert_eq!(l.dark.icon_background, Some(0x15_65C0));
+        assert_eq!(l.caption_light, Some(0x62_00EE));
+        assert_eq!(l.caption_dark, None);
         assert_eq!(l.icon, Some(dir.join("icon.ico")));
         assert_eq!(l.splash_icon, Some(dir.join("icon.ico")));
         let l = look(&root, "com.example.look", &["fr-FR".into()]).unwrap();

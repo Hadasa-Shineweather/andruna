@@ -56,7 +56,17 @@ andruna-launch starts it with `--background` after it started an app.
   from which version), the signing certificate's SHA-256 and the requested
   permissions (sensitive ones first, with plain descriptions; only the
   list scrolls, the header and the buttons stay in place), then installs
-  (InstallPackage) with progress and offers "Open". Refusals (bad
+  (BeginInstall, then WaitInstall until it ends) and offers "Open". While
+  it installs, the dialog names each step (waiting for another install,
+  copying, checking the signature, native libraries, preparing the app,
+  finishing) with the fraction sysd reports, and a bar without a fraction
+  where sysd reports none (one APK's signature check, dex2oat, the
+  registration); no fraction is made up. Cancel (or Escape) stops the
+  install in sysd, which removes what it wrote, and the dialog closes; once
+  sysd registers the package Cancel is gone. The dialog is the same for a
+  file opened from File Explorer, the Install APK button and drag and drop.
+  A sysd without BeginInstall installs with InstallPackage: no steps, no
+  Cancel. Refusals (bad
   signature, other signer, processor, Android version, downgrade) are
   explained. The manager parses nothing itself (04-security.md).
 - **App page** (M-2): header with icon, label, package, version; Open
@@ -83,7 +93,8 @@ andruna-launch starts it with `--background` after it started an app.
   problem report", a .zip with a summary (versions, crashes, counters) and
   the logs, no app data. "Report a problem" and "Suggest a feature" show
   what will be shared, then save the report under
-  `diagnosticseports` (problems only), show it in Explorer and open the
+  `diagnostics
+eports` (problems only), show it in Explorer and open the
   browser at the repository's new-issue page with the title, body and
   label (`bug` or `enhancement`) filled in; no sign-in, no upload
   (`Core/Diagnostics/IssueReport.cs`). The user name, machine name,
@@ -107,7 +118,9 @@ andruna-launch starts it with `--background` after it started an app.
   screenshots (Debug only).
 - **Settings** (M-5, M-6): language (Windows, Hebrew, English), theme
   (Windows, light, dark), app windows (the default window size, phone
-  portrait unless changed, and "Remember last size per app", ADR 0109), About with version, architecture, service state and
+  portrait unless changed, and "Remember last size per app", ADR 0109;
+  "Title bar in the app's color", on unless changed, which open windows
+  follow at once, ADR 0166), About with version, architecture, service state and
   third-party notices. While the page is shown the service state is asked
   every second without starting sysd, so a stopped, restarted or failing
   sysd shows at once; the probing stops when the page is left. A language

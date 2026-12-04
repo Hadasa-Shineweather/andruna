@@ -67,6 +67,8 @@ public static class ServiceMessages
         SysdErrorCode.UnknownDialog => strings.Get("SysdErrorUnknownDialog"),
         SysdErrorCode.InvalidChoice => strings.Get("SysdErrorInvalidChoice"),
         SysdErrorCode.DialogTimedOut => strings.Get("SysdErrorDialogTimedOut"),
+        SysdErrorCode.Cancelled => strings.Get("SysdErrorCancelled"),
+        SysdErrorCode.UnknownInstall => strings.Get("SysdErrorUnknownInstall"),
         _ => strings.Format("SysdErrorOther", (ushort)code),
     };
 }

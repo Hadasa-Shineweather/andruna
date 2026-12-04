@@ -157,9 +157,10 @@ version, and reinstalling repairs it.
 
 ## Not done / next
 
-- Install progress: Install and Inspect answer once at the end; P-15 asks
-  for visible progress (a progress event on the event stream is the natural
-  place).
+- Inspect progress: InspectPackage answers once at the end. Install
+  reports its steps and can be cancelled (`andruna_pkg::progress`,
+  BeginInstall/WaitInstall/CancelInstall in andruna-ipc); dex2oat reports
+  no per-dex completion, so its step has no fraction.
 - Labels from language splits (only the base APK's resources are read).
 - Baseline profiles (`assets/dexopt/baseline.prof`) are not passed to
   dex2oat; feature splits with code are not compiled.

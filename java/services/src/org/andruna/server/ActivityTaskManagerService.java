@@ -144,6 +144,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /** The latest task description of each package's task, by package. */
     private final Map<String, ActivityManager.TaskDescription> mTaskDescriptions =
             new HashMap<>();
+    /** The task windows' title bar colors, to sysd (ADR 0166). */
+    private final CaptionColors mCaptions = new CaptionColors(Control::reply);
     /** The global configuration each app process has, by its thread. */
     private final Map<IBinder, Configuration> mProcessConfig = new HashMap<>();
     private final ActivityClientController mClient;
@@ -490,6 +492,24 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     synchronized void setTaskDescription(ActivityRecord r, ActivityManager.TaskDescription td) {
         r.taskDescription = td;
         mTaskDescriptions.put(r.component.getPackageName(), td);
+        // An activity in the background (paused or stopped below another)
+        // does not color the title bar; the new top activity sets its
+        // description while it is created, before it resumes.
+        if (!"paused".equals(r.state) && !"stopped".equals(r.state)
+                && !"destroyed".equals(r.state)) {
+            reportCaption(r);
+        }
+    }
+
+    /**
+     * Reports the title bar color of {@code r}'s task to sysd (ADR 0166):
+     * {@code r} is the resumed activity, or the one being created over it.
+     */
+    synchronized void reportCaption(ActivityRecord r) {
+        ActivityManager.TaskDescription td = r.taskDescription;
+        int color = td == null ? CaptionColors.NONE
+                : CaptionColors.pick(td.getStatusBarColor(), td.getPrimaryColor());
+        mCaptions.report(r.component.getPackageName(), color);
     }
 
     /** The task description of {@code packageName}'s task, or null. */

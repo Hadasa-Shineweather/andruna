@@ -141,6 +141,25 @@ public sealed class SettingsViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// The title bar of an app's window takes the app's color (ADR 0166);
+    /// off: the Windows style. Open windows change at once.
+    /// </summary>
+    public bool AppColoredTitleBar
+    {
+        get => _windowChoices.AppTitleBar;
+        set
+        {
+            if (value == _windowChoices.AppTitleBar)
+            {
+                return;
+            }
+
+            UpdateWindows(_windowChoices with { AppTitleBar = value });
+            OnPropertyChanged();
+        }
+    }
+
     /// <summary>Why the last change could not be saved, or null.</summary>
     public string? SaveError
     {
@@ -207,7 +226,7 @@ public sealed class SettingsViewModel : ObservableObject
     private void UpdateWindows(WindowSizeChoices next)
     {
         // Per-app choices made on app pages since this page opened are kept.
-        _windowChoices = _windows.Load() with { Default = next.Default, Remember = next.Remember };
+        _windowChoices = _windows.Load() with { Default = next.Default, Remember = next.Remember, AppTitleBar = next.AppTitleBar };
         try
         {
             _windows.Save(_windowChoices);

@@ -66,6 +66,9 @@ pub enum Code {
     CompileFailed,
     /// Creating Start menu shortcuts, icons or the uninstall entry failed.
     Desktop,
+    /// The install was cancelled ([`crate::progress`]); nothing of it was
+    /// kept.
+    Cancelled,
 }
 
 impl Code {
@@ -93,6 +96,7 @@ impl Code {
             Self::Database => "database",
             Self::CompileFailed => "compile_failed",
             Self::Desktop => "desktop",
+            Self::Cancelled => "cancelled",
         }
     }
 }

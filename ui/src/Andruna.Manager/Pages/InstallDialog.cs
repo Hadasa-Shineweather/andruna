@@ -12,7 +12,10 @@ namespace Andruna.Manager.Pages;
 /// <summary>
 /// The install confirmation (P-12): the app's icon, name, version, signer
 /// and permissions as sysd read them from the file, then Install or Update,
-/// progress, and the result with an Open button.
+/// each step of the install with the fraction sysd reports (a bar without a
+/// fraction where it reports none), Cancel while the install can still be
+/// stopped, and the result with an Open button. The dialog is the same for a
+/// file opened from File Explorer, the Install APK button and drag and drop.
 /// </summary>
 internal static class InstallDialog
 {
@@ -52,10 +55,21 @@ internal static class InstallDialog
                     _ => string.Empty,
                 };
                 dialog.IsPrimaryButtonEnabled = vm.CanInstall || vm.Stage == InstallStage.Done;
-                dialog.CloseButtonText = Loc.Get(vm.Stage is InstallStage.Done or InstallStage.Failed or InstallStage.Unavailable ? "DialogClose" : "DialogCancel");
+                dialog.CloseButtonText = vm.Stage == InstallStage.Installing && !vm.CanCancel
+                    ? string.Empty
+                    : Loc.Get(vm.Stage is InstallStage.Done or InstallStage.Failed or InstallStage.Unavailable ? "DialogClose" : "DialogCancel");
             }
 
             vm.PropertyChanged += (_, _) => Sync();
+
+            // A cancelled install has removed what it wrote: the dialog goes.
+            vm.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(InstallViewModel.Stage) && vm.Stage == InstallStage.Cancelled)
+                {
+                    dialog.Hide();
+                }
+            };
 
             // The primary button is disabled while sysd reads the file, so the
             // dialog cannot give it the first focus; once the details are shown it
@@ -90,11 +104,14 @@ internal static class InstallDialog
                     deferral.Complete();
                 }
             };
-            dialog.Closing += (_, args) =>
+            dialog.Closing += async (_, args) =>
             {
+                // Cancel (or Escape) while installing stops the install; the
+                // dialog closes once sysd has removed what it wrote.
                 if (vm.Stage == InstallStage.Installing)
                 {
                     args.Cancel = true;
+                    await vm.CancelAsync();
                 }
             };
 
@@ -175,6 +192,9 @@ internal static class InstallDialog
         };
         private readonly TextBlock _trust = new() { Text = Loc.Get("InstallTrustNote"), Style = Style("CaptionTextBlockStyle"), TextWrapping = TextWrapping.Wrap, Opacity = 0.8 };
         private readonly StackPanel _busy = new() { Orientation = Orientation.Horizontal, Spacing = 12 };
+        private readonly ProgressBar _bar = new() { Minimum = 0, Maximum = 100 };
+        private readonly TextBlock _step = new() { Style = Style("CaptionTextBlockStyle"), TextWrapping = TextWrapping.Wrap, Opacity = 0.8 };
+        private readonly StackPanel _installing = new() { Spacing = 6 };
         private readonly TextBlock _done = new() { TextWrapping = TextWrapping.Wrap };
 
         public View(InstallViewModel vm)
@@ -197,9 +217,16 @@ internal static class InstallDialog
             _busy.Children.Add(_ring);
             _busy.Children.Add(_status);
 
+            // While installing: the step and its bar. The bar fills from the
+            // start side (the right in Hebrew, with the dialog's flow direction).
+            _installing.Children.Add(_step);
+            _installing.Children.Add(_bar);
+            AutomationProperties.SetName(_bar, Loc.Get("InstallDialogTitle"));
+
             var top = new StackPanel { Spacing = 12 };
             top.Children.Add(header);
             top.Children.Add(_busy);
+            top.Children.Add(_installing);
             top.Children.Add(_done);
             top.Children.Add(_problem);
             top.Children.Add(_signer);
@@ -247,8 +274,18 @@ internal static class InstallDialog
             var hasIcon = _vm.IconPath.Length > 0 && File.Exists(_vm.IconPath);
             _icon.Source = hasIcon ? new BitmapImage(new Uri(_vm.IconPath)) : null;
             _placeholder.Visibility = Show(!hasIcon);
+            var installing = _vm.Stage == InstallStage.Installing;
             _busy.Visibility = Show(_vm.IsBusy);
+            // The ring only while sysd reads the file; the bar shows the install.
+            _ring.Visibility = Show(!installing);
+            _ring.IsActive = !installing;
             _status.Text = _vm.StatusText;
+            _installing.Visibility = Show(installing);
+            _step.Text = _vm.ProgressText;
+            _step.Visibility = Show(_vm.ProgressText.Length > 0);
+            _bar.IsIndeterminate = _vm.IsProgressIndeterminate;
+            _bar.Value = (_vm.ProgressFraction ?? 0) * 100;
+            AutomationProperties.SetHelpText(_bar, _vm.ProgressText);
             _done.Text = _vm.Stage == InstallStage.Done ? _vm.StatusText : string.Empty;
             _done.Visibility = Show(_vm.Stage == InstallStage.Done);
             _problem.IsOpen = _vm.HasProblem;
