@@ -503,3 +503,359 @@ fn a_click_reaches_a_contained_view_adopted_into_another_process_window() {
         let _ = DestroyWindow(parent);
     }
 }
+
+/// The integrity level (the mandatory label's RID, for example 0x1000
+/// for low and 0x2000 for medium) of process `pid`'s token, and whether
+/// the token is an AppContainer token.
+fn integrity(pid: u32) -> Option<(u32, bool)> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
+        TOKEN_QUERY, TokenIntegrityLevel, TokenIsAppContainer,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: a process and token query into buffers of the given sizes
+    // (u64 elements, aligned for the label); handles closed before return.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut tok = HANDLE::default();
+        let opened = OpenProcessToken(h, TOKEN_QUERY, &mut tok);
+        let _ = CloseHandle(h);
+        opened.ok()?;
+        let mut buf = vec![0u64; 32];
+        let mut len = 0u32;
+        let label = GetTokenInformation(
+            tok,
+            TokenIntegrityLevel,
+            Some(buf.as_mut_ptr().cast()),
+            (buf.len() * 8) as u32,
+            &mut len,
+        );
+        let mut ac = 0u32;
+        let container = GetTokenInformation(
+            tok,
+            TokenIsAppContainer,
+            Some((&raw mut ac).cast()),
+            4,
+            &mut len,
+        );
+        let _ = CloseHandle(tok);
+        label.ok()?;
+        container.ok()?;
+        let label = &*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL);
+        let n = *GetSidSubAuthorityCount(label.Label.Sid);
+        let rid = *GetSidSubAuthority(label.Label.Sid, u32::from(n) - 1);
+        Some((rid, ac != 0))
+    }
+}
+
+/// One window of a hit chain: handle, class, owning process, its
+/// integrity and whether it runs in an AppContainer.
+fn describe(h: HWND) -> String {
+    let mut class = [0u16; 128];
+    let mut pid = 0u32;
+    // SAFETY: queries of a window handle into a local buffer.
+    let n = unsafe {
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        GetClassNameW(h, &mut class)
+    };
+    let class = String::from_utf16_lossy(&class[..n.max(0) as usize]);
+    match integrity(pid) {
+        Some((rid, ac)) => format!(
+            "{:#x} {class} pid {pid} integrity {rid:#x} appcontainer {ac}",
+            h.0 as isize
+        ),
+        None => format!("{:#x} {class} pid {pid} integrity unknown", h.0 as isize),
+    }
+}
+
+/// Writes a capture as a 32-bit top-down BMP file.
+fn write_bmp(path: &Path, img: &andruna_compositor::sys::gfx::Image) {
+    let size = img.bgra.len() as u32;
+    let mut f = Vec::with_capacity(54 + img.bgra.len());
+    f.extend_from_slice(b"BM");
+    f.extend_from_slice(&(54 + size).to_le_bytes());
+    f.extend_from_slice(&0u32.to_le_bytes());
+    f.extend_from_slice(&54u32.to_le_bytes());
+    f.extend_from_slice(&40u32.to_le_bytes());
+    f.extend_from_slice(&(img.width as i32).to_le_bytes());
+    f.extend_from_slice(&(-(img.height as i32)).to_le_bytes());
+    f.extend_from_slice(&1u16.to_le_bytes());
+    f.extend_from_slice(&32u16.to_le_bytes());
+    f.extend_from_slice(&[0u8; 24]);
+    f.extend_from_slice(&img.bgra);
+    std::fs::write(path, f).unwrap();
+}
+
+/// Spike S9 part A: the click page in a view whose host, browser processes
+/// and top-level window all live in one package's AppContainer. The probe
+/// creates the top-level window itself (`click-owned`: a plain window;
+/// `click-owned-dcomp`: styled like the task window, with
+/// DirectComposition content) and adopts the view's window into it; this
+/// test process (medium integrity) only watches. Checked without real
+/// input: the hit chain at the button ends in the probe's window, every
+/// window in it has the same integrity, a posted click brings pointerdown,
+/// mousedown and click, and a capture of the window shows the page (and,
+/// with DirectComposition, the window's own content beside it). With
+/// ANDRUNA_TEST_MANUAL_CLICK=1 the person at the PC then clicks the
+/// button, as in the adopted-appcontainer variant.
+fn owned_click(variant: &str, mode: &str) {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
+    let dcomp = mode.ends_with("dcomp");
+    // Physical coordinates, as the probe's windows use (per-monitor DPI
+    // v2); otherwise positions of its windows are scaled for this thread.
+    // SAFETY: a thread setting; no pointers.
+    unsafe {
+        windows::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(
+            windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
+    }
+    let pkg = Pkg::install(if dcomp { "owndc" } else { "own" });
+    let (p, rx) = start(&pkg, &[Capability::Runtime], mode, &click_page(), 0);
+    let mut owner = 0isize;
+    let child: isize = pump_until(|| {
+        let l = rx.try_recv().ok()?;
+        fail_on_process_failure(&l);
+        assert!(!l.starts_with("error "), "{l}");
+        if let Some(h) = l.strip_prefix("owner ") {
+            owner = h.parse().unwrap();
+        }
+        l.strip_prefix("hwnd ").map(|h| h.parse().unwrap())
+    })
+    .expect("the probe offers its window");
+    assert_ne!(owner, 0, "the probe names its own window first");
+    let owner = HWND(owner as *mut _);
+    let host = HWND(child as *mut _);
+    let button = |rx: &mpsc::Receiver<String>| -> (i32, i32) {
+        pump_until(|| {
+            let l = rx.try_recv().ok()?;
+            fail_on_process_failure(&l);
+            let m = console_message(&l)?;
+            let v: Vec<i32> = m
+                .strip_prefix("button ")?
+                .split(' ')
+                .filter_map(|s| s.parse().ok())
+                .collect();
+            Some((v[0], v[1]))
+        })
+        .expect("the page reports its button")
+    };
+    let (bx, by) = button(&rx);
+
+    // Both windows belong to the contained process, and the view's window
+    // is a child of the contained top-level window.
+    let mut owner_pid = 0u32;
+    let mut host_pid = 0u32;
+    // SAFETY: queries of the probe's windows.
+    unsafe {
+        GetWindowThreadProcessId(owner, Some(&mut owner_pid));
+        GetWindowThreadProcessId(host, Some(&mut host_pid));
+        assert_eq!(GetAncestor(host, GA_ROOT), owner);
+    }
+    assert_eq!(owner_pid, p.pid);
+    assert_eq!(host_pid, p.pid);
+    let this = integrity(std::process::id()).unwrap();
+    let contained = integrity(p.pid).unwrap();
+    eprintln!(
+        "{variant}: this process integrity {:#x} appcontainer {}; probe integrity {:#x} appcontainer {}",
+        this.0, this.1, contained.0, contained.1
+    );
+    assert!(contained.1, "the probe runs in an AppContainer");
+    assert!(contained.0 < this.0, "the probe runs below this process");
+
+    let mut r = RECT::default();
+    // SAFETY: a query of the probe's window.
+    unsafe {
+        let _ = GetWindowRect(host, &mut r);
+    }
+    let (x, y) = (r.left + bx, r.top + by);
+    // The hit chain at the button, independent of the z-order: the
+    // deepest visible child of the view's window under the point, up to
+    // the top-level window.
+    let mut target = host;
+    loop {
+        let mut pt = POINT { x, y };
+        // SAFETY: a window handle and a valid point.
+        let c = unsafe {
+            let _ = ScreenToClient(target, &mut pt);
+            ChildWindowFromPointEx(target, pt, CWP_SKIPINVISIBLE)
+        };
+        if c.0.is_null() || c == target {
+            break;
+        }
+        target = c;
+    }
+    // SAFETY: a query with no arguments.
+    let desktop = unsafe { GetDesktopWindow() };
+    let mut chain = vec![target];
+    loop {
+        // SAFETY: a query of a window handle.
+        let up = unsafe { GetAncestor(*chain.last().unwrap(), GA_PARENT) };
+        if up.0.is_null() || up == desktop {
+            break;
+        }
+        chain.push(up);
+    }
+    for (i, h) in chain.iter().enumerate() {
+        eprintln!("{variant}: hit chain {i}: {}", describe(*h));
+    }
+    assert_eq!(
+        *chain.last().unwrap(),
+        owner,
+        "the chain ends in the probe's window"
+    );
+    let levels: Vec<u32> = chain
+        .iter()
+        .map(|h| {
+            let mut pid = 0u32;
+            // SAFETY: a query of a window handle.
+            unsafe { GetWindowThreadProcessId(*h, Some(&mut pid)) };
+            integrity(pid).map_or(0, |i| i.0)
+        })
+        .collect();
+    assert!(
+        levels.iter().all(|l| *l == contained.0),
+        "every window of the chain has the probe's integrity: {levels:x?}"
+    );
+    // The window under the point on screen, which depends on what else is
+    // on top; informative only.
+    // SAFETY: queries with a valid point and a window handle.
+    let (top, top_root) = unsafe {
+        let top = WindowFromPoint(POINT { x, y });
+        (top, GetAncestor(top, GA_ROOT))
+    };
+    eprintln!(
+        "{variant}: on screen at the button: {} (root: {})",
+        describe(top),
+        if top_root == owner {
+            "the probe's window"
+        } else {
+            "another window"
+        }
+    );
+
+    // A click posted to the browser's window at the button: no real input.
+    let mut pt = POINT { x, y };
+    // SAFETY: posting to a window; a valid point.
+    unsafe {
+        let _ = ScreenToClient(target, &mut pt);
+        let lp = LPARAM(((pt.y as isize & 0xFFFF) << 16) | (pt.x as isize & 0xFFFF));
+        let _ = PostMessageW(Some(target), WM_LBUTTONDOWN, WPARAM(1), lp);
+        std::thread::sleep(Duration::from_millis(80));
+        let _ = PostMessageW(Some(target), WM_LBUTTONUP, WPARAM(0), lp);
+    }
+    let mut events = Vec::new();
+    let settle = Instant::now() + Duration::from_secs(3);
+    pump_until(|| {
+        take_events(&rx, &mut events);
+        (Instant::now() > settle).then_some(())
+    });
+    eprintln!("{variant}: posted click: {events:?}");
+    for e in ["event pointerdown", "event mousedown", "event click"] {
+        assert!(
+            events.iter().any(|x| x == e),
+            "{e} missing after a posted click: {events:?}"
+        );
+    }
+    // The page comes back with its overlay after the click.
+    if !events
+        .iter()
+        .skip_while(|e| *e != "event click")
+        .any(|e| e.starts_with("button "))
+    {
+        let _ = button(&rx);
+    }
+    let settle = Instant::now() + Duration::from_millis(1500);
+    pump_until(|| (Instant::now() > settle).then_some(()));
+
+    // A capture of the contained window shows the page's panel beside the
+    // button, and with DirectComposition the window's own content where
+    // the view is not.
+    let mut wr = RECT::default();
+    let mut origin = POINT::default();
+    // SAFETY: queries of the probe's window.
+    unsafe {
+        let _ = GetWindowRect(owner, &mut wr);
+        let _ = ClientToScreen(owner, &mut origin);
+    }
+    let img = capture::window(
+        Hwnd(owner.0 as isize),
+        wr.right - wr.left,
+        wr.bottom - wr.top,
+    )
+    .unwrap();
+    let shot = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{variant}.bmp"));
+    write_bmp(&shot, &img);
+    eprintln!("{variant}: capture in {}", shot.display());
+    let px = |x: i32, y: i32| {
+        let i = ((y as u32 * img.width + x as u32) * 4) as usize;
+        (img.bgra[i + 2], img.bgra[i + 1], img.bgra[i])
+    };
+    let near = |a: (u8, u8, u8), b: (u8, u8, u8)| {
+        a.0.abs_diff(b.0) <= 24 && a.1.abs_diff(b.1) <= 24 && a.2.abs_diff(b.2) <= 24
+    };
+    let panel = px(r.left - wr.left + bx * 5 / 2, r.top - wr.top + by);
+    eprintln!("{variant}: the panel in the capture: {panel:?}");
+    assert!(
+        near(panel, (0x2c, 0x31, 0x3c)),
+        "the page does not show in the contained window: {panel:?}"
+    );
+    if dcomp {
+        // Client (8, 8): left of and above the view (at 20, 60).
+        let own = px(origin.x - wr.left + 8, origin.y - wr.top + 8);
+        eprintln!("{variant}: the window's own content in the capture: {own:?}");
+        assert!(
+            near(own, (0x20, 0x50, 0x90)),
+            "the DirectComposition content does not show: {own:?}"
+        );
+    }
+
+    if std::env::var("ANDRUNA_TEST_MANUAL_CLICK").as_deref() == Ok("1") {
+        events.clear();
+        // SAFETY: a foreground request for the probe's window; a refused
+        // request is harmless.
+        unsafe {
+            let _ = AllowSetForegroundWindow(p.pid);
+            let _ = SetForegroundWindow(owner);
+        }
+        eprintln!("manual: click now {variant}");
+        let end = Instant::now() + Duration::from_secs(30);
+        let mut grace: Option<Instant> = None;
+        pump_until(|| {
+            take_events(&rx, &mut events);
+            if grace.is_none()
+                && events
+                    .iter()
+                    .any(|e| e == "event click" || e == "event pointerup")
+            {
+                grace = Some(Instant::now() + Duration::from_millis(500));
+            }
+            (Instant::now() > end || grace.is_some_and(|g| Instant::now() > g)).then_some(())
+        });
+        let yes = |b: bool| if b { "yes" } else { "no" };
+        let down = events
+            .iter()
+            .any(|e| e == "event pointerdown" || e == "event mousedown");
+        let click = events.iter().any(|e| e == "event click");
+        eprintln!(
+            "manual-result {variant}: down={} click={}",
+            yes(down),
+            yes(click)
+        );
+        eprintln!("manual {variant}: {events:?}");
+    }
+    p.kill();
+}
+
+#[test]
+fn a_click_reaches_a_contained_view_in_a_window_of_its_own_container() {
+    owned_click("owned-appcontainer", "click-owned");
+}
+
+#[test]
+fn a_click_reaches_a_contained_view_in_a_dcomp_window_of_its_own_container() {
+    owned_click("owned-appcontainer-dcomp", "click-owned-dcomp");
+}

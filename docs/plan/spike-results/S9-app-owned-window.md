@@ -1,0 +1,101 @@
+# Spike S9 results: the app's window owned by the app process
+
+The plan is `docs/plan/spike-app-owned-window.md`. Each part writes its own
+heading.
+
+## Part A: WebView click in an app-owned window
+
+Branch `spike/aow-webview-click`, based on `p6-ogenplay-dialog-2`
+(commit 77273030).
+
+Question: does a WebView2 child of a top-level window created inside the
+same AppContainer take a real click (pointerdown, mousedown and click all
+reach the page)?
+
+### What was built
+
+- `andruna-webview-probe` has two new modes. `click-owned`: the probe,
+  started inside a package's AppContainer, creates a plain top-level
+  window (redirection bitmap, system background) on a thread of its own and
+  adopts the WebView host window into it with `SetParent`, in the same
+  process. `click-owned-dcomp`: the same window styled like the
+  compositor's task window: `WS_EX_NOREDIRECTIONBITMAP`, per-monitor DPI
+  v2, and its client area filled by a DirectComposition surface (D3D11
+  device, `CreateTargetForHwnd(topmost = false)` as `gfx.rs` does, color
+  `#205090`) beneath the child windows. Everything (window, WebView host,
+  WebView2 browser processes) runs in the one AppContainer; the test
+  process (medium integrity) only watches.
+- `crates/andruna-webview/tests/appcontainer.rs`:
+  `a_click_reaches_a_contained_view_in_a_window_of_its_own_container`
+  (variant `owned-appcontainer`) and
+  `a_click_reaches_a_contained_view_in_a_dcomp_window_of_its_own_container`
+  (variant `owned-appcontainer-dcomp`).
+- `tests/webview-activity/real-click.ps1 -Manual` runs both new variants
+  after `adopted-appcontainer`, with `--test-threads=1`, and takes
+  `-TaskTree <dir>` to run the `task` variant in a checkout whose guest is
+  staged.
+
+### Verified without real input (2026-12-04, main PC)
+
+No `SendInput` was used. Both variants passed in two runs (the second
+with the whole `appcontainer` test file, 6 of 6).
+
+| Check | owned-appcontainer | owned-appcontainer-dcomp |
+| --- | --- | --- |
+| Integrity of the test process | 0x2000 (medium), no AppContainer | same |
+| Integrity of the probe (window owner) | 0x1000 (low), AppContainer | same |
+| Hit chain at the button (`ChildWindowFromPointEx`, z-order independent) | 5 windows, all low, all AppContainer, ends in the probe's window | same |
+| Window on screen at the button (`WindowFromPoint`) | the page's `Chrome_RenderWidgetHostHWND`, root the probe's window | same |
+| Posted click (`PostMessage` WM_LBUTTONDOWN/UP to the render widget) | pointerdown, mousedown, pointerup, mouseup, click | same |
+| Capture (`capture::window`, `PrintWindow` full content) | the page's panel `(44, 49, 60)` shows in the window | the panel shows, and the DComp content `(32, 80, 144)` shows beside the view |
+
+The hit chain, as logged (dcomp variant; the plain one has the same shape):
+
+```text
+0 Chrome_RenderWidgetHostHWND  pid 34212 (WebView2 browser)  integrity 0x1000 appcontainer true
+1 Chrome_WidgetWin_1           pid 34212                     integrity 0x1000 appcontainer true
+2 Chrome_WidgetWin_0           pid 43180 (probe)             integrity 0x1000 appcontainer true
+3 Andruna.WebView              pid 43180                     integrity 0x1000 appcontainer true
+4 AndrunaOwnedWindow           pid 43180                     integrity 0x1000 appcontainer true
+```
+
+So in the owned layout, unlike today's task window (medium, in sysd), every
+window from the top-level down to the render widget has one integrity
+level. This is the condition under which the adopted control variants take
+a real click.
+
+The captures are written to `target/tmp/owned-appcontainer.bmp` and
+`target/tmp/owned-appcontainer-dcomp.bmp` by each run.
+
+Note: the test thread must be per-monitor DPI aware (as the probe's windows
+are); otherwise the positions of the probe's windows are scaled for the test
+and the posted click lands outside the button. The test sets it.
+
+### Not verified yet: the real click
+
+Whether a real mouse press reaches the page needs one manual click per
+variant. Command (from this checkout, everything prebuilt; the `task`
+variant runs in the `p6-ogenplay-dialog` worktree, same commit 77273030,
+whose guest is staged):
+
+```powershell
+cd C:\dev\andruna\.claude\worktrees\agent-af8ded71370f1beee
+powershell -ExecutionPolicy Bypass -File tests\webview-activity\real-click.ps1 -Manual -TaskTree C:\dev\andruna\.claude\worktrees\agent-adbbc8bbc2dabf9d9
+```
+
+Order of windows: plain, adopted, adopted-appcontainer,
+owned-appcontainer-dcomp, owned-appcontainer, task. Each waits up to 30 s.
+The script ends with one `manual-result <variant>: down=... click=...` line
+per variant; logs in `out\real-click`.
+
+| Variant | down | click |
+| --- | --- | --- |
+| plain | pending | pending |
+| adopted | pending | pending |
+| adopted-appcontainer | pending | pending |
+| owned-appcontainer | pending | pending |
+| owned-appcontainer-dcomp | pending | pending |
+| task | pending | pending |
+
+Expected, if the integrity difference is the whole cause: `adopted` and
+both `owned` variants yes/yes; `adopted-appcontainer` and `task` no press.

@@ -5,6 +5,14 @@
 #   adopted-appcontainer  the same adopted, with its host in a package's
 #                         AppContainer (low integrity, as andruna-app runs)
 #                         and its parent in the test process (-Manual only);
+#   owned-appcontainer    the host in a package's AppContainer, adopted into
+#                         a plain top-level window that the contained
+#                         process creates itself (spike S9 part A;
+#                         -Manual only);
+#   owned-appcontainer-dcomp
+#                         the same with a top-level window styled like the
+#                         task window (WS_EX_NOREDIRECTIONBITMAP and
+#                         DirectComposition content; -Manual only);
 #   task                  an app's WebView in a task window.
 #
 # Default: the tests make one real click each (SendInput), only when the
@@ -21,9 +29,13 @@
 #   cargo build -p andruna-app
 #   cargo test -p andruna-webview --no-run
 #   cargo test -p andruna-sysd --test webview_activity --no-run
-#   powershell -ExecutionPolicy Bypass -File tests\webview-activity\real-click.ps1 [-Manual]
+#   powershell -ExecutionPolicy Bypass -File tests\webview-activity\real-click.ps1 [-Manual] [-TaskTree <dir>]
+#
+# -TaskTree: the checkout the task variant runs in (default: this one), for
+# a checkout whose guest is staged and whose andruna-app is built when this
+# one has none; the other variants need no guest.
 
-param([switch]$Manual)
+param([switch]$Manual, [string]$TaskTree = "")
 
 $ErrorActionPreference = "Continue"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -43,6 +55,8 @@ $names = @{
     "plain" = "חלון ביקורת רגיל";
     "adopted" = "חלון ביקורת מאומץ";
     "adopted-appcontainer" = "חלון ביקורת מאומץ, המארח ב-AppContainer";
+    "owned-appcontainer" = "חלון רגיל של התהליך שב-AppContainer";
+    "owned-appcontainer-dcomp" = "חלון DirectComposition של התהליך שב-AppContainer";
     "task" = "חלון האפליקציה"
 }
 
@@ -67,9 +81,13 @@ Remove-Item $control, $contained, $task -ErrorAction SilentlyContinue
 $c1 = Invoke-ClickTest $control @("test", "-p", "andruna-webview", "--test", "click_control", "--", "--nocapture")
 $c2 = 0
 if ($Manual) {
-    $c2 = Invoke-ClickTest $contained @("test", "-p", "andruna-webview", "--test", "appcontainer", "a_click_reaches", "--", "--nocapture")
+    # adopted-appcontainer, owned-appcontainer-dcomp and owned-appcontainer,
+    # one after the other.
+    $c2 = Invoke-ClickTest $contained @("test", "-p", "andruna-webview", "--test", "appcontainer", "a_click_reaches", "--", "--nocapture", "--test-threads=1")
 }
+if ($TaskTree) { Push-Location $TaskTree }
 $c3 = Invoke-ClickTest $task @("test", "-p", "andruna-sysd", "--test", "webview_activity", "an_html_button", "--", "--nocapture")
+if ($TaskTree) { Pop-Location }
 
 Remove-Item Env:ANDRUNA_TEST_REAL_INPUT -ErrorAction SilentlyContinue
 Remove-Item Env:ANDRUNA_TEST_MANUAL_CLICK -ErrorAction SilentlyContinue
