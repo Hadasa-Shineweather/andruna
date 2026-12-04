@@ -266,7 +266,12 @@ fn pointer_event(p: &Probe, m: Msg) {
         let r = sys::drag_out(m.hwnd, file);
         p.dragging.set(false);
         match r {
-            Ok(effect) => report(6, "drag_out", status(effect != 0), format!("effect={effect}")),
+            Ok(effect) => report(
+                6,
+                "drag_out",
+                status(effect != 0),
+                format!("effect={effect}"),
+            ),
             Err(e) => report(6, "drag_out", "FAIL", e),
         }
     }
@@ -503,7 +508,12 @@ fn command(p: &Probe, h: Hwnd, launcher: isize, line: &str) {
             match sys::clip_read(sys::CF_TEXT) {
                 Ok(Some(b)) => {
                     let same = text_of(&b) == TEXT_FROM_LAUNCHER;
-                    report(7, "read_launcher_text", status(same), format!("matches={same}"));
+                    report(
+                        7,
+                        "read_launcher_text",
+                        status(same),
+                        format!("matches={same}"),
+                    );
                 }
                 Ok(None) => report(7, "read_launcher_text", "FAIL", "no text"),
                 Err(e) => report(7, "read_launcher_text", "FAIL", e),
@@ -511,7 +521,12 @@ fn command(p: &Probe, h: Hwnd, launcher: isize, line: &str) {
             match sys::clip_read(sys::CF_IMAGE) {
                 Ok(Some(b)) => {
                     let same = b.starts_with(&dib(IMAGE_FROM_LAUNCHER));
-                    report(7, "read_launcher_image", status(same), format!("matches={same}"));
+                    report(
+                        7,
+                        "read_launcher_image",
+                        status(same),
+                        format!("matches={same}"),
+                    );
                 }
                 Ok(None) => report(7, "read_launcher_image", "FAIL", "no image"),
                 Err(e) => report(7, "read_launcher_image", "FAIL", e),
@@ -582,7 +597,12 @@ fn inside(args: &[String]) -> i32 {
     println!("hwnd {}", h.0);
     let painted = paint(h);
     match &painted {
-        Ok(p) => report(1, "dcomp_d3d11_swap_chain_present", "ok", format!("warp={}", p.warp)),
+        Ok(p) => report(
+            1,
+            "dcomp_d3d11_swap_chain_present",
+            "ok",
+            format!("warp={}", p.warp),
+        ),
         Err(e) => report(1, "dcomp_d3d11_swap_chain_present", "FAIL", e),
     }
     win::style_frame(h, true, None);
@@ -596,7 +616,11 @@ fn inside(args: &[String]) -> i32 {
         ),
         Err(e) => report(1, "dwm_dark_mode", "FAIL", e),
     }
-    report_result(1, "dwm_caption_color", &sys::dwm_caption_color(h, Some(0x66_33_99)));
+    report_result(
+        1,
+        "dwm_caption_color",
+        &sys::dwm_caption_color(h, Some(0x66_33_99)),
+    );
     report_result(
         1,
         "dwm_caption_color_default",
@@ -641,7 +665,12 @@ fn inside(args: &[String]) -> i32 {
     );
 
     // Item 5: text input.
-    report(5, "imm_context", status(sys::imm_context(h)), "ImmGetContext");
+    report(
+        5,
+        "imm_context",
+        status(sys::imm_context(h)),
+        "ImmGetContext",
+    );
     match sys::tsf_activate() {
         Ok(id) => report(5, "tsf_thread_manager", "ok", format!("client={id}")),
         Err(e) => report(5, "tsf_thread_manager", "FAIL", e),
@@ -668,7 +697,12 @@ fn inside(args: &[String]) -> i32 {
 
     // Item 7: the clipboard as found (its content is never printed).
     match sys::clip_read(sys::CF_TEXT) {
-        Ok(t) => report(7, "open_and_read", "ok", format!("has_text={}", t.is_some())),
+        Ok(t) => report(
+            7,
+            "open_and_read",
+            "ok",
+            format!("has_text={}", t.is_some()),
+        ),
         Err(e) => report(7, "open_and_read", "FAIL", e),
     }
 
@@ -682,7 +716,11 @@ fn inside(args: &[String]) -> i32 {
     print_buttons(h);
 
     // Item 10: the chrome's UI Automation provider.
-    uia::set(h, &[(Button::CaptionBack, BACK_BUTTON)], &ChromeText::default());
+    uia::set(
+        h,
+        &[(Button::CaptionBack, BACK_BUTTON)],
+        &ChromeText::default(),
+    );
 
     // Item 11: the rest of the shell and toast code.
     let mut tip = Tooltip::new();
@@ -745,6 +783,10 @@ fn inside(args: &[String]) -> i32 {
             command(&probe, h, launcher, &line);
         }
     }
+    // Stop the toast thread while it still runs: the presenter is held by
+    // the window handler in a thread local, which is only dropped at exit,
+    // after Windows has ended the thread, and joining it then aborts.
+    drop(probe.toasts.borrow_mut().take());
     drop(painted);
     drop(icons);
     0
@@ -920,7 +962,11 @@ impl Session {
 
     /// The caption buttons' screen rectangle the probe printed last.
     fn buttons(&self) -> Option<Rect> {
-        let line = self.lines.iter().rev().find_map(|l| l.strip_prefix("buttons "))?;
+        let line = self
+            .lines
+            .iter()
+            .rev()
+            .find_map(|l| l.strip_prefix("buttons "))?;
         let v: Vec<i32> = line.split(' ').filter_map(|n| n.parse().ok()).collect();
         (v.len() == 4).then(|| Rect::new(v[0], v[1], v[2], v[3]))
     }
@@ -1314,6 +1360,9 @@ fn manual(s: &mut Session, h: Hwnd, pid: u32, item: &str, seconds: u64) {
 fn launcher(o: &Options) -> Result<i32, String> {
     let out = std::path::absolute(&o.out).map_err(text)?;
     std::fs::create_dir_all(&out).map_err(text)?;
+    // Per-monitor DPI aware like the probe and sysd's compositor, so the
+    // coordinates the launcher reads and sends are physical pixels.
+    win::init_thread();
     shell::init_com();
     let lw = sys::launcher_window().map_err(text)?;
     let pkg = Pkg::install(&out)?;
@@ -1395,7 +1444,8 @@ fn launcher(o: &Options) -> Result<i32, String> {
     process.resume().map_err(text)?;
 
     let hwnd = s.wait(Duration::from_secs(30), |l| {
-        l.strip_prefix("hwnd ").and_then(|h| h.parse::<isize>().ok())
+        l.strip_prefix("hwnd ")
+            .and_then(|h| h.parse::<isize>().ok())
     });
     let ready = hwnd.is_some() && s.wait_for("ready", 60).is_some();
     if let (Some(hwnd), true) = (hwnd, ready) {
@@ -1460,7 +1510,12 @@ fn launcher(o: &Options) -> Result<i32, String> {
         process.kill();
     }
     s.settle(200);
-    s.record(0, "probe_exit_code", status(code == Some(0)), format!("{code:?}"));
+    s.record(
+        0,
+        "probe_exit_code",
+        status(code == Some(0)),
+        format!("{code:?}"),
+    );
 
     let mut sorted = s.results.clone();
     sorted.sort_by_key(|l| {

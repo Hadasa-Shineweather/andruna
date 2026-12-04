@@ -20,6 +20,7 @@ use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Input::Ime::{ImmGetContext, ImmReleaseContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::Common::IObjectArray;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::TextServices::{CLSID_TF_ThreadMgr, ITfThreadMgr};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -463,13 +464,8 @@ pub fn drag_out(h: Hwnd, file: &Path) -> io::Result<u32> {
         let data: IDataObject = item
             .BindToHandler(None::<&IBindCtx>, &BHID_DataObject)
             .map_err(to_io)?;
-        let effect = SHDoDragDrop(
-            Some(h.raw()),
-            &data,
-            None::<&IDropSource>,
-            DROPEFFECT_COPY,
-        )
-        .map_err(to_io)?;
+        let effect = SHDoDragDrop(Some(h.raw()), &data, None::<&IDropSource>, DROPEFFECT_COPY)
+            .map_err(to_io)?;
         Ok(effect.0)
     }
 }
