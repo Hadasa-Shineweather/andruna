@@ -165,6 +165,12 @@
   <data name="SettingsRememberWindowDescription" xml:space="preserve">
     <value>Each app opens at the size and place you last left its window</value>
   </data>
+  <data name="SettingsAppTitleBarTitle" xml:space="preserve">
+    <value>Title bar in the app's color</value>
+  </data>
+  <data name="SettingsAppTitleBarDescription" xml:space="preserve">
+    <value>The title bar of each app's window takes the app's color. Off: the Windows style. Open windows change at once</value>
+  </data>
   <data name="AppSectionGpu" xml:space="preserve">
     <value>Graphics processor</value>
   </data>

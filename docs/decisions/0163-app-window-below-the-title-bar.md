@@ -1,6 +1,7 @@
 # 0163 - The app's window starts below the title bar
 
-**Status:** accepted, 2026-12-04 (maintainer decision)
+**Status:** accepted, 2026-12-04 (maintainer decision); "Title bar
+color" amended by [ADR 0166](0166-title-bar-in-the-app-color.md)
 
 Amends [ADR 0031](0031-freeform-window-configuration.md) (bounds and
 caption) and [ADR 0086](0086-task-windows-in-the-window-service.md) (the

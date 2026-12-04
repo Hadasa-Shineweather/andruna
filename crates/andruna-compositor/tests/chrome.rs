@@ -490,3 +490,94 @@ fn maximized_caption_buttons_work() {
 fn maximized_caption_buttons_work_right_to_left() {
     maximized_caption_works(true);
 }
+
+/// The pixel of `img` inside `r` (client coordinates) that differs most
+/// from `bg`, as (b, g, r).
+fn strongest(img: &Image, r: Rect, bg: (u8, u8, u8)) -> (u8, u8, u8) {
+    let lum = |c: (u8, u8, u8)| c.0 as i32 + c.1 as i32 + c.2 as i32;
+    let mut best = bg;
+    for y in r.top.max(0)..r.bottom.min(img.height as i32) {
+        for x in r.left.max(0)..r.right.min(img.width as i32) {
+            let p = pixel(img, x, y);
+            if (lum(p) - lum(bg)).abs() > (lum(best) - lum(bg)).abs() {
+                best = p;
+            }
+        }
+    }
+    best
+}
+
+/// The caption in an app's color (ADR 0166): its background is the
+/// color, the title and the back glyph are black on a light color and
+/// white on a dark one (WCAG contrast), DWM draws its buttons (glyphs,
+/// hover, pressed, close) for the same mode, and without a color the
+/// window has the Windows style again.
+fn caption_takes_the_app_color(rtl: bool) {
+    let _g = desktop();
+    let (c, rx) = Compositor::start().expect("compositor");
+    let (w, h, dpi) = open(&c, &rx, rtl);
+    let caption = config::dip_to_px(CAPTION_HEIGHT_DIP, dpi);
+    let back = uia::find(h, Button::CaptionBack.automation_id()).expect("caption back");
+    let (ox, oy) = win::client_origin(h);
+    let back = Rect::new(
+        back.rect.left - ox,
+        back.rect.top - oy,
+        back.rect.right - ox,
+        back.rect.bottom - oy,
+    );
+    // (color, its (b, g, r), the glyphs' (b, g, r), DWM's dark mode)
+    let cases = [
+        (0xFFE082u32, (0x82, 0xE0, 0xFF), (0u8, 0u8, 0u8), false),
+        (0x4A148C, (0x8C, 0x14, 0x4A), (0xFF, 0xFF, 0xFF), true),
+    ];
+    for (rgb, bgr, fg, dark) in cases {
+        c.set_caption_color(w, Some(rgb)).unwrap();
+        let img = poll(Duration::from_secs(5), || {
+            let img = c.screenshot(w).ok()?;
+            near(pixel(&img, img.width as i32 / 2, 2), bgr).then_some(img)
+        })
+        .unwrap_or_else(|| panic!("the caption never took #{rgb:06X}"));
+        save_shot(&format!("caption_{rgb:06X}_rtl{rtl}.bmp"), &img);
+        // Antialiased glyphs: the darkest (lightest) pixel is close to
+        // black (white).
+        let within = |c: (u8, u8, u8)| {
+            let d = |a: u8, b: u8| (a as i32 - b as i32).abs() <= 48;
+            d(c.0, fg.0) && d(c.1, fg.1) && d(c.2, fg.2)
+        };
+        let glyph = strongest(&img, back, bgr);
+        assert!(
+            within(glyph),
+            "#{rgb:06X}: the back glyph is {glyph:?}, want {fg:?}"
+        );
+        // The title, between the back button and the caption buttons
+        // (both keep their sides in either direction).
+        let buttons = win::caption_button_bounds(h).expect("caption buttons");
+        let title = Rect::new(back.right, 0, buttons.left, caption);
+        let text = strongest(&img, title, bgr);
+        assert!(
+            within(text),
+            "#{rgb:06X}: the title is {text:?}, want {fg:?}"
+        );
+        assert_eq!(win::dark_frame(h), dark, "#{rgb:06X}: DWM's button mode");
+    }
+    // Back to the Windows style: Mica, not the app's color.
+    c.set_caption_color(w, None).unwrap();
+    let img = poll(Duration::from_secs(5), || {
+        let img = c.screenshot(w).ok()?;
+        (!near(pixel(&img, img.width as i32 / 2, 2), (0x8C, 0x14, 0x4A))).then_some(img)
+    })
+    .expect("the caption kept the app's color");
+    save_shot(&format!("caption_windows_rtl{rtl}.bmp"), &img);
+    assert_eq!(win::dark_frame(h), win::apps_use_dark_theme());
+    c.close(w).unwrap();
+}
+
+#[test]
+fn caption_takes_the_app_color_with_contrasting_glyphs() {
+    caption_takes_the_app_color(false);
+}
+
+#[test]
+fn caption_takes_the_app_color_right_to_left() {
+    caption_takes_the_app_color(true);
+}

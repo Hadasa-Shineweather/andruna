@@ -1102,11 +1102,16 @@ fn command(c: Cmd) {
             }
         }
         Cmd::SetCaptionColor(w, c) => {
+            // The same color again changes nothing (an app may report its
+            // colors many times).
             let h = with_window(w, |s, win| {
-                win.spec.caption_color = c;
-                win.caption = None;
-                (win.hwnd, frame_dark(&s.traits, c))
-            });
+                (win.spec.caption_color != c).then(|| {
+                    win.spec.caption_color = c;
+                    win.caption = None;
+                    (win.hwnd, frame_dark(&s.traits, c))
+                })
+            })
+            .flatten();
             if let Some((h, dark)) = h {
                 win::style_frame(h, dark, c);
                 relayout(h);
@@ -1624,10 +1629,23 @@ fn with_window<R>(id: WindowId, f: impl FnOnce(&State, &mut Win) -> R) -> Option
 }
 
 /// Caption buttons are white on dark caption backgrounds.
+/// Whether the frame is drawn dark: Windows' dark mode without a caption
+/// color, else whether the caption color takes white glyphs (WCAG
+/// contrast, ADR 0166). DWM draws its caption buttons' glyphs, hover and
+/// pressed states for the mode.
 fn frame_dark(traits: &DeviceTraits, caption: Option<u32>) -> bool {
     match caption {
-        Some(c) => Rgb(c).luminance() < 0.4,
+        Some(c) => Rgb(c).foreground() == Rgb(0xFF_FFFF),
         None => traits.night,
+    }
+}
+
+/// The caption's text and glyph color.
+fn caption_foreground(traits: &DeviceTraits, caption: Option<u32>) -> Rgb {
+    match caption {
+        Some(c) => Rgb(c).foreground(),
+        None if traits.night => Rgb(0xFF_FFFF),
+        None => Rgb(0),
     }
 }
 
@@ -1909,7 +1927,7 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
     win::style_frame(
         hwnd,
         match spec.caption_color {
-            Some(c) => Rgb(c).luminance() < 0.4,
+            Some(c) => Rgb(c).foreground() == Rgb(0xFF_FFFF),
             None => night,
         },
         spec.caption_color,
@@ -2236,12 +2254,7 @@ fn relayout(h: Hwnd) {
         }
         let buttons_left = win::caption_button_bounds(h)
             .map_or(size.width - config::dip_to_px(138, dpi), |b| b.left);
-        let fg = match w.spec.caption_color {
-            Some(c) if Rgb(c).luminance() < 0.4 => Rgb(0xFFFFFF),
-            Some(_) => Rgb(0x000000),
-            None if s.traits.night => Rgb(0xFFFFFF),
-            None => Rgb(0x000000),
-        };
+        let fg = caption_foreground(&s.traits, w.spec.caption_color);
         w.chrome = chrome::layout(
             size,
             dpi,

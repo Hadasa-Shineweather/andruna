@@ -219,11 +219,14 @@ pub fn style_frame(h: Hwnd, dark: bool, caption_color: Option<u32>) {
         DWMSBT_MAINWINDOW
     };
     set_attr(h, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop);
-    if let Some(rgb) = caption_color {
-        // COLORREF is 0x00BBGGRR.
-        let c = COLORREF(((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF));
-        set_attr(h, DWMWA_CAPTION_COLOR, &c);
-    }
+    // COLORREF is 0x00BBGGRR; without a color, DWM's default
+    // (`DWMWA_COLOR_DEFAULT`), so a window whose app color goes away gets
+    // the Windows style back.
+    let c = match caption_color {
+        Some(rgb) => COLORREF(((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF)),
+        None => COLORREF(0xFFFF_FFFF),
+    };
+    set_attr(h, DWMWA_CAPTION_COLOR, &c);
 }
 
 /// The caption buttons' rectangle in client coordinates.
@@ -240,6 +243,21 @@ pub fn caption_button_bounds(h: Hwnd) -> Option<Rect> {
         .ok()?;
     }
     Some(Rect::new(r.left, r.top, r.right, r.bottom))
+}
+
+/// Whether DWM draws the window's frame (its caption buttons) dark.
+pub fn dark_frame(h: Hwnd) -> bool {
+    let mut v = BOOL(0);
+    // SAFETY: `v` is a valid out pointer of the size passed.
+    let r = unsafe {
+        DwmGetWindowAttribute(
+            h.raw(),
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &mut v as *mut BOOL as *mut c_void,
+            size_of::<BOOL>() as u32,
+        )
+    };
+    r.is_ok() && v.as_bool()
 }
 
 /// The caption button (`HTMINBUTTON`, `HTMAXBUTTON` or `HTCLOSE`) at a

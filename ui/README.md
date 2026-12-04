@@ -93,7 +93,8 @@ andruna-launch starts it with `--background` after it started an app.
   problem report", a .zip with a summary (versions, crashes, counters) and
   the logs, no app data. "Report a problem" and "Suggest a feature" show
   what will be shared, then save the report under
-  `diagnosticseports` (problems only), show it in Explorer and open the
+  `diagnostics
+eports` (problems only), show it in Explorer and open the
   browser at the repository's new-issue page with the title, body and
   label (`bug` or `enhancement`) filled in; no sign-in, no upload
   (`Core/Diagnostics/IssueReport.cs`). The user name, machine name,
@@ -117,7 +118,9 @@ andruna-launch starts it with `--background` after it started an app.
   screenshots (Debug only).
 - **Settings** (M-5, M-6): language (Windows, Hebrew, English), theme
   (Windows, light, dark), app windows (the default window size, phone
-  portrait unless changed, and "Remember last size per app", ADR 0109), About with version, architecture, service state and
+  portrait unless changed, and "Remember last size per app", ADR 0109;
+  "Title bar in the app's color", on unless changed, which open windows
+  follow at once, ADR 0166), About with version, architecture, service state and
   third-party notices. While the page is shown the service state is asked
   every second without starting sysd, so a stopped, restarted or failing
   sysd shows at once; the probing stops when the page is left. A language
