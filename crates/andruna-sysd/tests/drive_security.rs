@@ -90,7 +90,14 @@ fn off_by_default() {
 fn only_the_user_and_no_app_container() {
     let s = Sysd::start("drive-acl", &["--drive"], None);
     let e = s.endpoint();
-    let user = e.user().to_string_sid();
+    let sid = e.user().to_string_sid();
+    // SDDL writes some well-known accounts by alias: the built-in
+    // Administrator (RID 500, the CI runner's account) is "LA".
+    let user = if sid.starts_with("S-1-5-21-") && sid.ends_with("-500") {
+        "LA".to_string()
+    } else {
+        sid
+    };
     // sysd's main pipe answers before the driver's exists: wait for it.
     drop(DriveClient::connect(&e, Duration::from_secs(10)).expect("driver"));
 
