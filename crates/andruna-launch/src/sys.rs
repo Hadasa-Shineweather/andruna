@@ -6,7 +6,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::time::Duration;
 
 use windows::Win32::Foundation::{HANDLE, HWND, WAIT_OBJECT_0};
-use windows::Win32::Globalization::GetUserDefaultUILanguage;
+use windows::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::{
@@ -49,10 +49,38 @@ pub fn make_std_handles_private() {
     }
 }
 
-/// The primary language id of the user's UI language (`LANG_*`).
-pub fn ui_primary_language() -> u16 {
-    // SAFETY: no preconditions.
-    unsafe { GetUserDefaultUILanguage() & 0x3FF }
+/// The user's preferred UI languages (Settings > Time & language >
+/// Language), in order, as Windows' tags (`he`, `en-US`). Empty when
+/// Windows cannot tell.
+pub fn preferred_ui_languages() -> Vec<String> {
+    let mut count = 0u32;
+    let mut len = 0u32;
+    // SAFETY: a null buffer asks for the size, written to `len`.
+    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, None, &mut len) }
+        .is_err()
+        || len == 0
+    {
+        return Vec::new();
+    }
+    let mut buf = vec![0u16; len as usize];
+    // SAFETY: `buf` holds `len` characters, as `len` says.
+    if unsafe {
+        GetUserPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut count,
+            Some(windows::core::PWSTR(buf.as_mut_ptr())),
+            &mut len,
+        )
+    }
+    .is_err()
+    {
+        return Vec::new();
+    }
+    buf.truncate(len as usize);
+    buf.split(|&c| c == 0)
+        .filter(|s| !s.is_empty())
+        .map(String::from_utf16_lossy)
+        .collect()
 }
 
 /// Lets process `pid` take the foreground. The launcher has the right

@@ -271,16 +271,22 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   declared even when the PC has one. Proper: controller input (XInput /
   Windows.Gaming.Input as `SOURCE_GAMEPAD` devices), declaring its
   feature. (ADR 0138)
-- **Camera2 lists no camera** - the PC's cameras reach apps through the
-  legacy `android.hardware.Camera` API only (ADR 0151); `CameraManager`
-  lists none, so Camera2 and CameraX apps find no camera. Proper: a camera
-  device in the app process behind `ICameraService` / `ICameraDeviceUser`
-  on the same host functions, `CameraMetadataNative`'s natives on
-  libcamera_metadata (system/media), `ImageReader` natives with gralloc
-  buffers in CPU memory for YUV_420_888 and JPEG, hardware level LEGACY.
-  (`aosp/guest/jni/camera_legacy.cpp`, `aosp/guest/graphics/gralloc`)
+- **Camera2 without a BufferQueue** - Camera2 (ADR 0156) runs in the app
+  process: `AndrunaCameraService` and `AndrunaCameraDevice` stand in for
+  the camera service and HAL, and an `ImageReader` is a queue of images in
+  CPU memory, not a BufferQueue, because gralloc has no YCbCr or BLOB
+  buffers (ADR 0072). Other producers (`MediaCodec` output, `ImageWriter`,
+  GPU producers) cannot dequeue its buffers (`-ENOSYS`), images have no
+  `HardwareBuffer`, and frames are copied on the CPU (crop, scale, NV12
+  copy, JPEG encoding per output). Results carry no AE or AWB state
+  (Windows does not report it). Proper: gralloc buffers in CPU memory for
+  YCbCr and BLOB, ImageReader on a BufferQueue, the device writing into
+  dequeued buffers, AE and AWB state from the camera's controls.
+  (`aosp/guest/jni/image_reader.cpp`, `aosp/guest/jni/camera2_device.cpp`,
+  `patches/frameworks/base/0009-camera2-in-process-camera-service.patch`)
 - **Camera gaps** - the legacy camera (ADR 0151) does not write the JPEG
-  `rotation` parameter into EXIF, has no thumbnail, no video recording
+  `rotation` parameter into EXIF, and Camera2 (ADR 0156) does not apply
+  `JPEG_ORIENTATION`; there is no thumbnail, no video recording
   (`MediaRecorder` has no camera source, `CamcorderProfile` lists none), and draws the preview with the
   CPU (a 720p NV12 to RGBA conversion per frame in the app process).
   Proper: EXIF orientation and thumbnails in the host's encoder, a video
@@ -478,8 +484,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   hosts the WebView2 visual in the composition tree once a cross-process
   visual is available. (p6-webview2, p6-webview-ime-zorder, ADR 0116)
 - **WebView API gaps** - not backed by WebView2 yet: `postUrl` bodies
-  (loaded with GET), `shouldInterceptRequest` and `onLoadResource`, web
-  message ports, saved state and `copyBackForwardList`, find in page,
+  (loaded with GET), web message ports, saved state and `copyBackForwardList`, find in page,
   printing, `capturePicture`, `goBackOrForward` beyond single steps (sent
   as repeated back or forward), DOM storage and database switches, text
   zoom, `clearCache` and `clearHistory` (no-ops), `onPermissionRequest`
@@ -487,9 +492,25 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (WebView2 shows its own), objects returned from JavaScript interface
   methods (null), `file://` links written in pages (blocked: app files
   load from an https origin). Proper: implement each on the matching
-  WebView2 API (WebResourceRequested for interception, PostWebMessage,
-  CallDevToolsProtocolMethod for find and state, ClearBrowsingData).
-  (p6-webview2, ADR 0117)
+  WebView2 API (PostWebMessage, CallDevToolsProtocolMethod for find and
+  state, ClearBrowsingData). (p6-webview2, ADR 0117)
+- **WebView request interception** - `shouldInterceptRequest`,
+  `onLoadResource` and `ServiceWorkerClient` run on WebView2's
+  WebResourceRequested with a deferral (p6-webview-intercept). Left:
+  `isRedirect` and `hasGesture` are known only for the main frame's
+  document (false for subresources and frames); a request is offered with
+  the headers WebView2 reports (it may add or omit some Chromium on Android
+  sends); `ServiceWorkerWebSettings` are kept but not applied; the app's
+  calls run on a pool of 4 Java threads, and every request of an
+  intercepting view waits for its answer (measured in
+  docs/plan/phase6/webview.md); WebView2 opens speculative connections to
+  a navigation's origin before the request is offered, kept off the PC
+  only for `localhost:80/443` and the androidx asset host by resolver
+  rules (ADR 0158), so another origin an app serves itself is still
+  connected to. Proper: frame and redirect details from
+  WebView2's frame and navigation events per request, the settings mapped
+  to the profile, a pool sized like Chromium's.
+  (crates/andruna-webview, java/webkit)
 - **WebView files, keys and permissions** - files chosen for an
   `<input type=file>` travel to the page as base64 in memory (large files
   cost memory twice); keys from Android's input path reach the page through
@@ -596,6 +617,25 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Proper: per-process counts from an ETW network trace in sysd, mapped to
   app uids, and a stored history for NetworkStatsManager.
   (java/services NetworkStatsService, p6-netstats)
+- **Windows to Android URIs** (ADR 0160, part B; spec D-17) - an app's
+  custom schemes (OAuth redirects, `whatsapp:`) are not registered with
+  Windows, so a sign-in that returns through a redirect URI opens in the
+  browser and never comes back. Proper: the HKCU registration with an
+  ownership value, andruna-launch delivering `ACTION_VIEW`, the user's
+  consent at install and per-scheme switches on the app page, removal on
+  uninstall. (crates/andruna-sysd, ui/manager, crates/andruna-launch,
+  p6-view-intent-browser)
+- **Handoff details** (ADR 0160, part A) - other apps' `https` filters
+  never win, as there is no domain verification (assetlinks.json);
+  the calling activity is not paused while Windows' handler opens, so it
+  sees no onPause/onResume around a browser trip (AppAuth-style flows
+  that wait for onResume do not notice the return); a pending intent of a
+  URI (a notification's content intent) is not handed off; the denylist
+  is a fixed list. Proper: domain verification through sysd, pausing the
+  activity while its window is in the background, the handoff in
+  `startPendingActivity`, and a denylist kept with Windows' own list of
+  dangerous protocols. (java/services UriHandoff.java,
+  crates/andruna-sysd/src/uri.rs, p6-view-intent-browser)
 
 ## Performance
 
@@ -638,6 +678,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Product
 
+- **WebView2 crash reporter off** - the host starts WebView2 with
+  `--disable-breakpad`. In a package's AppContainer on a PC whose
+  antivirus holds file opens and process starts for a scan, the crash
+  handler's start stalled now and then; the browser and every renderer
+  wait for it, so the first page never committed and the view was
+  reported unresponsive (`processFailed`, kind 2, exit code 0x103). With
+  the reporter off, WebView2 writes no minidumps of its own processes.
+  Proper: when problem reports need WebView2 dumps, collect them from
+  sysd (a dump of the failed process when `processFailed` arrives) rather
+  than through WebView2's in-container handler.
+  (`crates/andruna-webview/src/ui.rs`, `BROWSER_ARGUMENTS`)
 - **Large bundles** (ADR 0149) - the zip reader refuses zip64, so an
   `.xapk` or `.apks` of 4 GiB or more (games with big OBB files) cannot
   be installed. Proper: zip64 for bundle files only (APKs keep Android's
@@ -702,6 +753,20 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the handled locale change reaching `onConfigurationChanged` (then
   check `changed=true` in `system_services.rs` again).
 
+- **System locales follow a Windows language change only on restart**
+  (ADR 0139, amendment of 2026-12-03) - sysd reads Windows' preferred
+  languages when it starts a framework process, so the system server
+  keeps the list it started with and a running app keeps its
+  configuration; Andruna's own windows (sysd, the launcher) read the list
+  each time and follow at once, the manager at its next start. Proper:
+  sysd watches `WM_SETTINGCHANGE` "intl", sends the new list to the system
+  server on its control pipe, and the system server sets its default
+  locale list and delivers the new global configuration (a locale
+  change, with a newer sequence number) to every process and activity,
+  as Android's `updatePersistentConfiguration` does.
+  (crates/andruna-sysd/src/locales.rs, java/services SystemServer,
+  p6-locale-from-windows)
+
 - **WebView provider package** (ADR 0144) - `org.andruna.webkit` is not
   listed by `getInstalledPackages` (as the platform package is not), and an
   app that loaded WebView is not stopped when WebView2 updates under it
@@ -722,6 +787,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   reparse points) and let protected entries inherit again.
   (crates/andruna-sysd/src/appcontainer/mod.rs `prepare_for_start`,
   p4-data-dir-repair)
+
+- **Report worker rate limits and tests** - the worker counts reports per
+  hour in the Cache API of each Cloudflare data center (best effort: a
+  burst spread over data centers, or an entry the cache drops early, gets
+  through), and only its pure functions are unit tested; the request
+  handler (key check, GitHub calls, deduplication lookup) was not run
+  against a Workers runtime. Proper: a Durable Object or KV counter, and
+  handler tests in a local Workers runtime with a fake GitHub.
+  (services/report-worker, p4-report-send, ADR 0161)
 
 ## Tests and CI
 
@@ -746,3 +820,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   it), since no low memory killer level exists. Proper: a threshold from
   Windows' memory resource notifications (low-memory state) through
   sysd. (p6-waze-next)
+- **Test directories outside the profile ledger's sweep** - tests that make
+  AppContainer profiles take their data directory from
+  `appcontainer::ledger::test_data_dir` (`%TEMP%\andruna-t\<pid>-<start>`,
+  swept by the next test process when its owner no longer runs). Tests
+  without profiles still use their own `%TEMP%` names (for example
+  `andruna-pkg-db-<pid>`, `andruna-docs-*`) and leak them when killed; spike
+  S7's fixed profile `andruna.s7.test` is not in a ledger and is only
+  removed by `cargo xtask clean-profiles --apply` or `s7 cleanup`. The
+  proper fix: one shared test-directory helper (a small dev-only crate)
+  used by every crate's tests. (p6-profile-ledger, ADR 0162)

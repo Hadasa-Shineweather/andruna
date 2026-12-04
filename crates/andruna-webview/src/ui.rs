@@ -46,6 +46,27 @@ const WM_WAKE: u32 = WM_APP + 1;
 const WM_ADOPTED: u32 = WM_APP + 2;
 const CLASS: PCWSTR = w!("Andruna.WebView");
 const WAKE_CLASS: PCWSTR = w!("Andruna.WebView.Wake");
+/// The browser's arguments (ADR 0158). The browser connects to a
+/// navigation's origin as the navigation starts, before the request is
+/// offered to the app; for an origin the app serves itself that would reach
+/// whatever listens on the PC. `localhost` on the privileged ports (no
+/// Android app can listen there) and androidx's asset host do not resolve:
+/// requests the app answers never need the network, and one it passes
+/// fails as it would on a device. The host's own origins ([`url::FILE_ORIGIN`],
+/// [`url::BRIDGE_ORIGIN`]) are never looked up either.
+///
+/// `--disable-breakpad`: no crash reporter. Every browser process
+/// registers with the crash handler process over its pipe before it runs,
+/// and the browser waits for the handler to start; in a package's
+/// AppContainer, with a security product that holds file opens and process
+/// starts for a scan, the handler's start can stall, and every renderer
+/// then waits for it until the view is reported unresponsive. The handler
+/// only writes minidumps for Microsoft's reporting, which Andruna does not
+/// collect; a failed process is still reported (`processFailed`, with its
+/// exit code and module).
+pub(crate) const BROWSER_ARGUMENTS: &str = "--host-resolver-rules=\"MAP localhost:80 ~NOTFOUND, \
+     MAP localhost:443 ~NOTFOUND, MAP appassets.androidplatform.net ~NOTFOUND, \
+     MAP *.andruna.invalid ~NOTFOUND\" --disable-breakpad";
 /// The hidden view that holds the cookie manager before any WebView exists.
 const COOKIE_VIEW: u32 = u32::MAX;
 
@@ -85,6 +106,12 @@ struct View {
     interfaces: HashMap<String, Option<String>>,
     /// Commands waiting for the controller.
     queued: Vec<(Command, Vec<u8>)>,
+    /// Every request is offered to the app, not only `file://` ones.
+    intercept: bool,
+    /// The main frame's navigation in progress: its URL, whether it is a
+    /// redirect and whether a gesture started it (for the request the app
+    /// is offered).
+    main_nav: Option<(String, bool, bool)>,
 }
 
 struct Ui {
@@ -164,6 +191,65 @@ macro_rules! get_str {
         let _ = unsafe { $obj.$method(&mut p) };
         take_pwstr(p)
     }};
+}
+
+/// The name of a `COREWEBVIEW2_PROCESS_FAILED_KIND`.
+fn failed_kind_name(kind: i32) -> &'static str {
+    match kind {
+        0 => "browserExited",
+        1 => "rendererExited",
+        2 => "rendererUnresponsive",
+        3 => "frameRendererExited",
+        4 => "utilityExited",
+        5 => "sandboxHelperExited",
+        6 => "gpuExited",
+        7 => "pluginExited",
+        8 => "pluginBrokerExited",
+        _ => "unknown",
+    }
+}
+
+/// The name of a `COREWEBVIEW2_PROCESS_FAILED_REASON`.
+fn failed_reason_name(reason: i32) -> &'static str {
+    match reason {
+        0 => "unexpected",
+        1 => "unresponsive",
+        2 => "terminated",
+        3 => "crashed",
+        4 => "launchFailed",
+        5 => "outOfMemory",
+        6 => "profileDeleted",
+        _ => "unknown",
+    }
+}
+
+/// Adds what the runtime says about a failed browser process to
+/// `detail`: the reason, the exit code (a Windows status such as
+/// 0xC0000022 for a denied access; 0x103, still running, for an
+/// unresponsive renderer), the process description and the module the
+/// failure came from, when the runtime reports them.
+fn process_failure_detail(a: &ICoreWebView2ProcessFailedEventArgs, detail: &mut Value) {
+    if let Ok(a2) = a.cast::<ICoreWebView2ProcessFailedEventArgs2>() {
+        let mut reason = COREWEBVIEW2_PROCESS_FAILED_REASON::default();
+        let mut code = 0i32;
+        // SAFETY: getters of the event's arguments with out pointers.
+        unsafe {
+            let _ = a2.Reason(&mut reason);
+            let _ = a2.ExitCode(&mut code);
+        }
+        detail["reason"] = json!(failed_reason_name(reason.0));
+        detail["exitCode"] = json!(format!("{:#010x}", code as u32));
+        let desc = get_str!(a2, ProcessDescription);
+        if !desc.is_empty() {
+            detail["process"] = json!(desc);
+        }
+    }
+    if let Ok(a3) = a.cast::<ICoreWebView2ProcessFailedEventArgs3>() {
+        let module = get_str!(a3, FailureSourceModulePath);
+        if !module.is_empty() {
+            detail["module"] = json!(module);
+        }
+    }
 }
 
 extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -320,7 +406,31 @@ fn command(c: Command, data: Vec<u8>) {
             token,
             status,
             mime,
-        } => answer_request(token, status, &mime, &data, false),
+            reason,
+            encoding,
+            headers,
+            cors,
+            pass,
+            more: _,
+            body,
+        } => {
+            // No status (an app's response without one): 200, as Android.
+            let status = if status < 100 { 200 } else { status };
+            let answer = (!pass).then(|| Answer {
+                status,
+                reason: reason
+                    .filter(|r| !r.is_empty())
+                    .unwrap_or_else(|| proto::reason_phrase(status).into()),
+                headers: proto::response_headers(&mime, encoding.as_deref(), &headers, cors),
+                body: body.0.unwrap_or_else(|| crate::body::Body::complete(data)),
+            });
+            answer_resource(token, answer)
+        }
+        // Normally taken by `jni::call`; sent to the host directly (tests),
+        // the chunk still goes to its body.
+        Command::ResourceData { token, end, failed } => {
+            crate::body::data(token, data, end, failed);
+        }
         Command::JsReply { token, result } => {
             answer_request(token, 200, "application/json", result.as_bytes(), true)
         }
@@ -368,6 +478,7 @@ fn view_of(c: &Command) -> Option<u32> {
         | Command::Focus { id }
         | Command::Key { id, .. }
         | Command::Input { id, .. }
+        | Command::Intercept { id, .. }
         | Command::Create { id, .. }
         | Command::Destroy { id } => *id,
         _ => return None,
@@ -402,6 +513,8 @@ fn ensure_environment() {
         // SAFETY: setter of the options object made above.
         unsafe { options.set_language(l) };
     }
+    // SAFETY: setter of the options object made above.
+    unsafe { options.set_additional_browser_arguments(BROWSER_ARGUMENTS.into()) };
     let folder = hs(&cfg.user_data.display().to_string());
     let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(|hr, env| {
         match (hr, env) {
@@ -518,6 +631,8 @@ fn create(id: u32, bounds: Bounds, settings: Settings, language: Option<String>,
                 docs: HashMap::new(),
                 interfaces: HashMap::new(),
                 queued: Vec::new(),
+                intercept: false,
+                main_nav: None,
             },
         )
     });
@@ -956,6 +1071,18 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
             Command::Focus { .. } => {
                 let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
             }
+            Command::Intercept { on, .. } => {
+                let was = with_ui(|ui| {
+                    ui.views
+                        .get_mut(&id)
+                        .map(|v| std::mem::replace(&mut v.intercept, on))
+                })
+                .flatten()
+                .unwrap_or(on);
+                if was != on {
+                    set_intercept_filter(&wv, on);
+                }
+            }
             _ => {}
         }
     }
@@ -1131,10 +1258,15 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
         wv.add_ProcessFailed(
             &ProcessFailedEventHandler::create(Box::new(move |_, a| {
                 let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                let mut detail = json!({"id": id});
                 if let Some(a) = a {
                     let _ = a.ProcessFailedKind(&mut kind);
+                    process_failure_detail(&a, &mut detail);
                 }
-                emit("processFailed", json!({"id": id, "kind": kind.0}));
+                detail["kind"] = json!(kind.0);
+                detail["what"] = json!(failed_kind_name(kind.0));
+                log(format_args!("browser process failed: {detail}"));
+                emit("processFailed", detail);
                 Ok(())
             })),
             &mut token,
@@ -1208,6 +1340,11 @@ fn navigation_starting(id: u32, a: &ICoreWebView2NavigationStartingEventArgs) {
         );
         return;
     }
+    with_ui(|ui| {
+        if let Some(v) = ui.views.get_mut(&id) {
+            v.main_nav = Some((browser_url.clone(), redirect.as_bool(), gesture.as_bool()));
+        }
+    });
     emit("pageStarted", json!({"id": id, "url": app_url}));
 }
 
@@ -1288,12 +1425,21 @@ fn resource_requested(id: u32, a: ICoreWebView2WebResourceRequestedEventArgs) {
                    "args": String::from_utf8_lossy(&body)}),
         ))
     } else {
-        url::file_path(&uri).map(|path| {
-            (
-                "resource",
-                json!({"id": id, "url": url::to_app(&uri), "path": path}),
-            )
-        })
+        let path = url::file_path(&uri);
+        let intercept =
+            with_ui(|ui| ui.views.get(&id).is_some_and(|v| v.intercept)).unwrap_or(false);
+        if path.is_none() && !intercept {
+            // Not the app's: WebView2 loads it.
+            return;
+        }
+        let mut fields = json!({"id": id, "url": url::to_app(&uri), "intercept": intercept});
+        if let Some(p) = path {
+            fields["path"] = json!(p);
+        }
+        if intercept {
+            request_details(id, &a, &req, &uri, &mut fields);
+        }
+        Some(("resource", fields))
     };
     let Some((name, mut fields)) = event else {
         return;
@@ -1314,6 +1460,104 @@ fn resource_requested(id: u32, a: ICoreWebView2WebResourceRequestedEventArgs) {
     }
 }
 
+/// What `WebResourceRequest` tells the app about a request: its method and
+/// headers, whether it is the main frame's document (with the redirect and
+/// gesture of that navigation) and whether a service worker or shared
+/// worker made it (the app's `ServiceWorkerClient` is asked then).
+fn request_details(
+    id: u32,
+    a: &ICoreWebView2WebResourceRequestedEventArgs,
+    req: &ICoreWebView2WebResourceRequest,
+    uri: &str,
+    fields: &mut Value,
+) {
+    let method = get_str!(req, Method);
+    let mut headers = serde_json::Map::new();
+    let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+    let mut source = COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT;
+    // SAFETY: getters on the event's arguments and the request's headers;
+    // the header strings are taken (and freed) once each.
+    unsafe {
+        let _ = a.ResourceContext(&mut context);
+        if let Ok(a2) = a.cast::<ICoreWebView2WebResourceRequestedEventArgs2>() {
+            let _ = a2.RequestedSourceKind(&mut source);
+        }
+        if let Ok(it) = req.Headers().and_then(|h| h.GetIterator()) {
+            let mut has = BOOL::default();
+            while it.HasCurrentHeader(&mut has).is_ok() && has.as_bool() {
+                let (mut n, mut v) = (PWSTR::null(), PWSTR::null());
+                if it.GetCurrentHeader(&mut n, &mut v).is_ok() {
+                    headers.insert(take_pwstr(n), json!(take_pwstr(v)));
+                }
+                let mut next = BOOL::default();
+                if it.MoveNext(&mut next).is_err() || !next.as_bool() {
+                    break;
+                }
+            }
+        }
+    }
+    let worker = source == COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_SERVICE_WORKER
+        || source == COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_SHARED_WORKER;
+    // The main frame's document: the URL its navigation is loading.
+    let nav = if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT && !worker {
+        with_ui(|ui| {
+            let v = ui.views.get_mut(&id)?;
+            match &v.main_nav {
+                Some((u, _, _)) if same_document(u, uri) => v.main_nav.take(),
+                _ => None,
+            }
+        })
+        .flatten()
+    } else {
+        None
+    };
+    fields["method"] = json!(if method.is_empty() {
+        "GET".to_string()
+    } else {
+        method
+    });
+    fields["headers"] = Value::Object(headers);
+    fields["mainFrame"] = json!(nav.is_some());
+    fields["redirect"] = json!(nav.as_ref().is_some_and(|n| n.1));
+    fields["gesture"] = json!(nav.as_ref().is_some_and(|n| n.2));
+    fields["worker"] = json!(worker);
+}
+
+/// Whether two URLs name the same document (the fragment aside).
+fn same_document(a: &str, b: &str) -> bool {
+    a.split('#').next() == b.split('#').next()
+}
+
+/// Offers every request of a view to the app, or only its `file://` and
+/// interface ones again. With WebView2's request source kinds, requests of
+/// service and shared workers are offered too.
+fn set_intercept_filter(wv: &ICoreWebView2, on: bool) {
+    // SAFETY: COM calls on this thread with a static filter string.
+    let r = unsafe {
+        match wv.cast::<ICoreWebView2_22>() {
+            Ok(w22) if on => w22.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                w!("*"),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+            ),
+            Ok(w22) => w22.RemoveWebResourceRequestedFilterWithRequestSourceKinds(
+                w!("*"),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+            ),
+            Err(_) if on => {
+                wv.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)
+            }
+            Err(_) => {
+                wv.RemoveWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)
+            }
+        }
+    };
+    if let Err(e) = r {
+        log(format_args!("request filter: {e}"));
+    }
+}
+
 fn respond(
     a: &ICoreWebView2WebResourceRequestedEventArgs,
     status: u16,
@@ -1323,11 +1567,7 @@ fn respond(
 ) {
     let env = with_ui(|ui| ui.env.clone()).flatten();
     let Some(env) = env else { return };
-    let reason = match status {
-        200 => "OK",
-        404 => "Not Found",
-        _ => "Error",
-    };
+    let reason = proto::reason_phrase(status);
     let mut headers = format!("Content-Type: {mime}\r\nAccess-Control-Allow-Origin: *");
     if no_store {
         headers.push_str("\r\nCache-Control: no-store");
@@ -1344,6 +1584,48 @@ fn respond(
             let _ = a.SetResponse(&r);
         }
     }
+}
+
+/// The app's response to a request.
+struct Answer {
+    status: u16,
+    reason: String,
+    headers: String,
+    body: std::sync::Arc<crate::body::Body>,
+}
+
+/// Completes an offered request: with the app's response, or (`None`)
+/// left to WebView2.
+fn answer_resource(token: u64, answer: Option<Answer>) {
+    let r = with_ui(|ui| ui.requests.remove(&token)).flatten();
+    let Some((a, d)) = r else {
+        // The request is gone: its body's sender stops.
+        if let Some(x) = answer {
+            x.body.close();
+        }
+        return;
+    };
+    if let Some(x) = answer {
+        let env = with_ui(|ui| ui.env.clone()).flatten();
+        if let Some(env) = env {
+            let stream = crate::body::stream(x.body);
+            // SAFETY: COM calls on this thread; WebView2 reads the stream
+            // (which waits for the body's further parts) after the
+            // deferral completes.
+            unsafe {
+                if let Ok(r) = env.CreateWebResourceResponse(
+                    &stream,
+                    x.status as i32,
+                    &hs(&x.reason),
+                    &hs(&x.headers),
+                ) {
+                    let _ = a.SetResponse(&r);
+                }
+            }
+        }
+    }
+    // SAFETY: completing the deferral taken for this request.
+    let _ = unsafe { d.Complete() };
 }
 
 fn answer_request(token: u64, status: u16, mime: &str, body: &[u8], no_store: bool) {
@@ -1739,6 +2021,35 @@ fn cookie(c: Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_failures_are_named() {
+        assert_eq!(
+            failed_kind_name(COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE.0),
+            "rendererUnresponsive"
+        );
+        assert_eq!(
+            failed_kind_name(COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED.0),
+            "rendererExited"
+        );
+        assert_eq!(
+            failed_kind_name(COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED.0),
+            "gpuExited"
+        );
+        assert_eq!(
+            failed_reason_name(COREWEBVIEW2_PROCESS_FAILED_REASON_UNRESPONSIVE.0),
+            "unresponsive"
+        );
+        assert_eq!(
+            failed_reason_name(COREWEBVIEW2_PROCESS_FAILED_REASON_LAUNCH_FAILED.0),
+            "launchFailed"
+        );
+    }
+
+    #[test]
+    fn the_crash_reporter_is_off() {
+        assert!(BROWSER_ARGUMENTS.ends_with(" --disable-breakpad"));
+    }
 
     #[test]
     fn console_messages_from_devtools() {

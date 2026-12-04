@@ -9,6 +9,8 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::body::BodyRef;
+
 /// A view's frame in its task window's client area, in pixels.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +34,89 @@ pub struct Bounds {
 
 fn yes() -> bool {
     true
+}
+
+fn ok() -> u16 {
+    200
+}
+
+/// The standard reason phrase of an HTTP status.
+pub fn reason_phrase(status: u16) -> &'static str {
+    match status {
+        100 => "Continue",
+        101 => "Switching Protocols",
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        203 => "Non-Authoritative Information",
+        204 => "No Content",
+        205 => "Reset Content",
+        206 => "Partial Content",
+        300 => "Multiple Choices",
+        301 => "Moved Permanently",
+        302 => "Found",
+        303 => "See Other",
+        304 => "Not Modified",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        406 => "Not Acceptable",
+        408 => "Request Timeout",
+        409 => "Conflict",
+        410 => "Gone",
+        412 => "Precondition Failed",
+        413 => "Content Too Large",
+        415 => "Unsupported Media Type",
+        416 => "Range Not Satisfiable",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "Unknown",
+    }
+}
+
+/// The response headers WebView2 gets for an answer, as one string
+/// (`Name: value` lines): the content type from the MIME type and the
+/// encoding, then the app's headers. Lines that would break the header
+/// block are left out.
+pub fn response_headers(
+    mime: &str,
+    encoding: Option<&str>,
+    headers: &[(String, String)],
+    cors: bool,
+) -> String {
+    let clean = |s: &str| !s.contains(['\r', '\n']);
+    let mut lines: Vec<String> = Vec::new();
+    let typed = !mime.is_empty() && clean(mime);
+    if typed {
+        match encoding.filter(|e| !e.is_empty() && clean(e)) {
+            Some(e) if !mime.to_ascii_lowercase().contains("charset=") => {
+                lines.push(format!("Content-Type: {mime}; charset={e}"))
+            }
+            _ => lines.push(format!("Content-Type: {mime}")),
+        }
+    }
+    for (k, v) in headers {
+        if k.is_empty() || k.contains(':') || !clean(k) || !clean(v) {
+            continue;
+        }
+        // The MIME type is the content type, as Android's WebView uses it.
+        if typed && k.eq_ignore_ascii_case("content-type") {
+            continue;
+        }
+        lines.push(format!("{k}: {v}"));
+    }
+    if cors {
+        lines.push("Access-Control-Allow-Origin: *".into());
+    }
+    lines.join("\r\n")
 }
 
 /// What `WebSettings` maps to.
@@ -147,11 +232,53 @@ pub enum Command {
         id: u32,
         name: String,
     },
-    /// The answer to a `resource` event: the payload is the body.
+    /// The answer to a `resource` event: the payload is the body, or its
+    /// first part when `more` (the rest follows in `resourceData`).
+    /// `pass`: no answer, WebView2 loads the request itself
+    /// (`shouldInterceptRequest` returned null).
+    #[serde(rename_all = "camelCase")]
     Resource {
         token: u64,
+        #[serde(default = "ok")]
         status: u16,
+        #[serde(default)]
         mime: String,
+        /// The reason phrase; `None`: the status code's own.
+        #[serde(default)]
+        reason: Option<String>,
+        /// The charset of a text body (`WebResourceResponse.getEncoding`).
+        #[serde(default)]
+        encoding: Option<String>,
+        #[serde(default)]
+        headers: Vec<(String, String)>,
+        /// The host's own answer (an app file), readable from any origin.
+        #[serde(default)]
+        cors: bool,
+        #[serde(default)]
+        pass: bool,
+        #[serde(default)]
+        more: bool,
+        /// The streamed body (set by [`crate::jni::call`] when `more`).
+        #[serde(skip)]
+        body: BodyRef,
+    },
+    /// A further part of a resource's body; `end` with the last one,
+    /// `failed` when the app's stream could not be read to its end.
+    /// Answered at once, with `{"closed": true}` when WebView2 no longer
+    /// reads the body.
+    ResourceData {
+        token: u64,
+        #[serde(default)]
+        end: bool,
+        #[serde(default)]
+        failed: bool,
+    },
+    /// Whether every request of the view is offered to the app
+    /// (`shouldInterceptRequest`, `onLoadResource`, a service worker
+    /// client), not only its `file://` ones.
+    Intercept {
+        id: u32,
+        on: bool,
     },
     /// The answer to a `jsCall` event: `result` is JSON
     /// (`{"value": ...}` or `{"error": "..."}`).
@@ -313,6 +440,93 @@ mod tests {
         assert_eq!(parse(br#"{"op":"version"}"#).unwrap(), Command::Version);
         assert!(parse(br#"{"op":"nope"}"#).is_err());
         assert!(parse(b"not json").is_err());
+    }
+
+    #[test]
+    fn resource_answers_parse() {
+        // The old form (app files) still parses.
+        assert_eq!(
+            parse(br#"{"op":"resource","token":4,"status":404,"mime":"text/plain"}"#).unwrap(),
+            Command::Resource {
+                token: 4,
+                status: 404,
+                mime: "text/plain".into(),
+                reason: None,
+                encoding: None,
+                headers: Vec::new(),
+                cors: false,
+                pass: false,
+                more: false,
+                body: BodyRef::default(),
+            }
+        );
+        let Command::Resource {
+            status,
+            reason,
+            encoding,
+            headers,
+            pass,
+            more,
+            ..
+        } = parse(
+            br#"{"op":"resource","token":5,"mime":"text/html","reason":"Fine","encoding":"utf-8",
+                "headers":[["X-A","1"]],"more":true}"#,
+        )
+        .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(status, 200);
+        assert_eq!(reason.as_deref(), Some("Fine"));
+        assert_eq!(encoding.as_deref(), Some("utf-8"));
+        assert_eq!(headers, vec![("X-A".to_string(), "1".to_string())]);
+        assert!(!pass && more);
+        assert_eq!(
+            parse(br#"{"op":"resourceData","token":5,"end":true}"#).unwrap(),
+            Command::ResourceData {
+                token: 5,
+                end: true,
+                failed: false
+            }
+        );
+        assert_eq!(
+            parse(br#"{"op":"intercept","id":2,"on":true}"#).unwrap(),
+            Command::Intercept { id: 2, on: true }
+        );
+    }
+
+    #[test]
+    fn response_headers_from_an_answer() {
+        assert_eq!(
+            response_headers(
+                "text/html",
+                Some("utf-8"),
+                &[
+                    ("X-Custom".into(), "yes".into()),
+                    ("content-type".into(), "text/plain".into()),
+                    ("Bad\r\nInjected".into(), "x".into()),
+                    ("X-Split".into(), "a\nb".into()),
+                ],
+                false
+            ),
+            "Content-Type: text/html; charset=utf-8\r\nX-Custom: yes"
+        );
+        // Without a MIME type the app's own content type stays.
+        assert_eq!(
+            response_headers(
+                "",
+                None,
+                &[("Content-Type".into(), "image/png".into())],
+                true
+            ),
+            "Content-Type: image/png\r\nAccess-Control-Allow-Origin: *"
+        );
+        assert_eq!(
+            response_headers("text/css; charset=latin1", Some("utf-8"), &[], false),
+            "Content-Type: text/css; charset=latin1"
+        );
+        assert_eq!(reason_phrase(404), "Not Found");
+        assert_eq!(reason_phrase(299), "Unknown");
     }
 
     #[test]

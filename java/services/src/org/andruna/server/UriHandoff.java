@@ -1,0 +1,422 @@
+package org.andruna.server;
+
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Process;
+import android.os.SystemClock;
+import android.util.Slog;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Android to Windows (ADR 0160): an implicit intent that no installed
+ * Android app handles goes to Windows' registered handler for its URI's
+ * scheme, as on a phone the browser, mail or dialer app would take it.
+ *
+ * <p>The intents: {@code ACTION_VIEW} of a URI (any scheme sysd does not
+ * deny: {@code https}, {@code mailto}, {@code tel}, {@code sms},
+ * {@code geo}, {@code whatsapp}...), {@code ACTION_DIAL} of a
+ * {@code tel:} URI, {@code ACTION_SENDTO} of a {@code mailto:} or
+ * {@code sms:} URI (its subject and text extras added to the URI), and
+ * {@code ACTION_SEND} of text to e-mail addresses
+ * ({@code EXTRA_EMAIL}, without attachments) as a {@code mailto:} URI.
+ * {@code ACTION_CALL} is never handed off: it would place a call without
+ * the user. {@code market:} links open the store's web page.
+ *
+ * <p>The handler is a system activity, {@link #ACTIVITY} of the system
+ * package {@link #PACKAGE}: resolveActivity and queryIntentActivities
+ * report it exactly when sysd says Windows has a usable handler for the
+ * scheme (its label is that handler's name, {@code Google Chrome} or
+ * {@code Outlook}), so apps that check before they start see what
+ * startActivity will do. Android first: the caller's own activities, and
+ * for schemes other than {@code http} and {@code https} the exported
+ * activities of other installed apps, win over Windows. Web links of
+ * other apps would need Android's domain verification, which Andruna does
+ * not do yet; as on Android 12 and later for unverified links, they go to
+ * the browser.
+ */
+final class UriHandoff {
+    private static final String TAG = "AndrunaUriHandoff";
+
+    static final String PACKAGE = "org.andruna.windowshandlers";
+    static final String ACTIVITY = PACKAGE + ".WindowsHandler";
+    static final String LABEL = "Windows default apps";
+    /** As sysd's limit (crates/andruna-sysd/src/uri.rs). */
+    static final int MAX_URI = 8192;
+    /** How long sysd's answer about a scheme's handler is reused. */
+    private static final long CACHE_MS = 5000;
+
+    /** Schemes Android resolves itself: never asked of Windows. */
+    private static final Set<String> ANDROID_SCHEMES = Set.of("content", "file",
+            "android.resource", "android-app", "intent", "package");
+
+    private static final Map<String, Object[]> sHandlers = new HashMap<>();
+    private static Control sControl;
+
+    private UriHandoff() {}
+
+    static void setControl(Control control) {
+        sControl = control;
+    }
+
+    static ComponentName component() {
+        return new ComponentName(PACKAGE, ACTIVITY);
+    }
+
+    // --- which intents ---------------------------------------------------------
+
+    /**
+     * The URI {@code intent} asks Windows to open when no Android app
+     * handles it, or null when it is not an intent for Windows' handlers.
+     */
+    static String uriFor(Intent intent) {
+        if (intent == null || intent.getSelector() != null || intent.getAction() == null) {
+            return null;
+        }
+        ComponentName cn = intent.getComponent();
+        if (cn != null && !cn.equals(component())) {
+            return null;
+        }
+        if (intent.getPackage() != null && !PACKAGE.equals(intent.getPackage())) {
+            return null;
+        }
+        Set<String> categories = intent.getCategories();
+        if (categories != null) {
+            for (String c : categories) {
+                if (!Intent.CATEGORY_DEFAULT.equals(c) && !Intent.CATEGORY_BROWSABLE.equals(c)) {
+                    return null;
+                }
+            }
+        }
+        Uri data = intent.getData();
+        String scheme = data != null && data.getScheme() != null
+                ? data.getScheme().toLowerCase(Locale.ROOT) : null;
+        String uri;
+        switch (intent.getAction()) {
+            case Intent.ACTION_VIEW:
+                if (scheme == null || intent.getType() != null) {
+                    return null;
+                }
+                uri = "market".equals(scheme) ? market(data) : data.toString();
+                break;
+            case Intent.ACTION_DIAL:
+                uri = "tel".equals(scheme) ? data.toString() : null;
+                break;
+            case Intent.ACTION_SENDTO:
+                if ("mailto".equals(scheme)) {
+                    uri = mailto(data.toString(), null, intent);
+                } else if ("sms".equals(scheme) || "smsto".equals(scheme)
+                        || "mms".equals(scheme) || "mmsto".equals(scheme)) {
+                    uri = sms(data, intent);
+                } else {
+                    uri = null;
+                }
+                break;
+            case Intent.ACTION_SEND:
+                uri = send(intent);
+                break;
+            default:
+                // ACTION_CALL among them: never without the user.
+                return null;
+        }
+        if (uri == null || uri.length() > MAX_URI) {
+            return null;
+        }
+        String s = Uri.parse(uri).getScheme();
+        if (s == null || ANDROID_SCHEMES.contains(s.toLowerCase(Locale.ROOT))) {
+            return null;
+        }
+        return uri;
+    }
+
+    /** Whether {@code uri} is a web link ({@code http} or {@code https}). */
+    static boolean web(String uri) {
+        String s = Uri.parse(uri).getScheme();
+        return s != null && (s.equalsIgnoreCase("http") || s.equalsIgnoreCase("https"));
+    }
+
+    /**
+     * The store's web page of a {@code market:} link: there is no store
+     * app, and the web page is what the link shows.
+     */
+    static String market(Uri u) {
+        String host = u.getHost();
+        String q = u.getEncodedQuery();
+        String query = q != null ? "?" + q : "";
+        if ("details".equals(host)) {
+            return "https://play.google.com/store/apps/details" + query;
+        }
+        if ("search".equals(host)) {
+            return "https://play.google.com/store/search" + query;
+        }
+        if ("dev".equals(host)) {
+            return "https://play.google.com/store/apps/dev" + query;
+        }
+        if ("apps".equals(host) && "/developer".equals(u.getPath())) {
+            return "https://play.google.com/store/apps/developer" + query;
+        }
+        return null;
+    }
+
+    /** RFC 6068: {@code base} with the intent's cc, bcc, subject and text. */
+    static String mailto(String base, String to, Intent intent) {
+        StringBuilder b = new StringBuilder(base);
+        if (to != null) {
+            b.append(to);
+        }
+        List<String> params = new ArrayList<>();
+        String[] cc = intent.getStringArrayExtra(Intent.EXTRA_CC);
+        if (cc != null && cc.length > 0) {
+            params.add("cc=" + join(cc));
+        }
+        String[] bcc = intent.getStringArrayExtra(Intent.EXTRA_BCC);
+        if (bcc != null && bcc.length > 0) {
+            params.add("bcc=" + join(bcc));
+        }
+        String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+        if (subject != null) {
+            params.add("subject=" + Uri.encode(subject));
+        }
+        CharSequence text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+        if (text != null) {
+            params.add("body=" + Uri.encode(text.toString()));
+        }
+        for (String p : params) {
+            b.append(b.indexOf("?") < 0 ? '?' : '&').append(p);
+        }
+        return b.toString();
+    }
+
+    private static String join(String[] addresses) {
+        StringBuilder b = new StringBuilder();
+        for (String a : addresses) {
+            if (a == null || a.isEmpty()) {
+                continue;
+            }
+            if (b.length() > 0) {
+                b.append(',');
+            }
+            b.append(Uri.encode(a, "@"));
+        }
+        return b.toString();
+    }
+
+    /** {@code sms:<recipients>?body=<text>} (RFC 5724) of an SMS intent. */
+    static String sms(Uri u, Intent intent) {
+        String to = u.getSchemeSpecificPart();
+        if (to == null) {
+            to = "";
+        }
+        int q = to.indexOf('?');
+        String recipients = q >= 0 ? to.substring(0, q) : to;
+        String body = intent.getStringExtra("sms_body");
+        if (body == null) {
+            CharSequence t = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+            body = t != null ? t.toString() : null;
+        }
+        String uri = "sms:" + Uri.encode(recipients.replace("//", ""), "+,;");
+        return body != null ? uri + "?body=" + Uri.encode(body) : uri;
+    }
+
+    /**
+     * {@code ACTION_SEND} of text to {@code EXTRA_EMAIL}'s addresses as a
+     * {@code mailto:} URI; null for anything else (a share without
+     * addresses, or with attachments, which a mailto: URI cannot carry).
+     */
+    static String send(Intent intent) {
+        String type = intent.getType();
+        if (type == null || !(type.startsWith("text/") || type.equals("message/rfc822"))) {
+            return null;
+        }
+        String[] to = intent.getStringArrayExtra(Intent.EXTRA_EMAIL);
+        if (to == null || to.length == 0 || intent.hasExtra(Intent.EXTRA_STREAM)
+                || intent.getClipData() != null && intent.getClipData().getItemCount() > 0
+                        && intent.getClipData().getItemAt(0).getUri() != null) {
+            return null;
+        }
+        return mailto("mailto:", join(to), intent);
+    }
+
+    // --- resolution ------------------------------------------------------------
+
+    /** Where an intent for Windows' handlers goes. */
+    static final class Choice {
+        /** An Android activity that wins over Windows, or null. */
+        final ActivityInfo app;
+        /** Otherwise the URI for Windows, and its handler's name. */
+        final String uri;
+        final String handler;
+
+        Choice(ActivityInfo app, String uri, String handler) {
+            this.app = app;
+            this.uri = uri;
+            this.handler = handler;
+        }
+    }
+
+    /**
+     * Where {@code intent} from {@code callerPkg} goes: the caller's own
+     * activity, another app's exported one (not for web links), Windows'
+     * handler, or null when the intent is not one for Windows' handlers or
+     * nothing handles it.
+     */
+    static Choice choose(Packages packages, String callerPkg, int callingUid, Intent intent) {
+        String uri = uriFor(intent);
+        if (uri == null) {
+            return null;
+        }
+        boolean toUs = PACKAGE.equals(intent.getPackage()) || intent.getComponent() != null;
+        if (!toUs && callerPkg != null) {
+            ActivityInfo own = packages.resolveActivity(callerPkg, intent);
+            if (own != null) {
+                return new Choice(own, null, null);
+            }
+        }
+        if (!toUs && !web(uri)) {
+            for (ResolveInfo ri : packages.query(intent, null, 0, false, true)) {
+                ActivityInfo a = ri.activityInfo;
+                if (a != null && a.exported && !a.packageName.equals(callerPkg)) {
+                    return new Choice(a, null, null);
+                }
+            }
+        }
+        String handler = handler(uri, callerPkg, callingUid);
+        return handler != null ? new Choice(null, uri, handler) : null;
+    }
+
+    /**
+     * The name of Windows' handler for {@code uri}'s scheme (sysd's
+     * answer, reused for a few seconds), or null when Windows has none
+     * Andruna may start.
+     */
+    static String handler(String uri, String callerPkg, int callingUid) {
+        String scheme = Uri.parse(uri).getScheme().toLowerCase(Locale.ROOT);
+        long now = SystemClock.elapsedRealtime();
+        synchronized (sHandlers) {
+            Object[] c = sHandlers.get(scheme);
+            if (c != null && now - (Long) c[1] < CACHE_MS) {
+                return (String) c[0];
+            }
+        }
+        String name = null;
+        boolean answered = false;
+        Broker b = Broker.get(1000);
+        if (b != null && sControl != null && callerPkg != null) {
+            try {
+                BrokerCodec.Message m = BrokerCodec.call(BrokerCodec.URI_HANDOFF,
+                        Broker.caller(sControl, callerPkg));
+                // Only the scheme matters to the question.
+                m.uri = scheme + ":";
+                m.flag = false;
+                BrokerCodec.Message r = b.call(m, Broker.CALL_TIMEOUT_MS);
+                name = r.name != null && !r.name.isEmpty() ? r.name : LABEL;
+                answered = true;
+            } catch (java.io.FileNotFoundException | IllegalArgumentException e) {
+                // No usable handler, or a scheme sysd denies.
+                answered = true;
+            } catch (IOException | RuntimeException e) {
+                Slog.w(TAG, "cannot ask sysd about " + scheme + ": " + e.getMessage());
+            }
+        }
+        if (answered) {
+            synchronized (sHandlers) {
+                sHandlers.put(scheme, new Object[] {name, now});
+            }
+        }
+        return name;
+    }
+
+    /** Asks sysd to open {@code uri} for the caller; throws as Broker.call does. */
+    static void open(BrokerCodec.Caller caller, String uri) throws IOException {
+        Broker b = Broker.get(Broker.CALL_TIMEOUT_MS);
+        if (b == null) {
+            throw new IOException("sysd's broker channel is not connected");
+        }
+        BrokerCodec.Message m = BrokerCodec.call(BrokerCodec.URI_HANDOFF, caller);
+        m.uri = uri;
+        m.flag = true;
+        b.call(m, Broker.CALL_TIMEOUT_MS);
+    }
+
+    // --- the system package ----------------------------------------------------
+
+    static ApplicationInfo applicationInfo() {
+        ApplicationInfo ai = new ApplicationInfo();
+        ai.packageName = PACKAGE;
+        ai.processName = "system";
+        ai.uid = Process.SYSTEM_UID;
+        ai.flags = ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_INSTALLED;
+        ai.targetSdkVersion = Build.VERSION.SDK_INT;
+        ai.minSdkVersion = Build.VERSION.SDK_INT;
+        ai.enabled = true;
+        ai.nonLocalizedLabel = LABEL;
+        // Part of the platform: its resources are the platform's.
+        ai.sourceDir = Packages.FRAMEWORK_RES;
+        ai.publicSourceDir = Packages.FRAMEWORK_RES;
+        ai.dataDir = "/data/system";
+        ai.credentialProtectedDataDir = "/data/system";
+        ai.deviceProtectedDataDir = "/data/system";
+        return ai;
+    }
+
+    static PackageInfo packageInfo(int flags) {
+        PackageInfo pi = new PackageInfo();
+        pi.packageName = PACKAGE;
+        pi.versionName = Build.VERSION.RELEASE;
+        pi.setLongVersionCode(Build.VERSION.SDK_INT);
+        pi.applicationInfo = applicationInfo();
+        if ((flags & PackageManager.GET_ACTIVITIES) != 0) {
+            pi.activities = new ActivityInfo[] {activityInfo(null)};
+        }
+        PlatformPackage.sign(pi, flags);
+        return pi;
+    }
+
+    /** The handler activity, labeled with Windows' handler's name when known. */
+    static ActivityInfo activityInfo(String handler) {
+        ActivityInfo a = new ActivityInfo();
+        a.packageName = PACKAGE;
+        a.name = ACTIVITY;
+        a.processName = "system";
+        a.exported = true;
+        a.enabled = true;
+        a.launchMode = ActivityInfo.LAUNCH_MULTIPLE;
+        a.nonLocalizedLabel = handler != null ? handler : LABEL;
+        a.applicationInfo = applicationInfo();
+        return a;
+    }
+
+    /** The handler as resolveActivity and queryIntentActivities report it. */
+    static ResolveInfo resolveInfo(String handler, Intent intent, int flags) {
+        ResolveInfo ri = new ResolveInfo();
+        ri.activityInfo = activityInfo(handler);
+        ri.nonLocalizedLabel = handler;
+        ri.isDefault = true;
+        ri.match = IntentFilter.MATCH_CATEGORY_SCHEME;
+        if ((flags & PackageManager.GET_RESOLVED_FILTER) != 0) {
+            IntentFilter f = new IntentFilter(intent.getAction());
+            f.addCategory(Intent.CATEGORY_DEFAULT);
+            f.addCategory(Intent.CATEGORY_BROWSABLE);
+            String uri = uriFor(intent);
+            if (uri != null) {
+                f.addDataScheme(Uri.parse(uri).getScheme());
+            }
+            ri.filter = f;
+        }
+        return ri;
+    }
+}

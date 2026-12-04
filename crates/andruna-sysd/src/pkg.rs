@@ -66,13 +66,11 @@ fn paths(raw: &[String]) -> Result<Vec<PathBuf>, Box<Response>> {
         .collect()
 }
 
-/// The locale for labels: the client's, else the Windows UI language.
+/// The locale for labels: the client's, else the first of the user's
+/// languages, as an app's label on a phone.
 fn locale(l: &str) -> String {
     if l.is_empty() {
-        match crate::l10n::Lang::current() {
-            crate::l10n::Lang::He => "he".into(),
-            crate::l10n::Lang::En => "en".into(),
-        }
+        crate::locales::first()
     } else {
         l.to_string()
     }
@@ -494,7 +492,7 @@ impl andruna_pkg::hooks::InstallHooks for AppContainerHooks {
         // and so a new identity, and re-secures the kept data directory
         // for it.
         let result = crate::appcontainer::Salt::parse(&record.install_salt)
-            .and_then(|salt| crate::appcontainer::uninstall(&record.package, &salt));
+            .and_then(|salt| crate::appcontainer::uninstall(&self.layout, &record.package, &salt));
         if let Err(e) = result {
             warn!(
                 "appcontainer_delete_failed",

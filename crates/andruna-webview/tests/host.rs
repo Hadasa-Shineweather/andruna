@@ -57,12 +57,9 @@ impl Driver {
                         _ => (404, "text/plain", b""),
                     };
                     self.resources.push(path);
-                    let c = Command::Resource {
-                        token: e["token"].as_u64().unwrap(),
-                        status,
-                        mime: mime.into(),
-                    };
-                    self.host.send(c, body.to_vec());
+                    let c = serde_json::json!({"op": "resource", "token": e["token"],
+                        "status": status, "mime": mime, "cors": true});
+                    self.send(&c.to_string(), body);
                 }
                 "jsCall" => {
                     let args = e["args"].as_str().unwrap().to_string();

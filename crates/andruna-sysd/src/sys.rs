@@ -10,7 +10,9 @@ use std::sync::OnceLock;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
-use windows::Win32::Globalization::GetUserDefaultUILanguage;
+use windows::Win32::Globalization::{
+    GetUserDefaultLocaleName, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME,
+};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, COLOR_WINDOW, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_RTLREADING, DT_WORDBREAK,
     DrawTextW, EndPaint, HBRUSH, InvalidateRect, PAINTSTRUCT,
@@ -113,10 +115,50 @@ pub fn primary_display_size() -> (i32, i32) {
     (w.max(1), h.max(1))
 }
 
-/// The primary language id of the user's UI language (`LANG_*`).
-pub fn ui_primary_language() -> u16 {
-    // SAFETY: no preconditions.
-    unsafe { GetUserDefaultUILanguage() & 0x3FF }
+/// The user's preferred UI languages (Settings > Time & language >
+/// Language), in order, as Windows' tags (`he`, `en-US`). Empty when
+/// Windows cannot tell.
+pub fn preferred_ui_languages() -> Vec<String> {
+    let mut count = 0u32;
+    let mut len = 0u32;
+    // SAFETY: a null buffer asks for the size, written to `len`.
+    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, None, &mut len) }
+        .is_err()
+        || len == 0
+    {
+        return Vec::new();
+    }
+    let mut buf = vec![0u16; len as usize];
+    // SAFETY: `buf` holds `len` characters, as `len` says.
+    if unsafe {
+        GetUserPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut count,
+            Some(windows::core::PWSTR(buf.as_mut_ptr())),
+            &mut len,
+        )
+    }
+    .is_err()
+    {
+        return Vec::new();
+    }
+    buf.truncate(len as usize);
+    buf.split(|&c| c == 0)
+        .filter(|s| !s.is_empty())
+        .map(String::from_utf16_lossy)
+        .collect()
+}
+
+/// The user's locale (Settings > Region's format), as `he-IL`; empty when
+/// Windows cannot tell.
+pub fn user_locale_name() -> String {
+    let mut buf = [0u16; 85];
+    // SAFETY: the slice is the buffer and its length.
+    let n = unsafe { GetUserDefaultLocaleName(&mut buf) };
+    if n <= 1 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..n as usize - 1])
 }
 
 /// Creates the named mutex. `Ok(None)` when it already exists, that is,
@@ -716,6 +758,98 @@ pub fn network_state() -> NetworkState {
         roaming: ok && hint.Roaming,
         transport,
     }
+}
+
+/// One string Windows associates with the URI scheme `scheme`
+/// (`AssocQueryStringW` with `ASSOCF_IS_PROTOCOL`), or None when Windows
+/// has none.
+fn protocol_string(scheme: &str, what: windows::Win32::UI::Shell::ASSOCSTR) -> Option<String> {
+    use windows::Win32::UI::Shell::{ASSOCF_IS_PROTOCOL, ASSOCF_NOTRUNCATE, AssocQueryStringW};
+    let name = wide(scheme);
+    let mut buf = vec![0u16; 2048];
+    let mut len = buf.len() as u32;
+    // SAFETY: `name` is NUL-terminated and outlives the call; `buf` holds
+    // `len` UTF-16 units, which the call does not write past
+    // (ASSOCF_NOTRUNCATE fails instead of truncating).
+    let hr = unsafe {
+        AssocQueryStringW(
+            ASSOCF_IS_PROTOCOL | ASSOCF_NOTRUNCATE,
+            what,
+            PCWSTR(name.as_ptr()),
+            PCWSTR::null(),
+            Some(windows::core::PWSTR(buf.as_mut_ptr())),
+            &mut len,
+        )
+    };
+    if hr.is_err() {
+        return None;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let s = String::from_utf16_lossy(&buf[..end]);
+    (!s.is_empty()).then_some(s)
+}
+
+/// What Windows would start for a URI of a scheme (ADR 0160).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProtocolHandler {
+    /// The handler's ProgID (`ChromeHTML`, `AppX...`); `Undecided` when
+    /// Windows would ask the user to pick an app.
+    pub prog_id: String,
+    /// The program a classic handler runs (`chrome.exe`), empty for a
+    /// packaged app's handler.
+    pub executable: String,
+    /// The packaged app's ID, empty for a classic handler.
+    pub app_id: String,
+    /// The name Windows shows for it (`Google Chrome`, `Outlook`).
+    pub name: String,
+}
+
+/// The handler Windows registered for `scheme`, or None.
+pub fn protocol_handler(scheme: &str) -> Option<ProtocolHandler> {
+    use windows::Win32::UI::Shell::{
+        ASSOCSTR_APPID, ASSOCSTR_EXECUTABLE, ASSOCSTR_FRIENDLYAPPNAME, ASSOCSTR_PROGID,
+    };
+    let prog_id = protocol_string(scheme, ASSOCSTR_PROGID)?;
+    Some(ProtocolHandler {
+        executable: protocol_string(scheme, ASSOCSTR_EXECUTABLE).unwrap_or_default(),
+        app_id: protocol_string(scheme, ASSOCSTR_APPID).unwrap_or_default(),
+        name: protocol_string(scheme, ASSOCSTR_FRIENDLYAPPNAME).unwrap_or_default(),
+        prog_id,
+    })
+}
+
+/// Opens `uri` with Windows' handler of its scheme (`ShellExecuteExW`,
+/// verb `open`). The caller checked the URI (ADR 0160): it is never a
+/// file path.
+pub fn shell_open_uri(uri: &str) -> io::Result<()> {
+    use windows::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::{
+        SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
+    let verb = wide("open");
+    let file = wide(uri);
+    // SAFETY: initializes COM on this thread for the shell's delegate
+    // execution (packaged handlers); balanced below when it succeeded.
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: `info` is a valid SHELLEXECUTEINFOW whose strings are
+    // NUL-terminated and outlive the call (SEE_MASK_NOASYNC: the call
+    // finishes before it returns).
+    let r = unsafe { ShellExecuteExW(&mut info) }.map_err(to_io);
+    if com.is_ok() {
+        // SAFETY: pairs the successful CoInitializeEx above.
+        unsafe { CoUninitialize() };
+    }
+    r
 }
 
 #[cfg(test)]

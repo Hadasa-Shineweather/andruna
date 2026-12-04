@@ -1,14 +1,17 @@
 //! The system services apps ask for by name (ADR 0139), end to end from
 //! an app (`tests/services-app`): each manager is non-null and answers as
-//! a PC without the hardware where that applies (no vibrator, sensors,
-//! cameras or telephony), and with the PC's own state where Andruna has
+//! a PC without the hardware where that applies (no vibrator, sensors
+//! or telephony), and with the PC's own state where Andruna has
 //! it (the battery, Windows' dark theme and languages). The app also makes
 //! system server calls apps make that took the unsupported path before
 //! (its own services bound, component states, orientation, task
 //! description, process state and exit reasons of ADR 0142) and reports
 //! their answers. Last, it opens all files access settings: this test
 //! allows it in sysd's dialog as the manager would, and a new process of
-//! the app sees the answer kept (ADR 0146).
+//! the app sees the answer kept (ADR 0146). In between it starts implicit
+//! intents no installed app handles: they reach sysd's handoff to
+//! Windows' handlers (ADR 0160), which this test observes instead of
+//! starting a browser.
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs; skipped without
 //! it unless `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.
@@ -153,6 +156,17 @@ fn run_app(with_inputd: bool) -> Option<Vec<String>> {
             .then(|| std::path::absolute(&system).unwrap()),
         vec!["servicemanager.ready=true".into()],
     ));
+    // The URIs sysd hands to Windows, seen here instead of opened.
+    let opened = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    {
+        let opened = opened.clone();
+        supervisor
+            .uri_handoff()
+            .set_opener(Arc::new(move |uri: &str| {
+                opened.lock().unwrap().push(uri.to_string());
+                Ok(())
+            }));
+    }
     let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\services-app\services.apk");
     store.install(&[apk]).expect("install");
 
@@ -188,6 +202,7 @@ fn run_app(with_inputd: bool) -> Option<Vec<String>> {
     for l in &r {
         println!("  {l}");
     }
+    uri_handoff(&r, &opened);
     // The answer is kept with the package and announced to a new process.
     let rec = store.get(PACKAGE).expect("installed");
     assert_eq!(
@@ -251,6 +266,60 @@ fn every_service_apps_ask_for_by_name_answers() {
     }
 }
 
+/// The app's implicit intents (ADR 0160): what it saw and what sysd
+/// would have opened, against Windows' handlers on this PC.
+fn uri_handoff(r: &[String], opened: &std::sync::Mutex<Vec<String>>) {
+    const HANDLER: &str = "org.andruna.windowshandlers";
+    const ANF: &str = "android.content.ActivityNotFoundException";
+    let https = andruna_sysd::uri::windows_handler("https").is_some();
+    let mailto = andruna_sysd::uri::windows_handler("mailto").is_some();
+    let seen = |has: bool| if has { (HANDLER, "ok") } else { ("null", ANF) };
+    let (web_resolve, web_start) = seen(https);
+    let (mail_resolve, mail_start) = seen(mailto);
+    for want in [
+        format!(
+            "uri_view resolve={web_resolve} query={} labeled={https} start={web_start}",
+            u8::from(https)
+        ),
+        format!("uri_custom_tabs services=0 bound=false start={web_start}"),
+        format!("uri_market resolve={web_resolve} start={web_start}"),
+        format!("uri_mailto resolve={mail_resolve} start={mail_start}"),
+        // Never a call without the user; never Android's own or denied
+        // schemes; an unknown scheme as on a phone without an app for it.
+        format!("uri_call resolve=null start={ANF}"),
+        // A file: URI leaving the app fails in the app first (StrictMode of
+        // apps targeting API 24 and later), before any resolution.
+        "uri_file resolve=null start=android.os.FileUriExposedException".to_string(),
+        format!("uri_denied resolve=null start={ANF}"),
+        format!("uri_none resolve=null query=0 start={ANF}"),
+    ] {
+        assert!(r.contains(&want), "{want:?} missing in {r:?}");
+    }
+    let mut expected = Vec::new();
+    if https {
+        expected.extend([
+            "https://example.org/andruna-test?q=a%20b",
+            "https://example.org/custom-tab",
+            "https://play.google.com/store/apps/details?id=org.andruna.services",
+        ]);
+    }
+    if mailto {
+        expected.push("mailto:a@example.org?subject=Hi%20there");
+    }
+    expected.sort();
+    // sysd opens on a thread of its own: wait for it.
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let mut got = opened.lock().unwrap().clone();
+        got.sort();
+        if got == expected || Instant::now() > end {
+            assert_eq!(got, expected, "the URIs sysd would have opened");
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn with_inputd(r: &[String]) {
     let line = |name: &str| -> &str {
         r.iter()
@@ -285,7 +354,6 @@ fn with_inputd(r: &[String]) {
         // Its AIDL is not in the framework sources: the manager stays null
         // (quality debt), which media libraries check for.
         "media_metrics null",
-        "camera cameras=0",
         // STATUS_FAILED, ERROR_UNKNOWN.
         "download enqueued=true status=16/1000",
         // The default route only.
@@ -313,6 +381,18 @@ fn with_inputd(r: &[String]) {
         "netstats_device rx=0 tx=0",
     ] {
         assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
+    }
+    // Camera2 lists the PC's cameras (ADR 0156): none on a PC without
+    // one; a PC camera is offered as a back and a front camera (ADR 0151).
+    let cameras = r
+        .iter()
+        .find_map(|l| l.strip_prefix("camera cameras="))
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or_else(|| panic!("no camera line in {r:?}"));
+    if andruna_media::camera::panels().is_empty() {
+        assert_eq!(cameras, 0, "{r:?}");
+    } else {
+        assert!(cameras >= 2, "{r:?}");
     }
     // The system server calls apps make that used to take the unsupported
     // path (java/services, ADR 0142).
@@ -373,6 +453,24 @@ fn with_inputd(r: &[String]) {
         ui.ends_with("config_night=true"),
         "{ui}"
     );
+    // The system locales are the user's Windows languages, as sysd lists
+    // them (ADR 0139): the configuration, the default locale list, Java's
+    // and ICU's default locale, the layout direction and the resources the
+    // app gets (its only translation is values-iw, Hebrew).
+    let locales = andruna_sysd::locales::current();
+    let first = &locales[0];
+    let lang = andruna_sysd::locales::language(first);
+    let rtl = matches!(
+        lang.as_str(),
+        "he" | "ar" | "fa" | "ur" | "yi" | "ps" | "sd" | "ug" | "dv" | "ckb"
+    );
+    let want = format!(
+        "locales config=[{list}] default=[{list}] java={first} icu={first} dir={dir} string={string}",
+        list = locales.join(","),
+        dir = if rtl { "rtl" } else { "ltr" },
+        string = if lang == "he" { "hebrew" } else { "default" },
+    );
+    assert_eq!(line("locales"), want);
     // The PC's battery (sysd's power line), or none on AC.
     let battery = line("batterymanager");
     assert!(battery.contains("sticky=true"), "{battery}");

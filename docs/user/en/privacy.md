@@ -5,21 +5,29 @@
 - **No telemetry.** Andruna collects no usage data, no crash data and no
   identifiers, and has no setting for it because there is nothing to turn
   on.
-- **No connections of its own**, with one exception you start yourself.
+- **No connections of its own**, with two exceptions you start yourself.
   The Andruna app and the Andruna service do not connect to the internet:
   no update checks, no accounts, no advertising. (This version has no
-  automatic updates and no Google services.) The exception: when you
-  choose a location by hand and open the map, the Andruna app loads the
-  map's pictures from OpenStreetMap while you look at it, so OpenStreetMap
-  sees your internet address and the area you look at. The list of cities
-  works without the internet.
+  automatic updates and no Google services.) The exceptions:
+  - When you choose a location by hand and open the map, the Andruna app
+    loads the map's pictures from OpenStreetMap while you look at it, so
+    OpenStreetMap sees your internet address and the area you look at.
+    The list of cities works without the internet.
+  - When you choose **Send report** and then **Send**, the Andruna app
+    sends that one report to Andruna's report service, which publishes it
+    as a **public** issue on GitHub. Before that, Andruna shows you
+    exactly what will be sent, and you can leave the log out. The report
+    service sees your internet address (it uses it only to limit how many
+    reports one network sends, for an hour). See
+    [Reporting a problem](reporting-problems.md).
 - **Apps you install** may use the network if they declare Android's
   Internet permission. What they send is up to them and their developer's
   privacy policy. Andruna's isolation keeps them away from your files and
   from other apps ([Permissions and isolation](permissions-and-isolation.md)).
-- **Problem reports** are files you save and send yourself
+- **Problem reports** are sent only when you choose to: either a file you
+  save and attach yourself, or a report you review and send from the app
   ([Reporting a problem](reporting-problems.md)). Nothing is sent
-  automatically.
+  automatically, not even after a crash.
 - **Your data stays on your PC**, in your user profile
   ([Where your data lives](data.md)).
 
@@ -71,9 +79,12 @@ nothing to set up.
   and data an app encrypted with such a key cannot be read any more. App
   files themselves are not affected.
 
-<!-- Sources: no HTTP or socket client in ui/src or crates/andruna-sysd/src
-(the only network code is crates/andruna-lx/src/inet, the sockets of guest
-apps); docs/spec/01-product.md M-5 (telemetry off by default); self-update:
+<!-- Sources: no HTTP or socket client in crates/andruna-sysd/src (the
+only network code is crates/andruna-lx/src/inet, the sockets of guest
+apps); the manager's only HTTP client is
+ui/src/Andruna.Manager.Core/Diagnostics/ReportSender.cs ReportClient, used
+only by the Send button of the review dialog (ADR 0161; the worker:
+services/report-worker, rate limit keys in src/report.js rateLimits); docs/spec/01-product.md M-5 (telemetry off by default); self-update:
 roadmap phase 8; Google services: roadmap phase 7; INTERNET capability:
 crates/andruna-sysd/src/appcontainer/mod.rs capabilities_for. The promise
 in the last paragraph follows 01-product.md M-5 (off by default); the

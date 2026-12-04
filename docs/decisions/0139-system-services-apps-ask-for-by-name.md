@@ -72,3 +72,39 @@ as a device without the hardware where the PC lacks it:
   broadcast on change (the sticky intent is current when read).
 - Verified on the production path by
   `crates/andruna-sysd/tests/system_services.rs`.
+
+## Amendment, 2026-12-03: the system locales are Windows' preferred languages
+
+The decision said the system locales are Windows' languages, but nothing
+set them: the runtime's start-up read no `persist.sys.locale`, fell back
+to `en-US`, and the system server's default locale list (which the
+display's configuration, and so every app's, carries) was `[en-US]`. An
+app with Hebrew resources opened in English on a PC whose languages are
+Hebrew then English.
+
+- sysd reads Windows' preferred UI languages
+  (`GetUserPreferredUILanguages`, Settings > Time & language > Language,
+  in order) and turns them into Android tags: canonical case, the legacy
+  `iw`/`in`/`ji` as `he`/`id`/`yi`, and a language without a region takes
+  the region of the user's locale (`GetUserDefaultLocaleName`) when it is
+  the same language: `he, en-US` with the format Hebrew (Israel) is
+  `he-IL, en-US`. No language is `en-US`.
+- Every framework process gets `ro.andruna.locales` (the list) and
+  `persist.sys.locale` (its first locale, which `AndroidRuntime` passes to
+  the VM: `Locale.getDefault()` and ICU's default from the start). The
+  system server sets its default locale list from `ro.andruna.locales`;
+  the display's global configuration carries it, with the layout
+  direction of its first locale (right to left for Hebrew); a task
+  window's configuration no longer overrides the layout direction. Apps
+  get the list in `bindApplication`, as on a phone:
+  `Configuration.getLocales()`, `LocaleList.getDefault()`, resource
+  selection (Android maps `he` to the `iw` of compiled resources) and the
+  layout direction match a phone with the same languages.
+- Andruna's own UI (sysd, the launcher, the manager's "System" choice)
+  speaks the first language of the same list that it has strings for
+  (Hebrew or English), English otherwise; app labels in the Start menu
+  and the launcher's lists are in the first language of the list, as the
+  app shows them. The Windows display language no longer decides.
+- Not done, recorded in docs/plan/quality-debt.md: a change of the
+  Windows languages reaches apps when the system server and the app start
+  again, not at once.

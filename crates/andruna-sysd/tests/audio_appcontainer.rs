@@ -42,7 +42,7 @@ struct Pkg {
 
 impl Drop for Pkg {
     fn drop(&mut self) {
-        let _ = appcontainer::uninstall(&self.name, &self.salt);
+        let _ = appcontainer::uninstall(&self.layout, &self.name, &self.salt);
         let _ = std::fs::remove_dir_all(&self.layout.root);
     }
 }
@@ -115,8 +115,7 @@ fn a_contained_process_plays_through_wasapi() {
     }
     let name = format!("org.andruna.test.audio.p{}", std::process::id());
     // Inside the build tree, never outside the repository.
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("andruna-audio-ac-{}", std::process::id()));
+    let root = andruna_sysd::appcontainer::ledger::test_data_dir("audio-ac");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let layout = Layout::new(root.clone());
@@ -236,8 +235,7 @@ fn lpac_package(tag: &str) -> Option<(Pkg, PathBuf, PathBuf)> {
         return None;
     }
     let name = format!("org.andruna.test.{tag}.p{}", std::process::id());
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("andruna-audio-{tag}-{}", std::process::id()));
+    let root = andruna_sysd::appcontainer::ledger::test_data_dir(&format!("audio-{tag}"));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let layout = Layout::new(root.clone());

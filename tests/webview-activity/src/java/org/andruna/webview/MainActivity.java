@@ -16,7 +16,10 @@ import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
+import android.webkit.ServiceWorkerClient;
+import android.webkit.ServiceWorkerController;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.LinearLayout;
@@ -44,6 +47,22 @@ public class MainActivity extends Activity {
 
     private WebView mWeb;
     private WebView mChild;
+    private static volatile MainActivity sSelf;
+
+    /** The pages the app serves through shouldInterceptRequest, and a page
+     *  it does not (it loads from the network). */
+    static final String LOCAL = "https://localhost/";
+    static final String ASSETS = "https://appassets.androidplatform.net/assets/web/assets.html";
+    static final String EXTERNAL = "https://example.com/";
+    /** The bench's runs, in turn: assets with requests offered to the app
+     *  (which passes them), assets without, the app's local server. */
+    private static final String[] BENCH = {"file-on", "file-off", "local"};
+    private static final int BENCH_RUNS = 9;
+    private WebViewClient mClient;
+    private final WebViewClient mPlain = new WebViewClient();
+    private int mBench;
+    private boolean mInterceptDone;
+    private volatile boolean mStringOffered;
     private LinearLayout mRoot;
     private int mFinished;
     /** Set when the back key went back from the data page. */
@@ -81,6 +100,8 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void done(String what) {
             report("js-done " + what);
+            MainActivity a = sSelf;
+            if (a != null) a.runOnUiThread(() -> a.onDone(what));
         }
 
         /** Not annotated: invisible to the page. */
@@ -92,6 +113,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        sSelf = this;
         LinearLayout root = new LinearLayout(this);
         mRoot = root;
         root.setOrientation(LinearLayout.VERTICAL);
@@ -192,7 +214,51 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
-        mWeb.setWebViewClient(new WebViewClient() {
+        // Requests of the page's workers: the app's local server answers
+        // https://localhost/ (as hybrid app frameworks set it up).
+        ServiceWorkerController.getInstance().setServiceWorkerClient(new ServiceWorkerClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebResourceRequest request) {
+                report("sw-intercept " + request.getUrl() + " ui=" + onUiThread());
+                return LocalServer.serve(MainActivity.this, request);
+            }
+        });
+        mClient = new WebViewClient() {
+            /** Every request of the page: the app's origins are served by
+             *  its local server, the rest go to the deprecated overload
+             *  (WebViewClient's default) and load from the network. */
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view,
+                    WebResourceRequest request) {
+                if (LocalServer.handles(request.getUrl())) {
+                    String path = String.valueOf(request.getUrl().getPath());
+                    if (!path.startsWith("/r.") && !path.startsWith("/bench")) {
+                        report("intercept " + request.getMethod() + " " + request.getUrl()
+                                + " main-frame=" + request.isForMainFrame()
+                                + " ui=" + onUiThread());
+                    }
+                    return LocalServer.serve(MainActivity.this, request);
+                }
+                return super.shouldInterceptRequest(view, request);
+            }
+
+            @Override
+            @SuppressWarnings("deprecation")
+            public WebResourceResponse shouldInterceptRequest(WebView view, String url) {
+                if (!mStringOffered && url.equals("file:///android_asset/index.html")) {
+                    mStringOffered = true;
+                    report("intercept-string " + url + " ui=" + onUiThread());
+                }
+                return null;
+            }
+
+            @Override
+            public void onLoadResource(WebView view, String url) {
+                if (url.equals("https://localhost/style.css")) {
+                    report("load-resource " + url + " ui=" + onUiThread());
+                }
+            }
+
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
                 report("started " + url);
@@ -214,8 +280,10 @@ public class MainActivity extends Activity {
             public void onReceivedError(WebView view, WebResourceRequest request,
                     WebResourceError error) {
                 report("error " + error.getErrorCode() + " " + request.getUrl());
+                if (request.getUrl().toString().equals(EXTERNAL)) interceptDone();
             }
-        });
+        };
+        mWeb.setWebViewClient(mClient);
         mWeb.loadUrl("file:///android_asset/index.html");
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -225,6 +293,14 @@ public class MainActivity extends Activity {
 
     private void next(String url) {
         mFinished++;
+        if (url.equals(EXTERNAL)) {
+            interceptDone();
+            return;
+        }
+        if (url.equals(LOCAL + "?again=1")) {
+            report("intercept-done");
+            return;
+        }
         if (url.equals("file:///android_asset/index.html") && mFinished == 1) {
             mWeb.evaluateJavascript(
                     "document.getElementById('greeting').textContent + '|' + "
@@ -281,6 +357,45 @@ public class MainActivity extends Activity {
         }
     }
 
+    static boolean onUiThread() {
+        return android.os.Looper.myLooper() == android.os.Looper.getMainLooper();
+    }
+
+    /** A page's report (main thread): the next step of the intercept flow. */
+    private void onDone(String what) {
+        if (mInterceptDone) return;
+        if (what.startsWith("local ")) {
+            mWeb.loadUrl(ASSETS);
+        } else if (what.startsWith("appassets ") || what.startsWith("bench ")) {
+            benchNext();
+        }
+    }
+
+    /** The bench page (50 subresources) in turn with and without offered
+     *  requests and from the local server; then a page the app does not
+     *  serve. */
+    private void benchNext() {
+        if (mBench == BENCH_RUNS) {
+            mWeb.setWebViewClient(mClient);
+            mWeb.loadUrl(EXTERNAL);
+            return;
+        }
+        String mode = BENCH[mBench % BENCH.length];
+        mBench++;
+        mWeb.setWebViewClient(mode.equals("file-off") ? mPlain : mClient);
+        String page = mode.equals("local") ? LOCAL + "bench.html"
+                : "file:///android_asset/web/bench.html";
+        mWeb.loadUrl(page + "?mode=" + mode + "&run=" + mBench);
+    }
+
+    /** The external page finished (or failed offline): back to the local
+     *  page, whose color the window checks then. */
+    private void interceptDone() {
+        if (mInterceptDone) return;
+        mInterceptDone = true;
+        mWeb.loadUrl(LOCAL + "?again=1");
+    }
+
     @Override
     public void onWindowFocusChanged(boolean focus) {
         report("window-focus " + (focus ? 1 : 0));
@@ -294,7 +409,13 @@ public class MainActivity extends Activity {
                 .setMessage("A dialog drawn above the page.")
                 .create();
         d.setOnShowListener(x -> report("dialog shown"));
-        d.setOnDismissListener(x -> report("dialog dismissed"));
+        d.setOnDismissListener(x -> {
+            report("dialog dismissed");
+            // The app's own origin, served through shouldInterceptRequest.
+            // Later, so the test sees the first page again after the dialog
+            // before the interception pages replace it.
+            mWeb.postDelayed(() -> mWeb.loadUrl(LOCAL), 3000);
+        });
         d.show();
     }
 

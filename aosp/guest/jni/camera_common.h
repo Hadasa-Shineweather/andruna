@@ -33,6 +33,10 @@ const std::vector<Camera>& cameras();
 ANativeWindow* surfaceWindow(JNIEnv* env, jobject surface);
 void releaseWindow(ANativeWindow* w);
 
+// A new android.view.Surface whose native object is `w` (it takes its own
+// reference), or null (libandruna_view.so not loaded).
+jobject surfaceObject(JNIEnv* env, ANativeWindow* w);
+
 // A new android.view.Surface on an android.graphics.SurfaceTexture (a
 // local reference), or null with the exception cleared.
 jobject surfaceOfTexture(JNIEnv* env, jobject surfaceTexture);

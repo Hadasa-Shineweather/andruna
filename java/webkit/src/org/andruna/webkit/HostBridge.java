@@ -15,6 +15,8 @@ import org.json.JSONObject;
 
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -22,10 +24,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * Talks to the host in andruna-app (crates/andruna-webview) through two
  * natives of libandruna_webview.so. Commands are JSON objects with an
  * {@code op}; events are JSON objects with an {@code ev}. One reader thread
- * takes the events: those of a view go to the main thread, resource and
- * JavaScript interface requests to the "JavaBridge" thread (where Android
- * runs JavaScript interface methods), answers to waiting calls complete
- * their callbacks.
+ * takes the events: those of a view go to the main thread, JavaScript
+ * interface requests to the "JavaBridge" thread (where Android runs
+ * JavaScript interface methods), requests offered to the app (resource) to
+ * a few IO threads (Android calls shouldInterceptRequest off the UI
+ * thread), answers to waiting calls complete their callbacks.
  */
 final class HostBridge {
     static final String TAG = "AndrunaWebView";
@@ -46,6 +49,9 @@ final class HostBridge {
     private static final AtomicLong sNextToken = new AtomicLong(1);
     private static Handler sMain;
     private static Handler sJavaBridge;
+    /** The threads requests are offered to the app on (Android calls
+     *  shouldInterceptRequest on its IO threads, several at a time). */
+    private static ExecutorService sIo;
     private static Thread sReader;
 
     private HostBridge() {}
@@ -80,11 +86,24 @@ final class HostBridge {
 
     /** Queues a command for the host; {@code data} is its payload or null. */
     static void send(JSONObject command, byte[] data) {
-        start();
-        byte[] r = nativeCall(command.toString().getBytes(StandardCharsets.UTF_8), data);
+        byte[] r = call(command, data);
         if (r != null) {
             Log.w(TAG, "command refused: " + new String(r, StandardCharsets.UTF_8));
         }
+    }
+
+    /** Sends a command; the host's immediate answer, or null. */
+    static byte[] call(JSONObject command, byte[] data) {
+        start();
+        return nativeCall(command.toString().getBytes(StandardCharsets.UTF_8), data);
+    }
+
+    /** A service worker client was set: every view offers its requests
+     *  again or no longer. */
+    static void interceptChanged() {
+        main().post(() -> {
+            for (WebViewImpl v : sViews.values()) v.updateIntercept();
+        });
     }
 
     /** Sends a command with a fresh token; {@code done} gets the answer. */
@@ -126,6 +145,12 @@ final class HostBridge {
         HandlerThread bridge = new HandlerThread("JavaBridge");
         bridge.start();
         sJavaBridge = new Handler(bridge.getLooper());
+        AtomicInteger io = new AtomicInteger(1);
+        sIo = Executors.newFixedThreadPool(4, r -> {
+            Thread t = new Thread(r, "AndrunaWebViewIO-" + io.getAndIncrement());
+            t.setDaemon(true);
+            return t;
+        });
         sReader = new Thread(HostBridge::readLoop, "AndrunaWebViewEvents");
         sReader.setDaemon(true);
         sReader.start();
@@ -165,7 +190,7 @@ final class HostBridge {
         }
         switch (ev) {
             case "resource":
-                sJavaBridge.post(() -> view.serveResource(e));
+                sIo.execute(() -> view.serveResource(e));
                 break;
             case "jsCall":
                 sJavaBridge.post(() -> view.callInterface(e));

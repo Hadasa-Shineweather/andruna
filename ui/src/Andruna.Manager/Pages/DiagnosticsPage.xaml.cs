@@ -4,14 +4,18 @@ using Andruna.Manager.Core.ViewModels;
 using Andruna.Manager.Localization;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Navigation;
 using Windows.Storage.Pickers;
 using WinRT.Interop;
 
 namespace Andruna.Manager.Pages;
 
-/// <summary>From the crash dialog: the app and the crash to report.</summary>
-internal sealed record CrashToReport(string Package, string Summary);
+/// <summary>
+/// From the crash dialog: the app and the crash to report; with
+/// <paramref name="Send"/>, through "Send report" (ADR 0161).
+/// </summary>
+internal sealed record CrashToReport(string Package, string Summary, uint ExitCode = 0, string? Reason = null, bool Send = false);
 
 /// <summary>
 /// Diagnostics (M-3); the navigation parameter may name the app to show
@@ -23,7 +27,10 @@ public sealed partial class DiagnosticsPage : Page
 
     public DiagnosticsPage()
     {
-        Vm = new DiagnosticsViewModel(App.Service, App.NewEventsClient, App.Paths, Loc.Strings, App.Language, App.Identity.Version);
+        Vm = new DiagnosticsViewModel(App.Service, App.NewEventsClient, App.Paths, Loc.Strings, App.Language, App.Identity.Version)
+        {
+            SendEndpoint = App.ReportEndpoint,
+        };
         InitializeComponent();
         LogChoice.Items.Add(Loc.Get("DiagLogSysd"));
         LogChoice.Items.Add(Loc.Get("DiagLogHost"));
@@ -38,11 +45,22 @@ public sealed partial class DiagnosticsPage : Page
         if (e.Parameter is CrashToReport crash)
         {
             await LoadAsync(crash.Package);
-            await ReportAsync(IssueKind.Bug, crash.Package, crash.Summary);
+            if (crash.Send && Vm.CanSend)
+            {
+                await SendReportAsync(SendKind.Crash, crash.Package, crash);
+            }
+            else
+            {
+                await ReportAsync(IssueKind.Bug, crash.Package, crash.Summary);
+            }
+
             return;
         }
 
         await LoadAsync(e.Parameter as string);
+#if DEBUG
+        await DebugReviewAsync();
+#endif
     }
 
     private async Task LoadAsync(string? package)
@@ -152,11 +170,12 @@ public sealed partial class DiagnosticsPage : Page
     {
         var panel = new StackPanel { Spacing = 4 };
         panel.Children.Add(new TextBlock { Text = header, Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
+        // AcceptsReturn before Text: without it a TextBox keeps only the first line.
         panel.Children.Add(new TextBox
         {
+            AcceptsReturn = true,
             Text = text,
             IsReadOnly = true,
-            AcceptsReturn = true,
             TextWrapping = TextWrapping.NoWrap,
             FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"),
             FontSize = 12,
@@ -166,8 +185,9 @@ public sealed partial class DiagnosticsPage : Page
         return panel;
     }
 
-    private void ShowBar(InfoBarSeverity severity, string title, string message)
+    private void ShowBar(InfoBarSeverity severity, string title, string message, ButtonBase? action = null)
     {
+        ReportBar.ActionButton = action;
         ReportBar.Severity = severity;
         ReportBar.Title = title;
         ReportBar.Message = message;

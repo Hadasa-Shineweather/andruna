@@ -417,7 +417,14 @@ fn attach_for(
             .and_then(|f| f.system_root)
             .map_or(String::new(), |p| p.display().to_string()),
         mounts: fw.map_or(vec![], |f| f.mounts.clone()),
-        properties: fw.map_or(vec![], |f| f.properties.clone()),
+        // Every framework process gets the user's languages (ADR 0139):
+        // the system server makes them its default locale list, the
+        // runtime its default locale.
+        properties: fw.map_or(vec![], |f| {
+            let mut p = f.properties.clone();
+            p.extend(crate::locales::properties(&crate::locales::current()));
+            p
+        }),
         local_proxies: crate::proxy::local_endpoints(),
     }
 }
