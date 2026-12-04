@@ -1,4 +1,4 @@
-//! The background driver's control channel (ADR 0163): a development and
+//! The background driver's control channel (ADR 0164): a development and
 //! test pipe beside sysd's own, through which a tool on the same desktop
 //! lists the task windows, takes their pictures as composed and gives
 //! their apps input, without Windows' input stack.

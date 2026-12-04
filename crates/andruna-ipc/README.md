@@ -255,7 +255,7 @@ Lists are a `u16` count and their items.
 
 ## Driver channel
 
-The background driver's pipe (ADR 0163), a development tool:
+The background driver's pipe (ADR 0164), a development tool:
 `\.\pipe\Andruna.drive.<user SID>.<session>.<instance>`. sysd creates it
 only with `--drive` or `ANDRUNA_DRIVE=1`. Its DACL allows the user alone,
 after deny ACEs for all AppContainers; sysd also refuses a client that

@@ -166,7 +166,7 @@ pub struct TaskDisplay {
     pub refresh_hz: f32,
 }
 
-/// A task window as the background driver lists it (ADR 0163).
+/// A task window as the background driver lists it (ADR 0164).
 #[derive(Clone, Debug)]
 pub struct TaskInfo {
     pub window: WindowId,
@@ -710,7 +710,7 @@ impl WindowManager {
 
     /// Input for the task's app straight into its window's input path,
     /// without Windows' input stack: no foreground change, no activation,
-    /// no cursor move (ADR 0163, [`andruna_compositor::drive`]).
+    /// no cursor move (ADR 0164, [`andruna_compositor::drive`]).
     pub fn drive(
         &self,
         window: WindowId,

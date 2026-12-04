@@ -1,4 +1,4 @@
-# 0163 - The background driver: input and pictures without the desktop
+# 0164 - The background driver: input and pictures without the desktop
 
 **Status:** proposed, 2026-12-04
 

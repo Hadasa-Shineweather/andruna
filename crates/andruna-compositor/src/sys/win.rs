@@ -921,7 +921,7 @@ pub fn set_cloaked(h: Hwnd, cloaked: bool) -> io::Result<()> {
 }
 
 /// A window that is never seen and never takes focus, for composing a
-/// minimized task window's content off screen (ADR 0163): a cloaked
+/// minimized task window's content off screen (ADR 0164): a cloaked
 /// borderless tool window (no taskbar button, no Alt+Tab entry), shown
 /// without activation so that DWM composes it.
 pub fn create_capture_host(size: Size) -> io::Result<Hwnd> {

@@ -22,7 +22,7 @@
 //!   `gles` feature its surfaces are EGL window targets.
 //!
 //! - [`drive`]: input straight into a window's input path, for tests and
-//!   development tools (ADR 0163).
+//!   development tools (ADR 0164).
 //!
 //! All `unsafe` code is in [`sys`].
 

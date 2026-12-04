@@ -69,7 +69,7 @@ Commands:
         Build the Rust workspace for <arch>-pc-windows-gnullvm with llvm-mingw.
         The default arch is the host's.
   drive [--instance <name>] <command> [arguments]
-        The background driver (ADR 0163): screenshots of an app's task
+        The background driver (ADR 0164): screenshots of an app's task
         window and input for it while it stays in the background.
         `cargo xtask drive` alone lists the commands.
   farm-key [--stage <name>]... [--arch x64|arm64]... [--commit <rev>] [--material]

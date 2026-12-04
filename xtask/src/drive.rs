@@ -1,4 +1,4 @@
-//! `cargo xtask drive`: the background driver's command line (ADR 0163).
+//! `cargo xtask drive`: the background driver's command line (ADR 0164).
 //! It talks to a sysd started with `--drive` (or `ANDRUNA_DRIVE=1`) over
 //! the driver's pipe; see `andruna_sysd::drive` for the commands.
 
@@ -6,7 +6,7 @@ use crate::util::{Error, Result};
 
 pub const USAGE: &str = "\
   drive [--instance <name>] <command> [arguments]
-        The background driver (ADR 0163): see and use an app's task window
+        The background driver (ADR 0164): see and use an app's task window
         while it stays in the background, covered, minimized or on another
         virtual desktop, without moving the cursor or changing the
         foreground window. Needs a sysd started with --drive or

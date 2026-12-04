@@ -167,7 +167,7 @@ pub struct ServerConfig {
     /// `--test-dialogs`: clients may queue system dialogs with
     /// `RequestDialog` (tests and measurements; never in the product).
     pub test_dialogs: bool,
-    /// `--drive`: the background driver's pipe (ADR 0163), for
+    /// `--drive`: the background driver's pipe (ADR 0164), for
     /// development tools and tests; also `ANDRUNA_DRIVE=1`. Off by
     /// default.
     pub drive: bool,
@@ -766,7 +766,7 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
             )
         },
     ));
-    // The background driver (ADR 0163): only when asked for.
+    // The background driver (ADR 0164): only when asked for.
     let _drive = if drive::enabled(cfg.drive) {
         match drive::DriveServer::start(&endpoint, drive::DriveTarget::of(&supervisor)) {
             Ok(s) => {

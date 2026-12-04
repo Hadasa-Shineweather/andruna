@@ -1,4 +1,4 @@
-//! The background driver's pipe (ADR 0163) is a development tool, not a
+//! The background driver's pipe (ADR 0164) is a development tool, not a
 //! product interface:
 //!
 //! - sysd started as the product starts it has no driver pipe; only

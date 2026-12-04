@@ -698,7 +698,7 @@ impl WindowTree {
     }
 
     /// Shows the window's content in `host` instead of its own window
-    /// (a minimized window's content composed off screen, ADR 0163), or
+    /// (a minimized window's content composed off screen, ADR 0164), or
     /// back in its window with `None`. A visual is the root of one target
     /// at a time.
     pub fn show_in(&self, host: Option<&CaptureTarget>) -> io::Result<()> {
