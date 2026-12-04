@@ -198,6 +198,32 @@ impl Compiler {
     /// Compiles `apk` (a file in the package's directory), whose class
     /// loader has the shared library jars `libs` ([`shared_library_jars`]).
     pub fn compile(&self, apk: &Path, libs: &[String]) -> Outcome {
+        let mut stopped = false;
+        self.run(apk, libs, &|| false, &mut stopped)
+    }
+
+    /// [`Compiler::compile`], stopping dex2oat when `cancelled` says so
+    /// (asked every 50 ms while it runs); `None` then. What dex2oat wrote
+    /// next to `apk` stays for the caller to remove with its staging
+    /// directory.
+    pub fn compile_until(
+        &self,
+        apk: &Path,
+        libs: &[String],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<Outcome> {
+        let mut stopped = false;
+        let out = self.run(apk, libs, cancelled, &mut stopped);
+        (!stopped).then_some(out)
+    }
+
+    fn run(
+        &self,
+        apk: &Path,
+        libs: &[String],
+        cancelled: &dyn Fn() -> bool,
+        stopped: &mut bool,
+    ) -> Outcome {
         let Some(exe) = self.app_exe.as_ref().filter(|p| p.is_file()) else {
             return Outcome::Unavailable(match &self.app_exe {
                 Some(p) => format!("{} not found", p.display()),
@@ -276,6 +302,12 @@ impl Compiler {
                         "dex2oat did not finish in {} s",
                         self.timeout.as_secs()
                     ));
+                }
+                Ok(None) if cancelled() => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    *stopped = true;
+                    return Outcome::Failed("cancelled".into());
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(50)),
                 Err(e) => return Outcome::Failed(e.to_string()),

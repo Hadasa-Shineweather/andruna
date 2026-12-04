@@ -168,6 +168,15 @@ public class ServiceConnectionTests
         public Task<SysdResult<bool>> UninstallPackageAsync(string package, bool keepData, CancellationToken ct = default) =>
             (current() ?? Nothing).UninstallPackageAsync(package, keepData, ct);
 
+        public Task<SysdResult<ulong>> BeginInstallAsync(IReadOnlyList<string> paths, CancellationToken ct = default) =>
+            (current() ?? Nothing).BeginInstallAsync(paths, ct);
+
+        public Task<SysdResult<SysdResponse>> WaitInstallAsync(ulong install, uint after, uint timeoutMs, CancellationToken ct = default) =>
+            (current() ?? Nothing).WaitInstallAsync(install, after, timeoutMs, ct);
+
+        public Task<SysdResult<bool>> CancelInstallAsync(ulong install, CancellationToken ct = default) =>
+            (current() ?? Nothing).CancelInstallAsync(install, ct);
+
         public Task<SysdResult<ulong>> ClearPackageDataAsync(string package, bool cacheOnly, CancellationToken ct = default) =>
             (current() ?? Nothing).ClearPackageDataAsync(package, cacheOnly, ct);
 
