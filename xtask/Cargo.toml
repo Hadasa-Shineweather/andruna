@@ -17,8 +17,10 @@ toml = "0.9"
 # on Linux CI runners).
 [target.'cfg(windows)'.dependencies]
 andruna-ipc = { path = "../crates/andruna-ipc" }
-# The app sweep's kill-on-close job (no process it starts outlives it).
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls", "Win32_UI_Input_Pointer", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_Storage_Xps", "Win32_UI_HiDpi", "Win32_Security_Authorization", "Win32_Security_Isolation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry"] }
+# The app sweep's kill-on-close job (no process it starts outlives it);
+# clean-profiles reads AppContainer mappings; mem-regions reads another
+# process's regions and working set.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls", "Win32_UI_Input_Pointer", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_Storage_Xps", "Win32_UI_HiDpi", "Win32_Security_Authorization", "Win32_Security_Isolation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_Memory", "Win32_System_ProcessStatus", "Win32_System_Diagnostics_Debug", "Wdk_System_Threading"] }
 
 [lints]
 workspace = true

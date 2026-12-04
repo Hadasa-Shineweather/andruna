@@ -13,6 +13,7 @@ mod farm;
 mod farm_runs;
 mod guest_check;
 mod guest_dev;
+mod mem_regions;
 mod sign;
 mod symbols;
 mod toolchain;
@@ -34,6 +35,13 @@ Commands:
         out/angle/<arch>/bin. Needs `fetch --project external/angle
         --project external/zlib`. Uses $CMAKE_BUILD_PARALLEL_LEVEL jobs
         (default 4). Sign the DLLs with `sign <file>...`.
+  mem-regions --pid <pid> [--guest-maps <file>] [--out <csv>]
+        Where a process's memory goes: every committed region with its
+        working set, private, shareable and shared pages (QueryWorkingSetEx),
+        mapped file, and, with --guest-maps (lx's /proc/self/maps, written
+        by andruna-app with ANDRUNA_MEMORY_MAPS set), the guest mapping and
+        a category (boot image, Java heap, .so text, scudo, stacks...).
+        Writes <csv> and <csv>.summary.csv (default: prints both).
   app-sweep [--app <package>]... [--stage install|start|resume|window|interact]
             [--arch x64|arm64] [--out <dir>] [--cache <dir>] [--runtime <dir>]
             [--bin-dir <dir>] [--art-root <dir>] [--survive <s>] [--timeout <s>]
@@ -506,6 +514,18 @@ fn run(args: &[String]) -> Result<()> {
                 source,
                 dry_run,
             })
+        }
+        "mem-regions" => {
+            let pid = required(opts.value("--pid")?, "--pid")?;
+            let o = mem_regions::Options {
+                pid: pid
+                    .parse()
+                    .map_err(|_| Error::msg(format!("`--pid` `{pid}` is not a process id")))?,
+                guest_maps: opts.value("--guest-maps")?.map(PathBuf::from),
+                out: opts.value("--out")?.map(PathBuf::from),
+            };
+            opts.finish()?;
+            mem_regions::run(&o)
         }
         "app-sweep" => {
             let arch = match opts.value("--arch")? {
