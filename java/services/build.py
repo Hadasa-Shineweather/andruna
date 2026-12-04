@@ -177,6 +177,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               # Its files go to a directory of the host test output.
               ("org.andruna.server.ComponentStatesTest",
                ["org/andruna/server/ComponentStates.java"], "component-states"),
+              ("org.andruna.server.AppLocalesTest",
+               ["org/andruna/server/AppLocales.java"], "app-locales"),
               ("org.andruna.server.WebViewVersionTest", ["org/andruna/server/WebViewVersion.java"],
                None),
               ("org.andruna.server.BluetoothWireTest", ["org/andruna/server/BluetoothWire.java"],
@@ -192,7 +194,7 @@ def host_tests(out):
         test = HERE / "test" / (cls.replace(".", "/") + ".java")
         run(["javac", "-encoding", "UTF-8", "--release", "21", "-d", out, test,
              *[HERE / "src" / s for s in srcs]])
-        if arg == "component-states":
+        if arg in ("component-states", "app-locales"):
             arg = out / arg
         run(["java", "-cp", out, cls, *([arg] if arg else [])])
     compat_host_test(out / "compat")

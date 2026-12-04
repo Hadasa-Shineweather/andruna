@@ -9,6 +9,7 @@ import android.app.LocaleManager;
 import android.app.UiModeManager;
 import android.app.role.RoleManager;
 import android.app.usage.UsageStatsManager;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -54,6 +55,7 @@ import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
+import android.view.View;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.CaptioningManager;
 
@@ -107,6 +109,36 @@ public class MainActivity extends Activity {
         new Thread(this::probes).start();
     }
 
+    /** A configuration change with a new locale reached the activity. */
+    volatile boolean mConfigChanged;
+
+    @Override
+    public void onConfigurationChanged(Configuration c) {
+        super.onConfigurationChanged(c);
+        if (hebrew(first(c))) {
+            mConfigChanged = true;
+        }
+    }
+
+    static String first(Configuration c) {
+        LocaleList l = c.getLocales();
+        return l.isEmpty() ? "-" : l.get(0).toLanguageTag();
+    }
+
+    /** The first locale of {@code c}'s configuration, as a language tag. */
+    static String firstLocale(Context c) {
+        return first(c.getResources().getConfiguration());
+    }
+
+    /** Hebrew, in its tag or its legacy one. */
+    static boolean hebrew(String tag) {
+        return tag.startsWith("he") || tag.startsWith("iw");
+    }
+
+    static boolean isHebrew(Context c) {
+        return hebrew(firstLocale(c));
+    }
+
     void probes() {
         // The system locales as the app sees them (ADR 0139), before the
         // locale probe below sets the app's own.
@@ -136,9 +168,32 @@ public class MainActivity extends Activity {
             LocaleManager m = (LocaleManager) o;
             String sys = m.getSystemLocales().toLanguageTags();
             String before = m.getApplicationLocales().toLanguageTags();
+            CountDownLatch announced = new CountDownLatch(1);
+            BroadcastReceiver r = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context c, Intent i) {
+                    announced.countDown();
+                }
+            };
+            registerReceiver(r, new IntentFilter(Intent.ACTION_LOCALE_CHANGED),
+                    Context.RECEIVER_NOT_EXPORTED);
             m.setApplicationLocales(LocaleList.forLanguageTags("he-IL"));
+            // The app runs with them: the process's and the activity's
+            // configuration (the activity handles locale, so it is not
+            // relaunched), and ACTION_LOCALE_CHANGED announces them.
+            long end = System.currentTimeMillis() + 10_000;
+            while (System.currentTimeMillis() < end && !(isHebrew(getApplicationContext())
+                    && isHebrew(this) && mConfigChanged)) {
+                Thread.sleep(20);
+            }
+            boolean got = announced.await(10, TimeUnit.SECONDS);
+            unregisterReceiver(r);
             return "system=" + (sys.isEmpty() ? "-" : "set") + " app_before=[" + before
-                    + "] app_after=[" + m.getApplicationLocales().toLanguageTags() + "]";
+                    + "] app_after=[" + m.getApplicationLocales().toLanguageTags()
+                    + "] process=" + firstLocale(getApplicationContext())
+                    + " activity=" + firstLocale(this) + " rtl=" + (getResources()
+                            .getConfiguration().getLayoutDirection() == View.LAYOUT_DIRECTION_RTL)
+                    + " changed=" + mConfigChanged + " broadcast=" + got;
         });
         probe(Context.PRINT_SERVICE, o -> "jobs=" + ((PrintManager) o).getPrintJobs().size());
         probe(Context.SENSOR_SERVICE, o -> {
@@ -223,6 +278,7 @@ public class MainActivity extends Activity {
         calls();
         apacheHttp();
         netstats();
+        uriHandoff();
         // Last: the user's answer on all files access (ADR 0146). The
         // test allows it in sysd's dialog.
         runOnUiThread(() -> {
@@ -238,6 +294,82 @@ public class MainActivity extends Activity {
                 finish();
             }
         });
+    }
+
+    /** What resolveActivity answers for {@code i}: its package, or null. */
+    String resolved(Intent i) {
+        android.content.pm.ResolveInfo ri = getPackageManager().resolveActivity(i,
+                PackageManager.MATCH_DEFAULT_ONLY);
+        return ri == null || ri.activityInfo == null ? "null" : ri.activityInfo.packageName;
+    }
+
+    /** startActivity of {@code i}: "ok" or the exception's class. */
+    String start(Intent i) {
+        try {
+            startActivity(i);
+            return "ok";
+        } catch (Throwable t) {
+            return t.getClass().getName();
+        }
+    }
+
+    /**
+     * Implicit intents no installed app handles go to Windows' handler for
+     * their scheme (ADR 0160): resolveActivity and queryIntentActivities
+     * report the system handler exactly when startActivity will open the
+     * URI; ACTION_CALL, Android's own schemes and denied ones resolve to
+     * nothing and throw ActivityNotFoundException.
+     */
+    void uriHandoff() {
+        PackageManager pm = getPackageManager();
+        try {
+            Intent web = new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://example.org/andruna-test?q=a b"))
+                    .addCategory(Intent.CATEGORY_BROWSABLE);
+            List<android.content.pm.ResolveInfo> all = pm.queryIntentActivities(web,
+                    PackageManager.MATCH_DEFAULT_ONLY);
+            android.content.pm.ResolveInfo ri = pm.resolveActivity(web,
+                    PackageManager.MATCH_DEFAULT_ONLY);
+            String label = ri != null ? String.valueOf(ri.loadLabel(pm)) : "";
+            report("uri_view resolve=" + resolved(web) + " query=" + all.size()
+                    + " labeled=" + !label.isEmpty() + " start=" + start(web));
+            // Custom Tabs: no browser offers the service, so the bind fails
+            // and the library falls back to a plain VIEW with its extras.
+            String browser = ri != null ? ri.activityInfo.packageName : "none";
+            Intent service = new Intent("android.support.customtabs.action.CustomTabsService")
+                    .setPackage(browser);
+            boolean bound = bindService(service, new ServiceConnection() {
+                @Override
+                public void onServiceConnected(ComponentName name, IBinder s) { }
+
+                @Override
+                public void onServiceDisconnected(ComponentName name) { }
+            }, Context.BIND_AUTO_CREATE);
+            Intent tab = new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.org/custom-tab"));
+            Bundle extras = new Bundle();
+            extras.putBinder("android.support.customtabs.extra.SESSION", null);
+            tab.putExtras(extras);
+            report("uri_custom_tabs services=" + pm.queryIntentServices(service, 0).size()
+                    + " bound=" + bound + " start=" + start(tab));
+            Intent market = new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("market://details?id=" + getPackageName()));
+            report("uri_market resolve=" + resolved(market) + " start=" + start(market));
+            Intent sendto = new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:a@example.org"))
+                    .putExtra(Intent.EXTRA_SUBJECT, "Hi there");
+            report("uri_mailto resolve=" + resolved(sendto) + " start=" + start(sendto));
+            Intent call = new Intent(Intent.ACTION_CALL, Uri.parse("tel:+97230000000"));
+            report("uri_call resolve=" + resolved(call) + " start=" + start(call));
+            Intent file = new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("file:///C:/Windows/System32/notepad.exe"));
+            report("uri_file resolve=" + resolved(file) + " start=" + start(file));
+            Intent denied = new Intent(Intent.ACTION_VIEW, Uri.parse("ms-msdt:/id PCWDiagnostic"));
+            report("uri_denied resolve=" + resolved(denied) + " start=" + start(denied));
+            Intent none = new Intent(Intent.ACTION_VIEW, Uri.parse("andruna-no-handler:x"));
+            report("uri_none resolve=" + resolved(none) + " query="
+                    + pm.queryIntentActivities(none, 0).size() + " start=" + start(none));
+        } catch (Throwable t) {
+            report("uri_view threw " + t.getClass().getName() + ": " + t.getMessage());
+        }
     }
 
     static final int ALL_FILES_REQUEST = 7;

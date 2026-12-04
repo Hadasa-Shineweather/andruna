@@ -20,7 +20,7 @@ use andruna_compositor::geom::{Rect, Size};
 use andruna_compositor::input::InputEvent;
 use andruna_compositor::surface::{BufferFormat, NativeSurface, create_device};
 use andruna_compositor::sys::gfx::Image;
-use andruna_compositor::sys::{inject, toast, uia, win};
+use andruna_compositor::sys::{capture, inject, toast, uia, win};
 
 static DESKTOP: Mutex<()> = Mutex::new(());
 
@@ -324,4 +324,169 @@ fn bottom_bar_mirrors_right_to_left() {
     .expect("indicator");
     assert_eq!(ind.rect.left, origin.left);
     c.close(w).unwrap();
+}
+
+const HTCLIENT: isize = 1;
+const HTCAPTION: isize = 2;
+const HTMINBUTTON: isize = 8;
+const HTMAXBUTTON: isize = 9;
+const HTCLOSE: isize = 20;
+
+/// Saves a 32-bit top-down BMP (screenshots for review, when
+/// `ANDRUNA_SHOT_DIR` is set).
+fn save_shot(name: &str, img: &Image) {
+    let Some(dir) = std::env::var_os("ANDRUNA_SHOT_DIR") else {
+        return;
+    };
+    let (w, h) = (img.width, img.height);
+    let mut f = Vec::with_capacity(54 + img.bgra.len());
+    f.extend(b"BM");
+    f.extend((54 + w * h * 4).to_le_bytes());
+    f.extend(0u32.to_le_bytes());
+    f.extend(54u32.to_le_bytes());
+    f.extend(40u32.to_le_bytes());
+    f.extend((w as i32).to_le_bytes());
+    f.extend((-(h as i32)).to_le_bytes());
+    f.extend(1u16.to_le_bytes());
+    f.extend(32u16.to_le_bytes());
+    f.extend(0u32.to_le_bytes());
+    f.extend((w * h * 4).to_le_bytes());
+    f.extend([0u8; 16]);
+    f.extend(&img.bgra);
+    let dir = std::path::PathBuf::from(dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join(name), f);
+}
+
+/// Maximizes the window and waits until Windows reports it maximized.
+fn maximize(c: &Compositor, w: WindowId, h: win::Hwnd) {
+    c.maximize(w, true).unwrap();
+    poll(Duration::from_secs(5), || {
+        win::is_maximized(h).then_some(())
+    })
+    .expect("maximized");
+    // The relayout that follows the size change.
+    std::thread::sleep(Duration::from_millis(300));
+}
+
+/// The screen centers of the minimize, maximize and close buttons.
+fn button_centers(h: win::Hwnd) -> [(i32, i32); 3] {
+    let b = win::caption_button_bounds(h).expect("caption button bounds");
+    let b = win::client_to_screen(h, b);
+    let third = b.width() / 3;
+    let y = b.top + b.height() / 2;
+    [0, 1, 2].map(|i| (b.left + third * i + third / 2, y))
+}
+
+/// A maximized window's caption buttons are on the screen and are the
+/// system's buttons to the hit-test (DwmDefWindowProc does not answer for
+/// a maximized window); the chrome's back button stays the client's and
+/// the rest of the caption moves the window. Real clicks restore,
+/// minimize and close it.
+fn maximized_caption_works(rtl: bool) {
+    let _g = desktop();
+    let (c, rx) = Compositor::start().expect("compositor");
+    let (w, h, dpi) = open(&c, &rx, rtl);
+    maximize(&c, w, h);
+    let mon = win::monitor_of(h);
+    let client = win::client_to_screen(h, Rect::from_size(0, 0, win::client_size(h)));
+    // The caption starts at the top of the screen, not above it.
+    assert_eq!(client.top, mon.work.top, "client {client:?} on {mon:?}");
+    let centers = button_centers(h);
+    for (i, (want, (x, y))) in [HTMINBUTTON, HTMAXBUTTON, HTCLOSE]
+        .into_iter()
+        .zip(centers)
+        .enumerate()
+    {
+        assert!(
+            mon.rect.left <= x && x < mon.rect.right && mon.rect.top <= y,
+            "button {i} at ({x}, {y}) is off {:?}",
+            mon.rect
+        );
+        assert_eq!(win::nc_hit_test(h, x, y), want, "button {i} at ({x}, {y})");
+    }
+    // The caption's back button (at the left in both directions, where
+    // Windows' caption has its icon) is the chrome's, the middle of the
+    // caption is the caption.
+    let caption = config::dip_to_px(CAPTION_HEIGHT_DIP, dpi);
+    let back_x = client.left + config::dip_to_px(BACK_WIDTH_DIP, dpi) / 2;
+    assert_eq!(
+        win::nc_hit_test(h, back_x, client.top + caption / 2),
+        HTCLIENT,
+        "caption back"
+    );
+    assert_eq!(
+        win::nc_hit_test(
+            h,
+            client.left + client.width() / 2,
+            client.top + caption / 2
+        ),
+        HTCAPTION
+    );
+
+    // The caption as displayed, when the window can be brought to the top.
+    let on_top = c.focus(w).unwrap_or(false)
+        && poll(Duration::from_secs(2), || {
+            (win::window_at(centers[2].0, centers[2].1) == Some(h.0)).then_some(())
+        })
+        .is_some();
+    if !on_top {
+        eprintln!("screenshot and clicks: the window is not on top; skipped");
+        c.close(w).unwrap();
+        return;
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let strip = Rect::new(
+        mon.rect.left,
+        mon.rect.top,
+        mon.rect.right,
+        mon.rect.top + caption * 2,
+    );
+    if let Ok(img) = capture::screen(strip) {
+        save_shot(&format!("maximized_dpi{dpi}_rtl{rtl}.bmp"), &img);
+    }
+
+    // Restore.
+    inject::mouse_click(centers[1].0, centers[1].1).unwrap();
+    poll(Duration::from_secs(5), || {
+        (!win::is_maximized(h)).then_some(())
+    })
+    .expect("a click on restore left the window maximized");
+    // Minimize.
+    maximize(&c, w, h);
+    let centers = button_centers(h);
+    inject::mouse_click(centers[0].0, centers[0].1).unwrap();
+    poll(Duration::from_secs(5), || {
+        win::is_minimized(h).then_some(())
+    })
+    .expect("a click on minimize left the window up");
+    // Close.
+    c.focus(w).unwrap();
+    poll(Duration::from_secs(5), || {
+        (!win::is_minimized(h)).then_some(())
+    })
+    .expect("restored from minimized");
+    maximize(&c, w, h);
+    let _ = c.focus(w);
+    let centers = button_centers(h);
+    std::thread::sleep(Duration::from_millis(200));
+    inject::mouse_click(centers[2].0, centers[2].1).unwrap();
+    assert!(
+        wait_for(&rx, Duration::from_secs(5), |e| {
+            matches!(e, Event::CloseRequested { window } if *window == w).then_some(())
+        })
+        .is_some(),
+        "a click on close asked nothing"
+    );
+    c.close(w).unwrap();
+}
+
+#[test]
+fn maximized_caption_buttons_work() {
+    maximized_caption_works(false);
+}
+
+#[test]
+fn maximized_caption_buttons_work_right_to_left() {
+    maximized_caption_works(true);
 }

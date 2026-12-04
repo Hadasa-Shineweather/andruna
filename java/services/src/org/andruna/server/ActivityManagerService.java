@@ -457,7 +457,10 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                     0 /* debugMode */, false /* enableBinderTracking */,
                     false /* trackAllocation */, false /* restrictedBackupMode */,
                     false /* persistent */,
-                    DisplayManagerService.configuration(mControl.displayFor(l.packageName)),
+                    // With the app's own locales, as Android's process
+                    // configuration (ADR 0139).
+                    LocaleManagerService.globalConfiguration(
+                            mControl.displayFor(l.packageName), l.packageName),
                     CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO, null /* services */,
                     new Bundle() /* coreSettings */, Build.UNKNOWN /* buildSerial */,
                     null /* autofillOptions */, null /* contentCaptureOptions */,

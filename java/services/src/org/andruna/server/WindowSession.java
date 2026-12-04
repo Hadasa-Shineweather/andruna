@@ -271,12 +271,14 @@ public final class WindowSession extends UnsupportedIWindowSession
             // The configuration activities of the task window get (ADR
             // 0088): the global configuration of its monitor and the task
             // window's own as the override, as ActivityTaskManagerService
-            // launches them; headless: the display's.
+            // launches them, with the app's own locales; headless: the
+            // display's.
             String pkg = w != null ? w.packageName : null;
             Control.DisplaySpec d = pkg != null ? mControl.displayFor(pkg) : mDisplay;
             TaskConfig task = pkg != null ? mControl.taskConfig(pkg) : null;
-            r.mergedConfiguration.setConfiguration(DisplayManagerService.configuration(d),
-                    task != null ? task.overrideConfiguration() : new Configuration());
+            r.mergedConfiguration.setConfiguration(
+                    LocaleManagerService.globalConfiguration(d, pkg),
+                    LocaleManagerService.overrideConfiguration(task, pkg));
         }
     }
 
