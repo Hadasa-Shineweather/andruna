@@ -422,6 +422,15 @@ purpose = "vold_aidl (android.os.IVold*), which IStorageManager imports: without
 jar = "framework"
 aidl = ["binder"]
 
+[[source]]
+project = "system/core"
+commit = "545d2487e38192a2ce25040897ced877cf6b4f53"
+purpose = "gatekeeper_aidl (android.service.gatekeeper.IGateKeeperService), as Soong compiles it into framework.jar: without it GateKeeper.getSecureUserId is not built, and keys requiring user authentication cannot be generated (ADR 0169)"
+jar = "framework"
+aidl_files = [
+  { dir = "gatekeeperd/binder", files = ["android/service/gatekeeper/IGateKeeperService.aidl"] },
+]
+
 # --- Static libraries of framework-minus-apex -------------------------------------
 
 [[source]]

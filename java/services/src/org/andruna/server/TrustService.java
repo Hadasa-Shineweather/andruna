@@ -17,8 +17,8 @@ import java.util.Map;
  * the PC, and an app that runs is used by the signed-in user, so:
  *
  * <ul>
- *   <li>isDeviceSecure: false (no Android PIN, pattern or password; keys
- *       bound to the user's authentication are not offered either)
+ *   <li>isDeviceSecure: whether Windows Hello can verify the user (a
+ *       Windows Hello PIN is set up), the device credential of ADR 0169
  *   <li>isDeviceLocked: false (an app's window is on the user's desktop)
  *   <li>isTrustUsuallyManaged, isActiveUnlockRunning, isInSignificantPlace:
  *       false (no trust agents)
@@ -39,8 +39,10 @@ public final class TrustService extends Binder {
 
     private final Coverage mCoverage;
     private final Map<Integer, String> mNames = new HashMap<>();
+    private final WindowsHello mHello;
 
-    public TrustService() {
+    public TrustService(WindowsHello hello) {
+        mHello = hello;
         attachInterface(null, DESCRIPTOR);
         mCoverage = new Coverage(NAME, getClass(), ITrustManager.Stub.class);
         for (Field f : ITrustManager.Stub.class.getDeclaredFields()) {
@@ -103,7 +105,7 @@ public final class TrustService extends Binder {
     }
 
     public void isDeviceSecure(Parcel data, Parcel reply) {
-        answer(reply, false);
+        answer(reply, mHello.secure());
     }
 
     public void isDeviceLocked(Parcel data, Parcel reply) {

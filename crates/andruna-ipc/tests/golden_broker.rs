@@ -6,8 +6,9 @@
 //! rewrites it after an intended change.
 
 use andruna_ipc::broker::{
-    Call, Caller, Clip, ClipImage, ClipItem, DocumentInfo, ErrorCode, Fix, Grant, LocationAnswer,
-    LocationMode, Message, Notice, PickAction, Reply, decode_single, doc_flags, fix_source,
+    Call, Caller, Clip, ClipImage, ClipItem, DocumentInfo, ErrorCode, Fix, Grant, HelloState,
+    LocationAnswer, LocationMode, Message, Notice, PickAction, Reply, decode_single, doc_flags,
+    fix_source, hello,
 };
 
 const PATH: &str = "tests/golden/v1-broker.txt";
@@ -259,6 +260,46 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             46,
             Message::Reply(Reply::UriHandler {
                 app_name: "Google Chrome".into(),
+            }),
+        ),
+        (
+            "call.hello_status",
+            48,
+            Message::Call(Call::HelloStatus { caller: c.clone() }),
+        ),
+        (
+            "call.hello_verify",
+            49,
+            Message::Call(Call::HelloVerify {
+                caller: c.clone(),
+                request: 7,
+                message: "\u{5db}\u{5e0}\u{5d9}\u{5e1}\u{5d4} Notes".into(),
+                challenge: 0x8877_6655_4433_2211,
+            }),
+        ),
+        (
+            "call.hello_cancel",
+            50,
+            Message::Call(Call::HelloCancel {
+                caller: c.clone(),
+                request: 7,
+            }),
+        ),
+        (
+            "reply.hello_state",
+            48,
+            Message::Reply(Reply::HelloState(HelloState {
+                availability: hello::AVAILABLE,
+                sensors: hello::FINGERPRINT | hello::FACE,
+                enrolled: hello::FACE,
+                secure_user_id: 0x1122_3344_5566_7788,
+            })),
+        ),
+        (
+            "reply.hello_result",
+            49,
+            Message::Reply(Reply::HelloResult {
+                outcome: hello::RETRIES_EXHAUSTED,
             }),
         ),
         (

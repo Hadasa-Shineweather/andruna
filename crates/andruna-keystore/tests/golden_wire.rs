@@ -149,6 +149,15 @@ fn responses() -> Vec<(&'static str, Response)> {
             Response::Started(Started {
                 op: 11,
                 params: vec![p(tag::NONCE, Value::Bytes(vec![7; 12]))],
+                challenge: None,
+            }),
+        ),
+        (
+            "resp.started_challenge",
+            Response::Started(Started {
+                op: 12,
+                params: vec![],
+                challenge: Some(0x0102_0304_0506_0708),
             }),
         ),
         ("resp.data", Response::Data(Some(b"out".to_vec()))),

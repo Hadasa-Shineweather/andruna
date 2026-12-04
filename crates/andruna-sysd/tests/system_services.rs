@@ -320,6 +320,60 @@ fn uri_handoff(r: &[String], opened: &std::sync::Mutex<Vec<String>>) {
     }
 }
 
+/// Windows Hello as the app sees it (ADR 0169), against what Windows
+/// reports on this PC: the device is secure with a Windows Hello PIN; its
+/// face or fingerprint is BIOMETRIC_WEAK, never STRONG; a key bound to the
+/// user's authentication is refused until a verification (none happens
+/// here: no prompt is shown), and a key for a strong biometric alone
+/// cannot be made.
+fn windows_hello(r: &[String]) {
+    use andruna_ipc::broker::hello;
+    use andruna_sysd::hello::{Verifier, WindowsVerifier};
+    let line = |p: &str| {
+        r.iter()
+            .find(|l| l.starts_with(p))
+            .unwrap_or_else(|| panic!("no {p:?} in {r:?}"))
+            .clone()
+    };
+    let v = WindowsVerifier;
+    let available = v.availability() == hello::AVAILABLE;
+    let (sensors, enrolled) = v.biometrics();
+    eprintln!("Windows Hello available={available} sensors={sensors} enrolled={enrolled}");
+    assert_eq!(
+        line("keyguard "),
+        format!("keyguard locked=false secure={available}")
+    );
+    let bio = line("biometric ");
+    let key = line("auth_key ");
+    eprintln!("{bio}\n{key}");
+    if available {
+        let weak = if enrolled != 0 {
+            0
+        } else if sensors != 0 {
+            11
+        } else {
+            12
+        };
+        assert_eq!(
+            bio,
+            format!("biometric weak={weak} strong=12 credential=0 strong_or_credential=0")
+        );
+        assert!(
+            key.starts_with("auth_key timed=init:UserNotAuthenticatedException per_use=use:"),
+            "{key}"
+        );
+        assert!(
+            key.contains("/KeyStoreException biometric_only=")
+                && key.ends_with("/IllegalStateException"),
+            "{key}"
+        );
+    } else {
+        assert!(bio.contains(" strong=12 credential="), "{bio}");
+        assert!(!bio.contains(" credential=0"), "{bio}");
+        assert!(key.starts_with("auth_key timed=generate:"), "{key}");
+    }
+}
+
 fn with_inputd(r: &[String]) {
     let line = |name: &str| -> &str {
         r.iter()
@@ -347,7 +401,6 @@ fn with_inputd(r: &[String]) {
         "sensor sensors=0 accelerometer=false",
         "vibrator has=false",
         "vibrator_manager ids=0 default=false",
-        "keyguard locked=false secure=false",
         // PHONE_TYPE_NONE, SIM_STATE_ABSENT.
         "phone type=0 sim=1 operator=[] country=[]",
         "captioning enabled=false scale=1.0",
@@ -382,6 +435,7 @@ fn with_inputd(r: &[String]) {
     ] {
         assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
     }
+    windows_hello(r);
     // Camera2 lists the PC's cameras (ADR 0156): none on a PC without
     // one; a PC camera is offered as a back and a front camera (ADR 0151).
     let cameras = r
