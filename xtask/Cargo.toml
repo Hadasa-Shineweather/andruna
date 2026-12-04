@@ -17,6 +17,8 @@ toml = "0.9"
 # on Linux CI runners).
 [target.'cfg(windows)'.dependencies]
 andruna-ipc = { path = "../crates/andruna-ipc" }
+# `drive screenshot` writes PNG files (the version the sysd tests use).
+png = "0.17"
 # The app sweep's kill-on-close job (no process it starts outlives it);
 # clean-profiles reads AppContainer mappings; mem-regions reads another
 # process's regions and working set.

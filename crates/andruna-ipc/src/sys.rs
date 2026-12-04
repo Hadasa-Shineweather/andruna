@@ -10,11 +10,14 @@ use windows::Win32::Foundation::{
     INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+    SE_KERNEL_OBJECT,
 };
 use windows::Win32::Security::{
-    GetLengthSid, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
-    TOKEN_QUERY, TOKEN_USER, TokenUser,
+    DACL_SECURITY_INFORMATION, GetLengthSid, GetTokenInformation, OWNER_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenIsAppContainer,
+    TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE,
@@ -138,6 +141,74 @@ pub fn process_user_sid(pid: u32) -> io::Result<Sid> {
         OwnedHandle::from_raw_handle(token.0)
     };
     token_user_sid(&token)
+}
+
+/// Whether process `pid` runs in an AppContainer (its token says so).
+pub fn process_is_app_container(pid: u32) -> io::Result<bool> {
+    // SAFETY: OpenProcess has no memory preconditions; the handle is owned
+    // right after.
+    let process = unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map_err(to_io)?;
+        OwnedHandle::from_raw_handle(h.0)
+    };
+    let mut token = HANDLE::default();
+    // SAFETY: `process` is valid; `token` receives a handle owned right after.
+    let token = unsafe {
+        OpenProcessToken(handle(&process), TOKEN_QUERY, &mut token).map_err(to_io)?;
+        OwnedHandle::from_raw_handle(token.0)
+    };
+    let mut v = 0u32;
+    let mut len = 0u32;
+    // SAFETY: `v` is a u32 of the size given; `len` a valid out pointer.
+    unsafe {
+        GetTokenInformation(
+            handle(&token),
+            TokenIsAppContainer,
+            Some((&mut v as *mut u32).cast()),
+            size_of::<u32>() as u32,
+            &mut len,
+        )
+        .map_err(to_io)?;
+    }
+    Ok(v != 0)
+}
+
+/// The owner and DACL of a kernel object, as SDDL.
+pub fn object_sddl(h: &OwnedHandle) -> io::Result<String> {
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: `h` is a valid handle; `sd` receives a LocalAlloc block that
+    // is freed below.
+    unsafe {
+        GetSecurityInfo(
+            handle(h),
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            None,
+            None,
+            Some(&mut sd),
+        )
+        .ok()
+        .map_err(to_io)?;
+    }
+    let mut out = PWSTR::null();
+    // SAFETY: `sd` is the descriptor returned above; `out` receives a
+    // LocalAlloc string read and freed below; both are freed once.
+    unsafe {
+        let r = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd,
+            SDDL_REVISION_1,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut out,
+            None,
+        );
+        LocalFree(Some(HLOCAL(sd.0)));
+        r.map_err(to_io)?;
+        let s = out.to_string().unwrap_or_default();
+        LocalFree(Some(HLOCAL(out.0 as *mut c_void)));
+        Ok(s)
+    }
 }
 
 /// The Terminal Services session id of this process.
