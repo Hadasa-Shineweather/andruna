@@ -11,6 +11,7 @@
 //! - [`pipe`]: endpoint names, the pipe's security descriptor, the server
 //!   listener used by sysd and the client used by the launcher.
 //! - [`drive`]: the background driver's control channel (ADR 0164).
+//! - [`window`]: the window channel of an app-owned window (ADR 0172).
 //! - `sys`: the Windows API wrappers; all `unsafe` code of the crate.
 //!
 //! See README.md for the message list.
@@ -21,6 +22,7 @@ pub mod host;
 pub mod pipe;
 pub mod proto;
 mod sys;
+pub mod window;
 
 pub use pipe::{
     Client, Connection, DEFAULT_INSTANCE, Endpoint, Error, PipeListener, PipeSecurity, Waker,
