@@ -644,7 +644,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   wake-ups (shared-memory futex-like wait, priority hints). (ADR 0102)
 - **Memory per app** - about 170 to 200 MiB private working set for an
   app with its window (Notally, 2048), 173 MiB headless; target is 60 MB
-  beyond the app's own use. (docs/plan/phase4/memory.md)
+  beyond the app's own use. (docs/plan/phase4/memory.md) Measured
+  breakdown and ranked fixes in docs/plan/memory-baseline.md (about 136
+  MiB beyond the app on 2026-12-04).
+- **Guest libraries copied into every process** - the linker maps ELF
+  segments read-write at a fixed address and lx makes a shared view only
+  when address and file offset agree modulo 64 KiB, so every guest `.so`
+  page (48 MiB per framework process: libhwui 14.6, libart 12.0) is
+  private memory filled from the file; executable mappings of a
+  non-executable view (app odex, 1 to 8 MiB) are converted to copies too.
+  Proper: shared section views for text and read-only segments (64 KiB
+  placement or alignment, sections with execute access), copies only for
+  data and RELRO. (crates/andruna-linker/src/image.rs,
+  crates/andruna-lx/src/mem/file.rs, docs/plan/memory-baseline.md)
 - **App start** - 1.4 to 3 s to onResume or first frame in development
   runs; no optimisation done yet.
 - **arm64 translation speed** - JIT only (dynarmic): about 3.8x native x64
