@@ -12,5 +12,9 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- An HTML overlay with a close button for a real mouse click. -->
+        <activity android:name=".ClickActivity" android:exported="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|density"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
     </application>
 </manifest>

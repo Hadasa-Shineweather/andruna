@@ -99,11 +99,74 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
     // A panic must not unwind into Windows.
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler.and_then(|h| h(m))))
         .unwrap_or(None);
+    if trace_input() {
+        trace_message(m, r);
+    }
     match r {
         Some(v) => LRESULT(v),
         // SAFETY: forwarding the message as received.
         None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+}
+
+/// Whether the task windows' input route is traced to standard error
+/// (`ANDRUNA_DEBUG_POINTER` is set): a diagnostic for input that reaches a
+/// child window (an app's WebView, ADR 0116) or not.
+pub fn trace_input() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("ANDRUNA_DEBUG_POINTER").is_some())
+}
+
+/// The name of a message the input trace follows; `None` for the others.
+fn traced_name(msg: u32) -> Option<&'static str> {
+    Some(match msg {
+        WM_POINTERDOWN => "WM_POINTERDOWN",
+        WM_POINTERUP => "WM_POINTERUP",
+        WM_POINTERENTER => "WM_POINTERENTER",
+        WM_POINTERLEAVE => "WM_POINTERLEAVE",
+        WM_POINTERCAPTURECHANGED => "WM_POINTERCAPTURECHANGED",
+        WM_POINTERACTIVATE => "WM_POINTERACTIVATE",
+        WM_MOUSEACTIVATE => "WM_MOUSEACTIVATE",
+        WM_ACTIVATE => "WM_ACTIVATE",
+        WM_SETFOCUS => "WM_SETFOCUS",
+        WM_KILLFOCUS => "WM_KILLFOCUS",
+        WM_CAPTURECHANGED => "WM_CAPTURECHANGED",
+        WM_PARENTNOTIFY => "WM_PARENTNOTIFY",
+        WM_LBUTTONDOWN => "WM_LBUTTONDOWN",
+        WM_LBUTTONUP => "WM_LBUTTONUP",
+        WM_SETCURSOR => "WM_SETCURSOR",
+        _ => return None,
+    })
+}
+
+/// One line of the input trace: the message, the window it was sent to
+/// (for a pointer message also the window Windows aimed it at, which is a
+/// child window when the child left it unhandled), and what the task
+/// window's procedure returned (`def` when it went to DefWindowProc).
+fn trace_message(m: Msg, r: Option<isize>) {
+    use windows::Win32::UI::Input::Pointer::{GetPointerInfo, POINTER_INFO};
+    let Some(name) = traced_name(m.msg) else {
+        return;
+    };
+    let mut target = String::new();
+    if (WM_POINTERUPDATE..=WM_POINTERLEAVE).contains(&m.msg)
+        || m.msg == WM_POINTERCAPTURECHANGED
+        || m.msg == WM_POINTERACTIVATE
+    {
+        let mut i = POINTER_INFO::default();
+        // SAFETY: a valid out pointer; the id comes from the message.
+        if unsafe { GetPointerInfo(m.wparam as u16 as u32, &mut i) }.is_ok() {
+            target = format!(
+                " target={:#x} flags={:#x}",
+                i.hwndTarget.0 as isize, i.pointerFlags.0
+            );
+        }
+    }
+    let ret = r.map_or_else(|| "def".to_string(), |v| format!("{v:#x}"));
+    eprintln!(
+        "andruna-compositor: input {name} hwnd={:#x} wparam={:#x} lparam={:#x}{target} -> {ret}",
+        m.hwnd.0, m.wparam, m.lparam
+    );
 }
 
 const CLASS: PCWSTR = w!("Andruna.Window");

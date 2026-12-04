@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Click</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #20242c; color: #eee; font: 16px sans-serif; }
+  #overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.6); display: flex;
+             align-items: center; justify-content: center; }
+  #panel { position: relative; width: 70%; padding: 48px 16px 24px; background: #2c313c;
+           border-radius: 16px; text-align: center; }
+  #close { position: absolute; top: 8px; left: 8px; width: 36px; height: 36px; border: 0;
+           border-radius: 8px; background: #3a404c; color: #fff; font-size: 20px; cursor: pointer; }
+</style>
+</head>
+<body>
+<p>The page under the overlay.</p>
+<div id="overlay">
+  <div id="panel">
+    <button id="close" aria-label="Close">&#x2715;</button>
+    <p>An overlay with a small close button.</p>
+  </div>
+</div>
+<script>
+  // Every step of a click the page sees, then the click itself.
+  var b = document.getElementById('close');
+  ['mouseover', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'pointercancel', 'blur'].forEach(function (t) {
+    b.addEventListener(t, function () { Android.event(t); });
+  });
+  window.addEventListener('blur', function () { Android.event('window-blur'); });
+  b.onclick = function () {
+    document.getElementById('overlay').remove();
+    document.title = 'Closed';
+    Android.event('click');
+  };
+  // The button's center in the WebView, in its window's pixels.
+  function where() {
+    var r = b.getBoundingClientRect();
+    Android.button(Math.round((r.left + r.width / 2) * devicePixelRatio),
+                   Math.round((r.top + r.height / 2) * devicePixelRatio));
+  }
+  window.addEventListener('load', function () { setTimeout(where, 500); });
+</script>
+</body>
+</html>

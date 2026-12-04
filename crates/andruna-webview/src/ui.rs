@@ -264,6 +264,7 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
         }
         // A host window gets focus from a click: give it to the WebView.
         WM_SETFOCUS => {
+            log(format_args!("focus: the host window got the focus"));
             let c = with_ui(|ui| {
                 ui.views
                     .values()
@@ -772,6 +773,11 @@ fn place(hwnd: HWND, controller: Option<&ICoreWebView2Controller>, b: &Bounds) {
                 bottom: h,
             });
             let _ = c.SetIsVisible(show);
+            // The browser's windows are children of this one and are not
+            // told when it or the task window around it moves: without
+            // this the browser keeps the screen position it had before the
+            // window was adopted and takes the mouse for being elsewhere.
+            let _ = c.NotifyParentWindowPositionChanged();
         }
     }
 }
@@ -1069,6 +1075,8 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
                 }
             }
             Command::Focus { .. } => {
+                // Logged: focus moved during a press cancels the page's click.
+                log(format_args!("focus: the app focuses the WebView"));
                 let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
             }
             Command::Intercept { on, .. } => {

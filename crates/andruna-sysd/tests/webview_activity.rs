@@ -802,3 +802,281 @@ fn an_apk_given_in_the_environment_shows_its_window() {
     supervisor.shutdown();
     let _ = std::fs::copy(&env.log, shots.join(format!("{package}-sysd.log")));
 }
+
+/// Where the real mouse's buttons went: a low-level mouse hook on a thread
+/// of its own logs each press and release with the window under it (the
+/// window Windows gives the mouse message to, unless one has the capture).
+mod mouse_trace {
+    use std::cell::RefCell;
+    use std::sync::{Arc, Mutex};
+
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, DispatchMessageW, GetClassNameW, GetMessageW, MSG, MSLLHOOKSTRUCT,
+        PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL, WM_LBUTTONDOWN,
+        WM_LBUTTONUP, WM_QUIT, WindowFromPoint,
+    };
+
+    type Lines = Arc<Mutex<Vec<String>>>;
+
+    thread_local! {
+        static LINES: RefCell<Option<Lines>> = const { RefCell::new(None) };
+    }
+
+    fn class(h: HWND) -> String {
+        let mut b = [0u16; 128];
+        // SAFETY: a valid buffer; a stale handle gives an empty name.
+        let n = unsafe { GetClassNameW(h, &mut b) };
+        String::from_utf16_lossy(&b[..n.max(0) as usize])
+    }
+
+    unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        let msg = wp.0 as u32;
+        if code >= 0 && (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP) {
+            // SAFETY: for WH_MOUSE_LL, lParam points at an MSLLHOOKSTRUCT.
+            let info = unsafe { &*(lp.0 as *const MSLLHOOKSTRUCT) };
+            let pt = POINT {
+                x: info.pt.x,
+                y: info.pt.y,
+            };
+            // SAFETY: no pointers.
+            let under = unsafe { WindowFromPoint(pt) };
+            let what = if msg == WM_LBUTTONDOWN { "down" } else { "up" };
+            let line = format!(
+                "mouse {what} at {},{} over {:#x} {} injected={}",
+                pt.x,
+                pt.y,
+                under.0 as isize,
+                class(under),
+                info.flags & 1
+            );
+            LINES.with(|l| {
+                if let Some(l) = &*l.borrow() {
+                    l.lock().unwrap().push(line);
+                }
+            });
+        }
+        // SAFETY: passing the hook's arguments on.
+        unsafe { CallNextHookEx(None, code, wp, lp) }
+    }
+
+    /// The hook runs until this is dropped.
+    pub struct Trace {
+        pub lines: Lines,
+        thread: u32,
+    }
+
+    pub fn start() -> Trace {
+        let lines: Lines = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let l = lines.clone();
+        std::thread::spawn(move || {
+            LINES.with(|c| *c.borrow_mut() = Some(l));
+            // SAFETY: a global low-level hook with this module's procedure,
+            // removed before the thread ends.
+            let h = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(hook), None, 0) };
+            // SAFETY: no pointers.
+            let _ = tx.send(unsafe { GetCurrentThreadId() });
+            let mut m = MSG::default();
+            // SAFETY: this thread's message loop, which runs the hook.
+            while unsafe { GetMessageW(&mut m, None, 0, 0) }.as_bool() {
+                // SAFETY: a message this loop received.
+                unsafe { DispatchMessageW(&m) };
+            }
+            if let Ok(h) = h {
+                // SAFETY: the hook set above.
+                let _ = unsafe { UnhookWindowsHookEx(h) };
+            }
+        });
+        let thread = rx.recv().unwrap();
+        Trace { lines, thread }
+    }
+
+    impl Drop for Trace {
+        fn drop(&mut self) {
+            // SAFETY: no pointers.
+            let _ = unsafe { PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        }
+    }
+}
+
+/// The input state of the thread of the window under screen position
+/// `(x, y)`: which window has the capture, the focus and the activation
+/// (shared by every thread whose windows are parented together).
+fn input_state(x: i32, y: i32) -> String {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GUITHREADINFO, GetGUIThreadInfo, GetWindowThreadProcessId, WindowFromPoint,
+    };
+    // SAFETY: no pointers.
+    let under = unsafe { WindowFromPoint(POINT { x, y }) };
+    // SAFETY: a window handle; no out pointer.
+    let thread = unsafe { GetWindowThreadProcessId(under, None) };
+    let mut i = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: a valid, sized out pointer.
+    match unsafe { GetGUIThreadInfo(thread, &mut i) } {
+        Ok(()) => format!(
+            "under={:#x} capture={:#x} focus={:#x} active={:#x} flags={:#x}",
+            under.0 as isize,
+            i.hwndCapture.0 as isize,
+            i.hwndFocus.0 as isize,
+            i.hwndActive.0 as isize,
+            i.flags.0
+        ),
+        Err(e) => format!("under={:#x} GetGUIThreadInfo: {e}", under.0 as isize),
+    }
+}
+
+/// The window under screen position `(x, y)`.
+fn window_at(x: i32, y: i32) -> isize {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::WindowFromPoint;
+    // SAFETY: no pointers.
+    unsafe { WindowFromPoint(POINT { x, y }) }.0 as isize
+}
+
+/// Puts the task window above all other windows (or back among them),
+/// without activating it.
+fn set_topmost(task: win::Hwnd, on: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+    };
+    // SAFETY: a window of this process; no pointers.
+    let _ = unsafe {
+        SetWindowPos(
+            task.raw(),
+            Some(if on { HWND_TOPMOST } else { HWND_NOTOPMOST }),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+    };
+}
+
+/// The screen rectangle of the task window's WebView host window
+/// (`Andruna.WebView`), once the compositor adopted it.
+fn webview_rect(task: win::Hwnd) -> Option<(i32, i32, i32, i32)> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowRect};
+    // SAFETY: a lookup among the task window's children.
+    let h = unsafe {
+        FindWindowExW(
+            Some(task.raw()),
+            None,
+            windows::core::w!("Andruna.WebView"),
+            None,
+        )
+    }
+    .ok()?;
+    let mut r = RECT::default();
+    // SAFETY: a valid out pointer.
+    unsafe { GetWindowRect(h, &mut r) }.ok()?;
+    Some((r.left, r.top, r.right, r.bottom))
+}
+
+/// Issue #2: a site's HTML overlay with a small close button in an app's
+/// WebView must close with a real mouse click. The page reports each event
+/// a click brings, then the click. The click is made only when the task
+/// window is above the other windows under the button; otherwise the test
+/// is skipped (the click never lands in another program). With
+/// ANDRUNA_DEBUG_POINTER set, the compositor traces the task window's input
+/// messages to standard error and the WebView host logs focus moves; a
+/// low-level mouse hook shows which window was under each press and
+/// release.
+#[test]
+fn an_html_button_in_a_webview_takes_a_real_mouse_click() {
+    use andruna_compositor::sys::inject;
+    let Some(env) = setup("webview-click") else {
+        return;
+    };
+    let apk =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\webview-activity\webview.apk");
+    env.store.install(&[apk]).expect("install");
+    let supervisor = env.supervisor.clone();
+    supervisor
+        .start_activity(PACKAGE, "org.andruna.webview.ClickActivity")
+        .expect("start");
+    let window = supervisor
+        .windows()
+        .window_of(PACKAGE)
+        .expect("a task window");
+    supervisor
+        .wait_resumed(PACKAGE, Duration::from_secs(180))
+        .expect("the activity resumed");
+    let mut r = Reports {
+        log: env.log.clone(),
+        seen: 0,
+    };
+    let pos = r.wait("button ", Duration::from_secs(120));
+    let v: Vec<i32> = pos.split(' ').filter_map(|s| s.parse().ok()).collect();
+    let (bx, by) = (v[0], v[1]);
+    let task = win::Hwnd(supervisor.windows().native_window(window).expect("hwnd"));
+    let end = Instant::now() + Duration::from_secs(10);
+    let rect = loop {
+        if let Some(rect) = webview_rect(task) {
+            break rect;
+        }
+        assert!(Instant::now() < end, "no adopted WebView window");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let (x, y) = (rect.0 + bx, rect.1 + by);
+    // The task window goes above the other windows (topmost, not
+    // activated: taking the foreground may be refused), and the click is
+    // made only when the window under the button is the task window or one
+    // of its children, so it never lands in another program's window.
+    let _ = supervisor.windows().focus_package(PACKAGE);
+    set_topmost(task, true);
+    std::thread::sleep(Duration::from_millis(500));
+    let under = window_at(x, y);
+    if under != task.0 && !win::is_descendant(task, under) {
+        set_topmost(task, false);
+        eprintln!(
+            "skipped: another window ({under:#x}) is above the WebView at {x},{y}; a real click needs an unlocked desktop"
+        );
+        supervisor.shutdown();
+        return;
+    }
+    let img = supervisor.windows().screenshot(window).expect("screenshot");
+    write_png(&env.root.join("click-before.png"), &img);
+    eprintln!("click: the button at {bx},{by} in the WebView {rect:?}, screen {x},{y}");
+    let trace = mouse_trace::start();
+    // As a hand does: the pointer rests over the button, then clicks.
+    inject::mouse_move(x, y).expect("move");
+    std::thread::sleep(Duration::from_millis(300));
+    eprintln!("click: input state before: {}", input_state(x, y));
+    inject::mouse_click(x, y).expect("SendInput");
+    std::thread::sleep(Duration::from_millis(100));
+    eprintln!("click: input state after: {}", input_state(x, y));
+    let end = Instant::now() + Duration::from_secs(5);
+    while !r.any("event click") && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let mouse = trace.lines.lock().unwrap().clone();
+    drop(trace);
+    set_topmost(task, false);
+    let img = supervisor.windows().screenshot(window).expect("screenshot");
+    write_png(&env.root.join("click-after.png"), &img);
+    let page: Vec<String> = r
+        .all()
+        .into_iter()
+        .filter(|l| {
+            l.starts_with("event ") || l.starts_with("window-focus") || l.starts_with("title ")
+        })
+        .collect();
+    eprintln!("click: the mouse: {mouse:#?}");
+    eprintln!("click: the page: {page:#?}");
+    let clicked = r.any("event click");
+    supervisor.shutdown();
+    assert!(
+        clicked,
+        "the button got no click; the mouse: {mouse:?}; the page: {page:?}; log: {}",
+        env.log.display()
+    );
+}
