@@ -12,6 +12,11 @@
 //! it prints the document's title (`title <json>`), keeps the window
 //! for `linger` milliseconds (default 0) and exits with 0, or with 1 when
 //! the view could not be created.
+//!
+//! With `click` (adopted as with `adopt`), the page is a click test: the
+//! probe prints every event and exits with 0 half a second after the page
+//! reports a click or a release (`event click`, `event pointerup` in its
+//! console), or with 4 after 60 s.
 
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -46,7 +51,8 @@ fn main() {
     let linger = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(0u64);
     configure(Config {
         user_data: args[1].clone().into(),
-        adopter: (args[2] == "adopt").then(|| Box::new(adopt) as andruna_webview::Adopter),
+        adopter: (args[2] == "adopt" || args[2] == "click")
+            .then(|| Box::new(adopt) as andruna_webview::Adopter),
     });
     let host = Host::get();
     host.send(
@@ -77,8 +83,13 @@ fn main() {
         },
         Vec::new(),
     );
+    let click = args[2] == "click";
+    let mut done: Option<Instant> = None;
     let end = Instant::now() + Duration::from_secs(60);
     while Instant::now() < end {
+        if done.is_some_and(|d| Instant::now() > d) {
+            std::process::exit(0);
+        }
         let Some(e) = host.next_event(Duration::from_millis(100)) else {
             continue;
         };
@@ -86,6 +97,14 @@ fn main() {
         let _ = std::io::stdout().flush();
         match e["ev"].as_str() {
             Some("created") if e["ok"] != true => std::process::exit(1),
+            Some("console")
+                if click
+                    && done.is_none()
+                    && (e["message"] == "event click" || e["message"] == "event pointerup") =>
+            {
+                done = Some(Instant::now() + Duration::from_millis(500));
+            }
+            _ if click => {}
             Some("pageFinished") => {
                 host.send(
                     Command::Eval {
@@ -105,5 +124,5 @@ fn main() {
             _ => {}
         }
     }
-    std::process::exit(3);
+    std::process::exit(if click { 4 } else { 3 });
 }

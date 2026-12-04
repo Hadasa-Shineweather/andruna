@@ -300,3 +300,163 @@ fn without_internet_a_contained_page_cannot_reach_the_network() {
     let _ = p.wait(Duration::from_secs(30));
     p.kill();
 }
+
+/// The WebView test app's click page (an overlay with a small close
+/// button) as a data URL, with its `Android` interface as console reports.
+fn click_page() -> String {
+    let html = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(r"..\..\tests\webview-activity\src\assets\click.html"),
+    )
+    .unwrap();
+    let shim = "<script>window.Android = { event: function (t) { console.log('event ' + t); }, \
+                button: function (x, y) { console.log('button ' + x + ' ' + y); } };</script>";
+    let page = html.replacen("<head>", &format!("<head>{shim}"), 1);
+    let mut url = String::from("data:text/html;charset=utf-8,");
+    for b in page.bytes() {
+        if b.is_ascii_alphanumeric() {
+            url.push(b as char);
+        } else {
+            url.push_str(&format!("%{b:02X}"));
+        }
+    }
+    url
+}
+
+/// The console message of a probe line (`{"ev":"console",...}`).
+fn console_message(line: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    (v["ev"] == "console").then(|| v["message"].as_str().unwrap_or("").to_string())
+}
+
+/// Takes the page's events (`event ...`) the probe printed so far.
+fn take_events(rx: &mpsc::Receiver<String>, events: &mut Vec<String>) {
+    while let Ok(l) = rx.try_recv() {
+        fail_on_process_failure(&l);
+        if let Some(m) = console_message(&l).filter(|m| m.starts_with("event ")) {
+            events.push(m);
+        }
+    }
+}
+
+/// Issue #2, the integrity question: the click page in a view whose host
+/// runs in a package's AppContainer (low integrity, as andruna-app runs),
+/// adopted into a window of this medium-integrity process. A click posted
+/// to the browser's window must bring the press to the page. With
+/// ANDRUNA_TEST_MANUAL_CLICK=1, the person at the PC then clicks the button
+/// (no input from the test) and the result line says whether the press and
+/// the click reached the page.
+#[test]
+fn a_click_reaches_a_contained_view_adopted_into_another_process_window() {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    let pkg = Pkg::install("click");
+    let parent = parent_window();
+    let (p, rx) = start(&pkg, &[Capability::Runtime], "click", &click_page(), 0);
+    let child: isize = pump_until(|| {
+        let l = rx.try_recv().ok()?;
+        fail_on_process_failure(&l);
+        l.strip_prefix("hwnd ").map(|h| h.parse().unwrap())
+    })
+    .expect("the probe offers its window");
+    andruna_compositor::sys::win::adopt_child(Hwnd(parent.0 as isize), child, p.pid).unwrap();
+    let button = |rx: &mpsc::Receiver<String>| -> (i32, i32) {
+        pump_until(|| {
+            let l = rx.try_recv().ok()?;
+            fail_on_process_failure(&l);
+            let m = console_message(&l)?;
+            let v: Vec<i32> = m
+                .strip_prefix("button ")?
+                .split(' ')
+                .filter_map(|s| s.parse().ok())
+                .collect();
+            Some((v[0], v[1]))
+        })
+        .expect("the page reports its button")
+    };
+    let (bx, by) = button(&rx);
+    let host = HWND(child as *mut _);
+    let mut r = RECT::default();
+    // SAFETY: a query of the probe's window.
+    unsafe {
+        let _ = GetWindowRect(host, &mut r);
+    }
+    let (x, y) = (r.left + bx, r.top + by);
+
+    // A click posted to the browser's window at the button: no real input.
+    let mut target = host;
+    loop {
+        let mut pt = POINT { x, y };
+        // SAFETY: a window handle and a valid point.
+        let c = unsafe {
+            let _ = ScreenToClient(target, &mut pt);
+            ChildWindowFromPointEx(target, pt, CWP_SKIPINVISIBLE)
+        };
+        if c.0.is_null() || c == target {
+            break;
+        }
+        target = c;
+    }
+    let mut pt = POINT { x, y };
+    // SAFETY: posting to a window; a valid point.
+    unsafe {
+        let _ = ScreenToClient(target, &mut pt);
+        let lp = LPARAM(((pt.y as isize & 0xFFFF) << 16) | (pt.x as isize & 0xFFFF));
+        let _ = PostMessageW(Some(target), WM_LBUTTONDOWN, WPARAM(1), lp);
+        std::thread::sleep(Duration::from_millis(80));
+        let _ = PostMessageW(Some(target), WM_LBUTTONUP, WPARAM(0), lp);
+    }
+    let mut events = Vec::new();
+    let settle = Instant::now() + Duration::from_secs(3);
+    pump_until(|| {
+        take_events(&rx, &mut events);
+        (Instant::now() > settle).then_some(())
+    });
+    eprintln!("contained: posted click: {events:?}");
+    assert!(
+        events.iter().any(|e| e == "event pointerdown"),
+        "a posted press did not reach the contained page: {events:?}"
+    );
+
+    if std::env::var("ANDRUNA_TEST_MANUAL_CLICK").as_deref() == Ok("1") {
+        // The page reloads after a click; the overlay is back then.
+        if events.iter().any(|e| e == "event click") {
+            let _ = button(&rx);
+        }
+        events.clear();
+        // SAFETY: this test's window; a refused request is harmless.
+        unsafe {
+            let _ = SetForegroundWindow(parent);
+        }
+        eprintln!("manual: click now adopted-appcontainer");
+        let end = Instant::now() + Duration::from_secs(30);
+        let mut grace: Option<Instant> = None;
+        pump_until(|| {
+            take_events(&rx, &mut events);
+            if grace.is_none()
+                && events
+                    .iter()
+                    .any(|e| e == "event click" || e == "event pointerup")
+            {
+                grace = Some(Instant::now() + Duration::from_millis(500));
+            }
+            (Instant::now() > end || grace.is_some_and(|g| Instant::now() > g)).then_some(())
+        });
+        let yes = |b: bool| if b { "yes" } else { "no" };
+        let down = events
+            .iter()
+            .any(|e| e == "event pointerdown" || e == "event mousedown");
+        let click = events.iter().any(|e| e == "event click");
+        eprintln!(
+            "manual-result adopted-appcontainer: down={} click={}",
+            yes(down),
+            yes(click)
+        );
+        eprintln!("manual adopted-appcontainer: {events:?}");
+    }
+    p.kill();
+    // SAFETY: this test's window.
+    unsafe {
+        let _ = DestroyWindow(parent);
+    }
+}

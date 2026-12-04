@@ -1,7 +1,11 @@
-﻿# One mouse click on an HTML overlay's close button in three hosts, back to
-# back (issue #2): a WebView2 view in a plain top-level window, the same
-# view adopted into a plain Win32 window, and an app's WebView in a task
-# window.
+﻿# One mouse click on an HTML overlay's close button in four hosts, back to
+# back (issue #2):
+#   plain                 a WebView2 view in a plain top-level window;
+#   adopted               the same view adopted into a plain Win32 window;
+#   adopted-appcontainer  the same adopted, with its host in a package's
+#                         AppContainer (low integrity, as andruna-app runs)
+#                         and its parent in the test process (-Manual only);
+#   task                  an app's WebView in a task window.
 #
 # Default: the tests make one real click each (SendInput), only when the
 # variant's top-level window took the foreground and is the window under
@@ -14,7 +18,8 @@
 # and the click reached the page.
 #
 # usage (from the repository root; build first so the run is short):
-#   cargo test -p andruna-webview --test click_control --no-run
+#   cargo build -p andruna-app
+#   cargo test -p andruna-webview --no-run
 #   cargo test -p andruna-sysd --test webview_activity --no-run
 #   powershell -ExecutionPolicy Bypass -File tests\webview-activity\real-click.ps1 [-Manual]
 
@@ -34,7 +39,12 @@ New-Item -ItemType Directory -Force $out | Out-Null
 
 # The prompt shown to the person at the PC when a window waits for a click.
 $prompt = "לחץ על כפתור ה-X בחלון שנפתח (עד 30 שניות)"
-$names = @{ "plain" = "חלון ביקורת רגיל"; "adopted" = "חלון ביקורת מאומץ"; "task" = "חלון האפליקציה" }
+$names = @{
+    "plain" = "חלון ביקורת רגיל";
+    "adopted" = "חלון ביקורת מאומץ";
+    "adopted-appcontainer" = "חלון ביקורת מאומץ, המארח ב-AppContainer";
+    "task" = "חלון האפליקציה"
+}
 
 # Runs a test, streaming its output to a log; shows the prompt when a
 # variant waits for the click.
@@ -42,7 +52,7 @@ function Invoke-ClickTest([string]$log, [string[]]$cargoArgs) {
     & cargo @cargoArgs 2>&1 | ForEach-Object {
         $line = "$_"
         Add-Content -Path $log -Value $line -Encoding utf8
-        if ($line -match "^manual: click now (\w+)") {
+        if ($line -match "^manual: click now (\S+)") {
             Write-Host ""
             Write-Host ("== " + $names[$Matches[1]] + ": " + $prompt) -ForegroundColor Yellow
         }
@@ -50,17 +60,26 @@ function Invoke-ClickTest([string]$log, [string[]]$cargoArgs) {
     return $LASTEXITCODE
 }
 
-Remove-Item "$out\control.log", "$out\task.log" -ErrorAction SilentlyContinue
-$control = Invoke-ClickTest "$out\control.log" @("test", "-p", "andruna-webview", "--test", "click_control", "--", "--nocapture")
-$task = Invoke-ClickTest "$out\task.log" @("test", "-p", "andruna-sysd", "--test", "webview_activity", "an_html_button", "--", "--nocapture")
+$control = "$out\control.log"
+$contained = "$out\contained.log"
+$task = "$out\task.log"
+Remove-Item $control, $contained, $task -ErrorAction SilentlyContinue
+$c1 = Invoke-ClickTest $control @("test", "-p", "andruna-webview", "--test", "click_control", "--", "--nocapture")
+$c2 = 0
+if ($Manual) {
+    $c2 = Invoke-ClickTest $contained @("test", "-p", "andruna-webview", "--test", "appcontainer", "a_click_reaches", "--", "--nocapture")
+}
+$c3 = Invoke-ClickTest $task @("test", "-p", "andruna-sysd", "--test", "webview_activity", "an_html_button", "--", "--nocapture")
 
 Remove-Item Env:ANDRUNA_TEST_REAL_INPUT -ErrorAction SilentlyContinue
 Remove-Item Env:ANDRUNA_TEST_MANUAL_CLICK -ErrorAction SilentlyContinue
 Write-Host ""
+$logs = @($control, $task)
+if ($Manual) { $logs = @($control, $contained, $task) }
 if ($Manual) {
-    Select-String "$out\control.log", "$out\task.log" -Pattern "^manual(-result)? " | ForEach-Object { $_.Line }
+    Select-String $logs -Pattern "^manual(-result)? " | ForEach-Object { $_.Line }
 } else {
-    Select-String "$out\control.log" -Pattern "^control |panicked" | ForEach-Object { $_.Line }
-    Select-String "$out\task.log" -Pattern "click:|skipped|panicked" | ForEach-Object { $_.Line }
+    Select-String $control -Pattern "^control |panicked" | ForEach-Object { $_.Line }
+    Select-String $task -Pattern "click:|skipped|panicked" | ForEach-Object { $_.Line }
 }
-"control: exit $control; task window: exit $task; logs in $out"
+"exit codes: control $c1, contained $c2, task window $c3; logs in $out"
