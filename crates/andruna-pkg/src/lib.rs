@@ -20,6 +20,7 @@
 //! - [`icon`]: the launcher icon rendered to `.ico` and `.png`.
 //! - [`theme`]: the starting window's colors from the app's theme
 //!   (`starting-window.txt`, ADR 0165).
+//! - [`progress`]: an install's progress reports and its cancel.
 //! - [`tree`]: file moves between directories (the install swap).
 //! - `sys`: Windows API wrappers; all `unsafe` code of the crate.
 
@@ -35,6 +36,7 @@ pub mod hooks;
 pub mod icon;
 pub mod manifest;
 pub mod permissions;
+pub mod progress;
 pub mod proto;
 pub mod sig;
 pub mod store;

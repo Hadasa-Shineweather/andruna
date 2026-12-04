@@ -10,6 +10,7 @@ use andruna_ipc::{
 use andruna_pkg::Code;
 use andruna_pkg::compile::Outcome;
 use andruna_pkg::desktop::app_user_model_id;
+use andruna_pkg::progress::{InstallObserver, NoObserver};
 use andruna_pkg::store::Store;
 
 use crate::server::Context;
@@ -35,6 +36,7 @@ pub fn error_code(c: Code) -> ErrorCode {
         Code::Downgrade => ErrorCode::Downgrade,
         Code::NotInstalled => ErrorCode::NotInstalled,
         Code::Io | Code::Database | Code::CompileFailed | Code::Desktop => ErrorCode::InstallFailed,
+        Code::Cancelled => ErrorCode::Cancelled,
     }
 }
 
@@ -44,7 +46,7 @@ fn refuse(e: andruna_pkg::Error) -> Response {
 
 /// Paths from a client must be absolute: sysd's working directory is not
 /// the client's.
-fn paths(raw: &[String]) -> Result<Vec<PathBuf>, Box<Response>> {
+pub fn paths(raw: &[String]) -> Result<Vec<PathBuf>, Box<Response>> {
     if raw.is_empty() {
         return Err(Box::new(Response::error(
             ErrorCode::InvalidSplits,
@@ -151,9 +153,20 @@ pub fn install(ctx: &Context, raw: &[String]) -> Response {
         Ok(p) => p,
         Err(r) => return *r,
     };
-    info!("install_started", apks = paths.len());
     let running = |p: &str| ctx.supervisor.host_pid(p).is_some();
-    match ctx.store.install_unless_running(&paths, &running) {
+    install_observed(&ctx.store, &paths, &running, &NoObserver)
+}
+
+/// Installs `paths`, reporting to `observer` (which may cancel), and
+/// gives the answer of `InstallPackage`.
+pub fn install_observed(
+    store: &Store,
+    paths: &[PathBuf],
+    running: &dyn Fn(&str) -> bool,
+    observer: &dyn InstallObserver,
+) -> Response {
+    info!("install_started", apks = paths.len());
+    match store.install_observed(paths, running, observer) {
         Ok(r) => {
             for w in &r.warnings {
                 warn!("install_warning", package = r.record.package, detail = w);

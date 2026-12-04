@@ -67,6 +67,9 @@ stays open.
 | FinishPicker | 0x0024 | `u64` id, `strs` paths | DialogFinished (0x8022) |
 | InjectTouch | 0x0030 | `str` package, `u8` action (0 down, 1 move, 2 up), `i32` x, `i32` y (the app's window pixels); test instances only | Injected (0x8030) |
 | DumpViews | 0x0031 | `str` package; test instances only | Views (0x8031): `bytes` the view hierarchy (ViewDebug DUMP, UTF-8) |
+| BeginInstall | 0x0060 | `strs` APK paths | InstallBegun (0x8060): `u64` install handle. The install of InstallPackage, run in the background |
+| WaitInstall | 0x0061 | `u64` install, `u32` after (sequence number, 0 for none), `u32` timeout ms | InstallProgress (0x8061): `u32` seq, `u8` stage (0 waiting, 1 copying, 2 verifying, 3 native libraries, 4 compiling, 5 registering, 6 finished), `u64` done, `u64` total (0: no fraction), `bool` cancellable; when it has ended, Installed (0x8007) or the error InstallPackage gives (23 Cancelled after a cancel) |
+| CancelInstall | 0x0062 | `u64` install | InstallCancelNoted (0x8062): `bool` cancelling (false: it registers the package or has ended) |
 | (any) | | | Error (0x80FF): `u16` code, `str` message |
 
 `strs` is a `u32` count followed by that many strings. A locale is a tag
@@ -91,7 +94,8 @@ Error codes: 1 UnsupportedVersion, 2 Malformed, 3 UnknownRequest,
 8 HostStartFailed, 9 Busy, 10 Internal, 11 InvalidPackage,
 12 InvalidSignature, 13 SignerMismatch, 14 IncompatibleAbi, 15 SdkTooNew,
 16 Downgrade, 17 InvalidSplits, 18 InstallFailed, 19 EncryptedBundle,
-20 MixedPackages, 21 MixedSigners, 22 MissingBase, 32 NotPermitted,
+20 MixedPackages, 21 MixedSigners, 22 MissingBase, 23 Cancelled,
+24 UnknownInstall, 32 NotPermitted,
 48 NoDialogHost, 49 UnknownDialog, 50 InvalidChoice, 51 DialogTimedOut.
 Clients treat unknown codes as failures.
 
@@ -99,6 +103,18 @@ The package manager messages (0x0006 to 0x000B) have their golden payloads
 in `tests/golden/v1-pkg.txt`. Install and inspect run synchronously on the
 connection's thread and can take seconds (dex2oat); clients use a generous
 timeout.
+
+BeginInstall runs the same install on a thread of its own and answers at
+once; WaitInstall is a long poll for its next progress report (the stage,
+and `done` of `total` in the stage's unit, bytes; `total` 0 where the stage
+cannot tell: one APK's signature check, dex2oat, the registration). Only
+the process that began an install may follow or cancel it; others get
+UnknownInstall, as does a handle whose result was already given. A cancel
+stops the install at its next check (between file chunks, or by ending
+dex2oat) and rolls it back as a failed install: nothing of it stays. From
+the registering stage on, a cancel is refused. A running install keeps
+sysd from exiting on idle. An older sysd answers BeginInstall with
+UnknownRequest; clients then use InstallPackage.
 
 ### Number ranges
 
@@ -111,6 +127,10 @@ To keep parallel work from colliding:
 | 0x0001..=0x000F | sysd basics and the package manager (install, uninstall, package details) |
 | 0x0010..=0x001F | events, crash reports, diagnostics (manager and launcher) |
 | 0x0020..=0x002F | system dialogs shown by the manager |
+| 0x0030..=0x003F | test automation of a test instance |
+| 0x0040..=0x004F | location settings |
+| 0x0050..=0x005F | the launcher's starting window |
+| 0x0060..=0x006F | installs with progress and cancel |
 
 Responses use the same number with the high bit set. Error codes 11..=31
 belong to the package manager, 32..=47 to the 0x0010 range, 48..=63 to

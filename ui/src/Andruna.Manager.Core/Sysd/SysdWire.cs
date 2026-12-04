@@ -61,6 +61,11 @@ public static class SysdWire
         public const ushort GetLocationSettings = 0x0040;
         public const ushort SetManualLocation = 0x0041;
 
+        // 0x0060..=0x006F: installs with progress and cancel (proto/install.rs).
+        public const ushort BeginInstall = 0x0060;
+        public const ushort WaitInstall = 0x0061;
+        public const ushort CancelInstall = 0x0062;
+
         public const ushort Pong = 0x8001;
         public const ushort StatusReply = 0x8002;
         public const ushort Started = 0x8003;
@@ -81,6 +86,9 @@ public static class SysdWire
         public const ushort PickResult = 0x8024;
         public const ushort LocationSettings = 0x8040;
         public const ushort ManualLocationSet = 0x8041;
+        public const ushort InstallBegun = 0x8060;
+        public const ushort InstallProgress = 0x8061;
+        public const ushort InstallCancelNoted = 0x8062;
         public const ushort Error = 0x80FF;
     }
 
@@ -117,8 +125,16 @@ public static class SysdWire
                 w.Strs(request.Paths ?? []);
                 w.Str(request.Locale ?? string.Empty);
                 break;
-            case Kind.InstallPackage:
+            case Kind.InstallPackage or Kind.BeginInstall:
                 w.Strs(request.Paths ?? []);
+                break;
+            case Kind.WaitInstall:
+                w.U64(request.InstallId);
+                w.U32(request.Sequence);
+                w.U32(request.TimeoutMs);
+                break;
+            case Kind.CancelInstall:
+                w.U64(request.InstallId);
                 break;
             case Kind.UninstallPackage:
                 w.Str(request.Package ?? string.Empty);
@@ -238,6 +254,14 @@ public static class SysdWire
             Kind.PickResult => new SysdResponse.PickResult(r.PickOutcome()),
             Kind.LocationSettings => new SysdResponse.Location(new LocationSettings((WindowsLocation)r.U8(), r.Bool(), r.Manual(), r.Manual())),
             Kind.ManualLocationSet => new SysdResponse.ManualLocationSet(),
+            Kind.InstallBegun => new SysdResponse.InstallBegun(r.U64()),
+            Kind.InstallProgress => new SysdResponse.Progress(new InstallProgress(
+                Sequence: r.U32(),
+                Stage: (InstallProgressStage)r.U8(),
+                Done: r.U64(),
+                Total: r.U64(),
+                Cancellable: r.Bool())),
+            Kind.InstallCancelNoted => new SysdResponse.InstallCancelNoted(r.Bool()),
             Kind.Error => new SysdResponse.Error(SysdErrorCodes.FromWire(r.U16()), r.Str()),
             _ => throw new SysdProtocolException($"unknown message kind 0x{kind:x4}"),
         };
@@ -672,6 +696,12 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
 
     public uint TimeoutMs { get; init; }
 
+    /// <summary>WaitInstall and CancelInstall: the install's handle.</summary>
+    public ulong InstallId { get; init; }
+
+    /// <summary>WaitInstall: the sequence number of the last progress seen (0 for none).</summary>
+    public uint Sequence { get; init; }
+
     public IReadOnlyList<MissingFunction>? Entries { get; init; }
 
     public ulong DialogId { get; init; }
@@ -700,6 +730,13 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
         new(SysdWire.Kind.InspectPackage) { Paths = paths, Locale = locale };
 
     public static SysdRequest InstallPackage(IReadOnlyList<string> paths) => new(SysdWire.Kind.InstallPackage) { Paths = paths };
+
+    public static SysdRequest BeginInstall(IReadOnlyList<string> paths) => new(SysdWire.Kind.BeginInstall) { Paths = paths };
+
+    public static SysdRequest WaitInstall(ulong install, uint after, uint timeoutMs) =>
+        new(SysdWire.Kind.WaitInstall) { InstallId = install, Sequence = after, TimeoutMs = timeoutMs };
+
+    public static SysdRequest CancelInstall(ulong install) => new(SysdWire.Kind.CancelInstall) { InstallId = install };
 
     public static SysdRequest UninstallPackage(string package, bool keepData) =>
         new(SysdWire.Kind.UninstallPackage, package) { KeepData = keepData };
@@ -797,6 +834,15 @@ public abstract record SysdResponse
 
     /// <summary>SetManualLocation's answer (0x8041).</summary>
     public sealed record ManualLocationSet : SysdResponse;
+
+    /// <summary>BeginInstall's answer (0x8060): the install's handle.</summary>
+    public sealed record InstallBegun(ulong Install) : SysdResponse;
+
+    /// <summary>WaitInstall's answer while the install runs (0x8061).</summary>
+    public sealed record Progress(InstallProgress Value) : SysdResponse;
+
+    /// <summary>CancelInstall's answer (0x8062): false when the install can no longer be stopped.</summary>
+    public sealed record InstallCancelNoted(bool Cancelling) : SysdResponse;
 
     public sealed record Error(SysdErrorCode Code, string Message) : SysdResponse;
 }

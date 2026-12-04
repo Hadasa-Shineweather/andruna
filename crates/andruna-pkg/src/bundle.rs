@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Code, Error, Result};
 use crate::manifest::is_valid_package_name;
+use crate::progress::{InstallObserver, NoObserver, Step, Tracker, copy_file};
 use crate::proto::{Fields, Value};
 use crate::sys::MappedFile;
 use crate::zip::{self, Archive, Entry};
@@ -853,9 +854,28 @@ pub fn stage(
     device: &DeviceSpec,
     obb_dir: Option<&Path>,
 ) -> Result<Staged> {
+    stage_observed(paths, dir, device, obb_dir, &NoObserver)
+}
+
+/// [`stage`] reporting [`Step::Copying`] in bytes of the given files to
+/// `observer`, and stopping when it cancels.
+pub(crate) fn stage_observed(
+    paths: &[PathBuf],
+    dir: &Path,
+    device: &DeviceSpec,
+    obb_dir: Option<&Path>,
+    observer: &dyn InstallObserver,
+) -> Result<Staged> {
+    let total: u64 = paths
+        .iter()
+        .map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+        .sum();
+    let mut t = Tracker::start(observer, Step::Copying, total)?;
     std::fs::create_dir_all(dir).map_err(io_err(dir))?;
     let mut out = Staged::default();
+    let mut before = 0u64;
     for p in paths {
+        let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
         let file = p
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -874,11 +894,20 @@ pub fn stage(
         };
         if z.find("AndroidManifest.xml").is_some() {
             let dst = dir.join(format!("in-{}.apk", out.apks.len()));
-            std::fs::copy(p, &dst).map_err(io_err(p))?;
+            copy_file(p, &dst, &mut t)?;
             out.apks.push(dst);
-            continue;
+        } else {
+            stage_bundle(&z, &file, dir, device, obb_dir, &mut out, &mut t).map_err(|e| {
+                if e.code == Code::Cancelled {
+                    e
+                } else {
+                    e.context(&file)
+                }
+            })?;
         }
-        stage_bundle(&z, &file, dir, device, obb_dir, &mut out).map_err(|e| e.context(&file))?;
+        // The parts of a bundle not chosen are not read: the file is done.
+        before += size;
+        t.advance_to(before)?;
     }
     if out.apks.is_empty() {
         return Err(Error::new(Code::InvalidSplits, "no APK was given"));
@@ -893,6 +922,7 @@ fn stage_bundle(
     device: &DeviceSpec,
     obb_dir: Option<&Path>,
     out: &mut Staged,
+    t: &mut Tracker<'_>,
 ) -> Result<()> {
     let mut apks: Vec<&Entry> = Vec::new();
     let mut expansions: Vec<(&Entry, String, String)> = Vec::new();
@@ -953,6 +983,7 @@ fn stage_bundle(
         }
         let dst = dir.join(format!("in-{}.apk", out.apks.len()));
         extract(z, e, &dst)?;
+        t.advance(z.raw(e).len() as u64)?;
         let mut head = [0u8; 4];
         let ok = std::fs::File::open(&dst)
             .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head))
@@ -977,6 +1008,7 @@ fn stage_bundle(
             }
             let dst = obb_dir.join(format!("{}.obb", out.obbs.len()));
             extract(z, e, &dst)?;
+            t.advance(z.raw(e).len() as u64)?;
             out.obbs.push(StagedObb {
                 path: dst,
                 name,

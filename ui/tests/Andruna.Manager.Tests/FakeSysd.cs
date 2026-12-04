@@ -380,6 +380,22 @@ internal static class TestWire
             case SysdResponse.ManualLocationSet:
                 kind = SysdWire.Kind.ManualLocationSet;
                 break;
+            case SysdResponse.InstallBegun b:
+                kind = SysdWire.Kind.InstallBegun;
+                U64(b.Install);
+                break;
+            case SysdResponse.Progress { Value: var p }:
+                kind = SysdWire.Kind.InstallProgress;
+                U32(p.Sequence);
+                body.Add((byte)p.Stage);
+                U64(p.Done);
+                U64(p.Total);
+                body.Add(p.Cancellable ? (byte)1 : (byte)0);
+                break;
+            case SysdResponse.InstallCancelNoted c:
+                kind = SysdWire.Kind.InstallCancelNoted;
+                body.Add(c.Cancelling ? (byte)1 : (byte)0);
+                break;
             case SysdResponse.Error e:
                 kind = SysdWire.Kind.Error;
                 U16((ushort)e.Code);
@@ -536,7 +552,9 @@ internal static class TestWire
             SysdWire.Kind.StartPackage or SysdWire.Kind.FocusWindow or SysdWire.Kind.GetMissingFunctions => new SysdRequest(kind, Str()),
             SysdWire.Kind.StartActivity => new SysdRequest(kind, Str()) { Activity = Str() },
             SysdWire.Kind.InspectPackage => new SysdRequest(kind) { Paths = Strs(), Locale = Str() },
-            SysdWire.Kind.InstallPackage => new SysdRequest(kind) { Paths = Strs() },
+            SysdWire.Kind.InstallPackage or SysdWire.Kind.BeginInstall => new SysdRequest(kind) { Paths = Strs() },
+            SysdWire.Kind.WaitInstall => new SysdRequest(kind) { InstallId = U64(), Sequence = U32(), TimeoutMs = U32() },
+            SysdWire.Kind.CancelInstall => new SysdRequest(kind) { InstallId = U64() },
             SysdWire.Kind.UninstallPackage => new SysdRequest(kind, Str()) { KeepData = payload[at++] == 1 },
             SysdWire.Kind.ClearPackageData => new SysdRequest(kind, Str()) { CacheOnly = payload[at++] == 1 },
             SysdWire.Kind.ListPackageInfo => new SysdRequest(kind) { Locale = Str() },

@@ -56,7 +56,17 @@ andruna-launch starts it with `--background` after it started an app.
   from which version), the signing certificate's SHA-256 and the requested
   permissions (sensitive ones first, with plain descriptions; only the
   list scrolls, the header and the buttons stay in place), then installs
-  (InstallPackage) with progress and offers "Open". Refusals (bad
+  (BeginInstall, then WaitInstall until it ends) and offers "Open". While
+  it installs, the dialog names each step (waiting for another install,
+  copying, checking the signature, native libraries, preparing the app,
+  finishing) with the fraction sysd reports, and a bar without a fraction
+  where sysd reports none (one APK's signature check, dex2oat, the
+  registration); no fraction is made up. Cancel (or Escape) stops the
+  install in sysd, which removes what it wrote, and the dialog closes; once
+  sysd registers the package Cancel is gone. The dialog is the same for a
+  file opened from File Explorer, the Install APK button and drag and drop.
+  A sysd without BeginInstall installs with InstallPackage: no steps, no
+  Cancel. Refusals (bad
   signature, other signer, processor, Android version, downgrade) are
   explained. The manager parses nothing itself (04-security.md).
 - **App page** (M-2): header with icon, label, package, version; Open
