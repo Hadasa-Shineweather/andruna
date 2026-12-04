@@ -9,6 +9,7 @@ import android.app.LocaleManager;
 import android.app.UiModeManager;
 import android.app.role.RoleManager;
 import android.app.usage.UsageStatsManager;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -54,6 +55,7 @@ import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
+import android.view.View;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.CaptioningManager;
 
@@ -107,6 +109,36 @@ public class MainActivity extends Activity {
         new Thread(this::probes).start();
     }
 
+    /** A configuration change with a new locale reached the activity. */
+    volatile boolean mConfigChanged;
+
+    @Override
+    public void onConfigurationChanged(Configuration c) {
+        super.onConfigurationChanged(c);
+        if (hebrew(first(c))) {
+            mConfigChanged = true;
+        }
+    }
+
+    static String first(Configuration c) {
+        LocaleList l = c.getLocales();
+        return l.isEmpty() ? "-" : l.get(0).toLanguageTag();
+    }
+
+    /** The first locale of {@code c}'s configuration, as a language tag. */
+    static String firstLocale(Context c) {
+        return first(c.getResources().getConfiguration());
+    }
+
+    /** Hebrew, in its tag or its legacy one. */
+    static boolean hebrew(String tag) {
+        return tag.startsWith("he") || tag.startsWith("iw");
+    }
+
+    static boolean isHebrew(Context c) {
+        return hebrew(firstLocale(c));
+    }
+
     void probes() {
         // The system locales as the app sees them (ADR 0139), before the
         // locale probe below sets the app's own.
@@ -136,9 +168,32 @@ public class MainActivity extends Activity {
             LocaleManager m = (LocaleManager) o;
             String sys = m.getSystemLocales().toLanguageTags();
             String before = m.getApplicationLocales().toLanguageTags();
+            CountDownLatch announced = new CountDownLatch(1);
+            BroadcastReceiver r = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context c, Intent i) {
+                    announced.countDown();
+                }
+            };
+            registerReceiver(r, new IntentFilter(Intent.ACTION_LOCALE_CHANGED),
+                    Context.RECEIVER_NOT_EXPORTED);
             m.setApplicationLocales(LocaleList.forLanguageTags("he-IL"));
+            // The app runs with them: the process's and the activity's
+            // configuration (the activity handles locale, so it is not
+            // relaunched), and ACTION_LOCALE_CHANGED announces them.
+            long end = System.currentTimeMillis() + 10_000;
+            while (System.currentTimeMillis() < end && !(isHebrew(getApplicationContext())
+                    && isHebrew(this) && mConfigChanged)) {
+                Thread.sleep(20);
+            }
+            boolean got = announced.await(10, TimeUnit.SECONDS);
+            unregisterReceiver(r);
             return "system=" + (sys.isEmpty() ? "-" : "set") + " app_before=[" + before
-                    + "] app_after=[" + m.getApplicationLocales().toLanguageTags() + "]";
+                    + "] app_after=[" + m.getApplicationLocales().toLanguageTags()
+                    + "] process=" + firstLocale(getApplicationContext())
+                    + " activity=" + firstLocale(this) + " rtl=" + (getResources()
+                            .getConfiguration().getLayoutDirection() == View.LAYOUT_DIRECTION_RTL)
+                    + " changed=" + mConfigChanged + " broadcast=" + got;
         });
         probe(Context.PRINT_SERVICE, o -> "jobs=" + ((PrintManager) o).getPrintJobs().size());
         probe(Context.SENSOR_SERVICE, o -> {
