@@ -1,7 +1,8 @@
 //! sysd's end of the broker channel (`andruna_ipc::broker`, ADR 0073,
 //! ADR 0074, ADR 0091, ADR 0136): the calls the system server's
 //! `clipboard` service, Andruna's documents provider, the keystore
-//! service and the `location` service forward for apps.
+//! service, the `location` service and the sensor service (ADR 0167)
+//! forward for apps.
 //!
 //! [`Broker::serve`] runs one channel: each call is answered on a thread
 //! of its own (a file picker waits for the user while clipboard calls go
@@ -67,6 +68,8 @@ pub struct Broker {
     location_changes: Option<LocationWatch>,
     /// The Bluetooth service of the channel being served (ADR 0135).
     bluetooth: Mutex<Option<Arc<andruna_bluetooth::service::Service>>>,
+    /// The sensor service of the channel being served (ADR 0167).
+    sensors: Mutex<Option<Arc<andruna_sensors::service::Service>>>,
     /// A package's shared storage directory, for the media store's files.
     shared_storage: Option<SharedStorage>,
     /// Windows' handlers for intents no Android app handles (ADR 0160).
@@ -132,6 +135,7 @@ impl Broker {
             location: None,
             location_changes: None,
             bluetooth: Mutex::new(None),
+            sensors: Mutex::new(None),
             shared_storage: None,
             uri: None,
         }
@@ -196,6 +200,7 @@ impl Broker {
             | Call::PermissionRequest { caller, .. }
             | Call::Location { caller, .. }
             | Call::Bluetooth { caller, .. }
+            | Call::Sensor { caller, .. }
             | Call::UriHandoff { caller, .. } => caller,
         }
     }
@@ -204,7 +209,8 @@ impl Broker {
     pub fn call(&self, call: Call, peer: &Peer) -> Reply {
         // The system server asks for the radio for itself too (the
         // adapter's state, one scan for all apps): its caller is `android`.
-        let system = matches!(&call, Call::Bluetooth { caller, .. } if caller.package == "android");
+        let system = matches!(&call, Call::Bluetooth { caller, .. } | Call::Sensor { caller, .. }
+            if caller.package == "android");
         if !system && let Err(r) = package_ok(Self::caller(&call)) {
             return r;
         }
@@ -348,6 +354,21 @@ impl Broker {
                     None => Reply::error(ErrorCode::Unsupported, "no Bluetooth service"),
                 }
             }
+            Call::Sensor { caller: _, request } => {
+                let s = self
+                    .sensors
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                match s {
+                    // An event channel's app end goes to the system server,
+                    // which hands it to the app (as Android's BitTube).
+                    Some(s) => Reply::Sensor(s.handle(&request, &|p| {
+                        p.duplicate_into(peer.raw(), false).map(|h| h as u64)
+                    })),
+                    None => Reply::error(ErrorCode::Unsupported, "no sensor service"),
+                }
+            }
             Call::UriHandoff { caller, uri, open } => match &self.uri {
                 Some(u) => u.call(&caller, &uri, open),
                 None => Reply::error(ErrorCode::Unsupported, "no URI handoff in this sysd"),
@@ -381,6 +402,10 @@ impl Broker {
             s3.send(0, &Message::Notice(Notice::Bluetooth(event)));
         });
         *self.bluetooth.lock().unwrap_or_else(|e| e.into_inner()) = Some(bt);
+        // The PC's sensors for this system server; its connections end
+        // with the channel.
+        *self.sensors.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(andruna_sensors::service::Service::new());
         if let Some(watch) = &self.location_changes {
             let s4 = sender.clone();
             watch(Box::new(move |package: &str| {
@@ -440,6 +465,9 @@ impl Broker {
                 .take()
             {
                 bt.reset();
+            }
+            if let Some(s) = me.sensors.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                s.reset();
             }
             info!("broker_closed");
         })

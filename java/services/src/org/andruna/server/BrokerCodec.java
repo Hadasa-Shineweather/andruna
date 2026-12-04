@@ -61,6 +61,8 @@ public final class BrokerCodec {
     public static final int LOCATION = 0x0350;
     /** A Bluetooth request (andruna-bluetooth's wire format) for the caller (ADR 0135). */
     public static final int BLUETOOTH = 0x0340;
+    /** A sensor request (andruna-sensors' wire format) for the caller (ADR 0167). */
+    public static final int SENSOR = 0x0370;
     /**
      * An intent's URI for Windows' handler of its scheme (ADR 0160):
      * {@code uri}, and {@code flag} to open it (else only asked whether
@@ -82,6 +84,8 @@ public final class BrokerCodec {
     public static final int BLUETOOTH_REPLY = 0x038A;
     /** Windows' handler of a URI_HANDOFF's scheme: its name in {@link Message#name}. */
     public static final int URI_HANDLER = 0x038C;
+    /** The sensor response bytes. */
+    public static final int SENSOR_REPLY = 0x038D;
     public static final int ERROR = 0x03FF;
     public static final int CLIP_CHANGED = 0x03C0;
     /** A Bluetooth event (advertisement, connection, value, adapter state). */
@@ -388,8 +392,8 @@ public final class BrokerCodec {
             case DOC_PERSIST, URI_HANDOFF -> w.caller(m.caller).str(m.uri).bool(m.flag);
             case URI_HANDLER -> w.str(m.name);
             case KEYSTORE -> w.caller(m.caller).bytes(m.data);
-            case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT -> w.bytes(m.data);
-            case BLUETOOTH -> w.caller(m.caller).bytes(m.data);
+            case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT, SENSOR_REPLY -> w.bytes(m.data);
+            case BLUETOOTH, SENSOR -> w.caller(m.caller).bytes(m.data);
             case PERM_REQUEST -> w.caller(m.caller).strs(m.permissions);
             case LOCATION -> w.caller(m.caller).u8(m.locationMode).bool(m.satellite)
                     .u32(m.maxAgeMs).u32(m.timeoutMs);
@@ -638,8 +642,8 @@ public final class BrokerCodec {
                 m.caller = r.caller();
                 m.data = r.bytes();
             }
-            case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT -> m.data = r.bytes();
-            case BLUETOOTH -> {
+            case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT, SENSOR_REPLY -> m.data = r.bytes();
+            case BLUETOOTH, SENSOR -> {
                 m.caller = r.caller();
                 m.data = r.bytes();
             }

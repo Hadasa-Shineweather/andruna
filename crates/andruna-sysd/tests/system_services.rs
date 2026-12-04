@@ -344,6 +344,7 @@ fn with_inputd(r: &[String]) {
         "accessibility enabled=false touch=false services=0 listener=true",
         "layout_inflater ok=true",
         "print jobs=0",
+        // No broker channel in this test: the sensor service lists none.
         "sensor sensors=0 accelerometer=false",
         "vibrator has=false",
         "vibrator_manager ids=0 default=false",

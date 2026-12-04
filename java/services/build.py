@@ -182,7 +182,9 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.WebViewVersionTest", ["org/andruna/server/WebViewVersion.java"],
                None),
               ("org.andruna.server.BluetoothWireTest", ["org/andruna/server/BluetoothWire.java"],
-               ROOT / "crates" / "andruna-bluetooth" / "tests" / "golden" / "v1-bluetooth.txt")]
+               ROOT / "crates" / "andruna-bluetooth" / "tests" / "golden" / "v1-bluetooth.txt"),
+              ("org.andruna.server.SensorWireTest", ["org/andruna/server/SensorWire.java"],
+               ROOT / "crates" / "andruna-sensors" / "tests" / "golden" / "v1-sensors.txt")]
 
 
 def host_tests(out):

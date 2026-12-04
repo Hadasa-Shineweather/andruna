@@ -189,6 +189,9 @@ set(ANDRUNA_LOCAL_JNI
   "camera2_metadata.cpp"        register_andruna_camera2_metadata
   "image_reader.cpp"            register_andruna_image_reader
   "camera2_device.cpp"          register_andruna_camera2
+  # SystemSensorManager on the PC's sensors through the system server's
+  # sensorservice (ADR 0167).
+  "sensor_jni.cpp"              register_andruna_sensors
 )
 list(LENGTH ANDRUNA_LOCAL_JNI _n)
 math(EXPR _last "${_n} - 1")
@@ -199,6 +202,9 @@ foreach(i RANGE 0 ${_last} 2)
   list(APPEND _srcs "${_aj}/${_s}")
   string(APPEND _reg "        REG_JNI(${_r}),\n")
 endforeach()
+# The sensor service's client, shared with libandroid's ASensor functions
+# (aosp/guest/jni/andruna_sensors.h).
+list(APPEND _srcs "${_aj}/sensor_client.cpp")
 file(WRITE "${_inc}/andruna_reg_jni.inc.tmp" "${_reg}")
 configure_file("${_inc}/andruna_reg_jni.inc.tmp" "${_inc}/andruna_reg_jni.inc" COPYONLY)
 

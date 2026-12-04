@@ -33,6 +33,8 @@ andruna-media = { path = "../andruna-media" }
 # The PC's Bluetooth radio for the system server's Bluetooth services
 # (ADR 0135).
 andruna-bluetooth = { path = "../andruna-bluetooth" }
+# The PC's sensors for the system server's sensor service (ADR 0167).
+andruna-sensors = { path = "../andruna-sensors" }
 
 [dev-dependencies]
 andruna-pkg = { path = "../andruna-pkg", features = ["testkit"] }
