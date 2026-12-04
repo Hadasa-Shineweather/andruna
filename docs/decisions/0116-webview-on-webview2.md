@@ -2,6 +2,12 @@
 
 **Status:** proposed, 2026-12-02
 
+Amended by [ADR 0172](0172-app-owned-window.md) (2026-12-04): with `window_owner = "app"` the
+WebView host is created as a child of the app's own window, in the
+same process and AppContainer; `AdoptChild` and the cross-process
+`SetParent` go away and occluders are computed in process. This is
+what makes a real mouse press reach the page (spike S9 part A).
+
 ## Context
 `android.webkit.WebView` is backed by WebView2 (spec 03, ADR 0002: the
 Evergreen runtime is on every Windows 11). Three questions decide the

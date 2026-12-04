@@ -1,0 +1,1586 @@
+//! The window channel of an app-owned window (ADR 0172): sysd and one app
+//! process whose task window the app process owns.
+//!
+//! With `window_owner = "app"` the app process creates its own top-level
+//! window and runs the compositor for it; sysd stays the broker of what
+//! the app's container cannot reach (settings, saved placements, the
+//! location broker, the input services, the driver). This module is the
+//! contract between the two sides: [`ToApp`] messages from sysd, and
+//! [`FromApp`] messages from the app.
+//!
+//! Frames use the length prefix and header layout of [`crate::proto`]
+//! (`u32` length, `u16` version, `u16` kind, `u32` id), with their own
+//! version [`WINDOW_PROTOCOL_VERSION`] and kinds; the id is always 0.
+//! Bodies are little-endian integers, `u8` booleans (0 or 1), `f32` as its
+//! IEEE bits, strings as a `u16` byte length and UTF-8, lists as a `u16`
+//! count and items, and optional values as a `u8` tag (0 absent, 1
+//! present) followed by the value only when present, so every message
+//! has exactly one encoding. Trailing bytes are an error.
+//!
+//! The app is not trusted. sysd reads its messages with
+//! [`FromApp::decode_untrusted`], which decodes and then checks every
+//! field against [`FromApp::validate`] (ranges, lengths, enums), and keeps
+//! a [`Session`] per window that refuses messages out of order (anything
+//! before [`FromApp::Created`], a second `Created`, a reply to a request
+//! sysd did not make). Any refusal is a protocol violation: sysd logs it
+//! and ends the app's window channel.
+//!
+//! The exchange:
+//!
+//! 1. sysd: [`ToApp::Spec`], what the window shows and where it opens.
+//! 2. app: [`FromApp::Created`] with its window handle, then
+//!    [`FromApp::Configuration`] for the first layout and after each
+//!    change.
+//! 3. app: [`FromApp::FirstFrame`] when the app's first frame is on
+//!    screen, and [`FromApp::Shown`] when a window that replaces a
+//!    starting window was shown over it.
+//! 4. Any time: sysd sends [`ToApp::SetTitle`], [`ToApp::SetCaptionColor`],
+//!    [`ToApp::Settings`], [`ToApp::LocationUsed`], [`ToApp::Focus`],
+//!    [`ToApp::ImeCommitted`]; the app reports [`FromApp::Placement`],
+//!    [`FromApp::CloseRequested`], [`FromApp::LocationIndicator`], IME
+//!    events and keyboard layout changes.
+//! 5. Requests with an id that the app answers with the same id:
+//!    [`ToApp::Drive`] with [`FromApp::Driven`], [`ToApp::InputIdle`] with
+//!    [`FromApp::Idle`], [`ToApp::CaptureMinimized`] with
+//!    [`FromApp::Captured`].
+//! 6. sysd: [`ToApp::Close`]; app: [`FromApp::Destroyed`] when the window
+//!    is gone. The window also ends with the process.
+
+use std::fmt;
+use std::io::{self, Read, Write};
+
+use crate::proto::{DecodeError, HEADER_LEN, read_frame, write_frame};
+
+/// Version of the window channel protocol.
+pub const WINDOW_PROTOCOL_VERSION: u16 = 1;
+
+/// Largest icon (`.ico` file bytes) in [`Spec::icon`].
+pub const MAX_ICON_BYTES: usize = 512 * 1024;
+/// Largest text, in bytes, in an IME message from the app.
+pub const MAX_IME_TEXT: usize = 4096;
+/// Largest error text, in bytes, in [`FromApp::Driven`].
+pub const MAX_ERROR_TEXT: usize = 1024;
+/// Most touch contacts in one [`Step::Touch`].
+pub const MAX_CONTACTS: usize = 16;
+/// Largest coordinate, in absolute value, of a screen or client position
+/// from the app (physical pixels). Virtual screens span a few tens of
+/// thousands of pixels at most.
+pub const MAX_COORD: i32 = 1 << 20;
+/// Largest width or height, in pixels or dp, from the app.
+pub const MAX_EXTENT: i32 = 1 << 16;
+/// Largest DPI from the app (Windows' highest scale is 500% of 96).
+pub const MAX_DPI: u32 = 4 * 480;
+/// Longest location hold in [`LocationUse::Position`], in milliseconds.
+pub const MAX_HOLD_MS: u32 = 24 * 60 * 60 * 1000;
+
+mod kind {
+    pub const SPEC: u16 = 0x0201;
+    pub const SET_TITLE: u16 = 0x0202;
+    pub const SET_CAPTION_COLOR: u16 = 0x0203;
+    pub const SETTINGS: u16 = 0x0204;
+    pub const LOCATION_USED: u16 = 0x0205;
+    pub const FOCUS: u16 = 0x0206;
+    pub const DRIVE: u16 = 0x0207;
+    pub const INPUT_IDLE: u16 = 0x0208;
+    pub const CAPTURE_MINIMIZED: u16 = 0x0209;
+    pub const CLOSE: u16 = 0x020A;
+    pub const IME_COMMITTED: u16 = 0x020B;
+
+    pub const CREATED: u16 = 0x0281;
+    pub const CONFIGURATION: u16 = 0x0282;
+    pub const PLACEMENT: u16 = 0x0283;
+    pub const CLOSE_REQUESTED: u16 = 0x0284;
+    pub const LOCATION_INDICATOR: u16 = 0x0285;
+    pub const FIRST_FRAME: u16 = 0x0286;
+    pub const SHOWN: u16 = 0x0287;
+    pub const IME_EVENT: u16 = 0x0288;
+    pub const IME_COMMIT: u16 = 0x0289;
+    pub const KEYBOARD_LAYOUT: u16 = 0x028A;
+    pub const DESTROYED: u16 = 0x028B;
+    pub const DRIVEN: u16 = 0x028C;
+    pub const IDLE: u16 = 0x028D;
+    pub const CAPTURED: u16 = 0x028E;
+}
+
+// ---------------------------------------------------------------------------
+// Types shared by both directions.
+
+/// A rectangle in physical pixels, `left`/`top` inclusive, `right`/`bottom`
+/// exclusive.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl Rect {
+    pub const fn new(left: i32, top: i32, right: i32, bottom: i32) -> Self {
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+}
+
+/// The size a new window opens at (ADR 0109). Codes 0 to 4.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SizePreset {
+    #[default]
+    PhonePortrait,
+    PhoneLandscape,
+    TabletPortrait,
+    TabletLandscape,
+    Large,
+}
+
+/// The orientation an activity requests. Codes 0 to 2.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Orientation {
+    #[default]
+    Unspecified,
+    Portrait,
+    Landscape,
+}
+
+/// What the activity declares about its window (from the manifest).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ActivitySpec {
+    pub resizeable: bool,
+    pub min_width_dp: Option<i32>,
+    pub min_height_dp: Option<i32>,
+    pub orientation: Orientation,
+    /// Long side over short side, at least 1.
+    pub min_aspect_ratio: Option<f32>,
+    pub max_aspect_ratio: Option<f32>,
+    pub target_sdk: u32,
+}
+
+/// Where the user left an app's window (ADR 0109): the outer window's top
+/// left corner in screen pixels and the client size in DIP.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Placement {
+    pub left: i32,
+    pub top: i32,
+    pub width_dip: i32,
+    pub height_dip: i32,
+}
+
+/// The splash's colors in one of Windows' app modes, 0xRRGGBB.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SplashColors {
+    pub background: Option<u32>,
+    pub icon_background: Option<u32>,
+}
+
+/// The splash shown until the app's first frame (ADR 0165). Its icon is
+/// [`Spec::icon`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Splash {
+    pub light: SplashColors,
+    pub dark: SplashColors,
+}
+
+/// The chrome's names and tooltips in the UI language.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ChromeText {
+    pub back: String,
+    pub back_tip: String,
+    pub location: String,
+    pub location_tip: String,
+    /// The UI language is written right to left.
+    pub rtl: bool,
+}
+
+/// A launcher's starting window the app's window replaces (ADR 0165).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct StartingWindow {
+    pub hwnd: u64,
+    /// The launcher's process.
+    pub pid: u32,
+}
+
+/// The settings of sysd that change how the window looks; sent in
+/// [`Spec`] and again with [`ToApp::Settings`] when they change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Settings {
+    /// The title bar takes the app's color (ADR 0166, `titlebar=`).
+    pub app_title_bar: bool,
+}
+
+/// What a new task window shows and where it opens.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spec {
+    /// The window's title (the app's label).
+    pub title: String,
+    pub activity: ActivitySpec,
+    /// The color the app requests for its title bar, 0xRRGGBB.
+    pub caption_color: Option<u32>,
+    pub splash: Option<Splash>,
+    /// Client size in pixels instead of the preset (tests).
+    pub client_size: Option<(i32, i32)>,
+    pub size_preset: SizePreset,
+    /// The remembered placement; sysd already kept it inside the work
+    /// areas.
+    pub placement: Option<Placement>,
+    /// Show without taking focus.
+    pub no_activate: bool,
+    /// The AppUserModelID (`Andruna.App.<package>`, ADR 0034); empty for
+    /// none.
+    pub app_user_model_id: String,
+    /// The app's `.ico` file bytes (the container cannot read sysd's
+    /// copy); empty for none. At most [`MAX_ICON_BYTES`].
+    pub icon: Vec<u8>,
+    pub starting_window: Option<StartingWindow>,
+    /// A bottom bar with a back button (ADR 0145).
+    pub bottom_bar: bool,
+    pub chrome_text: ChromeText,
+    pub settings: Settings,
+}
+
+/// What the app did with the location (sysd's location broker reports it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LocationUse {
+    /// A position was given or is awaited; the request covers `hold_ms`.
+    /// Tag 1.
+    Position { hold_ms: u32 },
+    /// A status check. Tag 2.
+    Status,
+    /// The app stopped: the indicator goes off. Tag 3.
+    Stopped,
+}
+
+/// The coordinate space of a [`Point`]. Codes 0 to 2.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Space {
+    /// The Windows window's client pixels.
+    #[default]
+    Client,
+    /// The app's main window pixels.
+    App,
+    /// The app's density-independent pixels.
+    Dp,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+    pub space: Space,
+}
+
+/// One touch contact in a [`Step::Touch`] frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Contact {
+    pub id: u32,
+    pub at: Point,
+    /// False: the contact lifts in this frame.
+    pub down: bool,
+}
+
+/// What the background driver applies to the window at once (ADR 0164).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step {
+    /// Tag 1.
+    Touch(Vec<Contact>),
+    /// Android `BUTTON_*` bits. Tag 2.
+    Mouse {
+        at: Point,
+        buttons: i32,
+        in_range: bool,
+    },
+    /// In detents. Tag 3.
+    Scroll {
+        at: Point,
+        vertical: f32,
+        horizontal: f32,
+    },
+    /// An Android key code. Tag 4.
+    Key { code: i32, down: bool },
+    /// Committed text. Tag 5.
+    Text(String),
+    /// Android's window focus. Tag 6.
+    Focus(bool),
+}
+
+// ---------------------------------------------------------------------------
+// Types the app reports.
+
+/// `android.content.res.Configuration` with its `WindowConfiguration`, the
+/// fields the window owns.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AndroidConfig {
+    pub font_scale: f32,
+    pub density_dpi: u32,
+    pub screen_width_dp: i32,
+    pub screen_height_dp: i32,
+    pub smallest_screen_width_dp: i32,
+    pub orientation: i32,
+    pub screen_layout: i32,
+    pub ui_mode: i32,
+    pub touchscreen: i32,
+    pub keyboard: i32,
+    pub keyboard_hidden: i32,
+    pub hard_keyboard_hidden: i32,
+    pub navigation: i32,
+    pub navigation_hidden: i32,
+    pub bounds: Rect,
+    pub app_bounds: Rect,
+    pub max_bounds: Rect,
+    pub windowing_mode: i32,
+}
+
+/// Everything an Android window gets from one state of its Windows window.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Layout {
+    pub config: AndroidConfig,
+    /// Where the app's surfaces go, in client coordinates.
+    pub content: Rect,
+    /// Content pixels per app pixel.
+    pub scale: f32,
+    pub letterboxed: bool,
+}
+
+/// The display the window is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Display {
+    pub dpi: u32,
+    /// The monitor's size in pixels.
+    pub width: i32,
+    pub height: i32,
+    pub refresh_period_ns: Option<i64>,
+}
+
+/// What a Windows input method does to the focused text field.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ImeEvent {
+    /// `setComposingText`; `cursor` and `target` in UTF-16 units of
+    /// `text`. Tag 1.
+    Composing {
+        text: String,
+        cursor: i32,
+        target: Option<(i32, i32)>,
+    },
+    /// `commitText(text, 1)`. Tag 2.
+    Commit { text: String },
+    /// `finishComposingText()`. Tag 3.
+    FinishComposing,
+}
+
+/// A picture of a minimized window: a section in the app's process that
+/// holds `width * height` BGRA pixels, top row first. sysd duplicates it
+/// from the app's process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Capture {
+    pub section: u64,
+    pub width: u32,
+    pub height: u32,
+}
+
+// ---------------------------------------------------------------------------
+// Messages.
+
+/// sysd to the app.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ToApp {
+    Spec(Box<Spec>),
+    SetTitle(String),
+    SetCaptionColor(Option<u32>),
+    Settings(Settings),
+    LocationUsed(LocationUse),
+    /// Bring the window forward and focus it; sysd already allowed the
+    /// app's process to take the foreground.
+    Focus,
+    Drive {
+        id: u32,
+        step: Step,
+    },
+    /// Whether the window's input is all handled; answered by
+    /// [`FromApp::Idle`].
+    InputIdle {
+        id: u32,
+    },
+    /// A picture of the minimized window; answered by
+    /// [`FromApp::Captured`].
+    CaptureMinimized {
+        id: u32,
+    },
+    /// Close the window (the activity manager decided).
+    Close,
+    /// The focused editor took the text of [`FromApp::ImeCommit`] `id`.
+    ImeCommitted {
+        id: u32,
+    },
+}
+
+/// The app to sysd. Untrusted: see [`FromApp::decode_untrusted`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum FromApp {
+    /// The app created its top-level window.
+    Created {
+        hwnd: u64,
+    },
+    /// The window's configuration (first layout, or a change). `changes`
+    /// is the `ActivityInfo.CONFIG_*` mask, 0 for the first one.
+    Configuration {
+        layout: Layout,
+        changes: u32,
+        display: Display,
+    },
+    /// The user moved or resized the window.
+    Placement(Placement),
+    CloseRequested,
+    /// The user clicked the location indicator.
+    LocationIndicator,
+    /// The app's first frame is on screen, at `at_ns` on the uptime clock.
+    FirstFrame {
+        at_ns: i64,
+    },
+    /// The window replaced its starting window.
+    Shown,
+    ImeEvent(ImeEvent),
+    /// Committed text for the focused editor; sysd answers
+    /// [`ToApp::ImeCommitted`] with the same id.
+    ImeCommit {
+        id: u32,
+        text: String,
+    },
+    /// The keyboard layout changed. sysd checks the HKL against the
+    /// layouts Windows has and builds the key character map itself.
+    KeyboardLayout {
+        hkl: u64,
+    },
+    Destroyed,
+    /// The answer to [`ToApp::Drive`]: `None` when the step was applied.
+    Driven {
+        id: u32,
+        error: Option<String>,
+    },
+    /// The answer to [`ToApp::InputIdle`].
+    Idle {
+        id: u32,
+        idle: bool,
+    },
+    /// The answer to [`ToApp::CaptureMinimized`]; `None` when there is no
+    /// picture.
+    Captured {
+        id: u32,
+        capture: Option<Capture>,
+    },
+}
+
+// ---------------------------------------------------------------------------
+// Codec.
+
+struct W(Vec<u8>);
+
+impl W {
+    fn new(kind: u16) -> Self {
+        let mut v = Vec::with_capacity(64);
+        v.extend_from_slice(&WINDOW_PROTOCOL_VERSION.to_le_bytes());
+        v.extend_from_slice(&kind.to_le_bytes());
+        v.extend_from_slice(&0u32.to_le_bytes());
+        Self(v)
+    }
+    fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    fn bool(&mut self, v: bool) {
+        self.0.push(u8::from(v));
+    }
+    fn u16(&mut self, v: u16) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u32(&mut self, v: u32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn i32(&mut self, v: i32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u64(&mut self, v: u64) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn i64(&mut self, v: i64) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn f32(&mut self, v: f32) {
+        self.u32(v.to_bits());
+    }
+    fn str(&mut self, s: &str) {
+        let mut end = s.len().min(u16::MAX as usize);
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.u16(end as u16);
+        self.0.extend_from_slice(&s.as_bytes()[..end]);
+    }
+    fn opt<T: Copy>(&mut self, v: Option<T>, f: impl FnOnce(&mut Self, T)) {
+        match v {
+            None => self.u8(0),
+            Some(x) => {
+                self.u8(1);
+                f(self, x);
+            }
+        }
+    }
+    fn rect(&mut self, r: Rect) {
+        self.i32(r.left);
+        self.i32(r.top);
+        self.i32(r.right);
+        self.i32(r.bottom);
+    }
+    fn point(&mut self, p: Point) {
+        self.f32(p.x);
+        self.f32(p.y);
+        self.u8(p.space as u8);
+    }
+}
+
+struct R<'a>(&'a [u8]);
+
+impl<'a> R<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], DecodeError> {
+        if self.0.len() < n {
+            return Err(DecodeError::Truncated);
+        }
+        let (a, b) = self.0.split_at(n);
+        self.0 = b;
+        Ok(a)
+    }
+    fn u8(&mut self) -> Result<u8, DecodeError> {
+        Ok(self.take(1)?[0])
+    }
+    fn u16(&mut self) -> Result<u16, DecodeError> {
+        let b = self.take(2)?;
+        Ok(u16::from_le_bytes([b[0], b[1]]))
+    }
+    fn u32(&mut self) -> Result<u32, DecodeError> {
+        let b = self.take(4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+    fn i32(&mut self) -> Result<i32, DecodeError> {
+        Ok(self.u32()? as i32)
+    }
+    fn u64(&mut self) -> Result<u64, DecodeError> {
+        let mut a = [0u8; 8];
+        a.copy_from_slice(self.take(8)?);
+        Ok(u64::from_le_bytes(a))
+    }
+    fn i64(&mut self) -> Result<i64, DecodeError> {
+        Ok(self.u64()? as i64)
+    }
+    fn f32(&mut self) -> Result<f32, DecodeError> {
+        Ok(f32::from_bits(self.u32()?))
+    }
+    fn bool(&mut self) -> Result<bool, DecodeError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            b => Err(DecodeError::InvalidBool(b)),
+        }
+    }
+    fn str(&mut self) -> Result<String, DecodeError> {
+        let n = self.u16()? as usize;
+        let b = self.take(n)?;
+        String::from_utf8(b.to_vec()).map_err(|_| DecodeError::InvalidUtf8)
+    }
+    fn opt<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, DecodeError>,
+    ) -> Result<Option<T>, DecodeError> {
+        if self.bool()? {
+            Ok(Some(f(self)?))
+        } else {
+            Ok(None)
+        }
+    }
+    fn rect(&mut self) -> Result<Rect, DecodeError> {
+        Ok(Rect {
+            left: self.i32()?,
+            top: self.i32()?,
+            right: self.i32()?,
+            bottom: self.i32()?,
+        })
+    }
+    fn space(&mut self) -> Result<Space, DecodeError> {
+        Ok(match self.u8()? {
+            0 => Space::Client,
+            1 => Space::App,
+            2 => Space::Dp,
+            t => return Err(DecodeError::UnknownKind(u16::from(t))),
+        })
+    }
+    fn point(&mut self) -> Result<Point, DecodeError> {
+        Ok(Point {
+            x: self.f32()?,
+            y: self.f32()?,
+            space: self.space()?,
+        })
+    }
+    fn end(&self) -> Result<(), DecodeError> {
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(DecodeError::TrailingBytes)
+        }
+    }
+}
+
+fn header(payload: &[u8]) -> Result<(u16, R<'_>), DecodeError> {
+    if payload.len() < HEADER_LEN {
+        return Err(DecodeError::Truncated);
+    }
+    let mut r = R(payload);
+    let version = r.u16()?;
+    if version != WINDOW_PROTOCOL_VERSION {
+        return Err(DecodeError::UnsupportedVersion(version));
+    }
+    let kind = r.u16()?;
+    // The id is always 0; another value is not this protocol.
+    if r.u32()? != 0 {
+        return Err(DecodeError::UnknownKind(kind));
+    }
+    Ok((kind, r))
+}
+
+impl SizePreset {
+    fn code(self) -> u8 {
+        match self {
+            Self::PhonePortrait => 0,
+            Self::PhoneLandscape => 1,
+            Self::TabletPortrait => 2,
+            Self::TabletLandscape => 3,
+            Self::Large => 4,
+        }
+    }
+    fn from_code(v: u8) -> Result<Self, DecodeError> {
+        Ok(match v {
+            0 => Self::PhonePortrait,
+            1 => Self::PhoneLandscape,
+            2 => Self::TabletPortrait,
+            3 => Self::TabletLandscape,
+            4 => Self::Large,
+            t => return Err(DecodeError::UnknownKind(u16::from(t))),
+        })
+    }
+}
+
+impl Orientation {
+    fn code(self) -> u8 {
+        match self {
+            Self::Unspecified => 0,
+            Self::Portrait => 1,
+            Self::Landscape => 2,
+        }
+    }
+    fn from_code(v: u8) -> Result<Self, DecodeError> {
+        Ok(match v {
+            0 => Self::Unspecified,
+            1 => Self::Portrait,
+            2 => Self::Landscape,
+            t => return Err(DecodeError::UnknownKind(u16::from(t))),
+        })
+    }
+}
+
+fn write_colors(w: &mut W, c: SplashColors) {
+    w.opt(c.background, W::u32);
+    w.opt(c.icon_background, W::u32);
+}
+
+fn read_colors(r: &mut R<'_>) -> Result<SplashColors, DecodeError> {
+    Ok(SplashColors {
+        background: r.opt(R::u32)?,
+        icon_background: r.opt(R::u32)?,
+    })
+}
+
+fn write_step(w: &mut W, s: &Step) {
+    match s {
+        Step::Touch(contacts) => {
+            w.u8(1);
+            let n = contacts.len().min(MAX_CONTACTS);
+            w.u16(n as u16);
+            for c in &contacts[..n] {
+                w.u32(c.id);
+                w.point(c.at);
+                w.bool(c.down);
+            }
+        }
+        Step::Mouse {
+            at,
+            buttons,
+            in_range,
+        } => {
+            w.u8(2);
+            w.point(*at);
+            w.i32(*buttons);
+            w.bool(*in_range);
+        }
+        Step::Scroll {
+            at,
+            vertical,
+            horizontal,
+        } => {
+            w.u8(3);
+            w.point(*at);
+            w.f32(*vertical);
+            w.f32(*horizontal);
+        }
+        Step::Key { code, down } => {
+            w.u8(4);
+            w.i32(*code);
+            w.bool(*down);
+        }
+        Step::Text(t) => {
+            w.u8(5);
+            w.str(t);
+        }
+        Step::Focus(f) => {
+            w.u8(6);
+            w.bool(*f);
+        }
+    }
+}
+
+fn read_step(r: &mut R<'_>) -> Result<Step, DecodeError> {
+    Ok(match r.u8()? {
+        1 => {
+            let n = r.u16()? as usize;
+            if n > MAX_CONTACTS {
+                return Err(DecodeError::BadLength(n));
+            }
+            let mut v = Vec::with_capacity(n);
+            for _ in 0..n {
+                v.push(Contact {
+                    id: r.u32()?,
+                    at: r.point()?,
+                    down: r.bool()?,
+                });
+            }
+            Step::Touch(v)
+        }
+        2 => Step::Mouse {
+            at: r.point()?,
+            buttons: r.i32()?,
+            in_range: r.bool()?,
+        },
+        3 => Step::Scroll {
+            at: r.point()?,
+            vertical: r.f32()?,
+            horizontal: r.f32()?,
+        },
+        4 => Step::Key {
+            code: r.i32()?,
+            down: r.bool()?,
+        },
+        5 => Step::Text(r.str()?),
+        6 => Step::Focus(r.bool()?),
+        t => return Err(DecodeError::UnknownKind(u16::from(t))),
+    })
+}
+
+impl ToApp {
+    pub fn encode(&self) -> Vec<u8> {
+        match self {
+            Self::Spec(s) => {
+                let mut w = W::new(kind::SPEC);
+                w.str(&s.title);
+                let a = &s.activity;
+                w.bool(a.resizeable);
+                w.opt(a.min_width_dp, W::i32);
+                w.opt(a.min_height_dp, W::i32);
+                w.u8(a.orientation.code());
+                w.opt(a.min_aspect_ratio, W::f32);
+                w.opt(a.max_aspect_ratio, W::f32);
+                w.u32(a.target_sdk);
+                w.opt(s.caption_color, W::u32);
+                w.opt(s.splash, |w, sp| {
+                    write_colors(w, sp.light);
+                    write_colors(w, sp.dark);
+                });
+                w.opt(s.client_size, |w, (cw, ch)| {
+                    w.i32(cw);
+                    w.i32(ch);
+                });
+                w.u8(s.size_preset.code());
+                w.opt(s.placement, |w, p| {
+                    w.i32(p.left);
+                    w.i32(p.top);
+                    w.i32(p.width_dip);
+                    w.i32(p.height_dip);
+                });
+                w.bool(s.no_activate);
+                w.str(&s.app_user_model_id);
+                let icon = if s.icon.len() <= MAX_ICON_BYTES {
+                    &s.icon[..]
+                } else {
+                    &[][..]
+                };
+                w.u32(icon.len() as u32);
+                w.0.extend_from_slice(icon);
+                w.opt(s.starting_window, |w, sw| {
+                    w.u64(sw.hwnd);
+                    w.u32(sw.pid);
+                });
+                w.bool(s.bottom_bar);
+                let t = &s.chrome_text;
+                w.str(&t.back);
+                w.str(&t.back_tip);
+                w.str(&t.location);
+                w.str(&t.location_tip);
+                w.bool(t.rtl);
+                w.bool(s.settings.app_title_bar);
+                w.0
+            }
+            Self::SetTitle(t) => {
+                let mut w = W::new(kind::SET_TITLE);
+                w.str(t);
+                w.0
+            }
+            Self::SetCaptionColor(c) => {
+                let mut w = W::new(kind::SET_CAPTION_COLOR);
+                w.opt(*c, W::u32);
+                w.0
+            }
+            Self::Settings(s) => {
+                let mut w = W::new(kind::SETTINGS);
+                w.bool(s.app_title_bar);
+                w.0
+            }
+            Self::LocationUsed(u) => {
+                let mut w = W::new(kind::LOCATION_USED);
+                match u {
+                    LocationUse::Position { hold_ms } => {
+                        w.u8(1);
+                        w.u32(*hold_ms);
+                    }
+                    LocationUse::Status => w.u8(2),
+                    LocationUse::Stopped => w.u8(3),
+                }
+                w.0
+            }
+            Self::Focus => W::new(kind::FOCUS).0,
+            Self::Drive { id, step } => {
+                let mut w = W::new(kind::DRIVE);
+                w.u32(*id);
+                write_step(&mut w, step);
+                w.0
+            }
+            Self::InputIdle { id } => {
+                let mut w = W::new(kind::INPUT_IDLE);
+                w.u32(*id);
+                w.0
+            }
+            Self::CaptureMinimized { id } => {
+                let mut w = W::new(kind::CAPTURE_MINIMIZED);
+                w.u32(*id);
+                w.0
+            }
+            Self::Close => W::new(kind::CLOSE).0,
+            Self::ImeCommitted { id } => {
+                let mut w = W::new(kind::IME_COMMITTED);
+                w.u32(*id);
+                w.0
+            }
+        }
+    }
+
+    pub fn decode(payload: &[u8]) -> Result<Self, DecodeError> {
+        let (k, mut r) = header(payload)?;
+        let m = match k {
+            kind::SPEC => {
+                let title = r.str()?;
+                let activity = ActivitySpec {
+                    resizeable: r.bool()?,
+                    min_width_dp: r.opt(R::i32)?,
+                    min_height_dp: r.opt(R::i32)?,
+                    orientation: Orientation::from_code(r.u8()?)?,
+                    min_aspect_ratio: r.opt(R::f32)?,
+                    max_aspect_ratio: r.opt(R::f32)?,
+                    target_sdk: r.u32()?,
+                };
+                let caption_color = r.opt(R::u32)?;
+                let splash = r.opt(|r| {
+                    Ok(Splash {
+                        light: read_colors(r)?,
+                        dark: read_colors(r)?,
+                    })
+                })?;
+                let client_size = r.opt(|r| Ok((r.i32()?, r.i32()?)))?;
+                let size_preset = SizePreset::from_code(r.u8()?)?;
+                let placement = r.opt(|r| {
+                    Ok(Placement {
+                        left: r.i32()?,
+                        top: r.i32()?,
+                        width_dip: r.i32()?,
+                        height_dip: r.i32()?,
+                    })
+                })?;
+                let no_activate = r.bool()?;
+                let app_user_model_id = r.str()?;
+                let n = r.u32()? as usize;
+                if n > MAX_ICON_BYTES {
+                    return Err(DecodeError::BadLength(n));
+                }
+                let icon = r.take(n)?.to_vec();
+                let starting_window = r.opt(|r| {
+                    Ok(StartingWindow {
+                        hwnd: r.u64()?,
+                        pid: r.u32()?,
+                    })
+                })?;
+                let bottom_bar = r.bool()?;
+                let chrome_text = ChromeText {
+                    back: r.str()?,
+                    back_tip: r.str()?,
+                    location: r.str()?,
+                    location_tip: r.str()?,
+                    rtl: r.bool()?,
+                };
+                let settings = Settings {
+                    app_title_bar: r.bool()?,
+                };
+                Self::Spec(Box::new(Spec {
+                    title,
+                    activity,
+                    caption_color,
+                    splash,
+                    client_size,
+                    size_preset,
+                    placement,
+                    no_activate,
+                    app_user_model_id,
+                    icon,
+                    starting_window,
+                    bottom_bar,
+                    chrome_text,
+                    settings,
+                }))
+            }
+            kind::SET_TITLE => Self::SetTitle(r.str()?),
+            kind::SET_CAPTION_COLOR => Self::SetCaptionColor(r.opt(R::u32)?),
+            kind::SETTINGS => Self::Settings(Settings {
+                app_title_bar: r.bool()?,
+            }),
+            kind::LOCATION_USED => Self::LocationUsed(match r.u8()? {
+                1 => LocationUse::Position { hold_ms: r.u32()? },
+                2 => LocationUse::Status,
+                3 => LocationUse::Stopped,
+                t => return Err(DecodeError::UnknownKind(u16::from(t))),
+            }),
+            kind::FOCUS => Self::Focus,
+            kind::DRIVE => Self::Drive {
+                id: r.u32()?,
+                step: read_step(&mut r)?,
+            },
+            kind::INPUT_IDLE => Self::InputIdle { id: r.u32()? },
+            kind::CAPTURE_MINIMIZED => Self::CaptureMinimized { id: r.u32()? },
+            kind::CLOSE => Self::Close,
+            kind::IME_COMMITTED => Self::ImeCommitted { id: r.u32()? },
+            k => return Err(DecodeError::UnknownKind(k)),
+        };
+        r.end()?;
+        Ok(m)
+    }
+}
+
+impl FromApp {
+    pub fn encode(&self) -> Vec<u8> {
+        match self {
+            Self::Created { hwnd } => {
+                let mut w = W::new(kind::CREATED);
+                w.u64(*hwnd);
+                w.0
+            }
+            Self::Configuration {
+                layout,
+                changes,
+                display,
+            } => {
+                let mut w = W::new(kind::CONFIGURATION);
+                let c = &layout.config;
+                w.f32(c.font_scale);
+                w.u32(c.density_dpi);
+                for v in [
+                    c.screen_width_dp,
+                    c.screen_height_dp,
+                    c.smallest_screen_width_dp,
+                    c.orientation,
+                    c.screen_layout,
+                    c.ui_mode,
+                    c.touchscreen,
+                    c.keyboard,
+                    c.keyboard_hidden,
+                    c.hard_keyboard_hidden,
+                    c.navigation,
+                    c.navigation_hidden,
+                ] {
+                    w.i32(v);
+                }
+                w.rect(c.bounds);
+                w.rect(c.app_bounds);
+                w.rect(c.max_bounds);
+                w.i32(c.windowing_mode);
+                w.rect(layout.content);
+                w.f32(layout.scale);
+                w.bool(layout.letterboxed);
+                w.u32(*changes);
+                w.u32(display.dpi);
+                w.i32(display.width);
+                w.i32(display.height);
+                w.opt(display.refresh_period_ns, W::i64);
+                w.0
+            }
+            Self::Placement(p) => {
+                let mut w = W::new(kind::PLACEMENT);
+                w.i32(p.left);
+                w.i32(p.top);
+                w.i32(p.width_dip);
+                w.i32(p.height_dip);
+                w.0
+            }
+            Self::CloseRequested => W::new(kind::CLOSE_REQUESTED).0,
+            Self::LocationIndicator => W::new(kind::LOCATION_INDICATOR).0,
+            Self::FirstFrame { at_ns } => {
+                let mut w = W::new(kind::FIRST_FRAME);
+                w.i64(*at_ns);
+                w.0
+            }
+            Self::Shown => W::new(kind::SHOWN).0,
+            Self::ImeEvent(e) => {
+                let mut w = W::new(kind::IME_EVENT);
+                match e {
+                    ImeEvent::Composing {
+                        text,
+                        cursor,
+                        target,
+                    } => {
+                        w.u8(1);
+                        w.str(text);
+                        w.i32(*cursor);
+                        w.opt(*target, |w, (s, e)| {
+                            w.i32(s);
+                            w.i32(e);
+                        });
+                    }
+                    ImeEvent::Commit { text } => {
+                        w.u8(2);
+                        w.str(text);
+                    }
+                    ImeEvent::FinishComposing => w.u8(3),
+                }
+                w.0
+            }
+            Self::ImeCommit { id, text } => {
+                let mut w = W::new(kind::IME_COMMIT);
+                w.u32(*id);
+                w.str(text);
+                w.0
+            }
+            Self::KeyboardLayout { hkl } => {
+                let mut w = W::new(kind::KEYBOARD_LAYOUT);
+                w.u64(*hkl);
+                w.0
+            }
+            Self::Destroyed => W::new(kind::DESTROYED).0,
+            Self::Driven { id, error } => {
+                let mut w = W::new(kind::DRIVEN);
+                w.u32(*id);
+                match error {
+                    None => w.u8(0),
+                    Some(e) => {
+                        w.u8(1);
+                        w.str(e);
+                    }
+                }
+                w.0
+            }
+            Self::Idle { id, idle } => {
+                let mut w = W::new(kind::IDLE);
+                w.u32(*id);
+                w.bool(*idle);
+                w.0
+            }
+            Self::Captured { id, capture } => {
+                let mut w = W::new(kind::CAPTURED);
+                w.u32(*id);
+                w.opt(*capture, |w, c| {
+                    w.u64(c.section);
+                    w.u32(c.width);
+                    w.u32(c.height);
+                });
+                w.0
+            }
+        }
+    }
+
+    /// Decodes a message without checking its values; sysd uses
+    /// [`FromApp::decode_untrusted`].
+    pub fn decode(payload: &[u8]) -> Result<Self, DecodeError> {
+        let (k, mut r) = header(payload)?;
+        let m = match k {
+            kind::CREATED => Self::Created { hwnd: r.u64()? },
+            kind::CONFIGURATION => {
+                let font_scale = r.f32()?;
+                let density_dpi = r.u32()?;
+                let mut v = [0i32; 12];
+                for x in &mut v {
+                    *x = r.i32()?;
+                }
+                let config = AndroidConfig {
+                    font_scale,
+                    density_dpi,
+                    screen_width_dp: v[0],
+                    screen_height_dp: v[1],
+                    smallest_screen_width_dp: v[2],
+                    orientation: v[3],
+                    screen_layout: v[4],
+                    ui_mode: v[5],
+                    touchscreen: v[6],
+                    keyboard: v[7],
+                    keyboard_hidden: v[8],
+                    hard_keyboard_hidden: v[9],
+                    navigation: v[10],
+                    navigation_hidden: v[11],
+                    bounds: r.rect()?,
+                    app_bounds: r.rect()?,
+                    max_bounds: r.rect()?,
+                    windowing_mode: r.i32()?,
+                };
+                let layout = Layout {
+                    config,
+                    content: r.rect()?,
+                    scale: r.f32()?,
+                    letterboxed: r.bool()?,
+                };
+                let changes = r.u32()?;
+                let display = Display {
+                    dpi: r.u32()?,
+                    width: r.i32()?,
+                    height: r.i32()?,
+                    refresh_period_ns: r.opt(R::i64)?,
+                };
+                Self::Configuration {
+                    layout,
+                    changes,
+                    display,
+                }
+            }
+            kind::PLACEMENT => Self::Placement(Placement {
+                left: r.i32()?,
+                top: r.i32()?,
+                width_dip: r.i32()?,
+                height_dip: r.i32()?,
+            }),
+            kind::CLOSE_REQUESTED => Self::CloseRequested,
+            kind::LOCATION_INDICATOR => Self::LocationIndicator,
+            kind::FIRST_FRAME => Self::FirstFrame { at_ns: r.i64()? },
+            kind::SHOWN => Self::Shown,
+            kind::IME_EVENT => Self::ImeEvent(match r.u8()? {
+                1 => ImeEvent::Composing {
+                    text: r.str()?,
+                    cursor: r.i32()?,
+                    target: r.opt(|r| Ok((r.i32()?, r.i32()?)))?,
+                },
+                2 => ImeEvent::Commit { text: r.str()? },
+                3 => ImeEvent::FinishComposing,
+                t => return Err(DecodeError::UnknownKind(u16::from(t))),
+            }),
+            kind::IME_COMMIT => Self::ImeCommit {
+                id: r.u32()?,
+                text: r.str()?,
+            },
+            kind::KEYBOARD_LAYOUT => Self::KeyboardLayout { hkl: r.u64()? },
+            kind::DESTROYED => Self::Destroyed,
+            kind::DRIVEN => Self::Driven {
+                id: r.u32()?,
+                error: r.opt(R::str)?,
+            },
+            kind::IDLE => Self::Idle {
+                id: r.u32()?,
+                idle: r.bool()?,
+            },
+            kind::CAPTURED => Self::Captured {
+                id: r.u32()?,
+                capture: r.opt(|r| {
+                    Ok(Capture {
+                        section: r.u64()?,
+                        width: r.u32()?,
+                        height: r.u32()?,
+                    })
+                })?,
+            },
+            k => return Err(DecodeError::UnknownKind(k)),
+        };
+        r.end()?;
+        Ok(m)
+    }
+
+    /// Decodes a message from the app and checks every value
+    /// ([`FromApp::validate`]).
+    pub fn decode_untrusted(payload: &[u8]) -> Result<Self, Invalid> {
+        let m = Self::decode(payload).map_err(Invalid::Decode)?;
+        m.validate()?;
+        Ok(m)
+    }
+
+    /// Checks the values of a message from the app: coordinates and sizes
+    /// in range, finite numbers, known enumeration values, text lengths,
+    /// handle values of the right form.
+    pub fn validate(&self) -> Result<(), Invalid> {
+        match self {
+            Self::Created { hwnd } => check_hwnd("hwnd", *hwnd),
+            Self::Configuration {
+                layout,
+                changes: _,
+                display,
+            } => {
+                check_config(&layout.config)?;
+                check_rect("content", layout.content)?;
+                if !(layout.scale.is_finite() && layout.scale > 0.0 && layout.scale <= 16.0) {
+                    return Err(Invalid::Field("scale"));
+                }
+                check_dpi("display.dpi", display.dpi)?;
+                check_extent("display.width", display.width, 1)?;
+                check_extent("display.height", display.height, 1)?;
+                if let Some(p) = display.refresh_period_ns
+                    && !(1_000_000..=1_000_000_000).contains(&p)
+                {
+                    return Err(Invalid::Field("display.refresh_period_ns"));
+                }
+                // Every `CONFIG_*` bit is meaningful, so `changes` has no
+                // invalid value.
+                Ok(())
+            }
+            Self::Placement(p) => check_placement(p),
+            Self::CloseRequested | Self::LocationIndicator | Self::Shown | Self::Destroyed => {
+                Ok(())
+            }
+            Self::FirstFrame { at_ns } => {
+                if *at_ns < 0 {
+                    return Err(Invalid::Field("at_ns"));
+                }
+                Ok(())
+            }
+            Self::ImeEvent(e) => match e {
+                ImeEvent::Composing {
+                    text,
+                    cursor,
+                    target,
+                } => {
+                    check_text("text", text, MAX_IME_TEXT, true)?;
+                    let len = text.encode_utf16().count() as i32;
+                    if !(0..=len).contains(cursor) {
+                        return Err(Invalid::Field("cursor"));
+                    }
+                    if let Some((s, e)) = target
+                        && !(0 <= *s && s <= e && *e <= len)
+                    {
+                        return Err(Invalid::Field("target"));
+                    }
+                    Ok(())
+                }
+                ImeEvent::Commit { text } => check_text("text", text, MAX_IME_TEXT, false),
+                ImeEvent::FinishComposing => Ok(()),
+            },
+            Self::ImeCommit { id: _, text } => check_text("text", text, MAX_IME_TEXT, false),
+            Self::KeyboardLayout { hkl } => {
+                // An HKL is a handle-sized value whose low word is a
+                // language identifier; sysd still checks it against the
+                // layouts Windows has.
+                if *hkl == 0 || *hkl & 0xFFFF == 0 || !fits_handle(*hkl) {
+                    return Err(Invalid::Field("hkl"));
+                }
+                Ok(())
+            }
+            Self::Driven { id: _, error } => match error {
+                Some(e) => check_text("error", e, MAX_ERROR_TEXT, false),
+                None => Ok(()),
+            },
+            Self::Idle { .. } => Ok(()),
+            Self::Captured { id: _, capture } => match capture {
+                None => Ok(()),
+                Some(c) => {
+                    check_kernel_handle("section", c.section)?;
+                    if c.width == 0 || c.width > MAX_EXTENT as u32 {
+                        return Err(Invalid::Field("width"));
+                    }
+                    if c.height == 0 || c.height > MAX_EXTENT as u32 {
+                        return Err(Invalid::Field("height"));
+                    }
+                    Ok(())
+                }
+            },
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Validation.
+
+/// Why sysd refused a message from the app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Invalid {
+    /// The bytes are not a message of this protocol.
+    Decode(DecodeError),
+    /// A field is out of range; its name.
+    Field(&'static str),
+    /// The message is valid but not allowed now (see [`Session`]).
+    OutOfOrder(&'static str),
+}
+
+impl fmt::Display for Invalid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Decode(e) => write!(f, "{e}"),
+            Self::Field(n) => write!(f, "field `{n}` is out of range"),
+            Self::OutOfOrder(what) => write!(f, "message out of order: {what}"),
+        }
+    }
+}
+
+impl std::error::Error for Invalid {}
+
+/// Windows handles of 64-bit processes keep their value in 32 bits
+/// (sign-extended), so 32-bit and 64-bit processes can share them.
+fn fits_handle(v: u64) -> bool {
+    let s = v as i64;
+    s == i64::from(s as i32)
+}
+
+fn check_hwnd(name: &'static str, v: u64) -> Result<(), Invalid> {
+    if v == 0 || !fits_handle(v) {
+        return Err(Invalid::Field(name));
+    }
+    Ok(())
+}
+
+/// A kernel handle value: not 0, a multiple of 4, below 2^32 (and not a
+/// pseudo-handle such as the current process, -1).
+fn check_kernel_handle(name: &'static str, v: u64) -> Result<(), Invalid> {
+    if v == 0 || !v.is_multiple_of(4) || v > u64::from(u32::MAX) {
+        return Err(Invalid::Field(name));
+    }
+    Ok(())
+}
+
+fn check_coord(name: &'static str, v: i32) -> Result<(), Invalid> {
+    if !(-MAX_COORD..=MAX_COORD).contains(&v) {
+        return Err(Invalid::Field(name));
+    }
+    Ok(())
+}
+
+fn check_extent(name: &'static str, v: i32, min: i32) -> Result<(), Invalid> {
+    if !(min..=MAX_EXTENT).contains(&v) {
+        return Err(Invalid::Field(name));
+    }
+    Ok(())
+}
+
+fn check_rect(name: &'static str, r: Rect) -> Result<(), Invalid> {
+    for v in [r.left, r.top, r.right, r.bottom] {
+        check_coord(name, v)?;
+    }
+    if r.left > r.right
+        || r.top > r.bottom
+        || r.right - r.left > MAX_EXTENT
+        || r.bottom - r.top > MAX_EXTENT
+    {
+        return Err(Invalid::Field(name));
+    }
+    Ok(())
+}
+
+fn check_dpi(name: &'static str, v: u32) -> Result<(), Invalid> {
+    if !(1..=MAX_DPI).contains(&v) {
+        return Err(Invalid::Field(name));
+    }
+    Ok(())
+}
+
+fn check_in(name: &'static str, v: i32, max: i32) -> Result<(), Invalid> {
+    if !(0..=max).contains(&v) {
+        return Err(Invalid::Field(name));
+    }
+    Ok(())
+}
+
+fn check_placement(p: &Placement) -> Result<(), Invalid> {
+    check_coord("left", p.left)?;
+    check_coord("top", p.top)?;
+    check_extent("width_dip", p.width_dip, 1)?;
+    check_extent("height_dip", p.height_dip, 1)
+}
+
+/// Text of at most `max` bytes, without NUL or other C0 controls except
+/// tab and line breaks; empty only when `empty_ok`.
+fn check_text(name: &'static str, t: &str, max: usize, empty_ok: bool) -> Result<(), Invalid> {
+    if t.len() > max || (t.is_empty() && !empty_ok) {
+        return Err(Invalid::Field(name));
+    }
+    if t.chars()
+        .any(|c| (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r'))
+    {
+        return Err(Invalid::Field(name));
+    }
+    Ok(())
+}
+
+fn check_config(c: &AndroidConfig) -> Result<(), Invalid> {
+    if !(c.font_scale.is_finite() && c.font_scale > 0.0 && c.font_scale <= 10.0) {
+        return Err(Invalid::Field("font_scale"));
+    }
+    check_dpi("density_dpi", c.density_dpi)?;
+    check_extent("screen_width_dp", c.screen_width_dp, 0)?;
+    check_extent("screen_height_dp", c.screen_height_dp, 0)?;
+    check_extent("smallest_screen_width_dp", c.smallest_screen_width_dp, 0)?;
+    if c.smallest_screen_width_dp > c.screen_width_dp.max(c.screen_height_dp) {
+        return Err(Invalid::Field("smallest_screen_width_dp"));
+    }
+    // `Configuration.ORIENTATION_*`: undefined, portrait, landscape.
+    check_in("orientation", c.orientation, 2)?;
+    // `SCREENLAYOUT_*`: size, long, layout direction and round bits.
+    if c.screen_layout & !0x3FF != 0 {
+        return Err(Invalid::Field("screen_layout"));
+    }
+    // `UI_MODE_TYPE_*` (low four bits) and `UI_MODE_NIGHT_*` (two bits).
+    if c.ui_mode & !0x3F != 0 {
+        return Err(Invalid::Field("ui_mode"));
+    }
+    check_in("touchscreen", c.touchscreen, 3)?;
+    check_in("keyboard", c.keyboard, 3)?;
+    check_in("keyboard_hidden", c.keyboard_hidden, 3)?;
+    check_in("hard_keyboard_hidden", c.hard_keyboard_hidden, 2)?;
+    check_in("navigation", c.navigation, 4)?;
+    check_in("navigation_hidden", c.navigation_hidden, 2)?;
+    check_rect("bounds", c.bounds)?;
+    check_rect("app_bounds", c.app_bounds)?;
+    check_rect("max_bounds", c.max_bounds)?;
+    // `WindowConfiguration.WINDOWING_MODE_*`: undefined to multi-window.
+    check_in("windowing_mode", c.windowing_mode, 6)
+}
+
+/// The order of one window's messages, as sysd sees them. sysd records
+/// each request it sends ([`Session::sent`]) and passes each message from
+/// the app through [`Session::accept`], which refuses what the app may
+/// not send now.
+#[derive(Clone, Debug, Default)]
+pub struct Session {
+    created: bool,
+    destroyed: bool,
+    drives: Vec<u32>,
+    idles: Vec<u32>,
+    captures: Vec<u32>,
+    commits: u32,
+}
+
+/// The most requests of one kind sysd keeps waiting on one window.
+pub const MAX_PENDING: usize = 64;
+/// The most IME commits the app may have waiting for
+/// [`ToApp::ImeCommitted`].
+pub const MAX_PENDING_COMMITS: u32 = 256;
+
+impl Session {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether the app reported its window.
+    pub fn created(&self) -> bool {
+        self.created
+    }
+
+    /// Records a message sysd sends. Returns false when too many requests
+    /// of its kind wait for an answer; sysd then does not send it.
+    pub fn sent(&mut self, m: &ToApp) -> bool {
+        let (list, id) = match m {
+            ToApp::Drive { id, .. } => (&mut self.drives, *id),
+            ToApp::InputIdle { id } => (&mut self.idles, *id),
+            ToApp::CaptureMinimized { id } => (&mut self.captures, *id),
+            ToApp::ImeCommitted { .. } => {
+                self.commits = self.commits.saturating_sub(1);
+                return true;
+            }
+            _ => return true,
+        };
+        if list.len() >= MAX_PENDING {
+            return false;
+        }
+        list.push(id);
+        true
+    }
+
+    /// Checks a message from the app, already validated, against the
+    /// window's state, and updates the state.
+    pub fn accept(&mut self, m: &FromApp) -> Result<(), Invalid> {
+        if self.destroyed {
+            return Err(Invalid::OutOfOrder("message after Destroyed"));
+        }
+        match m {
+            FromApp::Created { .. } => {
+                if self.created {
+                    return Err(Invalid::OutOfOrder("second Created"));
+                }
+                self.created = true;
+                return Ok(());
+            }
+            _ if !self.created => return Err(Invalid::OutOfOrder("message before Created")),
+            FromApp::Destroyed => self.destroyed = true,
+            FromApp::Driven { id, .. } => take(&mut self.drives, *id, "Driven")?,
+            FromApp::Idle { id, .. } => take(&mut self.idles, *id, "Idle")?,
+            FromApp::Captured { id, .. } => take(&mut self.captures, *id, "Captured")?,
+            FromApp::ImeCommit { .. } => {
+                if self.commits >= MAX_PENDING_COMMITS {
+                    return Err(Invalid::OutOfOrder("too many IME commits waiting"));
+                }
+                self.commits += 1;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+fn take(list: &mut Vec<u32>, id: u32, what: &'static str) -> Result<(), Invalid> {
+    match list.iter().position(|x| *x == id) {
+        Some(i) => {
+            list.remove(i);
+            Ok(())
+        }
+        None => Err(Invalid::OutOfOrder(what)),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Transport helpers.
+
+/// Sends one message.
+pub fn send<W2: Write>(w: &mut W2, payload: &[u8]) -> io::Result<()> {
+    write_frame(w, payload)
+}
+
+/// Receives one [`ToApp`] message; `Ok(None)` at the end of the stream.
+pub fn recv_to_app<R2: Read>(r: &mut R2) -> io::Result<Option<ToApp>> {
+    match read_frame(r)? {
+        None => Ok(None),
+        Some(p) => ToApp::decode(&p)
+            .map(Some)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+    }
+}
+
+/// Receives one [`FromApp`] message and validates it; `Ok(None)` at the
+/// end of the stream.
+pub fn recv_from_app<R2: Read>(r: &mut R2) -> io::Result<Option<FromApp>> {
+    match read_frame(r)? {
+        None => Ok(None),
+        Some(p) => FromApp::decode_untrusted(&p)
+            .map(Some)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+    }
+}
