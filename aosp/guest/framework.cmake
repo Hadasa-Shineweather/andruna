@@ -31,6 +31,7 @@
 #   libaaudio.so            the NDK's AAudio on the host's WASAPI streams
 #   libOpenSLES.so          and its OpenSL ES (media/aaudio.cpp,
 #                           media/opensles.cpp, ADR 0114)
+#   libpdfclient.so         PdfRenderer's natives on PDFium (ADR 0168)
 
 set(ANDRUNA_ART_ROOT "" CACHE PATH "The ART root of the art stage (out/guest/<arch>/art-root)")
 if(NOT EXISTS "${ANDRUNA_ART_ROOT}/lib64/libnativehelper.so")
@@ -285,6 +286,37 @@ foreach(t aaudio OpenSLES)
   target_link_options(${t} PRIVATE -Wl,--no-undefined)
 endforeach()
 
+# --- libpdfclient.so: PdfRenderer's natives (ADR 0168) -------------------------
+# MediaProvider's pdf/framework/libs/pdfClient (fetched by
+# aosp/framework/build.py, its test data left out) on PDFium
+# (aosp/modules/pdfium.cmake), as Android builds it: libpdfium_static,
+# libjnigraphics for the bitmaps, liblog, libbase's logging, libicu
+# (here the ART root's libicuuc), libz; only Java_* and JNI_* exported
+# (jni.lds). android.graphics.pdf.PdfDocumentProxy loads it with
+# System.loadLibrary("pdfclient").
+include("${ANDRUNA_ROOT}/aosp/modules/pdfium.cmake")
+set(_pdfc "${ANDRUNA_FRAMEWORK_OUT}/deps/packages/providers/MediaProvider/pdf/framework/libs/pdfClient")
+if(NOT EXISTS "${_pdfc}/pdf_document_jni.cc")
+  message(FATAL_ERROR "${_pdfc} is missing; run aosp/framework/build.py first")
+endif()
+file(GLOB _pdfc_srcs "${_pdfc}/*.cc" "${_pdfc}/utils/*.cc")
+list(FILTER _pdfc_srcs EXCLUDE REGEX "_test\\.cc$")
+add_library(pdfclient SHARED ${_pdfc_srcs})
+target_include_directories(pdfclient PRIVATE "${_pdfc}"
+  "${AOSP}/libnativehelper/include_jni"
+  "${AOSP}/frameworks/base/native/graphics/jni/include"
+  "${AOSP}/frameworks/native/include"
+  "${AOSP}/system/libbase/include"
+  $<TARGET_PROPERTY:liblog,INTERFACE_INCLUDE_DIRECTORIES>)
+target_link_libraries(pdfclient PRIVATE aosp_android libpdfium_static libft2_pdf libpng_pdf
+  libjpeg_pdf libz jnigraphics_so art_root_log art_root_base art_root_icuuc -ldl)
+target_compile_options(pdfclient PRIVATE -w -Wno-error)
+set_target_properties(pdfclient PROPERTIES CXX_STANDARD 20 CXX_EXTENSIONS ON
+  OUTPUT_NAME "libpdfclient.so")
+guest_shared(pdfclient libpdfclient.so)
+target_link_options(pdfclient PRIVATE -Wl,--no-undefined -Wl,--icf=all
+  "-Wl,--version-script,${_pdfc}/jni.lds")
+
 add_executable(andruna_app_process "${CMAKE_CURRENT_SOURCE_DIR}/andruna_app_process.cpp")
 # Only the headers of the static libraries: their code is in the .so files.
 foreach(lib libandroid_runtime_jni libutils_framework)
@@ -319,7 +351,7 @@ add_custom_target(framework_install ALL
     $<TARGET_FILE:andruna_app_process> $<TARGET_FILE:connectivity_t_jni>
     $<TARGET_FILE:stats_jni> $<TARGET_FILE:connectivity_jni> $<TARGET_FILE:soundpool_none>
     $<TARGET_FILE:media_jni_none> $<TARGET_FILE:aaudio> $<TARGET_FILE:OpenSLES>
-    $<TARGET_FILE:netd_client> ${_fw_ndk} "${FW_OUT}"
+    $<TARGET_FILE:netd_client> $<TARGET_FILE:pdfclient> ${_fw_ndk} "${FW_OUT}"
   DEPENDS androidfw_so android_runtime_so andruna_app_process connectivity_t_jni stats_jni
-    connectivity_jni soundpool_none media_jni_none aaudio OpenSLES netd_client ${_fw_ndk_target}
+    connectivity_jni soundpool_none media_jni_none aaudio OpenSLES netd_client pdfclient ${_fw_ndk_target}
   VERBATIM)
