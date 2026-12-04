@@ -280,7 +280,10 @@ task window (`window_owner = "app"`, ADR 0172). Frames have the layout
 above with their own version (`WINDOW_PROTOCOL_VERSION`, 1) and an id of
 0. Optional values are a `u8` tag (0 absent, 1 present) followed by the
 value only when present, and `f32` is its IEEE bits, so each message has
-one encoding. Golden payloads: `tests/golden/window-v1.txt`.
+one encoding. Golden payloads: `tests/golden/window-v1.txt`. Both ends
+are built from the same tree, so the version changes only when an
+existing kind's encoding changes; a new kind keeps it, and a side that
+does not know a kind refuses the message and ends the channel.
 
 | Message | Kind | Direction | Body |
 | --- | --- | --- | --- |
@@ -295,6 +298,7 @@ one encoding. Golden payloads: `tests/golden/window-v1.txt`.
 | CaptureMinimized | 0x0209 | sysd to app | `u32` id |
 | Close | 0x020A | sysd to app | - |
 | ImeCommitted | 0x020B | sysd to app | `u32` id |
+| Activity | 0x020C | sysd to app | activity, as in Spec: the window's activity changed |
 | Created | 0x0281 | app to sysd | `u64` HWND |
 | Configuration | 0x0282 | app to sysd | Android configuration, content rectangle, scale, letterboxed, `u32` changes, display |
 | Placement | 0x0283 | app to sysd | `i32` left, top, width and height in DIP |
