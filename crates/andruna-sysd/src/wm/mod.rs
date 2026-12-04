@@ -150,6 +150,24 @@ impl OpenedTask {
         Some([r.as_handle(), w.as_handle()])
     }
 
+    /// What the app process inherits for this window, given that `first`
+    /// handles come before them in the launch handle list, and the
+    /// environment entry that names them: sysd's window channel's three
+    /// handles and no entry for sysd's own window (the default); the two
+    /// pipes and [`WINDOW_CHANNEL_ENV`] for a window the app owns.
+    pub fn launch_handles(&self, first: usize) -> (Vec<BorrowedHandle<'_>>, Option<String>) {
+        let mut v = Vec::new();
+        if let Some(c) = self.app_channel() {
+            v.extend(c.handles());
+        }
+        let entry = self.app_pipes().map(|p| {
+            let at = first + v.len();
+            v.extend(p);
+            format!("{WINDOW_CHANNEL_ENV}={at}")
+        });
+        (v, entry)
+    }
+
     /// The app process `pid` was created: for a window the app owns, sysd
     /// sends it the window's spec and reads its reports from now on, on a
     /// thread of its own (the process waits for the spec before it reports
@@ -2199,5 +2217,56 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The default path is unchanged: without settings (or with
+    /// `window_owner=sysd`) windows are sysd's, and the app process
+    /// inherits sysd's window channel only, with no pipes and no
+    /// `ANDRUNA_WINDOW_CHANNEL`.
+    #[test]
+    fn sysd_windows_pass_no_window_pipes() {
+        if WindowOwner::from_env().is_none() {
+            let wm = WindowManager::new();
+            assert_eq!(wm.window_owner(), WindowOwner::Sysd);
+            let dir =
+                std::env::temp_dir().join(format!("andruna-wm-default-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            wm.set_window_settings(Some(WindowSettings::new(dir.clone())));
+            assert_eq!(wm.window_owner(), WindowOwner::Sysd);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("window-settings.txt"), "window_owner=sysd\n").unwrap();
+            assert_eq!(wm.window_owner(), WindowOwner::Sysd);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        // sysd's own window, as `open_task` builds it on the default path.
+        let (_, app_end) = InputChannel::pair(DEFAULT_CAPACITY).unwrap();
+        let sysd = OpenedTask {
+            window: WindowId(1),
+            app_end: Some(app_end),
+            app_pipes: None,
+            wm: Weak::new(),
+        };
+        assert!(sysd.app_pipes().is_none());
+        let (handles, entry) = sysd.launch_handles(2);
+        assert_eq!(handles.len(), 3);
+        assert_eq!(entry, None);
+        assert!(sysd.child_arg(&[1, 2, 3]).is_some());
+        // Nothing is served for it.
+        sysd.app_started(42);
+
+        // A window the app owns: the two pipes, named by the entry.
+        let (r, _) = io::pipe().unwrap();
+        let (_, w) = io::pipe().unwrap();
+        let app = OpenedTask {
+            window: WindowId(2),
+            app_end: None,
+            app_pipes: Some((r, w)),
+            wm: Weak::new(),
+        };
+        let (handles, entry) = app.launch_handles(2);
+        assert_eq!(handles.len(), 2);
+        assert_eq!(entry.as_deref(), Some("ANDRUNA_WINDOW_CHANNEL=2"));
+        assert_eq!(app.child_arg(&[1, 2, 3]), None);
     }
 }
