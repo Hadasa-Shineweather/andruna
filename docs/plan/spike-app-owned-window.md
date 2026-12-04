@@ -35,6 +35,28 @@ programs or tests; none of them changes shipped behaviour.
 | C | main PC | `spike/aow-design` | What moves out of sysd, what sysd must still broker, and the size of the work |
 | D | second PC | `spike/aow-windows-features` | Which Windows features a top-level window inside an AppContainer keeps |
 
+## Working on a PC without the toolchain
+
+Part D's code and the release notes task below can be written on a PC
+without Rust or llvm-mingw. Pushing a branch with an open pull request runs
+`.github/workflows/ci.yml` on Windows runners, which compiles, lints and
+runs the tests; use `gh pr checks --watch` and `gh run view --log-failed` as
+the build loop. Install the toolchain only if it is quick on that PC. Items
+that need a desktop and a person (Part D items 2, 5, 6 and 8) are run later
+on the main PC from the code you push: write each as a test or example with
+a one-line command, and list the commands in the pull request.
+
+### Release notes for 0.1.0-alpha.2 (second PC, after Part D's code)
+
+`docs/release/RELEASE_NOTES-0.1.0-alpha.2.md` and its Hebrew twin
+`RELEASE_NOTES-0.1.0-alpha.2.he.md` exist. Bring both up to date with
+everything merged to `main` since they were last edited (`git log` on
+`main`, the merge commits name each feature and its ADR), and update
+`docs/user/en/status.md` and `docs/user/he/status.md` to match. User-facing
+text: plain language, Hebrew written natively, not translated word by word.
+Only claim what a merged test or a report shows. Branch
+`docs/alpha2-notes`, draft pull request, do not merge.
+
 ## Part D (second PC)
 
 Write a small standalone test program, for example
