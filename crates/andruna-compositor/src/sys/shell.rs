@@ -200,6 +200,70 @@ pub fn load_icon(path: &Path, px: u32) -> io::Result<Icon> {
     Ok(Icon(HICON(h.0)))
 }
 
+/// The image of an `.ico` file's bytes nearest to `px` pixels: the
+/// smallest one at least that big, else the biggest. Its offset and length
+/// in `ico`; `None` when the bytes are not an icon file.
+pub fn ico_entry(ico: &[u8], px: u32) -> Option<(usize, usize)> {
+    let u16_at = |at: usize| Some(u16::from_le_bytes(ico.get(at..at + 2)?.try_into().ok()?));
+    let u32_at = |at: usize| Some(u32::from_le_bytes(ico.get(at..at + 4)?.try_into().ok()?));
+    // ICONDIR: reserved 0, type 1 (icon), count.
+    if u16_at(0)? != 0 || u16_at(2)? != 1 {
+        return None;
+    }
+    let count = usize::from(u16_at(4)?);
+    let mut best: Option<(u32, usize, usize)> = None;
+    for i in 0..count {
+        // ICONDIRENTRY: width, height (0 is 256), colors, reserved,
+        // planes, bit count, bytes in resource, image offset.
+        let e = 6 + 16 * i;
+        let width = match *ico.get(e)? {
+            0 => 256,
+            w => u32::from(w),
+        };
+        let len = u32_at(e + 8)? as usize;
+        let offset = u32_at(e + 12)? as usize;
+        if len == 0 || offset.checked_add(len)? > ico.len() {
+            continue;
+        }
+        let better = match best {
+            None => true,
+            Some((b, _, _)) => {
+                if b >= px {
+                    width >= px && width < b
+                } else {
+                    width > b
+                }
+            }
+        };
+        if better {
+            best = Some((width, offset, len));
+        }
+    }
+    best.map(|(_, o, l)| (o, l))
+}
+
+/// [`load_icon`] from an `.ico` file's bytes (sysd sends them to an app
+/// that draws its own window, whose process cannot read the file).
+pub fn load_icon_bytes(ico: &[u8], px: u32) -> io::Result<Icon> {
+    use windows::Win32::UI::WindowsAndMessaging::{CreateIconFromResourceEx, LR_DEFAULTCOLOR};
+    let (offset, len) =
+        ico_entry(ico, px).ok_or_else(|| io::Error::other("the bytes are not an icon file"))?;
+    // SAFETY: a slice of the caller's bytes; the function copies what it
+    // needs and returns an icon handle owned by the caller.
+    let h = unsafe {
+        CreateIconFromResourceEx(
+            &ico[offset..offset + len],
+            true,
+            0x0003_0000,
+            px as i32,
+            px as i32,
+            LR_DEFAULTCOLOR,
+        )
+    }
+    .map_err(to_io)?;
+    Ok(Icon(h))
+}
+
 /// Sets the window's small (caption, Alt+Tab) and big (taskbar) icons.
 /// The window keeps using them: they must outlive it.
 pub fn set_window_icons(h: Hwnd, small: &Icon, big: &Icon) {
@@ -223,7 +287,15 @@ pub fn set_window_icons(h: Hwnd, small: &Icon, big: &Icon) {
 /// The icon of `px` pixels from an `.ico` file as a premultiplied BGRA
 /// bitmap (the splash).
 pub fn icon_image(path: &Path, px: u32) -> io::Result<Image> {
-    let icon = load_icon(path, px)?;
+    icon_bitmap(&load_icon(path, px)?, px)
+}
+
+/// [`icon_image`] from an `.ico` file's bytes.
+pub fn icon_image_bytes(ico: &[u8], px: u32) -> io::Result<Image> {
+    icon_bitmap(&load_icon_bytes(ico, px)?, px)
+}
+
+fn icon_bitmap(icon: &Icon, px: u32) -> io::Result<Image> {
     let mut info = ICONINFO::default();
     // SAFETY: `info` is a valid out pointer; the bitmaps it returns are
     // ours and deleted below.
@@ -298,4 +370,81 @@ fn bitmap_bgra(bm: HBITMAP, px: u32) -> io::Result<Vec<u8>> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An `.ico` file with one 32-bit image per size, each filled with
+    /// `bgra`.
+    fn ico(sizes: &[u32], bgra: [u8; 4]) -> Vec<u8> {
+        let mut images = Vec::new();
+        for &px in sizes {
+            let mut img = Vec::new();
+            img.extend_from_slice(&40u32.to_le_bytes());
+            img.extend_from_slice(&(px as i32).to_le_bytes());
+            img.extend_from_slice(&(2 * px as i32).to_le_bytes());
+            img.extend_from_slice(&1u16.to_le_bytes());
+            img.extend_from_slice(&32u16.to_le_bytes());
+            img.extend_from_slice(&[0u8; 24]);
+            for _ in 0..px * px {
+                img.extend_from_slice(&bgra);
+            }
+            let mask_row = px.div_ceil(32) * 4;
+            img.extend(std::iter::repeat_n(0u8, (mask_row * px) as usize));
+            images.push((px, img));
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(&[0, 0, 1, 0]);
+        out.extend_from_slice(&(images.len() as u16).to_le_bytes());
+        let mut offset = 6 + 16 * images.len();
+        for (px, img) in &images {
+            let w = if *px >= 256 { 0 } else { *px as u8 };
+            out.extend_from_slice(&[w, w, 0, 0]);
+            out.extend_from_slice(&1u16.to_le_bytes());
+            out.extend_from_slice(&32u16.to_le_bytes());
+            out.extend_from_slice(&(img.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(offset as u32).to_le_bytes());
+            offset += img.len();
+        }
+        for (_, img) in &images {
+            out.extend_from_slice(img);
+        }
+        out
+    }
+
+    #[test]
+    fn the_nearest_icon_image_at_least_as_big_is_chosen() {
+        let f = ico(&[16, 48, 32], [0, 0, 255, 255]);
+        let size_at = |px| {
+            let (o, _) = ico_entry(&f, px).unwrap();
+            u32::from_le_bytes(f[o + 4..o + 8].try_into().unwrap())
+        };
+        assert_eq!(size_at(16), 16);
+        assert_eq!(size_at(20), 32);
+        assert_eq!(size_at(32), 32);
+        assert_eq!(size_at(40), 48);
+        // Bigger than any: the biggest.
+        assert_eq!(size_at(256), 48);
+    }
+
+    #[test]
+    fn bytes_that_are_not_an_icon_file_are_refused() {
+        assert_eq!(ico_entry(b"", 16), None);
+        assert_eq!(ico_entry(b"\x89PNG\r\n\x1a\n", 16), None);
+        // An entry pointing past the end is skipped.
+        let mut f = ico(&[16], [0, 0, 0, 255]);
+        f.truncate(f.len() - 10);
+        assert_eq!(ico_entry(&f, 16), None);
+        assert!(load_icon_bytes(b"nope", 16).is_err());
+    }
+
+    #[test]
+    fn an_icon_loads_from_bytes_with_its_pixels() {
+        let f = ico(&[32], [0x30, 0x60, 0x90, 0xFF]);
+        let img = icon_image_bytes(&f, 32).unwrap();
+        assert_eq!((img.width, img.height), (32, 32));
+        assert_eq!(&img.bgra[..4], &[0x30, 0x60, 0x90, 0xFF]);
+    }
 }

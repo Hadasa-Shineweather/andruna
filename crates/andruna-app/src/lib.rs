@@ -35,6 +35,7 @@ pub mod host;
 pub mod layout;
 pub mod memory_maps;
 pub mod surfaces;
+pub mod window_host;
 
 pub use layout::{ArtRoot, Layout};
 
@@ -812,8 +813,16 @@ pub fn connect_compositor(handles: &str) -> Result<(), String> {
     // SAFETY: sysd (or the test host) started this process with these
     // handles inherited; nothing else in the process owns them.
     let c = unsafe { Connection::open(h) }.map_err(|e| format!("--compositor: {e}"))?;
+    install_compositor(c).map_err(|_| "--compositor given twice".to_string())
+}
+
+/// Makes `c` the process's window channel: the guest's windows are its
+/// surfaces. Either the channel to sysd's compositor (`--compositor`) or
+/// the one to the compositor this process runs for its own window
+/// ([`window_host`]). An error when the process has one already.
+pub(crate) fn install_compositor(c: andruna_compositor::producer::Connection) -> Result<(), ()> {
     if COMPOSITOR.set(c).is_err() {
-        return Err("--compositor given twice".into());
+        return Err(());
     }
     andruna_gles::harness::set_window_provider(Some(Box::new(|_, _, _| {
         let c = COMPOSITOR.get().ok_or("no compositor connection")?;
@@ -831,6 +840,13 @@ pub fn connect_compositor(handles: &str) -> Result<(), String> {
         Ok(s as std::sync::Arc<dyn andruna_gles::window::WindowTarget>)
     })));
     Ok(())
+}
+
+/// Makes the window channel of the window this process runs itself
+/// ([`window_host::WindowHost::open`]) the guest's: its windows are that
+/// compositor's surfaces.
+pub fn attach_guest_window(c: andruna_compositor::producer::Connection) -> Result<(), String> {
+    install_compositor(c).map_err(|()| "the process has a window channel already".to_string())
 }
 
 /// The app's WebViews (ADR 0116): their WebView2 profile in the

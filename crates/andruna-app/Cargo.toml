@@ -32,6 +32,16 @@ andruna-binder = { path = "../andruna-binder" }
 andruna-seqpacket = { path = "../andruna-seqpacket" }
 # Whether arm64 translation is in the build (tests/xlate_art.rs).
 andruna-xlate = { path = "../andruna-xlate" }
+# tests/window_owner.rs: a package's AppContainer, started as sysd does.
+andruna-sysd = { path = "../andruna-sysd" }
+# tests/window_owner.rs: the app process's integrity level, and messages
+# to its window.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [lints]
 workspace = true
