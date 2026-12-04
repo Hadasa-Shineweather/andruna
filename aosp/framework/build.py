@@ -873,10 +873,19 @@ def fetch_sources(entries):
                 + [x["dir"] for x in e.get("aidl_files", [])]
                 + [x["dir"] for x in e.get("java_files", [])]
                 + ([e["device_protos"]["dir"]] if e.get("device_protos") else []))
+        # The stamp names the commit and, for an entry with `rewrite` or
+        # `skip`, a digest of them: a directory written under other
+        # rewrites (one since removed, for example) is fetched again.
+        key = e["commit"]
+        if e.get("rewrite") or e.get("skip"):
+            import hashlib
+            import json
+            spec = json.dumps([e.get("rewrite", []), e.get("skip", [])], sort_keys=True)
+            key += " " + hashlib.sha256(spec.encode("utf-8")).hexdigest()[:16]
         for d in sorted(set(dirs)):
             dest = DEPS / e["project"] / d
             stamp = dest / ".commit"
-            if stamp.is_file() and stamp.read_text().strip() == e["commit"]:
+            if stamp.is_file() and stamp.read_text().strip() == key:
                 continue
             path = f"/{d}" if d else ""
             url = f"{GITILES}/{e['project']}/+archive/{e['commit']}{path}.tar.gz"
@@ -885,8 +894,14 @@ def fetch_sources(entries):
             if dest.is_dir():
                 shutil.rmtree(dest)
             dest.mkdir(parents=True)
+            # `skip`: directories of the project that are never written
+            # (test data such as PDF test files).
+            skip = [s.strip("/") + "/" for s in e.get("skip", [])]
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tf:
                 for m in tf.getmembers():
+                    rel = f"{d}/{m.name}" if d else m.name
+                    if any((rel.rstrip("/") + "/").startswith(s) for s in skip):
+                        continue
                     target = (dest / m.name).resolve()
                     if not str(target).startswith(str(dest.resolve())):
                         raise SystemExit(f"{url}: unsafe path {m.name}")
@@ -897,7 +912,7 @@ def fetch_sources(entries):
                     elif m.isfile():
                         target.parent.mkdir(parents=True, exist_ok=True)
                         target.write_bytes(tf.extractfile(m).read())
-            stamp.write_text(e["commit"], encoding="utf-8")
+            stamp.write_text(key, encoding="utf-8")
         apply_rewrites(e)
 
 

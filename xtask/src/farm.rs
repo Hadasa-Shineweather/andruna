@@ -441,6 +441,10 @@ pub const STAGES: &[Stage] = &[
             Out::Tree("out/framework/boot-module"),
             // TrafficStats' JNI sources for the framework stage.
             Out::Tree("out/framework/deps/packages/modules/Connectivity/framework-t/jni"),
+            // PdfRenderer's JNI sources (libpdfclient) for the framework stage.
+            Out::Tree(
+                "out/framework/deps/packages/providers/MediaProvider/pdf/framework/libs/pdfClient",
+            ),
             Out::File("out/framework-tests/frameworkbasics.dex"),
             Out::File("out/framework-tests/frameworkinput.dex"),
             Out::File("out/framework-tests/choreographerframes.dex"),
@@ -465,8 +469,13 @@ pub const STAGES: &[Stage] = &[
             "external/dlmalloc",
             "external/expat",
             "external/fdlibm",
+            // FreeType, libjpeg, libpng and PDFium for libpdfclient (ADR 0168).
+            "external/freetype",
             "external/icu",
+            "external/libjpeg-turbo",
+            "external/libpng",
             "external/lzma",
+            "external/pdfium",
             "external/sqlite",
             "external/vixl",
             "external/xz-embedded",
@@ -490,6 +499,7 @@ pub const STAGES: &[Stage] = &[
             "aosp/guest",
             "aosp/modules/framework_natives.cmake",
             "aosp/modules/libandroidfw.cmake",
+            "aosp/modules/pdfium.cmake",
             "aosp/modules/sqlite.cmake",
         ],
         inputs: &[],
@@ -509,6 +519,7 @@ pub const STAGES: &[Stage] = &[
             Out::File("out/guest/{arch}/art-root/lib64/libsoundpool.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libmedia_jni.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libaaudio.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libpdfclient.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libOpenSLES.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libutils.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libcutils.so"),
