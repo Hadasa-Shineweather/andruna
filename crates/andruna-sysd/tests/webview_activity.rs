@@ -470,9 +470,22 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
         std::thread::sleep(Duration::from_millis(100));
         assert!(Instant::now() < end, "the activity's window gets the focus");
     }
+    // Keys type the characters of the active Windows layout, as a
+    // keyboard does: the US layout for this process (the compositor's
+    // thread), so H and I type Latin letters.
+    use andruna_compositor::sys::{ime, inject};
+    let hwnd = win::Hwnd(wm.native_window(window).expect("hwnd"));
+    const WM_INPUTLANGCHANGE: u32 = 0x51;
+    let us = ime::load_layout("00000409").expect("the US layout");
+    let users = ime::current_layout();
+    assert!(ime::activate_for_process(us));
+    inject::post(hwnd, WM_INPUTLANGCHANGE, 0, us).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
     key(keycode::H, vec![]);
     key(keycode::I, vec![]);
     assert_eq!(r.wait_any("js-done typed hi", t), "");
+    ime::activate_for_process(users);
+    inject::post(hwnd, WM_INPUTLANGCHANGE, 0, users).unwrap();
     eprintln!("input: two keys reached the page through the activity's window");
     // Hebrew text committed as an IME commits it: the WebView's
     // InputConnection gives it to the page; it lays out right to left.

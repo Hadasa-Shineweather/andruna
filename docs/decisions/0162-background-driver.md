@@ -20,7 +20,10 @@ window stays in the background and the user's desktop is untouched.
   InputChannel (touchscreen, mouse or keyboard source and device, Android
   timing), with ADR 0108's routing to dialogs and child windows. Keys a PC
   keyboard has go through `KeyTracker` with their scan code; Back, Home and
-  the other system keys come as the virtual keyboard's. Text (any script,
+  the other system keys come as the virtual keyboard's. A key's characters
+  follow the active Windows keyboard layout, as with a real keyboard
+  (`KEYCODE_H` types `י` under the Hebrew layout); exact text is sent as
+  text. Text (any script,
   Hebrew included) is committed to the focused editor's InputConnection, as
   an IME commits it. `drive::perform` runs timed gestures: tap, long press,
   swipe, drag, two-finger pinch, click, scroll, key chords.
