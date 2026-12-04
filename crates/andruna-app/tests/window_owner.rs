@@ -29,6 +29,8 @@ use andruna_sysd::appcontainer::{self, Capability, Launch, Salt, Sandbox};
 /// for, 0xRRGGBB.
 const CAPTION: u32 = 0x20_60A0;
 const SPLASH: u32 = 0x30_A050;
+/// The icon's color, 0xRRGGBB (its BGRA pixels in [`ico`]).
+const ICON: u32 = 0xC0_8040;
 const TITLE: &str = "Andruna window owner test";
 
 /// A throwaway package with andruna-app in its install directory.
@@ -307,7 +309,7 @@ fn painted(h: Hwnd) -> Image {
     loop {
         let r = win::window_rect(h);
         let img = capture::window(h, r.width(), r.height()).unwrap();
-        let (cx, cy) = (r.width() / 2, r.height() / 2);
+        let (cx, cy) = (r.width() / 8, r.height() / 2);
         if near(pixel(&img, cx, cy), SPLASH) || Instant::now() > end {
             return img;
         }
@@ -417,9 +419,16 @@ fn an_app_process_owns_and_draws_its_task_window() {
     // color.
     let img = painted(h);
     let (cw, ch_) = (img.width as i32, img.height as i32);
+    // The splash's background beside its icon, the icon (from the spec's
+    // bytes) in the middle.
     assert!(
-        near(pixel(&img, cw / 2, ch_ / 2), SPLASH),
+        near(pixel(&img, cw / 8, ch_ / 2), SPLASH),
         "the splash is not drawn: {:06x}",
+        pixel(&img, cw / 8, ch_ / 2)
+    );
+    assert!(
+        near(pixel(&img, cw / 2, ch_ / 2), ICON),
+        "the splash icon is not drawn: {:06x}",
         pixel(&img, cw / 2, ch_ / 2)
     );
     let caption_px = pixel(&img, cw / 4, 12);
@@ -474,6 +483,12 @@ fn an_app_process_owns_and_draws_its_task_window() {
     ch.wait("Destroyed", |m| {
         matches!(m, FromApp::Destroyed).then_some(())
     });
+    // `Destroyed` leaves during WM_DESTROY, while Windows still finishes
+    // destroying the window.
+    let end = Instant::now() + Duration::from_secs(5);
+    while win::is_window(h) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert!(!win::is_window(h));
     drop(ch.to_app.take());
     assert_eq!(
