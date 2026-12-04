@@ -32,7 +32,13 @@ internal static class DebugOverrides
     public static string? SettingsPath => Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_SETTINGS") is { Length: > 0 } s ? s : null;
 
     public static string? Instance => Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_INSTANCE") is { Length: > 0 } i ? i : null;
+
+    /// <summary>The report worker: ANDRUNA_REPORT_ENDPOINT and ANDRUNA_REPORT_KEY, else the built-in one.</summary>
+    public static Core.Diagnostics.ReportEndpointConfig? ReportEndpoint =>
+        Core.Diagnostics.ReportEndpoint.Resolve(Environment.GetEnvironmentVariable);
 #else
+    public static Core.Diagnostics.ReportEndpointConfig? ReportEndpoint => Core.Diagnostics.ReportEndpoint.BuiltIn;
+
     public static string? PipeName => null;
 
     public static string? DataRoot => null;

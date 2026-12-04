@@ -1033,4 +1033,115 @@ Andruna doesn't attach the file by itself: after the GitHub page opens, drag the
   <data name="AppLocationFailedTitle" xml:space="preserve">
     <value>The location was not saved</value>
   </data>
+  <data name="SendReportButton" xml:space="preserve">
+    <value>Send report</value>
+  </data>
+  <data name="SendTitle" xml:space="preserve">
+    <value>Send a report</value>
+  </data>
+  <data name="SendKindHeader" xml:space="preserve">
+    <value>What do you want to send?</value>
+  </data>
+  <data name="SendKindProblem" xml:space="preserve">
+    <value>A problem</value>
+  </data>
+  <data name="SendKindSuggestion" xml:space="preserve">
+    <value>A suggestion</value>
+  </data>
+  <data name="SendAppHeader" xml:space="preserve">
+    <value>App</value>
+  </data>
+  <data name="SendAppNone" xml:space="preserve">
+    <value>Andruna itself, or no particular app</value>
+  </data>
+  <data name="SendDescriptionHeader" xml:space="preserve">
+    <value>Description</value>
+  </data>
+  <data name="SendDescriptionProblemPlaceholder" xml:space="preserve">
+    <value>What did you do, what did you expect, and what happened?</value>
+  </data>
+  <data name="SendDescriptionSuggestionPlaceholder" xml:space="preserve">
+    <value>What would you like Andruna to do, and for which app or task?</value>
+  </data>
+  <data name="SendDescriptionOptional" xml:space="preserve">
+    <value>Optional. Write in English or Hebrew, up to 2,000 characters. Don't write personal details: the report is public. (A description of {0} characters or more helps.)</value>
+  </data>
+  <data name="SendDescriptionRequired" xml:space="preserve">
+    <value>Required, at least {0} characters. Write in English or Hebrew, up to 2,000 characters. Don't write personal details: the report is public.</value>
+  </data>
+  <data name="SendNext" xml:space="preserve">
+    <value>Next</value>
+  </data>
+  <data name="SendReviewTitle" xml:space="preserve">
+    <value>Review what will be sent</value>
+  </data>
+  <data name="SendPublicTitle" xml:space="preserve">
+    <value>This report becomes a PUBLIC issue on GitHub</value>
+  </data>
+  <data name="SendPublicMessage" xml:space="preserve">
+    <value>Anyone on the internet can read it. The log lists the names of your installed apps and what apps printed to their log.</value>
+  </data>
+  <data name="SendPublicMessageSuggestion" xml:space="preserve">
+    <value>Anyone on the internet can read it.</value>
+  </data>
+  <data name="SendReviewIntro" xml:space="preserve">
+    <value>This is exactly what Andruna sends, field by field:</value>
+  </data>
+  <data name="SendIncludeLog" xml:space="preserve">
+    <value>Include the log</value>
+  </data>
+  <data name="SendRedactionNote" xml:space="preserve">
+    <value>Your user name, your PC's name, e-mail addresses, the folders of your user profile, account IDs, IP and MAC addresses and Wi-Fi network names were replaced. App data is never included. Andruna connects to the report service only now, when you choose Send.</value>
+  </data>
+  <data name="SendButton" xml:space="preserve">
+    <value>Send</value>
+  </data>
+  <data name="SendBack" xml:space="preserve">
+    <value>Back</value>
+  </data>
+  <data name="SendSendingTitle" xml:space="preserve">
+    <value>Sending the report...</value>
+  </data>
+  <data name="SendDoneTitle" xml:space="preserve">
+    <value>Report sent</value>
+  </data>
+  <data name="SendDoneMessage" xml:space="preserve">
+    <value>Thank you. You can follow it on GitHub.</value>
+  </data>
+  <data name="SendDoneDuplicateMessage" xml:space="preserve">
+    <value>Thank you. The same crash was already reported; your report was added to it.</value>
+  </data>
+  <data name="SendDoneLink" xml:space="preserve">
+    <value>Issue #{0}</value>
+  </data>
+  <data name="SendDoneDuplicateLink" xml:space="preserve">
+    <value>Issue #{0}</value>
+  </data>
+  <data name="SendFailedTitle" xml:space="preserve">
+    <value>The report wasn't sent</value>
+  </data>
+  <data name="SendFailedBlocked" xml:space="preserve">
+    <value>The connection was blocked by your network's filter. Ask your filter provider to allow the report service, or report through GitHub.</value>
+  </data>
+  <data name="SendFailedTooMany" xml:space="preserve">
+    <value>Too many reports were sent from this network in the last hour. Try again later, or report through GitHub.</value>
+  </data>
+  <data name="SendFailedTimeout" xml:space="preserve">
+    <value>The report service didn't answer in time. Check your internet connection and try again, or report through GitHub.</value>
+  </data>
+  <data name="SendFailedNetwork" xml:space="preserve">
+    <value>There's no connection to the report service. Check your internet connection and try again, or report through GitHub.</value>
+  </data>
+  <data name="SendFailedRefused" xml:space="preserve">
+    <value>The report service refused this version of Andruna. Report through GitHub instead.</value>
+  </data>
+  <data name="SendFailedInvalid" xml:space="preserve">
+    <value>The report service refused the report ({0}). Report through GitHub instead.</value>
+  </data>
+  <data name="SendFailedServer" xml:space="preserve">
+    <value>The report service has a problem right now. Try again later, or report through GitHub.</value>
+  </data>
+  <data name="SendFallbackButton" xml:space="preserve">
+    <value>Report through GitHub</value>
+  </data>
 </root>

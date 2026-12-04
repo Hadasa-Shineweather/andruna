@@ -57,7 +57,10 @@ Details: [system requirements](docs/user/en/requirements.md).
 - **Installing apps.** `.apk`, `.apks`, `.xapk` and `.apkm`, from the
   Andruna app, by drag and drop or from File Explorer, with signature
   verification and ahead-of-time compilation.
-- **Privacy.** No telemetry. Andruna makes no network connections of its own.
+- **Privacy.** No telemetry. Andruna makes no network connections of its
+  own, except two you start yourself: the map you may open to choose a
+  location by hand, and a problem report you review and choose to send
+  ([ADR 0161](docs/decisions/0161-reports-sent-from-the-app.md)).
 
 In our tests on x64, all 49 open-source F-Droid apps without native code and
 all 11 with native code that we tried open and keep running.
@@ -79,10 +82,12 @@ The full list is in [status](docs/user/en/status.md) and the
 
 ## Reporting problems
 
-In the Andruna app, open **Diagnostics** and choose **Report a problem**. It
-shows you what will be shared, removes your user name, PC name, email
-addresses and profile paths from the report, and opens a pre-filled issue on
-GitHub. Andruna itself sends nothing. See
+In the Andruna app, open **Diagnostics** and choose **Send report**: it
+shows you exactly what will be sent, with your user name, PC name, email
+addresses, profile paths and network addresses removed, and after you
+choose **Send** it becomes a public issue on GitHub, without a GitHub
+account. **Report a problem** instead saves a report file and opens a
+pre-filled issue in your browser. Nothing is sent unless you choose to. See
 [reporting problems](docs/user/en/reporting-problems.md).
 
 ## Documentation
