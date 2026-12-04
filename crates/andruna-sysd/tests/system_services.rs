@@ -279,11 +279,13 @@ fn uri_handoff(r: &[String], opened: &std::sync::Mutex<Vec<String>>) {
         // Never a call without the user; never Android's own or denied
         // schemes; an unknown scheme as on a phone without an app for it.
         format!("uri_call resolve=null start={ANF}"),
-        format!("uri_file resolve=null start={ANF}"),
+        // A file: URI leaving the app fails in the app first (StrictMode of
+        // apps targeting API 24 and later), before any resolution.
+        "uri_file resolve=null start=android.os.FileUriExposedException".to_string(),
         format!("uri_denied resolve=null start={ANF}"),
         format!("uri_none resolve=null query=0 start={ANF}"),
     ] {
-        assert!(r.iter().any(|l| *l == want), "{want:?} missing in {r:?}");
+        assert!(r.contains(&want), "{want:?} missing in {r:?}");
     }
     let mut expected = Vec::new();
     if https {
