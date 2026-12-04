@@ -170,6 +170,13 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
 /// A window like a task window: DirectComposition style (no redirection
 /// bitmap), per-monitor DPI aware.
 fn parent_window() -> HWND {
+    parent_window_ex(WS_EX_NOREDIRECTIONBITMAP)
+}
+
+/// The parent window with extended style `ex` (a plain window with a
+/// redirection bitmap and a background when `ex` is empty, so a person
+/// sees it).
+fn parent_window_ex(ex: WINDOW_EX_STYLE) -> HWND {
     // SAFETY: class registration and window creation with static strings.
     unsafe {
         windows::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(
@@ -180,11 +187,13 @@ fn parent_window() -> HWND {
             lpfnWndProc: Some(wndproc),
             hInstance: inst.into(),
             lpszClassName: w!("AndrunaWebViewTestParent"),
+            // COLOR_WINDOW + 1: the system window background.
+            hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(6usize as *mut _),
             ..Default::default()
         };
         RegisterClassW(&wc);
         CreateWindowExW(
-            WS_EX_NOREDIRECTIONBITMAP,
+            ex,
             w!("AndrunaWebViewTestParent"),
             w!("WebView test parent"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
@@ -329,11 +338,14 @@ fn console_message(line: &str) -> Option<String> {
     (v["ev"] == "console").then(|| v["message"].as_str().unwrap_or("").to_string())
 }
 
-/// Takes the page's events (`event ...`) the probe printed so far.
+/// Takes the page's reports (`event ...`, `button ...`) the probe printed
+/// so far.
 fn take_events(rx: &mpsc::Receiver<String>, events: &mut Vec<String>) {
     while let Ok(l) = rx.try_recv() {
         fail_on_process_failure(&l);
-        if let Some(m) = console_message(&l).filter(|m| m.starts_with("event ")) {
+        if let Some(m) =
+            console_message(&l).filter(|m| m.starts_with("event ") || m.starts_with("button "))
+        {
             events.push(m);
         }
     }
@@ -351,7 +363,9 @@ fn a_click_reaches_a_contained_view_adopted_into_another_process_window() {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::ScreenToClient;
     let pkg = Pkg::install("click");
-    let parent = parent_window();
+    // A plain window (with a redirection bitmap and a background), so the
+    // person at the PC sees the window and the page in it.
+    let parent = parent_window_ex(WINDOW_EX_STYLE(0));
     let (p, rx) = start(&pkg, &[Capability::Runtime], "click", &click_page(), 0);
     let child: isize = pump_until(|| {
         let l = rx.try_recv().ok()?;
@@ -417,12 +431,41 @@ fn a_click_reaches_a_contained_view_adopted_into_another_process_window() {
         events.iter().any(|e| e == "event pointerdown"),
         "a posted press did not reach the contained page: {events:?}"
     );
+    // After a click the page comes back with its overlay (the probe loads
+    // it again), and the parent shows it: the panel's color beside the
+    // button, in a capture of the parent window.
+    if events.iter().any(|e| e == "event click")
+        && !events
+            .iter()
+            .skip_while(|e| *e != "event click")
+            .any(|e| e.starts_with("button "))
+    {
+        let _ = button(&rx);
+    }
+    let settle = Instant::now() + Duration::from_millis(1500);
+    pump_until(|| (Instant::now() > settle).then_some(()));
+    let mut wr = RECT::default();
+    // SAFETY: a query of this test's window.
+    unsafe {
+        let _ = GetWindowRect(parent, &mut wr);
+    }
+    let img = capture::window(
+        Hwnd(parent.0 as isize),
+        wr.right - wr.left,
+        wr.bottom - wr.top,
+    )
+    .unwrap();
+    let (px, py) = (r.left - wr.left + bx * 5 / 2, r.top - wr.top + by);
+    let i = ((py as u32 * img.width + px as u32) * 4) as usize;
+    let rgb = (img.bgra[i + 2], img.bgra[i + 1], img.bgra[i]);
+    let near = |a: u8, b: u8| a.abs_diff(b) <= 24;
+    eprintln!("contained: the panel at {px},{py} of the parent: {rgb:?}");
+    assert!(
+        near(rgb.0, 0x2c) && near(rgb.1, 0x31) && near(rgb.2, 0x3c),
+        "the contained page does not show in its parent: {rgb:?} where the panel is"
+    );
 
     if std::env::var("ANDRUNA_TEST_MANUAL_CLICK").as_deref() == Ok("1") {
-        // The page reloads after a click; the overlay is back then.
-        if events.iter().any(|e| e == "event click") {
-            let _ = button(&rx);
-        }
         events.clear();
         // SAFETY: this test's window; a refused request is harmless.
         unsafe {

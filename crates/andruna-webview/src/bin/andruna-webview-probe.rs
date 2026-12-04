@@ -14,9 +14,10 @@
 //! the view could not be created.
 //!
 //! With `click` (adopted as with `adopt`), the page is a click test: the
-//! probe prints every event and exits with 0 half a second after the page
-//! reports a click or a release (`event click`, `event pointerup` in its
-//! console), or with 4 after 60 s.
+//! probe prints every event and keeps the view until it is ended (at most
+//! 5 minutes, then exits with 4). After each click the page reports
+//! (`event click` in its console) it loads the page again a second later,
+//! so the overlay is back for the next click.
 
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -84,11 +85,24 @@ fn main() {
         Vec::new(),
     );
     let click = args[2] == "click";
-    let mut done: Option<Instant> = None;
-    let end = Instant::now() + Duration::from_secs(60);
+    let mut reload: Option<Instant> = None;
+    let end = Instant::now()
+        + if click {
+            Duration::from_secs(300)
+        } else {
+            Duration::from_secs(60)
+        };
     while Instant::now() < end {
-        if done.is_some_and(|d| Instant::now() > d) {
-            std::process::exit(0);
+        if reload.is_some_and(|r| Instant::now() > r) {
+            reload = None;
+            host.send(
+                Command::Load {
+                    id: 1,
+                    url: args[3].clone(),
+                    headers: Vec::new(),
+                },
+                Vec::new(),
+            );
         }
         let Some(e) = host.next_event(Duration::from_millis(100)) else {
             continue;
@@ -97,12 +111,8 @@ fn main() {
         let _ = std::io::stdout().flush();
         match e["ev"].as_str() {
             Some("created") if e["ok"] != true => std::process::exit(1),
-            Some("console")
-                if click
-                    && done.is_none()
-                    && (e["message"] == "event click" || e["message"] == "event pointerup") =>
-            {
-                done = Some(Instant::now() + Duration::from_millis(500));
+            Some("console") if click && e["message"] == "event click" => {
+                reload = Some(Instant::now() + Duration::from_millis(1000));
             }
             _ if click => {}
             Some("pageFinished") => {
