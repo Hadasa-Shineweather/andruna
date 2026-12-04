@@ -1006,6 +1006,49 @@ fn hit_chain(task: win::Hwnd, x: i32, y: i32) -> Vec<Hit> {
     }
 }
 
+/// What window `hwnd` answers to WM_MOUSEACTIVATE for a left press on its
+/// client area in top-level window `top`, as Windows asks it before
+/// activating on a press (1 MA_ACTIVATE, 2 MA_ACTIVATEANDEAT,
+/// 3 MA_NOACTIVATE, 4 MA_NOACTIVATEANDEAT). A query: nothing is activated.
+fn mouse_activate(hwnd: isize, top: isize) -> isize {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_LBUTTONDOWN, WM_MOUSEACTIVATE,
+    };
+    let mut r = 0usize;
+    // SAFETY: a message with plain values, sent with a timeout.
+    let _ = unsafe {
+        SendMessageTimeoutW(
+            HWND(hwnd as *mut _),
+            WM_MOUSEACTIVATE,
+            WPARAM(top as usize),
+            LPARAM(((WM_LBUTTONDOWN as isize) << 16) | 1),
+            SMTO_ABORTIFHUNG,
+            2000,
+            Some(&mut r),
+        )
+    };
+    r as isize
+}
+
+/// The active and focus windows of the input state of `hwnd`'s thread
+/// (threads whose input is attached report the same pair).
+fn thread_input(hwnd: isize) -> (isize, isize) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GUITHREADINFO, GetGUIThreadInfo, GetWindowThreadProcessId,
+    };
+    // SAFETY: a window handle; no out pointer.
+    let thread = unsafe { GetWindowThreadProcessId(HWND(hwnd as *mut _), None) };
+    let mut i = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: a valid, sized out pointer.
+    let _ = unsafe { GetGUIThreadInfo(thread, &mut i) };
+    (i.hwndActive.0 as isize, i.hwndFocus.0 as isize)
+}
+
 /// The window under screen position `(x, y)`.
 fn window_at(x: i32, y: i32) -> isize {
     use windows::Win32::Foundation::POINT;
@@ -1115,6 +1158,34 @@ fn an_html_button_in_a_webview_takes_a_real_mouse_click() {
     // transparent or empty answer would send the press elsewhere), and
     // none is disabled, transparent to the mouse or layered.
     let chain = hit_chain(task, x, y);
+    // The WebView's host window (in the app's AppContainer process) and
+    // the task window (sysd's) must share one input state: otherwise a
+    // press on the WebView makes the browser's queue the active one, the
+    // task window is deactivated (WA_INACTIVE) and the page drops the press.
+    let host_hwnd = chain
+        .iter()
+        .find(|c| c.class == "Andruna.WebView")
+        .expect("the host window")
+        .hwnd;
+    let (a, b) = (thread_input(task.0), thread_input(host_hwnd));
+    eprintln!("click: task window {:#x}", task.0);
+    for c in &chain {
+        let ma = mouse_activate(c.hwnd, task.0);
+        eprintln!(
+            "click: WM_MOUSEACTIVATE to {:#x} {} -> {ma}",
+            c.hwnd, c.class
+        );
+        // Our host window activates nothing on a press (MA_NOACTIVATE).
+        // The browser's windows answer by themselves and are reported only.
+        if c.class == "Andruna.WebView" {
+            assert_eq!(ma, 3, "{c:?} would activate on a press");
+        }
+    }
+    eprintln!("click: input state of the task window's thread {a:?}, of the host's {b:?}");
+    assert_eq!(
+        a, b,
+        "the host's thread does not share the task window's input state"
+    );
     eprintln!("click: the windows at {x},{y}: {chain:#?}");
     assert!(
         chain.len() >= 2,

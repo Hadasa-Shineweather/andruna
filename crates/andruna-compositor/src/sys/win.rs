@@ -807,6 +807,19 @@ pub fn adopt_child(parent: Hwnd, child: isize, pid: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// Brings task window `h` to the foreground after a press on one of its
+/// child windows, when it is not there yet. Nothing happens when it is
+/// already the foreground window, so a press never changes the activation
+/// while it is under way.
+pub fn activate_from_child(h: Hwnd) {
+    // SAFETY: no pointers.
+    unsafe {
+        if GetForegroundWindow() != h.raw() {
+            let _ = SetForegroundWindow(h.raw());
+        }
+    }
+}
+
 /// Whether `h` is a child window (at any depth) of `parent`.
 pub fn is_descendant(parent: Hwnd, h: isize) -> bool {
     // SAFETY: a query with two window handles; no pointers.

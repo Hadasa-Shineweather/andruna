@@ -252,6 +252,13 @@ fn process_failure_detail(a: &ICoreWebView2ProcessFailedEventArgs, detail: &mut 
     }
 }
 
+/// Whether host window `h` was adopted into a task window (a child window
+/// now, not the top-level window it was created as).
+fn is_adopted(h: HWND) -> bool {
+    // SAFETY: a style query of this thread's own window.
+    (unsafe { GetWindowLongW(h, GWL_STYLE) } as u32) & WS_CHILD.0 != 0
+}
+
 extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_WAKE => {
@@ -262,6 +269,14 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             adopted(wp.0 as u32, lp.0 != 0);
             LRESULT(0)
         }
+        // A press on the WebView in a task window: no activation from here.
+        // The host runs at a lower integrity level than the task window
+        // (sysd's), so Windows cannot ask the task window and an
+        // activation made for the browser's thread fails: the task window
+        // is deactivated with no window in its place, and the browser
+        // drops the press (only the release reaches the page). The task
+        // window activates itself on the press it is notified of.
+        WM_MOUSEACTIVATE if is_adopted(h) => LRESULT(MA_NOACTIVATE as isize),
         // A host window that gets the focus from outside (the task window,
         // a tab key) gives it to the WebView. Focus that comes from the
         // browser's own windows (inside the host) is the browser moving it
