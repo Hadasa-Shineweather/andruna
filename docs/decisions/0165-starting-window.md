@@ -2,6 +2,13 @@
 
 **Status:** proposed, 2026-12-04
 
+Amended by [ADR 0172](0172-app-owned-window.md) (2026-12-04): with `window_owner = "app"` the
+window that replaces the starting window is the app's own; sysd
+passes the starting window in the window's `Spec` and the app reports
+`Shown`. The foreground goes to the app's process through
+`AllowSetForegroundWindow` from the launcher and sysd, since a
+contained process cannot take it alone (spike S9 part D).
+
 ## Context
 A click on an app in the Start menu runs `andruna-launch`, which asks
 sysd to start the package; sysd's task window with the app's splash

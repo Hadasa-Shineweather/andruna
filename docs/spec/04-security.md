@@ -13,6 +13,26 @@ own native code in its process. Andruna must keep it from:
 
 Not in scope: a malicious user, kernel exploits, side channels.
 
+### Windows an app owns
+
+With `window_owner = "app"` ([ADR 0172](../decisions/0172-app-owned-window.md))
+the app process creates its task window and draws its chrome. An app
+process could already create visible top-level windows of its own (every
+app runs native code on the user's desktop); what changes is that the
+task window's title bar, back buttons and bottom bar are drawn by the app.
+
+| Threat | With the app-owned window | Mitigation |
+| --- | --- | --- |
+| Spoofing another window (a fake prompt, another app's frame) | Possible with any window, and the task window's chrome is the app's | sysd watcher of the app's top-level windows (planned); the title, icon and AUMID are accepted as the app's |
+| Covering the screen (topmost, full screen) | Possible, as before | The watcher drops topmost from app windows (planned); Task Manager and the manager's stop button |
+| Keylogging other apps through shared input queues | Removed: no app thread is a child of sysd's compositor thread any more | None needed |
+| Messages to other apps' windows (`PostMessage`, `SendMessage`, `SetWindowPos`) | Possible between two apps (both low integrity) | Per-package job with `JOB_OBJECT_UILIMIT_HANDLES` if the security probe allows it; the window ignores posted input messages |
+| Clipboard read while focused, bypassing the broker | Possible (spike S9 part D) | `UILIMIT_READCLIPBOARD`/`WRITECLIPBOARD` in the per-package job if WebView2 copy and paste can go through the broker |
+| Hiding the location indicator | Possible if the app draws it | sysd draws the indicator in a window of its own above the app's window |
+| IME text or a keyboard layout for another app | Possible to ask for | sysd forwards IME text only from the focused task window, andruna_inputd delivers only to an editor of the sender's uid; sysd accepts only layouts Windows has and builds the key map itself |
+| Malformed window channel messages | Possible | Strict decoding and field checks in `andruna_ipc::window`, message order per window; a violation ends the channel |
+| Foreground stealing | Within Windows' foreground rules, once focused | Windows' foreground lock; `UILIMIT_HANDLES` limits it to the job's windows |
+
 ### At rest
 
 - **App secrets.** Keys apps keep in the Android Keystore are in the TPM,

@@ -2,6 +2,13 @@
 
 **Status:** proposed, 2026-12-04
 
+Amended by [ADR 0172](0172-app-owned-window.md) (2026-12-04): with `window_owner = "app"` the
+pipe, its DACL and the peer checks stay in sysd; sysd sends each step
+(`Drive`) and idle query (`InputIdle`) to the app over the window
+channel and the app applies them to its window. Screenshots use
+`PrintWindow` from sysd; a minimized window's picture comes from the
+app (`CaptureMinimized`).
+
 ## Context
 Agents and tests drove apps with Windows' own input: `SendInput`,
 `SetCursorPos`, posted `WM_KEYDOWN`/`WM_SETFOCUS` messages and screen
