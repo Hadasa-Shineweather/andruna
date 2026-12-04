@@ -8,7 +8,10 @@
 //! description, process state and exit reasons of ADR 0142) and reports
 //! their answers. Last, it opens all files access settings: this test
 //! allows it in sysd's dialog as the manager would, and a new process of
-//! the app sees the answer kept (ADR 0146).
+//! the app sees the answer kept (ADR 0146). In between it starts implicit
+//! intents no installed app handles: they reach sysd's handoff to
+//! Windows' handlers (ADR 0160), which this test observes instead of
+//! starting a browser.
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs; skipped without
 //! it unless `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.
@@ -153,6 +156,17 @@ fn run_app(with_inputd: bool) -> Option<Vec<String>> {
             .then(|| std::path::absolute(&system).unwrap()),
         vec!["servicemanager.ready=true".into()],
     ));
+    // The URIs sysd hands to Windows, seen here instead of opened.
+    let opened = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    {
+        let opened = opened.clone();
+        supervisor
+            .uri_handoff()
+            .set_opener(Arc::new(move |uri: &str| {
+                opened.lock().unwrap().push(uri.to_string());
+                Ok(())
+            }));
+    }
     let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\services-app\services.apk");
     store.install(&[apk]).expect("install");
 
@@ -188,6 +202,7 @@ fn run_app(with_inputd: bool) -> Option<Vec<String>> {
     for l in &r {
         println!("  {l}");
     }
+    uri_handoff(&r, &opened);
     // The answer is kept with the package and announced to a new process.
     let rec = store.get(PACKAGE).expect("installed");
     assert_eq!(
@@ -240,6 +255,60 @@ fn every_service_apps_ask_for_by_name_answers() {
     let r = run_app(false).expect("the second run is not skipped");
     for want in ["input devices=false", "velocity_tracker moving_right=true"] {
         assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
+    }
+}
+
+/// The app's implicit intents (ADR 0160): what it saw and what sysd
+/// would have opened, against Windows' handlers on this PC.
+fn uri_handoff(r: &[String], opened: &std::sync::Mutex<Vec<String>>) {
+    const HANDLER: &str = "org.andruna.windowshandlers";
+    const ANF: &str = "android.content.ActivityNotFoundException";
+    let https = andruna_sysd::uri::windows_handler("https").is_some();
+    let mailto = andruna_sysd::uri::windows_handler("mailto").is_some();
+    let seen = |has: bool| if has { (HANDLER, "ok") } else { ("null", ANF) };
+    let (web_resolve, web_start) = seen(https);
+    let (mail_resolve, mail_start) = seen(mailto);
+    for want in [
+        format!(
+            "uri_view resolve={web_resolve} query={} labeled={https} start={web_start}",
+            u8::from(https)
+        ),
+        format!("uri_custom_tabs services=0 bound=false start={web_start}"),
+        format!("uri_market resolve={web_resolve} start={web_start}"),
+        format!("uri_mailto resolve={mail_resolve} start={mail_start}"),
+        // Never a call without the user; never Android's own or denied
+        // schemes; an unknown scheme as on a phone without an app for it.
+        format!("uri_call resolve=null start={ANF}"),
+        // A file: URI leaving the app fails in the app first (StrictMode of
+        // apps targeting API 24 and later), before any resolution.
+        "uri_file resolve=null start=android.os.FileUriExposedException".to_string(),
+        format!("uri_denied resolve=null start={ANF}"),
+        format!("uri_none resolve=null query=0 start={ANF}"),
+    ] {
+        assert!(r.contains(&want), "{want:?} missing in {r:?}");
+    }
+    let mut expected = Vec::new();
+    if https {
+        expected.extend([
+            "https://example.org/andruna-test?q=a%20b",
+            "https://example.org/custom-tab",
+            "https://play.google.com/store/apps/details?id=org.andruna.services",
+        ]);
+    }
+    if mailto {
+        expected.push("mailto:a@example.org?subject=Hi%20there");
+    }
+    expected.sort();
+    // sysd opens on a thread of its own: wait for it.
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let mut got = opened.lock().unwrap().clone();
+        got.sort();
+        if got == expected || Instant::now() > end {
+            assert_eq!(got, expected, "the URIs sysd would have opened");
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
