@@ -932,6 +932,80 @@ fn input_state(x: i32, y: i32) -> String {
     }
 }
 
+/// One window on the way from the task window to the button.
+#[allow(dead_code)] // Read through Debug.
+#[derive(Debug)]
+struct Hit {
+    hwnd: isize,
+    class: String,
+    style: u32,
+    ex_style: u32,
+    /// Its answer to WM_NCHITTEST at the point (1 is HTCLIENT).
+    hit: isize,
+    disabled: bool,
+    transparent: bool,
+    layered: bool,
+}
+
+/// The windows from `task` down to the deepest visible child at screen
+/// position `(x, y)`, each with its WM_NCHITTEST answer and its styles.
+/// Sends no input: WM_NCHITTEST is a query (sent with a timeout, the
+/// browser's windows are in another process).
+fn hit_chain(task: win::Hwnd, x: i32, y: i32) -> Vec<Hit> {
+    use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CWP_SKIPINVISIBLE, ChildWindowFromPointEx, GWL_EXSTYLE, GWL_STYLE, GetClassNameW,
+        GetWindowLongW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NCHITTEST, WS_DISABLED,
+        WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    };
+    let mut out = Vec::new();
+    let mut h: HWND = task.raw();
+    loop {
+        let mut b = [0u16; 128];
+        let mut r = 0usize;
+        let lp = ((y as isize & 0xFFFF) << 16) | (x as isize & 0xFFFF);
+        // SAFETY: queries with a window handle and valid out pointers.
+        let (n, style, ex) = unsafe {
+            let n = GetClassNameW(h, &mut b);
+            let _ = SendMessageTimeoutW(
+                h,
+                WM_NCHITTEST,
+                WPARAM(0),
+                LPARAM(lp),
+                SMTO_ABORTIFHUNG,
+                2000,
+                Some(&mut r),
+            );
+            (
+                n,
+                GetWindowLongW(h, GWL_STYLE) as u32,
+                GetWindowLongW(h, GWL_EXSTYLE) as u32,
+            )
+        };
+        out.push(Hit {
+            hwnd: h.0 as isize,
+            class: String::from_utf16_lossy(&b[..n.max(0) as usize]),
+            style,
+            ex_style: ex,
+            hit: r as isize,
+            disabled: style & WS_DISABLED.0 != 0,
+            transparent: ex & WS_EX_TRANSPARENT.0 != 0,
+            layered: ex & WS_EX_LAYERED.0 != 0,
+        });
+        let mut p = POINT { x, y };
+        // SAFETY: a window handle and a valid point.
+        let c = unsafe {
+            let _ = ScreenToClient(h, &mut p);
+            ChildWindowFromPointEx(h, p, CWP_SKIPINVISIBLE)
+        };
+        if c.0.is_null() || c == h {
+            return out;
+        }
+        h = c;
+    }
+}
+
 /// The window under screen position `(x, y)`.
 fn window_at(x: i32, y: i32) -> isize {
     use windows::Win32::Foundation::POINT;
@@ -1027,6 +1101,30 @@ fn an_html_button_in_a_webview_takes_a_real_mouse_click() {
         std::thread::sleep(Duration::from_millis(100));
     };
     let (x, y) = (rect.0 + bx, rect.1 + by);
+    // Without input: every window from the task window down to the one
+    // that holds the button answers WM_NCHITTEST with HTCLIENT (a
+    // transparent or empty answer would send the press elsewhere), and
+    // none is disabled, transparent to the mouse or layered.
+    let chain = hit_chain(task, x, y);
+    eprintln!("click: the windows at {x},{y}: {chain:#?}");
+    assert!(
+        chain.len() >= 2,
+        "no child window holds the button: {chain:?}"
+    );
+    // Ours: the task window and the WebView's host window (the browser's
+    // own windows below them are reported, not judged).
+    for c in chain
+        .iter()
+        .filter(|c| c.class == "Andruna.Window" || c.class == "Andruna.WebView")
+    {
+        assert_eq!(c.hit, 1, "{c:?} does not answer HTCLIENT");
+        assert!(!c.disabled && !c.transparent && !c.layered, "{c:?}");
+    }
+    if std::env::var("ANDRUNA_TEST_REAL_INPUT").as_deref() != Ok("1") {
+        eprintln!("skipped: the real click (ANDRUNA_TEST_REAL_INPUT=1 on a clear desktop)");
+        supervisor.shutdown();
+        return;
+    }
     // The task window goes above the other windows (topmost, not
     // activated: taking the foreground may be refused), and the click is
     // made only when the window under the button is the task window or one
