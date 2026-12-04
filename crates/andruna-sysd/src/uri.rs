@@ -1,0 +1,513 @@
+//! Android to Windows URI handoff (ADR 0160): an implicit intent that no
+//! installed Android app handles reaches Windows' registered handler for
+//! its URI's scheme (the default browser for `https:`, the mail app for
+//! `mailto:`, and so on). The system server decides that no Android app
+//! handles the intent and sends the URI on the broker channel
+//! (`Call::UriHandoff`); sysd decides whether Windows may open it.
+//!
+//! A URI is opened only when
+//! - it has a scheme of two or more characters (a one-letter "scheme" is a
+//!   drive letter) and at most [`MAX_URI`] bytes,
+//! - its scheme is not denied ([`denied`]: schemes that run local code,
+//!   open local paths or reach Windows' own components, and the schemes
+//!   Android resolves itself),
+//! - Windows has a handler for the scheme that is not the "pick an app"
+//!   dialog and does not run a script host ([`usable`]),
+//! - and the calling package opened fewer than [`RATE_COUNT`] URIs in the
+//!   last [`RATE_WINDOW`].
+//!
+//! The URI is percent-encoded first ([`normalize`]): characters outside
+//! RFC 3986's set, quotes and spaces among them, never reach the handler's
+//! command line. sysd logs the scheme and host, never the whole URI.
+
+use std::collections::{HashMap, VecDeque};
+use std::io;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use andruna_ipc::broker::{Caller, ErrorCode, Reply};
+
+use crate::sys::ProtocolHandler;
+use crate::{info, warn};
+
+/// The longest URI handed to Windows, in bytes after encoding.
+pub const MAX_URI: usize = 8192;
+/// At most this many opens per package in [`RATE_WINDOW`].
+pub const RATE_COUNT: usize = 5;
+pub const RATE_WINDOW: Duration = Duration::from_secs(10);
+
+/// Schemes never handed to Windows, whatever handler it has.
+const DENIED: &[&str] = &[
+    // Local files and code.
+    "file",
+    "javascript",
+    "vbscript",
+    "jscript",
+    "livescript",
+    "data",
+    "blob",
+    "jar",
+    "mk",
+    "res",
+    "its",
+    "mhtml",
+    "hcp",
+    "help",
+    "shell",
+    "search",
+    "cmd",
+    "powershell",
+    "ftp",
+    "smb",
+    "nfs",
+    "dav",
+    "webdav",
+    "ldap",
+    "ldaps",
+    "telnet",
+    "ssh",
+    "rlogin",
+    "callto",
+    "about",
+    "view-source",
+    // Resolved inside Android, never by Windows.
+    "content",
+    "android.resource",
+    "android-app",
+    "intent",
+    "package",
+    "andruna",
+];
+
+/// Scheme prefixes never handed to Windows: Windows' and Office's own
+/// components (`ms-msdt`, `ms-officecmd`, `ms-appinstaller`,
+/// `search-ms`, `ms-settings`, `windowsdefender`...).
+const DENIED_PREFIXES: &[&str] = &["ms-", "search-", "windows", "microsoft", "shell-", "mshelp"];
+
+/// Programs a handler must not be: they run scripts or commands given on
+/// their command line.
+const SCRIPT_HOSTS: &[&str] = &[
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "wscript.exe",
+    "cscript.exe",
+    "mshta.exe",
+    "rundll32.exe",
+    "regsvr32.exe",
+    "msiexec.exe",
+    "openwith.exe",
+    "conhost.exe",
+    "bash.exe",
+    "wsl.exe",
+];
+
+/// Why a URI is not handed to Windows.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// Malformed, too long or a denied scheme.
+    Invalid(&'static str),
+    /// Windows has no usable handler for the scheme.
+    NoHandler,
+    /// The caller opened too many URIs lately.
+    RateLimited,
+}
+
+/// The lowercase scheme of `uri`, or None when it has none (RFC 3986:
+/// a letter, then letters, digits, `+`, `-` and `.`).
+pub fn scheme(uri: &str) -> Option<String> {
+    let (s, _) = uri.split_once(':')?;
+    let mut chars = s.chars();
+    if !chars.next()?.is_ascii_alphabetic()
+        || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        || s.len() > 64
+    {
+        return None;
+    }
+    Some(s.to_ascii_lowercase())
+}
+
+/// Whether `scheme` (lowercase) is never handed to Windows.
+pub fn denied(scheme: &str) -> bool {
+    scheme.len() < 2
+        || DENIED.contains(&scheme)
+        || DENIED_PREFIXES.iter().any(|p| scheme.starts_with(p))
+}
+
+/// `uri` with every character outside RFC 3986's unreserved and reserved
+/// characters (and `%`) percent-encoded as UTF-8; control characters
+/// refuse it. Spaces, quotes, `<`, `>`, `^`, `` ` ``, `{`, `}`, `|` and
+/// `\` are encoded, so nothing in the URI can end the argument a
+/// handler's command line gives it.
+pub fn normalize(uri: &str) -> Result<String, Refused> {
+    let mut out = String::with_capacity(uri.len());
+    for c in uri.chars() {
+        if c.is_control() {
+            return Err(Refused::Invalid("a control character"));
+        }
+        if c.is_ascii_alphanumeric() || "-._~:/?#[]@!$&'()*+,;=%".contains(c) {
+            out.push(c);
+        } else {
+            let mut b = [0u8; 4];
+            for byte in c.encode_utf8(&mut b).bytes() {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
+    if out.len() > MAX_URI {
+        return Err(Refused::Invalid("too long"));
+    }
+    Ok(out)
+}
+
+/// The host of a hierarchical URI (`scheme://[user@]host[:port]/...`),
+/// for the log; empty for other URIs (`mailto:`, `tel:`).
+pub fn host(uri: &str) -> &str {
+    let Some((_, rest)) = uri.split_once("://") else {
+        return "";
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    if host_port.starts_with('[') {
+        return host_port
+            .split(']')
+            .next()
+            .map_or("", |h| &host_port[..h.len() + 1]);
+    }
+    host_port.split(':').next().unwrap_or("")
+}
+
+/// Whether Windows' `handler` may be started: a chosen app (not the
+/// "pick an app" dialog) that is not a script host.
+pub fn usable(handler: &ProtocolHandler) -> bool {
+    if handler.prog_id.eq_ignore_ascii_case("Undecided") {
+        return false;
+    }
+    if handler.executable.is_empty() {
+        // A packaged app's handler is named by its app ID.
+        return !handler.app_id.is_empty();
+    }
+    let exe = handler
+        .executable
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    !SCRIPT_HOSTS.contains(&exe.as_str())
+}
+
+/// The name of the handler Windows would start for `scheme`, when it is
+/// one the handoff uses (tests compare what the app sees with it).
+pub fn windows_handler(scheme: &str) -> Option<String> {
+    if denied(scheme) {
+        return None;
+    }
+    crate::sys::protocol_handler(scheme)
+        .filter(usable)
+        .map(|h| h.name)
+}
+
+/// Finds Windows' handler for a scheme.
+pub type HandlerLookup = Box<dyn Fn(&str) -> Option<ProtocolHandler> + Send + Sync>;
+/// Starts Windows' handler with a checked URI.
+pub type Opener = Arc<dyn Fn(&str) -> io::Result<()> + Send + Sync>;
+
+/// The handoff: checks, rate limits and opens (ADR 0160).
+pub struct UriHandoff {
+    lookup: HandlerLookup,
+    opener: Mutex<Opener>,
+    opened: Mutex<HashMap<String, VecDeque<Instant>>>,
+}
+
+impl Default for UriHandoff {
+    fn default() -> Self {
+        Self::new(
+            Box::new(crate::sys::protocol_handler),
+            Arc::new(crate::sys::shell_open_uri),
+        )
+    }
+}
+
+impl UriHandoff {
+    pub fn new(lookup: HandlerLookup, opener: Opener) -> Self {
+        Self {
+            lookup,
+            opener: Mutex::new(opener),
+            opened: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Replaces what starts Windows' handler. Tests observe the URIs sysd
+    /// would open with it, without starting a browser.
+    pub fn set_opener(&self, opener: Opener) {
+        *self.opener.lock().unwrap_or_else(|e| e.into_inner()) = opener;
+    }
+
+    /// The checked URI and Windows' handler for it.
+    pub fn check(&self, uri: &str) -> Result<(String, ProtocolHandler), Refused> {
+        if uri.len() > MAX_URI {
+            return Err(Refused::Invalid("too long"));
+        }
+        let scheme = scheme(uri).ok_or(Refused::Invalid("no scheme"))?;
+        if denied(&scheme) {
+            return Err(Refused::Invalid("a denied scheme"));
+        }
+        let uri = normalize(uri)?;
+        let handler = (self.lookup)(&scheme).ok_or(Refused::NoHandler)?;
+        if !usable(&handler) {
+            return Err(Refused::NoHandler);
+        }
+        Ok((uri, handler))
+    }
+
+    /// Counts an open by `package`; false when it opened too many lately.
+    fn admit(&self, package: &str, now: Instant) -> bool {
+        let mut opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());
+        let times = opened.entry(package.to_string()).or_default();
+        while times
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= RATE_WINDOW)
+        {
+            times.pop_front();
+        }
+        if times.len() >= RATE_COUNT {
+            return false;
+        }
+        times.push_back(now);
+        true
+    }
+
+    /// Checks `uri` for `caller` and, with `open`, starts Windows'
+    /// handler with it on a thread of its own (the app's startActivity
+    /// does not wait for the browser to start).
+    pub fn handoff(&self, caller: &Caller, uri: &str, open: bool) -> Result<String, Refused> {
+        let (uri, handler) = self.check(uri)?;
+        if !open {
+            return Ok(handler.name);
+        }
+        let scheme = scheme(&uri).unwrap_or_default();
+        if !self.admit(&caller.package, Instant::now()) {
+            warn!(
+                "uri_handoff_rate_limited",
+                package = caller.package,
+                scheme = scheme
+            );
+            return Err(Refused::RateLimited);
+        }
+        info!(
+            "uri_handoff",
+            package = caller.package,
+            scheme = scheme,
+            host = host(&uri),
+            handler = handler.name
+        );
+        let opener = self
+            .opener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let package = caller.package.clone();
+        let spawned = std::thread::Builder::new()
+            .name("uri-handoff".into())
+            .spawn(move || {
+                if let Err(e) = opener(&uri) {
+                    warn!(
+                        "uri_handoff_failed",
+                        package = package,
+                        scheme = scheme,
+                        error = e
+                    );
+                }
+            });
+        if let Err(e) = spawned {
+            warn!("uri_handoff_failed", error = e);
+        }
+        Ok(handler.name)
+    }
+
+    /// The broker's answer to `Call::UriHandoff`.
+    pub fn call(&self, caller: &Caller, uri: &str, open: bool) -> Reply {
+        match self.handoff(caller, uri, open) {
+            Ok(app_name) => Reply::UriHandler { app_name },
+            Err(Refused::Invalid(why)) => Reply::error(ErrorCode::Invalid, why),
+            Err(Refused::NoHandler) => {
+                Reply::error(ErrorCode::NotFound, "Windows has no handler for the scheme")
+            }
+            Err(Refused::RateLimited) => {
+                Reply::error(ErrorCode::Denied, "too many URIs opened in a short time")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn handler(prog_id: &str, exe: &str, app_id: &str) -> ProtocolHandler {
+        ProtocolHandler {
+            prog_id: prog_id.into(),
+            executable: exe.into(),
+            app_id: app_id.into(),
+            name: "App".into(),
+        }
+    }
+
+    fn handoff(opened: Arc<Mutex<Vec<String>>>) -> UriHandoff {
+        UriHandoff::new(
+            Box::new(|s| match s {
+                "https" | "whatsapp" => Some(handler(
+                    "ChromeHTML",
+                    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                    "Chrome",
+                )),
+                "mailto" => Some(handler("AppXabc", "", "Microsoft.Outlook!App")),
+                "tel" => Some(handler(
+                    "Undecided",
+                    r"C:\Windows\system32\OpenWith.exe",
+                    "",
+                )),
+                "evil" => Some(handler("Evil", r"C:\Windows\System32\cmd.exe", "")),
+                _ => None,
+            }),
+            Arc::new(move |u| {
+                opened.lock().unwrap().push(u.to_string());
+                Ok(())
+            }),
+        )
+    }
+
+    fn app() -> Caller {
+        Caller {
+            uid: 10_042,
+            package: "com.example.mail".into(),
+        }
+    }
+
+    #[test]
+    fn schemes() {
+        assert_eq!(scheme("HTTPS://a").as_deref(), Some("https"));
+        assert_eq!(
+            scheme("com.example.app:/cb").as_deref(),
+            Some("com.example.app")
+        );
+        assert_eq!(scheme("c:\\windows"), Some("c".into()));
+        assert_eq!(scheme("/a/b"), None);
+        assert_eq!(scheme("1abc:x"), None);
+        assert_eq!(scheme("a b:x"), None);
+    }
+
+    #[test]
+    fn denied_schemes() {
+        for s in [
+            "file",
+            "ms-msdt",
+            "ms-officecmd",
+            "ms-appinstaller",
+            "search-ms",
+            "javascript",
+            "vbscript",
+            "c",
+            "content",
+            "windowsdefender",
+        ] {
+            assert!(denied(s), "{s}");
+        }
+        for s in [
+            "http", "https", "mailto", "tel", "sms", "geo", "whatsapp", "tg", "zoommtg",
+        ] {
+            assert!(!denied(s), "{s}");
+        }
+    }
+
+    #[test]
+    fn normalizes() {
+        assert_eq!(
+            normalize("https://a.org/x?q=a b\"c<d>").unwrap(),
+            "https://a.org/x?q=a%20b%22c%3Cd%3E"
+        );
+        assert_eq!(
+            normalize("mailto:a@b.org?subject=\u{5e9}").unwrap(),
+            "mailto:a@b.org?subject=%D7%A9"
+        );
+        assert_eq!(normalize("https://a/%41").unwrap(), "https://a/%41");
+        assert!(normalize("https://a/\n").is_err());
+        assert!(normalize(&format!("https://a/{}", "\u{5d0}".repeat(MAX_URI / 4))).is_err());
+    }
+
+    #[test]
+    fn hosts() {
+        assert_eq!(host("https://user:pw@Example.org:8443/a?b"), "Example.org");
+        assert_eq!(host("https://[::1]:80/"), "[::1]");
+        assert_eq!(host("mailto:a@b.org"), "");
+        assert_eq!(host("https://github.com"), "github.com");
+    }
+
+    #[test]
+    fn handlers() {
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let h = handoff(opened.clone());
+        let c = app();
+        assert_eq!(h.handoff(&c, "https://a.org/", false), Ok("App".into()));
+        assert_eq!(h.handoff(&c, "mailto:a@b.org", false), Ok("App".into()));
+        // "Pick an app", a script host, no handler, a denied scheme.
+        assert_eq!(h.handoff(&c, "tel:+972", false), Err(Refused::NoHandler));
+        assert_eq!(h.handoff(&c, "evil:x", false), Err(Refused::NoHandler));
+        assert_eq!(h.handoff(&c, "geo:1,2", false), Err(Refused::NoHandler));
+        assert!(matches!(
+            h.handoff(&c, "file:///c:/x", true),
+            Err(Refused::Invalid(_))
+        ));
+        assert!(matches!(
+            h.handoff(&c, "ms-msdt:/id", true),
+            Err(Refused::Invalid(_))
+        ));
+        assert!(matches!(
+            h.handoff(&c, r"C:\Windows\a.exe", true),
+            Err(Refused::Invalid(_))
+        ));
+        // Queries open nothing.
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(opened.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn opens_and_rate_limits() {
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let h = handoff(opened.clone());
+        let c = app();
+        for i in 0..RATE_COUNT {
+            assert!(h.handoff(&c, &format!("https://a.org/{i} x"), true).is_ok());
+        }
+        assert_eq!(
+            h.handoff(&c, "https://a.org/again", true),
+            Err(Refused::RateLimited)
+        );
+        // Another package has its own count.
+        let other = Caller {
+            uid: 10_043,
+            package: "org.example.b".into(),
+        };
+        assert!(h.handoff(&other, "whatsapp://send?text=hi", true).is_ok());
+        let end = Instant::now() + Duration::from_secs(5);
+        while opened.lock().unwrap().len() < RATE_COUNT + 1 {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut o = opened.lock().unwrap().clone();
+        o.sort();
+        assert_eq!(o[0], "https://a.org/0%20x");
+        assert!(o.contains(&"whatsapp://send?text=hi".to_string()));
+    }
+
+    #[test]
+    fn admits_again_after_the_window() {
+        let h = handoff(Arc::new(Mutex::new(Vec::new())));
+        let t = Instant::now();
+        for _ in 0..RATE_COUNT {
+            assert!(h.admit("p", t));
+        }
+        assert!(!h.admit("p", t + Duration::from_secs(1)));
+        assert!(h.admit("p", t + RATE_WINDOW));
+    }
+}

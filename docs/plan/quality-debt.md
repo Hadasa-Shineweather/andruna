@@ -617,6 +617,25 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Proper: per-process counts from an ETW network trace in sysd, mapped to
   app uids, and a stored history for NetworkStatsManager.
   (java/services NetworkStatsService, p6-netstats)
+- **Windows to Android URIs** (ADR 0160, part B; spec D-17) - an app's
+  custom schemes (OAuth redirects, `whatsapp:`) are not registered with
+  Windows, so a sign-in that returns through a redirect URI opens in the
+  browser and never comes back. Proper: the HKCU registration with an
+  ownership value, andruna-launch delivering `ACTION_VIEW`, the user's
+  consent at install and per-scheme switches on the app page, removal on
+  uninstall. (crates/andruna-sysd, ui/manager, crates/andruna-launch,
+  p6-view-intent-browser)
+- **Handoff details** (ADR 0160, part A) - other apps' `https` filters
+  never win, as there is no domain verification (assetlinks.json);
+  the calling activity is not paused while Windows' handler opens, so it
+  sees no onPause/onResume around a browser trip (AppAuth-style flows
+  that wait for onResume do not notice the return); a pending intent of a
+  URI (a notification's content intent) is not handed off; the denylist
+  is a fixed list. Proper: domain verification through sysd, pausing the
+  activity while its window is in the background, the handoff in
+  `startPendingActivity`, and a denylist kept with Windows' own list of
+  dangerous protocols. (java/services UriHandoff.java,
+  crates/andruna-sysd/src/uri.rs, p6-view-intent-browser)
 
 ## Performance
 

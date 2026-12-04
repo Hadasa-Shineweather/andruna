@@ -29,7 +29,9 @@ import java.util.List;
  * queryIntentActivities (sysd announces every installed package),
  * getPackagesForUid, getNameForUid (the platform and the WebView provider,
  * {@link WebViewPackage}, are system packages sysd does not announce),
- * resolveIntent (explicit components and a package's launcher activity),
+ * resolveIntent (explicit components, a package's launcher activity, and
+ * the intents {@link UriHandoff} hands to Windows' handlers, which
+ * queryIntentActivities lists too; ADR 0160),
  * hasSystemFeature (the features of {@link SystemFeatures}),
  * getComponentEnabledSetting and setComponentEnabledSetting
  * ({@link ComponentStates}), queryIntentContentProviders, notifyDexLoad. Every
@@ -64,16 +66,25 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
 
     @Override
     public PackageInfo getPackageInfo(String packageName, long flags, int userId) {
+        if (UriHandoff.PACKAGE.equals(packageName)) {
+            return UriHandoff.packageInfo((int) flags);
+        }
         return mPackages.packageInfo(packageName, (int) flags);
     }
 
     @Override
     public ApplicationInfo getApplicationInfo(String packageName, long flags, int userId) {
+        if (UriHandoff.PACKAGE.equals(packageName)) {
+            return UriHandoff.applicationInfo();
+        }
         return mPackages.applicationInfo(packageName, (int) flags);
     }
 
     @Override
     public ActivityInfo getActivityInfo(ComponentName className, long flags, int userId) {
+        if (UriHandoff.component().equals(className)) {
+            return UriHandoff.activityInfo(null);
+        }
         return mPackages.activityInfo(className, (int) flags);
     }
 
@@ -268,9 +279,10 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     public String[] getPackagesForUid(int uid) {
         if (uid == android.os.Process.SYSTEM_UID) {
             // The platform and the built-in WebView provider (ADR 0144).
+            // And the system handler activity of ADR 0160.
             return WebViewPackage.installed()
-                    ? new String[] {Packages.FRAMEWORK, WebViewPackage.NAME}
-                    : new String[] {Packages.FRAMEWORK};
+                    ? new String[] {Packages.FRAMEWORK, WebViewPackage.NAME, UriHandoff.PACKAGE}
+                    : new String[] {Packages.FRAMEWORK, UriHandoff.PACKAGE};
         }
         List<Control.Pkg> p = mControl.packagesForUid(uid);
         if (p.isEmpty()) {
@@ -291,6 +303,22 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
 
     @Override
     public ResolveInfo resolveIntent(Intent intent, String resolvedType, long flags, int userId) {
+        if (UriHandoff.uriFor(intent) != null) {
+            // What startActivity will do (ADR 0160): an Android activity
+            // first, else Windows' handler, else nothing.
+            int uid = Binder.getCallingUid();
+            UriHandoff.Choice choice = UriHandoff.choose(mPackages, callerPackage(uid), uid,
+                    intent);
+            if (choice == null) {
+                return null;
+            }
+            if (choice.app != null) {
+                ResolveInfo ri = new ResolveInfo();
+                ri.activityInfo = choice.app;
+                return ri;
+            }
+            return UriHandoff.resolveInfo(choice.handler, intent, (int) flags);
+        }
         ComponentName c = intent.getComponent();
         if (c == null && intent.getPackage() != null
                 && Intent.ACTION_MAIN.equals(intent.getAction())
@@ -334,7 +362,24 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     public android.content.pm.ParceledListSlice queryIntentActivities(Intent intent,
             String resolvedType, long flags, int userId) {
         boolean defaultOnly = (flags & android.content.pm.PackageManager.MATCH_DEFAULT_ONLY) != 0;
-        return new android.content.pm.ParceledListSlice<>(
-                mPackages.query(intent, resolvedType, (int) flags, false, defaultOnly));
+        List<ResolveInfo> out = mPackages.query(intent, resolvedType, (int) flags, false,
+                defaultOnly);
+        String uri = UriHandoff.uriFor(intent);
+        if (uri != null) {
+            // Windows' handler for the scheme, beside the apps, as a
+            // phone's browser is listed beside apps (ADR 0160).
+            int uid = Binder.getCallingUid();
+            String handler = UriHandoff.handler(uri, callerPackage(uid), uid);
+            if (handler != null) {
+                out.add(UriHandoff.resolveInfo(handler, intent, (int) flags));
+            }
+        }
+        return new android.content.pm.ParceledListSlice<>(out);
+    }
+
+    /** The calling app's package, or null for system callers. */
+    private String callerPackage(int uid) {
+        List<Control.Pkg> p = mControl.packagesForUid(uid);
+        return p.isEmpty() ? null : p.get(0).name;
     }
 }
