@@ -93,6 +93,15 @@ pub(super) fn map(
         .and_then(|r| r.identity().ok())
         .unwrap_or((0, 0));
     let no_write = shared && file.access() != O_RDWR;
+    // A private view of a file is made from a section with execute access
+    // whenever the file can be opened for execute, so that it can be made
+    // executable later without becoming a copy (ART maps compiled code,
+    // then makes it executable; an ELF page two segments share takes both
+    // protections). Made before the address-space lock is taken.
+    let exec_sec = match &rf {
+        Some(b @ Backing::File(_)) if !shared && data > 0 => b.section(false, false, true).ok(),
+        _ => None,
+    };
     let mut s = lock(&SPACE);
     if let Some(g) = gap.filter(|g| *g < addr) {
         s.munmap(g, addr - g)?;
@@ -119,11 +128,15 @@ pub(super) fn map(
         off,
         shared,
         no_write,
+        exec_sec: exec_sec.as_ref(),
     };
     let r = match rf.filter(|_| data > 0) {
         Some(rf) => match s.map_view(&rf, &m) {
             Some(r) => r,
-            None => s.map_copy(&file, &m),
+            None => match s.map_split(&file, &rf, &m) {
+                Some(r) => r,
+                None => s.map_copy(&file, &m),
+            },
         },
         None => s.map_copy(&file, &m),
     };
@@ -198,7 +211,7 @@ impl<'a> Backing<'a> {
 type Group = (usize, usize, Vec<(usize, Span)>);
 
 /// One file mapping request (page-rounded length, `data` bytes of file).
-struct Request {
+struct Request<'a> {
     id: u32,
     addr: usize,
     len: usize,
@@ -208,6 +221,9 @@ struct Request {
     off: u64,
     shared: bool,
     no_write: bool,
+    /// A private mapping's section with execute access, if the file could
+    /// be opened for execute.
+    exec_sec: Option<&'a crate::sys::OwnedHandle>,
 }
 
 impl AddressSpace {
@@ -264,15 +280,8 @@ impl AddressSpace {
             (v, v + delta)
         };
         let writable = m.shared && !m.no_write;
-        // A private view of a file is made from a section with execute
-        // access whenever the file can be opened for execute, so that it
-        // can be made executable later without becoming a copy (ART maps
-        // compiled code, then makes it executable; an ELF page two
-        // segments share takes both protections).
-        let exec_sec = (!m.shared && matches!(rf, Backing::File(_)))
-            .then(|| rf.section(false, false, true).ok())
-            .flatten();
-        let (sec, exec) = match exec_sec {
+        let owned;
+        let (sec, exec) = match m.exec_sec {
             Some(sec) => (sec, true),
             None => {
                 let exec = m.prot & PROT_EXEC != 0;
@@ -282,7 +291,8 @@ impl AddressSpace {
                     }
                     return None;
                 };
-                (sec, exec)
+                owned = sec;
+                (&owned, exec)
             }
         };
         let max = match (m.shared, writable, exec) {
@@ -300,7 +310,7 @@ impl AddressSpace {
                 section::coalesce(v, view_p)?;
                 self.replace_with_placeholder(v, v + view_p);
             }
-            section::map(&sec, v, voff, view_len, max)
+            section::map(sec, v, voff, view_len, max)
         })();
         if r.is_err() {
             if !fixed {
@@ -349,6 +359,59 @@ impl AddressSpace {
             return Some(Err(e));
         }
         Some(Ok(a))
+    }
+
+    /// A fixed private mapping whose address agrees with its file offset
+    /// modulo 64 KiB, but whose first 64 KiB block is in use (for example
+    /// by the previous segment of an ELF or oat file): the part up to the
+    /// next 64 KiB boundary is a copy, the rest a view. `None` when the
+    /// mapping does not qualify or the view cannot be made (nothing
+    /// changed).
+    fn map_split(
+        &mut self,
+        file: &OpenFile,
+        rf: &Backing,
+        m: &Request,
+    ) -> Option<SysResult<usize>> {
+        let fixed = m.flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0;
+        if m.shared || !fixed || m.addr % GRANULARITY != (m.off % GRANULARITY as u64) as usize {
+            return None;
+        }
+        let head = m.addr.next_multiple_of(GRANULARITY) - m.addr;
+        if head == 0 || head >= m.len || head >= m.data {
+            return None;
+        }
+        let tail = Request {
+            id: m.id,
+            addr: m.addr + head,
+            len: m.len - head,
+            data: m.data - head,
+            prot: m.prot,
+            flags: m.flags,
+            off: m.off + head as u64,
+            shared: false,
+            no_write: m.no_write,
+            exec_sec: m.exec_sec,
+        };
+        match self.map_view(rf, &tail)? {
+            Ok(_) => {}
+            Err(e) => return Some(Err(e)),
+        }
+        let first = Request {
+            id: m.id,
+            addr: m.addr,
+            len: head,
+            data: head,
+            prot: m.prot,
+            flags: m.flags,
+            off: m.off,
+            shared: false,
+            no_write: m.no_write,
+            exec_sec: m.exec_sec,
+        };
+        Some(self.map_copy(file, &first).inspect_err(|_| {
+            let _ = self.unmap_range(tail.addr, tail.addr + tail.len);
+        }))
     }
 
     /// Maps `m` as private memory filled from the file.
@@ -877,6 +940,17 @@ mod tests {
         fs::pwrite(fd, UserBuf::from_ref(&[v]), off as i64).unwrap();
     }
 
+    /// [`fault_kind`], waiting while another test holds the table.
+    fn fault_at(a: usize) -> Option<FaultKind> {
+        for _ in 0..1000 {
+            if let Some(k) = fault_kind(a) {
+                return Some(k);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        None
+    }
+
     fn is_view(a: usize) -> bool {
         os::query(a).is_some_and(|r| r.kind.0 == 0x40000 /* MEM_MAPPED */)
     }
@@ -963,7 +1037,7 @@ mod tests {
         let a = mmap(0, len, RW, MAP_PRIVATE, fd, off as i64).unwrap();
         assert!(is_view(a));
         assert_eq!(a % GRANULARITY, off % GRANULARITY);
-        assert_eq!(fault_kind(a - PAGE_SIZE), Some(FaultKind::Unmapped));
+        assert_eq!(fault_at(a - PAGE_SIZE), Some(FaultKind::Unmapped));
         assert_eq!(at(a), 2);
         // Unwritten pages follow the file; written ones are private.
         pwrite1(fd, 2 * PAGE_SIZE, 0x31);
@@ -974,8 +1048,8 @@ mod tests {
         // SIGBUS.
         assert_eq!(at(a + 3 * PAGE_SIZE + 99), 5);
         assert_eq!(at(a + 3 * PAGE_SIZE + 100), 0);
-        assert_eq!(fault_kind(a + 4 * PAGE_SIZE), Some(FaultKind::PastEof));
-        assert_eq!(fault_kind(a + 5 * PAGE_SIZE), Some(FaultKind::PastEof));
+        assert_eq!(fault_at(a + 4 * PAGE_SIZE), Some(FaultKind::PastEof));
+        assert_eq!(fault_at(a + 5 * PAGE_SIZE), Some(FaultKind::PastEof));
         // MADV_DONTNEED brings back the file's contents; MADV_FREE is for
         // anonymous memory only.
         madvise(a, PAGE_SIZE, MADV_DONTNEED).unwrap();
@@ -1022,7 +1096,7 @@ mod tests {
         let a = mmap(0, len, RW, MAP_PRIVATE, fd, 0).unwrap();
         put(a + 8 * PAGE_SIZE, 0x42);
         munmap(a + 2 * PAGE_SIZE, 2 * PAGE_SIZE).unwrap();
-        assert_eq!(fault_kind(a + 2 * PAGE_SIZE), Some(FaultKind::Unmapped));
+        assert_eq!(fault_at(a + 2 * PAGE_SIZE), Some(FaultKind::Unmapped));
         assert_eq!(
             mprotect(a + 2 * PAGE_SIZE, PAGE_SIZE, RW),
             Err(Errno::ENOMEM)
@@ -1164,6 +1238,40 @@ mod tests {
         fs::close(fd).unwrap();
     }
 
+    /// Two segments of one file in one reservation, as ART maps an oat
+    /// file: the second starts inside the 64 KiB block the first one's
+    /// view uses. Its head is a copy, the rest a view; one maps line.
+    #[test]
+    fn a_fixed_mapping_in_a_used_block_is_a_view_past_the_block() {
+        let (_, fd) = file("view-split", 32, 0);
+        let anon = MAP_PRIVATE | MAP_ANONYMOUS;
+        let r = mmap(0, 64 * PAGE_SIZE, PROT_NONE, anon, -1, 0).unwrap();
+        let fixed = MAP_PRIVATE | MAP_FIXED;
+        let a = mmap(r, 7 * PAGE_SIZE, PROT_READ, fixed, fd, 0).unwrap();
+        assert!(is_view(a));
+        let b = r + 7 * PAGE_SIZE;
+        let off = 7 * PAGE_SIZE as i64;
+        let x = PROT_READ | PROT_EXEC;
+        assert_eq!(mmap(b, 20 * PAGE_SIZE, x, fixed, fd, off), Ok(b));
+        assert!(!is_view(b), "the head is a copy");
+        let v = r + 16 * PAGE_SIZE;
+        assert!(is_view(v), "the rest is a view");
+        assert_eq!(os::query(v).map(|q| q.protect), Some(PAGE_EXECUTE_READ));
+        for k in 7..27 {
+            assert_eq!(at(r + k * PAGE_SIZE), k as u8 + 1, "page {k}");
+        }
+        assert!(shareable(v + PAGE_SIZE));
+        let maps = String::from_utf8(maps()).unwrap();
+        let line = format!("{b:08x}-{:08x} r-xp {off:08x}", b + 20 * PAGE_SIZE);
+        assert!(maps.lines().any(|l| l.starts_with(&line)), "{maps}");
+        // Written after mprotect: private to this mapping.
+        mprotect(v, PAGE_SIZE, RW).unwrap();
+        put(v, 0x5a);
+        assert_eq!(pread1(fd, 16 * PAGE_SIZE), 17);
+        munmap(r, 64 * PAGE_SIZE).unwrap();
+        fs::close(fd).unwrap();
+    }
+
     #[test]
     fn a_fixed_mapping_after_a_gap_is_a_view_with_hidden_pages() {
         let (_, fd) = file("view-gap", 32, 0);
@@ -1183,8 +1291,8 @@ mod tests {
         assert!(is_view(a));
         assert_eq!(at(a), 4);
         // The gap is unmapped; the reservation before it is not.
-        assert_eq!(fault_kind(gap), Some(FaultKind::Unmapped));
-        assert_eq!(fault_kind(gap - PAGE_SIZE), Some(FaultKind::Mapped));
+        assert_eq!(fault_at(gap), Some(FaultKind::Unmapped));
+        assert_eq!(fault_at(gap - PAGE_SIZE), Some(FaultKind::Mapped));
         let maps = String::from_utf8(maps()).unwrap();
         assert!(
             !maps.lines().any(|l| l.starts_with(&format!("{gap:08x}-"))),
