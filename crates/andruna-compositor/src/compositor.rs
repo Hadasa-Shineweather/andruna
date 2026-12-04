@@ -2804,7 +2804,12 @@ fn handle_message(m: Msg) -> Option<isize> {
             None
         }
         wm::WM_POINTERDOWN => {
-            win::focus_from_children(m.hwnd);
+            // The press's screen position (GET_X_LPARAM, GET_Y_LPARAM).
+            let (x, y) = (
+                m.lparam as u16 as i16 as i32,
+                (m.lparam >> 16) as u16 as i16 as i32,
+            );
+            win::focus_from_children(m.hwnd, x, y);
             pointer_message(m)
         }
         wm::WM_POINTERUP
