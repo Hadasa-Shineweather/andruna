@@ -578,25 +578,8 @@ impl WindowManager {
         };
         if self.brokered(window) {
             // The app applies it; its next configuration reports the
-            // result. The protocol carries the activity only in the spec,
-            // so it reaches a window not connected yet.
-            let connected = {
-                let mut g = self.slots();
-                match g.get_mut(&window) {
-                    Some(s) => {
-                        s.spec.activity = to_proto::activity(&activity);
-                        s.link.is_some()
-                    }
-                    None => false,
-                }
-            };
-            if connected {
-                warn!(
-                    "app_window_activity_not_sent",
-                    package = package,
-                    error = "the window protocol has no activity message"
-                );
-            }
+            // result. A window not connected yet gets it in its spec.
+            self.send(window, ToApp::Activity(to_proto::activity(&activity)));
             return Ok(self.state().tasks.get(&window).and_then(|t| t.layout));
         }
         let c = self.compositor()?;
@@ -1547,6 +1530,7 @@ impl WindowManager {
                 ToApp::SetTitle(t) => s.spec.title = t.clone(),
                 ToApp::SetCaptionColor(c) => s.spec.caption_color = *c,
                 ToApp::Settings(x) => s.spec.settings = *x,
+                ToApp::Activity(a) => s.spec.activity = *a,
                 _ => {}
             }
             s.link.clone()
@@ -1683,7 +1667,12 @@ impl WindowManager {
     fn attach_app_process(&self, window: WindowId, pid: u32) -> io::Result<SurfaceId> {
         let o = self.state().broker.attach(window, pid, &Win32);
         if let Some(r) = &o.refused {
-            warn!("app_window_refused", window = window.0, pid = pid, error = r);
+            warn!(
+                "app_window_refused",
+                window = window.0,
+                pid = pid,
+                error = r
+            );
         }
         {
             let mut g = self.state();
@@ -2046,8 +2035,10 @@ mod tests {
         assert!(wm.running().is_none());
         assert!(wm.brokered(w));
         assert_eq!(wm.window_of("org.example.notes"), Some(w));
-        assert!(wm.take_channel(w).is_some());
-        assert!(wm.take_channel(w).is_none());
+        // The window channel is two pipes for the launch handle list.
+        assert!(opened.app_channel().is_none());
+        assert!(opened.app_pipes().is_some());
+        assert_eq!(opened.child_arg(&[1, 2, 3]), None);
         // Calls that need sysd's own window say so.
         assert_eq!(
             wm.screenshot(w).unwrap_err().kind(),
@@ -2080,7 +2071,10 @@ mod tests {
         assert!(wm.app_message(w, b::configuration(0)));
         let got = changes.lock().unwrap().clone();
         assert_eq!(got.len(), 2);
-        assert!(matches!(got[0].1, TaskChange::Configuration { changes: 0, .. }));
+        assert!(matches!(
+            got[0].1,
+            TaskChange::Configuration { changes: 0, .. }
+        ));
         assert!(matches!(got[1].1, TaskChange::Display(_)));
         assert!(matches!(
             notices.lock().unwrap()[..],
@@ -2141,6 +2135,69 @@ mod tests {
         assert!(link2.take().is_empty());
         wm.close_package("org.example.evil", None);
         assert_eq!(wm.count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The window channel over its two pipes, as andruna-app sees it: the
+    /// spec arrives first, the app's reports reach the task, sysd's
+    /// changes arrive as messages, and the window's end ends the task.
+    #[test]
+    fn the_window_channel_runs_over_the_pipes() {
+        if WindowOwner::from_env().is_some_and(|o| o != WindowOwner::App) {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("andruna-wm-pipes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("window-settings.txt"), "window_owner=app\n").unwrap();
+        let wm = WindowManager::new();
+        wm.set_window_settings(Some(WindowSettings::new(dir.clone())));
+        let mut opened = wm
+            .open_task(&TaskSpec {
+                package: "org.example.pipes".into(),
+                title: "Pipes".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let w = opened.window;
+        let (mut from_sysd, mut to_sysd) = opened.app_pipes.take().unwrap();
+        let me = std::process::id();
+        wm.serve_app(w, me);
+
+        match proto::recv_to_app(&mut from_sysd).unwrap() {
+            Some(ToApp::Spec(s)) => assert_eq!(s.title, "Pipes"),
+            m => panic!("{m:?}"),
+        }
+        let own = crate::sys::TestWindow::new().unwrap();
+        let send = |w: &mut io::PipeWriter, m: FromApp| proto::send(w, &m.encode()).unwrap();
+        send(&mut to_sysd, FromApp::Created { hwnd: own.0 as u64 });
+        send(&mut to_sysd, b::configuration(0));
+        send(&mut to_sysd, FromApp::FirstFrame { at_ns: 1 });
+        assert!(wm.first_frame(w, Duration::from_secs(5)).is_some());
+        assert_eq!(wm.native_window(w), Some(own.0));
+        assert!(wm.task_state("org.example.pipes").unwrap().0.is_some());
+
+        // The activity as the manifest declares it reaches the window.
+        let a = andruna_compositor::config::ActivitySpec {
+            resizeable: false,
+            ..Default::default()
+        };
+        wm.set_activity("org.example.pipes", a).unwrap();
+        match proto::recv_to_app(&mut from_sysd).unwrap() {
+            Some(ToApp::Activity(x)) => assert!(!x.resizeable),
+            m => panic!("{m:?}"),
+        }
+
+        send(&mut to_sysd, FromApp::Destroyed);
+        assert!(wm.wait_closed(w, Duration::from_secs(5)));
+        // sysd lets go of its end: the app reads the end of the channel.
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            match proto::recv_to_app(&mut from_sysd) {
+                Ok(None) | Err(_) => break,
+                Ok(Some(_)) => assert!(Instant::now() < end, "the channel stays open"),
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

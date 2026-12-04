@@ -517,7 +517,19 @@ pub fn start_host(
     };
     let mut inherit = vec![host_in_r.as_handle(), host_out_w.as_handle()];
     if let Some(w) = ctx.window {
-        inherit.extend(w.app_channel().handles());
+        if let Some(c) = w.app_channel() {
+            inherit.extend(c.handles());
+        }
+        // A window the app owns (ADR 0172): its channel's two pipes,
+        // named as the capture channels are.
+        if let Some(p) = w.app_pipes() {
+            env.push(format!(
+                "{}={}",
+                crate::wm::WINDOW_CHANNEL_ENV,
+                inherit.len()
+            ));
+            inherit.extend(p);
+        }
     }
     if let Some(((_, control), (_, data))) = &capture_channel {
         env.push(format!("{CAPTURE_CHANNEL_ENV}={}", inherit.len()));
@@ -559,6 +571,11 @@ pub fn start_host(
     let window = ctx
         .window
         .and_then(|w| w.child_arg(p.inherited().get(2..5)?));
+    // An app-owned window's spec goes out now: the app waits for it before
+    // it reports that it runs.
+    if let Some(w) = ctx.window {
+        w.app_started(p.pid);
+    }
     let binder = binder_channel
         .as_ref()
         .and_then(|_| p.inherited().last().map(|v| *v as u64));

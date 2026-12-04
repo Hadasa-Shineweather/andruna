@@ -25,12 +25,13 @@
 //! [`Broker`] is a state machine without Windows calls but
 //! [`WindowCheck`]: each message gives [`Effect`]s that
 //! [`super::WindowManager`] carries out. The channel wiring is a thin
-//! layer on top ([`serve`], [`StreamLink`]).
+//! layer on top ([`serve`], [`QueuedLink`]) over the two pipes sysd passes
+//! to the app process ([`super::WINDOW_CHANNEL_ENV`]).
 
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::sync::Mutex;
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use andruna_compositor::compositor::{SurfaceId, WindowId};
@@ -108,17 +109,25 @@ pub enum Effect {
     /// The task's configuration or display, for the framework's services.
     TaskChanged(TaskChange),
     /// The window service's `window` line (ADR 0085).
-    WindowLine { pid: u32, layout: WindowLayout },
+    WindowLine {
+        pid: u32,
+        layout: WindowLayout,
+    },
     FirstFrame,
     Shown,
     /// Call the close handler (the activity manager decides).
-    CloseRequested { pid: Option<u32> },
+    CloseRequested {
+        pid: Option<u32>,
+    },
     /// Open the manual location choice (ADR 0136).
     LocationChoice,
     /// Save the window's placement (ADR 0109).
     SavePlacement(cconfig::Placement),
     /// The task window is gone; `announced`: the window service knew it.
-    Gone { pid: Option<u32>, announced: bool },
+    Gone {
+        pid: Option<u32>,
+        announced: bool,
+    },
     /// The window broke the protocol: its channel ends.
     CutOff,
     /// A message other tasks handle (IME, keyboard layout, driver
@@ -186,9 +195,10 @@ impl AppLink for QueuedLink {
     fn send(&self, m: &ToApp) -> io::Result<()> {
         let tx = self.0.lock().unwrap_or_else(|e| e.into_inner());
         tx.try_send(m.encode()).map_err(|e| match e {
-            mpsc::TrySendError::Full(_) => {
-                io::Error::new(io::ErrorKind::WouldBlock, "the app does not read its window channel")
-            }
+            mpsc::TrySendError::Full(_) => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "the app does not read its window channel",
+            ),
             mpsc::TrySendError::Disconnected(_) => {
                 io::Error::new(io::ErrorKind::BrokenPipe, "the window channel is closed")
             }
@@ -467,11 +477,7 @@ impl Broker {
                 out.refused = Some(refusal);
             }
         }
-        if out
-            .effects
-            .iter()
-            .any(|e| matches!(e, Effect::Gone { .. }))
-        {
+        if out.effects.iter().any(|e| matches!(e, Effect::Gone { .. })) {
             self.windows.remove(&window);
         }
         out
