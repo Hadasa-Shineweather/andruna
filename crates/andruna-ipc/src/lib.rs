@@ -10,11 +10,13 @@
 //!   (inherited anonymous pipes).
 //! - [`pipe`]: endpoint names, the pipe's security descriptor, the server
 //!   listener used by sysd and the client used by the launcher.
+//! - [`drive`]: the background driver's control channel (ADR 0162).
 //! - `sys`: the Windows API wrappers; all `unsafe` code of the crate.
 //!
 //! See README.md for the message list.
 
 pub mod broker;
+pub mod drive;
 pub mod host;
 pub mod pipe;
 pub mod proto;

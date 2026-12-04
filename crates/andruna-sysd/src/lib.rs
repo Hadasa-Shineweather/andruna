@@ -32,6 +32,7 @@ pub mod clipboard;
 pub mod diagnostics;
 pub mod dialogs;
 pub mod documents;
+pub mod drive;
 
 pub mod cacerts;
 pub mod events;
@@ -154,11 +155,15 @@ pub struct ServerConfig {
     /// `--test-dialogs`: clients may queue system dialogs with
     /// `RequestDialog` (tests and measurements; never in the product).
     pub test_dialogs: bool,
+    /// `--drive`: the background driver's pipe (ADR 0162), for
+    /// development tools and tests; also `ANDRUNA_DRIVE=1`. Off by
+    /// default.
+    pub drive: bool,
 }
 
 pub const USAGE: &str = "\
 usage: andruna-sysd [--instance <name>] [--root <dir>] [--idle-timeout-ms <n>] [--ready-event <handle>]
-                    [--app-exe <andruna-app.exe>] [--art-root <dir>] [--test-dialogs]
+                    [--app-exe <andruna-app.exe>] [--art-root <dir>] [--test-dialogs] [--drive]
        andruna-sysd --host <package> [--activity <name>] [--root <dir>]
        andruna-sysd --prepare-runtime [--root <dir>]
        andruna-sysd --remove-keystore-keys";
@@ -175,6 +180,7 @@ pub fn parse_args(args: &[String]) -> Result<Mode, String> {
     let mut art_root = None;
     let mut prepare_runtime = false;
     let mut test_dialogs = false;
+    let mut drive = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = || {
@@ -228,6 +234,7 @@ pub fn parse_args(args: &[String]) -> Result<Mode, String> {
                 return Ok(Mode::RemoveKeystoreKeys);
             }
             "--test-dialogs" => test_dialogs = true,
+            "--drive" => drive = true,
             other => return Err(format!("unexpected argument `{other}`")),
         }
     }
@@ -251,6 +258,7 @@ pub fn parse_args(args: &[String]) -> Result<Mode, String> {
             app_exe,
             art_root,
             test_dialogs,
+            drive,
         }),
     })
 }
@@ -667,6 +675,24 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
             )
         },
     ));
+    // The background driver (ADR 0162): only when asked for.
+    let _drive = if drive::enabled(cfg.drive) {
+        match drive::DriveServer::start(&endpoint, drive::DriveTarget::of(&supervisor)) {
+            Ok(s) => {
+                info!(
+                    "drive_enabled",
+                    pipe = andruna_ipc::drive::pipe_name(&endpoint)
+                );
+                Some(s)
+            }
+            Err(e) => {
+                warn!("drive_failed", error = e);
+                None
+            }
+        }
+    } else {
+        None
+    };
     // The pipe answers from here on, while Binder, servicemanager and the
     // framework are still being set up below: starts wait for that (and
     // are refused if it fails) instead of running an app without them.

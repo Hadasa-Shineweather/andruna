@@ -341,13 +341,9 @@ pub fn scan_code_of(code: i32) -> Option<u16> {
     if matches!(code, kc::BACK | kc::HOME | kc::FORWARD) {
         return None;
     }
-    let candidates = (0x01u16..=0x7F).chain(0xE001..=0xE07F);
-    for scan in candidates {
-        if crate::input::keys::map_scan_code(scan).is_some_and(|(_, c)| c == code) {
-            return Some(scan);
-        }
-    }
-    None
+    (0x01u16..=0x7F)
+        .chain(0xE001..=0xE07F)
+        .find(|&scan| crate::input::keys::map_scan_code(scan).is_some_and(|(_, c)| c == code))
 }
 
 /// Key names as `KeyEvent.keyCodeToString` gives them, without the

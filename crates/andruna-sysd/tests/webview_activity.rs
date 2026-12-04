@@ -18,10 +18,10 @@
 //! callback at warning level ("webview: ..."), which sysd logs; the test
 //! checks the reports and a screenshot of the task window (the header's
 //! color above, the page's below). Then, without the foreground, keys
-//! posted to the task window reach the page's field through the focused
-//! WebView (Android's input path), Hebrew keys and a committed character
-//! (the WebView's InputConnection) follow with right-to-left layout, the
-//! back key goes back in the WebView's
+//! given by the background driver (ADR 0162) reach the page's field
+//! through the focused WebView (Android's input path), committed Hebrew
+//! text (the WebView's InputConnection) follows with right-to-left
+//! layout, the back key goes back in the WebView's
 //! history, and a features page checks a file input (onShowFileChooser),
 //! a download (DownloadListener), a popup (onCreateWindow, onCloseWindow)
 //! and denied location and camera requests; a dialog over the WebView is
@@ -450,74 +450,40 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
     assert_eq!(r.wait("cookie ", t), "flavor=mint");
     r.wait("all-done", t);
 
-    // Keys through Android's input path, as without the foreground: the
-    // task window has Windows' keyboard focus (WM_SETFOCUS, the message
-    // Windows sends a window that gains it), the WebView has Android's
-    // focus, the activity's window delivers the keys to it and the
-    // provider passes them to the page.
+    // Keys through Android's input path, with the background driver (ADR
+    // 0162): the task window gets Android's window focus without Windows'
+    // foreground or keyboard focus, the WebView has Android's focus, the
+    // activity's window delivers the keys to it and the provider passes
+    // them to the page.
     let focused = r.wait("focused ", t);
     assert!(focused.starts_with("\"field "), "{focused}");
     assert_eq!(r.wait("android-focus ", t), "true");
-    let hwnd = win::Hwnd(supervisor.windows().native_window(window).expect("hwnd"));
-    use andruna_compositor::sys::{ime, inject};
-    const WM_SETFOCUS: u32 = 0x0007;
-    const WM_KEYDOWN: u32 = 0x100;
-    const WM_KEYUP: u32 = 0x101;
-    const WM_SYSKEYDOWN: u32 = 0x104;
-    const WM_SYSKEYUP: u32 = 0x105;
-    const WM_INPUTLANGCHANGE: u32 = 0x51;
+    use andruna_compositor::android::keycode;
+    use andruna_compositor::drive::Gesture;
+    let wm = supervisor.windows();
+    let key = |code: i32, modifiers: Vec<i32>| {
+        wm.drive(window, &Gesture::Key { code, modifiers }).unwrap();
+    };
+    wm.drive(window, &Gesture::Focus(true)).unwrap();
     let end = Instant::now() + Duration::from_secs(10);
     while !r.any("window-focus 1") {
-        inject::post(hwnd, WM_SETFOCUS, 0, 0).unwrap();
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(100));
         assert!(Instant::now() < end, "the activity's window gets the focus");
     }
-    // The US layout, so the scan codes type Latin letters.
-    let us = ime::load_layout("00000409").expect("the US layout");
-    let users = ime::current_layout();
-    assert!(ime::activate_for_process(us));
-    inject::post(hwnd, WM_INPUTLANGCHANGE, 0, us).unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    for (vk, scan) in [(0x48usize, 0x23u16), (0x49, 0x17)] {
-        inject::post(hwnd, WM_KEYDOWN, vk, inject::key_lparam(scan, true)).unwrap();
-        inject::post(hwnd, WM_KEYUP, vk, inject::key_lparam(scan, false)).unwrap();
-    }
+    key(keycode::H, vec![]);
+    key(keycode::I, vec![]);
     assert_eq!(r.wait_any("js-done typed hi", t), "");
     eprintln!("input: two keys reached the page through the activity's window");
-    // Hebrew: the window's thread on the Hebrew layout, keys A K U O type
-    // shin, lamed, vav, final mem; the text is laid out right to left.
-    match ime::load_layout("0000040D") {
-        None => eprintln!("input: no Hebrew layout on this machine; Hebrew keys skipped"),
-        Some(he) => {
-            assert!(ime::activate_for_process(he));
-            inject::post(hwnd, WM_INPUTLANGCHANGE, 0, he).unwrap();
-            std::thread::sleep(Duration::from_millis(500));
-            for (vk, scan) in [
-                (0x41usize, 0x1Eu16),
-                (0x4B, 0x25),
-                (0x55, 0x16),
-                (0x4F, 0x18),
-            ] {
-                inject::post(hwnd, WM_KEYDOWN, vk, inject::key_lparam(scan, true)).unwrap();
-                inject::post(hwnd, WM_KEYUP, vk, inject::key_lparam(scan, false)).unwrap();
-            }
-            assert_eq!(
-                r.wait_any("js-done typed hi\u{5e9}\u{5dc}\u{5d5}\u{5dd}", t),
-                ""
-            );
-            eprintln!("input: Hebrew keys reached the page");
-            assert!(ime::activate_for_process(us));
-            inject::post(hwnd, WM_INPUTLANGCHANGE, 0, us).unwrap();
-        }
-    }
-    // A committed character without a key (as an IME or the emoji panel
-    // commits text): the WebView's InputConnection gives it to the page.
-    const WM_CHAR: u32 = 0x102;
-    inject::post(hwnd, WM_CHAR, 0x05D0, 1).unwrap();
-    let typed = r.wait_any("js-done typed ", t);
+    // Hebrew text committed as an IME commits it: the WebView's
+    // InputConnection gives it to the page; it lays out right to left.
+    wm.drive(
+        window,
+        &Gesture::Text("\u{5e9}\u{5dc}\u{5d5}\u{5dd}".into()),
+    )
+    .unwrap();
     let end = Instant::now() + t;
-    let mut typed = typed;
-    while !typed.ends_with('\u{5d0}') {
+    let mut typed = String::new();
+    while typed != "hi\u{5e9}\u{5dc}\u{5d5}\u{5dd}" {
         assert!(Instant::now() < end, "committed text in the field: {typed}");
         std::thread::sleep(Duration::from_millis(100));
         typed = r
@@ -527,35 +493,13 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
             .find_map(|l| l.strip_prefix("js-done typed ").map(str::to_string))
             .unwrap_or_default();
     }
-    eprintln!("input: committed text reached the page: {typed}");
+    eprintln!("input: committed Hebrew text reached the page: {typed}");
     // Right to left: the Hebrew part of the text lays out as RTL.
     assert_eq!(r.wait_any("js-done rtl ", t), "true rtl");
-    ime::activate_for_process(users);
 
     // The back key (Alt+Left, Android's back in a task window): the app
     // goes back in the WebView's history.
-    inject::post(
-        hwnd,
-        WM_SYSKEYDOWN,
-        0x12,
-        inject::key_lparam(0x38, true) | (1 << 29),
-    )
-    .unwrap();
-    inject::post(
-        hwnd,
-        WM_SYSKEYDOWN,
-        0x25,
-        inject::key_lparam(0xE04B, true) | (1 << 29),
-    )
-    .unwrap();
-    inject::post(
-        hwnd,
-        WM_SYSKEYUP,
-        0x25,
-        inject::key_lparam(0xE04B, false) | (1 << 29),
-    )
-    .unwrap();
-    inject::post(hwnd, WM_KEYUP, 0x12, inject::key_lparam(0x38, false)).unwrap();
+    key(keycode::BACK, vec![]);
     assert_eq!(r.wait_any("back-key ", t), "true");
     r.wait_any("back-key-done", t);
 
@@ -597,28 +541,7 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
         "the dialog, not the page, in the middle of the window: {mid:?}"
     );
     // Back dismisses the dialog; the page shows there again.
-    inject::post(
-        hwnd,
-        WM_SYSKEYDOWN,
-        0x12,
-        inject::key_lparam(0x38, true) | (1 << 29),
-    )
-    .unwrap();
-    inject::post(
-        hwnd,
-        WM_SYSKEYDOWN,
-        0x25,
-        inject::key_lparam(0xE04B, true) | (1 << 29),
-    )
-    .unwrap();
-    inject::post(
-        hwnd,
-        WM_SYSKEYUP,
-        0x25,
-        inject::key_lparam(0xE04B, false) | (1 << 29),
-    )
-    .unwrap();
-    inject::post(hwnd, WM_KEYUP, 0x12, inject::key_lparam(0x38, false)).unwrap();
+    key(keycode::BACK, vec![]);
     r.wait_any("dialog dismissed", t);
     let end = Instant::now() + Duration::from_secs(10);
     let mid = loop {
@@ -721,6 +644,7 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
     assert!(near(mid, PAGE, 12), "the local page's color: {mid:?}");
 
     // A larger window: the WebView follows its new frame.
+    let hwnd = win::Hwnd(supervisor.windows().native_window(window).expect("hwnd"));
     let before = win::window_rect(hwnd);
     win::set_window_rect(
         hwnd,
