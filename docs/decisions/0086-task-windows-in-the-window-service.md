@@ -2,6 +2,10 @@
 
 **Status:** proposed, 2026-11-29
 
+Amended by [ADR 0163](0163-app-window-below-the-title-bar.md): the frame
+is the client area below the title bar, the `window` line has no
+`caption` field and the window service reports no inset sources.
+
 ## Context
 The system server's window service (`IWindowSession`) answered every window
 as headless: the display's frame, no surface, an input channel pair it kept

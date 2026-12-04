@@ -7,7 +7,7 @@
 //! path). sysd opens the task window and hands the app process its main
 //! surface; the system server's window service gets the `window` line,
 //! answers `addToDisplay` (with the task window's InputChannel) and
-//! `relayout` (frame, caption inset, a SurfaceControl naming the surface);
+//! `relayout` (frame, no insets, a SurfaceControl naming the surface);
 //! the app's Andruna view natives give ViewRootImpl's Surface that surface
 //! and HWUI draws into it. The test waits for onResume, the window
 //! service's `drawn` report and the compositor's first frame, then takes a
@@ -43,9 +43,11 @@ const PACKAGE_CC: &str = "org.andruna.window.cc";
 const PACKAGE_DIALOG: &str = "org.andruna.window.dialog";
 /// MainActivity.BACKGROUND.
 const BACKGROUND: (u8, u8, u8) = (0x00, 0x89, 0x7B);
-/// MainActivity.INSET_STRIP: the top of the content, padded by the
-/// system bars' insets (the caption bar).
-const INSET_STRIP: (u8, u8, u8) = (0xFF, 0xC1, 0x07);
+/// MainActivity.TOP_BAR: the app's top bar, 24 dp at the top of its
+/// content, padded by the status bars' insets only (`statusBarsPadding`).
+const TOP_BAR: (u8, u8, u8) = (0xFF, 0xC1, 0x07);
+/// MainActivity's top bar height in dp.
+const TOP_BAR_DP: u32 = 24;
 /// MainActivity.BACKGROUND_CONFIGURED: set by onConfigurationChanged.
 const BACKGROUND_CONFIGURED: (u8, u8, u8) = (0x00, 0x69, 0x5C);
 const PACKAGE_SOFTWARE: &str = "org.andruna.window.software";
@@ -192,6 +194,18 @@ fn resize_and_check(
         .map(|v| v.len())
         .unwrap_or(0);
     let img = supervisor.windows().screenshot(window).expect("screenshot");
+    // The screenshot is the client area: the title bar, the app's window
+    // (ADR 0163), then the bottom bar (ADR 0145).
+    let bar_below = img.height
+        - supervisor
+            .windows()
+            .compositor()
+            .expect("compositor")
+            .layout(window)
+            .expect("layout")
+            .expect("the window has a layout")
+            .content
+            .bottom as u32;
     let (ask_w, ask_h) = (img.height * 3 / 4, img.width * 3 / 4);
     let t_resize = Instant::now();
     let compositor = supervisor.windows().compositor().expect("compositor");
@@ -209,16 +223,25 @@ fn resize_and_check(
     );
     // The size the window took: the one asked for, or larger where that is
     // below the window's minimum (220 dp and the caption: 252 px high at
-    // 100 % on a CI runner's display).
-    let bounds = compositor
+    // 100 % on a CI runner's display). The app's window is the client
+    // area below the title bar (ADR 0163).
+    let layout = compositor
         .layout(window)
         .expect("layout")
-        .expect("the window has a layout")
-        .config
-        .window
-        .bounds
-        .size();
-    let (nw, nh) = (bounds.width as u32, bounds.height as u32);
+        .expect("the window has a layout");
+    let bounds = layout.config.window.bounds.size();
+    assert_eq!(
+        bounds.height,
+        layout.content.height(),
+        "{package}: the app's window is its area in the client"
+    );
+    assert_eq!(layout.content.top + bounds.height, layout.content.bottom);
+    // The client height in physical pixels: the app's area and the bottom
+    // bar below it (as high as before the resize).
+    let (nw, nh) = (
+        bounds.width as u32,
+        layout.content.bottom as u32 + bar_below,
+    );
     assert!(
         nw >= ask_w && nh >= ask_h && (nw, nh) != (img.width, img.height),
         "{package}: asked for {ask_w}x{ask_h} from {}x{}, the window took {nw}x{nh}",
@@ -285,8 +308,6 @@ fn shows_dialog(img: &Image) -> bool {
     edges && light * 2 > total
 }
 
-/// The picture at a size: the background at the edges below the caption
-/// and white text in the middle band.
 /// The center of the view whose text is `text` in a view dump (the system
 /// server's `DumpViews`: `#window <left> <top> <main|child> <title>`, then
 /// ViewDebug's DUMP lines), in the activity window's pixels.
@@ -334,7 +355,8 @@ fn view_center(dump: &str, text: &str) -> Option<(f32, f32)> {
 
 fn drawn_at_size(img: &Image, background: (u8, u8, u8)) -> bool {
     let (w, h) = (img.width, img.height);
-    let edges = [(w / 20, h / 2), (w - w / 20, h / 2), (w / 2, h - h / 20)]
+    // Above the bottom bar (ADR 0145) also in a short landscape window.
+    let edges = [(w / 20, h / 2), (w - w / 20, h / 2), (w / 2, h * 4 / 5)]
         .into_iter()
         .all(|(x, y)| near(rgb(img, x, y), background, 12));
     let mut white = 0;
@@ -550,28 +572,71 @@ fn an_activity_draws_into_its_task_window() {
     };
     check_picture(&img, &root);
 
-    // The caption bar inset reaches the app (ADR 0031): content padded by
-    // the system bars' insets starts right below the caption, not under it.
-    let caption = supervisor
+    // The app's window starts below the title bar (ADR 0163) and has no
+    // insets: the top bar of an edge-to-edge app padded with the status
+    // bars' insets only (statusBarsPadding) is whole right below the title
+    // bar, none of it under it.
+    let layout = supervisor
         .windows()
         .compositor()
         .expect("compositor")
         .layout(window)
         .expect("layout")
-        .expect("the window has a layout")
-        .caption_insets
-        .top as u32;
-    assert!(caption > 0, "the window has a caption bar inset");
+        .expect("the window has a layout");
+    let caption = andruna_compositor::config::dip_to_px(
+        andruna_compositor::config::CAPTION_HEIGHT_DIP,
+        layout.config.density_dpi * 96 / 160,
+    ) as u32;
+    let top = layout.content.top as u32;
+    assert_eq!(top, caption, "the app's window starts below the title bar");
+    assert_eq!(
+        layout.config.window.bounds.height(),
+        layout.content.height(),
+        "the app's window is its area below the title bar"
+    );
+    assert_eq!(
+        layout.config.screen_height_dp,
+        andruna_compositor::config::px_to_dp(layout.content.height(), layout.config.density_dpi)
+    );
+    let bar = TOP_BAR_DP * layout.config.density_dpi / 160;
     let x = img.width / 2;
+    for y in [top + 1, top + bar / 2, top + bar - 2] {
+        assert!(
+            near(rgb(&img, x, y), TOP_BAR, 12),
+            "the top bar at y {y} (window top {top}, bar {bar} px): {:?}",
+            rgb(&img, x, y)
+        );
+    }
     assert!(
-        near(rgb(&img, x, caption + 2), INSET_STRIP, 12),
-        "below the caption ({caption} px): {:?}, want the inset strip",
-        rgb(&img, x, caption + 2)
+        near(rgb(&img, x, top + bar + 2), BACKGROUND, 12),
+        "below the top bar: {:?}",
+        rgb(&img, x, top + bar + 2)
     );
     assert!(
-        !near(rgb(&img, x, caption - 2), INSET_STRIP, 40),
-        "the inset strip reaches under the caption"
+        !near(rgb(&img, x, top - 2), TOP_BAR, 40),
+        "the top bar reaches into the title bar"
     );
+    // The insets the app got: all zero.
+    let end = Instant::now() + Duration::from_secs(10);
+    let log = loop {
+        let log = std::fs::read_to_string(root.join("sysd.log")).unwrap_or_default();
+        if log.contains("window: insets status=") || Instant::now() >= end {
+            break log;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let insets: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("window: insets status="))
+        .collect();
+    assert!(!insets.is_empty(), "the app reported no insets");
+    let zero = "Insets{left=0, top=0, right=0, bottom=0}";
+    for kind in ["status=", "navigation=", "caption=", "system="] {
+        assert!(
+            insets.iter().all(|l| l.contains(&format!("{kind}{zero}"))),
+            "{kind} insets are not zero: {insets:?}"
+        );
+    }
 
     // A resize (ADR 0085, 0088): the test app declares no configChanges,
     // so its activity is relaunched and draws again at the new size.
@@ -849,7 +914,7 @@ fn an_activity_draws_into_its_task_window() {
         "window_surfaces.apk",
         PACKAGE_SURFACES,
         &root,
-        |shot| surfaces_shown(shot, caption, false, false).is_ok(),
+        |shot| surfaces_shown(shot, top, false, false).is_ok(),
     );
     write_png(&root.join("surfaces.png"), &shot);
     println!(
@@ -866,7 +931,7 @@ fn an_activity_draws_into_its_task_window() {
         "window_gl.apk",
         PACKAGE_GL,
         &root,
-        |shot| surfaces_shown(shot, caption, true, false).is_ok(),
+        |shot| surfaces_shown(shot, top, true, false).is_ok(),
     );
     write_png(&root.join("gl.png"), &shot);
     println!(
@@ -884,7 +949,7 @@ fn an_activity_draws_into_its_task_window() {
         "window_texture.apk",
         PACKAGE_TEXTURE,
         &root,
-        |shot| surfaces_shown(shot, caption, false, true).is_ok(),
+        |shot| surfaces_shown(shot, top, false, true).is_ok(),
     );
     write_png(&root.join("texture.png"), &shot);
     println!(
@@ -939,7 +1004,8 @@ fn start_and_wait(
     }
 }
 
-/// SurfacesActivity's picture: below the caption, a strip with the
+/// SurfacesActivity's picture: below the app's window's top `caption`
+/// (the title bar's height), a strip with the
 /// software layer (a quarter of the content), then the columns: with `gl`
 /// the GLSurfaceView's color, the lockCanvas SurfaceView's, and with
 /// `texture` those of a TextureView drawn with lockCanvas and one drawn

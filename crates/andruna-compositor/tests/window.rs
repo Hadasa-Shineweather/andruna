@@ -102,8 +102,13 @@ fn draws_resizes_and_reports_configuration_changes() {
     let hwnd = win::Hwnd(c.native_window(w).unwrap().unwrap());
     let dpi = win::dpi(hwnd);
     assert_eq!(first.config.density_dpi, config::density_dpi(dpi));
-    assert_eq!(first.config.window.bounds.size(), Size::new(640, 480));
-    assert_eq!(first.caption_insets.top, config::dip_to_px(32, dpi));
+    // The app's window starts below the title bar (ADR 0163).
+    let caption = config::dip_to_px(32, dpi);
+    assert_eq!(
+        first.config.window.bounds.size(),
+        Size::new(640, 480 - caption)
+    );
+    assert_eq!(first.content, Rect::new(0, caption, 640, 480));
     assert_eq!(first.config.orientation, ORIENTATION_LANDSCAPE);
     assert_eq!(first.config.window.windowing_mode, WINDOWING_MODE_FREEFORM);
 
@@ -129,7 +134,7 @@ fn draws_resizes_and_reports_configuration_changes() {
         "resize: request to configuration event {:.2} ms",
         t0.elapsed().as_secs_f64() * 1000.0
     );
-    assert_eq!(l.config.window.bounds.size(), Size::new(400, 600));
+    assert_eq!(l.config.window.bounds.size(), Size::new(400, 600 - caption));
     assert_eq!(l.config.orientation, ORIENTATION_PORTRAIT);
     for bit in [
         CONFIG_SCREEN_SIZE,
@@ -159,7 +164,8 @@ fn draws_resizes_and_reports_configuration_changes() {
     let shot = c.screenshot(w).unwrap();
     assert_eq!((shot.width, shot.height), (400, 600));
 
-    // Too small: the minimum size (220 dp plus the caption) holds.
+    // Too small: the minimum size (220 dp for the app, the caption above
+    // it) holds.
     c.set_client_size(w, Size::new(50, 50)).unwrap();
     let (l, _) = config_of(&rx, w).expect("configuration at minimum");
     let density = config::density_dpi(dpi);
@@ -169,7 +175,11 @@ fn draws_resizes_and_reports_configuration_changes() {
     );
     assert_eq!(
         l.config.window.bounds.height(),
-        config::dp_to_px(220, density) + config::dip_to_px(32, dpi)
+        config::dp_to_px(220, density)
+    );
+    assert_eq!(
+        win::client_size(hwnd).height,
+        config::dp_to_px(220, density) + caption
     );
 
     c.close(w).unwrap();
@@ -696,7 +706,10 @@ fn child_surfaces_below_and_above_their_parent() {
             ..Default::default()
         })
         .expect("window");
-    config_of(&rx, w).expect("configuration");
+    let (layout, _) = config_of(&rx, w).expect("configuration");
+    // Probes are in the app's window; the screenshot is the client area,
+    // whose title bar is above the app's window (ADR 0163).
+    let top = layout.content.top as u32;
     let (comp_end, app_end) = InputChannel::pair(64 * 1024).unwrap();
     c.attach_input(w, InputPublisher::new(comp_end)).unwrap();
     let conn = Connection::from_channel(app_end).unwrap();
@@ -733,10 +746,9 @@ fn child_surfaces_below_and_above_their_parent() {
     main_chain.present(0).unwrap();
     ms.presented(400, 300, false);
     c.first_frame(w).unwrap();
-    // Below the caption bar, which covers the top of the content.
-    let got = wait_for_color(&c, w, (20, 150), RED);
+    let got = wait_for_color(&c, w, (20, 150 + top), RED);
     assert!(close(got, RED), "the window surface: {got:?}");
-    let got = wait_for_color(&c, w, (200, 150), BLACK);
+    let got = wait_for_color(&c, w, (200, 150 + top), BLACK);
     assert!(close(got, BLACK), "the hole shows the backing: {got:?}");
 
     // A child of a surface the window does not have is refused.
@@ -763,7 +775,7 @@ fn child_surfaces_below_and_above_their_parent() {
     cs.presented(200, 140, false);
     // Hidden until placed.
     std::thread::sleep(Duration::from_millis(100));
-    assert!(close(wait_for_color(&c, w, (200, 150), BLACK), BLACK));
+    assert!(close(wait_for_color(&c, w, (200, 150 + top), BLACK), BLACK));
 
     let below = ChildGeometry {
         surface: child,
@@ -780,7 +792,7 @@ fn child_surfaces_below_and_above_their_parent() {
     };
     let t1 = Instant::now();
     conn.place_child(below).unwrap();
-    let got = wait_for_color(&c, w, (200, 150), BLUE);
+    let got = wait_for_color(&c, w, (200, 150 + top), BLUE);
     eprintln!(
         "child surface: placed to shown in a screenshot {:.2} ms",
         t1.elapsed().as_secs_f64() * 1000.0
@@ -789,7 +801,7 @@ fn child_surfaces_below_and_above_their_parent() {
         close(got, BLUE),
         "below the window, through its hole: {got:?}"
     );
-    assert!(close(wait_for_color(&c, w, (20, 150), RED), RED));
+    assert!(close(wait_for_color(&c, w, (20, 150 + top), RED), RED));
 
     // Above the window surface, at its left edge.
     conn.place_child(ChildGeometry {
@@ -799,8 +811,8 @@ fn child_surfaces_below_and_above_their_parent() {
         ..below
     })
     .unwrap();
-    assert!(close(wait_for_color(&c, w, (50, 120), BLUE), BLUE));
-    assert!(close(wait_for_color(&c, w, (250, 200), BLACK), BLACK));
+    assert!(close(wait_for_color(&c, w, (50, 120 + top), BLUE), BLUE));
+    assert!(close(wait_for_color(&c, w, (250, 200 + top), BLACK), BLACK));
 
     // Bottom-up content (as GL renders), cropped to its upper half as
     // shown: buffer rows 0..70 green, 70..140 blue; shown flipped, the
@@ -819,12 +831,12 @@ fn child_surfaces_below_and_above_their_parent() {
         ..below
     })
     .unwrap();
-    assert!(close(wait_for_color(&c, w, (50, 200), RED), RED));
-    assert!(close(wait_for_color(&c, w, (50, 120), BLUE), BLUE));
+    assert!(close(wait_for_color(&c, w, (50, 200 + top), RED), RED));
+    assert!(close(wait_for_color(&c, w, (50, 120 + top), BLUE), BLUE));
 
     // Removed: the compositor detaches it.
     conn.remove_child(child).unwrap();
-    assert!(close(wait_for_color(&c, w, (50, 120), RED), RED));
+    assert!(close(wait_for_color(&c, w, (50, 120 + top), RED), RED));
     let end = Instant::now() + Duration::from_secs(5);
     while cs.is_open() && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(10));

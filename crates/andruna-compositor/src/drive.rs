@@ -27,9 +27,9 @@ use crate::compositor::{Compositor, WindowId};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Space {
     /// The Windows window's client pixels: the pixels of
-    /// [`Compositor::screenshot`]. The caption bar is part of the client
-    /// area; a point on it goes to the app (the app's window starts at
-    /// the top of the client area, below its caption inset).
+    /// [`Compositor::screenshot`]. The title bar is part of the client
+    /// area, above the app's window (ADR 0163); the app's pixels start
+    /// below it.
     #[default]
     Client,
     /// The app's main window pixels, as `MotionEvent.getX`/`getY` report

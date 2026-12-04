@@ -652,9 +652,10 @@ pub struct WindowTree {
 
 impl WindowTree {
     /// Places the app's area: offset in the client, scale of app pixels.
-    /// The app's pixels under the caption (client rows above
-    /// `caption_px`) are hidden: the caption is opaque, like Android's
-    /// caption bar, unless the app asks for a transparent one (`None`).
+    /// The app's window starts below the caption (ADR 0163); pixels an
+    /// app's surface puts above it (client rows above `caption_px`, such
+    /// as a popup moved above the window's top) are hidden, so nothing of
+    /// the app is drawn in the title bar (`None` would let them show).
     /// The app's pixels below `bottom_px` (the bottom bar's top) are
     /// hidden too: the bar is outside the app's window (ADR 0145).
     pub fn set_content(

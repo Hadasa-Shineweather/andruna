@@ -304,7 +304,7 @@ fn main() {
             } => {
                 let cfg = &layout.config;
                 println!(
-                    "event=configuration changes={changes:#x} density={} size_dp={}x{} sw_dp={} orientation={} bounds={:?} content={:?} caption={} letterboxed={} scale={:.3}",
+                    "event=configuration changes={changes:#x} density={} size_dp={}x{} sw_dp={} orientation={} bounds={:?} content={:?} letterboxed={} scale={:.3}",
                     cfg.density_dpi,
                     cfg.screen_width_dp,
                     cfg.screen_height_dp,
@@ -312,7 +312,6 @@ fn main() {
                     cfg.orientation,
                     cfg.window.bounds,
                     layout.content,
-                    layout.caption_insets.top,
                     layout.letterboxed,
                     layout.scale
                 );

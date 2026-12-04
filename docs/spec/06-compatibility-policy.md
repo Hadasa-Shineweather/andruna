@@ -39,7 +39,8 @@ as an ADR and listed here.
 | Adaptation | Status |
 | --- | --- |
 | Freeform resizable windows with real configuration changes | Decided (spec) |
-| Freeform window details: density from the monitor DPI, caption as a caption bar inset, letterbox for non-resizable apps, input devices, positional key codes with the Windows layout as key character map, Back shortcuts | Accepted ([ADR 0031](../decisions/0031-freeform-window-configuration.md)) |
+| Freeform window details: density from the monitor DPI, letterbox for non-resizable apps, input devices, positional key codes with the Windows layout as key character map, Back shortcuts | Accepted ([ADR 0031](../decisions/0031-freeform-window-configuration.md)) |
+| The app's window is the client area below the title bar, with no caption, status or navigation bar insets | Accepted by the maintainer, 2026-12-04 ([ADR 0163](../decisions/0163-app-window-below-the-title-bar.md)) |
 | A PC camera is offered both as a front-facing and as a rear-facing camera, so apps that ask for either one find it | Accepted by the maintainer, 2026-12-02 |
 | Camera orientation relative to the display, since Windows delivers upright frames | Accepted by the maintainer, 2026-12-02 |
 | Device identity: the PC's real manufacturer and model; Andruna's own brand, product, device and fingerprint | Accepted by the maintainer, 2026-12-02 |

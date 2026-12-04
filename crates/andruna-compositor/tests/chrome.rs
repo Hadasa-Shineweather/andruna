@@ -1,5 +1,6 @@
-//! The window chrome on the real desktop (ADR 0145): the bottom bar is
-//! below the app's window, never over its pixels; its back button and the
+//! The window chrome on the real desktop (ADR 0145, ADR 0163): the title
+//! bar is above the app's window and the bottom bar below it, neither over
+//! its pixels; its back button and the
 //! location indicator are UI Automation buttons with names, tooltips and
 //! the Invoke pattern; Back sends `KEYCODE_BACK`, the indicator asks for
 //! the manual location choice; the bar mirrors for right-to-left languages
@@ -124,18 +125,19 @@ fn bottom_bar_is_outside_the_app_window() {
     let (c, rx) = Compositor::start().expect("compositor");
     let (w, _h, dpi) = open(&c, &rx, false);
     let bar = bar_height(true, dpi);
+    let caption = config::dip_to_px(CAPTION_HEIGHT_DIP, dpi);
     let l = c.layout(w).unwrap().expect("layout");
-    // The app's window is the client area above the bar, the caption an
-    // inset at its top.
-    assert_eq!(l.config.window.bounds.size(), Size::new(480, 640 - bar));
-    assert_eq!(l.content, Rect::new(0, 0, 480, 640 - bar));
+    // The app's window is the client area between the title bar and the
+    // bottom bar (ADR 0163).
     assert_eq!(
-        l.caption_insets.top,
-        config::dip_to_px(CAPTION_HEIGHT_DIP, dpi)
+        l.config.window.bounds.size(),
+        Size::new(480, 640 - caption - bar)
     );
+    assert_eq!(l.content, Rect::new(0, caption, 480, 640 - bar));
 
-    // A surface over the whole client, red: the bar is drawn over none of
-    // its pixels (they are clipped), the app shows right above it.
+    // A surface larger than the app's window, red: neither bar is drawn
+    // over its pixels (they are clipped), the app shows right below the
+    // title bar and right above the bottom bar.
     let (_sid, handle) = c
         .create_surface(w, 0, Rect::new(0, 0, 480, 640))
         .expect("surface");
@@ -151,6 +153,13 @@ fn bottom_bar_is_outside_the_app_window() {
     .expect("the app's pixels");
     let above = pixel(&img, 240, 640 - bar - 2);
     assert!(near(above, RED), "above the bar: {above:?}");
+    let top = pixel(&img, 240, caption + 1);
+    assert!(near(top, RED), "below the title bar: {top:?}");
+    let in_caption = pixel(&img, 240, caption - 2);
+    assert!(
+        !near(in_caption, RED),
+        "the title bar shows the app: {in_caption:?}"
+    );
     for x in [100, 240, 380] {
         let in_bar = pixel(&img, x, 640 - bar / 2);
         assert!(
@@ -168,7 +177,7 @@ fn bottom_bar_is_outside_the_app_window() {
             .filter(|l| l.config.window.bounds.width() == 600)
     })
     .expect("resized");
-    assert_eq!(l.config.window.bounds.height(), 500 - bar);
+    assert_eq!(l.config.window.bounds.height(), 500 - caption - bar);
     c.close(w).unwrap();
 }
 

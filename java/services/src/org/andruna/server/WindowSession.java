@@ -11,7 +11,6 @@ import android.util.Slog;
 import android.view.IWindow;
 import android.view.IWindowSession;
 import android.view.InputChannel;
-import android.view.InsetsSource;
 import android.view.InsetsState;
 import android.view.SurfaceControl;
 import android.view.View;
@@ -30,7 +29,8 @@ import java.util.Map;
 /**
  * One app process's window session (ADR 0085). A window of a package with a
  * task window (sysd's {@code window} line, {@link TaskWindows}) gets that
- * window's frame, its caption bar inset (ADR 0031) and, when visible, a
+ * window's frame, with no insets (the title bar is above it, ADR 0163) and,
+ * when visible, a
  * SurfaceControl naming the compositor surface sysd handed to the app's
  * process; the app's Andruna view natives make its Surface from that id, so
  * HWUI draws into the task window. Its input channel is the task window's
@@ -262,15 +262,10 @@ public final class WindowSession extends UnsupportedIWindowSession
             InsetsState state = r.insetsState;
             state.set(new InsetsState(), true);
             state.setDisplayFrame(display);
-            if (w != null && w.caption > 0) {
-                // The caption bar (ADR 0031): the window's title bar at its top.
-                InsetsSource caption = new InsetsSource(
-                        InsetsSource.createId(null, 0, WindowInsets.Type.captionBar()),
-                        WindowInsets.Type.captionBar());
-                caption.setFrame(frame.left, frame.top, frame.right,
-                        frame.top + Math.min(w.caption, frame.height()));
-                state.addSource(caption);
-            }
+            // No sources: the task window's title bar and bottom bar are
+            // outside the app's window, as a desktop program's frame is
+            // (ADR 0163), so it has no caption bar, status bar or
+            // navigation bar insets.
         }
         if (r.mergedConfiguration != null) {
             // The configuration activities of the task window get (ADR
@@ -556,15 +551,6 @@ public final class WindowSession extends UnsupportedIWindowSession
             return 0;
         }
         s.frame = frame;
-        // Insets are the system bars over the window: the task window's
-        // caption bar gives a window below it (a centered dialog) none. As
-        // given, a floating DecorView moved its content down by the
-        // caption's height, drew it there and took touches 48 px above it.
-        int captionId = InsetsSource.createId(null, 0, WindowInsets.Type.captionBar());
-        InsetsSource caption = insets.peekSource(captionId);
-        if (caption != null && !Rect.intersects(caption.getFrame(), frame)) {
-            insets.removeSource(captionId);
-        }
         Slog.i(TAG, "child window " + s.title + " requested " + requestedWidth + "x"
                 + requestedHeight + " frame " + frame + " insets " + attrs.surfaceInsets);
         // The surface holds the window's surface insets around its frame

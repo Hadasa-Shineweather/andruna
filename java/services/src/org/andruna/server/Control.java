@@ -21,7 +21,7 @@ import java.util.Map;
  * standard output through {@link #reply}.
  *
  * <pre>
- * andruna-system 1
+ * andruna-system 2
  * display &lt;width&gt; &lt;height&gt; &lt;dpi&gt; &lt;refresh Hz&gt;
  * package &lt;name&gt; &lt;uid&gt; &lt;permission,...|-&gt; [&lt;rationale,...|-&gt; [&lt;app op,...&gt;]]
  * launch &lt;seq&gt; &lt;package&gt; &lt;uid&gt; &lt;activity|-&gt;
@@ -47,7 +47,7 @@ import java.util.Map;
  */
 public final class Control {
     private static final String TAG = "AndrunaControl";
-    public static final int VERSION = 1;
+    public static final int VERSION = 2;
     public static final String REPLY_PREFIX = "@andruna ";
 
     /** The PC's network, as Windows reports it to sysd. */
