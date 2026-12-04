@@ -460,6 +460,15 @@ fn an_app_process_owns_and_draws_its_task_window() {
     assert!(!win::is_maximized(h));
     assert_eq!(restored, resized);
 
+    // The resumed activity has a fixed size: the window lays out again
+    // with its content at that size (size compatibility, letterboxed).
+    ch.send(ToApp::Activity(w::ActivitySpec {
+        resizeable: false,
+        ..spec(&pkg.name).activity
+    }));
+    let fixed = ch.changed("configuration after a fixed-size activity");
+    assert_ne!(fixed, restored, "the fixed-size activity changed nothing");
+
     // sysd closes the window; the process ends when the channel closes.
     ch.send(ToApp::Close);
     ch.wait("Destroyed", |m| {

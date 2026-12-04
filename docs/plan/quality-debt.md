@@ -9,6 +9,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
+- **App-owned window: no picture of a minimized window** - with
+  `window_owner = "app"`, the app's window host answers
+  `ToApp::CaptureMinimized` with `Captured { capture: None }`: it has no
+  section with the minimized tree yet, so a screenshot of a minimized
+  app-owned window has no picture. Proper: compose the tree in a cloaked
+  capture host in the app process and answer with a section (task T8).
+  (crates/andruna-app/src/window_host.rs, aow/t3-app-host, ADR 0172)
+
 - **Windows Hello: which factor verified the user** - a prompt for a
   biometric only shows Windows Hello's dialog, which always offers the
   PIN too, and its result does not say which factor was used; the app is
