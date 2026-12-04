@@ -113,6 +113,9 @@ foreach(m ${_pdfium_modules})
   get_target_property(_type ${var}_obj TYPE)
   if(_type STREQUAL "OBJECT_LIBRARY")
     target_link_libraries(${var}_obj PUBLIC aosp_android libicu_ndk_headers)
+    # The NDK's uconfig_local.h includes android/log.h.
+    target_include_directories(${var}_obj PRIVATE
+      $<TARGET_PROPERTY:liblog,INTERFACE_INCLUDE_DIRECTORIES>)
     set_target_properties(${var}_obj PROPERTIES CXX_STANDARD 20 CXX_EXTENSIONS ON)
     list(APPEND _pdfium_objs $<TARGET_OBJECTS:${var}_obj>)
   endif()
