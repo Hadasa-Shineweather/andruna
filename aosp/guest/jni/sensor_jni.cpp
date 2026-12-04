@@ -34,6 +34,10 @@ using android::LooperCallback;
 using android::MessageQueue;
 using android::sp;
 
+// The data type of a flush-complete event (SENSOR_TYPE_META_DATA in
+// hardware/sensors.h); the NDK header does not export it.
+constexpr int32_t kTypeMetaData = 0;
+
 struct {
     jfieldID name, vendor, version, handle, range, resolution, power, minDelay,
             fifoReserved, fifoMax, stringType, permission, maxDelay, flags;
@@ -160,7 +164,7 @@ class Receiver : public LooperCallback {
             for (ssize_t i = 0; i < n; i++) {
                 const ASensorEvent& e = mBuffer[i];
                 if (obj.get() == nullptr) continue;
-                if (e.type == ASENSOR_TYPE_META_DATA) {
+                if (e.type == kTypeMetaData) {
                     env->CallVoidMethod(obj.get(), gQueue.dispatchFlushCompleteEvent,
                                         e.meta_data.sensor);
                 } else {
