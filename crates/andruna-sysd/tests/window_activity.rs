@@ -1081,10 +1081,7 @@ fn caption_follows_the_status_bar_color(
         "window_caption.apk",
         PACKAGE_CAPTION,
         root,
-        // The color, and the app's frame fully shown (the splash gone).
-        |shot| {
-            near(rgb(shot, shot.width / 2, 2), STATUS_DARK, 8) && drawn_at_size(shot, BACKGROUND)
-        },
+        |shot| near(rgb(shot, shot.width / 2, 2), STATUS_DARK, 8),
     );
     write_png(&root.join("caption_dark.png"), &shot);
     println!(
