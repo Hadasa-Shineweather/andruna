@@ -274,6 +274,84 @@ pub fn foreground_window() -> Option<(isize, u32)> {
     Some((h.0 as isize, pid))
 }
 
+/// The process that owns window `hwnd`; `None` when `hwnd` is not a
+/// window (never was, or is gone). Any value is accepted: the handle may
+/// come from an untrusted process (ADR 0172).
+pub fn window_process(hwnd: isize) -> Option<u32> {
+    use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+    if hwnd == 0 {
+        return None;
+    }
+    let h = HWND(hwnd as *mut c_void);
+    // SAFETY: no pointers; any value is accepted and checked by Windows.
+    if !unsafe { IsWindow(Some(h)) }.as_bool() {
+        return None;
+    }
+    let mut pid = 0u32;
+    // SAFETY: as above; `pid` is a valid out pointer. A window destroyed
+    // in between yields thread 0.
+    let thread = unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    (thread != 0 && pid != 0).then_some(pid)
+}
+
+/// Lets windows of a lower integrity level (an app's window in its
+/// AppContainer) send or post message `msg` to `hwnd`, a window of this
+/// process (`ChangeWindowMessageFilterEx` with `MSGFLT_ALLOW`).
+pub fn allow_message_from_lower(hwnd: isize, msg: u32) -> io::Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{ChangeWindowMessageFilterEx, MSGFLT_ALLOW};
+    // SAFETY: no pointers but the optional change structure, not passed;
+    // Windows refuses a window of another process.
+    unsafe { ChangeWindowMessageFilterEx(HWND(hwnd as *mut c_void), msg, MSGFLT_ALLOW, None) }
+        .map_err(to_io)
+}
+
+/// A window of the calling thread, for tests of window checks; destroyed
+/// when dropped.
+#[cfg(test)]
+pub struct TestWindow(pub isize);
+
+#[cfg(test)]
+impl TestWindow {
+    pub fn new() -> io::Result<Self> {
+        let class = wide("STATIC");
+        // SAFETY: a built-in class; the strings outlive the call.
+        let h = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                PCWSTR(class.as_ptr()),
+                PCWSTR(class.as_ptr()),
+                WS_OVERLAPPED,
+                0,
+                0,
+                10,
+                10,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .map_err(to_io)?;
+        Ok(Self(h.0 as isize))
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestWindow {
+    fn drop(&mut self) {
+        // SAFETY: a window this thread created.
+        let _ = unsafe { DestroyWindow(HWND(self.0 as *mut c_void)) };
+    }
+}
+
+/// The desktop window: a window of another process (tests).
+#[cfg(test)]
+pub fn desktop_window() -> isize {
+    use windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
+    // SAFETY: no arguments.
+    unsafe { GetDesktopWindow() }.0 as isize
+}
+
 /// Whether process `pid` still runs. A process this one may not open is
 /// taken as running.
 pub fn process_alive(pid: u32) -> bool {

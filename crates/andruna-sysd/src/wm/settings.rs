@@ -13,13 +13,18 @@
 //!   titlebar=app|windows          the title bar in the app's color (app) or
 //!                                 in the Windows style (ADR 0166)
 //!   app.<package>=tablet_landscape   one app's preset
+//!   window_owner=sysd|app         who creates task windows: sysd's
+//!                                 compositor (sysd) or the app process,
+//!                                 with sysd as its broker (app; ADR 0172)
 //!   ```
 //!
 //!   Presets: `phone_portrait`, `phone_landscape`, `tablet_portrait`,
 //!   `tablet_landscape`, `large`. A missing or unreadable file, an unknown
 //!   key or value gives the defaults: phone portrait, remembered, the
-//!   app's color. sysd reads `titlebar` again when the file changes, so it
-//!   applies to open windows (ADR 0166).
+//!   app's color, windows owned by sysd. sysd reads `titlebar` again when
+//!   the file changes, so it applies to open windows (ADR 0166);
+//!   `window_owner` applies to the next window opened. The environment
+//!   variable `ANDRUNA_WINDOW_OWNER` (`sysd` or `app`) overrides the file.
 //! - `window-sizes\<package>.txt`, written by sysd when the user moves or
 //!   resizes the app's window (while remembering is on), deleted by the
 //!   manager to reset it ("Reset saved size", or another preset for the
@@ -40,6 +45,40 @@ use std::path::{Path, PathBuf};
 use andruna_compositor::config::{Placement, SizePreset};
 use andruna_ipc::is_valid_package_name;
 
+/// Who creates and owns a task window's Windows window (ADR 0172).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowOwner {
+    /// sysd's compositor (ADR 0055).
+    #[default]
+    Sysd,
+    /// The app process; sysd brokers ([`crate::wm::broker`]).
+    App,
+}
+
+impl WindowOwner {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "sysd" => Some(Self::Sysd),
+            "app" => Some(Self::App),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sysd => "sysd",
+            Self::App => "app",
+        }
+    }
+
+    /// `ANDRUNA_WINDOW_OWNER`, when set to a known value.
+    pub fn from_env() -> Option<Self> {
+        std::env::var("ANDRUNA_WINDOW_OWNER")
+            .ok()
+            .and_then(|v| Self::parse(&v))
+    }
+}
+
 /// The manager's window size choices.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowSizeChoices {
@@ -50,6 +89,8 @@ pub struct WindowSizeChoices {
     pub app_title_bar: bool,
     /// Per-package presets.
     pub apps: HashMap<String, SizePreset>,
+    /// Who owns task windows (ADR 0172).
+    pub window_owner: WindowOwner,
 }
 
 impl Default for WindowSizeChoices {
@@ -59,6 +100,7 @@ impl Default for WindowSizeChoices {
             remember: true,
             app_title_bar: true,
             apps: HashMap::new(),
+            window_owner: WindowOwner::Sysd,
         }
     }
 }
@@ -89,6 +131,11 @@ impl WindowSizeChoices {
                     "windows" => c.app_title_bar = false,
                     _ => {}
                 },
+                "window_owner" => {
+                    if let Some(o) = WindowOwner::parse(v) {
+                        c.window_owner = o;
+                    }
+                }
                 _ => {
                     if let (Some(pkg), Some(p)) = (k.strip_prefix("app."), SizePreset::parse(v))
                         && is_valid_package_name(pkg)
@@ -152,6 +199,12 @@ impl WindowSettings {
     /// Whether title bars take the app's color (ADR 0166).
     pub fn app_title_bar(&self) -> bool {
         self.choices().app_title_bar
+    }
+
+    /// Who owns the next task window: `ANDRUNA_WINDOW_OWNER`, else the
+    /// file's `window_owner`, else sysd.
+    pub fn window_owner(&self) -> WindowOwner {
+        WindowOwner::from_env().unwrap_or_else(|| self.choices().window_owner)
     }
 
     /// When the manager last wrote its file (`None`: there is none).
@@ -304,6 +357,38 @@ mod tests {
         assert!(!s.app_title_bar());
         assert!(s.modified().is_some());
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn windows_are_owned_by_sysd_by_default() {
+        assert_eq!(WindowSizeChoices::default().window_owner, WindowOwner::Sysd);
+        assert_eq!(
+            WindowSizeChoices::parse("window_owner=app\n").window_owner,
+            WindowOwner::App
+        );
+        assert_eq!(
+            WindowSizeChoices::parse("window_owner = sysd\n").window_owner,
+            WindowOwner::Sysd
+        );
+        assert_eq!(
+            WindowSizeChoices::parse("window_owner=both\n").window_owner,
+            WindowOwner::Sysd
+        );
+        // The manager's file today has no such line.
+        let c = WindowSizeChoices::parse(include_str!("../../tests/golden/window-settings.txt"));
+        assert_eq!(c.window_owner, WindowOwner::Sysd);
+        for o in [WindowOwner::Sysd, WindowOwner::App] {
+            assert_eq!(WindowOwner::parse(o.name()), Some(o));
+        }
+        let d = dir("owner");
+        let s = WindowSettings::new(d.clone());
+        if WindowOwner::from_env().is_none() {
+            assert_eq!(s.window_owner(), WindowOwner::Sysd);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(s.settings_file(), "window_owner=app\n").unwrap();
+            assert_eq!(s.window_owner(), WindowOwner::App);
+        }
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
