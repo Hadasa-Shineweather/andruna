@@ -1138,6 +1138,43 @@ fn an_html_button_in_a_webview_takes_a_real_mouse_click() {
     }
     let clicks = |r: &Reports| r.all().iter().filter(|l| *l == "event click").count();
     let posted = clicks(&r);
+    // Manual mode: a person clicks the button (no input from the test).
+    if std::env::var("ANDRUNA_TEST_MANUAL_CLICK").as_deref() == Ok("1") {
+        r.wait("button ", Duration::from_secs(20));
+        let _ = foreground(task);
+        let from = r.all().len();
+        eprintln!("manual: click now task");
+        let end = Instant::now() + Duration::from_secs(30);
+        let page = |r: &Reports| -> Vec<String> {
+            r.all()
+                .into_iter()
+                .skip(from)
+                .filter(|l| l.starts_with("event "))
+                .collect()
+        };
+        while Instant::now() < end
+            && !page(&r)
+                .iter()
+                .any(|e| e == "event click" || e == "event pointerup")
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let ev = page(&r);
+        let yes = |b: bool| if b { "yes" } else { "no" };
+        let down = ev
+            .iter()
+            .any(|e| e == "event pointerdown" || e == "event mousedown");
+        let click = ev.iter().any(|e| e == "event click");
+        eprintln!(
+            "manual-result task: down={} click={}",
+            yes(down),
+            yes(click)
+        );
+        eprintln!("manual task: {ev:?}");
+        supervisor.shutdown();
+        return;
+    }
     if std::env::var("ANDRUNA_TEST_REAL_INPUT").as_deref() != Ok("1") {
         eprintln!("skipped: the real click (ANDRUNA_TEST_REAL_INPUT=1 on a clear desktop)");
         supervisor.shutdown();

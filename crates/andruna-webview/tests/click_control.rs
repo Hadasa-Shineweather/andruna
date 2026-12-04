@@ -174,6 +174,22 @@ fn rect(h: HWND) -> RECT {
     r
 }
 
+/// One line per manual click: whether the press and the click reached the
+/// page, then the events.
+fn manual_result(name: &str, ev: &[String]) {
+    let yes = |b: bool| if b { "yes" } else { "no" };
+    let down = ev
+        .iter()
+        .any(|e| e == "event pointerdown" || e == "event mousedown");
+    let click = ev.iter().any(|e| e == "event click");
+    eprintln!(
+        "manual-result {name}: down={} click={}",
+        yes(down),
+        yes(click)
+    );
+    eprintln!("manual {name}: {ev:?}");
+}
+
 /// The deepest visible window under screen position `(x, y)` below `top`.
 fn deepest(top: HWND, x: i32, y: i32) -> HWND {
     let mut h = top;
@@ -261,6 +277,23 @@ fn variant(
     eprintln!("control {name}: posted click: {posted:?}");
     d.seen.clear();
 
+    // Manual mode: a person clicks the button (no input from the test).
+    if std::env::var("ANDRUNA_TEST_MANUAL_CLICK").as_deref() == Ok("1") {
+        d.send(&load);
+        let _ = button(d);
+        // SAFETY: window queries; a failed foreground request is harmless.
+        unsafe {
+            let _ = SetForegroundWindow(GetAncestor(host, GA_ROOT));
+        }
+        eprintln!("manual: click now {name}");
+        let _ = d.wait("a manual click", Duration::from_secs(30), |e| {
+            e["ev"] == "console"
+                && (e["message"] == "event click" || e["message"] == "event pointerup")
+        });
+        let ev = d.page_events();
+        manual_result(name, &ev);
+        d.seen.clear();
+    }
     let mut real = None;
     if std::env::var("ANDRUNA_TEST_REAL_INPUT").as_deref() == Ok("1") {
         d.send(&load);
