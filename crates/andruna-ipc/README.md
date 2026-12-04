@@ -273,6 +273,50 @@ and an id of 0.
 
 Lists are a `u16` count and their items.
 
+## Window channel
+
+`window.rs` is the protocol between sysd and an app process that owns its
+task window (`window_owner = "app"`, ADR 0172). Frames have the layout
+above with their own version (`WINDOW_PROTOCOL_VERSION`, 1) and an id of
+0. Optional values are a `u8` tag (0 absent, 1 present) followed by the
+value only when present, and `f32` is its IEEE bits, so each message has
+one encoding. Golden payloads: `tests/golden/window-v1.txt`.
+
+| Message | Kind | Direction | Body |
+| --- | --- | --- | --- |
+| Spec | 0x0201 | sysd to app | title, activity, caption color, splash colors, client size, size preset, placement, no activate, AUMID, `u32` + icon bytes (at most 512 KiB), starting window, bottom bar, chrome text, settings |
+| SetTitle | 0x0202 | sysd to app | `str` |
+| SetCaptionColor | 0x0203 | sysd to app | optional `u32` 0xRRGGBB |
+| Settings | 0x0204 | sysd to app | `bool` app title bar |
+| LocationUsed | 0x0205 | sysd to app | `u8` 1 position (`u32` hold ms), 2 status, 3 stopped |
+| Focus | 0x0206 | sysd to app | - |
+| Drive | 0x0207 | sysd to app | `u32` id, step |
+| InputIdle | 0x0208 | sysd to app | `u32` id |
+| CaptureMinimized | 0x0209 | sysd to app | `u32` id |
+| Close | 0x020A | sysd to app | - |
+| ImeCommitted | 0x020B | sysd to app | `u32` id |
+| Created | 0x0281 | app to sysd | `u64` HWND |
+| Configuration | 0x0282 | app to sysd | Android configuration, content rectangle, scale, letterboxed, `u32` changes, display |
+| Placement | 0x0283 | app to sysd | `i32` left, top, width and height in DIP |
+| CloseRequested | 0x0284 | app to sysd | - |
+| LocationIndicator | 0x0285 | app to sysd | - |
+| FirstFrame | 0x0286 | app to sysd | `i64` uptime ns |
+| Shown | 0x0287 | app to sysd | - |
+| ImeEvent | 0x0288 | app to sysd | `u8` 1 composing (text, cursor, target), 2 commit (text), 3 finish |
+| ImeCommit | 0x0289 | app to sysd | `u32` id, text |
+| KeyboardLayout | 0x028A | app to sysd | `u64` HKL |
+| Destroyed | 0x028B | app to sysd | - |
+| Driven | 0x028C | app to sysd | `u32` id, optional error text |
+| Idle | 0x028D | app to sysd | `u32` id, `bool` |
+| Captured | 0x028E | app to sysd | `u32` id, optional (`u64` section handle in the app, `u32` width, height) |
+
+The app is not trusted: sysd decodes with `FromApp::decode_untrusted`,
+which checks ranges, lengths, enumerations and handle forms, and passes
+each message through a `Session`, which refuses messages out of order
+(anything before `Created`, replies to requests sysd did not make). A
+refusal ends the channel. `tests/window_validation.rs` also runs a
+mutation fuzz test of both decoders.
+
 ## Driver channel
 
 The background driver's pipe (ADR 0164), a development tool:
