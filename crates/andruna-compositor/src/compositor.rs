@@ -2803,21 +2803,6 @@ fn handle_message(m: Msg) -> Option<isize> {
             });
             None
         }
-        wm::WM_PARENTNOTIFY => {
-            // A press on a child window (an app's WebView, ADR 0116): the
-            // child does not activate the task window (its host runs at a
-            // lower integrity level, where that activation fails and drops
-            // the press), so the task window activates itself.
-            let event = (m.wparam & 0xFFFF) as u32;
-            if matches!(
-                event,
-                wm::WM_LBUTTONDOWN | wm::WM_RBUTTONDOWN | wm::WM_MBUTTONDOWN | wm::WM_XBUTTONDOWN
-            ) || event == wm::WM_POINTERDOWN
-            {
-                win::activate_from_child(m.hwnd);
-            }
-            None
-        }
         wm::WM_POINTERDOWN => {
             // The press's screen position (GET_X_LPARAM, GET_Y_LPARAM).
             let (x, y) = (

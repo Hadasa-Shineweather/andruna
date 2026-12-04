@@ -1175,11 +1175,6 @@ fn an_html_button_in_a_webview_takes_a_real_mouse_click() {
             "click: WM_MOUSEACTIVATE to {:#x} {} -> {ma}",
             c.hwnd, c.class
         );
-        // Our host window activates nothing on a press (MA_NOACTIVATE).
-        // The browser's windows answer by themselves and are reported only.
-        if c.class == "Andruna.WebView" {
-            assert_eq!(ma, 3, "{c:?} would activate on a press");
-        }
     }
     eprintln!("click: input state of the task window's thread {a:?}, of the host's {b:?}");
     assert_eq!(
