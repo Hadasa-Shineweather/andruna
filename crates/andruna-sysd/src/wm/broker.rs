@@ -151,41 +151,48 @@ impl WindowCheck for Win32 {
 /// Sends [`ToApp`] messages to one app's window.
 pub trait AppLink: Send + Sync {
     fn send(&self, m: &ToApp) -> io::Result<()>;
+}
 
-    /// The largest encoded message the transport carries (a ring of the
-    /// existing window channel holds 64 KiB; a pipe has no such limit).
-    fn max_message(&self) -> usize {
-        usize::MAX
+/// Messages a [`QueuedLink`] holds for an app that does not read.
+pub const LINK_QUEUE: usize = 64;
+
+/// An [`AppLink`] over the window channel's pipe to the app (frames of
+/// [`andruna_ipc::window::send`]). A thread of its own writes; sysd's
+/// callers only queue, so an app that stops reading cannot block them: a
+/// full queue is an error, and the link ends when it is dropped.
+pub struct QueuedLink(Mutex<mpsc::SyncSender<Vec<u8>>>);
+
+impl QueuedLink {
+    /// Starts the writer thread for `w` (named after the app's `pid`).
+    pub fn start<W: Write + Send + 'static>(mut w: W, pid: u32) -> io::Result<Self> {
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(LINK_QUEUE);
+        std::thread::Builder::new()
+            .name(format!("window-out-{pid}"))
+            .spawn(move || {
+                for frame in rx {
+                    if proto::send(&mut w, &frame)
+                        .and_then(|()| w.flush())
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self(Mutex::new(tx)))
     }
 }
 
-/// `spec` as `link` can carry it: without the icon when the whole does
-/// not fit (the window then shows the default icon). True when the icon
-/// was left out.
-pub fn fit_spec(spec: &mut proto::Spec, link: &dyn AppLink) -> bool {
-    let m = ToApp::Spec(Box::new(spec.clone()));
-    if m.encode().len() <= link.max_message() || spec.icon.is_empty() {
-        return false;
-    }
-    spec.icon.clear();
-    true
-}
-
-/// An [`AppLink`] over a byte stream to the app (frames of
-/// [`andruna_ipc::window::send`]).
-pub struct StreamLink<W: Write + Send>(Mutex<W>);
-
-impl<W: Write + Send> StreamLink<W> {
-    pub fn new(w: W) -> Self {
-        Self(Mutex::new(w))
-    }
-}
-
-impl<W: Write + Send> AppLink for StreamLink<W> {
+impl AppLink for QueuedLink {
     fn send(&self, m: &ToApp) -> io::Result<()> {
-        let mut w = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        proto::send(&mut *w, &m.encode())?;
-        w.flush()
+        let tx = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        tx.try_send(m.encode()).map_err(|e| match e {
+            mpsc::TrySendError::Full(_) => {
+                io::Error::new(io::ErrorKind::WouldBlock, "the app does not read its window channel")
+            }
+            mpsc::TrySendError::Disconnected(_) => {
+                io::Error::new(io::ErrorKind::BrokenPipe, "the window channel is closed")
+            }
+        })
     }
 }
 
@@ -1166,20 +1173,12 @@ pub(crate) mod tests {
         assert_eq!(b.hwnd(w, &Win32), None);
     }
 
-    struct SmallLink;
-
-    impl AppLink for SmallLink {
-        fn send(&self, _: &ToApp) -> io::Result<()> {
-            Ok(())
-        }
-        fn max_message(&self) -> usize {
-            64 * 1024
-        }
-    }
-
+    /// A spec with the largest icon goes through the pipe in one frame; an
+    /// app that does not read fills the queue, and the link says so
+    /// instead of blocking.
     #[test]
-    fn an_icon_too_large_for_the_transport_is_left_out() {
-        let mut spec = proto::Spec {
+    fn the_queued_link_carries_a_full_spec_and_never_blocks() {
+        let spec = proto::Spec {
             title: "Notes".into(),
             activity: to_proto::activity(&Default::default()),
             caption_color: None,
@@ -1189,20 +1188,47 @@ pub(crate) mod tests {
             placement: None,
             no_activate: false,
             app_user_model_id: "Andruna.App.org.example.notes".into(),
-            icon: vec![7; 1000],
+            icon: vec![7; proto::MAX_ICON_BYTES],
             starting_window: None,
             bottom_bar: true,
             chrome_text: proto::ChromeText::default(),
             settings: proto::Settings::default(),
         };
-        assert!(!fit_spec(&mut spec, &SmallLink));
-        assert_eq!(spec.icon.len(), 1000);
-        spec.icon = vec![7; proto::MAX_ICON_BYTES];
-        let mut big = spec.clone();
-        assert!(!fit_spec(&mut big, &ScriptedLink::default()));
-        assert_eq!(big.icon.len(), proto::MAX_ICON_BYTES);
-        assert!(fit_spec(&mut spec, &SmallLink));
-        assert!(spec.icon.is_empty());
+        let (mut r, w) = io::pipe().unwrap();
+        let link = QueuedLink::start(w, 1).unwrap();
+        link.send(&ToApp::Spec(Box::new(spec.clone()))).unwrap();
+        link.send(&ToApp::Focus).unwrap();
+        match proto::recv_to_app(&mut r).unwrap() {
+            Some(ToApp::Spec(s)) => assert_eq!(*s, spec),
+            m => panic!("{m:?}"),
+        }
+        assert_eq!(proto::recv_to_app(&mut r).unwrap(), Some(ToApp::Focus));
+
+        // Nobody reads: the writer blocks in the pipe, the queue fills,
+        // and send refuses at once.
+        let mut full = None;
+        for i in 0..LINK_QUEUE * 4 {
+            if let Err(e) = link.send(&ToApp::Spec(Box::new(spec.clone()))) {
+                full = Some((i, e.kind()));
+                break;
+            }
+        }
+        let (i, kind) = full.expect("the queue never filled");
+        assert!(i <= LINK_QUEUE + 2, "{i}");
+        assert_eq!(kind, io::ErrorKind::WouldBlock);
+        // The reader goes: the writer ends, the link is closed.
+        drop(r);
+        let end = Instant::now() + Duration::from_secs(5);
+        while link.send(&ToApp::Focus).is_ok() || Instant::now() < end {
+            if link
+                .send(&ToApp::Focus)
+                .is_err_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the link did not close");
     }
 
     #[test]
@@ -1226,14 +1252,5 @@ pub(crate) mod tests {
         let mut bytes = Vec::new();
         proto::send(&mut bytes, &FromApp::Shown.encode()).unwrap();
         assert!(serve(&bytes[..], |_| false).is_err());
-
-        // The link frames what it sends.
-        let link = StreamLink::new(Vec::new());
-        link.send(&ToApp::Focus).unwrap();
-        let sent = link.0.into_inner().unwrap();
-        assert_eq!(
-            proto::recv_to_app(&mut &sent[..]).unwrap(),
-            Some(ToApp::Focus)
-        );
     }
 }

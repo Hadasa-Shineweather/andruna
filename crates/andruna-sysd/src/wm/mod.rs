@@ -120,28 +120,61 @@ pub struct TaskSpec {
 /// A task window opened for an app process that is about to start.
 pub struct OpenedTask {
     pub window: WindowId,
-    app_end: InputChannel,
+    /// sysd's own window: the app's end of its window channel.
+    app_end: Option<InputChannel>,
+    /// A window the app owns (ADR 0172): the app's ends of the two pipes
+    /// of its window channel, the one it reads first.
+    app_pipes: Option<(io::PipeReader, io::PipeWriter)>,
+    wm: Weak<WindowManager>,
 }
 
+/// The environment entry naming the position of the app's read end of an
+/// app-owned window's channel among the values of
+/// [`crate::apps::CHANNEL_ENV`]; its write end follows (ADR 0172).
+pub const WINDOW_CHANNEL_ENV: &str = "ANDRUNA_WINDOW_CHANNEL";
+
 impl OpenedTask {
-    /// The app's end of the window channel: its handles go into the
-    /// launch handle list ([`InputChannel::handles`]); dropped once the
-    /// process has its copies.
-    pub fn app_channel(&self) -> &InputChannel {
-        &self.app_end
+    /// The app's end of sysd's window channel (`None` for a window the
+    /// app owns): its handles go into the launch handle list
+    /// ([`InputChannel::handles`]); dropped once the process has its
+    /// copies.
+    pub fn app_channel(&self) -> Option<&InputChannel> {
+        self.app_end.as_ref()
+    }
+
+    /// The app's ends of an app-owned window's channel, for the launch
+    /// handle list in this order ([`WINDOW_CHANNEL_ENV`]).
+    pub fn app_pipes(&self) -> Option<[BorrowedHandle<'_>; 2]> {
+        use std::os::windows::io::AsHandle;
+        let (r, w) = self.app_pipes.as_ref()?;
+        Some([r.as_handle(), w.as_handle()])
+    }
+
+    /// The app process `pid` was created: for a window the app owns, sysd
+    /// sends it the window's spec and reads its reports from now on, on a
+    /// thread of its own (the process waits for the spec before it reports
+    /// that it runs).
+    pub fn app_started(&self, pid: u32) {
+        if self.app_pipes.is_none() {
+            return;
+        }
+        if let Some(wm) = self.wm.upgrade() {
+            wm.serve_app(self.window, pid);
+        }
     }
 
     /// The `--compositor` form of the channel for the child, from the
     /// values its three handles got there (in [`InputChannel::handles`]
-    /// order).
+    /// order); `None` for a window the app owns.
     pub fn child_arg(&self, values: &[usize]) -> Option<String> {
+        let app_end = self.app_end.as_ref()?;
         let [section, to_app, to_compositor] = values else {
             return None;
         };
         Some(
             andruna_compositor::channel::ChannelHandles {
                 section: *section,
-                capacity: self.app_end.capacity(),
+                capacity: app_end.capacity(),
                 to_app: *to_app,
                 to_compositor: *to_compositor,
             }
@@ -250,8 +283,9 @@ struct State {
 
 /// The sysd side of an app-owned window's channel.
 struct AppSlot {
-    /// sysd's end of the window channel, until the wiring takes it.
-    channel: Option<InputChannel>,
+    /// sysd's ends of the window channel (to the app, from the app),
+    /// until the app process starts.
+    pipes: Option<(io::PipeWriter, io::PipeReader)>,
     link: Option<Arc<dyn AppLink>>,
     /// The spec as it stands now (title, color, activity and settings
     /// changes included), sent when the link connects.
@@ -763,7 +797,12 @@ impl WindowManager {
             },
             ms = format!("{:.1}", t.elapsed().as_secs_f64() * 1000.0)
         );
-        Ok(OpenedTask { window, app_end })
+        Ok(OpenedTask {
+            window,
+            app_end: Some(app_end),
+            app_pipes: None,
+            wm: Arc::downgrade(self),
+        })
     }
 
     /// The app process `pid` (`process`: a handle with
@@ -1581,8 +1620,10 @@ impl WindowManager {
             chrome_text: to_proto::chrome_text(&Self::chrome_text(label)),
             settings: self.app_settings(),
         };
-        let (sysd_end, app_end) =
-            InputChannel::pair(DEFAULT_CAPACITY).map_err(|e| io::Error::other(e.to_string()))?;
+        // The window channel: two pipes, frames of the window protocol
+        // (ADR 0172).
+        let (app_reads, to_app) = io::pipe()?;
+        let (from_app, app_writes) = io::pipe()?;
         let window = {
             let mut g = self.state();
             let window = g.broker.open(t);
@@ -1608,7 +1649,7 @@ impl WindowManager {
         self.slots().insert(
             window,
             AppSlot {
-                channel: Some(sysd_end),
+                pipes: Some((to_app, from_app)),
                 link: None,
                 spec: wire,
                 location: None,
@@ -1629,7 +1670,12 @@ impl WindowManager {
                 opening.preset.name()
             }
         );
-        Ok(OpenedTask { window, app_end })
+        Ok(OpenedTask {
+            window,
+            app_end: None,
+            app_pipes: Some((app_reads, app_writes)),
+            wm: Arc::downgrade(self),
+        })
     }
 
     /// `attach_app` for an app-owned window: the process is known, so the
@@ -1654,10 +1700,58 @@ impl WindowManager {
         Ok(APP_MAIN_SURFACE)
     }
 
-    /// sysd's end of an app-owned window's channel, for the wiring that
-    /// carries the window protocol (once).
-    pub fn take_channel(&self, window: WindowId) -> Option<InputChannel> {
-        self.slots().get_mut(&window)?.channel.take()
+    /// The app process `pid` of `window` was created
+    /// ([`OpenedTask::app_started`]): the process is known to the broker,
+    /// and a thread sends the spec and serves the window channel until it
+    /// ends or the app breaks the protocol.
+    fn serve_app(self: &Arc<Self>, window: WindowId, pid: u32) {
+        if let Err(e) = self.attach_app_process(window, pid) {
+            warn!("app_window_failed", window = window.0, error = e);
+            return;
+        }
+        let Some((to_app, from_app)) = self.slots().get_mut(&window).and_then(|s| s.pipes.take())
+        else {
+            return;
+        };
+        let me = Arc::downgrade(self);
+        let spawned = std::thread::Builder::new()
+            .name(format!("window-{pid}"))
+            .spawn(move || {
+                let connected = me.upgrade().map(|wm| {
+                    let link = broker::QueuedLink::start(to_app, pid)?;
+                    wm.connect(window, Arc::new(link))
+                });
+                match connected {
+                    Some(Ok(())) => {}
+                    Some(Err(e)) => {
+                        warn!("app_window_failed", window = window.0, pid = pid, error = e);
+                        return;
+                    }
+                    None => return,
+                }
+                let r = broker::serve(from_app, |m| {
+                    me.upgrade().is_some_and(|wm| wm.app_message(window, m))
+                });
+                match r {
+                    Ok(()) => info!("app_window_channel_closed", window = window.0, pid = pid),
+                    Err(e) => warn!(
+                        "app_window_channel_ended",
+                        window = window.0,
+                        pid = pid,
+                        error = e
+                    ),
+                }
+                // Whatever the app did, sysd sends nothing more; the window
+                // goes when the process ends (the supervisor closes it).
+                if let Some(wm) = me.upgrade()
+                    && let Some(s) = wm.slots().get_mut(&window)
+                {
+                    s.link = None;
+                }
+            });
+        if let Err(e) = spawned {
+            warn!("app_window_failed", window = window.0, pid = pid, error = e);
+        }
     }
 
     /// Connects the app's side of `window`: `link` carries what sysd sends
@@ -1669,13 +1763,6 @@ impl WindowManager {
             let s = g
                 .get_mut(&window)
                 .ok_or_else(|| io::Error::other("no such app window"))?;
-            if broker::fit_spec(&mut s.spec, &*link) {
-                warn!(
-                    "app_window_icon_dropped",
-                    window = window.0,
-                    error = "the spec with the icon does not fit the transport"
-                );
-            }
             s.link = Some(link);
             (s.spec.clone(), s.location)
         };
