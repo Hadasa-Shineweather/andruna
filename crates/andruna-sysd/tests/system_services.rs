@@ -221,6 +221,14 @@ fn run_app(with_inputd: bool) -> Option<Vec<String>> {
             .any(|l| l == "all_files_check mode=0 manager=true"),
         "{checked:?}"
     );
+    // The locales the first process set are kept: the new process starts
+    // with them (ADR 0139).
+    assert!(
+        checked
+            .iter()
+            .any(|l| l == "locale_check process=he-IL activity=he-IL"),
+        "{checked:?}"
+    );
     supervisor.shutdown();
     drop(inputd);
     drop(sm);
@@ -249,10 +257,23 @@ fn with_inputd(r: &[String]) {
             .find(|l| l.starts_with(&format!("{name} ")))
             .unwrap_or_else(|| panic!("no {name} in {r:?}"))
     };
+    // The app runs with its own locales at once: its process and its
+    // activity get them, with the layout direction of Hebrew, and
+    // ACTION_LOCALE_CHANGED. Whether the activity's onConfigurationChanged
+    // ran ("changed=") is not checked yet (docs/plan/quality-debt.md).
+    let locale = r
+        .iter()
+        .find(|l| l.starts_with("locale "))
+        .unwrap_or_else(|| panic!("no locale in {r:?}"));
+    assert!(
+        locale.starts_with(
+            "locale system=set app_before=[] app_after=[he-IL] process=he-IL activity=he-IL rtl=true "
+        ) && locale.ends_with(" broadcast=true"),
+        "{locale:?}"
+    );
     for want in [
         "accessibility enabled=false touch=false services=0 listener=true",
         "layout_inflater ok=true",
-        "locale system=set app_before=[] app_after=[he-IL]",
         "print jobs=0",
         "sensor sensors=0 accelerometer=false",
         "vibrator has=false",

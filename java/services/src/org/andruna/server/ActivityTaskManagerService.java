@@ -558,9 +558,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         int seen = mControl.taskConfigCount(info.packageName);
         Control.reply("activity " + info.packageName + " " + windowAttributes(info));
         TaskConfig task = mControl.awaitTaskConfig(info.packageName, seen, TASK_CONFIG_WAIT_MS);
-        Configuration global = DisplayManagerService.configuration(
-                mControl.displayFor(info.packageName));
-        Configuration override = task != null ? task.overrideConfiguration() : new Configuration();
+        Configuration global = LocaleManagerService.globalConfiguration(
+                mControl.displayFor(info.packageName), info.packageName);
+        Configuration override = LocaleManagerService.overrideConfiguration(task,
+                info.packageName);
         r.global = global;
         r.override = override;
         synchronized (this) {
@@ -599,8 +600,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         if (task != null) {
             TaskConfig latest = mControl.taskConfig(info.packageName);
             if (latest != null && latest != task) {
-                deliver(r, DisplayManagerService.configuration(
-                        mControl.displayFor(info.packageName)), latest.overrideConfiguration(),
+                deliver(r, LocaleManagerService.globalConfiguration(
+                        mControl.displayFor(info.packageName), info.packageName),
+                        LocaleManagerService.overrideConfiguration(latest, info.packageName),
                         latest);
             }
         }
@@ -627,9 +629,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         if (records.isEmpty()) {
             return;
         }
-        Configuration global = DisplayManagerService.configuration(
-                mControl.displayFor(packageName));
-        Configuration override = task.overrideConfiguration();
+        Configuration global = LocaleManagerService.globalConfiguration(
+                mControl.displayFor(packageName), packageName);
+        Configuration override = LocaleManagerService.overrideConfiguration(task, packageName);
         long ident = Binder.clearCallingIdentity();
         try {
             for (ActivityRecord r : records) {
@@ -637,6 +639,19 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             }
         } finally {
             Binder.restoreCallingIdentity(ident);
+        }
+    }
+
+    /**
+     * The package set its own locales (ADR 0139): its process and running
+     * activities get the configuration with them, as Android's
+     * PackageConfigurationUpdater commits them. A process without an
+     * activity gets them with its next activity or process.
+     */
+    public void onAppLocalesChanged(String packageName) {
+        TaskConfig task = mControl.taskConfig(packageName);
+        if (task != null) {
+            onTaskConfig(packageName, task);
         }
     }
 

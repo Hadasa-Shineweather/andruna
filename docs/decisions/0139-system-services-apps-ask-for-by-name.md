@@ -27,7 +27,12 @@ as a device without the hardware where the PC lacks it:
   Windows' app theme (the night bits of the task configuration sysd
   sends); apps cannot change the system's night mode.
 - `locale`: the system locales are Windows' languages; an app's own
-  locales (Android 13's per-app language) are kept by package.
+  locales (Android 13's per-app language) are kept by package in the
+  system server's data, and the app runs with them as on Android: its
+  process and activities get its own locales followed by the system's
+  (with the layout direction of the first), a change is a configuration
+  change of its running activities, announced to the app with
+  `ACTION_LOCALE_CHANGED` (amended 2026-12-03).
 - `accessibility`: no accessibility service installed or enabled; clients
   register; events go nowhere.
 - `print`: no print services, no print jobs.
@@ -64,7 +69,6 @@ as a device without the hardware where the PC lacks it:
   AIDL is not in the pinned framework sources; the manager stays null,
   which media libraries check), real downloads, printing through Windows,
   Windows' assistive technology, sensors from Windows, the battery
-  broadcast on change (the sticky intent is current when read), persisted
-  per-app locales and their configuration change.
+  broadcast on change (the sticky intent is current when read).
 - Verified on the production path by
   `crates/andruna-sysd/tests/system_services.rs`.
