@@ -239,6 +239,15 @@ they ship.
 - framework-connectivity-t.jar and libframework-connectivity-tiramisu-jni.so
   - platform/packages/modules/Connectivity framework-t - Apache-2.0 - file
   headers
+- libpdfclient.so (PdfRenderer's natives, ADR 0168): pdfClient -
+  platform/packages/providers/MediaProvider pdf/framework/libs/pdfClient -
+  Apache-2.0 - file headers; PDFium - platform/external/pdfium -
+  BSD-3-Clause - LICENSE, with the parts of its third_party/ that are
+  built: Anti-Grain Geometry 2.3 (agg23, MIT - copying), Little CMS (lcms,
+  MIT - LICENSE), OpenJPEG (libopenjpeg, BSD-2-Clause - LICENSE) and
+  Chromium's base subset (base/debug, base/memory; BSD-3-Clause, The
+  Chromium Authors - file headers); FreeType, libpng and libjpeg-turbo as
+  listed above (built again for this library)
 - libmeminfo ProcMemInfo (linked into libandroid_runtime.so) -
   platform/system/memory/libmeminfo - Apache-2.0 - file headers;
   libprocessgroup headers (the implementation is Andruna's) -
