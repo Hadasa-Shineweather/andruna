@@ -139,6 +139,13 @@ impl Gfx {
         Some((s.lastFrameTime, s.nextEstimatedFrameTime, period))
     }
 
+    /// A target on a capture host window, for [`WindowTree::show_in`].
+    pub fn capture_target(&self, hwnd: Hwnd) -> io::Result<CaptureTarget> {
+        // SAFETY: a COM call with a window of this thread.
+        let target = unsafe { self.dcomp.CreateTargetForHwnd(hwnd.raw(), true) }.map_err(to_io)?;
+        Ok(CaptureTarget { target })
+    }
+
     pub fn create_tree(&self, hwnd: Hwnd) -> io::Result<WindowTree> {
         // SAFETY: COM calls with valid arguments; `hwnd` belongs to this
         // thread.
@@ -162,7 +169,7 @@ impl Gfx {
             let clip = self.dcomp.CreateRectangleClip().map_err(to_io)?;
             content.SetClip(&clip).map_err(to_io)?;
             Ok(WindowTree {
-                _target: target,
+                target,
                 root,
                 content,
                 clip,
@@ -613,7 +620,7 @@ unsafe fn draw_glyph(
 
 /// The visual tree of one window.
 pub struct WindowTree {
-    _target: IDCompositionTarget,
+    target: IDCompositionTarget,
     root: IDCompositionVisual2,
     content: IDCompositionVisual2,
     clip: IDCompositionRectangleClip,
@@ -688,6 +695,40 @@ impl WindowTree {
 
     pub fn has_splash(&self) -> bool {
         self.splash.is_some()
+    }
+
+    /// Shows the window's content in `host` instead of its own window
+    /// (a minimized window's content composed off screen, ADR 0162), or
+    /// back in its window with `None`. A visual is the root of one target
+    /// at a time.
+    pub fn show_in(&self, host: Option<&CaptureTarget>) -> io::Result<()> {
+        // SAFETY: COM calls with valid visuals and targets.
+        unsafe {
+            match host {
+                Some(h) => {
+                    self.target
+                        .SetRoot(None::<&IDCompositionVisual>)
+                        .map_err(to_io)?;
+                    h.target.SetRoot(&self.root).map_err(to_io)?;
+                }
+                None => self.target.SetRoot(&self.root).map_err(to_io)?,
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A DirectComposition target on a capture host window
+/// ([`super::win::create_capture_host`]).
+pub struct CaptureTarget {
+    target: IDCompositionTarget,
+}
+
+impl CaptureTarget {
+    /// Leaves the target empty (the content went back to its window).
+    pub fn clear(&self) -> io::Result<()> {
+        // SAFETY: a COM call; no visual.
+        unsafe { self.target.SetRoot(None::<&IDCompositionVisual>) }.map_err(to_io)
     }
 }
 

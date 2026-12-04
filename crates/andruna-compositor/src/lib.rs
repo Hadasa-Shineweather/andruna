@@ -21,6 +21,9 @@
 //!   handed over by the compositor, configuration, input); with the
 //!   `gles` feature its surfaces are EGL window targets.
 //!
+//! - [`drive`]: input straight into a window's input path, for tests and
+//!   development tools (ADR 0162).
+//!
 //! All `unsafe` code is in [`sys`].
 
 pub mod android;
@@ -31,6 +34,7 @@ pub mod clock;
 pub mod compositor;
 pub mod config;
 pub mod display_event;
+pub mod drive;
 pub mod geom;
 pub mod input;
 pub mod input_channel;
