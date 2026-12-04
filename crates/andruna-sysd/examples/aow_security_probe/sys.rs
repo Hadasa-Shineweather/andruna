@@ -17,7 +17,7 @@ use windows::Win32::System::Memory::*;
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::StationsAndDesktops::*;
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::Ime::{ImmGetContext, ImmReleaseContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_INPUTSINK, RegisterRawInputDevices};
@@ -247,8 +247,7 @@ pub fn register_raw_keyboard(h: isize) -> io::Result<()> {
         hwndTarget: hwnd(h),
     };
     // SAFETY: one initialized structure of the size passed.
-    unsafe { RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32) }
-        .map_err(to_io)
+    unsafe { RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32) }.map_err(to_io)
 }
 
 /// How many virtual keys `GetAsyncKeyState` reports as pressed since the
@@ -279,7 +278,7 @@ pub fn set_thread_key(vk: u8, down: bool) -> io::Result<()> {
 /// Whether this thread's key state has the virtual key held.
 pub fn thread_key(vk: u8) -> bool {
     // SAFETY: no pointers.
-    unsafe { GetKeyState(i32::from(vk)) } < 0
+    (unsafe { GetKeyState(i32::from(vk)) }) < 0
 }
 
 /// The window with the keyboard focus in this thread's input queue.
@@ -290,7 +289,9 @@ pub fn focus() -> isize {
 
 pub fn set_focus(h: isize) -> io::Result<()> {
     // SAFETY: a window of this thread's input queue, or the call fails.
-    unsafe { SetFocus(Some(hwnd(h))) }.map(|_| ()).map_err(to_io)
+    unsafe { SetFocus(Some(hwnd(h))) }
+        .map(|_| ())
+        .map_err(to_io)
 }
 
 /// The focus and active windows of a thread's input queue.

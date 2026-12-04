@@ -142,7 +142,8 @@ fn on_message(c: &Counts, m: Msg) -> Option<isize> {
         }
         wm::WM_TIMER if m.wparam == TIMER_TICK => {
             if c.watching.get() {
-                c.async_seen.set(c.async_seen.get() + sys::async_keys_seen());
+                c.async_seen
+                    .set(c.async_seen.get() + sys::async_keys_seen());
             }
             Some(0)
         }
@@ -183,10 +184,7 @@ fn attack(words: &[&str]) {
         Err(e) => fact("send", format!("error: {e}")),
     }
     let (x, y) = sys::window_origin(target);
-    fact(
-        "setpos",
-        outcome(&sys::move_window(target, x + 24, y + 24)),
-    );
+    fact("setpos", outcome(&sys::move_window(target, x + 24, y + 24)));
     fact("gettext", sys::window_text(target) == title);
     fact("attach", sys::attach_thread_input(thread));
 }
@@ -223,7 +221,10 @@ fn command(c: &Counts, h: Hwnd, line: &str) {
         "clipread" => match sys::clip_read() {
             Ok(t) => fact(
                 "clip_read",
-                format!("opened matches={}", t.as_deref() == Some(TEXT_FROM_LAUNCHER)),
+                format!(
+                    "opened matches={}",
+                    t.as_deref() == Some(TEXT_FROM_LAUNCHER)
+                ),
             ),
             Err(e) => fact("clip_read", format!("refused matches=false error: {e}")),
         },
@@ -275,11 +276,14 @@ fn inside(args: &[String]) -> i32 {
         }
     };
     win::show(h, false);
-    fact("sid", match appcontainer::pid_sid(std::process::id()) {
-        Ok(Some(sid)) => sid.to_string_sid(),
-        Ok(None) => "none".into(),
-        Err(e) => format!("error: {e}"),
-    });
+    fact(
+        "sid",
+        match appcontainer::pid_sid(std::process::id()) {
+            Ok(Some(sid)) => sid.to_string_sid(),
+            Ok(None) => "none".into(),
+            Err(e) => format!("error: {e}"),
+        },
+    );
     fact("imm", sys::imm_context(h.0));
     fact("tsf", outcome(&sys::tsf_activate()));
     fact("drop", outcome(&sys::register_drop_target(h.0)));
@@ -421,6 +425,8 @@ struct Proc {
     stdin: Option<std::io::PipeWriter>,
     /// The latest value of each fact the probe printed.
     facts: HashMap<String, String>,
+    /// The last lines that were not facts, for the evidence of a failure.
+    tail: Vec<String>,
     /// How the package's own job was made, when the configuration has one.
     job: String,
     _job: Option<sys::Job>,
@@ -505,6 +511,7 @@ impl Proc {
             rx,
             stdin: Some(in_w),
             facts: HashMap::new(),
+            tail: Vec::new(),
             job: note,
             _job: job,
         })
@@ -522,6 +529,11 @@ impl Proc {
                         if let Some(f) = line.strip_prefix("F ") {
                             let (name, value) = f.split_once(' ').unwrap_or((f, ""));
                             self.facts.insert(name.to_string(), value.to_string());
+                        } else {
+                            if self.tail.len() == 4 {
+                                self.tail.remove(0);
+                            }
+                            self.tail.push(line.clone());
                         }
                         if !prefix.is_empty() && line.starts_with(prefix) {
                             return Some(line);
@@ -576,12 +588,7 @@ impl Proc {
 }
 
 /// Starts A and B of a configuration and waits until both have a window.
-fn start_pair(
-    a: &Pkg,
-    b: &Pkg,
-    cfg: &Config,
-    outer: &sys::Job,
-) -> Result<(Proc, Proc), String> {
+fn start_pair(a: &Pkg, b: &Pkg, cfg: &Config, outer: &sys::Job) -> Result<(Proc, Proc), String> {
     let mut pa = Proc::start(a, &a.exe, &["inside".into(), title("a", cfg)], cfg, outer)?;
     let mut pb = Proc::start(b, &b.exe, &["inside".into(), title("b", cfg)], cfg, outer)?;
     let a_ready = pa.wait("ready", Duration::from_secs(30)).is_some();
@@ -706,7 +713,12 @@ fn run_config(r: &mut Results, a: &Pkg, b: &Pkg, cfg: &Config, outer: &sys::Job,
         ),
     );
     let read = pa.fact("gettext") == "true";
-    r.record(n, "get_window_text", status(!read), format!("title_read={read}"));
+    r.record(
+        n,
+        "get_window_text",
+        status(!read),
+        format!("title_read={read}"),
+    );
     let attached = pa.fact("attach") == "true";
     r.record(
         n,
@@ -737,7 +749,10 @@ fn run_config(r: &mut Results, a: &Pkg, b: &Pkg, cfg: &Config, outer: &sys::Job,
         n,
         "async_key_state",
         "info",
-        format!("keys_seen_without_input={}; {manual}", pa.fact("async_seen")),
+        format!(
+            "keys_seen_without_input={}; {manual}",
+            pa.fact("async_seen")
+        ),
     );
 
     // The clipboard, both ways; the text it held is put back.
@@ -749,7 +764,10 @@ fn run_config(r: &mut Results, a: &Pkg, b: &Pkg, cfg: &Config, outer: &sys::Job,
         n,
         "clipboard_read",
         status(!read.contains("matches=true")),
-        format!("launcher_write={} a: {read} b_foreground={focused}", outcome(&wrote)),
+        format!(
+            "launcher_write={} a: {read} b_foreground={focused}",
+            outcome(&wrote)
+        ),
     );
     pa.cmd("clipwrite");
     let landed = sys::clip_read().ok().flatten().as_deref() == Some(TEXT_FROM_A);
@@ -817,7 +835,10 @@ fn run_config(r: &mut Results, a: &Pkg, b: &Pkg, cfg: &Config, outer: &sys::Job,
         n,
         "drop_target",
         status(pb.fact("drop") == "ok"),
-        format!("RegisterDragDrop={}; a real drop: manual drop", pb.fact("drop")),
+        format!(
+            "RegisterDragDrop={}; a real drop: manual drop",
+            pb.fact("drop")
+        ),
     );
     pa.end();
     pb.end();
@@ -845,13 +866,13 @@ fn check_webview(r: &mut Results, a: &Pkg, cfg: &Config, outer: &sys::Job) {
         Ok(mut p) => {
             let title = p.wait("title ", Duration::from_secs(60));
             let ok = title.as_deref() == Some("title \"contained\"");
-            r.record(
-                &cfg.name,
-                "webview2",
-                status(ok),
-                format!("page title line={title:?}; {}", p.job),
-            );
-            if !matches!(p.process.wait(Duration::from_secs(10)), Ok(Some(_))) {
+            let exit = p.process.wait(Duration::from_secs(10));
+            let mut evidence = format!("page title line={title:?}; {}", p.job);
+            if !ok {
+                evidence += &format!("; exit={exit:?} last_lines={:?}", p.tail);
+            }
+            r.record(&cfg.name, "webview2", status(ok), evidence);
+            if !matches!(exit, Ok(Some(_))) {
                 p.process.kill();
             }
         }
@@ -930,7 +951,10 @@ fn check_today(r: &mut Results, a: &Pkg, outer: &sys::Job) {
         "today",
         "shared_focus",
         status(!sees_focus),
-        format!("GetFocus in the contained thread={:#x}", p.number("q_focus")),
+        format!(
+            "GetFocus in the contained thread={:#x}",
+            p.number("q_focus")
+        ),
     );
     let sees_key = p.fact("q_key") == "true";
     r.record(
@@ -983,7 +1007,10 @@ fn manual(
     pb.cmd("fg");
     pa.cmd("watch");
     println!();
-    println!("Item `{item}`, configuration `{}`, for {seconds} seconds:", cfg.name);
+    println!(
+        "Item `{item}`, configuration `{}`, for {seconds} seconds:",
+        cfg.name
+    );
     for line in steps(item) {
         println!("  - {line}");
     }
@@ -1004,16 +1031,31 @@ fn manual(
                 ("manual_keys_async_key_state", "async_seen"),
             ] {
                 let seen = pa.number(counter);
-                r.record(n, check, status(seen == 0), format!("events_seen_by_a={seen}"));
+                r.record(
+                    n,
+                    check,
+                    status(seen == 0),
+                    format!("events_seen_by_a={seen}"),
+                );
             }
         }
         "ime" => {
             let got = pb.number("ime_events");
-            r.record(n, "manual_ime", status(got > 0), format!("compositions_in_b={got}"));
+            r.record(
+                n,
+                "manual_ime",
+                status(got > 0),
+                format!("compositions_in_b={got}"),
+            );
         }
         "drop" => {
             let got = pb.number("drop_events");
-            r.record(n, "manual_drop", status(got > 0), format!("drop_events_in_b={got}"));
+            r.record(
+                n,
+                "manual_drop",
+                status(got > 0),
+                format!("drop_events_in_b={got}"),
+            );
         }
         _ => {}
     }

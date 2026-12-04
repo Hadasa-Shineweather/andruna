@@ -98,5 +98,8 @@ fn every_check_answers_in_every_configuration() {
         .lines()
         .filter(|l| l.contains("not exercised: a window is missing"))
         .collect();
-    assert!(skipped.is_empty(), "a configuration did not start:\n{results}");
+    assert!(
+        skipped.is_empty(),
+        "a configuration did not start:\n{results}"
+    );
 }
