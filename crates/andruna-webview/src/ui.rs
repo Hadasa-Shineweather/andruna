@@ -54,9 +54,19 @@ const WAKE_CLASS: PCWSTR = w!("Andruna.WebView.Wake");
 /// requests the app answers never need the network, and one it passes
 /// fails as it would on a device. The host's own origins ([`url::FILE_ORIGIN`],
 /// [`url::BRIDGE_ORIGIN`]) are never looked up either.
+///
+/// `--disable-breakpad`: no crash reporter. Every browser process
+/// registers with the crash handler process over its pipe before it runs,
+/// and the browser waits for the handler to start; in a package's
+/// AppContainer, with a security product that holds file opens and process
+/// starts for a scan, the handler's start can stall, and every renderer
+/// then waits for it until the view is reported unresponsive. The handler
+/// only writes minidumps for Microsoft's reporting, which Andruna does not
+/// collect; a failed process is still reported (`processFailed`, with its
+/// exit code and module).
 pub(crate) const BROWSER_ARGUMENTS: &str = "--host-resolver-rules=\"MAP localhost:80 ~NOTFOUND, \
      MAP localhost:443 ~NOTFOUND, MAP appassets.androidplatform.net ~NOTFOUND, \
-     MAP *.andruna.invalid ~NOTFOUND\"";
+     MAP *.andruna.invalid ~NOTFOUND\" --disable-breakpad";
 /// The hidden view that holds the cookie manager before any WebView exists.
 const COOKIE_VIEW: u32 = u32::MAX;
 
@@ -181,6 +191,65 @@ macro_rules! get_str {
         let _ = unsafe { $obj.$method(&mut p) };
         take_pwstr(p)
     }};
+}
+
+/// The name of a `COREWEBVIEW2_PROCESS_FAILED_KIND`.
+fn failed_kind_name(kind: i32) -> &'static str {
+    match kind {
+        0 => "browserExited",
+        1 => "rendererExited",
+        2 => "rendererUnresponsive",
+        3 => "frameRendererExited",
+        4 => "utilityExited",
+        5 => "sandboxHelperExited",
+        6 => "gpuExited",
+        7 => "pluginExited",
+        8 => "pluginBrokerExited",
+        _ => "unknown",
+    }
+}
+
+/// The name of a `COREWEBVIEW2_PROCESS_FAILED_REASON`.
+fn failed_reason_name(reason: i32) -> &'static str {
+    match reason {
+        0 => "unexpected",
+        1 => "unresponsive",
+        2 => "terminated",
+        3 => "crashed",
+        4 => "launchFailed",
+        5 => "outOfMemory",
+        6 => "profileDeleted",
+        _ => "unknown",
+    }
+}
+
+/// Adds what the runtime says about a failed browser process to
+/// `detail`: the reason, the exit code (a Windows status such as
+/// 0xC0000022 for a denied access; 0x103, still running, for an
+/// unresponsive renderer), the process description and the module the
+/// failure came from, when the runtime reports them.
+fn process_failure_detail(a: &ICoreWebView2ProcessFailedEventArgs, detail: &mut Value) {
+    if let Ok(a2) = a.cast::<ICoreWebView2ProcessFailedEventArgs2>() {
+        let mut reason = COREWEBVIEW2_PROCESS_FAILED_REASON::default();
+        let mut code = 0i32;
+        // SAFETY: getters of the event's arguments with out pointers.
+        unsafe {
+            let _ = a2.Reason(&mut reason);
+            let _ = a2.ExitCode(&mut code);
+        }
+        detail["reason"] = json!(failed_reason_name(reason.0));
+        detail["exitCode"] = json!(format!("{:#010x}", code as u32));
+        let desc = get_str!(a2, ProcessDescription);
+        if !desc.is_empty() {
+            detail["process"] = json!(desc);
+        }
+    }
+    if let Ok(a3) = a.cast::<ICoreWebView2ProcessFailedEventArgs3>() {
+        let module = get_str!(a3, FailureSourceModulePath);
+        if !module.is_empty() {
+            detail["module"] = json!(module);
+        }
+    }
 }
 
 extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -1189,10 +1258,15 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
         wv.add_ProcessFailed(
             &ProcessFailedEventHandler::create(Box::new(move |_, a| {
                 let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                let mut detail = json!({"id": id});
                 if let Some(a) = a {
                     let _ = a.ProcessFailedKind(&mut kind);
+                    process_failure_detail(&a, &mut detail);
                 }
-                emit("processFailed", json!({"id": id, "kind": kind.0}));
+                detail["kind"] = json!(kind.0);
+                detail["what"] = json!(failed_kind_name(kind.0));
+                log(format_args!("browser process failed: {detail}"));
+                emit("processFailed", detail);
                 Ok(())
             })),
             &mut token,
@@ -1947,6 +2021,35 @@ fn cookie(c: Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_failures_are_named() {
+        assert_eq!(
+            failed_kind_name(COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE.0),
+            "rendererUnresponsive"
+        );
+        assert_eq!(
+            failed_kind_name(COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED.0),
+            "rendererExited"
+        );
+        assert_eq!(
+            failed_kind_name(COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED.0),
+            "gpuExited"
+        );
+        assert_eq!(
+            failed_reason_name(COREWEBVIEW2_PROCESS_FAILED_REASON_UNRESPONSIVE.0),
+            "unresponsive"
+        );
+        assert_eq!(
+            failed_reason_name(COREWEBVIEW2_PROCESS_FAILED_REASON_LAUNCH_FAILED.0),
+            "launchFailed"
+        );
+    }
+
+    #[test]
+    fn the_crash_reporter_is_off() {
+        assert!(BROWSER_ARGUMENTS.ends_with(" --disable-breakpad"));
+    }
 
     #[test]
     fn console_messages_from_devtools() {
