@@ -88,7 +88,7 @@ mod kind {
     pub const SET_MANUAL_LOCATION: u16 = 0x0041;
 
     // 0x0050..=0x005F (responses 0x8050..=0x805F): the starting window
-    // the launcher shows until the app's task window (ADR 0163).
+    // the launcher shows until the app's task window (ADR 0165).
     pub const START_WITH_WINDOW: u16 = 0x0050;
     pub const WAIT_TASK_WINDOW: u16 = 0x0051;
 
@@ -341,7 +341,7 @@ pub enum Request {
     /// launcher's starting window `starting_window` (an HWND of the
     /// caller's process): the task window opens hidden at the starting
     /// window's place and shows over it with the app's first frame
-    /// (ADR 0163). Answered with [`Response::Started`].
+    /// (ADR 0165). Answered with [`Response::Started`].
     StartWithWindow {
         package: String,
         activity: String,

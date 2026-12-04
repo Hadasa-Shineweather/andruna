@@ -82,7 +82,7 @@ pub struct TaskSpec {
     pub icon: Option<PathBuf>,
     /// The splash's icon (the app's icon, or its theme's
     /// `windowSplashScreenAnimatedIcon`) and colors in light and dark
-    /// mode, from the package's `starting-window.txt` (ADR 0163).
+    /// mode, from the package's `starting-window.txt` (ADR 0165).
     pub splash_icon: Option<PathBuf>,
     pub splash_light: SplashColors,
     pub splash_dark: SplashColors,
@@ -187,7 +187,7 @@ struct Task {
     /// Surfaces of the app's other windows (dialogs, popups; ADR 0108).
     children: Vec<SurfaceId>,
     /// Shown: false while the window waits hidden to replace a
-    /// launcher's starting window (ADR 0163).
+    /// launcher's starting window (ADR 0165).
     shown: bool,
 }
 
@@ -218,7 +218,7 @@ pub struct WindowManager {
     window_settings: Mutex<Option<WindowSettings>>,
     on_location_choice: Mutex<Option<Arc<LocationChoiceHandler>>>,
     /// Starting windows offered by launchers for the next task window of
-    /// a package (ADR 0163).
+    /// a package (ADR 0165).
     starting: Mutex<HashMap<String, StartingWindow>>,
 }
 
@@ -414,7 +414,7 @@ impl WindowManager {
 
     /// A launcher's starting window for the next task window of
     /// `package` (`None` withdraws an offer the window did not take): that
-    /// window replaces it (ADR 0163).
+    /// window replaces it (ADR 0165).
     pub fn offer_starting_window(&self, package: &str, w: Option<StartingWindow>) {
         let mut g = self.starting.lock().unwrap_or_else(|e| e.into_inner());
         match w {

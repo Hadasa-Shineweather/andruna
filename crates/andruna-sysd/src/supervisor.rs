@@ -1546,7 +1546,7 @@ impl Supervisor {
         let presentation = self.store.presentation(pkg);
         let task = if presentation.window {
             self.wire_close();
-            // The starting window's look, resolved at install (ADR 0163).
+            // The starting window's look, resolved at install (ADR 0165).
             let dir = self.layout.app_dir().join(package);
             let look = std::fs::read_to_string(dir.join(andruna_pkg::theme::FILE_NAME))
                 .map(|t| andruna_pkg::theme::StartingWindow::parse(&t))

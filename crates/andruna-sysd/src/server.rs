@@ -291,7 +291,7 @@ impl Context {
                 activity,
                 starting_window,
             } => {
-                // Only a window of the process that asks (ADR 0163).
+                // Only a window of the process that asks (ADR 0165).
                 let wm = self.supervisor.windows();
                 if let Some(pid) = peer_pid {
                     wm.offer_starting_window(

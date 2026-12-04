@@ -722,7 +722,7 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
     )?);
     runtime::prepare_in_background(&layout, &store);
     {
-        // The starting windows of packages installed before ADR 0163.
+        // The starting windows of packages installed before ADR 0165.
         let store = store.clone();
         let _ = std::thread::Builder::new()
             .name("starting-windows".into())

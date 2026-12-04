@@ -1,7 +1,7 @@
 //! `andruna-launch.exe <package>[/<activity>]`: what Start menu shortcuts
 //! and notification clicks run.
 //!
-//! Shows the app's starting window at once (ADR 0163, [`starting`]), asks
+//! Shows the app's starting window at once (ADR 0165, [`starting`]), asks
 //! andruna-sysd to start the package (or one of its activities), starting
 //! sysd first when it is not running, waits until the app's task window
 //! replaces the starting window, makes sure the manager's notification
@@ -280,7 +280,7 @@ fn start_package(args: &Args, handoff: Option<&Handoff>) -> Result<(), Failure> 
             },
         };
         match client.request(&request) {
-            // A sysd older than the starting window (ADR 0163): its own
+            // A sysd older than the starting window (ADR 0165): its own
             // task window shows the splash.
             Ok(Response::Error {
                 code: ErrorCode::UnknownRequest,

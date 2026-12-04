@@ -64,7 +64,7 @@ pub struct SplashColors {
 }
 
 /// The splash shown until the app's first frame: what Android's starting
-/// window shows (ADR 0163). The launcher's starting window and the task
+/// window shows (ADR 0165). The launcher's starting window and the task
 /// window draw the same splash, so the one replaces the other unseen.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Splash {
@@ -108,7 +108,7 @@ impl Splash {
     }
 }
 
-/// A launcher's starting window that a task window replaces (ADR 0163).
+/// A launcher's starting window that a task window replaces (ADR 0165).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StartingWindow {
     /// Its window handle.
@@ -142,7 +142,7 @@ pub struct WindowSpec {
     pub app_user_model_id: Option<String>,
     /// The app's `.ico` file: caption, Alt+Tab and taskbar icon.
     pub icon: Option<std::path::PathBuf>,
-    /// The launcher's starting window this window replaces (ADR 0163):
+    /// The launcher's starting window this window replaces (ADR 0165):
     /// the window opens hidden at its place and shows over it with the
     /// app's first frame (or after [`STARTING_REVEAL_MS`]); when the
     /// starting window goes away first (the user closed it), the window

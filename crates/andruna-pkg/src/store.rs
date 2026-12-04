@@ -56,7 +56,7 @@ pub struct StoreConfig {
     /// that require one.
     pub features: Vec<String>,
     /// The ART root whose `framework/framework-res.apk` resolves the
-    /// platform themes apps inherit from (ADR 0163); the compiler's ART
+    /// platform themes apps inherit from (ADR 0165); the compiler's ART
     /// root when `None`.
     pub framework_root: Option<PathBuf>,
 }
@@ -308,7 +308,7 @@ impl ObbMoves {
 }
 
 /// Labels, icon and activity labels from the base APK's resources, and
-/// the starting window's look (ADR 0163).
+/// the starting window's look (ADR 0165).
 struct Presentation {
     labels: Vec<(String, String)>,
     activity_labels: Vec<Vec<(String, String)>>,
@@ -536,7 +536,7 @@ impl Store {
         result.unwrap_or_else(Outcome::Failed)
     }
 
-    /// Writes the starting window's look (ADR 0163) of every installed
+    /// Writes the starting window's look (ADR 0165) of every installed
     /// package that has none (installed before it existed); returns how
     /// many were written. A package whose APK cannot be read is skipped:
     /// its starting window shows the defaults.
@@ -771,7 +771,7 @@ impl Store {
                 false
             }
         };
-        // The starting window the launcher shows (ADR 0163).
+        // The starting window the launcher shows (ADR 0165).
         let sw = staging.join(crate::theme::FILE_NAME);
         std::fs::write(&sw, pres.starting.format()).map_err(io_err(&sw))?;
         if let Some(i) = &pres.splash_icon {

@@ -1,5 +1,5 @@
 //! The starting window's look, resolved from the app's theme at install
-//! (ADR 0163).
+//! (ADR 0165).
 //!
 //! Android shows a starting window (the splash screen) from the theme of
 //! the activity being launched while the app's process starts. Andruna
@@ -78,7 +78,7 @@ impl StartingWindow {
 
     /// The file's text.
     pub fn format(&self) -> String {
-        let mut out = String::from("# The starting window of this package (ADR 0163).\n");
+        let mut out = String::from("# The starting window of this package (ADR 0165).\n");
         let mut color = |key: &str, c: Option<u32>| {
             if let Some(c) = c {
                 out.push_str(&format!("{key}={:06X}\n", c & 0xFF_FFFF));

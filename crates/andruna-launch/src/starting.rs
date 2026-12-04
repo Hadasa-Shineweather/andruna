@@ -1,4 +1,4 @@
-//! The starting window (ADR 0163): what the launcher shows at once, before
+//! The starting window (ADR 0165): what the launcher shows at once, before
 //! sysd runs, until the app's task window replaces it.
 //!
 //! It is a task window of the launcher's own compositor, made from the

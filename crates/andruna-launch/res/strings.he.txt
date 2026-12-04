@@ -16,7 +16,7 @@ uninstall_confirm = להסיר את {app}?\n\nהאפליקציה, קיצור ה�
 keep_data = לשמור את נתוני האפליקציה (להתקנה מחדש בעתיד)
 uninstall_running = לא הצלחנו לסגור את {package}, ולכן היא לא הוסרה. נסו שוב בעוד רגע.
 uninstall_failed = Andruna לא הצליחה להסיר את {package}.\n\n{detail}
-# The starting window's chrome (ADR 0163), as sysd names it.
+# The starting window's chrome (ADR 0165), as sysd names it.
 chrome_back = חזרה
 chrome_back_tip = חזרה (Alt+חץ שמאלה)
 chrome_location = נעשה שימוש במיקום

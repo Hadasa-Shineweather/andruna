@@ -407,7 +407,7 @@ fn starts_one_activity() {
     assert!(log.contains("activity=.SettingsActivity"), "{log}");
 }
 
-/// The starting window (ADR 0163) shows within 300 ms of the launcher's
+/// The starting window (ADR 0165) shows within 300 ms of the launcher's
 /// start, before sysd answers, with the package's AppUserModelID and the
 /// background its install cached; a start that fails closes it (and
 /// reports the failure).

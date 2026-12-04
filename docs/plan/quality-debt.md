@@ -690,7 +690,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Product
 
-- **Starting window** (ADR 0163) - the launcher reads ADR 0109's window
+- **Starting window** (ADR 0165) - the launcher reads ADR 0109's window
   settings by compiling sysd's `wm/settings.rs` as its own module
   (`#[path]` in `crates/andruna-launch/src/starting.rs`). Proper: move
   the settings files' reader to a small shared crate (or to
