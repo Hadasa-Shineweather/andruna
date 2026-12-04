@@ -170,6 +170,53 @@ is the margin. Fixes 1 and 4 belong to the current performance work
 (phase 6) and are low-risk; fix 3 is architecture (warm processes, ADR
 0035) and needs a decision.
 
+## Fixes 1 and 4: measured (2026-12-04)
+
+[ADR 0171](../decisions/0171-shared-views-for-elf-segments.md), branch
+`p6-memory-shared-views`. Same setup as above (window stage, sample 40 to
+45 s after start, `mem-regions` with the guest maps), one run each, with
+the farm's guest libraries as they are (linked for 4 KiB pages). Before:
+main at `ea5c31a`; after: the branch's andruna-sysd, andruna-app and
+andruna-elf.
+
+| Process | Private WS before | After | Saved |
+| --- | ---: | ---: | ---: |
+| Editor 1.98 | 148.9 | 115.3 | 33.6 |
+| Notally 6.2 | 151.4 | 111.9 | 39.5 |
+| System server (no window) | 100.7 | 68.2 | 32.5 |
+
+Where it comes from (Editor, private MiB; the other processes within
+0.5 MiB except Notally's odex):
+
+| Part | Before | After |
+| --- | ---: | ---: |
+| ELF text (`r-x`) | 33.1 | 1.8 (copied heads of segments sharing a 64 KiB block) |
+| ELF read-only and RELRO (`r--`) | 12.8 | 12.1 |
+| ELF data and `.bss` | 2.2 | 2.0 |
+| App odex (Notally) | 8.1 | under 0.1 |
+| App odex (Editor) | 0.6 | under 0.1 |
+
+- Text is a view of the file in every process, shared (`r-x`, from a
+  section with execute access): 31 MiB per process.
+- Read-only data and RELRO stay private copies with 4 KiB libraries:
+  with lld's layout only one class of segments can agree with the file
+  modulo 64 KiB, and the linker aligns the code (6.3 MiB in libraries
+  opened by guest path, 5.8 MiB in those opened by Windows handle, which
+  lx names `[elf]`). How much of the 12.1 MiB is RELRO, which relocation
+  writes and which stays private by design, was not split out. The
+  read-only part becomes shared once the guest libraries are linked with
+  `-z max-page-size=65536` (`aosp/cmake/toolchain-android-elf.cmake`,
+  from this change); the farm run on the branch builds them. Not yet
+  measured with those libraries.
+- Compiled app code: ART maps the odex without execute and then makes it
+  executable; that was a copy, now it stays a view (fix 4). Notally's 8.1
+  MiB is gone; Editor's 0.6 MiB too.
+- Apps' own native libraries (4 KiB or 16 KiB alignment) get the same
+  treatment as the farm's 4 KiB libraries: their code is shared.
+
+Remaining arithmetic for Editor: 115 MiB private, 102 beyond the app;
+fixes 2, 3 and 5 are still open.
+
 ## Comparison with Android
 
 Android does not publish a reference number for a simple app, and the

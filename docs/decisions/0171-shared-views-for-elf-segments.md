@@ -45,10 +45,10 @@ executable, because its section had no execute access.
   fallback: code shared, the rest copied where it does not align.
 
 ## Consequences
-- Measured on Editor (window, 40 s after start): private working set
-  from 147.7 to 116.6 MiB with farm libraries at 4 KiB alignment; the
-  system server from 100.6 to 68.6 MiB. Numbers with 64 KiB libraries:
-  docs/plan/memory-baseline.md.
+- Measured (window, 40 s after start, farm libraries at 4 KiB
+  alignment): private working set of Editor from 148.9 to 115.3 MiB,
+  Notally from 151.4 to 111.9 MiB (its odex), the system server from
+  100.7 to 68.2 MiB (docs/plan/memory-baseline.md).
 - A write to a private mapping, after `mprotect`, stays in the process
   (tests: `mem::file::tests::private_writes_stay_in_their_process`,
   `image::tests::a_library_in_two_processes`).
