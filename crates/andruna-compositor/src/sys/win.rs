@@ -751,16 +751,60 @@ pub fn is_descendant(parent: Hwnd, h: isize) -> bool {
 }
 
 /// Takes the keyboard focus back from a child window (an app's WebView,
-/// ADR 0116) when the user clicks the task window's own content.
-pub fn focus_from_children(h: Hwnd) {
-    // SAFETY: focus queries and a focus change of this thread's window;
-    // the child shares this thread's input state.
+/// ADR 0116) when the user presses on the task window's own content at
+/// screen position `(x, y)`. A press on a child window is that window's
+/// own: the task window also sees it (pointer messages a child leaves
+/// unhandled go to its parent), and taking the focus between the press
+/// and the release would cancel the child's click.
+pub fn focus_from_children(h: Hwnd, x: i32, y: i32) {
+    // SAFETY: window and focus queries and a focus change of this
+    // thread's window; the child shares this thread's input state.
     unsafe {
         let f = windows::Win32::UI::Input::KeyboardAndMouse::GetFocus();
-        if !f.is_invalid() && f != h.raw() && IsChild(h.raw(), f).as_bool() {
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(h.raw()));
+        if f.is_invalid() || f == h.raw() || !IsChild(h.raw(), f).as_bool() {
+            return;
+        }
+        if child_at(h, x, y) {
+            return;
+        }
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(h.raw()));
+    }
+}
+
+/// Whether a visible child window of `parent` covers screen position
+/// `(x, y)`, with its window region (a WebView's window is cut where a
+/// dialog is drawn above it). Only the task window's own children count,
+/// whatever other windows of the desktop are above it.
+pub fn child_at(parent: Hwnd, x: i32, y: i32) -> bool {
+    use windows::Win32::Graphics::Gdi::{
+        CreateRectRgn, DeleteObject, GDI_REGION_TYPE, GetWindowRgn, PtInRegion,
+    };
+    // SAFETY: window queries with handles from the parent's child list; the
+    // region is created and deleted here.
+    unsafe {
+        let mut c = GetWindow(parent.raw(), GW_CHILD).unwrap_or_default();
+        while !c.is_invalid() {
+            let mut r = RECT::default();
+            if IsWindowVisible(c).as_bool()
+                && GetWindowRect(c, &mut r).is_ok()
+                && x >= r.left
+                && x < r.right
+                && y >= r.top
+                && y < r.bottom
+            {
+                let rgn = CreateRectRgn(0, 0, 0, 0);
+                // ERROR (0): the window has no region, all of it counts.
+                let hit = GetWindowRgn(c, rgn) == GDI_REGION_TYPE(0)
+                    || PtInRegion(rgn, x - r.left, y - r.top).as_bool();
+                let _ = DeleteObject(rgn.into());
+                if hit {
+                    return true;
+                }
+            }
+            c = GetWindow(c, GW_HWNDNEXT).unwrap_or_default();
         }
     }
+    false
 }
 
 /// The first child window (at any depth) of `parent` whose class name is
@@ -870,4 +914,87 @@ pub fn work_area_at(x: i32, y: i32) -> Rect {
 pub fn client_to_screen(h: Hwnd, r: Rect) -> Rect {
     let (ox, oy) = client_origin(h);
     r.offset(ox, oy)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Graphics::Gdi::{
+        CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn,
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+
+    /// A press on a child window (an app's WebView) leaves the keyboard
+    /// focus with it, so that its click is not cancelled between the
+    /// press and the release; a press on the task window's own content,
+    /// including where the child's window is cut for a dialog drawn above
+    /// it, takes the focus back.
+    #[test]
+    fn a_press_on_a_child_window_keeps_its_focus() {
+        // SAFETY: windows of this thread, destroyed at the end; the region
+        // is handed to the window (SetWindowRgn owns it).
+        unsafe {
+            let parent = CreateWindowExW(
+                WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                w!("task"),
+                WS_POPUP | WS_VISIBLE,
+                100,
+                100,
+                400,
+                400,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let child = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("webview"),
+                WS_CHILD | WS_VISIBLE,
+                0,
+                100,
+                400,
+                300,
+                Some(parent),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            // The child's window is cut where a dialog is drawn above it
+            // (child coordinates 50..150, screen 150..250 x 250..350).
+            let rgn = CreateRectRgn(0, 0, 400, 300);
+            let hole = CreateRectRgn(50, 50, 150, 150);
+            CombineRgn(Some(rgn), Some(rgn), Some(hole), RGN_DIFF);
+            let _ = DeleteObject(hole.into());
+            SetWindowRgn(child, Some(rgn), false);
+            let h = Hwnd(parent.0 as isize);
+            let focus_child = || {
+                let _ = SetFocus(Some(child));
+                assert_eq!(GetFocus(), child, "the child has the focus");
+            };
+
+            // A press on the child keeps its focus.
+            focus_child();
+            assert!(child_at(h, 120, 210));
+            focus_from_children(h, 120, 210);
+            assert_eq!(GetFocus(), child, "a press on the child keeps its focus");
+            // A press on the task window's content above the child.
+            assert!(!child_at(h, 120, 150));
+            focus_from_children(h, 120, 150);
+            assert_eq!(GetFocus(), parent, "a press on the content takes it");
+            // A press in the child's cut, where the dialog is.
+            focus_child();
+            assert!(!child_at(h, 200, 300));
+            focus_from_children(h, 200, 300);
+            assert_eq!(GetFocus(), parent, "a press on the dialog takes it");
+            // A hidden child does not count.
+            let _ = ShowWindow(child, SW_HIDE);
+            assert!(!child_at(h, 120, 210));
+            let _ = DestroyWindow(parent);
+        }
+    }
 }
