@@ -292,6 +292,14 @@ fn malformed_bytes_are_refused() {
     b.push(0);
     assert!(FromApp::decode_untrusted(&b).is_err());
     assert!(FromApp::decode_untrusted(&good[..good.len() - 1]).is_err());
+    // An unknown kind is refused, in both directions (new kinds do not
+    // change the version; see the module documentation).
+    let mut b = ToApp::Close.encode();
+    b[2..4].copy_from_slice(&0x02FFu16.to_le_bytes());
+    assert!(ToApp::decode(&b).is_err());
+    let mut b = FromApp::Destroyed.encode();
+    b[2..4].copy_from_slice(&0x02FFu16.to_le_bytes());
+    assert!(FromApp::decode_untrusted(&b).is_err());
     // A kind of the other direction.
     assert!(FromApp::decode(&ToApp::Close.encode()).is_err());
     assert!(ToApp::decode(&FromApp::Destroyed.encode()).is_err());
