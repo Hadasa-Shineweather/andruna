@@ -51,7 +51,22 @@ pub struct Started {
     pub op: u64,
     /// Parameters the operation chose (the nonce of an encryption).
     pub params: Vec<KeyParam>,
+    /// The operation's challenge, for a key that needs the user's
+    /// authentication for every use (ADR 0169): the operation runs only
+    /// after a verification of the user for this challenge
+    /// ([`Keystore::authorize_challenge`]). `None` for other keys.
+    pub challenge: Option<u64>,
 }
+
+/// `HardwareAuthenticatorType` bits of `USER_AUTH_TYPE`.
+pub mod authenticator {
+    /// A PIN, pattern or password: what Windows Hello verifies (ADR 0169).
+    pub const PASSWORD: i32 = 1;
+    pub const FINGERPRINT: i32 = 2;
+}
+
+/// The file of the user's secure id (ADR 0169).
+const USER_SID_FILE: &str = "user-sid";
 
 /// The most operations a namespace may have open.
 pub const MAX_OPS_PER_NAMESPACE: usize = 32;
@@ -63,6 +78,24 @@ struct OpSlot {
     ns: String,
     key_id: i64,
     op: Option<Op>,
+    /// The challenge of an operation that needs the user's authentication
+    /// (ADR 0169), and whether a verification for it happened.
+    challenge: Option<u64>,
+    authorized: bool,
+}
+
+impl OpSlot {
+    /// An operation of a key that needs the user's authentication for
+    /// every use runs only once a verification authorized it.
+    fn check_auth(&self) -> KsResult<()> {
+        if self.challenge.is_some() && !self.authorized {
+            return Err(err(
+                error::KEY_USER_NOT_AUTHENTICATED,
+                "the operation needs the user's authentication",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -82,6 +115,35 @@ pub struct Keystore {
     store: Store,
     state: Mutex<State>,
     device_locked: LockCheck,
+    /// The user's secure id: what keys requiring user authentication are
+    /// bound to (`USER_SECURE_ID`), the gatekeeper's root SID (ADR 0169).
+    user_sid: u64,
+    /// When the user was last verified (ms since the Unix epoch), for keys
+    /// with an authentication timeout.
+    last_auth_ms: Mutex<Option<i64>>,
+}
+
+/// The user's secure id kept in `dir`, made (random, positive as a Java
+/// long, not 0) the first time.
+fn load_user_sid(dir: &Path) -> Result<u64, OpenError> {
+    let path = dir.join(USER_SID_FILE);
+    if let Ok(b) = std::fs::read(&path)
+        && let Ok(b) = <[u8; 8]>::try_from(b.as_slice())
+    {
+        let v = u64::from_le_bytes(b);
+        if v != 0 {
+            return Ok(v);
+        }
+    }
+    let v = loop {
+        let b = cng::random(8)?;
+        let v = u64::from_le_bytes(b.try_into().unwrap()) & (u64::MAX >> 1);
+        if v != 0 {
+            break v;
+        }
+    };
+    std::fs::write(&path, v.to_le_bytes()).map_err(OpenError::Io)?;
+    Ok(v)
 }
 
 fn now_ms() -> i64 {
@@ -252,13 +314,98 @@ impl Keystore {
     pub fn open(dir: &Path, choice: Choice) -> Result<Self, OpenError> {
         let backend = backend::open(dir, choice)?;
         let store = Store::new(dir, backend.store_key.clone());
+        let user_sid = load_user_sid(dir)?;
         Ok(Self {
             dir: dir.to_path_buf(),
             backend,
             store,
             state: Mutex::new(State::default()),
             device_locked: Box::new(|| false),
+            user_sid,
+            last_auth_ms: Mutex::new(None),
         })
+    }
+
+    /// The user's secure id (ADR 0169): the root SID the framework binds
+    /// keys requiring user authentication to.
+    pub fn user_secure_id(&self) -> u64 {
+        self.user_sid
+    }
+
+    /// Records a verification of the user at `at_ms` (ms since the Unix
+    /// epoch): keys with an authentication timeout are usable until it
+    /// runs out (ADR 0169). Only a real Windows Hello verification calls
+    /// this.
+    pub fn record_user_auth(&self, at_ms: i64) {
+        let mut l = self.last_auth_ms.lock().unwrap_or_else(|e| e.into_inner());
+        if l.is_none_or(|t| at_ms > t) {
+            *l = Some(at_ms);
+        }
+    }
+
+    /// Authorizes the open operation of namespace `ns` that has
+    /// `challenge`, after a verification of the user for it (ADR 0169);
+    /// false when there is none (finished, unknown, or another
+    /// package's).
+    pub fn authorize_challenge(&self, ns: &str, challenge: u64) -> bool {
+        let slots: Vec<_> = self.lock().ops.values().cloned().collect();
+        for s in slots {
+            let mut g = s.lock().unwrap_or_else(|e| e.into_inner());
+            if g.ns == ns && g.challenge == Some(challenge) && g.op.is_some() {
+                g.authorized = true;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether a key with these authorizations may be used at `now`, as
+    /// far as the user's authentication goes; `Some(challenge)` when each
+    /// operation needs a verification of its own.
+    fn check_user_auth(&self, params: &[KeyParam], now: i64) -> KsResult<Option<u64>> {
+        if params.has(tag::NO_AUTH_REQUIRED) || !params.has(tag::USER_SECURE_ID) {
+            return Ok(None);
+        }
+        let bound = params.iter().any(|p| {
+            p.tag == tag::USER_SECURE_ID
+                && p.value == crate::params::Value::Long(self.user_sid as i64)
+        });
+        if !bound {
+            return Err(err(
+                error::KEY_USER_NOT_AUTHENTICATED,
+                "the key is bound to a secure user id Windows Hello does not verify",
+            ));
+        }
+        let types = params.int(tag::USER_AUTH_TYPE).unwrap_or(0);
+        if types & authenticator::PASSWORD == 0 {
+            // Only a strong biometric may unlock the key, and Andruna has
+            // none: Windows Hello's verification may be the PIN.
+            return Err(err(
+                error::KEY_USER_NOT_AUTHENTICATED,
+                "the key needs a strong biometric, which Andruna does not offer",
+            ));
+        }
+        match params.int(tag::AUTH_TIMEOUT) {
+            Some(timeout) => {
+                let last = *self.last_auth_ms.lock().unwrap_or_else(|e| e.into_inner());
+                let limit = i64::from(timeout as u32) * 1000;
+                if last.is_some_and(|t| now >= t && now - t <= limit) {
+                    Ok(None)
+                } else {
+                    Err(err(
+                        error::KEY_USER_NOT_AUTHENTICATED,
+                        "the user was not verified within the key's timeout",
+                    ))
+                }
+            }
+            None => loop {
+                let b = cng::random(8)?;
+                let c = u64::from_le_bytes(b.try_into().unwrap());
+                if c != 0 {
+                    break Ok(Some(c));
+                }
+            },
+        }
     }
 
     /// The directory of the keystore's files.
@@ -1044,12 +1191,7 @@ impl Keystore {
                 "usage count limit reached",
             ));
         }
-        if entry.params.has(tag::USER_SECURE_ID) && !entry.params.has(tag::NO_AUTH_REQUIRED) {
-            return Err(err(
-                error::KEY_USER_NOT_AUTHENTICATED,
-                "user authentication is not available in Andruna yet",
-            ));
-        }
+        let challenge = self.check_user_auth(&entry.params, now)?;
         if entry.params.has(tag::TRUSTED_CONFIRMATION_REQUIRED) {
             return Err(err(
                 error::NO_USER_CONFIRMATION,
@@ -1080,11 +1222,14 @@ impl Keystore {
                 ns: ns.to_string(),
                 key_id: entry.id,
                 op: Some(begun.op),
+                challenge,
+                authorized: false,
             })),
         );
         Ok(Started {
             op: id,
             params: begun.out,
+            challenge,
         })
     }
 
@@ -1112,10 +1257,10 @@ impl Keystore {
     pub fn update_aad(&self, ns: &str, op: u64, aad: &[u8]) -> KsResult<()> {
         let s = self.slot(ns, op)?;
         let mut g = s.lock().unwrap_or_else(|e| e.into_inner());
-        let r = match g.op.as_mut() {
+        let r = g.check_auth().and_then(|()| match g.op.as_mut() {
             Some(o) => o.update_aad(aad),
             None => Err(err(error::INVALID_OPERATION_HANDLE, "finished")),
-        };
+        });
         if r.is_err() {
             g.op = None;
             drop(g);
@@ -1128,10 +1273,10 @@ impl Keystore {
     pub fn update(&self, ns: &str, op: u64, input: &[u8]) -> KsResult<Vec<u8>> {
         let s = self.slot(ns, op)?;
         let mut g = s.lock().unwrap_or_else(|e| e.into_inner());
-        let r = match g.op.as_mut() {
+        let r = g.check_auth().and_then(|()| match g.op.as_mut() {
             Some(o) => o.update(input),
             None => Err(err(error::INVALID_OPERATION_HANDLE, "finished")),
-        };
+        });
         if r.is_err() {
             g.op = None;
             drop(g);
@@ -1149,11 +1294,12 @@ impl Keystore {
         signature: Option<&[u8]>,
     ) -> KsResult<Vec<u8>> {
         let s = self.slot(ns, op)?;
-        let (taken, key_id) = {
+        let (taken, key_id, auth) = {
             let mut g = s.lock().unwrap_or_else(|e| e.into_inner());
-            (g.op.take(), g.key_id)
+            (g.op.take(), g.key_id, g.check_auth())
         };
         self.end(op);
+        auth?;
         let o = taken.ok_or_else(|| err(error::INVALID_OPERATION_HANDLE, "finished"))?;
         let out = o.finish(input, signature)?;
         self.count_use(ns, key_id);

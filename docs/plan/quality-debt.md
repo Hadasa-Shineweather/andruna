@@ -9,6 +9,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
+- **Windows Hello: which factor verified the user** - a prompt for a
+  biometric only shows Windows Hello's dialog, which always offers the
+  PIN too, and its result does not say which factor was used; the app is
+  told a biometric. Verification times are kept in sysd's memory only,
+  and the prompt's negative button and `BiometricManager.Strings` labels
+  are not served. Proper: Windows' biometric framework (WinBio) for
+  biometric-only prompts with Andruna's own dialog, which could also
+  offer `BIOMETRIC_STRONG` with keys bound to the enrolled templates.
+  (crates/andruna-sysd/src/hello.rs, java/services AuthService,
+  p6-windows-hello, ADR 0169)
+
 - **Commit charge of the managed heap** - RESOLVED (p6-lx-lazy-commit,
   ADR 0143): lx reserves large and `MAP_NORESERVE` private anonymous
   mappings and commits them on first touch; peak commit of the Notes app 1164 -> 339 to 344 MB and
