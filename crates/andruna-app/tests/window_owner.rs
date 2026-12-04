@@ -88,7 +88,10 @@ fn ico(sizes: &[u32], bgra: [u8; 4]) -> Vec<u8> {
         for _ in 0..px * px {
             img.extend_from_slice(&bgra);
         }
-        img.extend(std::iter::repeat_n(0u8, (px.div_ceil(32) * 4 * px) as usize));
+        img.extend(std::iter::repeat_n(
+            0u8,
+            (px.div_ceil(32) * 4 * px) as usize,
+        ));
         images.push((px, img));
     }
     let mut out = vec![0, 0, 1, 0];
@@ -235,8 +238,15 @@ fn post_syscommand(h: Hwnd, command: u32) {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_SYSCOMMAND};
     // SAFETY: a window handle; a stale one makes the call fail.
-    unsafe { PostMessageW(Some(h.raw()), WM_SYSCOMMAND, WPARAM(command as usize), LPARAM(0)) }
-        .unwrap();
+    unsafe {
+        PostMessageW(
+            Some(h.raw()),
+            WM_SYSCOMMAND,
+            WPARAM(command as usize),
+            LPARAM(0),
+        )
+    }
+    .unwrap();
 }
 
 fn resize(h: Hwnd, width: i32, height: i32) {
@@ -383,7 +393,11 @@ fn an_app_process_owns_and_draws_its_task_window() {
             .is_some(),
         "the app process is not in an AppContainer"
     );
-    assert_eq!(integrity_level(process.process()), 0x1000, "not low integrity");
+    assert_eq!(
+        integrity_level(process.process()),
+        0x1000,
+        "not low integrity"
+    );
 
     // What sysd decided: title, AppUserModelID, the icon from bytes.
     assert_eq!(shell::window_text(hwnd), TITLE);
@@ -392,7 +406,10 @@ fn an_app_process_owns_and_draws_its_task_window() {
         Some(format!("Andruna.App.{}", pkg.name).as_str())
     );
     assert!(has_icon(h), "the window has no icon");
-    assert!(first.1.dpi >= 96, "no display in the configuration: {first:?}");
+    assert!(
+        first.1.dpi >= 96,
+        "no display in the configuration: {first:?}"
+    );
     let b = first.0.config.app_bounds;
     assert!(b.right - b.left > 0 && b.bottom - b.top > 0, "{first:?}");
 
@@ -445,7 +462,9 @@ fn an_app_process_owns_and_draws_its_task_window() {
 
     // sysd closes the window; the process ends when the channel closes.
     ch.send(ToApp::Close);
-    ch.wait("Destroyed", |m| matches!(m, FromApp::Destroyed).then_some(()));
+    ch.wait("Destroyed", |m| {
+        matches!(m, FromApp::Destroyed).then_some(())
+    });
     assert!(!win::is_window(h));
     drop(ch.to_app.take());
     assert_eq!(

@@ -147,7 +147,6 @@ pub fn window_spec(s: &w::Spec) -> WindowSpec {
             location_tip: s.chrome_text.location_tip.clone(),
             rtl: s.chrome_text.rtl,
         },
-        ..Default::default()
     }
 }
 
@@ -482,9 +481,7 @@ fn report_of(e: Event, display: &mut w::Display, first_frame: &mut bool) -> Opti
             event: InputEvent::Ime(e),
             ..
         } => FromApp::ImeEvent(ime_event(e)),
-        Event::KeyboardLayout { layout, .. } => FromApp::KeyboardLayout {
-            hkl: layout as u64,
-        },
+        Event::KeyboardLayout { layout, .. } => FromApp::KeyboardLayout { hkl: layout as u64 },
         _ => return None,
     })
 }
@@ -600,7 +597,10 @@ mod tests {
             no_activate: true,
             app_user_model_id: "Andruna.App.com.example.notes".into(),
             icon: b"not an icon".to_vec(),
-            starting_window: Some(w::StartingWindow { hwnd: 0x1234, pid: 7 }),
+            starting_window: Some(w::StartingWindow {
+                hwnd: 0x1234,
+                pid: 7,
+            }),
             bottom_bar: true,
             chrome_text: w::ChromeText {
                 back: "Back".into(),
@@ -634,7 +634,10 @@ mod tests {
         assert_eq!(ws.activity.min_width_dp, Some(300));
         assert_eq!(ws.caption_color, Some(0x33_66CC));
         assert_eq!(ws.size_preset, SizePreset::TabletLandscape);
-        assert_eq!(ws.placement.map(|p| (p.left, p.height_dip)), Some((10, 700)));
+        assert_eq!(
+            ws.placement.map(|p| (p.left, p.height_dip)),
+            Some((10, 700))
+        );
         assert_eq!(
             ws.app_user_model_id.as_deref(),
             Some("Andruna.App.com.example.notes")

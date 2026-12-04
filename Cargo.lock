@@ -21,8 +21,10 @@ dependencies = [
  "andruna-lx",
  "andruna-media",
  "andruna-seqpacket",
+ "andruna-sysd",
  "andruna-webview",
  "andruna-xlate",
+ "windows",
 ]
 
 [[package]]
