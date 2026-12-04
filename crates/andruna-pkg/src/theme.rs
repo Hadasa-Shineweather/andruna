@@ -13,6 +13,8 @@
 //! background.night=303030      the same with night mode resources
 //! icon_background=...          windowSplashScreenIconBackgroundColor
 //! icon_background.night=...
+//! caption=6200EE               the title bar's color (ADR 0166): an opaque
+//! caption.night=...            statusBarColor, else an opaque colorPrimary
 //! label=Example                the application label, by locale tag
 //! label.he=...
 //! ```
@@ -36,6 +38,8 @@ pub mod attr {
     pub const WINDOW_SPLASH_SCREEN_BACKGROUND: u32 = 0x0101_062c;
     pub const WINDOW_SPLASH_SCREEN_ANIMATED_ICON: u32 = 0x0101_062d;
     pub const WINDOW_SPLASH_SCREEN_ICON_BACKGROUND_COLOR: u32 = 0x0101_0630;
+    pub const COLOR_PRIMARY: u32 = 0x0101_0433;
+    pub const STATUS_BAR_COLOR: u32 = 0x0101_0451;
 }
 
 /// The cache file in the package's directory.
@@ -54,6 +58,10 @@ const MAX_DEPTH: usize = 32;
 pub struct SplashColors {
     pub background: Option<u32>,
     pub icon_background: Option<u32>,
+    /// The title bar's color in the app's theme (ADR 0166), as the
+    /// running app reports it: the theme's `statusBarColor` when opaque,
+    /// else its `colorPrimary` when opaque.
+    pub caption: Option<u32>,
 }
 
 /// What the starting window of a package shows.
@@ -88,6 +96,8 @@ impl StartingWindow {
         color("background.night", self.night.background);
         color("icon_background", self.light.icon_background);
         color("icon_background.night", self.night.icon_background);
+        color("caption", self.light.caption);
+        color("caption.night", self.night.caption);
         for (tag, label) in &self.labels {
             // A label is one line in the file.
             let label = label.replace(['\r', '\n'], " ");
@@ -122,6 +132,8 @@ impl StartingWindow {
                 "background.night" => s.night.background = hex(v),
                 "icon_background" => s.light.icon_background = hex(v),
                 "icon_background.night" => s.night.icon_background = hex(v),
+                "caption" => s.light.caption = hex(v),
+                "caption.night" => s.night.caption = hex(v),
                 "label" => s.labels.push((String::new(), v.trim().to_string())),
                 k => {
                     if let Some(tag) = k.strip_prefix("label.")
@@ -222,21 +234,35 @@ impl Resolver<'_> {
 
     /// A solid color from a theme value, 0xRRGGBB.
     fn color(&self, v: Value, depth: usize) -> Option<u32> {
+        // Fully transparent is no color (the window behind would show).
+        self.argb(v, depth)
+            .filter(|c| c >> 24 != 0)
+            .map(|c| c & 0xFF_FFFF)
+    }
+
+    /// A color from a theme value, 0xAARRGGBB.
+    fn argb(&self, v: Value, depth: usize) -> Option<u32> {
         if depth > MAX_DEPTH {
             return None;
         }
         match v {
-            // Fully transparent is no color (the window behind would show).
-            Value::Color(argb) => (argb >> 24 != 0).then_some(argb & 0xFF_FFFF),
+            Value::Color(argb) => Some(argb),
             Value::Reference(0) => None,
             Value::Reference(id) => {
                 let r = self.table_for(id)?.resolve(id, &self.prefs)?;
-                self.color(r.value, depth + 1)
+                self.argb(r.value, depth + 1)
             }
-            Value::Attribute(a) => self.color(self.attr(a)?, depth + 1),
+            Value::Attribute(a) => self.argb(self.attr(a)?, depth + 1),
             // A file (an image, a drawable or color state list in XML).
             _ => None,
         }
+    }
+
+    /// An opaque color of a theme attribute, 0xRRGGBB.
+    fn attr_opaque(&self, attr: u32) -> Option<u32> {
+        self.argb(self.attr(attr)?, 0)
+            .filter(|c| c >> 24 == 0xFF)
+            .map(|c| c & 0xFF_FFFF)
     }
 
     /// The resource a theme attribute names (following `?attr`).
@@ -263,6 +289,9 @@ impl Resolver<'_> {
                 .attr_color(attr::WINDOW_SPLASH_SCREEN_BACKGROUND)
                 .or_else(|| self.attr_color(attr::WINDOW_BACKGROUND)),
             icon_background: self.attr_color(attr::WINDOW_SPLASH_SCREEN_ICON_BACKGROUND_COLOR),
+            caption: self
+                .attr_opaque(attr::STATUS_BAR_COLOR)
+                .or_else(|| self.attr_opaque(attr::COLOR_PRIMARY)),
         }
     }
 }
@@ -405,6 +434,64 @@ mod tests {
         let (light, night) = resolve(Some(&t), Some(&fw), splash, 37);
         assert_eq!(light.background, Some(0x15_65C0));
         assert_eq!(night.background, Some(0x0D_47A1));
+    }
+
+    /// The title bar's color (ADR 0166): an opaque statusBarColor, else
+    /// an opaque colorPrimary, following references and night values.
+    #[test]
+    fn the_caption_is_the_status_bar_else_the_primary_color() {
+        let mut b = TableBuilder::new("com.example.caption");
+        let primary = b.add(
+            "color",
+            "primary",
+            &[
+                ("", Val::Color(0xFF62_00EE)),
+                ("night", Val::Color(0xFFBB_86FC)),
+            ],
+        );
+        let clear = b.add("color", "clear", &[("", Val::Color(0x0000_0000))]);
+        let half = b.add("color", "half", &[("", Val::Color(0x8000_0000))]);
+        let status = b.add("color", "status", &[("", Val::Color(0xFF37_00B3))]);
+        let base = b.add_bag(
+            "style",
+            "Base",
+            &[(
+                "",
+                0,
+                &[
+                    (attr::COLOR_PRIMARY, Val::Ref(primary)),
+                    (attr::STATUS_BAR_COLOR, Val::Attr(attr::COLOR_PRIMARY)),
+                ],
+            )],
+        );
+        let solid = b.add_bag(
+            "style",
+            "Solid",
+            &[("", base, &[(attr::STATUS_BAR_COLOR, Val::Ref(status))])],
+        );
+        let edge = b.add_bag(
+            "style",
+            "EdgeToEdge",
+            &[("", base, &[(attr::STATUS_BAR_COLOR, Val::Ref(clear))])],
+        );
+        let translucent = b.add_bag(
+            "style",
+            "Translucent",
+            &[("", 0, &[(attr::STATUS_BAR_COLOR, Val::Ref(half))])],
+        );
+        let t = ResTable::parse(&b.build()).unwrap();
+        // ?colorPrimary through the status bar attribute, in both modes.
+        let (light, night) = resolve(Some(&t), None, base, 34);
+        assert_eq!(light.caption, Some(0x62_00EE));
+        assert_eq!(night.caption, Some(0xBB_86FC));
+        assert_eq!(
+            resolve(Some(&t), None, solid, 34).0.caption,
+            Some(0x37_00B3)
+        );
+        // A transparent status bar (edge to edge): the primary color.
+        assert_eq!(resolve(Some(&t), None, edge, 35).0.caption, Some(0x62_00EE));
+        // Translucent and nothing else: no color.
+        assert_eq!(resolve(Some(&t), None, translucent, 34).0.caption, None);
     }
 
     #[test]
@@ -568,10 +655,12 @@ mod tests {
             light: SplashColors {
                 background: Some(0xFA_FAFA),
                 icon_background: Some(0x15_65C0),
+                caption: Some(0x62_00EE),
             },
             night: SplashColors {
                 background: Some(0x30_3030),
                 icon_background: None,
+                caption: Some(0),
             },
             labels: vec![
                 (String::new(), "Example".into()),
@@ -584,6 +673,7 @@ mod tests {
         let text = s.format();
         assert!(text.contains("background=FAFAFA\n"), "{text}");
         assert!(!text.contains("icon_background.night"), "{text}");
+        assert!(text.contains("caption.night=000000"), "{text}");
         assert_eq!(StartingWindow::parse(&text), s);
         assert_eq!(s.colors(true).background, Some(0x30_3030));
         assert_eq!(

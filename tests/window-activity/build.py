@@ -18,9 +18,12 @@ window_texture.apk (org.andruna.window.texture: the same with a
 TextureView), and window_glbench.apk (org.andruna.window.glbench:
 GlBenchActivity, a GL thread drawing continuously beside HWUI, for the
 frame time measurement in crates/andruna-sysd/tests/native_graphics.rs;
-window_glbench_solo.apk the same with the view drawn once).
+window_glbench_solo.apk the same with the view drawn once),
+window_caption.apk (org.andruna.window.caption, target SDK 34: sets its
+status bar color after the first draw and on each tap, ADR 0166).
 
-usage: python tests/window-activity/build.py
+usage: python tests/window-activity/build.py [window_caption.apk ...]
+       (names: build only those APKs)
        (needs ANDROID_HOME or %LOCALAPPDATA%\\Android\\Sdk with build-tools
        34+ and platforms/android-34+, and a JDK)
 """
@@ -53,7 +56,8 @@ def run(*args):
 
 
 def main():
-    for manifest, apk in (("AndroidManifest.xml", "window.apk"),
+    only = set(sys.argv[1:])
+    for manifest, apk, *target in (("AndroidManifest.xml", "window.apk"),
                           ("AndroidManifest-configchanges.xml", "window_cc.apk"),
                           ("AndroidManifest-dialog.xml", "window_dialog.apk"),
                           ("AndroidManifest-software.xml", "window_software.apk"),
@@ -61,11 +65,14 @@ def main():
                           ("AndroidManifest-gl.xml", "window_gl.apk"),
                           ("AndroidManifest-texture.xml", "window_texture.apk"),
                           ("AndroidManifest-glbench.xml", "window_glbench.apk"),
-                          ("AndroidManifest-glbench-solo.xml", "window_glbench_solo.apk")):
-        build(os.path.join(SRC, manifest), os.path.join(HERE, apk))
+                          ("AndroidManifest-glbench-solo.xml", "window_glbench_solo.apk"),
+                          ("AndroidManifest-caption.xml", "window_caption.apk", "34")):
+        if only and apk not in only:
+            continue
+        build(os.path.join(SRC, manifest), os.path.join(HERE, apk), *target)
 
 
-def build(manifest, out):
+def build(manifest, out, target_sdk="36"):
     tools, android_jar = sdk()
     tool = lambda name: os.path.join(tools, name)
     # Inside the checkout's out directory, never outside the repository.
@@ -76,7 +83,7 @@ def build(manifest, out):
         linked = os.path.join(work, "linked.apk")
         run(tool("aapt2.exe"), "link", "-o", linked, "-I", android_jar,
             "--manifest", manifest,
-            "--min-sdk-version", "26", "--target-sdk-version", "36",
+            "--min-sdk-version", "26", "--target-sdk-version", target_sdk,
             "--version-code", "1", "--version-name", "1.0")
         classes = os.path.join(work, "classes")
         java = glob.glob(os.path.join(SRC, "java", "**", "*.java"), recursive=True)

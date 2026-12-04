@@ -1,4 +1,5 @@
 default=tablet_landscape
 remember=no
+titlebar=windows
 app.com.example.game=phone_landscape
 app.org.example.notes=large

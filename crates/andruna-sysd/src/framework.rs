@@ -78,6 +78,8 @@
 //! @andruna child-input-remove <package> <id>          that window is gone
 //! @andruna start <package> <activity>                 a pending intent starts an activity of a
 //!                                                     package whose process is not running (ADR 0104)
+//! @andruna caption <package> <RRGGBB|->               the title bar color of the package's resumed
+//!                                                     activity, or none (ADR 0166)
 //! ```
 //!
 //! `surface` (ADR 0108): a dialog, popup or other window of a package
@@ -355,6 +357,9 @@ pub enum Request {
     /// The PC's traffic counters (ADR 0155), answered with
     /// [`SystemServer::netstats_reply`].
     NetStats { token: u64 },
+    /// The title bar color of `package`'s resumed activity, 0xRRGGBB, or
+    /// none (ADR 0166); the system server coalesces these.
+    Caption { package: String, color: Option<u32> },
 }
 
 /// Handles [`Request`]s; called on the system server's output thread, so
@@ -541,6 +546,15 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             surface: w.next()?.parse().ok()?,
             rect: parse_frame(&mut w)?,
         }),
+        "caption" => {
+            let package = w.next()?.to_string();
+            let color = match w.next()? {
+                "-" => None,
+                c if c.len() == 6 => Some(u32::from_str_radix(c, 16).ok()?),
+                _ => return None,
+            };
+            Reply::Window(Request::Caption { package, color })
+        }
         "surface-remove" => Reply::Window(Request::SurfaceRemove {
             package: w.next()?.to_string(),
             surface: w.next()?.parse().ok()?,
@@ -1779,6 +1793,21 @@ mod tests {
                 calls: 3
             })
         );
+        assert_eq!(
+            parse_reply("@andruna caption com.example.app 6200EE"),
+            Some(Reply::Window(Request::Caption {
+                package: "com.example.app".into(),
+                color: Some(0x62_00EE)
+            }))
+        );
+        assert_eq!(
+            parse_reply("@andruna caption com.example.app -"),
+            Some(Reply::Window(Request::Caption {
+                package: "com.example.app".into(),
+                color: None
+            }))
+        );
+        assert_eq!(parse_reply("@andruna caption com.example.app red"), None);
         assert_eq!(
             parse_reply("@andruna drawn com.example.app"),
             Some(Reply::Drawn {

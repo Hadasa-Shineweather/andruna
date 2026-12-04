@@ -857,6 +857,9 @@ impl Supervisor {
                             let _ = sup.windows.unplace_child_input(w, id);
                         }
                     }
+                    framework::Request::Caption { package, color } => {
+                        sup.windows.set_app_color(&package, color);
+                    }
                     framework::Request::SurfaceRemove { package, surface } => {
                         if let Some(w) = sup.windows.window_of(&package)
                             && let Err(e) = sup.windows.remove_child_surface(
@@ -1583,6 +1586,8 @@ impl Supervisor {
                 splash_icon: splash_icon.is_file().then_some(splash_icon),
                 splash_light: colors(look.light),
                 splash_dark: colors(look.night),
+                caption_light: look.light.caption,
+                caption_dark: look.night.caption,
                 client_size: None,
             };
             match self.windows.open_task(&spec) {
