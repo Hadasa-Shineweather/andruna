@@ -33,6 +33,7 @@ fn open(wm: &Arc<WindowManager>) -> Option<(WindowId, win::Hwnd)> {
         title: "Andruna window size test".into(),
         icon: None,
         client_size: None,
+        ..Default::default()
     }) {
         Ok(t) => t,
         Err(e) => {

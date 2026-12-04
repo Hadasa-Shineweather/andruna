@@ -5,7 +5,7 @@
 //! | Path | Contents |
 //! | --- | --- |
 //! | `system\packages.json` | The package database ([`crate::db`]) |
-//! | `app\<package>\` | `base.apk`, `split_<name>.apk`, `lib\<abi>\*.so`, `oat\<isa>\base.odex`, `icon.ico`, `icon.png` |
+//! | `app\<package>\` | `base.apk`, `split_<name>.apk`, `lib\<abi>\*.so`, `oat\<isa>\base.odex`, `icon.ico`, `icon.png`, `starting-window.txt` and `splash-icon.ico` ([`crate::theme`]) |
 //! | `data\<package>\` | The app's private data (the guest's `/`); an XAPK's expansion files in `storage\emulated\0\Android\obb\<package>\` |
 //! | `cache\inspect\` | Icons of inspected (not installed) APKs |
 //!
@@ -55,6 +55,10 @@ pub struct StoreConfig {
     /// The features the PC declares (ADR 0138), for a bundle's modules
     /// that require one.
     pub features: Vec<String>,
+    /// The ART root whose `framework/framework-res.apk` resolves the
+    /// platform themes apps inherit from (ADR 0165); the compiler's ART
+    /// root when `None`.
+    pub framework_root: Option<PathBuf>,
 }
 
 impl StoreConfig {
@@ -74,6 +78,7 @@ impl StoreConfig {
             ui_locale: "en".into(),
             density_dpi: None,
             features: Vec::new(),
+            framework_root: None,
         }
     }
 
@@ -159,6 +164,8 @@ impl Timings {
 pub struct Store {
     cfg: StoreConfig,
     db: Mutex<Database>,
+    /// The framework's resource table, read at the first install.
+    framework: std::sync::OnceLock<Option<ResTable>>,
 }
 
 fn now_ms() -> u64 {
@@ -300,14 +307,17 @@ impl ObbMoves {
     }
 }
 
-/// Labels, icon and activity labels from the base APK's resources.
+/// Labels, icon and activity labels from the base APK's resources, and
+/// the starting window's look (ADR 0165).
 struct Presentation {
     labels: Vec<(String, String)>,
     activity_labels: Vec<Vec<(String, String)>>,
     icon: std::result::Result<icon::Icon, String>,
+    starting: crate::theme::StartingWindow,
+    splash_icon: Option<icon::Icon>,
 }
 
-fn presentation(base: &ParsedApk) -> Result<Presentation> {
+fn presentation(base: &ParsedApk, framework: Option<&ResTable>) -> Result<Presentation> {
     let map = MappedFile::open(&base.path).map_err(io_err(&base.path))?;
     let a = Archive::parse(&map)?;
     let table = match a.find("resources.arsc") {
@@ -324,11 +334,30 @@ fn presentation(base: &ParsedApk) -> Result<Presentation> {
         Some(id) => icon::render(&a, table.as_ref(), id),
         None => Err("the manifest names no icon".into()),
     };
+    let theme = crate::theme::launcher_theme(m);
+    let (light, night) = crate::theme::resolve(table.as_ref(), framework, theme, m.target_sdk);
+    let splash_icon = crate::theme::splash_icon(table.as_ref(), framework, theme)
+        .and_then(|id| icon::render(&a, table.as_ref(), id).ok());
     Ok(Presentation {
+        starting: crate::theme::StartingWindow {
+            light,
+            night,
+            labels: labels.clone(),
+        },
         labels,
         activity_labels,
         icon,
+        splash_icon,
     })
+}
+
+/// The framework's resource table (`framework-res.apk` of the ART root),
+/// for themes that inherit from the platform's.
+fn framework_table(art_root: Option<PathBuf>) -> Option<ResTable> {
+    let apk = art_root?.join("framework").join("framework-res.apk");
+    let map = MappedFile::open(&apk).ok()?;
+    let a = Archive::parse(&map).ok()?;
+    ResTable::parse(&a.read(a.find("resources.arsc")?).ok()?).ok()
 }
 
 /// Extracts `lib/<abi>/*.so` of `apk` into `dir`.
@@ -358,6 +387,7 @@ impl Store {
         let store = Self {
             cfg,
             db: Mutex::new(db),
+            framework: std::sync::OnceLock::new(),
         };
         store.clean_leftovers();
         Ok(store)
@@ -365,6 +395,19 @@ impl Store {
 
     pub fn config(&self) -> &StoreConfig {
         &self.cfg
+    }
+
+    fn framework(&self) -> Option<&ResTable> {
+        self.framework
+            .get_or_init(|| {
+                framework_table(
+                    self.cfg
+                        .framework_root
+                        .clone()
+                        .or_else(|| self.cfg.compiler.art_root()),
+                )
+            })
+            .as_ref()
     }
 
     pub fn app_root(&self) -> PathBuf {
@@ -493,6 +536,34 @@ impl Store {
         result.unwrap_or_else(Outcome::Failed)
     }
 
+    /// Writes the starting window's look (ADR 0165) of every installed
+    /// package that has none (installed before it existed); returns how
+    /// many were written. A package whose APK cannot be read is skipped:
+    /// its starting window shows the defaults.
+    pub fn write_missing_starting_windows(&self) -> usize {
+        let mut written = 0;
+        for r in self.list() {
+            let dir = self.app_dir(&r.package);
+            let file = dir.join(crate::theme::FILE_NAME);
+            if file.exists() {
+                continue;
+            }
+            let Ok(base) = apk::parse_file(&dir.join("base.apk")) else {
+                continue;
+            };
+            let Ok(pres) = presentation(&base, self.framework()) else {
+                continue;
+            };
+            if let Some(i) = &pres.splash_icon {
+                let _ = std::fs::write(dir.join(crate::theme::ICON_FILE_NAME), &i.ico);
+            }
+            if std::fs::write(&file, pres.starting.format()).is_ok() {
+                written += 1;
+            }
+        }
+        written
+    }
+
     /// The installed packages, sorted by name.
     pub fn list(&self) -> Vec<PackageRecord> {
         self.lock().packages().cloned().collect()
@@ -537,7 +608,7 @@ impl Store {
                 .map(|p| apk::parse_file(p))
                 .collect::<Result<Vec<_>>>()?;
             let set = apk::assemble(apks, &self.cfg.abis)?;
-            let pres = presentation(&set.base)?;
+            let pres = presentation(&set.base, None)?;
             let icon_png = match &pres.icon {
                 Ok(i) => {
                     let p = dir.join("icon.png");
@@ -688,7 +759,7 @@ impl Store {
         }
         t.mark("libs");
         // Icon.
-        let pres = presentation(&set.base)?;
+        let pres = presentation(&set.base, self.framework())?;
         let has_icon = match &pres.icon {
             Ok(i) => {
                 std::fs::write(staging.join("icon.ico"), &i.ico).map_err(io_err(staging))?;
@@ -700,6 +771,13 @@ impl Store {
                 false
             }
         };
+        // The starting window the launcher shows (ADR 0165).
+        let sw = staging.join(crate::theme::FILE_NAME);
+        std::fs::write(&sw, pres.starting.format()).map_err(io_err(&sw))?;
+        if let Some(i) = &pres.splash_icon {
+            let p = staging.join(crate::theme::ICON_FILE_NAME);
+            std::fs::write(&p, &i.ico).map_err(io_err(&p))?;
+        }
         t.mark("icon");
         // Code.
         let compile = if set.base.manifest.has_code {

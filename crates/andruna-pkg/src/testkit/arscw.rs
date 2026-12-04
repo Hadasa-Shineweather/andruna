@@ -9,6 +9,36 @@ pub enum Val {
     Ref(u32),
     Color(u32),
     Int(u32),
+    /// A theme attribute reference (`?attr`).
+    Attr(u32),
+}
+
+impl Val {
+    fn encode(&self, global: &mut Vec<String>) -> (u8, u32) {
+        match self {
+            Val::Str(s) => (0x03u8, gidx(s, global)),
+            Val::Ref(r) => (0x01, *r),
+            Val::Color(c) => (0x1c, *c),
+            Val::Int(i) => (0x10, *i),
+            Val::Attr(a) => (0x02, *a),
+        }
+    }
+}
+
+fn gidx(s: &str, g: &mut Vec<String>) -> u32 {
+    if let Some(i) = g.iter().position(|x| x == s) {
+        return i as u32;
+    }
+    g.push(s.into());
+    (g.len() - 1) as u32
+}
+
+/// One configuration's value of a resource.
+#[derive(Clone, Debug)]
+enum Content {
+    Simple(Val),
+    /// A style: parent and `(attribute, value)` items.
+    Bag(u32, Vec<(u32, Val)>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -71,20 +101,30 @@ fn config_bytes(c: &Cfg) -> Vec<u8> {
 struct Res {
     type_index: usize,
     key: String,
-    values: Vec<(Cfg, Val)>,
+    values: Vec<(Cfg, Content)>,
 }
 
-/// Builds a table with one package (ID 0x7f).
+/// Builds a table with one package (ID 0x7f unless given).
 pub struct TableBuilder {
     package: String,
+    id: u8,
     types: Vec<String>,
     res: Vec<Res>,
 }
 
+/// A style's values for one qualifier string: parent and items.
+pub type BagValues<'a> = (&'a str, u32, &'a [(u32, Val)]);
+
 impl TableBuilder {
     pub fn new(package: &str) -> Self {
+        Self::with_id(package, 0x7f)
+    }
+
+    /// A table whose package has the ID `id` (0x01 for the framework).
+    pub fn with_id(package: &str, id: u8) -> Self {
         Self {
             package: package.into(),
+            id,
             types: Vec::new(),
             res: Vec::new(),
         }
@@ -92,6 +132,24 @@ impl TableBuilder {
 
     /// Adds a resource with values per qualifier string; returns its ID.
     pub fn add(&mut self, ty: &str, name: &str, values: &[(&str, Val)]) -> u32 {
+        let values = values
+            .iter()
+            .map(|(q, v)| (*q, Content::Simple(v.clone())))
+            .collect();
+        self.push(ty, name, values)
+    }
+
+    /// Adds a style (a map entry) with a parent and items per qualifier
+    /// string; returns its ID.
+    pub fn add_bag(&mut self, ty: &str, name: &str, values: &[BagValues<'_>]) -> u32 {
+        let values = values
+            .iter()
+            .map(|(q, parent, items)| (*q, Content::Bag(*parent, items.to_vec())))
+            .collect();
+        self.push(ty, name, values)
+    }
+
+    fn push(&mut self, ty: &str, name: &str, values: Vec<(&str, Content)>) -> u32 {
         let ti = match self.types.iter().position(|t| t == ty) {
             Some(i) => i,
             None => {
@@ -104,22 +162,15 @@ impl TableBuilder {
             type_index: ti,
             key: name.into(),
             values: values
-                .iter()
-                .map(|(q, v)| (parse_qualifiers(q), v.clone()))
+                .into_iter()
+                .map(|(q, v)| (parse_qualifiers(q), v))
                 .collect(),
         });
-        0x7f00_0000 | (((ti + 1) as u32) << 16) | entry as u32
+        ((self.id as u32) << 24) | (((ti + 1) as u32) << 16) | entry as u32
     }
 
     pub fn build(&self) -> Vec<u8> {
         let mut global: Vec<String> = Vec::new();
-        let gidx = |s: &str, g: &mut Vec<String>| -> u32 {
-            if let Some(i) = g.iter().position(|x| x == s) {
-                return i as u32;
-            }
-            g.push(s.into());
-            (g.len() - 1) as u32
-        };
         let keys: Vec<String> = self.res.iter().map(|r| r.key.clone()).collect();
         let mut body = Vec::new();
         for (ti, _) in self.types.iter().enumerate() {
@@ -157,14 +208,9 @@ impl TableBuilder {
                 for (ri, r) in &in_type {
                     match r.values.iter().find(|(c, _)| *c == cfg) {
                         None => offsets.push(u32::MAX),
-                        Some((_, v)) => {
+                        Some((_, Content::Simple(v))) => {
                             offsets.push(entries.len() as u32);
-                            let (ty, data) = match v {
-                                Val::Str(s) => (0x03u8, gidx(s, &mut global)),
-                                Val::Ref(r) => (0x01, *r),
-                                Val::Color(c) => (0x1c, *c),
-                                Val::Int(i) => (0x10, *i),
-                            };
+                            let (ty, data) = v.encode(&mut global);
                             entries.extend_from_slice(&8u16.to_le_bytes());
                             entries.extend_from_slice(&0u16.to_le_bytes());
                             entries.extend_from_slice(&(*ri as u32).to_le_bytes());
@@ -172,6 +218,23 @@ impl TableBuilder {
                             entries.push(0);
                             entries.push(ty);
                             entries.extend_from_slice(&data.to_le_bytes());
+                        }
+                        Some((_, Content::Bag(parent, items))) => {
+                            offsets.push(entries.len() as u32);
+                            // ResTable_map_entry, then ResTable_map items.
+                            entries.extend_from_slice(&16u16.to_le_bytes());
+                            entries.extend_from_slice(&1u16.to_le_bytes());
+                            entries.extend_from_slice(&(*ri as u32).to_le_bytes());
+                            entries.extend_from_slice(&parent.to_le_bytes());
+                            entries.extend_from_slice(&(items.len() as u32).to_le_bytes());
+                            for (name, v) in items {
+                                let (ty, data) = v.encode(&mut global);
+                                entries.extend_from_slice(&name.to_le_bytes());
+                                entries.extend_from_slice(&8u16.to_le_bytes());
+                                entries.push(0);
+                                entries.push(ty);
+                                entries.extend_from_slice(&data.to_le_bytes());
+                            }
                         }
                     }
                 }
@@ -202,7 +265,7 @@ impl TableBuilder {
         pkg.extend_from_slice(&(pkg_header as u16).to_le_bytes());
         let pkg_size = pkg_header + type_pool.len() + key_pool.len() + body.len();
         pkg.extend_from_slice(&(pkg_size as u32).to_le_bytes());
-        pkg.extend_from_slice(&0x7fu32.to_le_bytes());
+        pkg.extend_from_slice(&(self.id as u32).to_le_bytes());
         let mut name = [0u8; 256];
         for (i, u) in self.package.encode_utf16().take(127).enumerate() {
             name[i * 2..i * 2 + 2].copy_from_slice(&u.to_le_bytes());

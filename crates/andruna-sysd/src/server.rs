@@ -286,6 +286,56 @@ impl Context {
                 body,
                 timeout_ms,
             } => self.request_dialog(peer_pid, package, body, timeout_ms),
+            Request::StartWithWindow {
+                package,
+                activity,
+                starting_window,
+            } => {
+                // Only a window of the process that asks (ADR 0165).
+                let wm = self.supervisor.windows();
+                if let Some(pid) = peer_pid {
+                    wm.offer_starting_window(
+                        &package,
+                        Some(andruna_compositor::compositor::StartingWindow {
+                            hwnd: starting_window as isize,
+                            pid,
+                        }),
+                    );
+                }
+                let r = if activity.is_empty() {
+                    self.supervisor.start(&package)
+                } else {
+                    self.supervisor.start_activity(&package, &activity)
+                };
+                // An offer no window took (the app ran already, or opens
+                // no window) is withdrawn.
+                wm.offer_starting_window(&package, None);
+                match r {
+                    Ok((pid, already_running)) => Response::Started {
+                        pid,
+                        already_running,
+                    },
+                    Err(f) => {
+                        info!(
+                            "start_package_refused",
+                            package = package,
+                            activity = activity,
+                            code = format!("{:?}", f.code),
+                            reason = f.message
+                        );
+                        Response::error(f.code, f.message)
+                    }
+                }
+            }
+            Request::WaitTaskWindow {
+                package,
+                timeout_ms,
+            } => Response::TaskWindow {
+                state: self.supervisor.windows().wait_shown(
+                    &package,
+                    Duration::from_millis(u64::from(timeout_ms.min(proto::MAX_WAIT_MS))),
+                ),
+            },
             Request::StartActivity { package, activity } => {
                 match self.supervisor.start_activity(&package, &activity) {
                     Ok((pid, already_running)) => Response::Started {

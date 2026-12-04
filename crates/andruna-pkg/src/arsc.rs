@@ -10,9 +10,13 @@
 //!
 //! Configuration matching is a subset of Android's: locale (language,
 //! region, with the legacy codes `iw`, `in`, `ji` equal to `he`, `id`,
-//! `yi`), density (with `anydpi` and `nodpi`) and SDK version. A device
-//! with no SIM, light mode and an unspecified screen is assumed; entries
-//! for other mobile codes or night mode are not chosen.
+//! `yi`), night mode, density (with `anydpi` and `nodpi`) and SDK version.
+//! A device with no SIM and an unspecified screen is assumed; entries for
+//! other mobile codes are not chosen.
+//!
+//! Map entries (styles) are kept as [`Bag`]s: their parent and their
+//! attribute values, enough to resolve a theme attribute
+//! ([`crate::theme`]).
 
 use std::collections::HashMap;
 
@@ -166,6 +170,9 @@ pub struct Preferences {
     pub density: u16,
     /// Platform API level.
     pub sdk: u16,
+    /// Night mode (`-night` resources); otherwise `-notnight` and
+    /// unqualified ones.
+    pub night: bool,
 }
 
 impl Default for Preferences {
@@ -174,6 +181,7 @@ impl Default for Preferences {
             locales: Vec::new(),
             density: 160,
             sdk: crate::PLATFORM_SDK as u16,
+            night: false,
         }
     }
 }
@@ -204,8 +212,20 @@ struct Entry {
 #[derive(Clone, Debug)]
 enum EntryValue {
     Simple(u8, u32),
-    /// A map (style, array, ...): not resolved by this crate.
-    Complex,
+    /// A map (style, array, ...): its parent and `(name, type, data)`
+    /// items.
+    Complex {
+        parent: u32,
+        items: Vec<(u32, u8, u32)>,
+    },
+}
+
+/// A map entry (a style): its parent style (0 for none) and its items,
+/// attribute ID to value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bag {
+    pub parent: u32,
+    pub items: Vec<(u32, Value)>,
 }
 
 #[derive(Debug, Default)]
@@ -373,7 +393,23 @@ impl ResTable {
             let (key, value) = if eflags & ENTRY_FLAG_COMPACT != 0 {
                 (esize as u32, EntryValue::Simple((eflags >> 8) as u8, key))
             } else if eflags & ENTRY_FLAG_COMPLEX != 0 {
-                (key, EntryValue::Complex)
+                // ResTable_map_entry: parent and count after the key, then
+                // `count` ResTable_map items of 12 bytes.
+                let (Some(parent), Some(count)) = (chunk.u32(e + 8), chunk.u32(e + 12)) else {
+                    return Err(bad("map entry is damaged"));
+                };
+                let start = e + esize as usize;
+                let mut items = Vec::new();
+                for i in 0..(count as usize).min(0x10000) {
+                    let m = start + i * 12;
+                    let (Some(name), Some(ty), Some(data)) =
+                        (chunk.u32(m), chunk.u8(m + 7), chunk.u32(m + 8))
+                    else {
+                        return Err(bad("map entry is damaged"));
+                    };
+                    items.push((name, ty, data));
+                }
+                (key, EntryValue::Complex { parent, items })
             } else {
                 let v = e + esize as usize;
                 let (Some(ty), Some(data)) = (chunk.u8(v + 3), chunk.u32(v + 4)) else {
@@ -426,7 +462,12 @@ impl ResTable {
             .iter()
             .filter(|e| {
                 let c = &self.configs[e.config];
-                c.mcc == 0 && c.mnc == 0 && c.night != 2 && c.sdk <= prefs.sdk
+                let night_ok = if prefs.night {
+                    c.night != 1
+                } else {
+                    c.night != 2
+                };
+                c.mcc == 0 && c.mnc == 0 && night_ok && c.sdk <= prefs.sdk
             })
             .collect();
         // Locale rank: 3 language and region, 2 language, 1 no locale,
@@ -471,6 +512,8 @@ impl ResTable {
             let lb = (rb > 1, std::cmp::Reverse(ib), rb);
             la.cmp(&lb)
                 .then_with(|| (!ca.other).cmp(&!cb.other))
+                // A night (or not night) qualifier beats none.
+                .then_with(|| (ca.night != 0).cmp(&(cb.night != 0)))
                 .then_with(|| {
                     density_score(ca.density, target).cmp(&density_score(cb.density, target))
                 })
@@ -497,6 +540,59 @@ impl ResTable {
                         name: self.name_of(id).unwrap_or_default(),
                     });
                 }
+            }
+        }
+        None
+    }
+
+    /// Whether the table has the package with this ID (0x7f for an app,
+    /// 0x01 for the framework).
+    pub fn has_package(&self, package_id: u8) -> bool {
+        self.packages.contains_key(&package_id)
+    }
+
+    /// The ID of the resource `type/name` (`style`,
+    /// `Theme.DeviceDefault.Light`), in any package of the table.
+    pub fn find(&self, ty: &str, name: &str) -> Option<u32> {
+        let mut found: Vec<u32> = Vec::new();
+        for (pid, pkg) in &self.packages {
+            for ((t, idx), entries) in &pkg.entries {
+                if pkg.type_names.get(*t as u32 - 1) != Some(ty) {
+                    continue;
+                }
+                if entries
+                    .first()
+                    .and_then(|e| pkg.keys.get(e.key))
+                    .is_some_and(|k| k == name)
+                {
+                    found.push(((*pid as u32) << 24) | ((*t as u32) << 16) | *idx as u32);
+                }
+            }
+        }
+        found.into_iter().min()
+    }
+
+    /// The map entry (style) `id` for `prefs`, following references to
+    /// it (at most 16).
+    pub fn bag(&self, id: u32, prefs: &Preferences) -> Option<Bag> {
+        let mut id = id;
+        for _ in 0..16 {
+            let entries = self.lookup(id)?;
+            let e = self.best(entries, prefs)?;
+            match &e.value {
+                EntryValue::Complex { parent, items } => {
+                    return Some(Bag {
+                        parent: *parent,
+                        items: items
+                            .iter()
+                            .map(|&(name, ty, data)| (name, Value::decode(ty, data, &self.strings)))
+                            .collect(),
+                    });
+                }
+                EntryValue::Simple(ty, data) => match Value::decode(*ty, *data, &self.strings) {
+                    Value::Reference(next) => id = next,
+                    _ => return None,
+                },
             }
         }
         None

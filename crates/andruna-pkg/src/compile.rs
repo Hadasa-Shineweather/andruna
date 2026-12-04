@@ -351,6 +351,7 @@ mod tests {
             label: None,
             icon: None,
             round_icon: None,
+            theme: None,
             has_code: true,
             extract_native_libs: true,
             activities: Vec::new(),

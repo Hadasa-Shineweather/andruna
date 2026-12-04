@@ -81,6 +81,50 @@ pub fn set_app_user_model_id(h: Hwnd, id: &str) -> io::Result<()> {
     }
 }
 
+/// A visible top-level window of class `Andruna.Window` (a task window
+/// or a starting window, of any process) whose AppUserModelID is `id`.
+pub fn find_window(id: &str) -> Option<isize> {
+    find_window_except(id, 0)
+}
+
+/// [`find_window`], skipping the window `except`.
+pub fn find_window_except(id: &str, except: isize) -> Option<isize> {
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, IsWindowVisible};
+    struct Search<'a> {
+        id: &'a str,
+        except: isize,
+        found: Option<isize>,
+    }
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> windows::core::BOOL {
+        // SAFETY: `l` is the `Search` passed below, alive for the call.
+        let search = unsafe { &mut *(l.0 as *mut Search<'_>) };
+        let mut class = [0u16; 32];
+        // SAFETY: the buffer's length is passed; IsWindowVisible takes any
+        // handle.
+        let (n, visible) = unsafe { (GetClassNameW(h, &mut class), IsWindowVisible(h)) };
+        let name = String::from_utf16_lossy(&class[..n.max(0) as usize]);
+        if name == "Andruna.Window"
+            && h.0 as isize != search.except
+            && visible.as_bool()
+            && app_user_model_id(h.0 as isize).as_deref() == Some(search.id)
+        {
+            search.found = Some(h.0 as isize);
+            return false.into();
+        }
+        true.into()
+    }
+    let mut search = Search {
+        id,
+        except,
+        found: None,
+    };
+    // SAFETY: the callback reads `search` only during the call.
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut search as *mut Search<'_> as isize));
+    }
+    search.found
+}
+
 /// The window's AppUserModelID, if one was set (any thread).
 pub fn app_user_model_id(h: isize) -> Option<String> {
     let store = property_store(h).ok()?;

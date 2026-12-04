@@ -34,6 +34,7 @@ fn task_window_notices_for_the_window_service() {
         title: "Andruna window service test".into(),
         icon: None,
         client_size: Some(Size::new(640, 480)),
+        ..Default::default()
     }) {
         Ok(t) => t,
         Err(e) => {
