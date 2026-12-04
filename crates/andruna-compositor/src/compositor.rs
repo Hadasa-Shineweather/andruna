@@ -53,13 +53,68 @@ pub struct WindowId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SurfaceId(pub u64);
 
-/// The splash shown until the app's first frame.
+/// The splash's colors in one of Windows' app modes, 0xRRGGBB.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SplashColors {
+    /// `windowSplashScreenBackground`, else `windowBackground`; white or
+    /// dark gray ([`SPLASH_LIGHT`], [`SPLASH_DARK`]) when absent.
+    pub background: Option<u32>,
+    /// `windowSplashScreenIconBackgroundColor`: a disc behind the icon.
+    pub icon_background: Option<u32>,
+}
+
+/// The splash shown until the app's first frame: what Android's starting
+/// window shows (ADR 0163). The launcher's starting window and the task
+/// window draw the same splash, so the one replaces the other unseen.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Splash {
     /// The app icon, premultiplied BGRA.
     pub icon: Option<Image>,
-    /// `windowSplashScreenBackground`, 0xRRGGBB; the backdrop when absent.
-    pub background: Option<u32>,
+    /// The colors in light mode.
+    pub light: SplashColors,
+    /// The colors in dark mode.
+    pub dark: SplashColors,
+}
+
+/// The splash background without a color from the app's theme, in light
+/// and in dark mode.
+pub const SPLASH_LIGHT: u32 = 0xFF_FFFF;
+pub const SPLASH_DARK: u32 = 0x20_2020;
+
+/// The size the splash icon is loaded at (it is drawn at 160 dp).
+pub const SPLASH_ICON_PX: u32 = 256;
+
+impl Splash {
+    /// The splash of an app: its icon (an `.ico` file) and colors.
+    pub fn load(icon: Option<&std::path::Path>, light: SplashColors, dark: SplashColors) -> Self {
+        Self {
+            icon: icon.and_then(|p| match shell::icon_image(p, SPLASH_ICON_PX) {
+                Ok(i) => Some(i),
+                Err(e) => {
+                    eprintln!("andruna-compositor: splash icon {}: {e}", p.display());
+                    None
+                }
+            }),
+            light,
+            dark,
+        }
+    }
+
+    /// The background and icon background in the app mode.
+    pub fn colors(&self, night: bool) -> (u32, Option<u32>) {
+        let c = if night { self.dark } else { self.light };
+        let default = if night { SPLASH_DARK } else { SPLASH_LIGHT };
+        (c.background.unwrap_or(default), c.icon_background)
+    }
+}
+
+/// A launcher's starting window that a task window replaces (ADR 0163).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartingWindow {
+    /// Its window handle.
+    pub hwnd: isize,
+    /// The process it must belong to (the launcher that asked).
+    pub pid: u32,
 }
 
 /// What a new task window shows.
@@ -87,6 +142,12 @@ pub struct WindowSpec {
     pub app_user_model_id: Option<String>,
     /// The app's `.ico` file: caption, Alt+Tab and taskbar icon.
     pub icon: Option<std::path::PathBuf>,
+    /// The launcher's starting window this window replaces (ADR 0163):
+    /// the window opens hidden at its place and shows over it with the
+    /// app's first frame (or after [`STARTING_REVEAL_MS`]); when the
+    /// starting window goes away first (the user closed it), the window
+    /// reports [`Event::CloseRequested`].
+    pub starting_window: Option<StartingWindow>,
     /// A bottom bar with a back button below the app's window (ADR 0145);
     /// the app's window is the client area above it.
     pub bottom_bar: bool,
@@ -154,6 +215,11 @@ pub enum Event {
         window: WindowId,
     },
     Destroyed {
+        window: WindowId,
+    },
+    /// A window that replaces a starting window was shown over it
+    /// ([`WindowSpec::starting_window`]); the starting window can go.
+    Shown {
         window: WindowId,
     },
     /// A reply from the app on the window's `InputChannel` (ADR 0053):
@@ -249,6 +315,8 @@ const WM_APP_CMD: u32 = 0x8000 + 1;
 const WM_APP_RELAYOUT: u32 = 0x8000 + 2;
 /// A window's app sent something on its channel.
 const WM_APP_CHANNEL: u32 = 0x8000 + 3;
+/// Shows a window that replaces a starting window.
+const WM_APP_REVEAL: u32 = 0x8000 + 4;
 /// Windows' accent color changed (`WM_DWMCOLORIZATIONCOLORCHANGED`).
 const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
 const SPLASH_TIMER: usize = 1;
@@ -257,6 +325,15 @@ const TOOLTIP_TIMER: usize = 3;
 /// Turns the location indicator off when its time is up.
 const LOCATION_TIMER: usize = 4;
 const SPLASH_FADE_MS: u32 = 200;
+/// Checks that the starting window a hidden task window replaces is
+/// still there.
+const STARTING_POLL_TIMER: usize = 5;
+const STARTING_POLL_MS: u32 = 100;
+/// Shows a task window that replaces a starting window although the app
+/// has not drawn yet.
+const STARTING_REVEAL_TIMER: usize = 6;
+/// How long a hidden task window waits for the app's first frame.
+pub const STARTING_REVEAL_MS: u32 = 20_000;
 
 /// The handle to the compositor thread.
 pub struct Compositor {
@@ -680,6 +757,8 @@ struct Win {
     /// Whether the app has child windows in this window (WebViews, ADR
     /// 0116), and the occluder rectangles last sent to it.
     adopted: bool,
+    /// The starting window this hidden window replaces, until it shows.
+    starting: Option<Hwnd>,
     occluders_sent: Vec<[i32; 4]>,
     /// The window's display event connections (ADR 0087).
     display_events: Vec<Arc<DisplayEventConnection>>,
@@ -1048,6 +1127,9 @@ fn command(c: Cmd) {
         }
         Cmd::FirstFrame(w) => {
             with_window(w, |s, win| {
+                if win.starting.is_some() {
+                    win::post(win.hwnd, WM_APP_REVEAL);
+                }
                 if win.tree.has_splash() {
                     let _ = s.gfx.fade_splash(&mut win.tree, SPLASH_FADE_MS);
                     let _ = s.gfx.commit();
@@ -1560,13 +1642,27 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
     // saved placement's, or the default one) at its DPI; the window is
     // re-laid out on its real monitor right after creation.
     let probe = win::create_window(&spec.title, Size::new(100, 100), 96)?;
+    // A starting window of the launcher that asked: this window takes its
+    // place. One that is already gone (the user closed it) still gives a
+    // hidden window, which reports the close at the first poll.
+    let starting = spec.starting_window.and_then(|sw| {
+        let h = Hwnd(sw.hwnd);
+        if !win::is_window(h) {
+            return Some((h, None));
+        }
+        win::is_window_of(h, sw.pid).then(|| (h, Some(win::window_rect(h))))
+    });
     let saved = spec.placement.filter(|_| spec.client_size.is_none());
-    let (dpi, monitor) = match saved {
-        Some(p) => {
+    let (dpi, monitor) = match (starting, saved) {
+        (Some((_, Some(r))), _) => {
+            let m = win::monitor_at(r.left + r.width() / 2, r.top + r.height() / 2);
+            (win::monitor_dpi(m.handle), m)
+        }
+        (_, Some(p)) => {
             let m = win::monitor_at(p.left + p.width_dip / 2, p.top + CAPTION_HEIGHT_DIP / 2);
             (win::monitor_dpi(m.handle), m)
         }
-        None => (win::dpi(probe), win::monitor_of(probe)),
+        _ => (win::dpi(probe), win::monitor_of(probe)),
     };
     // The bottom bar is outside the app's window (ADR 0145): a preset's
     // content keeps its size and the window grows by the bar.
@@ -1590,8 +1686,13 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
     );
     let min = min_client_size(&spec, dpi);
     MIN_SIZE.with(|m| m.borrow_mut().insert(hwnd.0, min));
-    match saved {
-        Some(p) => {
+    match (starting, saved) {
+        (Some((_, Some(r))), _) => {
+            // The same rectangle; twice, as for a saved placement.
+            win::set_window_rect(hwnd, r);
+            win::set_window_rect(hwnd, r);
+        }
+        (_, Some(p)) => {
             let frame = Size::new(2 * win::frame_x(dpi), win::frame_y(dpi));
             let outer = config::restore_placement(&p, dpi, monitor.work, frame, min);
             // The first move may cross to a monitor of another scale, and
@@ -1600,12 +1701,13 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
             win::set_window_rect(hwnd, outer);
             win::set_window_rect(hwnd, outer);
         }
-        None => {
+        _ => {
             win::set_client_size(hwnd, client);
             win::center_on_monitor(hwnd);
         }
     }
-    let sizing = if spec.client_size.is_some() || saved.is_some() {
+    let starting = starting.map(|(h, _)| h);
+    let sizing = if spec.client_size.is_some() || saved.is_some() || starting.is_some() {
         Sizing::Kept
     } else {
         Sizing::Preset
@@ -1683,6 +1785,7 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
                 app_process: None,
                 display_events: Vec::new(),
                 adopted: false,
+                starting,
                 occluders_sent: Vec::new(),
                 caption: None,
                 _icons: icons,
@@ -1703,21 +1806,74 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
         if let Some(w) = s.wins.get_mut(&hwnd.0)
             && let (Some(splash), Some(l)) = (w.spec.splash.clone(), w.layout)
         {
-            let px = config::dp_to_px(160, config::density_dpi(w.dpi));
-            let _ = s.gfx.show_splash(
-                &mut w.tree,
-                l.content,
-                splash.background.map(Rgb),
-                splash.icon.as_ref(),
-                px,
-            );
+            let _ = show_splash(&s.gfx, s.traits.night, w, &splash, l.content);
             let _ = s.gfx.commit();
         }
         update_keyboard_layout(s);
     });
+    if starting.is_some() {
+        // Shown over the starting window later (`reveal`).
+        win::set_timer(hwnd, STARTING_POLL_TIMER, STARTING_POLL_MS);
+        win::set_timer(hwnd, STARTING_REVEAL_TIMER, STARTING_REVEAL_MS);
+        return Ok(id);
+    }
     win::show(hwnd, !spec.no_activate);
     relayout(hwnd);
     Ok(id)
+}
+
+/// Draws the splash of `w` over `area` in the current app mode.
+fn show_splash(gfx: &Gfx, night: bool, w: &mut Win, splash: &Splash, area: Rect) -> io::Result<()> {
+    let px = config::dp_to_px(160, config::density_dpi(w.dpi));
+    let (background, icon_background) = splash.colors(night);
+    gfx.show_splash(
+        &mut w.tree,
+        area,
+        Rgb(background),
+        icon_background.map(Rgb),
+        splash.icon.as_ref(),
+        px,
+    )
+}
+
+/// Shows a hidden window that replaces a starting window: at the
+/// starting window's current place (the user may have moved it), above
+/// it, active if it was; then waits for DWM to compose it and reports
+/// [`Event::Shown`].
+fn reveal(h: Hwnd) {
+    let Some(start) =
+        with_state(|s| s.wins.get_mut(&h.0).and_then(|w| w.starting.take())).flatten()
+    else {
+        return;
+    };
+    win::kill_timer(h, STARTING_POLL_TIMER);
+    win::kill_timer(h, STARTING_REVEAL_TIMER);
+    if win::is_window(start) {
+        let r = win::window_rect(start);
+        if !win::is_minimized(start) && r != win::window_rect(h) {
+            programmatic(|| win::set_window_rect(h, r));
+        }
+        if win::is_minimized(start) {
+            win::show_minimized(h);
+        } else if win::is_foreground(start) {
+            win::show(h, true);
+        } else {
+            win::show_above(h, start);
+        }
+    } else {
+        win::show(h, true);
+    }
+    relayout(h);
+    with_state(|s| {
+        let _ = s.gfx.commit();
+    });
+    // The starting window goes once DWM shows this one.
+    crate::sys::gfx::dwm_flush();
+    with_state(|s| {
+        if let Some(w) = s.wins.get(&h.0) {
+            emit(s, Event::Shown { window: w.id });
+        }
+    });
 }
 
 fn update_keyboard_layout(s: &mut State) {
@@ -1896,14 +2052,7 @@ fn relayout(h: Hwnd) {
             && let (Some(sp), Some(old)) = (w.spec.splash.clone(), w.layout)
             && old.content != layout.content
         {
-            let px = config::dp_to_px(160, config::density_dpi(dpi));
-            let _ = s.gfx.show_splash(
-                &mut w.tree,
-                layout.content,
-                sp.background.map(Rgb),
-                sp.icon.as_ref(),
-                px,
-            );
+            let _ = show_splash(&s.gfx, s.traits.night, w, &sp, layout.content);
         }
         let _ = s.gfx.commit();
         let first = w.layout.is_none();
@@ -2213,6 +2362,10 @@ fn presented(
     let first = !w.presented.contains(&sid);
     if first {
         w.presented.push(sid);
+        if w.starting.is_some() {
+            // Shown over the starting window, outside this borrow.
+            win::post(w.hwnd, WM_APP_REVEAL);
+        }
         if w.tree.has_splash() {
             let _ = s.gfx.fade_splash(&mut w.tree, SPLASH_FADE_MS);
             win::set_timer(w.hwnd, SPLASH_TIMER, SPLASH_FADE_MS + 50);
@@ -2743,6 +2896,35 @@ fn handle_message(m: Msg) -> Option<isize> {
                 relayout(h);
             }
             None
+        }
+        WM_APP_REVEAL => {
+            reveal(m.hwnd);
+            Some(0)
+        }
+        wm::WM_TIMER if m.wparam == STARTING_REVEAL_TIMER => {
+            reveal(m.hwnd);
+            Some(0)
+        }
+        wm::WM_TIMER if m.wparam == STARTING_POLL_TIMER => {
+            // The user closed the starting window before the app drew:
+            // the launch is cancelled, as closing this window would.
+            let gone = with_state(|s| {
+                let w = s.wins.get_mut(&m.hwnd.0)?;
+                let start = w.starting?;
+                if win::is_window(start) {
+                    return None;
+                }
+                w.starting = None;
+                let window = w.id;
+                emit(s, Event::CloseRequested { window });
+                Some(())
+            })
+            .flatten();
+            if gone.is_some() {
+                win::kill_timer(m.hwnd, STARTING_POLL_TIMER);
+                win::kill_timer(m.hwnd, STARTING_REVEAL_TIMER);
+            }
+            Some(0)
         }
         wm::WM_TIMER if m.wparam == SPLASH_TIMER => {
             win::kill_timer(m.hwnd, SPLASH_TIMER);

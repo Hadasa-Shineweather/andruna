@@ -242,7 +242,7 @@ fn main() {
             caption_color: args.caption,
             splash: args.splash.then(|| Splash {
                 icon: Some(icon(args.color)),
-                background: None,
+                ..Default::default()
             }),
             client_size: args.size,
             no_activate: false,
@@ -465,6 +465,7 @@ fn main() {
                 println!("event=close_requested");
                 c.close(window).unwrap();
             }
+            Event::Shown { .. } => {}
             Event::Destroyed { .. } => {
                 println!("event=destroyed");
                 if let Some((mut child, _)) = app.take() {

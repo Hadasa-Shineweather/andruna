@@ -26,6 +26,7 @@ pub mod attr {
     pub const EXTRACT_NATIVE_LIBS: u32 = 0x0101_04ea;
     pub const ROUND_ICON: u32 = 0x0101_052c;
     pub const VERSION_CODE_MAJOR: u32 = 0x0101_0576;
+    pub const THEME: u32 = 0x0101_0000;
 }
 
 pub const ACTION_MAIN: &str = "android.intent.action.MAIN";
@@ -67,6 +68,9 @@ pub struct Activity {
     pub exported: Option<bool>,
     pub label: Option<ResString>,
     pub icon: Option<u32>,
+    /// `android:theme` (a style resource).
+    #[serde(default)]
+    pub theme: Option<u32>,
     pub filters: Vec<IntentFilter>,
 }
 
@@ -98,6 +102,9 @@ pub struct Manifest {
     pub label: Option<ResString>,
     pub icon: Option<u32>,
     pub round_icon: Option<u32>,
+    /// The application's `android:theme` (a style resource).
+    #[serde(default)]
+    pub theme: Option<u32>,
     pub has_code: bool,
     /// `android:extractNativeLibs` (default true).
     pub extract_native_libs: bool,
@@ -246,6 +253,7 @@ pub fn from_element(root: &Element) -> Result<Manifest> {
         label: None,
         icon: None,
         round_icon: None,
+        theme: None,
         has_code: true,
         extract_native_libs: true,
         activities: Vec::new(),
@@ -274,6 +282,7 @@ pub fn from_element(root: &Element) -> Result<Manifest> {
                 m.label = res_string(c, attr::LABEL, "label");
                 m.icon = ref_attr(c, attr::ICON, "icon");
                 m.round_icon = ref_attr(c, attr::ROUND_ICON, "roundIcon");
+                m.theme = ref_attr(c, attr::THEME, "theme");
                 m.has_code = bool_attr(c, attr::HAS_CODE, "hasCode").unwrap_or(true);
                 m.extract_native_libs =
                     bool_attr(c, attr::EXTRACT_NATIVE_LIBS, "extractNativeLibs").unwrap_or(true);
@@ -307,6 +316,7 @@ pub fn from_element(root: &Element) -> Result<Manifest> {
                         exported: bool_attr(a, attr::EXPORTED, "exported"),
                         label: res_string(a, attr::LABEL, "label"),
                         icon: ref_attr(a, attr::ICON, "icon"),
+                        theme: ref_attr(a, attr::THEME, "theme"),
                         filters: a.children_named("intent-filter").map(filter).collect(),
                     });
                 }

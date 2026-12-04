@@ -379,13 +379,15 @@ impl Gfx {
         Ok(f)
     }
 
-    /// Shows the splash: the app's icon centered on its background color
-    /// (or the backdrop), covering the content area.
+    /// Shows the splash: the app's icon centered on its background color,
+    /// on a disc of `icon_background` when given (the icon then fills two
+    /// thirds of it, as on Android), covering the content area.
     pub fn show_splash(
         &self,
         tree: &mut WindowTree,
         area: Rect,
-        background: Option<Rgb>,
+        background: Rgb,
+        icon_background: Option<Rgb>,
         icon: Option<&Image>,
         icon_px: i32,
     ) -> io::Result<()> {
@@ -427,9 +429,26 @@ impl Gfx {
                 .map(Some)
             };
             self.draw(&surface, |dc| {
-                dc.Clear(Some(
-                    &background.map_or(D2D1_COLOR_F::default(), |b| b.f(1.0)),
-                ));
+                dc.Clear(Some(&background.f(1.0)));
+                let disc = Rect::new(0, 0, area.width(), area.height())
+                    .center(Size::new(icon_px, icon_px));
+                let mut icon_px = icon_px;
+                if let Some(c) = icon_background {
+                    let brush = dc.CreateSolidColorBrush(&c.f(1.0), None)?;
+                    let radius = icon_px as f32 / 2.0;
+                    dc.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: windows_numerics::Vector2 {
+                                X: disc.left as f32 + radius,
+                                Y: disc.top as f32 + radius,
+                            },
+                            radiusX: radius,
+                            radiusY: radius,
+                        },
+                        &brush,
+                    );
+                    icon_px = icon_px * 2 / 3;
+                }
                 if let Some(b) = bitmap(dc)? {
                     let r = Rect::new(0, 0, area.width(), area.height())
                         .center(Size::new(icon_px, icon_px));

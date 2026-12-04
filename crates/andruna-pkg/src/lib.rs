@@ -18,6 +18,8 @@
 //! - [`proto`]: a minimal protocol buffers reader (`toc.pb`).
 //! - [`sig`]: APK signature verification (schemes v1, v2, v3, v3.1).
 //! - [`icon`]: the launcher icon rendered to `.ico` and `.png`.
+//! - [`theme`]: the starting window's colors from the app's theme
+//!   (`starting-window.txt`, ADR 0163).
 //! - [`tree`]: file moves between directories (the install swap).
 //! - `sys`: Windows API wrappers; all `unsafe` code of the crate.
 
@@ -37,6 +39,7 @@ pub mod proto;
 pub mod sig;
 pub mod store;
 pub mod sys;
+pub mod theme;
 pub mod tree;
 pub mod zip;
 

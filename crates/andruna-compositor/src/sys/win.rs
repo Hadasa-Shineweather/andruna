@@ -454,6 +454,55 @@ pub fn show(h: Hwnd, activate: bool) {
     }
 }
 
+/// Whether `h` is a window (of any process).
+pub fn is_window(h: Hwnd) -> bool {
+    // SAFETY: no pointers; any value is accepted.
+    unsafe { IsWindow(Some(h.raw())).as_bool() }
+}
+
+/// Whether the window `h` belongs to the process `pid`.
+pub fn is_window_of(h: Hwnd, pid: u32) -> bool {
+    let mut owner = 0u32;
+    // SAFETY: valid out pointer.
+    let thread = unsafe { GetWindowThreadProcessId(h.raw(), Some(&mut owner)) };
+    thread != 0 && owner == pid
+}
+
+/// Whether `h` is the foreground window.
+pub fn is_foreground(h: Hwnd) -> bool {
+    // SAFETY: no pointers.
+    unsafe { GetForegroundWindow() == h.raw() }
+}
+
+/// Shows the window without activating it, directly above `other` in
+/// the z order.
+pub fn show_above(h: Hwnd, other: Hwnd) {
+    // SAFETY: no pointers.
+    unsafe {
+        let above = GetWindow(other.raw(), GW_HWNDPREV)
+            .ok()
+            .filter(|a| !a.is_invalid() && *a != h.raw())
+            .unwrap_or(HWND_TOP);
+        let _ = SetWindowPos(
+            h.raw(),
+            Some(above),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}
+
+/// Shows the window minimized, without activating it.
+pub fn show_minimized(h: Hwnd) {
+    // SAFETY: no pointers.
+    unsafe {
+        let _ = ShowWindow(h.raw(), SW_SHOWMINNOACTIVE);
+    }
+}
+
 pub fn set_title(h: Hwnd, title: &str) {
     let t = wide(title);
     // SAFETY: the string lives across the call.

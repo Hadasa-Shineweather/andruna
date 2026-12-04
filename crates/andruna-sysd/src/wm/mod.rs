@@ -53,11 +53,12 @@ use std::time::{Duration, Instant};
 
 use andruna_compositor::channel::{DEFAULT_CAPACITY, InputChannel, InputPublisher};
 use andruna_compositor::chrome::{ChromeText, LocationUse};
-use andruna_compositor::compositor::{Compositor, Event, Splash, SurfaceId, WindowId, WindowSpec};
+use andruna_compositor::compositor::{
+    Compositor, Event, Splash, SplashColors, StartingWindow, SurfaceId, WindowId, WindowSpec,
+};
 use andruna_compositor::config::WindowLayout;
 use andruna_compositor::geom::Rect;
 use andruna_compositor::sys::gfx::Image;
-use andruna_compositor::sys::shell;
 use andruna_compositor::sys::toast::{
     ToastPresenter, monitor_anchor_of, primary_anchor, window_anchor,
 };
@@ -69,9 +70,6 @@ pub mod settings;
 
 pub use settings::{WindowOpening, WindowSettings, WindowSizeChoices};
 
-/// Splash icon size in pixels (the compositor scales it to 160 dp).
-const SPLASH_ICON_PX: u32 = 256;
-
 /// What a task window shows.
 #[derive(Clone, Debug, Default)]
 pub struct TaskSpec {
@@ -82,6 +80,12 @@ pub struct TaskSpec {
     pub title: String,
     /// The app's `.ico` file.
     pub icon: Option<PathBuf>,
+    /// The splash's icon (the app's icon, or its theme's
+    /// `windowSplashScreenAnimatedIcon`) and colors in light and dark
+    /// mode, from the package's `starting-window.txt` (ADR 0163).
+    pub splash_icon: Option<PathBuf>,
+    pub splash_light: SplashColors,
+    pub splash_dark: SplashColors,
     /// Client size in pixels instead of the default (tests).
     pub client_size: Option<andruna_compositor::geom::Size>,
 }
@@ -182,6 +186,9 @@ struct Task {
     first_frame: Option<Instant>,
     /// Surfaces of the app's other windows (dialogs, popups; ADR 0108).
     children: Vec<SurfaceId>,
+    /// Shown: false while the window waits hidden to replace a
+    /// launcher's starting window (ADR 0163).
+    shown: bool,
 }
 
 #[derive(Default)]
@@ -210,6 +217,9 @@ pub struct WindowManager {
     /// remembered).
     window_settings: Mutex<Option<WindowSettings>>,
     on_location_choice: Mutex<Option<Arc<LocationChoiceHandler>>>,
+    /// Starting windows offered by launchers for the next task window of
+    /// a package (ADR 0163).
+    starting: Mutex<HashMap<String, StartingWindow>>,
 }
 
 fn content_rect(l: &WindowLayout) -> Rect {
@@ -232,6 +242,7 @@ impl WindowManager {
             toast_monitors: Mutex::new(HashMap::new()),
             window_settings: Mutex::new(None),
             on_location_choice: Mutex::new(None),
+            starting: Mutex::new(HashMap::new()),
         })
     }
 
@@ -401,15 +412,55 @@ impl WindowManager {
             .clone()
     }
 
+    /// A launcher's starting window for the next task window of
+    /// `package` (`None` withdraws an offer the window did not take): that
+    /// window replaces it (ADR 0163).
+    pub fn offer_starting_window(&self, package: &str, w: Option<StartingWindow>) {
+        let mut g = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+        match w {
+            Some(w) => g.insert(package.to_string(), w),
+            None => g.remove(package),
+        };
+    }
+
+    /// Waits up to `timeout` until `package`'s task window shows: at once
+    /// for a window without a starting window, at the app's first frame
+    /// for one that replaces a starting window.
+    pub fn wait_shown(&self, package: &str, timeout: Duration) -> andruna_ipc::TaskWindowState {
+        use andruna_ipc::TaskWindowState;
+        let end = Instant::now() + timeout;
+        let mut g = self.state();
+        loop {
+            match g.tasks.values().find(|t| t.package == package) {
+                None => return TaskWindowState::Gone,
+                Some(t) if t.shown => return TaskWindowState::Shown,
+                Some(_) => {}
+            }
+            let Some(left) = end.checked_duration_since(Instant::now()) else {
+                return TaskWindowState::Pending;
+            };
+            g = self
+                .changed
+                .wait_timeout(g, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
     /// Opens a task window with its splash and window channel.
     pub fn open_task(self: &Arc<Self>, spec: &TaskSpec) -> io::Result<OpenedTask> {
         let c = self.compositor()?;
         let t = Instant::now();
-        let splash_icon: Option<Image> = spec.icon.as_deref().and_then(|p| {
-            shell::icon_image(p, SPLASH_ICON_PX)
-                .inspect_err(|e| warn!("splash_icon_failed", icon = p.display(), error = e))
-                .ok()
-        });
+        let splash = Splash::load(
+            spec.splash_icon.as_deref().or(spec.icon.as_deref()),
+            spec.splash_light,
+            spec.splash_dark,
+        );
+        let starting = self
+            .starting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&spec.package);
         let opening = self
             .window_settings()
             .map(|s| s.opening(&spec.package))
@@ -436,10 +487,8 @@ impl WindowManager {
                 location_tip: text("chrome_location_tip"),
                 rtl: lang.is_rtl(),
             },
-            splash: Some(Splash {
-                icon: splash_icon,
-                background: None,
-            }),
+            splash: Some(splash),
+            starting_window: starting,
             client_size: spec.client_size,
             size_preset: opening.preset,
             placement: opening.placement,
@@ -466,6 +515,7 @@ impl WindowManager {
                 opened: t,
                 first_frame: None,
                 children: Vec::new(),
+                shown: starting.is_none(),
             },
         );
         info!(
@@ -473,7 +523,9 @@ impl WindowManager {
             package = spec.package,
             activity = spec.activity.as_deref().unwrap_or("-"),
             window = window.0,
-            size = if opening.placement.is_some() && spec.client_size.is_none() {
+            size = if starting.is_some() {
+                "starting_window"
+            } else if opening.placement.is_some() && spec.client_size.is_none() {
                 "saved"
             } else {
                 opening.preset.name()
@@ -1035,6 +1087,19 @@ impl WindowManager {
                         Err(e) => warn!("keyboard_layout_failed", error = e),
                     }
                 }
+            }
+            Event::Shown { window } => {
+                let mut g = self.state();
+                if let Some(t) = g.tasks.get_mut(&window) {
+                    t.shown = true;
+                    info!(
+                        "task_window_shown",
+                        package = t.package,
+                        window = window.0,
+                        ms = format!("{:.1}", t.opened.elapsed().as_secs_f64() * 1000.0)
+                    );
+                }
+                self.changed.notify_all();
             }
             Event::Destroyed { window } => {
                 let gone = self.state().tasks.remove(&window);

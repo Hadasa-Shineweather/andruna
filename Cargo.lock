@@ -95,6 +95,7 @@ dependencies = [
 name = "andruna-launch"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "andruna-compositor",
  "andruna-ipc",
  "andruna-pkg",
  "andruna-sysd",

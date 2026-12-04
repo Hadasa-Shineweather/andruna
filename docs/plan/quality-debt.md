@@ -659,6 +659,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Product
 
+- **Starting window** (ADR 0163) - the launcher reads ADR 0109's window
+  settings by compiling sysd's `wm/settings.rs` as its own module
+  (`#[path]` in `crates/andruna-launch/src/starting.rs`). Proper: move
+  the settings files' reader to a small shared crate (or to
+  `andruna-compositor::config`). The splash icon is the first frame of an
+  animated vector; `windowSplashScreenBrandingImage` and the icon's
+  adaptive mask are not drawn. Proper: render them at install with the
+  icon renderer (`crates/andruna-pkg/src/theme.rs`).
 - **WebView2 crash reporter off** - the host starts WebView2 with
   `--disable-breakpad`. In a package's AppContainer on a PC whose
   antivirus holds file opens and process starts for a scan, the crash

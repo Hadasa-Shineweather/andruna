@@ -1,9 +1,11 @@
 //! `andruna-launch.exe <package>[/<activity>]`: what Start menu shortcuts
 //! and notification clicks run.
 //!
-//! Asks andruna-sysd to start the package (or one of its activities),
-//! starting sysd first when it is not running, makes sure the manager's
-//! notification bridge runs, then exits
+//! Shows the app's starting window at once (ADR 0163, [`starting`]), asks
+//! andruna-sysd to start the package (or one of its activities), starting
+//! sysd first when it is not running, waits until the app's task window
+//! replaces the starting window, makes sure the manager's notification
+//! bridge runs, then exits
 //! ([architecture](../../docs/spec/02-architecture.md#startup-of-an-app)).
 //! A windows-subsystem program, so no console window appears. Errors are
 //! shown in a task dialog in the user's language and reported by the exit
@@ -16,13 +18,18 @@
 #![windows_subsystem = "windows"]
 
 mod l10n;
+mod starting;
 mod sys;
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use andruna_ipc::{Client, DEFAULT_INSTANCE, Endpoint, ErrorCode, Request, Response};
+use andruna_ipc::{
+    Client, DEFAULT_INSTANCE, Endpoint, ErrorCode, Request, Response, TaskWindowState,
+};
 
 use l10n::Lang;
 
@@ -48,6 +55,9 @@ struct Args {
     /// `--keep-data` with `--quiet --uninstall`.
     keep_data: bool,
     quiet: bool,
+    /// `--no-starting-window`: start the app without the starting window
+    /// (sysd's task window shows its splash itself).
+    no_starting_window: bool,
 }
 
 /// A failure, as a resource key with its arguments and an English detail
@@ -79,10 +89,12 @@ fn parse_args() -> Result<Args, Failure> {
     let mut uninstall = false;
     let mut keep_data = false;
     let mut quiet = false;
+    let mut no_starting_window = false;
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--quiet" => quiet = true,
+            "--no-starting-window" => no_starting_window = true,
             "--uninstall" => uninstall = true,
             "--keep-data" => keep_data = true,
             "--instance" => instance = it.next().ok_or_else(|| Failure::new("usage", 1))?,
@@ -109,6 +121,7 @@ fn parse_args() -> Result<Args, Failure> {
         uninstall,
         keep_data,
         quiet,
+        no_starting_window,
     })
 }
 
@@ -226,26 +239,57 @@ fn connect(args: &Args, endpoint: &Endpoint) -> Result<Client, Failure> {
     Client::connect(endpoint, left.max(Duration::from_millis(500))).map_err(map)
 }
 
-fn start_package(args: &Args) -> Result<(), Failure> {
+/// The starting window a launch hands to sysd, and whether the user
+/// closed it (which cancels the launch).
+struct Handoff {
+    hwnd: isize,
+    cancelled: Arc<AtomicBool>,
+}
+
+/// How long one wait for the task window lasts (the launcher waits again
+/// while it is pending).
+const TASK_WINDOW_WAIT_MS: u32 = 10_000;
+
+fn start_package(args: &Args, handoff: Option<&Handoff>) -> Result<(), Failure> {
     let endpoint =
         Endpoint::for_current_user(&args.instance).map_err(|_| Failure::new("usage", 1))?;
+    let cancelled = || handoff.is_some_and(|h| h.cancelled.load(Ordering::SeqCst));
     // One retry covers a sysd that was exiting on idle while we connected.
     let mut attempt = 0;
-    let resp = loop {
+    let mut with_window = handoff.is_some();
+    let (resp, mut client) = loop {
         attempt += 1;
         let mut client = connect(args, &endpoint)?;
+        if cancelled() {
+            // The user closed the starting window while sysd started.
+            return Ok(());
+        }
         sys::allow_foreground(client.server_pid());
-        let request = match &args.activity {
-            Some(activity) => Request::StartActivity {
+        let request = match (&args.activity, handoff.filter(|_| with_window)) {
+            (activity, Some(h)) => Request::StartWithWindow {
+                package: args.package.clone(),
+                activity: activity.clone().unwrap_or_default(),
+                starting_window: h.hwnd as u64,
+            },
+            (Some(activity), None) => Request::StartActivity {
                 package: args.package.clone(),
                 activity: activity.clone(),
             },
-            None => Request::StartPackage {
+            (None, None) => Request::StartPackage {
                 package: args.package.clone(),
             },
         };
         match client.request(&request) {
-            Ok(r) => break r,
+            // A sysd older than the starting window (ADR 0163): its own
+            // task window shows the splash.
+            Ok(Response::Error {
+                code: ErrorCode::UnknownRequest,
+                ..
+            }) if with_window => {
+                with_window = false;
+                attempt = 0;
+            }
+            Ok(r) => break (r, client),
             Err(andruna_ipc::Error::Closed | andruna_ipc::Error::Io(_)) if attempt < 2 => {
                 std::thread::sleep(Duration::from_millis(100));
             }
@@ -257,8 +301,13 @@ fn start_package(args: &Args) -> Result<(), Failure> {
         }
     };
     match resp {
-        Response::Started { .. } => {
+        Response::Started {
+            already_running, ..
+        } => {
             ensure_manager(args, &endpoint);
+            if with_window && !already_running {
+                wait_task_window(args, &mut client);
+            }
             Ok(())
         }
         Response::Error { code, message } => {
@@ -282,6 +331,83 @@ fn start_package(args: &Args) -> Result<(), Failure> {
             .arg("package", args.package.clone())
             .arg("detail", format!("unexpected answer {other:?}"))),
     }
+}
+
+/// Waits until the task window replaced the starting window, or there is
+/// none (the app ended, the user cancelled, the package opens no window).
+fn wait_task_window(args: &Args, client: &mut Client) {
+    loop {
+        let r = client.request(&Request::WaitTaskWindow {
+            package: args.package.clone(),
+            timeout_ms: TASK_WINDOW_WAIT_MS,
+        });
+        match r {
+            Ok(Response::TaskWindow {
+                state: TaskWindowState::Pending,
+            }) => {}
+            _ => return,
+        }
+    }
+}
+
+/// Starts the package behind its starting window: the window shows now,
+/// the start runs on another thread, and the window closes when sysd's
+/// task window has replaced it, when the start failed (the error is then
+/// reported as without it), or when the user closed it (which cancels
+/// the launch: sysd closes the app's hidden window and stops the app).
+fn start_behind(args: Args, shown: starting::Shown) -> Result<(), Failure> {
+    enum Msg {
+        Event(andruna_compositor::compositor::Event),
+        Done(Result<(), Failure>),
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let events = shown.events;
+    let etx = tx.clone();
+    std::thread::spawn(move || {
+        for e in events {
+            if etx.send(Msg::Event(e)).is_err() {
+                break;
+            }
+        }
+    });
+    let handoff = Handoff {
+        hwnd: shown.hwnd,
+        cancelled: Arc::new(AtomicBool::new(false)),
+    };
+    let cancelled = handoff.cancelled.clone();
+    let package = args.package.clone();
+    let worker = std::thread::spawn(move || {
+        let r = start_package(&args, Some(&handoff));
+        let _ = tx.send(Msg::Done(r));
+    });
+    let result = loop {
+        match rx.recv() {
+            Ok(Msg::Event(andruna_compositor::compositor::Event::CloseRequested { window }))
+                if window == shown.window =>
+            {
+                cancelled.store(true, Ordering::SeqCst);
+                let _ = shown.compositor.close(window);
+            }
+            Ok(Msg::Event(_)) => {}
+            Ok(Msg::Done(r)) => break r,
+            Err(_) => break Ok(()),
+        }
+    };
+    let _ = worker.join();
+    // sysd's window is on screen (DWM composed it); hand the foreground
+    // to it while this process still may.
+    use andruna_compositor::sys::{shell, win};
+    let own = win::Hwnd(shown.hwnd);
+    if result.is_ok()
+        && !cancelled.load(Ordering::SeqCst)
+        && win::is_foreground(own)
+        && let Some(task) =
+            shell::find_window_except(&andruna_pkg::desktop::app_user_model_id(&package), own.0)
+    {
+        shell::focus(win::Hwnd(task));
+    }
+    let _ = shown.compositor.close(shown.window);
+    result
 }
 
 fn report(f: &Failure, quiet: bool) {
@@ -383,9 +509,27 @@ fn main() {
                 .arg("activity", a.clone()));
         }
         if args.uninstall {
-            uninstall_package(&args)
-        } else {
-            start_package(&args)
+            return uninstall_package(&args);
+        }
+        // With sysd running, its task window (with the same splash) is on
+        // screen sooner than the launcher's own compositor could start
+        // (measured: about 70 ms against 150-220 ms).
+        let sysd_running = Endpoint::for_current_user(&args.instance)
+            .is_ok_and(|e| Client::connect(&e, Duration::ZERO).is_ok());
+        let shown = (!args.no_starting_window && !sysd_running)
+            .then(|| starting::data_root(args.root.as_deref()))
+            .flatten()
+            .and_then(|root| {
+                starting::show(
+                    &root,
+                    &args.package,
+                    &sys::preferred_ui_languages(),
+                    Lang::current(),
+                )
+            });
+        match shown {
+            Some(s) => start_behind(args, s),
+            None => start_package(&args, None),
         }
     });
     if let Err(f) = result {

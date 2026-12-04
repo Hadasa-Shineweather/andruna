@@ -27,7 +27,13 @@ fn sysd_exe() -> PathBuf {
     p
 }
 
+/// The other tests start sysd processes in parallel; the starting
+/// window's timing test runs alone (it takes this for writing).
+static TIMING: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 struct Env {
+    /// Shared with other tests, exclusive for a timing test.
+    _timing: Timing,
     instance: String,
     root: PathBuf,
     /// The app host and ART root sysd uses (development overrides).
@@ -70,12 +76,24 @@ fn guest(root: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
 
 impl Env {
     fn new(test: &str) -> Self {
+        let read = TIMING.read().unwrap_or_else(|e| e.into_inner());
+        Self::with(test, Timing::Shared(read))
+    }
+
+    /// An environment for a test that measures time: no other test runs.
+    fn alone(test: &str) -> Self {
+        let write = TIMING.write().unwrap_or_else(|e| e.into_inner());
+        Self::with(test, Timing::Alone(write))
+    }
+
+    fn with(test: &str, timing: Timing) -> Self {
         sysd_exe();
         let instance = format!("l{}-{test}", std::process::id());
         let root = std::env::temp_dir().join(format!("andruna-launch-{instance}"));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         Self {
+            _timing: timing,
             instance,
             root,
             apps: None,
@@ -168,6 +186,13 @@ impl Drop for Env {
         }
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+/// A guard held for a test's whole run (only kept, never read).
+#[allow(dead_code)]
+enum Timing {
+    Shared(std::sync::RwLockReadGuard<'static, ()>),
+    Alone(std::sync::RwLockWriteGuard<'static, ()>),
 }
 
 fn stderr(o: &Output) -> String {
@@ -376,4 +401,74 @@ fn starts_one_activity() {
     // has no activities; the framework entry receives it).
     let log = fs::read_to_string(env.root.join("logs").join("sysd.log")).unwrap_or_default();
     assert!(log.contains("activity=.SettingsActivity"), "{log}");
+}
+
+/// The starting window (ADR 0163) shows within 300 ms of the launcher's
+/// start, before sysd answers, with the package's AppUserModelID and the
+/// background its install cached; a start that fails closes it (and
+/// reports the failure).
+#[test]
+fn shows_the_starting_window_at_once() {
+    use andruna_compositor::sys::shell;
+    let env = Env::alone("starting");
+    let package = "com.example.starting";
+    // An install's cache without a package record: the start fails
+    // after the window showed.
+    let dir = env.root.join("app").join(package);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join(andruna_pkg::theme::FILE_NAME),
+        "background=C62828\nbackground.night=C62828\nlabel=Starting\n",
+    )
+    .unwrap();
+    let id = andruna_pkg::desktop::app_user_model_id(package);
+    assert!(shell::find_window(&id).is_none());
+    // Up to three launches, each checked in full: the first after the
+    // other tests may pay for their sysd processes still exiting and for
+    // cold file caches; the bound must hold for one of them.
+    let mut times = Vec::new();
+    for _ in 0..3 {
+        let shown = launch_with_starting_window(&env, package, &id);
+        times.push(shown.as_millis());
+        if shown < Duration::from_millis(300) {
+            return;
+        }
+    }
+    panic!("the starting window took {times:?} ms");
+}
+
+/// Launches `package`, whose start fails, and checks its starting
+/// window; returns how long the window took to show.
+fn launch_with_starting_window(env: &Env, package: &str, id: &str) -> Duration {
+    use andruna_compositor::sys::{capture, shell, win};
+    let t = Instant::now();
+    let child = env.command(package).spawn().unwrap();
+    let h = loop {
+        if let Some(h) = shell::find_window(id) {
+            break win::Hwnd(h);
+        }
+        assert!(t.elapsed() < Duration::from_secs(5), "no starting window");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let shown = t.elapsed();
+    eprintln!("starting window after {} ms", shown.as_millis());
+    // Its content is the cached background.
+    let mut center = [0u8; 3];
+    let end = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < end && shell::find_window(id).is_some() {
+        let r = win::window_rect(h);
+        if let Ok(img) = capture::window(h, r.width(), r.height()) {
+            let i = ((img.height / 2 * img.width + img.width / 2) * 4) as usize;
+            center = [img.bgra[i + 2], img.bgra[i + 1], img.bgra[i]];
+            if center == [0xC6, 0x28, 0x28] {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(center, [0xC6, 0x28, 0x28]);
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    assert!(shell::find_window(id).is_none());
+    shown
 }

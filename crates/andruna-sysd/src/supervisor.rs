@@ -1537,6 +1537,18 @@ impl Supervisor {
         let presentation = self.store.presentation(pkg);
         let task = if presentation.window {
             self.wire_close();
+            // The starting window's look, resolved at install (ADR 0163).
+            let dir = self.layout.app_dir().join(package);
+            let look = std::fs::read_to_string(dir.join(andruna_pkg::theme::FILE_NAME))
+                .map(|t| andruna_pkg::theme::StartingWindow::parse(&t))
+                .unwrap_or_default();
+            let colors = |c: andruna_pkg::theme::SplashColors| {
+                andruna_compositor::compositor::SplashColors {
+                    background: c.background,
+                    icon_background: c.icon_background,
+                }
+            };
+            let splash_icon = dir.join(andruna_pkg::theme::ICON_FILE_NAME);
             let spec = TaskSpec {
                 package: package.to_string(),
                 activity: activity.map(str::to_string),
@@ -1545,6 +1557,9 @@ impl Supervisor {
                     .clone()
                     .unwrap_or_else(|| package.to_string()),
                 icon: presentation.icon.clone(),
+                splash_icon: splash_icon.is_file().then_some(splash_icon),
+                splash_light: colors(look.light),
+                splash_dark: colors(look.night),
                 client_size: None,
             };
             match self.windows.open_task(&spec) {

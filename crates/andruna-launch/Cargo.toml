@@ -14,6 +14,10 @@ path = "src/main.rs"
 
 [dependencies]
 andruna-ipc = { path = "../andruna-ipc" }
+# The starting window (ADR 0163): a task window of the launcher's own
+# compositor, and the look the package's install cached.
+andruna-compositor = { path = "../andruna-compositor" }
+andruna-pkg = { path = "../andruna-pkg" }
 
 [dev-dependencies]
 # Test APKs for the --uninstall test.
