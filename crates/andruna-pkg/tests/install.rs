@@ -126,7 +126,13 @@ fn install_update_uninstall() {
     let app = env.store.app_dir("org.example.full");
     assert_eq!(
         files(&app),
-        ["base.apk", "icon.ico", "icon.png", "lib/x86_64/libtest.so"]
+        [
+            "base.apk",
+            "icon.ico",
+            "icon.png",
+            "lib/x86_64/libtest.so",
+            "starting-window.txt"
+        ]
     );
     assert!(env.store.data_dir("org.example.full").is_dir());
     assert_eq!(
@@ -271,7 +277,8 @@ fn splits_are_selected_and_checked() {
             "split_config.he.apk",
             "split_config.mdpi.apk",
             "split_config.x86_64.apk",
-            "split_config.xxhdpi.apk"
+            "split_config.xxhdpi.apk",
+            "starting-window.txt"
         ]
     );
 

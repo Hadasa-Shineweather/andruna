@@ -291,7 +291,13 @@ fn session_taking(
     let (l, changes) = configuration(&rx, w).expect("configuration change");
     assert_ne!(changes, 0);
     let (nw, nh) = content_size(&l);
-    assert_eq!((nw, nh), (400, 600));
+    // The title bar is not part of the app's area (ADR 0163): the app gets
+    // the client width and the client height below the caption.
+    assert_eq!(nw, 400);
+    assert!(
+        (536..600).contains(&nh),
+        "app height {nh} for a 600 px client"
+    );
     c.resize_surface(w, sid, nw, nh).unwrap();
     let after = presented(&rx, w, Duration::from_secs(10)).expect("present after the resize");
     eprintln!(
