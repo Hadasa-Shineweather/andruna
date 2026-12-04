@@ -28,6 +28,7 @@ use crate::config::{
     self, ActivitySpec, CAPTION_HEIGHT_DIP, DeviceTraits, WindowLayout, WindowMetrics,
 };
 use crate::display_event::{Connection as DisplayEventConnection, DisplayEventServer};
+use crate::drive::{Point, Step};
 use crate::geom::{Rect, Size};
 use crate::input::kcm::{self, Mods};
 use crate::input::keys::{self, KeyTracker, SCAN_PAUSE, system_back};
@@ -208,9 +209,10 @@ enum Cmd {
     SetAppProcess(WindowId, usize),
     SetTitle(WindowId, String),
     LocationUsed(WindowId, LocationUse),
-    /// A synthetic touch (test automation): action 0 down, 1 move, 2 up,
-    /// at the app's window coordinates in pixels.
-    InjectTouch(WindowId, u8, f32, f32),
+    /// Input straight into the window's input path (ADR 0164).
+    Drive(WindowId, Step, Sender<io::Result<()>>),
+    /// Whether the window's input is all handled (`None`: no window).
+    InputIdle(WindowId, Sender<Option<bool>>),
     FirstFrame(WindowId),
     SetImeCaret(WindowId, Rect),
     FinishComposition(WindowId),
@@ -436,7 +438,7 @@ impl Compositor {
     /// through the window's touch tracking and InputChannel as Windows'
     /// touch input does, without the window having to be in front.
     /// `action` is 0 down, 1 move, 2 up; `x`, `y` are the app's window
-    /// coordinates in pixels.
+    /// coordinates in pixels. See [`Compositor::drive`].
     pub fn inject_touch(&self, w: WindowId, action: u8, x: f32, y: f32) -> io::Result<()> {
         if action > 2 {
             return Err(io::Error::new(
@@ -444,7 +446,30 @@ impl Compositor {
                 "action is 0, 1 or 2",
             ));
         }
-        self.send(Cmd::InjectTouch(w, action, x, y))
+        self.drive(
+            w,
+            Step::Touch(vec![crate::drive::Contact {
+                id: 0,
+                at: Point::app(x, y),
+                down: action != 2,
+            }]),
+        )
+    }
+
+    /// Input for `w`'s app straight into the window's input path, as if
+    /// it came from Windows' input stack but without it (ADR 0164): no
+    /// foreground change, no activation, the cursor stays. See
+    /// [`crate::drive`]; [`crate::drive::perform`] runs whole gestures.
+    pub fn drive(&self, w: WindowId, step: Step) -> io::Result<()> {
+        self.call(|r| Cmd::Drive(w, step, r))?
+    }
+
+    /// Whether every input event sent to the window's app was handled
+    /// (each InputChannel has its finished signals, committed text was
+    /// taken). An error when the window does not exist.
+    pub fn input_idle(&self, w: WindowId) -> io::Result<bool> {
+        self.call(|r| Cmd::InputIdle(w, r))?
+            .ok_or_else(|| io::Error::other("no such window"))
     }
     /// The window's app used the device's location (sysd's location
     /// broker): the location indicator shows while it does (ADR 0145).
@@ -565,7 +590,10 @@ impl Compositor {
         self.send(Cmd::Close(w))
     }
 
-    /// The client area as displayed (DirectComposition content included).
+    /// The client area as DWM composes it (DirectComposition content
+    /// included), whether the window is in front, covered, on another
+    /// virtual desktop or minimized (then composed off screen at its
+    /// restored size, ADR 0164). Never a grab of the screen.
     pub fn screenshot(&self, w: WindowId) -> io::Result<Image> {
         self.call(|r| Cmd::Screenshot(w, r))?
     }
@@ -626,6 +654,9 @@ struct Win {
     touch: PointerTracker,
     pen: PointerTracker,
     keys: KeyTracker,
+    /// Keys of the virtual keyboard a driver holds down (ADR 0164), with
+    /// their down times.
+    virtual_keys: Vec<(i32, i64)>,
     last_touch_frame: Option<u32>,
     /// The chrome's buttons and bars as last laid out.
     chrome: ChromeLayout,
@@ -704,6 +735,9 @@ struct State {
     accent: Option<u32>,
     /// Display event connections of every window, started with the first.
     display_events: std::cell::OnceCell<DisplayEventServer>,
+    /// The window minimized windows are composed in for screenshots
+    /// (ADR 0164), made when first needed.
+    capture_host: Option<(Hwnd, crate::sys::gfx::CaptureTarget)>,
 }
 
 /// The id of the last committed text sent ([`Event::ImeCommit`]).
@@ -797,6 +831,7 @@ fn run(rx: Receiver<Cmd>, events: Sender<Event>, ready: Sender<io::Result<(u32, 
             tooltip: None,
             accent: win::accent_color(),
             display_events: std::cell::OnceCell::new(),
+            capture_host: None,
         })
     });
     win::set_handler(handle_message);
@@ -818,6 +853,9 @@ fn run(rx: Receiver<Cmd>, events: Sender<Event>, ready: Sender<io::Result<(u32, 
             }
         })
     {}
+    if let Some(Some((h, _))) = with_state(|s| s.capture_host.take()) {
+        win::destroy(h);
+    }
     let hwnds: Vec<isize> = with_state(|s| s.wins.keys().copied().collect()).unwrap_or_default();
     for h in hwnds {
         win::destroy(Hwnd(h));
@@ -995,31 +1033,13 @@ fn command(c: Cmd) {
                 relayout(h);
             }
         }
-        Cmd::InjectTouch(w, action, x, y) => {
-            with_window(w, |s, win| {
-                let frame = PointerFrame {
-                    time_ns: clock::uptime_ns(),
-                    pointers: vec![PointerSample {
-                        id: SYNTHETIC_TOUCH_ID,
-                        x,
-                        y,
-                        in_contact: action != 2,
-                        in_range: action != 2,
-                        ..Default::default()
-                    }],
-                };
-                // A tap focuses the window it lands on, as clicking a window
-                // does: the app gets window focus (and its IME connection)
-                // although Windows' focus stays where the user has it.
-                if !win.has_focus && action == 0 {
-                    deliver(s, win, InputEvent::Focus { has_focus: true });
-                }
-                let meta = win.keys.meta_state(win::locks());
-                let events = win.touch.process(&[frame], meta);
-                for e in events {
-                    deliver(s, win, e);
-                }
-            });
+        Cmd::Drive(w, step, reply) => {
+            let r = with_window(w, |s, win| drive_step(s, win, step))
+                .unwrap_or_else(|| Err(io::Error::other("no such window")));
+            let _ = reply.send(r);
+        }
+        Cmd::InputIdle(w, reply) => {
+            let _ = reply.send(with_window(w, |_, win| input_idle(win)));
         }
         Cmd::LocationUsed(w, u) => {
             let h = with_window(w, |_, win| {
@@ -1221,6 +1241,7 @@ fn command(c: Cmd) {
         }
         Cmd::Screenshot(w, reply) => {
             let r = match with_window(w, |_, win| win.hwnd) {
+                Some(h) if win::is_minimized(h) => screenshot_minimized(w),
                 Some(h) => screenshot(h),
                 None => Err(io::Error::other("no such window")),
             };
@@ -1551,6 +1572,215 @@ fn screenshot(h: Hwnd) -> io::Result<Image> {
     })
 }
 
+/// A minimized window's client area: its content tree is shown for a
+/// moment in the capture host (a cloaked window that is never seen) at
+/// the window's restored size, composed there and taken back (ADR 0164).
+fn screenshot_minimized(w: WindowId) -> io::Result<Image> {
+    let (host, size) = with_state(|s| -> io::Result<(Hwnd, Size)> {
+        let h = *s
+            .ids
+            .get(&w)
+            .ok_or_else(|| io::Error::other("no such window"))?;
+        let size = win::restored_client_size(Hwnd(h));
+        let host = match &s.capture_host {
+            Some((host, _)) => *host,
+            None => {
+                let host = win::create_capture_host(size)?;
+                match s.gfx.capture_target(host) {
+                    Ok(t) => s.capture_host = Some((host, t)),
+                    Err(e) => {
+                        win::destroy(host);
+                        return Err(e);
+                    }
+                }
+                host
+            }
+        };
+        win::set_window_rect(host, Rect::new(0, 0, size.width, size.height));
+        let Some((_, target)) = s.capture_host.as_ref() else {
+            return Err(io::Error::other("no capture host"));
+        };
+        let win = s
+            .wins
+            .get(&h)
+            .ok_or_else(|| io::Error::other("no such window"))?;
+        win.tree.show_in(Some(target))?;
+        s.gfx.commit()?;
+        Ok((host, size))
+    })
+    .unwrap_or_else(|| Err(io::Error::other("compositor busy")))?;
+    // Two compositions: the first applies the commit, the second draws.
+    crate::sys::gfx::dwm_flush();
+    crate::sys::gfx::dwm_flush();
+    let shot = capture::window(host, size.width, size.height);
+    let back = with_state(|s| -> io::Result<()> {
+        if let Some((_, target)) = &s.capture_host {
+            target.clear()?;
+        }
+        if let Some(win) = s.ids.get(&w).and_then(|h| s.wins.get(h)) {
+            win.tree.show_in(None)?;
+        }
+        s.gfx.commit()
+    });
+    if let Some(Err(e)) = back {
+        return Err(e);
+    }
+    shot
+}
+
+/// Applies one driver step to a window (ADR 0164): the same trackers and
+/// delivery Windows' input goes through, with the coordinates given.
+fn drive_step(s: &State, w: &mut Win, step: Step) -> io::Result<()> {
+    use crate::android::key as ak;
+    use crate::android::keycode as kc;
+    let (content, scale, density) = w.layout.map_or((Rect::default(), 1.0, 160), |l| {
+        (l.content, l.scale, l.config.density_dpi)
+    });
+    let app = |p: Point| p.to_app(content.left, content.top, scale, density);
+    let now = clock::uptime_ns();
+    let meta = w.keys.meta_state(win::locks());
+    // Android's window focus, without Windows' keyboard focus: what a
+    // click on the window gives it.
+    let focus = |s: &State, w: &mut Win| {
+        if !w.has_focus {
+            deliver(s, w, InputEvent::Focus { has_focus: true });
+        }
+    };
+    let letterbox = w
+        .layout
+        .filter(|l| l.letterboxed)
+        .map(|l| l.config.window.bounds.size());
+    match step {
+        Step::Touch(contacts) => {
+            if !w.touch.is_down() && contacts.iter().any(|c| c.down) {
+                focus(s, w);
+            }
+            let mut frames = vec![PointerFrame {
+                time_ns: now,
+                pointers: contacts
+                    .iter()
+                    .map(|c| {
+                        let (x, y) = app(c.at);
+                        PointerSample {
+                            id: SYNTHETIC_TOUCH_ID.wrapping_add(c.id),
+                            x,
+                            y,
+                            in_contact: c.down,
+                            in_range: c.down,
+                            ..Default::default()
+                        }
+                    })
+                    .collect(),
+            }];
+            if let Some(size) = letterbox {
+                w.touch
+                    .filter_outside(&mut frames, size.width as f32, size.height as f32);
+            }
+            for e in w.touch.process(&frames, meta) {
+                deliver(s, w, e);
+            }
+        }
+        Step::Mouse {
+            at,
+            buttons,
+            in_range,
+        } => {
+            if buttons != 0 && !w.mouse.is_down() {
+                focus(s, w);
+            }
+            let (x, y) = app(at);
+            let mut frames = vec![PointerFrame {
+                time_ns: now,
+                pointers: vec![PointerSample {
+                    id: SYNTHETIC_TOUCH_ID - 1,
+                    x,
+                    y,
+                    in_range,
+                    buttons,
+                    ..Default::default()
+                }],
+            }];
+            if let Some(size) = letterbox {
+                w.mouse
+                    .filter_outside(&mut frames, size.width as f32, size.height as f32);
+            }
+            for e in w.mouse.process(&frames, meta) {
+                deliver(s, w, e);
+            }
+        }
+        Step::Scroll {
+            at,
+            vertical,
+            horizontal,
+        } => {
+            let (x, y) = app(at);
+            let e = w.mouse.scroll(now, x, y, vertical, horizontal, meta);
+            deliver(s, w, InputEvent::Motion(e));
+        }
+        Step::Key { code, down } => {
+            if down {
+                focus(s, w);
+            }
+            if let Some(scan) = crate::drive::scan_code_of(code) {
+                if let Some(e) = w.keys.key(now, scan, down, win::locks()) {
+                    deliver(s, w, InputEvent::Key(e));
+                }
+            } else if (1..=400).contains(&code) {
+                // A key no PC keyboard has (Back, Home, Menu, ...): the
+                // virtual keyboard's, as the system sends it.
+                let down_time = if down {
+                    w.virtual_keys.retain(|k| k.0 != code);
+                    w.virtual_keys.push((code, now));
+                    now
+                } else {
+                    match w.virtual_keys.iter().position(|k| k.0 == code) {
+                        Some(i) => w.virtual_keys.remove(i).1,
+                        None => now,
+                    }
+                };
+                let mut e = keys::system_back(down_time)[usize::from(!down)].clone();
+                e.key_code = code;
+                e.event_time_ns = now;
+                if code != kc::BACK {
+                    e.flags = ak::FLAG_FROM_SYSTEM;
+                }
+                deliver(s, w, InputEvent::Key(e));
+            } else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("no such key code: {code}"),
+                ));
+            }
+        }
+        Step::Text(text) => {
+            if text.is_empty() {
+                return Ok(());
+            }
+            focus(s, w);
+            deliver(s, w, InputEvent::Ime(ImeEvent::Commit { text }));
+        }
+        Step::Focus(has_focus) => {
+            if has_focus != w.has_focus {
+                if !has_focus {
+                    for k in w.keys.cancel_all(now, win::locks()) {
+                        deliver(s, w, InputEvent::Key(k));
+                    }
+                }
+                deliver(s, w, InputEvent::Focus { has_focus });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether everything sent to the window's app was handled.
+fn input_idle(w: &Win) -> bool {
+    w.typed.is_empty()
+        && w.commit_wait.is_none()
+        && w.input_channel.as_ref().is_none_or(|c| c.pending() == 0)
+        && w.children.iter().all(|c| c.publisher.pending() == 0)
+}
+
 fn create_window(spec: WindowSpec) -> io::Result<WindowId> {
     programmatic(|| create_window_inner(spec))
 }
@@ -1657,6 +1887,7 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
                 touch: PointerTracker::new(PointerKind::Touch),
                 pen: PointerTracker::new(PointerKind::Pen),
                 keys: KeyTracker::new(),
+                virtual_keys: Vec::new(),
                 last_touch_frame: None,
                 chrome: ChromeLayout::default(),
                 hover: None,

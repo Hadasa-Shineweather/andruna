@@ -811,6 +811,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Tests and CI
 
+- **Background driver pictures and idleness** - a minimized window's
+  screenshot is its DirectComposition tree composed in a capture host, so
+  WebView2 views (separate windows) are missing from it; `wait-idle` means
+  "input handled and two screenshots 150 ms apart equal", not the app's
+  message queue being idle. Proper: WebView2's own capture
+  (`CapturePreview`) composited in, and an idle signal from the app's
+  looper through the system server. (p6-background-driver, ADR 0164)
+
 - **arm64 translation test objects** - `crates/andruna-linker/tests/xlate`
   is compiled by the test itself with llvm-mingw's clang against the farm's
   x64 and arm64 sysroots. Proper: a farm stage that builds both and a CI
