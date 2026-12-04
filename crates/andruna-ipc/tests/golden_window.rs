@@ -233,6 +233,18 @@ pub fn to_app() -> Vec<(&'static str, ToApp)> {
         ),
         ("to_app.close", ToApp::Close),
         ("to_app.ime_committed", ToApp::ImeCommitted { id: 77 }),
+        (
+            "to_app.activity",
+            ToApp::Activity(ActivitySpec {
+                resizeable: true,
+                min_width_dp: None,
+                min_height_dp: Some(480),
+                orientation: Orientation::Landscape,
+                min_aspect_ratio: Some(1.5),
+                max_aspect_ratio: None,
+                target_sdk: 34,
+            }),
+        ),
     ]
 }
 
