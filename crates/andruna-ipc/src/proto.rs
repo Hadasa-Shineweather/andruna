@@ -87,6 +87,11 @@ mod kind {
     pub const GET_LOCATION_SETTINGS: u16 = 0x0040;
     pub const SET_MANUAL_LOCATION: u16 = 0x0041;
 
+    // 0x0050..=0x005F (responses 0x8050..=0x805F): the starting window
+    // the launcher shows until the app's task window (ADR 0165).
+    pub const START_WITH_WINDOW: u16 = 0x0050;
+    pub const WAIT_TASK_WINDOW: u16 = 0x0051;
+
     pub const PONG: u16 = 0x8001;
     pub const STATUS_REPLY: u16 = 0x8002;
     pub const STARTED: u16 = 0x8003;
@@ -109,6 +114,7 @@ mod kind {
     pub const VIEWS: u16 = 0x8031;
     pub const LOCATION_SETTINGS: u16 = 0x8040;
     pub const MANUAL_LOCATION_SET: u16 = 0x8041;
+    pub const TASK_WINDOW: u16 = 0x8051;
     pub const ERROR: u16 = 0x80FF;
 }
 
@@ -329,6 +335,52 @@ pub enum Request {
         package: String,
         location: Option<ManualLocation>,
     },
+    /// From the launcher: start the package's launcher activity (or
+    /// `activity`, when not empty), as [`Request::StartPackage`] and
+    /// [`Request::StartActivity`] do, and let its task window replace the
+    /// launcher's starting window `starting_window` (an HWND of the
+    /// caller's process): the task window opens hidden at the starting
+    /// window's place and shows over it with the app's first frame
+    /// (ADR 0165). Answered with [`Response::Started`].
+    StartWithWindow {
+        package: String,
+        activity: String,
+        starting_window: u64,
+    },
+    /// From the launcher: wait up to `timeout_ms` (at most
+    /// [`MAX_WAIT_MS`]) until the package's task window shows. Answered
+    /// with [`Response::TaskWindow`].
+    WaitTaskWindow { package: String, timeout_ms: u32 },
+}
+
+/// The state of a task window that replaces a starting window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskWindowState {
+    /// Still hidden (the wait timed out).
+    Pending,
+    /// Shown: the starting window can go.
+    Shown,
+    /// There is no task window (the app ended, the launch was cancelled,
+    /// or the package opens none).
+    Gone,
+}
+
+impl TaskWindowState {
+    fn to_u8(self) -> u8 {
+        match self {
+            Self::Pending => 0,
+            Self::Shown => 1,
+            Self::Gone => 2,
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Pending,
+            1 => Self::Shown,
+            _ => Self::Gone,
+        }
+    }
 }
 
 /// State reported by [`Response::Status`].
@@ -436,6 +488,10 @@ pub enum Response {
         all: Option<ManualLocation>,
     },
     ManualLocationSet,
+    /// The answer to [`Request::WaitTaskWindow`].
+    TaskWindow {
+        state: TaskWindowState,
+    },
     Error {
         code: ErrorCode,
         message: String,
@@ -922,6 +978,26 @@ impl Request {
                 location::write_manual(&mut w, location.as_ref());
                 w
             }
+            Self::StartWithWindow {
+                package,
+                activity,
+                starting_window,
+            } => {
+                let mut w = Writer::new(kind::START_WITH_WINDOW, id);
+                w.str(package);
+                w.str(activity);
+                w.u64(*starting_window);
+                w
+            }
+            Self::WaitTaskWindow {
+                package,
+                timeout_ms,
+            } => {
+                let mut w = Writer::new(kind::WAIT_TASK_WINDOW, id);
+                w.str(package);
+                w.u32(*timeout_ms);
+                w
+            }
         };
         w.0
     }
@@ -991,6 +1067,15 @@ impl Request {
             kind::SET_MANUAL_LOCATION => Self::SetManualLocation {
                 package: r.str()?,
                 location: location::read_manual(&mut r)?,
+            },
+            kind::START_WITH_WINDOW => Self::StartWithWindow {
+                package: r.str()?,
+                activity: r.str()?,
+                starting_window: r.u64()?,
+            },
+            kind::WAIT_TASK_WINDOW => Self::WaitTaskWindow {
+                package: r.str()?,
+                timeout_ms: r.u32()?,
             },
             k => return Err(DecodeError::UnknownKind(k)),
         };
@@ -1168,6 +1253,11 @@ impl Response {
                 w
             }
             Self::ManualLocationSet => Writer::new(kind::MANUAL_LOCATION_SET, id),
+            Self::TaskWindow { state } => {
+                let mut w = Writer::new(kind::TASK_WINDOW, id);
+                w.u8(state.to_u8());
+                w
+            }
             Self::Error { code, message } => {
                 let mut w = Writer::new(kind::ERROR, id);
                 w.u16(code.to_u16());
@@ -1301,6 +1391,9 @@ impl Response {
                 all: location::read_manual(&mut r)?,
             },
             kind::MANUAL_LOCATION_SET => Self::ManualLocationSet,
+            kind::TASK_WINDOW => Self::TaskWindow {
+                state: TaskWindowState::from_u8(r.u8()?),
+            },
             kind::ERROR => Self::Error {
                 code: ErrorCode::from_u16(r.u16()?),
                 message: r.str()?,
@@ -1420,9 +1513,26 @@ mod tests {
                 package: "a.b".into(),
                 cache_only: true,
             },
+            Request::StartWithWindow {
+                package: "a.b".into(),
+                activity: "".into(),
+                starting_window: 0x1234_5678_9abc,
+            },
+            Request::WaitTaskWindow {
+                package: "a.b".into(),
+                timeout_ms: 2500,
+            },
         ];
         for r in reqs {
             assert_eq!(Request::decode(&r.encode(3)), Ok((3, r)));
+        }
+        for state in [
+            TaskWindowState::Pending,
+            TaskWindowState::Shown,
+            TaskWindowState::Gone,
+        ] {
+            let r = Response::TaskWindow { state };
+            assert_eq!(Response::decode(&r.encode(5)), Ok((5, r)));
         }
         let infos = Response::PackageInfos {
             packages: vec![PackageInfo {

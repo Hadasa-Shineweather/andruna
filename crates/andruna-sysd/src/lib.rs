@@ -729,6 +729,23 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         activity.clone(),
     )?);
     runtime::prepare_in_background(&layout, &store);
+    {
+        // The starting windows of packages installed before ADR 0165.
+        let store = store.clone();
+        let _ = std::thread::Builder::new()
+            .name("starting-windows".into())
+            .spawn(move || {
+                let t = Instant::now();
+                let n = store.write_missing_starting_windows();
+                if n > 0 {
+                    info!(
+                        "starting_windows_written",
+                        packages = n,
+                        ms = format!("{:.1}", t.elapsed().as_secs_f64() * 1000.0)
+                    );
+                }
+            });
+    }
     // Profiles that lost their package or their data directory (ADR 0162),
     // off the start path.
     {
