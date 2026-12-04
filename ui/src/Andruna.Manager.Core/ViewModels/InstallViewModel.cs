@@ -24,14 +24,21 @@ public enum InstallStage
 
     /// <summary>The running sysd cannot install packages yet.</summary>
     Unavailable,
+
+    /// <summary>The user cancelled the install and sysd removed what it had written.</summary>
+    Cancelled,
 }
 
 /// <summary>
 /// The install confirmation (P-10, P-12): sysd reads and verifies the
 /// package file (InspectPackage), the dialog shows the app's name, icon,
 /// version, signer and permissions, and installs on confirmation
-/// (InstallPackage). Nothing is parsed in the manager: APK parsing and
-/// signature checks are sysd's (04-security.md).
+/// (BeginInstall, then WaitInstall until it ends), showing each step of the
+/// install with the fraction sysd reports, and a bar without a fraction where
+/// sysd cannot tell (dex2oat). Cancel stops the install in sysd, which removes
+/// what it wrote. A sysd without BeginInstall installs with InstallPackage,
+/// without steps and without cancel. Nothing is parsed in the manager: APK
+/// parsing and signature checks are sysd's (04-security.md).
 /// </summary>
 public sealed class InstallViewModel : ObservableObject
 {
@@ -42,6 +49,15 @@ public sealed class InstallViewModel : ObservableObject
     private PackageDetails? _details;
     private InstallOutcome? _outcome;
     private UserMessage? _problem;
+    private InstallProgress? _progress;
+    private ulong? _installId;
+    private bool _legacy;
+    private bool _cancelRequested;
+    private bool _cancelling;
+    private bool _cancelRefused;
+
+    /// <summary>How long one WaitInstall waits for a new report; a cancel waits at most this long for its turn on the connection.</summary>
+    public uint WaitMs { get; init; } = 500;
 
     public InstallViewModel(string filePath, ServiceConnection service, IStrings strings, string locale)
         : this([filePath], service, strings, locale)
@@ -83,6 +99,7 @@ public sealed class InstallViewModel : ObservableObject
                 OnPropertyChanged(nameof(IsBusy));
                 OnPropertyChanged(nameof(CanInstall));
                 OnPropertyChanged(nameof(StatusText));
+                OnProgressChanged();
             }
         }
     }
@@ -151,6 +168,81 @@ public sealed class InstallViewModel : ObservableObject
 
     public bool HasProblem => Problem is not null;
 
+    /// <summary>The latest progress report of a running install; null before the first and with an older sysd.</summary>
+    public InstallProgress? Progress
+    {
+        get => _progress;
+        private set
+        {
+            if (SetProperty(ref _progress, value))
+            {
+                OnProgressChanged();
+            }
+        }
+    }
+
+    /// <summary>
+    /// The fraction of the current step that is done (0 to 1), or null when the
+    /// step reports none (one APK's signature check, dex2oat, the registration,
+    /// an older sysd): then the bar runs without a fraction.
+    /// </summary>
+    public double? ProgressFraction => Stage == InstallStage.Installing && Progress is { Total: > 0 } p
+        ? Math.Min(1.0, (double)p.Done / p.Total)
+        : null;
+
+    public bool IsProgressIndeterminate => ProgressFraction is null;
+
+    /// <summary>The step sysd is at, with its percentage when it reports one; empty before the first report.</summary>
+    public string ProgressText
+    {
+        get
+        {
+            if (Stage != InstallStage.Installing)
+            {
+                return string.Empty;
+            }
+
+            if (_cancelling)
+            {
+                return _strings.Get("InstallCancelling");
+            }
+
+            if (Progress is not { } p)
+            {
+                return string.Empty;
+            }
+
+            var step = _strings.Get(p.Stage switch
+            {
+                InstallProgressStage.Waiting => "InstallStepWaiting",
+                InstallProgressStage.Copying => "InstallStepCopying",
+                InstallProgressStage.Verifying => "InstallStepVerifying",
+                InstallProgressStage.ExtractingLibraries => "InstallStepLibraries",
+                InstallProgressStage.Compiling => "InstallStepCompiling",
+                _ => "InstallStepRegistering",
+            });
+            var text = ProgressFraction is { } f
+                ? _strings.Format("InstallStepPercent", step, (int)Math.Floor(f * 100))
+                : step;
+            return _cancelRefused ? text + " " + _strings.Get("InstallCancelTooLate") : text;
+        }
+    }
+
+    /// <summary>True while the install runs and a cancel can still stop it.</summary>
+    public bool CanCancel => Stage == InstallStage.Installing && !_legacy && !_cancelling && (Progress?.Cancellable ?? true);
+
+    /// <summary>A cancel was sent and sysd is removing what the install wrote.</summary>
+    public bool IsCancelling => _cancelling;
+
+    private void OnProgressChanged()
+    {
+        OnPropertyChanged(nameof(ProgressFraction));
+        OnPropertyChanged(nameof(IsProgressIndeterminate));
+        OnPropertyChanged(nameof(ProgressText));
+        OnPropertyChanged(nameof(CanCancel));
+        OnPropertyChanged(nameof(IsCancelling));
+    }
+
     public string StatusText => Stage switch
     {
         InstallStage.Inspecting => _strings.Format("InstallInspecting", FileName),
@@ -195,16 +287,112 @@ public sealed class InstallViewModel : ObservableObject
         }
 
         Stage = InstallStage.Installing;
-        var r = await _service.Client.InstallPackageAsync(FilePaths);
-        if (r.IsOk)
+        var client = _service.Client;
+        var begun = await client.BeginInstallAsync(FilePaths);
+        if (begun.IsUnsupported)
         {
-            Outcome = r.Value;
-            Stage = InstallStage.Done;
-            OnPropertyChanged(nameof(StatusText));
+            // An older sysd: one call, no steps, no cancel.
+            _legacy = true;
+            OnProgressChanged();
+            var r = await client.InstallPackageAsync(FilePaths);
+            if (r.IsOk)
+            {
+                Finish(r.Value!);
+                return;
+            }
+
+            Fail(r);
             return;
         }
 
-        Fail(r);
+        if (!begun.IsOk)
+        {
+            Fail(begun);
+            return;
+        }
+
+        var id = begun.Value;
+        _installId = id;
+        if (_cancelRequested)
+        {
+            await SendCancelAsync(id);
+        }
+
+        uint after = 0;
+        while (true)
+        {
+            var r = await client.WaitInstallAsync(id, after, WaitMs);
+            if (!r.IsOk)
+            {
+                if (r.ErrorCode == SysdErrorCode.Cancelled)
+                {
+                    _cancelling = false;
+                    Stage = InstallStage.Cancelled;
+                    return;
+                }
+
+                _cancelling = false;
+                Fail(r);
+                return;
+            }
+
+            switch (r.Value)
+            {
+                case SysdResponse.Progress { Value: var p }:
+                    after = p.Sequence;
+                    Progress = p;
+                    break;
+                case SysdResponse.Installed { Value: var o }:
+                    _cancelling = false;
+                    Finish(o);
+                    return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Stops the running install: sysd stops at its next check (between file
+    /// chunks, or by ending dex2oat) and removes everything the install wrote;
+    /// the stage then becomes <see cref="InstallStage.Cancelled"/>. Once sysd
+    /// registers the package the install can no longer be stopped and ends as
+    /// usual.
+    /// </summary>
+    public async Task CancelAsync()
+    {
+        if (!CanCancel)
+        {
+            return;
+        }
+
+        _cancelling = true;
+        OnProgressChanged();
+        if (_installId is not { } id)
+        {
+            // BeginInstall has not answered yet: the cancel goes out with its answer.
+            _cancelRequested = true;
+            return;
+        }
+
+        await SendCancelAsync(id);
+    }
+
+    private async Task SendCancelAsync(ulong id)
+    {
+        var r = await _service.Client.CancelInstallAsync(id);
+        if (r.IsOk && !r.Value && Stage == InstallStage.Installing)
+        {
+            // Too late: the package is being registered; the install finishes.
+            _cancelling = false;
+            _cancelRefused = true;
+            OnProgressChanged();
+        }
+    }
+
+    private void Finish(InstallOutcome o)
+    {
+        Outcome = o;
+        Stage = InstallStage.Done;
+        OnPropertyChanged(nameof(StatusText));
     }
 
     private void Fail<T>(SysdResult<T> r)

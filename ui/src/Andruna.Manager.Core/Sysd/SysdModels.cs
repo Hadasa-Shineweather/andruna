@@ -80,6 +80,38 @@ public sealed record InstallOutcome(
     string CompileMessage,
     uint Shortcuts);
 
+/// <summary>The step an install is in (proto/install.rs), in the order the steps run.</summary>
+public enum InstallProgressStage : byte
+{
+    /// <summary>Another install or uninstall runs; this one waits.</summary>
+    Waiting = 0,
+
+    /// <summary>The files are copied in (bytes of the given files).</summary>
+    Copying = 1,
+
+    /// <summary>The APKs are read and their signatures verified (bytes; no fraction for one APK).</summary>
+    Verifying = 2,
+
+    /// <summary>Native libraries are extracted (uncompressed bytes).</summary>
+    ExtractingLibraries = 3,
+
+    /// <summary>dex2oat compiles the code; it reports no fraction.</summary>
+    Compiling = 4,
+
+    /// <summary>The package is moved into place and recorded; it can no longer be cancelled.</summary>
+    Registering = 5,
+
+    /// <summary>Installed; the result follows.</summary>
+    Finished = 6,
+}
+
+/// <summary>
+/// How far a running install is (InstallProgress, 0x8061): <see cref="Done"/> of
+/// <see cref="Total"/> in the stage's unit; <see cref="Total"/> 0 when the stage
+/// cannot tell.
+/// </summary>
+public sealed record InstallProgress(uint Sequence, InstallProgressStage Stage, ulong Done, ulong Total, bool Cancellable);
+
 /// <summary>One entry of the missing-function counters (0x8011): <c>&lt;area&gt;:&lt;entry point&gt;</c> and how often it was called.</summary>
 public sealed record MissingFunction(string Name, ulong Calls);
 
@@ -168,6 +200,8 @@ public enum SysdErrorCode : ushort
     UnknownDialog = 49,
     InvalidChoice = 50,
     DialogTimedOut = 51,
+    Cancelled = 23,
+    UnknownInstall = 24,
 }
 
 public static class SysdErrorCodes
@@ -176,7 +210,7 @@ public static class SysdErrorCodes
 
     /// <summary>True for the codes this client knows.</summary>
     public static bool IsKnown(this SysdErrorCode code) =>
-        code is >= SysdErrorCode.UnsupportedVersion and <= SysdErrorCode.MissingBase or SysdErrorCode.NotPermitted
+        code is >= SysdErrorCode.UnsupportedVersion and <= SysdErrorCode.UnknownInstall or SysdErrorCode.NotPermitted
             or >= SysdErrorCode.NoDialogHost and <= SysdErrorCode.DialogTimedOut;
 }
 

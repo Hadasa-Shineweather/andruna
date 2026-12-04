@@ -193,6 +193,7 @@ fn clear_data_and_uninstall_drop_the_apps_state_in_the_system_server() {
         started: Instant::now(),
         test_dialogs: false,
         test_automation: false,
+        installs: Default::default(),
     };
     let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\reset-app\reset.apk");
     store.install(&[apk]).expect("install");

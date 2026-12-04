@@ -346,7 +346,7 @@
     <value>בודקים את {0}...</value>
   </data>
   <data name="InstallInstalling" xml:space="preserve">
-    <value>מתקינים את {0}. זה יכול לקחת כדקה.</value>
+    <value>מתקינים את {0}</value>
   </data>
   <data name="InstallVersionNew" xml:space="preserve">
     <value>גרסה {0} ({1})</value>
@@ -386,6 +386,39 @@
   </data>
   <data name="InstallFailedTitle" xml:space="preserve">
     <value>האפליקציה לא הותקנה</value>
+  </data>
+  <data name="InstallStepWaiting" xml:space="preserve">
+    <value>ממתינים לסיום התקנה אחרת</value>
+  </data>
+  <data name="InstallStepCopying" xml:space="preserve">
+    <value>מעתיקים את הקבצים</value>
+  </data>
+  <data name="InstallStepVerifying" xml:space="preserve">
+    <value>בודקים את הקבצים ואת חתימת המפתח</value>
+  </data>
+  <data name="InstallStepLibraries" xml:space="preserve">
+    <value>מחלצים את ספריות הקוד של האפליקציה</value>
+  </data>
+  <data name="InstallStepCompiling" xml:space="preserve">
+    <value>מכינים את האפליקציה למחשב הזה</value>
+  </data>
+  <data name="InstallStepRegistering" xml:space="preserve">
+    <value>משלימים את ההתקנה</value>
+  </data>
+  <data name="InstallStepPercent" xml:space="preserve">
+    <value>{0}: {1}%</value>
+  </data>
+  <data name="InstallCancelling" xml:space="preserve">
+    <value>מבטלים את ההתקנה...</value>
+  </data>
+  <data name="InstallCancelTooLate" xml:space="preserve">
+    <value>ההתקנה כמעט הסתיימה, ואי אפשר לבטל אותה עוד.</value>
+  </data>
+  <data name="SysdErrorCancelled" xml:space="preserve">
+    <value>ההתקנה בוטלה.</value>
+  </data>
+  <data name="SysdErrorUnknownInstall" xml:space="preserve">
+    <value>השירות כבר לא מכיר את ההתקנה הזו. נסו להתקין שוב.</value>
   </data>
   <data name="InstallTrustNote" xml:space="preserve">
     <value>התקינו אפליקציות רק ממקורות שאתם סומכים עליהם. Andruna בדקה שהקובץ לא שונה מאז שהמפתח חתם עליו.</value>

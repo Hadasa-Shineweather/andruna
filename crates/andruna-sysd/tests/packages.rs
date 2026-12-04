@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use andruna_ipc::{
-    Client, CompileStatus, Endpoint, ErrorCode, PipeListener, PipeSecurity, Request, Response,
+    Client, CompileStatus, Endpoint, ErrorCode, InstallProgress, InstallStage, PipeListener,
+    PipeSecurity, Request, Response,
 };
 use andruna_pkg::testkit::apk::{ActivitySpec, ApkSpec};
 use andruna_pkg::testkit::sign::{KeyKind, SignConfig, TestKey};
@@ -74,6 +75,7 @@ impl Fixture {
             started: Instant::now(),
             test_dialogs: false,
             test_automation: false,
+            installs: Default::default(),
         });
         let server = Server::spawn(listener, ctx.clone()).unwrap();
         Self {
@@ -390,5 +392,169 @@ fn clear_cache_and_clear_data() {
     assert_eq!(
         other(&mut c, "not a package"),
         ErrorCode::InvalidPackageName
+    );
+}
+
+/// An APK whose copy takes several chunks (8 MB of stored asset).
+fn big_spec(package: &str) -> ApkSpec {
+    let mut spec = ApkSpec::new(package);
+    spec.native_abis = vec!["x86_64".into(), "arm64-v8a".into()];
+    spec.dex = Some(b"dex\n035\0".to_vec());
+    spec.extra = vec![andruna_pkg::testkit::zipw::ZipEntry::stored(
+        "assets/big.bin",
+        vec![0x5a; 8 << 20],
+    )];
+    spec
+}
+
+/// Follows install `id` with WaitInstall until it ends; the progress
+/// reports seen and the final answer.
+fn follow(c: &mut Client, id: u64) -> (Vec<InstallProgress>, Response) {
+    let mut seen: Vec<InstallProgress> = Vec::new();
+    let mut after = 0;
+    let until = Instant::now() + Duration::from_secs(120);
+    loop {
+        assert!(Instant::now() < until, "the install did not end: {seen:?}");
+        match c
+            .request(&Request::WaitInstall {
+                install: id,
+                after,
+                timeout_ms: 2000,
+            })
+            .unwrap()
+        {
+            Response::InstallProgress(p) => {
+                after = p.seq;
+                if seen.last() != Some(&p) {
+                    seen.push(p);
+                }
+            }
+            r => return (seen, r),
+        }
+    }
+}
+
+#[test]
+fn begin_install_reports_progress_in_order_and_ends_installed() {
+    let f = Fixture::new("progress");
+    let key = TestKey::generate(KeyKind::P256, "sysd progress");
+    let apk = f.apk("big.apk", &big_spec("org.example.progress"), &key);
+    let mut c = f.client();
+    let id = match c
+        .request(&Request::BeginInstall {
+            paths: vec![apk.clone()],
+        })
+        .unwrap()
+    {
+        Response::InstallBegun { install } => install,
+        r => panic!("{r:?}"),
+    };
+    let (seen, end) = follow(&mut c, id);
+    match end {
+        Response::Installed(o) => {
+            assert_eq!(o.package, "org.example.progress");
+            assert_eq!(o.compile, CompileStatus::Unavailable);
+        }
+        r => panic!("{r:?} after {seen:?}"),
+    }
+    assert!(!seen.is_empty());
+    // Stages never go back; within a stage the count never goes back nor
+    // past its total; the sequence numbers increase.
+    for w in seen.windows(2) {
+        assert!(w[0].seq < w[1].seq, "{seen:?}");
+        let (a, b) = (w[0].stage.to_u8(), w[1].stage.to_u8());
+        assert!(a <= b, "{seen:?}");
+        if a == b {
+            assert!(w[0].done <= w[1].done, "{seen:?}");
+        }
+    }
+    assert!(seen.iter().all(|p| p.total == 0 || p.done <= p.total));
+    // Once registering, a cancel no longer works.
+    assert!(
+        seen.iter()
+            .filter(|p| p.stage.to_u8() >= InstallStage::Registering.to_u8())
+            .all(|p| !p.cancellable)
+    );
+    assert!(
+        seen.iter()
+            .filter(|p| p.stage.to_u8() < InstallStage::Registering.to_u8())
+            .all(|p| p.cancellable)
+    );
+    // The answer was given: the handle is gone, and a cancel says so.
+    assert_eq!(
+        code(
+            c.request(&Request::WaitInstall {
+                install: id,
+                after: 0,
+                timeout_ms: 0,
+            })
+            .unwrap()
+        ),
+        ErrorCode::UnknownInstall
+    );
+    assert_eq!(
+        code(c.request(&Request::CancelInstall { install: id }).unwrap()),
+        ErrorCode::UnknownInstall
+    );
+    assert_eq!(
+        c.request(&Request::ListPackages).unwrap(),
+        Response::Packages {
+            packages: vec!["org.example.progress".into()]
+        }
+    );
+}
+
+#[test]
+fn cancel_install_stops_it_and_leaves_nothing() {
+    let f = Fixture::new("cancel");
+    let key = TestKey::generate(KeyKind::P256, "sysd cancel");
+    let apk = f.apk("big.apk", &big_spec("org.example.cancelled"), &key);
+    let mut c = f.client();
+    let id = match c
+        .request(&Request::BeginInstall { paths: vec![apk] })
+        .unwrap()
+    {
+        Response::InstallBegun { install } => install,
+        r => panic!("{r:?}"),
+    };
+    // Another process can neither follow nor cancel it.
+    let other = std::process::id() + 1;
+    assert_eq!(
+        code(f.ctx.installs.cancel(other, id)),
+        ErrorCode::UnknownInstall
+    );
+    assert_eq!(
+        code(f.ctx.installs.wait(other, id, 0, 0)),
+        ErrorCode::UnknownInstall
+    );
+    assert_eq!(
+        c.request(&Request::CancelInstall { install: id }).unwrap(),
+        Response::InstallCancelNoted { cancelling: true }
+    );
+    let (seen, end) = follow(&mut c, id);
+    assert_eq!(code(end), ErrorCode::Cancelled, "{seen:?}");
+    assert!(seen.iter().all(|p| p.stage != InstallStage::Finished));
+    // No package record, no files of it, no shortcut.
+    assert_eq!(
+        c.request(&Request::ListPackages).unwrap(),
+        Response::Packages { packages: vec![] }
+    );
+    assert!(f.ctx.store.get("org.example.cancelled").is_none());
+    let left: Vec<_> = fs::read_dir(f.ctx.store.app_root())
+        .map(|d| d.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "{left:?}");
+    assert!(!f.ctx.store.data_dir("org.example.cancelled").exists());
+    assert_eq!(links(&f), 0);
+
+    // An install from a relative path is refused before it begins.
+    assert_eq!(
+        code(
+            c.request(&Request::BeginInstall {
+                paths: vec!["app.apk".into()],
+            })
+            .unwrap()
+        ),
+        ErrorCode::Malformed
     );
 }

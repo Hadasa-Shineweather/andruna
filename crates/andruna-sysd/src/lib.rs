@@ -40,6 +40,7 @@ pub mod features;
 pub mod framework;
 pub mod host;
 pub mod input;
+pub mod installs;
 pub mod keystore;
 pub mod l10n;
 pub mod locales;
@@ -768,6 +769,7 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         started: Instant::now(),
         test_dialogs: cfg.test_dialogs,
         test_automation: cfg.root.is_some(),
+        installs: Default::default(),
     });
     supervisor
         .dialogs()

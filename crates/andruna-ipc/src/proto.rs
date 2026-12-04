@@ -24,6 +24,7 @@ use std::io::{self, Read, Write};
 
 mod dialogs;
 mod events;
+mod install;
 mod location;
 
 pub use dialogs::{
@@ -34,6 +35,7 @@ pub use events::{
     Event, EventKind, MAX_MISSING_FUNCTIONS, MAX_WAIT_MS, MissingFunction, Notification,
     is_valid_activity_name,
 };
+pub use install::{InstallProgress, InstallStage};
 pub use location::{MAX_ACCURACY_M, ManualLocation, ROUGH_ACCURACY_M, WindowsLocation};
 
 /// The protocol version this crate speaks.
@@ -92,6 +94,12 @@ mod kind {
     pub const START_WITH_WINDOW: u16 = 0x0050;
     pub const WAIT_TASK_WINDOW: u16 = 0x0051;
 
+    // 0x0060..=0x006F (responses 0x8060..=0x806F): installs with progress
+    // and cancel. See proto/install.rs.
+    pub const BEGIN_INSTALL: u16 = 0x0060;
+    pub const WAIT_INSTALL: u16 = 0x0061;
+    pub const CANCEL_INSTALL: u16 = 0x0062;
+
     pub const PONG: u16 = 0x8001;
     pub const STATUS_REPLY: u16 = 0x8002;
     pub const STARTED: u16 = 0x8003;
@@ -115,6 +123,9 @@ mod kind {
     pub const LOCATION_SETTINGS: u16 = 0x8040;
     pub const MANUAL_LOCATION_SET: u16 = 0x8041;
     pub const TASK_WINDOW: u16 = 0x8051;
+    pub const INSTALL_BEGUN: u16 = 0x8060;
+    pub const INSTALL_PROGRESS: u16 = 0x8061;
+    pub const INSTALL_CANCEL_NOTED: u16 = 0x8062;
     pub const ERROR: u16 = 0x80FF;
 }
 
@@ -351,6 +362,26 @@ pub enum Request {
     /// [`MAX_WAIT_MS`]) until the package's task window shows. Answered
     /// with [`Response::TaskWindow`].
     WaitTaskWindow { package: String, timeout_ms: u32 },
+    /// From the manager: installs or updates a package from an APK set as
+    /// [`Request::InstallPackage`] does, in the background; answered at
+    /// once with [`Response::InstallBegun`] (see proto/install.rs).
+    BeginInstall { paths: Vec<String> },
+    /// From the process that began `install`: its progress once there is
+    /// a report after `after` (a sequence number; 0 for the first), or the
+    /// current one after `timeout_ms` (at most [`MAX_WAIT_MS`]). Answered
+    /// with [`Response::InstallProgress`] while it runs; when it has ended,
+    /// with [`Response::Installed`] or the [`Response::Error`]
+    /// [`Request::InstallPackage`] would have given
+    /// ([`ErrorCode::Cancelled`] after a cancel). An unknown or ended and
+    /// reported install: [`ErrorCode::UnknownInstall`].
+    WaitInstall {
+        install: u64,
+        after: u32,
+        timeout_ms: u32,
+    },
+    /// From the process that began `install`: stop it and remove what it
+    /// wrote; answered with [`Response::InstallCancelNoted`].
+    CancelInstall { install: u64 },
 }
 
 /// The state of a task window that replaces a starting window.
@@ -492,6 +523,18 @@ pub enum Response {
     TaskWindow {
         state: TaskWindowState,
     },
+    /// The answer to [`Request::BeginInstall`]: the install's handle.
+    InstallBegun {
+        install: u64,
+    },
+    /// The answer to [`Request::WaitInstall`] while the install runs.
+    InstallProgress(InstallProgress),
+    /// The answer to [`Request::CancelInstall`]: true when the install
+    /// will stop; false when it can no longer be stopped (it registers the
+    /// package) or has ended.
+    InstallCancelNoted {
+        cancelling: bool,
+    },
     Error {
         code: ErrorCode,
         message: String,
@@ -563,6 +606,11 @@ pub enum ErrorCode {
     /// The manager showed the dialog but the user did not choose in time;
     /// the dialog was cancelled.
     DialogTimedOut,
+    /// The install was cancelled; nothing of it was kept.
+    Cancelled,
+    /// No install of the caller has this handle (never begun, begun by
+    /// another process, or ended and its result already given).
+    UnknownInstall,
     /// A code this version does not know.
     Other(u16),
 }
@@ -597,6 +645,8 @@ impl ErrorCode {
             Self::UnknownDialog => 49,
             Self::InvalidChoice => 50,
             Self::DialogTimedOut => 51,
+            Self::Cancelled => 23,
+            Self::UnknownInstall => 24,
             Self::Other(c) => c,
         }
     }
@@ -630,6 +680,8 @@ impl ErrorCode {
             49 => Self::UnknownDialog,
             50 => Self::InvalidChoice,
             51 => Self::DialogTimedOut,
+            23 => Self::Cancelled,
+            24 => Self::UnknownInstall,
             c => Self::Other(c),
         }
     }
@@ -998,6 +1050,27 @@ impl Request {
                 w.u32(*timeout_ms);
                 w
             }
+            Self::BeginInstall { paths } => {
+                let mut w = Writer::new(kind::BEGIN_INSTALL, id);
+                w.strs(paths);
+                w
+            }
+            Self::WaitInstall {
+                install,
+                after,
+                timeout_ms,
+            } => {
+                let mut w = Writer::new(kind::WAIT_INSTALL, id);
+                w.u64(*install);
+                w.u32(*after);
+                w.u32(*timeout_ms);
+                w
+            }
+            Self::CancelInstall { install } => {
+                let mut w = Writer::new(kind::CANCEL_INSTALL, id);
+                w.u64(*install);
+                w
+            }
         };
         w.0
     }
@@ -1077,6 +1150,13 @@ impl Request {
                 package: r.str()?,
                 timeout_ms: r.u32()?,
             },
+            kind::BEGIN_INSTALL => Self::BeginInstall { paths: r.strs()? },
+            kind::WAIT_INSTALL => Self::WaitInstall {
+                install: r.u64()?,
+                after: r.u32()?,
+                timeout_ms: r.u32()?,
+            },
+            kind::CANCEL_INSTALL => Self::CancelInstall { install: r.u64()? },
             k => return Err(DecodeError::UnknownKind(k)),
         };
         r.end()?;
@@ -1258,6 +1338,21 @@ impl Response {
                 w.u8(state.to_u8());
                 w
             }
+            Self::InstallBegun { install } => {
+                let mut w = Writer::new(kind::INSTALL_BEGUN, id);
+                w.u64(*install);
+                w
+            }
+            Self::InstallProgress(p) => {
+                let mut w = Writer::new(kind::INSTALL_PROGRESS, id);
+                install::write_progress(&mut w, p);
+                w
+            }
+            Self::InstallCancelNoted { cancelling } => {
+                let mut w = Writer::new(kind::INSTALL_CANCEL_NOTED, id);
+                w.u8(u8::from(*cancelling));
+                w
+            }
             Self::Error { code, message } => {
                 let mut w = Writer::new(kind::ERROR, id);
                 w.u16(code.to_u16());
@@ -1393,6 +1488,11 @@ impl Response {
             kind::MANUAL_LOCATION_SET => Self::ManualLocationSet,
             kind::TASK_WINDOW => Self::TaskWindow {
                 state: TaskWindowState::from_u8(r.u8()?),
+            },
+            kind::INSTALL_BEGUN => Self::InstallBegun { install: r.u64()? },
+            kind::INSTALL_PROGRESS => Self::InstallProgress(install::read_progress(&mut r)?),
+            kind::INSTALL_CANCEL_NOTED => Self::InstallCancelNoted {
+                cancelling: r.bool()?,
             },
             kind::ERROR => Self::Error {
                 code: ErrorCode::from_u16(r.u16()?),
