@@ -442,7 +442,9 @@ pub const STAGES: &[Stage] = &[
             // TrafficStats' JNI sources for the framework stage.
             Out::Tree("out/framework/deps/packages/modules/Connectivity/framework-t/jni"),
             // PdfRenderer's JNI sources (libpdfclient) for the framework stage.
-            Out::Tree("out/framework/deps/packages/providers/MediaProvider/pdf/framework/libs/pdfClient"),
+            Out::Tree(
+                "out/framework/deps/packages/providers/MediaProvider/pdf/framework/libs/pdfClient",
+            ),
             Out::File("out/framework-tests/frameworkbasics.dex"),
             Out::File("out/framework-tests/frameworkinput.dex"),
             Out::File("out/framework-tests/choreographerframes.dex"),
