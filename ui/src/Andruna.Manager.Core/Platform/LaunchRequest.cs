@@ -20,6 +20,15 @@ public sealed record LaunchRequest(string Page, string? Package = null, string? 
     /// </summary>
     public string? CrashSummary { get; init; }
 
+    /// <summary>The crash's exit code, for a report sent from the app (ADR 0161).</summary>
+    public uint CrashExitCode { get; init; }
+
+    /// <summary>What the runtime said about the crash (untranslated), for a report sent from the app.</summary>
+    public string? CrashReason { get; init; }
+
+    /// <summary>From the crash dialog's "Send report": open the sending flow instead of the GitHub link.</summary>
+    public bool SendReport { get; init; }
+
     /// <summary>The app whose location to choose by hand, from a window's location indicator.</summary>
     public string? ChooseLocation { get; init; }
 

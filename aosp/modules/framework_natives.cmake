@@ -183,6 +183,12 @@ set(ANDRUNA_LOCAL_JNI
   "audio_wasapi.cpp"            register_andruna_audio_wasapi
   # android.hardware.Camera on the PC's cameras through the host (ADR 0151).
   "camera_legacy.cpp"           register_andruna_camera_legacy
+  # Camera2 on the same cameras (ADR 0156): CameraMetadataNative on
+  # libcamera_metadata, ImageReader on CPU image queues, SurfaceUtils and
+  # the in-process camera device's natives.
+  "camera2_metadata.cpp"        register_andruna_camera2_metadata
+  "image_reader.cpp"            register_andruna_image_reader
+  "camera2_device.cpp"          register_andruna_camera2
 )
 list(LENGTH ANDRUNA_LOCAL_JNI _n)
 math(EXPR _last "${_n} - 1")
@@ -269,7 +275,18 @@ set(_camera_window_headers
   "-idirafter;${AOSP}/frameworks/native/libs/arect/include"
   "-idirafter;${AOSP}/system/core/libsystem/include")
 set_source_files_properties("${_aj}/camera_common.cpp" "${_aj}/camera_legacy.cpp"
+  "${_aj}/camera2_device.cpp" "${_aj}/image_reader.cpp"
   PROPERTIES COMPILE_OPTIONS "${_camera_window_headers}")
+
+# libcamera_metadata (system/media/camera): the metadata buffers and tag
+# tables of CameraMetadataNative's natives (camera2_metadata.cpp, ADR 0156).
+set(_cm "${AOSP}/system/media/camera")
+add_library(libcamera_metadata STATIC "${_cm}/src/camera_metadata.c")
+target_include_directories(libcamera_metadata PUBLIC "${_cm}/include"
+  "${AOSP}/system/media/private/camera/include")
+target_link_libraries(libcamera_metadata PUBLIC aosp_android libutils_framework)
+target_link_libraries(libcamera_metadata PRIVATE framework_defaults)
+target_link_libraries(libandroid_runtime_jni PUBLIC libcamera_metadata)
 
 # --- the input natives' headers (see ANDRUNA_FRAMEWORK_JNI) --------------------
 if(_input_jni)

@@ -155,7 +155,7 @@ public final class Provider implements WebViewFactoryProvider {
 
     @Override
     public ServiceWorkerController getServiceWorkerController() {
-        return Unsupported.SERVICE_WORKERS;
+        return ServiceWorkers.INSTANCE;
     }
 
     @Override

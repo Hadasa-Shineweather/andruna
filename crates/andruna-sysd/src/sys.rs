@@ -10,7 +10,9 @@ use std::sync::OnceLock;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
-use windows::Win32::Globalization::GetUserDefaultUILanguage;
+use windows::Win32::Globalization::{
+    GetUserDefaultLocaleName, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME,
+};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, COLOR_WINDOW, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_RTLREADING, DT_WORDBREAK,
     DrawTextW, EndPaint, HBRUSH, InvalidateRect, PAINTSTRUCT,
@@ -113,10 +115,50 @@ pub fn primary_display_size() -> (i32, i32) {
     (w.max(1), h.max(1))
 }
 
-/// The primary language id of the user's UI language (`LANG_*`).
-pub fn ui_primary_language() -> u16 {
-    // SAFETY: no preconditions.
-    unsafe { GetUserDefaultUILanguage() & 0x3FF }
+/// The user's preferred UI languages (Settings > Time & language >
+/// Language), in order, as Windows' tags (`he`, `en-US`). Empty when
+/// Windows cannot tell.
+pub fn preferred_ui_languages() -> Vec<String> {
+    let mut count = 0u32;
+    let mut len = 0u32;
+    // SAFETY: a null buffer asks for the size, written to `len`.
+    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, None, &mut len) }
+        .is_err()
+        || len == 0
+    {
+        return Vec::new();
+    }
+    let mut buf = vec![0u16; len as usize];
+    // SAFETY: `buf` holds `len` characters, as `len` says.
+    if unsafe {
+        GetUserPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut count,
+            Some(windows::core::PWSTR(buf.as_mut_ptr())),
+            &mut len,
+        )
+    }
+    .is_err()
+    {
+        return Vec::new();
+    }
+    buf.truncate(len as usize);
+    buf.split(|&c| c == 0)
+        .filter(|s| !s.is_empty())
+        .map(String::from_utf16_lossy)
+        .collect()
+}
+
+/// The user's locale (Settings > Region's format), as `he-IL`; empty when
+/// Windows cannot tell.
+pub fn user_locale_name() -> String {
+    let mut buf = [0u16; 85];
+    // SAFETY: the slice is the buffer and its length.
+    let n = unsafe { GetUserDefaultLocaleName(&mut buf) };
+    if n <= 1 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..n as usize - 1])
 }
 
 /// Creates the named mutex. `Ok(None)` when it already exists, that is,

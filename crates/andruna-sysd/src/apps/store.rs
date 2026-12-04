@@ -365,7 +365,7 @@ impl PackageStore for RecordStore {
     }
 }
 
-/// The label for the UI language: an exact or language match (`iw` is
+/// The label for the locale `lang`: a language match (`iw` is
 /// Hebrew too), else the default (`""`), else the first.
 pub fn pick_label(labels: &[(String, String)], lang: &str) -> Option<String> {
     let lang_of = |t: &str| {
@@ -448,10 +448,9 @@ impl PackageStore for DatabaseStore {
         let Some(r) = self.db.get(&pkg.name) else {
             return self.records.presentation(pkg);
         };
-        let lang = match crate::l10n::Lang::current() {
-            crate::l10n::Lang::He => "he",
-            crate::l10n::Lang::En => "en",
-        };
+        // The label in the first of the user's languages, as the app shows
+        // it.
+        let lang = crate::locales::first();
         let icon = self
             .records
             .layout
@@ -459,7 +458,7 @@ impl PackageStore for DatabaseStore {
             .join(&pkg.name)
             .join("icon.ico");
         Presentation {
-            label: pick_label(&r.labels, lang),
+            label: pick_label(&r.labels, &lang),
             icon: (r.has_icon && icon.is_file()).then_some(icon),
             window: true,
         }

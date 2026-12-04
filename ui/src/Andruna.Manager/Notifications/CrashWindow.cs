@@ -66,7 +66,9 @@ internal sealed class CrashWindow : Window
         }
 
         var scale = NativeWindow.GetScale(this);
-        NativeWindow.CenterOverForeground(this, (int)(520 * scale), (int)(300 * scale));
+        // Wider with the fourth button (Send report).
+        var width = App.ReportEndpoint is null ? 520 : 640;
+        NativeWindow.CenterOverForeground(this, (int)(width * scale), (int)(300 * scale));
         if (AppWindow.Presenter is OverlappedPresenter p)
         {
             p.IsMaximizable = false;
@@ -89,6 +91,25 @@ internal sealed class CrashWindow : Window
             App.Instance?.Show(new LaunchRequest("diagnostics", report.Package) { CrashSummary = $"{report.Title}\n{report.Reason}" });
             Close();
         };
+        // Send report (ADR 0161): only when a report worker is configured.
+        Button? sendButton = null;
+        if (App.ReportEndpoint is not null)
+        {
+            sendButton = new Button { Content = Loc.Get("SendReportButton") };
+            sendButton.Click += (_, _) =>
+            {
+                session?.Finish(DialogChoice.CrashReport);
+                App.Instance?.Show(new LaunchRequest("diagnostics", report.Package)
+                {
+                    CrashSummary = $"{report.Title}\n{report.Reason}",
+                    CrashExitCode = report.ExitCode,
+                    CrashReason = report.Reason,
+                    SendReport = true,
+                });
+                Close();
+            };
+        }
+
         var close = new Button { Content = Loc.Get("CrashClose") };
         close.Click += (_, _) =>
         {
@@ -148,6 +169,11 @@ internal sealed class CrashWindow : Window
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
         buttons.Children.Add(reopen);
+        if (sendButton is not null)
+        {
+            buttons.Children.Add(sendButton);
+        }
+
         buttons.Children.Add(reportButton);
         buttons.Children.Add(close);
         Grid.SetRow(buttons, 2);

@@ -55,5 +55,5 @@ behavior an app sees where the two differ.
 - What an app observes matches Android's WebView for these points; where
   WebView2 offers no counterpart (DOM storage and database switches, text
   zoom, form data, saved state, find in page, `postUrl` bodies, web message
-  ports, `shouldInterceptRequest` for network URLs) the setting is kept and
+  ports) the setting is kept and
   reported back, and the gap is listed in docs/plan/quality-debt.md.

@@ -257,6 +257,65 @@ public sealed class DiagnosticsViewModel : ObservableObject
         return new ReportDraft(kind, summary, body, url);
     }
 
+    /// <summary>Lines of each log a sent report carries at most (before the size cap).</summary>
+    public const int SendLogLines = 400;
+
+    /// <summary>
+    /// The report worker, when one is configured (ADR 0161); without it the
+    /// Send report buttons are hidden and nothing is ever sent.
+    /// </summary>
+    public ReportEndpointConfig? SendEndpoint { get; init; }
+
+    /// <summary>Whether "Send report" is offered.</summary>
+    public bool CanSend => SendEndpoint is not null;
+
+    /// <summary>
+    /// What "Send report" sends, with personal data removed: the versions,
+    /// the user's description, the crash (from the crash dialog) and, when
+    /// <paramref name="includeLog"/>, the end of the service and app logs.
+    /// </summary>
+    public ReportPayload BuildSendPayload(SendKind kind, string? package, string description, uint crashExitCode = 0, string? crashReason = null, bool includeLog = true)
+    {
+        var log = includeLog && kind != SendKind.Suggestion ? SendLog() : string.Empty;
+        return ReportPayloadBuilder.Build(
+            kind,
+            package,
+            _appVersion,
+            Environment.OSVersion.Version.ToString(),
+            System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString(),
+            _locale,
+            description,
+            kind == SendKind.Crash ? ReportPayloadBuilder.CrashText(crashExitCode, crashReason ?? string.Empty) : null,
+            crashExitCode,
+            crashReason,
+            log,
+            includeLog,
+            _redaction);
+    }
+
+    /// <summary>Sends <paramref name="payload"/> to the report worker: the only connection the manager makes for reports.</summary>
+    public Task<SendResult> SendAsync(ReportPayload payload, HttpClient http, CancellationToken cancel = default) =>
+        SendEndpoint is { } endpoint
+            ? new ReportClient(http, endpoint).SendAsync(payload, cancel)
+            : throw new InvalidOperationException("No report endpoint is configured.");
+
+    /// <summary>The end of each log, each at most half of what a report carries.</summary>
+    private string SendLog()
+    {
+        var parts = new List<string>();
+        foreach (var name in LogFiles)
+        {
+            var lines = AndrunaPaths.Tail(Path.Combine(_paths.Logs, name), SendLogLines);
+            if (lines.Count > 0)
+            {
+                var text = ReportPayloadBuilder.KeepNewest(string.Join("\n", lines), (ReportPayloadBuilder.MaxLog / 2) - 100);
+                parts.Add($"== {name} ==\n{text}");
+            }
+        }
+
+        return string.Join("\n\n", parts);
+    }
+
     /// <summary>Removes personal data from <paramref name="text"/>.</summary>
     public string Redact(string text) => Redactor.Redact(text, _redaction);
 

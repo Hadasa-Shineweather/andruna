@@ -131,6 +131,16 @@ fn start(
     (p, rx)
 }
 
+/// Fails the test with what the runtime reported when a browser process
+/// of the view failed (kind, reason, exit code and module), rather than
+/// waiting for an event that will not come.
+fn fail_on_process_failure(line: &str) {
+    assert!(
+        !line.contains("\"ev\":\"processFailed\""),
+        "a WebView2 process of the contained view failed: {line}"
+    );
+}
+
 /// Pumps this thread's messages (the parent window's) until `f` returns
 /// a value or 60 s passed.
 fn pump_until<T>(mut f: impl FnMut() -> Option<T>) -> Option<T> {
@@ -202,6 +212,7 @@ fn a_contained_view_is_adopted_into_another_process_window() {
     let mut lines = Vec::new();
     let child: isize = pump_until(|| {
         let l = rx.try_recv().ok()?;
+        fail_on_process_failure(&l);
         lines.push(l.clone());
         l.strip_prefix("hwnd ").map(|h| h.parse().unwrap())
     })
@@ -209,6 +220,7 @@ fn a_contained_view_is_adopted_into_another_process_window() {
     andruna_compositor::sys::win::adopt_child(Hwnd(parent.0 as isize), child, p.pid).unwrap();
     let title = pump_until(|| {
         let l = rx.try_recv().ok()?;
+        fail_on_process_failure(&l);
         lines.push(l.clone());
         l.strip_prefix("title ").map(str::to_string)
     });
@@ -279,6 +291,7 @@ fn without_internet_a_contained_page_cannot_reach_the_network() {
     );
     let error = pump_until(|| {
         let l = rx.try_recv().ok()?;
+        fail_on_process_failure(&l);
         l.contains("\"ev\":\"error\"").then_some(l)
     })
     .expect("an error event");

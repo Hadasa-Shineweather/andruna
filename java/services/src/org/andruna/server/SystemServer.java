@@ -2,10 +2,12 @@ package org.andruna.server;
 
 import android.os.Binder;
 import android.os.IBinder;
+import android.os.LocaleList;
 import android.os.Looper;
 import android.os.Process;
 import android.os.ServiceManager;
 import android.os.SystemClock;
+import android.os.SystemProperties;
 import android.util.Slog;
 
 import java.util.LinkedHashMap;
@@ -151,6 +153,22 @@ public final class SystemServer {
         return s;
     }
 
+    /**
+     * The system locales are the user's Windows languages (ADR 0139): sysd
+     * puts the list in {@code ro.andruna.locales} (the runtime already
+     * started with its first locale, {@code persist.sys.locale}). The
+     * default locale list is what the display's global configuration, and
+     * with it every app's configuration, carries.
+     */
+    static void applySystemLocales() {
+        String tags = SystemProperties.get("ro.andruna.locales", "");
+        LocaleList list = LocaleList.forLanguageTags(tags);
+        if (!list.isEmpty()) {
+            LocaleList.setDefault(list);
+        }
+        Slog.i(TAG, "system locales " + LocaleList.getDefault().toLanguageTags());
+    }
+
     public static void main(String[] args) {
         // An uncaught exception ends the process, as Android's
         // KillApplicationHandler does: the Binder threads would otherwise
@@ -160,6 +178,7 @@ public final class SystemServer {
             System.exit(10);
         });
         long t0 = SystemClock.elapsedRealtime();
+        applySystemLocales();
         Looper.prepareMainLooper();
         Control control = new Control();
         control.startReader();

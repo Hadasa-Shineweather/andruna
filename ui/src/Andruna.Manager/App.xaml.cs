@@ -94,6 +94,14 @@ public partial class App : Application
 
     public static MainWindow? MainWindow => Instance?._window;
 
+    /// <summary>The report worker (ADR 0161), or null: then "Send report" is hidden.</summary>
+    public static Core.Diagnostics.ReportEndpointConfig? ReportEndpoint { get; } = DebugOverrides.ReportEndpoint;
+
+    private static readonly Lazy<HttpClient> ReportHttpClient = new(Core.Diagnostics.ReportClient.NewHttpClient);
+
+    /// <summary>The HTTP client of "Send report", created on the first send.</summary>
+    public static HttpClient ReportHttp => ReportHttpClient.Value;
+
     /// <summary>A client of its own for the event stream (its connection does not keep sysd running).</summary>
     public static SysdClient NewEventsClient() => new(PipeName, callTimeout: TimeSpan.FromSeconds(5));
 
@@ -107,7 +115,7 @@ public partial class App : Application
     {
         _dispatcher = DispatcherQueue.GetForCurrentThread();
         StartupSettings = SettingsStore.Load();
-        Language = Languages.Resolve(StartupSettings.Language, CultureInfo.CurrentUICulture);
+        Language = Languages.Resolve(StartupSettings.Language, Languages.WindowsPreferred());
         Loc.Strings = new ResourceStrings(Language);
         var culture = CultureInfo.GetCultureInfo(Language);
         CultureInfo.DefaultThreadCurrentUICulture = culture;

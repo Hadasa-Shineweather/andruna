@@ -1,7 +1,7 @@
 //! The system services apps ask for by name (ADR 0139), end to end from
 //! an app (`tests/services-app`): each manager is non-null and answers as
-//! a PC without the hardware where that applies (no vibrator, sensors,
-//! cameras or telephony), and with the PC's own state where Andruna has
+//! a PC without the hardware where that applies (no vibrator, sensors
+//! or telephony), and with the PC's own state where Andruna has
 //! it (the battery, Windows' dark theme and languages). The app also makes
 //! system server calls apps make that took the unsupported path before
 //! (its own services bound, component states, orientation, task
@@ -333,7 +333,6 @@ fn with_inputd(r: &[String]) {
         // Its AIDL is not in the framework sources: the manager stays null
         // (quality debt), which media libraries check for.
         "media_metrics null",
-        "camera cameras=0",
         // STATUS_FAILED, ERROR_UNKNOWN.
         "download enqueued=true status=16/1000",
         // The default route only.
@@ -361,6 +360,18 @@ fn with_inputd(r: &[String]) {
         "netstats_device rx=0 tx=0",
     ] {
         assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
+    }
+    // Camera2 lists the PC's cameras (ADR 0156): none on a PC without
+    // one; a PC camera is offered as a back and a front camera (ADR 0151).
+    let cameras = r
+        .iter()
+        .find_map(|l| l.strip_prefix("camera cameras="))
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or_else(|| panic!("no camera line in {r:?}"));
+    if andruna_media::camera::panels().is_empty() {
+        assert_eq!(cameras, 0, "{r:?}");
+    } else {
+        assert!(cameras >= 2, "{r:?}");
     }
     // The system server calls apps make that used to take the unsupported
     // path (java/services, ADR 0142).
@@ -421,6 +432,24 @@ fn with_inputd(r: &[String]) {
         ui.ends_with("config_night=true"),
         "{ui}"
     );
+    // The system locales are the user's Windows languages, as sysd lists
+    // them (ADR 0139): the configuration, the default locale list, Java's
+    // and ICU's default locale, the layout direction and the resources the
+    // app gets (its only translation is values-iw, Hebrew).
+    let locales = andruna_sysd::locales::current();
+    let first = &locales[0];
+    let lang = andruna_sysd::locales::language(first);
+    let rtl = matches!(
+        lang.as_str(),
+        "he" | "ar" | "fa" | "ur" | "yi" | "ps" | "sd" | "ug" | "dv" | "ckb"
+    );
+    let want = format!(
+        "locales config=[{list}] default=[{list}] java={first} icu={first} dir={dir} string={string}",
+        list = locales.join(","),
+        dir = if rtl { "rtl" } else { "ltr" },
+        string = if lang == "he" { "hebrew" } else { "default" },
+    );
+    assert_eq!(line("locales"), want);
     // The PC's battery (sysd's power line), or none on AC.
     let battery = line("batterymanager");
     assert!(battery.contains("sticky=true"), "{battery}");

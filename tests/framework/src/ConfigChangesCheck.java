@@ -102,6 +102,18 @@ public class ConfigChangesCheck {
                 m.toString());
 
         ActivityInfo plain = activity(0);
+        // The layout direction is the global configuration's, which
+        // follows the system locales (ADR 0139): Hebrew stays right to left
+        // under a task window whose line says LTR.
+        Configuration he = global(240);
+        he.setLocales(android.os.LocaleList.forLanguageTags("he-IL,en-US"));
+        Configuration hm = landscape.merged(he);
+        check("layout direction from the system locales",
+                hm.getLayoutDirection() == android.view.View.LAYOUT_DIRECTION_RTL
+                        && hm.getLocales().toLanguageTags().equals("he-IL,en-US")
+                        && hm.screenWidthDp == 800,
+                hm.toString());
+
         int d = decide(landscape, g, landscape, g, plain, null);
         check("same configuration: nothing", d == ConfigChanges.NONE, ConfigChanges.name(d));
 
