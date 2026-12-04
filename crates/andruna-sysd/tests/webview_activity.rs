@@ -873,6 +873,7 @@ mod mouse_trace {
         let l = lines.clone();
         std::thread::spawn(move || {
             LINES.with(|c| *c.borrow_mut() = Some(l));
+            andruna_compositor::sys::win::init_thread();
             // SAFETY: a global low-level hook with this module's procedure,
             // removed before the thread ends.
             let h = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(hook), None, 0) };
