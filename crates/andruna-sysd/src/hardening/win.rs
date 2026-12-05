@@ -25,8 +25,9 @@ use windows::Win32::Graphics::Gdi::{
     TRANSPARENT,
 };
 use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_UILIMIT,
-    JOBOBJECT_BASIC_UI_RESTRICTIONS, JobObjectBasicProcessIdList, JobObjectBasicUIRestrictions,
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+    JOB_OBJECT_UILIMIT, JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicProcessIdList, JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation,
     QueryInformationJobObject, SetInformationJobObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -106,8 +107,10 @@ fn hwnd(h: isize) -> HWND {
 // Job objects.
 
 /// Creates an unnamed job with the given UI limits
-/// (`JOBOBJECT_BASIC_UI_RESTRICTIONS`).
-pub fn create_job(ui_limits: u32) -> io::Result<OwnedHandle> {
+/// (`JOBOBJECT_BASIC_UI_RESTRICTIONS`); `breakaway_ok` also sets
+/// `JOB_OBJECT_LIMIT_BREAKAWAY_OK` (a process created with
+/// `CREATE_BREAKAWAY_FROM_JOB` then starts outside it).
+pub fn create_job(ui_limits: u32, breakaway_ok: bool) -> io::Result<OwnedHandle> {
     // SAFETY: an unnamed job with default security; the handle is owned
     // right after.
     let job = unsafe {
@@ -128,6 +131,21 @@ pub fn create_job(ui_limits: u32) -> io::Result<OwnedHandle> {
         )
     }
     .map_err(to_io)?;
+    if breakaway_ok {
+        let mut ext = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        ext.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        // SAFETY: the job is open; `ext` is initialized and of the size
+        // passed.
+        unsafe {
+            SetInformationJobObject(
+                HANDLE(job.as_raw_handle()),
+                JobObjectExtendedLimitInformation,
+                &ext as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION as *const c_void,
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        }
+        .map_err(to_io)?;
+    }
     Ok(job)
 }
 

@@ -369,11 +369,25 @@ fn a_page_loads_in_the_package_job_with_its_ui_limits() {
     assert_eq!(p.wait(Duration::from_secs(30)).unwrap(), Some(0));
 }
 
-/// What a page load in a package job gave: `Ok` with the page's title,
-/// or `Err` with the failure (the runtime's `processFailed` line, or the
-/// probe's exit code).
-fn load_in_package_job(test: &str, ui_limits: u32) -> Result<String, String> {
-    use andruna_sysd::hardening::job;
+/// The job a measured page load runs in, inside an outer kill-on-close
+/// job like the supervisor's.
+#[derive(Clone, Copy, Debug)]
+enum JobSetup {
+    /// No job of the package: the process is in the outer job only (as
+    /// every app process is with `window_owner = "sysd"`).
+    OuterOnly,
+    /// A package job nested in the outer job, with these UI limits and,
+    /// with `breakaway`, `JOB_OBJECT_LIMIT_BREAKAWAY_OK` (diagnostics: a
+    /// process WebView2 creates with `CREATE_BREAKAWAY_FROM_JOB` leaves
+    /// the package job then).
+    Package { ui_limits: u32, breakaway: bool },
+}
+
+/// What a page load gave: `Ok` with the page's title, or `Err` with the
+/// failure (the runtime's `processFailed` line, or the probe's exit
+/// code).
+fn load_in_job(test: &str, setup: JobSetup) -> Result<String, String> {
+    use andruna_sysd::hardening::job::{self, PackageJob};
     let pkg = Pkg::install(test);
     let outer = job::OuterJob::new().map_err(|e| format!("outer job: {e}"))?;
     let temp = pkg.data().join("tmp");
@@ -386,24 +400,40 @@ fn load_in_package_job(test: &str, ui_limits: u32) -> Result<String, String> {
         "0".to_string(),
     ];
     let (mut out_r, out_w) = std::io::pipe().map_err(|e| format!("pipe: {e}"))?;
-    let (p, _package_job) = job::launch_with(
-        &Launch {
-            sandbox: &pkg.sb,
-            capabilities: &[Capability::Runtime],
-            exe: &pkg.exe,
-            args: &args,
-            stdio: [None, Some(out_w.as_handle()), Some(out_w.as_handle())],
-            inherit: &[],
-            job: Some(outer.handle()),
-            environment: Some(&env),
-            handle_env: None,
-            current_dir: Some(&pkg.data()),
-            suspended: false,
-            less_privileged: None,
-        },
-        ui_limits,
-    )
-    .map_err(|e| format!("launch: {e}"))?;
+    let launch = Launch {
+        sandbox: &pkg.sb,
+        capabilities: &[Capability::Runtime],
+        exe: &pkg.exe,
+        args: &args,
+        stdio: [None, Some(out_w.as_handle()), Some(out_w.as_handle())],
+        inherit: &[],
+        job: Some(outer.handle()),
+        environment: Some(&env),
+        handle_env: None,
+        current_dir: Some(&pkg.data()),
+        suspended: false,
+        less_privileged: None,
+    };
+    let (p, _package_job) = match setup {
+        JobSetup::OuterOnly => (
+            appcontainer::launch(&launch).map_err(|e| format!("launch: {e}"))?,
+            None,
+        ),
+        JobSetup::Package {
+            ui_limits,
+            breakaway,
+        } => {
+            let j = if breakaway {
+                PackageJob::with_breakaway(ui_limits)
+            } else {
+                PackageJob::with_limits(ui_limits)
+            }
+            .map_err(|e| format!("package job: {e}"))?;
+            let (p, j) = job::launch_in(&launch, j).map_err(|e| format!("launch: {e}"))?;
+            (p, Some(j))
+        }
+    };
+    drop(launch);
     drop(out_w);
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -444,36 +474,92 @@ fn load_in_package_job(test: &str, ui_limits: u32) -> Result<String, String> {
         }
     };
     p.kill();
-    // The job's processes end with it (WebView2's too).
+    // The jobs' processes end with the outer job (WebView2's too).
     drop(outer);
     result
 }
 
-/// Which UI limits WebView2's processes run under: a page is loaded once
-/// per candidate limit, in a package job with that limit alone. One line
-/// per limit (`ui_limit <NAME> ok` or `ui_limit <NAME> FAIL <why>`); it
-/// fails at the end if a limit of `UI_LIMITS` stops the page.
+/// While true, [`which_ui_limits_a_page_loads_under`] fails with its whole
+/// table, so every row shows in the CI log: the set of UI limits is not
+/// decided yet (task T10, issue andruna-queue#2).
+const UI_LIMITS_UNDECIDED: bool = true;
+
+/// Which jobs and UI limits WebView2's processes run under. A page is
+/// loaded once per row, all rows run, one line per row
+/// (`ui_limit <row> ok` or `ui_limit <row> FAIL <why>`); the lines also
+/// go to `ui-limit-rows.txt` in the test's temporary directory. The rows:
+/// the outer job only; a package job with no UI limits, with and
+/// without `JOB_OBJECT_LIMIT_BREAKAWAY_OK`; each candidate limit alone;
+/// all candidates with `JOB_OBJECT_LIMIT_BREAKAWAY_OK`.
 #[test]
 fn which_ui_limits_a_page_loads_under() {
     use andruna_sysd::hardening::job;
-    let mut lines = Vec::new();
+    let all: u32 = job::CANDIDATE_LIMITS.iter().map(|(_, f)| f).fold(0, |a, f| a | f);
+    let mut rows: Vec<(String, JobSetup)> = vec![
+        ("OUTER_JOB_ONLY".into(), JobSetup::OuterOnly),
+        (
+            "NO_UI_LIMITS".into(),
+            JobSetup::Package {
+                ui_limits: 0,
+                breakaway: false,
+            },
+        ),
+        (
+            "NO_UI_LIMITS+BREAKAWAY_OK".into(),
+            JobSetup::Package {
+                ui_limits: 0,
+                breakaway: true,
+            },
+        ),
+    ];
     for (name, flag) in job::CANDIDATE_LIMITS {
-        let r = load_in_package_job(&format!("flag{flag:x}"), *flag);
+        rows.push((
+            (*name).to_string(),
+            JobSetup::Package {
+                ui_limits: *flag,
+                breakaway: false,
+            },
+        ));
+    }
+    rows.push((
+        "ALL_FIVE+BREAKAWAY_OK".into(),
+        JobSetup::Package {
+            ui_limits: all,
+            breakaway: true,
+        },
+    ));
+    let mut table = Vec::new();
+    let mut broken = Vec::new();
+    for (i, (name, setup)) in rows.iter().enumerate() {
+        let r = load_in_job(&format!("row{i}"), *setup);
         let line = match &r {
             Ok(_) => format!("ui_limit {name} ok"),
             Err(why) => format!("ui_limit {name} FAIL {why}"),
         };
         println!("{line}");
         eprintln!("{line}");
-        lines.push((*name, *flag, r.is_ok()));
+        if let JobSetup::Package {
+            ui_limits,
+            breakaway: false,
+        } = setup
+            && r.is_err()
+            && job::UI_LIMITS & ui_limits != 0
+        {
+            broken.push(name.clone());
+        }
+        table.push(line);
     }
-    let broken: Vec<_> = lines
-        .iter()
-        .filter(|(_, flag, ok)| !ok && job::UI_LIMITS & flag != 0)
-        .map(|(name, _, _)| *name)
-        .collect();
+    let text = table.join("\n");
+    let _ = std::fs::write(
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-limit-rows.txt"),
+        &text,
+    );
+    assert!(
+        !UI_LIMITS_UNDECIDED,
+        "measurement only while the UI limits are undecided:\n{text}"
+    );
     assert!(
         broken.is_empty(),
-        "UI_LIMITS has limits a page does not load under: {broken:?}; all: {lines:?}"
+        "UI_LIMITS has limits a page does not load under: {broken:?}\n{text}"
     );
 }

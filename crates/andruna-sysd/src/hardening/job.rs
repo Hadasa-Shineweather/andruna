@@ -115,7 +115,15 @@ impl PackageJob {
     /// A job with other UI limits (tests of a limit before it is turned
     /// on).
     pub fn with_limits(ui_limits: u32) -> io::Result<Self> {
-        win::create_job(ui_limits).map(Self)
+        win::create_job(ui_limits, false).map(Self)
+    }
+
+    /// A job with other UI limits that lets a process created with
+    /// `CREATE_BREAKAWAY_FROM_JOB` start outside it
+    /// (`JOB_OBJECT_LIMIT_BREAKAWAY_OK`). Diagnostics only: it lets
+    /// WebView2's processes leave the package's job and its limits.
+    pub fn with_breakaway(ui_limits: u32) -> io::Result<Self> {
+        win::create_job(ui_limits, true).map(Self)
     }
 
     /// Puts a process into the job. A process that is in another job
@@ -165,7 +173,15 @@ pub fn launch_with(
     l: &Launch<'_>,
     ui_limits: u32,
 ) -> Result<(ContainedProcess, PackageJob), SandboxError> {
-    let job = PackageJob::with_limits(ui_limits).map_err(SandboxError::System)?;
+    launch_in(l, PackageJob::with_limits(ui_limits).map_err(SandboxError::System)?)
+}
+
+/// [`launch`] into a job made by the caller (diagnostics: a job of
+/// [`PackageJob::with_breakaway`]).
+pub fn launch_in(
+    l: &Launch<'_>,
+    job: PackageJob,
+) -> Result<(ContainedProcess, PackageJob), SandboxError> {
     let p = appcontainer::launch(&Launch {
         suspended: true,
         ..*l
