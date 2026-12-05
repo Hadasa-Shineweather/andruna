@@ -209,6 +209,14 @@ pub enum Reply {
         package: String,
         activity: String,
     },
+    /// Background work (`reason`: a broadcast to a manifest receiver, a
+    /// service, a job) needs `package`'s process, which is not running:
+    /// `start-process <package> <reason>`. The process starts without a
+    /// task window.
+    StartProcess { package: String, reason: String },
+    /// A process started for background work is idle (no receiver, service
+    /// or job runs in it): `stop-process <package> <pid>`.
+    StopProcess { package: String, pid: u32 },
     /// What a package's media session shows in Windows' media controls
     /// (ADR 0133).
     Media(MediaUpdate),
@@ -691,6 +699,29 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
                 activity: activity.to_string(),
             }
         }
+        "start-process" => {
+            let package = w.next()?;
+            let reason = w.next()?;
+            if !andruna_ipc::is_valid_package_name(package)
+                || !BACKGROUND_REASONS.contains(&reason)
+            {
+                return None;
+            }
+            Reply::StartProcess {
+                package: package.to_string(),
+                reason: reason.to_string(),
+            }
+        }
+        "stop-process" => {
+            let package = w.next()?;
+            if !andruna_ipc::is_valid_package_name(package) {
+                return None;
+            }
+            Reply::StopProcess {
+                package: package.to_string(),
+                pid: w.next()?.parse().ok()?,
+            }
+        }
         "configured" => Reply::Configured {
             package: w.next()?.to_string(),
             component: w.next()?.to_string(),
@@ -785,9 +816,24 @@ pub fn package_reset_line(package: &str, removed: bool) -> String {
     format!("package-reset {package} {how}\n")
 }
 
-/// The control line announcing a launch.
-pub fn launch_line(seq: u64, package: &str, uid: u32, activity: Option<&str>) -> String {
-    format!("launch {seq} {package} {uid} {}\n", activity.unwrap_or("-"))
+/// Why the system server may start a process without a window
+/// (`start-process`).
+pub const BACKGROUND_REASONS: [&str; 3] = ["broadcast", "service", "job"];
+
+/// The control line announcing a launch. A background launch (a process
+/// for a broadcast, a service or a job) has no activity and no window.
+pub fn launch_line(
+    seq: u64,
+    package: &str,
+    uid: u32,
+    activity: Option<&str>,
+    background: bool,
+) -> String {
+    if background {
+        format!("launch {seq} {package} {uid} - background\n")
+    } else {
+        format!("launch {seq} {package} {uid} {}\n", activity.unwrap_or("-"))
+    }
 }
 
 /// The control line passing the broker channel: the value of the pipe end
@@ -920,6 +966,17 @@ pub type ToastHandler = Box<dyn Fn(&str, String, u32) + Send + Sync>;
 /// pending intent of a package whose process is not running (ADR 0104).
 pub type StartHandler = Box<dyn Fn(&str, &str) + Send + Sync>;
 
+/// A process the system server wants started or stopped for background
+/// work (broadcasts, services, jobs).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProcessRequest {
+    Start { package: String, reason: String },
+    Stop { package: String, pid: u32 },
+}
+
+/// Starts or stops processes for background work (the supervisor).
+pub type ProcessHandler = Box<dyn Fn(ProcessRequest) + Send + Sync>;
+
 /// A resumed activity, as the system server reported it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resumed {
@@ -963,6 +1020,8 @@ pub struct SystemServer {
     on_toast: Mutex<Option<ToastHandler>>,
     /// Activity starts go here (the supervisor).
     on_start: Mutex<Option<StartHandler>>,
+    /// Background process starts and stops go here (the supervisor).
+    on_process: Mutex<Option<ProcessHandler>>,
     /// Keeps the PC awake for the apps' wake locks (ADR 0123).
     awake: crate::power::Awake,
 }
@@ -980,6 +1039,7 @@ impl SystemServer {
             on_media: Mutex::new(None),
             on_toast: Mutex::new(None),
             on_start: Mutex::new(None),
+            on_process: Mutex::new(None),
             awake: crate::power::Awake::start(),
         };
         s.send(&hello_line())?;
@@ -1249,6 +1309,18 @@ impl SystemServer {
                 }
                 return;
             }
+            Reply::StartProcess { package, reason } => {
+                drop(s);
+                crate::info!("background_start", package = package, reason = reason);
+                self.process_request(ProcessRequest::Start { package, reason });
+                return;
+            }
+            Reply::StopProcess { package, pid } => {
+                drop(s);
+                crate::info!("background_idle", package = package, pid = pid);
+                self.process_request(ProcessRequest::Stop { package, pid });
+                return;
+            }
             Reply::PackageReset { package, dropped } => {
                 crate::info!("package_reset", package = package, dropped = dropped);
                 s.reset.insert(package, dropped);
@@ -1364,6 +1436,22 @@ impl SystemServer {
         *self.on_start.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
     }
 
+    /// Where the system server's background process starts and stops go.
+    pub fn set_process_handler(&self, h: ProcessHandler) {
+        *self.on_process.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
+    }
+
+    fn process_request(&self, r: ProcessRequest) {
+        if let Some(h) = self
+            .on_process
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            h(r);
+        }
+    }
+
     /// Where the system server's text toasts go.
     pub fn set_toast_handler(&self, h: ToastHandler) {
         *self.on_toast.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
@@ -1462,13 +1550,15 @@ impl SystemServer {
         self.send(&broker_line(handle))
     }
 
-    /// Announces a launch; the app's process starts after this.
+    /// Announces a launch; the app's process starts after this. A
+    /// background launch starts no activity.
     pub fn launch(
         &self,
         seq: u64,
         package: &str,
         uid: u32,
         activity: Option<&str>,
+        background: bool,
     ) -> io::Result<()> {
         {
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1476,7 +1566,7 @@ impl SystemServer {
             s.failed.remove(package);
             s.drawn.remove(package);
         }
-        self.send(&launch_line(seq, package, uid, activity))
+        self.send(&launch_line(seq, package, uid, activity, background))
     }
 
     /// Tells the window service about the package's task window (after
@@ -1724,6 +1814,38 @@ mod tests {
     }
 
     #[test]
+    fn background_process_replies() {
+        for reason in BACKGROUND_REASONS {
+            assert_eq!(
+                parse_reply(&format!("@andruna start-process org.example.app {reason}")),
+                Some(Reply::StartProcess {
+                    package: "org.example.app".into(),
+                    reason: reason.into(),
+                })
+            );
+        }
+        assert_eq!(
+            parse_reply("@andruna stop-process org.example.app 4242"),
+            Some(Reply::StopProcess {
+                package: "org.example.app".into(),
+                pid: 4242,
+            })
+        );
+        for bad in [
+            "@andruna start-process org.example.app",
+            "@andruna start-process org.example.app activity",
+            "@andruna start-process ..\\x broadcast",
+            "@andruna start-process a.b broadcast extra",
+            "@andruna stop-process org.example.app",
+            "@andruna stop-process org.example.app -1",
+            "@andruna stop-process ..\\x 7",
+            "@andruna stop-process a.b 7 extra",
+        ] {
+            assert_eq!(parse_reply(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn network_lines() {
         let n = crate::sys::NetworkState {
             level: "internet",
@@ -1837,8 +1959,12 @@ mod tests {
         }
         assert_eq!(hello_line(), "andruna-system 2\n");
         assert_eq!(
-            launch_line(3, "com.example.app", 10_001, None),
+            launch_line(3, "com.example.app", 10_001, None, false),
             "launch 3 com.example.app 10001 -\n"
+        );
+        assert_eq!(
+            launch_line(4, "com.example.app", 10_001, None, true),
+            "launch 4 com.example.app 10001 - background\n"
         );
         assert_eq!(
             display_line(2560, 1600, 144, 120),

@@ -83,6 +83,29 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     private final IntentSenders mIntentSenders = new IntentSenders();
     /** The attached app processes, by package (one process per package). */
     private final Map<String, Broadcasts.Proc> mProcs = new HashMap<>();
+    /**
+     * The attached processes that were sent bindApplication, by package:
+     * calls for receivers and services may follow (one-way calls to the
+     * same thread are delivered in order).
+     */
+    private final Map<String, Broadcasts.Proc> mBound = new HashMap<>();
+    /** Packages whose process sysd was asked to start without a window. */
+    private final java.util.Set<String> mStarting = new java.util.HashSet<>();
+    /** The processes sysd started for background work (ADR 0104). */
+    private final BackgroundProcesses mBackground = new BackgroundProcesses(
+            new BackgroundProcesses.Host() {
+                @Override
+                public boolean otherWork(String packageName, int pid) {
+                    return mAppServices != null && mAppServices.hasServices(pid);
+                }
+
+                @Override
+                public void stop(String packageName, int pid) {
+                    Slog.i(TAG, "background process " + pid + " of " + packageName
+                            + " is idle; stopping it");
+                    Control.reply("stop-process " + packageName + " " + pid);
+                }
+            }, BackgroundProcesses.IDLE_STOP_MS);
     private final Broadcasts mBroadcasts;
     /**
      * Activity intents of pending intents waiting for their package's
@@ -119,6 +142,20 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             public java.util.List<Broadcasts.Proc> all() {
                 synchronized (mProcs) {
                     return new java.util.ArrayList<>(mProcs.values());
+                }
+            }
+
+            @Override
+            public Broadcasts.Proc start(String packageName, String reason, long timeoutMs) {
+                return startProcess(packageName, reason, timeoutMs);
+            }
+
+            @Override
+            public void work(String packageName, boolean begins) {
+                if (begins) {
+                    mBackground.begin(packageName);
+                } else {
+                    mBackground.end(packageName);
                 }
             }
         });
@@ -254,6 +291,11 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         synchronized (mProcs) {
             p = mProcs.get(pkg);
         }
+        if (p != null && mBackground.isBackground(pkg)) {
+            // A process sysd started without a window cannot show an
+            // activity: sysd starts the package again with its window.
+            p = null;
+        }
         if (p != null) {
             try {
                 mAtm.startPending(p.app, info, p.pid, p.uid, intent);
@@ -267,6 +309,50 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         }
         Control.reply("start " + pkg + " " + cn.getClassName());
         return ActivityManager.START_SUCCESS;
+    }
+
+    /**
+     * The process of {@code pkg}, bound and ready for receivers and
+     * services: the running one, else one sysd starts without a window for
+     * {@code reason} ({@code start-process}, ADR 0104), waiting at most
+     * {@code timeoutMs} for it to attach. Null when it did not come.
+     */
+    Broadcasts.Proc startProcess(String pkg, String reason, long timeoutMs) {
+        long end = System.currentTimeMillis() + timeoutMs;
+        synchronized (mBound) {
+            Broadcasts.Proc p = mBound.get(pkg);
+            if (p != null) {
+                return p;
+            }
+            if (mStarting.add(pkg)) {
+                Slog.i(TAG, "starting the process of " + pkg + " for a " + reason);
+                Control.reply("start-process " + pkg + " " + reason);
+            }
+            try {
+                while ((p = mBound.get(pkg)) == null) {
+                    long left = end - System.currentTimeMillis();
+                    if (left <= 0) {
+                        Slog.w(TAG, "the process of " + pkg + " did not start in " + timeoutMs
+                                + " ms");
+                        Missing.count(android.os.Process.SYSTEM_UID,
+                                NAME + ".startProcess.timeout");
+                        return null;
+                    }
+                    mBound.wait(left);
+                }
+                return p;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            } finally {
+                mStarting.remove(pkg);
+            }
+        }
+    }
+
+    /** The processes sysd started for background work (services and jobs use it). */
+    BackgroundProcesses backgroundProcesses() {
+        return mBackground;
     }
 
     // --- broadcasts (ADR 0104) --------------------------------------------------
@@ -348,11 +434,24 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             String[] excludedPermissions, String[] excludedPackages, int appOp, Bundle options,
             boolean serialized, boolean sticky, int userId) {
         int uid = Binder.getCallingUid();
-        if (sticky) {
-            // Sticky broadcasts need BROADCAST_STICKY and are not kept here.
-            Missing.count(uid, NAME + ".broadcastIntent.sticky");
-        }
         String sender = senderPackage(caller, uid);
+        // Apps may not send protected broadcasts (the framework manifest's
+        // list) nor, without BROADCAST_STICKY, sticky ones.
+        mBroadcasts.checkSender(intent, uid, Binder.getCallingPid());
+        if (sticky) {
+            boolean holds = Permissions.check(android.Manifest.permission.BROADCAST_STICKY, uid)
+                    == PackageManager.PERMISSION_GRANTED;
+            if (!BroadcastRules.maySendSticky(uid, holds)) {
+                throw new SecurityException("Permission Denial: broadcastIntent() requesting a"
+                        + " sticky broadcast from uid " + uid + " requires "
+                        + android.Manifest.permission.BROADCAST_STICKY);
+            }
+            if (requiredPermissions != null && requiredPermissions.length > 0) {
+                // Android refuses sticky broadcasts that require permissions.
+                throw new SecurityException("Sticky broadcasts cannot require permissions");
+            }
+            mBroadcasts.addSticky(intent);
+        }
         long ident = Binder.clearCallingIdentity();
         try {
             return mBroadcasts.send(intent, resolvedType, resultTo, resultCode, resultData, map,
@@ -370,6 +469,20 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         return broadcastIntentWithFeature(caller, null, intent, resolvedType, resultTo,
                 resultCode, resultData, map, requiredPermissions, null, null, appOp, options,
                 serialized, sticky, userId);
+    }
+
+    @Override
+    public void unbroadcastIntent(IApplicationThread caller, Intent intent, int userId) {
+        int uid = Binder.getCallingUid();
+        boolean holds = Permissions.check(android.Manifest.permission.BROADCAST_STICKY, uid)
+                == PackageManager.PERMISSION_GRANTED;
+        if (!BroadcastRules.maySendSticky(uid, holds)) {
+            throw new SecurityException("Permission Denial: unbroadcastIntent() from uid " + uid
+                    + " requires " + android.Manifest.permission.BROADCAST_STICKY);
+        }
+        if (intent != null) {
+            mBroadcasts.removeSticky(intent);
+        }
     }
 
     @Override
@@ -422,9 +535,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         long ident = Binder.clearCallingIdentity();
         try {
             ApplicationInfo ai = mPackages.applicationInfo(l.packageName, 0);
-            ComponentName cn = mPackages.resolve(l.packageName, l.activity);
+            ComponentName cn = l.background ? null : mPackages.resolve(l.packageName, l.activity);
             ActivityInfo target = cn != null ? mPackages.activityInfo(cn, 0) : null;
-            if (ai == null || target == null) {
+            if (ai == null || (target == null && !l.background)) {
                 String why = ai == null ? "the package cannot be read"
                         : l.activity == null ? "it has no launcher activity"
                         : "it has no activity " + l.activity;
@@ -442,10 +555,14 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             app.asBinder().linkToDeath(() -> processDied(proc), 0);
             Intent started;
             synchronized (mPendingStarts) {
-                started = mPendingStarts.remove(l.packageName);
+                started = l.background ? null : mPendingStarts.remove(l.packageName);
             }
             if (started != null && !started.getComponent().equals(cn)) {
                 started = null;
+            }
+            if (l.background) {
+                // Idle until a receiver, a service or a job runs in it.
+                mBackground.started(l.packageName, pid);
             }
             app.bindApplication(ai.processName, ai,
                     null /* sdkSandboxClientAppVolumeUuid */, null /* sdkSandboxClientAppPackage */,
@@ -471,13 +588,21 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             // Launched right after the bind, as with
             // expediteActivityLaunchOnColdStart: both are one-way calls to
             // the same thread, delivered in order.
-            if (started != null) {
+            if (l.background) {
+                // No activity: a broadcast, a service or a job waits for it.
+                Slog.i(TAG, "process " + pid + " of " + l.packageName
+                        + " attached for background work");
+            } else if (started != null) {
                 mAtm.startPending(app, target, pid, uid, started);
             } else {
                 mAtm.launch(app, target, pid, uid);
             }
             if (mAppServices != null) {
                 mAppServices.attached(l.packageName, uid, pid, app);
+            }
+            synchronized (mBound) {
+                mBound.put(l.packageName, proc);
+                mBound.notifyAll();
             }
         } finally {
             Binder.restoreCallingIdentity(ident);
@@ -488,6 +613,10 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         synchronized (mProcs) {
             mProcs.remove(proc.packageName, proc);
         }
+        synchronized (mBound) {
+            mBound.remove(proc.packageName, proc);
+        }
+        mBackground.died(proc.packageName, proc.pid);
         mBroadcasts.processDied(proc);
         recordExit(proc);
     }

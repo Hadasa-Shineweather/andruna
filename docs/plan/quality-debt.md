@@ -448,16 +448,20 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   size ViewRootImpl asked for; not investigated). Proper: per-window
   InputChannels with hit testing and focus in the compositor, a dim
   surface, relayout of further windows on resize. (p3-window-features)
-- **Broadcasts do not start processes** - a broadcast to a manifest
-  receiver of a package whose process is not running is dropped (logged,
-  counted as missing `activity.broadcast.startProcess`); implicit
-  broadcasts reach manifest receivers only when they name the package.
-  Proper: start the process through sysd (as pending intent activities
-  are) and keep Android's exempt list of implicit broadcasts. (ADR 0104)
-- **No sticky or protected broadcasts** - registerReceiver never returns a
-  sticky intent (ACTION_BATTERY_CHANGED and the like); apps may send
-  system actions. Proper: keep sticky intents the system sends and the
-  framework manifest's protected-broadcast list. (ADR 0104)
+- **Background processes** - sysd starts an app's process without a
+  window for a broadcast to a manifest receiver (`start-process`, ADR
+  0104 amendment); the system server stops it 30 s after its last
+  receiver ends unless it runs a service, instead of keeping it cached
+  by Android's LRU and memory rules. Opening the app while such a
+  process runs stops it and starts a new one with the window (the window
+  channel is passed at process start), so what ran in it ends. The
+  broadcast thread waits up to 30 s for the process, holding later
+  broadcasts back (Android queues them per process). The first implicit
+  broadcast parses every installed APK. Broadcast delivery groups and
+  options are not kept. Proper: a cached process state with memory
+  pressure from sysd, a task window given to a running process, per
+  process queues. (Broadcasts, BackgroundProcesses,
+  crates/andruna-sysd/src/supervisor.rs)
 - **Pending intents for services** - a PendingIntent for a service is not
   started (no service lifecycle in the activity manager yet). Proper:
   startService/bindService. (ADR 0104)

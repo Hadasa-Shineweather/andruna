@@ -119,6 +119,9 @@ pub struct Supervisor {
     /// Packages whose running process has the framework entry: their task
     /// windows are told to the window service (ADR 0085).
     framework_apps: Mutex<std::collections::HashSet<String>>,
+    /// Processes the system server had started without a task window, for
+    /// a broadcast, a service or a job: their process ids, by package.
+    background: Mutex<HashMap<String, u32>>,
     /// The CA stores apps trust (`system\cacerts` and
     /// `system\cacerts-added`, ADR 0127, ADR 0148), written before the
     /// first app starts and kept current; None when that failed.
@@ -257,6 +260,7 @@ impl Supervisor {
             close_wired: AtomicBool::new(false),
             framework: Mutex::new(None),
             framework_apps: Mutex::new(std::collections::HashSet::new()),
+            background: Mutex::new(HashMap::new()),
             cacerts: std::sync::OnceLock::new(),
             ca_stores: Mutex::new(None),
             proxy_wired: AtomicBool::new(false),
@@ -529,6 +533,32 @@ impl Supervisor {
                     }
                 });
         }));
+        let me = Arc::downgrade(self);
+        server.set_process_handler(Box::new(move |r| {
+            let me = me.clone();
+            // Off the system server's output thread: a start waits for
+            // sysd's startup and the process.
+            let _ = std::thread::Builder::new()
+                .name("background-process".into())
+                .spawn(move || {
+                    let Some(sup) = me.upgrade() else { return };
+                    match r {
+                        framework::ProcessRequest::Start { package, reason } => {
+                            if let Err(e) = sup.start_background(&package) {
+                                warn!(
+                                    "background_start_failed",
+                                    package = package,
+                                    reason = reason,
+                                    error = e.message
+                                );
+                            }
+                        }
+                        framework::ProcessRequest::Stop { package, pid } => {
+                            sup.stop_background(&package, pid);
+                        }
+                    }
+                });
+        }));
         let lines = server.clone();
         let t = Instant::now();
         let fs = FrameworkStart {
@@ -550,6 +580,7 @@ impl Supervisor {
             None,
             Some(fs),
             Some(Box::new(move || closer.closed())),
+            false,
         )?;
         drop(stdin_r);
         if let Err(e) = self.connect_broker(&server) {
@@ -1290,13 +1321,52 @@ impl Supervisor {
                 format!("`{activity}` is not a valid activity name"),
             ));
         }
-        self.start_with(package, Some(activity))
+        self.start_with(package, Some(activity), false)
     }
 
     /// Starts `package`, or focuses it when it already runs. Returns the
     /// host's process id and whether it was already running.
     pub fn start(self: &Arc<Self>, package: &str) -> Result<(u32, bool), Failure> {
-        self.start_with(package, None)
+        self.start_with(package, None, false)
+    }
+
+    /// Starts `package`'s process without a task window, for background
+    /// work the system server has for it (a broadcast to a manifest
+    /// receiver, a service, a job). Nothing happens when it already runs.
+    /// Only framework apps have such work.
+    pub fn start_background(self: &Arc<Self>, package: &str) -> Result<(u32, bool), Failure> {
+        self.start_with(package, None, true)
+    }
+
+    /// The system server says the process `pid` it had started for
+    /// background work is idle: it is stopped, unless it is not that
+    /// process any more (a window start replaced it).
+    pub fn stop_background(&self, package: &str, pid: u32) {
+        let ours = self
+            .background
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(package)
+            == Some(&pid);
+        if !ours || self.host_pid(package) != Some(pid) {
+            info!("background_stop_ignored", package = package, pid = pid);
+            return;
+        }
+        let _ = self.stop(package);
+    }
+
+    /// Whether `package`'s running process is one started for background
+    /// work (it has no task window).
+    pub fn runs_in_background(&self, package: &str) -> bool {
+        let pid = self.host_pid(package);
+        pid.is_some()
+            && self
+                .background
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(package)
+                .copied()
+                == pid
     }
 
     fn boot_image(&self) -> Option<Arc<BootImage>> {
@@ -1366,6 +1436,7 @@ impl Supervisor {
         self: &Arc<Self>,
         package: &str,
         activity: Option<&str>,
+        background: bool,
     ) -> Result<(u32, bool), Failure> {
         if !is_valid_package_name(package) {
             return Err(Failure::new(
@@ -1375,6 +1446,27 @@ impl Supervisor {
         }
         self.wait_startup(package)?;
         let _starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+        if background && let Some(pid) = self.host_pid(package) {
+            // The process runs (with or without a window): the system
+            // server reaches it there.
+            return Ok((pid, true));
+        }
+        if !background && self.runs_in_background(package) {
+            // A process without a window cannot be given one (the window
+            // channel is passed at its start): it is stopped and started
+            // again with its window. What ran in it (a receiver, a
+            // service) is ended as when Android kills a cached process.
+            if let Some(pid) = self.host_pid(package) {
+                info!("background_replaced", package = package, pid = pid);
+                let _ = self.stop(package);
+                if self.wait_exit(package, pid, STOP_GRACE * 2).is_none() {
+                    return Err(Failure::new(
+                        ErrorCode::HostStartFailed,
+                        format!("{package}'s background process did not end"),
+                    ));
+                }
+            }
+        }
         if let Some(pid) = self.host_pid(package) {
             let focused = self.focus_window(package, pid);
             info!(
@@ -1412,8 +1504,14 @@ impl Supervisor {
             ));
         }
         match (&pkg.launch, self.framework()) {
-            (Launchable::Framework, Some(fw)) => self.start_framework_app(&fw, &pkg, activity),
-            _ => self.start_host_locked(&pkg, activity, None, None),
+            (Launchable::Framework, Some(fw)) => {
+                self.start_framework_app(&fw, &pkg, activity, background)
+            }
+            _ if background => Err(Failure::new(
+                ErrorCode::HostStartFailed,
+                format!("{package} is not a framework app"),
+            )),
+            _ => self.start_host_locked(&pkg, activity, None, None, false),
         }
     }
 
@@ -1479,6 +1577,7 @@ impl Supervisor {
         fw: &Arc<FrameworkRuntime>,
         pkg: &InstalledPackage,
         activity: Option<&str>,
+        background: bool,
     ) -> Result<(u32, bool), Failure> {
         let fail = |m: String| Failure::new(ErrorCode::HostStartFailed, m);
         let uid = pkg
@@ -1498,7 +1597,7 @@ impl Supervisor {
                 &crate::permissions::rationale(&*self.store, &pkg.name),
                 &crate::permissions::allowed_ops(&*self.store, &pkg.name),
             )
-            .and_then(|_| server.launch(seq, &pkg.name, uid, activity))
+            .and_then(|_| server.launch(seq, &pkg.name, uid, activity, background))
             .map_err(|e| fail(format!("cannot reach the system server: {e}")))?;
         let fs = FrameworkStart {
             binder: &fw.binder,
@@ -1530,12 +1629,22 @@ impl Supervisor {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(pkg.name.clone());
-        let r = self.start_host_locked(pkg, activity, Some(fs), None);
-        if r.is_err() {
-            self.framework_apps
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&pkg.name);
+        let r = self.start_host_locked(pkg, activity, Some(fs), None, background);
+        match &r {
+            Err(_) => {
+                self.framework_apps
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&pkg.name);
+            }
+            Ok((pid, _)) => {
+                let mut b = self.background.lock().unwrap_or_else(|e| e.into_inner());
+                if background {
+                    b.insert(pkg.name.clone(), *pid);
+                } else {
+                    b.remove(&pkg.name);
+                }
+            }
         }
         r
     }
@@ -1548,20 +1657,22 @@ impl Supervisor {
             .cloned()
     }
 
-    /// Starts one host process. Called with `starting` held.
+    /// Starts one host process; a `background` one gets no task window.
+    /// Called with `starting` held.
     fn start_host_locked(
         self: &Arc<Self>,
         pkg: &InstalledPackage,
         activity: Option<&str>,
         fw: Option<FrameworkStart<'_>>,
         on_closed: Option<Box<dyn FnOnce() + Send>>,
+        background: bool,
     ) -> Result<(u32, bool), Failure> {
         let package = pkg.name.as_str();
         self.grant_runtime();
         self.wire_proxy();
         let boot = self.boot_image();
         let presentation = self.store.presentation(pkg);
-        let task = if presentation.window {
+        let task = if presentation.window && !background {
             self.wire_close();
             // The starting window's look, resolved at install (ADR 0165).
             let dir = self.layout.app_dir().join(package);
@@ -1670,7 +1781,9 @@ impl Supervisor {
                 return Err(Failure::new(ErrorCode::HostStartFailed, e.to_string()));
             }
         };
-        sys::allow_foreground(h.pid);
+        if !background {
+            sys::allow_foreground(h.pid);
+        }
         if let Some(t) = task {
             match self.windows.attach_app(t.window, h.pid, h.process()) {
                 Ok(_) => self.window_attached(package, h.pid, t.window),
@@ -1683,7 +1796,7 @@ impl Supervisor {
         info!(
             "host_started",
             package = package,
-            activity = activity.unwrap_or("-"),
+            activity = activity.unwrap_or(if background { "(background)" } else { "-" }),
             pid = h.pid,
             exe = self.config.exe.display(),
             boot_image = boot.is_some(),
@@ -1718,6 +1831,12 @@ impl Supervisor {
             }
             hosts.contains_key(&r.package)
         };
+        {
+            let mut b = self.background.lock().unwrap_or_else(|e| e.into_inner());
+            if b.get(&r.package) == Some(&r.pid) {
+                b.remove(&r.package);
+            }
+        }
         let shutting_down = self.stopping.load(Ordering::SeqCst);
         // "Only this time" ends with the process (ADR 0134).
         if !replaced && crate::permissions::end_once(&*self.store, &r.package) {

@@ -44,3 +44,28 @@ sweep (FOSDEM) rely on both.
 - Tests: `crates/andruna-sysd/tests/alarm.rs` (an ordered broadcast with a
   result, a manifest receiver, a PendingIntent broadcast from an alarm, in
   the real guest), `framework::tests::start_replies`.
+
+## Amendment, 2026-12-05 (pending the maintainer's review)
+- **Processes started by broadcasts.** A broadcast to a manifest receiver
+  whose process does not run makes the system server ask sysd for the
+  process (`@andruna start-process <package> broadcast`). sysd starts it
+  on the framework start path without a task window
+  (`launch <seq> <package> <uid> - background`); the process is bound
+  with no activity and gets the broadcast. The system server stops it
+  (`@andruna stop-process <package> <pid>`) 30 s after its last receiver
+  ended, unless it runs a service. Starting the app (or a pending intent
+  activity) while such a process runs replaces it with one that has the
+  window.
+- **Implicit broadcasts** reach the manifest receivers of every app whose
+  process runs; of one that does not, only Android's exceptions
+  (`BOOT_COMPLETED`, `LOCALE_CHANGED` and the rest), broadcasts with
+  `FLAG_RECEIVER_INCLUDE_BACKGROUND`, and apps targeting API 25 or lower.
+- **Sticky broadcasts** from the system or from apps holding
+  `BROADCAST_STICKY` are kept, one per `Intent.filterEquals`;
+  registerReceiver returns the first one its filter matches and delivers
+  each match to the new receiver; `unbroadcastIntent` removes one.
+- **Protected broadcasts**: an app sending an action of the framework
+  manifest's `protected-broadcast` list gets a SecurityException.
+- Tests: `BroadcastRulesTest`, `BackgroundProcessesTest`
+  (`python java/services/build.py --test`),
+  `framework::tests::background_process_replies`.
