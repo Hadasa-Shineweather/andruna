@@ -155,6 +155,7 @@ amendment. Proxy and CA stores: ADR 0148. -->
 | Graphics processor choice | The app page shows "Not available yet". | Later |
 | Updating Andruna | No automatic updates. Install a newer version over the current one; your apps and data stay. | Phase 8 |
 | Reinstalling over kept data | If you uninstall Andruna, keep your apps, and install Andruna again, the apps' Start menu entries are not recreated. | Later |
+| Apps that own their window | A preview setting, off by default: the app's own process draws its window. The start window, the first screen taking its place in front, and bringing a running app's window forward work with it; the start window is still drawn by Andruna. | Later |
 | Developer tools (`adb`) | Not available. | Later |
 
 <!-- Google services: docs/spec/07-google-services.md; roadmap phase 7
@@ -170,7 +171,10 @@ done"; ADR 0121 (Vulkan designed, not built); translation speed: ADR 0118
 amendment (merge 650747d: compute 5.5x to 3.8x native),
 native-libraries.md (first frames within the run-to-run spread). Alarms: ADR 0105, 0132. GPU choice:
 ui/README.md "App page". Updates: roadmap phase
-8. Reinstall: e2e.md "Not done / not verified". adb: 01-product.md P-40. -->
+8. Reinstall: e2e.md "Not done / not verified". adb: 01-product.md P-40.
+Apps that own their window: ADR 0172, docs/plan/app-owned-window.md (T7:
+starting window hand-over and foreground; setting window_owner, default
+sysd). -->
 
 ## Known issues
 

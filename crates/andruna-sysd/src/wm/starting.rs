@@ -159,7 +159,7 @@ impl WindowManager {
     /// still waits to replace it); false when there is none or Windows
     /// refused.
     pub(super) fn focus_splash(&self, task: WindowId) -> bool {
-        let Some(splash) = self.splashes.of(task) else {
+        let Some(splash) = self.splash_of(task) else {
             return false;
         };
         self.running()
