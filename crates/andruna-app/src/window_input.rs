@@ -33,13 +33,14 @@ use andruna_ipc::window as w;
 use crate::window_host::WindowHost;
 
 /// Flag bits of a further window's channel (ADR 0108), as the system
-/// server's `@andruna child-input-bind` line carries them: no
-/// `FLAG_NOT_TOUCH_MODAL` (takes every gesture of the task window).
-pub const TOUCH_MODAL: u32 = 1;
+/// server's `@andruna child-input-bind` line and [`w::ToApp::BindChildInput`]
+/// carry them: no `FLAG_NOT_TOUCH_MODAL` (takes every gesture of the task
+/// window).
+pub const TOUCH_MODAL: u32 = w::CHILD_INPUT_TOUCH_MODAL;
 /// No `FLAG_NOT_FOCUSABLE`: takes keys and focus.
-pub const FOCUSABLE: u32 = 2;
+pub const FOCUSABLE: u32 = w::CHILD_INPUT_FOCUSABLE;
 /// `FLAG_WATCH_OUTSIDE_TOUCH`: told of gestures that start outside it.
-pub const WATCH_OUTSIDE: u32 = 4;
+pub const WATCH_OUTSIDE: u32 = w::CHILD_INPUT_WATCH_OUTSIDE;
 
 /// The compositor's flags for the bits of a bind request; `None` for
 /// unknown bits.
@@ -65,6 +66,39 @@ fn invalid(what: &str) -> io::Error {
 }
 
 impl WindowHost {
+    /// Applies one of sysd's InputChannel messages ([`WindowHost::apply`]
+    /// passes them here); the answer for the requests. A channel that
+    /// cannot be created is answered with none, and sysd keeps the window
+    /// without it.
+    pub(crate) fn apply_input(&self, m: w::ToApp) -> io::Result<Option<w::FromApp>> {
+        use w::{FromApp, ToApp};
+        match m {
+            ToApp::InputChannel { id } => {
+                let handle = self
+                    .create_input_channel()
+                    .inspect_err(|e| eprintln!("andruna-app: no InputChannel: {e}"))
+                    .ok();
+                Ok(Some(FromApp::InputChannel { id, handle }))
+            }
+            ToApp::ChildInput { id } => {
+                let channel = self
+                    .create_child_input()
+                    .inspect_err(|e| eprintln!("andruna-app: no child InputChannel: {e}"))
+                    .ok();
+                Ok(Some(FromApp::ChildInput { id, channel }))
+            }
+            ToApp::BindChildInput {
+                child,
+                surface,
+                rect,
+                flags,
+            } => self.bind_child_input(child, surface, rect, flags).map(|()| None),
+            ToApp::RemoveChildInput { child } => self.remove_child_input(child).map(|()| None),
+            ToApp::UnplaceChildInput { child } => self.unplace_child_input(child).map(|()| None),
+            other => Err(invalid(&format!("not an InputChannel message: {other:?}"))),
+        }
+    }
+
     /// A new main InputChannel for the window (the activity's window; a
     /// later one takes over from an earlier one, which gets input again
     /// when the later one closes). Returns the value of the app's end's

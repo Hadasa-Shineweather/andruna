@@ -337,6 +337,9 @@ pub struct WindowManager {
     /// Whether title bars take the app's color (ADR 0166), and the
     /// settings file's time when that was read.
     title_bar: Mutex<TitleBarSetting>,
+    /// InputChannel requests to app-owned windows waiting for the app's
+    /// answer ([`app_input`]).
+    input_replies: app_input::Replies,
     /// The channels of app-owned windows (ADR 0172).
     apps: Mutex<HashMap<WindowId, AppSlot>>,
     /// The thread that watches the settings and saves placements for
@@ -379,6 +382,7 @@ impl WindowManager {
                 app_color: true,
                 file_time: None,
             }),
+            input_replies: Default::default(),
             apps: Mutex::new(HashMap::new()),
             broker_running: AtomicBool::new(false),
         })
@@ -849,7 +853,8 @@ impl WindowManager {
     /// app's end, for the window session to hand to the app (the
     /// framework's `addToDisplay` reply). From then on keys, motion and
     /// focus go there as `InputMessage`s, and IME text goes to the input
-    /// services instead of the window channel.
+    /// services instead of the window channel. For a window the app owns,
+    /// the app creates the channel and sysd takes its end ([`app_input`]).
     pub fn input_channel(
         self: &Arc<Self>,
         window: WindowId,
@@ -857,7 +862,9 @@ impl WindowManager {
         if !self.state().tasks.contains_key(&window) {
             return Err(io::Error::other("no such task window"));
         }
-        self.not_brokered(window)?;
+        if self.brokered(window) {
+            return self.app_input_channel(window);
+        }
         self.compositor()?.create_input_channel(window)
     }
 
@@ -870,7 +877,9 @@ impl WindowManager {
         if !self.state().tasks.contains_key(&window) {
             return Err(io::Error::other("no such task window"));
         }
-        self.not_brokered(window)?;
+        if self.brokered(window) {
+            return self.app_child_input(window);
+        }
         self.compositor()?.create_child_input(window)
     }
 
@@ -885,7 +894,9 @@ impl WindowManager {
         rect: andruna_compositor::geom::Rect,
         flags: andruna_compositor::child_input::ChildFlags,
     ) -> io::Result<()> {
-        self.not_brokered(window)?;
+        if self.brokered(window) {
+            return self.app_bind_child_input(window, id, surface, rect, flags);
+        }
         let surface = self.is_child(window, surface).then_some(surface);
         self.compositor()?
             .bind_child_input(window, id, surface, rect, flags)
@@ -893,14 +904,18 @@ impl WindowManager {
 
     /// Removes a channel from [`WindowManager::child_input`].
     pub fn remove_child_input(self: &Arc<Self>, window: WindowId, id: u64) -> io::Result<()> {
-        self.not_brokered(window)?;
+        if self.brokered(window) {
+            return self.app_remove_child_input(window, id);
+        }
         self.compositor()?.remove_child_input(window, id)
     }
 
     /// A further window is hidden: its channel takes no input until it is
     /// placed again.
     pub fn unplace_child_input(self: &Arc<Self>, window: WindowId, id: u64) -> io::Result<()> {
-        self.not_brokered(window)?;
+        if self.brokered(window) {
+            return self.app_unplace_child_input(window, id);
+        }
         self.compositor()?.unplace_child_input(window, id)
     }
 
@@ -1791,6 +1806,7 @@ impl WindowManager {
             .state()
             .broker
             .handle(window, m, Instant::now(), &Win32);
+        let o = self.take_input_replies(window, o);
         if let Some(r) = &o.refused {
             let package = self.state().tasks.get(&window).map(|t| t.package.clone());
             warn!(

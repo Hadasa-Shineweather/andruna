@@ -21,7 +21,7 @@ use andruna_compositor::android::{key, keycode, motion};
 use andruna_compositor::drive::{Contact, Point, Step};
 use andruna_compositor::inputmsg::{self, Message};
 use andruna_compositor::sys::win;
-use andruna_ipc::window::{self as w, FromApp};
+use andruna_ipc::window::{self as w, FromApp, ToApp};
 use andruna_seqpacket::SeqPacket;
 use andruna_sysd::wm::app_input;
 
@@ -149,7 +149,14 @@ fn the_app_creates_its_windows_input_channels() {
     let window = host.window();
 
     // The main channel: keys, touches and the wheel reach the app's end.
-    let main = taken(host.create_input_channel().unwrap());
+    // sysd's request on the window channel and the app's answer.
+    let main = match host.apply(ToApp::InputChannel { id: 3 }).unwrap() {
+        Some(FromApp::InputChannel {
+            id: 3,
+            handle: Some(h),
+        }) => taken(h),
+        m => panic!("no InputChannel: {m:?}"),
+    };
     c.drive(
         window,
         Step::Key {
@@ -196,20 +203,23 @@ fn the_app_creates_its_windows_input_channels() {
 
     // A further window's channel (a dialog): once bound over the window,
     // touch-modal and focusable, it takes the gestures.
-    let (child, value) = host.create_child_input().unwrap();
+    let (child, value) = match host.apply(ToApp::ChildInput { id: 5 }).unwrap() {
+        Some(FromApp::ChildInput {
+            id: 5,
+            channel: Some(c),
+        }) => c,
+        m => panic!("no child InputChannel: {m:?}"),
+    };
+    assert_ne!(child, 0);
     let dialog = taken(value);
-    assert!(
-        host.bind_child_input(child, 0, w::Rect::new(0, 0, 4096, 4096), 8)
-            .is_err(),
-        "unknown flag bits are refused"
-    );
-    host.bind_child_input(
+    let bind = |flags: u32| ToApp::BindChildInput {
         child,
-        0,
-        w::Rect::new(0, 0, 4096, 4096),
-        TOUCH_MODAL | FOCUSABLE,
-    )
-    .unwrap();
+        surface: 0,
+        rect: w::Rect::new(0, 0, 4096, 4096),
+        flags,
+    };
+    assert!(host.apply(bind(8)).is_err(), "unknown flag bits are refused");
+    assert_eq!(host.apply(bind(TOUCH_MODAL | FOCUSABLE)).unwrap(), None);
     c.drive(window, touch(true)).unwrap();
     c.drive(window, touch(false)).unwrap();
     let on_dialog = read(&dialog, 2, |m| {
@@ -218,7 +228,7 @@ fn the_app_creates_its_windows_input_channels() {
     assert_eq!(on_dialog, [motion::ACTION_DOWN, motion::ACTION_UP]);
 
     // Hidden, it takes nothing: the main channel has the gestures again.
-    host.unplace_child_input(child).unwrap();
+    host.apply(ToApp::UnplaceChildInput { child }).unwrap();
     c.drive(window, touch(true)).unwrap();
     c.drive(window, touch(false)).unwrap();
     let back = read(&main, 2, |m| {
@@ -227,7 +237,7 @@ fn the_app_creates_its_windows_input_channels() {
     assert_eq!(back, [motion::ACTION_DOWN, motion::ACTION_UP]);
 
     // Removed, its channel closes.
-    host.remove_child_input(child).unwrap();
+    host.apply(ToApp::RemoveChildInput { child }).unwrap();
     let until = Instant::now() + Duration::from_secs(10);
     let closed = loop {
         match dialog.recv(Some(Duration::from_millis(200))) {

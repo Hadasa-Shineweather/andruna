@@ -20,24 +20,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `window_owner=app`, sysd's broker passes IME events and commits,
   keyboard layout changes and the driver's replies (`Driven`, `Idle`,
   `Captured`) on as `Effect::Other` and only logs them; the driver,
-  screenshots, InputChannels and child surfaces answer `Unsupported` for
-  such a window. The app side of InputChannels is done (T5): the window
-  host creates the main and child channels in the app's compositor and
-  gives the app's ends up as handle values
-  (`andruna_app::window_input`), and sysd takes such a value out of the
-  app's process, refuses anything but an InputChannel end and passes it
-  on (`andruna_sysd::wm::app_input`). What is missing is the window
-  channel's request and answer for it, so `@andruna input-channel` and
-  `child-input` still answer `-` for an app-owned window. Proper: T6 (IME
-  through andruna_inputd with the focus and uid checks, HKL checked
-  against Windows' list), T8 (driver and screenshots over the channel),
-  T5's messages in `andruna_ipc::window` (`InputChannel`, `ChildInput`
-  and the bind, unplace and remove requests, owned by the protocol's
-  owner) and their arms in `WindowHost::apply` and in
-  `WindowManager::input_channel` and `child_input`.
+  screenshots and child surfaces answer `Unsupported` for such a window.
+  InputChannels are done (T5): the app creates the main and child
+  channels in its own compositor (`andruna_app::window_input`), and sysd
+  asks for them on the window channel and takes the app's ends out of its
+  process (`andruna_sysd::wm::app_input`). Left of T5: sysd opens the
+  app process by its id for each channel instead of keeping the handle
+  the supervisor holds, and waits up to 5 s for the app's answer on the
+  window service's thread. Proper: T6 (IME through andruna_inputd with
+  the focus and uid checks, HKL checked against Windows' list), T8
+  (driver and screenshots over the channel); for T5, the app process's
+  handle kept with the app-owned window when the supervisor attaches it.
   (crates/andruna-sysd/src/wm/broker.rs, wm/mod.rs, wm/app_input.rs,
-  crates/andruna-app/src/window_input.rs, aow/t4-sysd-broker,
-  aow/t5-input-channels, ADR 0172)
+  aow/t4-sysd-broker, aow/t5-input-channels, ADR 0172)
 - **App-owned windows: one window per app** - the broker keeps one
   checked window handle per task window; the dialogs and WebView hosts an
   app creates are not reported, so sysd's list of an app's windows (for
