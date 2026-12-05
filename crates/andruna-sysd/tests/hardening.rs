@@ -138,7 +138,10 @@ fn the_package_job_ends_with_the_supervisor_job() {
     // sysd's handle of its kill-on-close job closes (sysd exits).
     drop(outer);
     let code = p.wait(Duration::from_secs(30)).unwrap();
-    assert!(code.is_some(), "the app process outlived the supervisor's job");
+    assert!(
+        code.is_some(),
+        "the app process outlived the supervisor's job"
+    );
     assert!(j.pids().unwrap().is_empty());
 }
 
@@ -198,7 +201,10 @@ fn the_watcher_runs() {
         Default::default(),
     );
     // Not a window at all.
-    assert!(h.window_created("org.andruna.test.watcher", 0x1234).is_err());
+    assert!(
+        h.window_created("org.andruna.test.watcher", 0x1234)
+            .is_err()
+    );
     // Not started.
     assert!(h.window_created("org.andruna.test.other", 0x1234).is_err());
     assert_eq!(h.indicator("org.andruna.test.watcher"), None);

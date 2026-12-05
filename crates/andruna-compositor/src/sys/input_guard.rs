@@ -214,7 +214,13 @@ mod tests {
         assert!(g.admit(Kind::Char, POSTED));
         // A dead key and the letter after it can give two characters.
         assert!(g.admit(Kind::Char, POSTED));
-        assert!(g.admit(Kind::KeyUp, Facts { key_down: false, ..REAL }));
+        assert!(g.admit(
+            Kind::KeyUp,
+            Facts {
+                key_down: false,
+                ..REAL
+            }
+        ));
     }
 
     #[test]
@@ -244,10 +250,7 @@ mod tests {
     #[test]
     fn sent_messages_are_never_input() {
         let mut g = Guard::default();
-        let sent = Facts {
-            sent: true,
-            ..REAL
-        };
+        let sent = Facts { sent: true, ..REAL };
         for k in [
             Kind::KeyDown,
             Kind::KeyUp,

@@ -41,13 +41,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GA_PARENT, GW_HWNDPREV, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetClientRect,
     GetDesktopWindow, GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongW, GetWindowRect,
     GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_HAND, IsIconic, IsWindow,
-    IsWindowVisible, KillTimer, LWA_ALPHA, LoadCursorW, MSG, OBJID_WINDOW,
-    PM_NOREMOVE, PeekMessageW, PostMessageW, PostThreadMessageW, RegisterClassExW,
-    SET_WINDOW_POS_FLAGS, SW_HIDE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetTimer, SetWindowPos,
-    SetWindowTextW, ShowWindow, ShowWindowAsync, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE,
-    WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_PAINT, WM_QUIT, WM_TIMER, WM_USER,
-    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    IsWindowVisible, KillTimer, LWA_ALPHA, LoadCursorW, MSG, OBJID_WINDOW, PM_NOREMOVE,
+    PeekMessageW, PostMessageW, PostThreadMessageW, RegisterClassExW, SET_WINDOW_POS_FLAGS,
+    SW_HIDE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow,
+    ShowWindowAsync, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_ERASEBKGND, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_PAINT, WM_QUIT, WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
