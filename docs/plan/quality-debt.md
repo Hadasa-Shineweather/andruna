@@ -621,7 +621,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   foreground service is an ordinary started one; Android's background
   start restrictions (`startService` from an app in the background,
   API 26) are not applied; a client is not told when a service it
-  waits for is dropped because its process did not start. Proper:
+  waits for is dropped because its process did not start; a service
+  whose process ends is not restarted for its `BIND_AUTO_CREATE`
+  clients (their connections are dropped; the client only sees its
+  binder die), and a start sysd refuses is only seen when the 30 s wait
+  ends. Proper:
   process states from the services' clients, isolated service
   processes, the background start rules. (AppServices,
   p6-services-missing-calls)

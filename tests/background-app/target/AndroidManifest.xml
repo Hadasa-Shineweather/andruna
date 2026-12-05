@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.bgtarget">
+    <application android:label="Background target" android:hasCode="true">
+        <!-- Never started in the test: the process runs only for its
+             receiver and services, without a window. -->
+        <activity android:name=".MainActivity" android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <receiver android:name=".PingReceiver" android:exported="true" />
+        <service android:name=".EchoService" android:exported="true" />
+        <service android:name=".PrivateService" android:exported="false" />
+    </application>
+</manifest>

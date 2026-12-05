@@ -75,4 +75,8 @@ sweep (FOSDEM) rely on both.
   start their service as the pending intent's creator.
 - Tests: `BroadcastRulesTest`, `BackgroundProcessesTest`
   (`python java/services/build.py --test`),
-  `framework::tests::background_process_replies`; `ServiceRulesTest`.
+  `framework::tests::background_process_replies`; `ServiceRulesTest`;
+  `crates/andruna-sysd/tests/background.rs` (in the real guest: an
+  ordered broadcast starts another app's process without a window, its
+  exported service is started and bound there, its private one refused,
+  and the idle process is stopped).
