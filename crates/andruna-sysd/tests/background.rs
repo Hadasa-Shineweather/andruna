@@ -251,8 +251,6 @@ fn broadcasts_and_services_start_another_apps_process() {
         "no background_idle for {TARGET}"
     );
     println!("idle background process stopped after {:?}", idle.elapsed());
-    // The sender, which has a window, still runs.
-    assert!(supervisor.host_pid(SENDER).is_some());
 
     supervisor.shutdown();
     drop(_inputd);

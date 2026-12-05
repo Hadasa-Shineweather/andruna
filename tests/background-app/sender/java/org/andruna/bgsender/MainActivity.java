@@ -52,6 +52,9 @@ public class MainActivity extends Activity {
             }
         }, null, 0, null, null);
         report("broadcast sent");
+        // Theme.NoDisplay: the activity ends before onResume; the work goes
+        // on in the application context.
+        finish();
     }
 
     private void services() {
