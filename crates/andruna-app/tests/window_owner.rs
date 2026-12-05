@@ -454,9 +454,11 @@ fn an_app_process_owns_and_draws_its_task_window() {
     // Resize, maximize, restore.
     let before = (b.right - b.left, b.bottom - b.top);
     let r = win::window_rect(h);
-    resize(h, r.width() + 120, r.height() + 80);
+    // Shrink, so that maximize grows the window on any screen size (a CI
+    // runner's work area can be smaller than a grown window).
+    resize(h, r.width() - 80, r.height() - 60);
     let resized = ch.changed("configuration after the resize");
-    assert_eq!(resized.0, before.0 + 120, "{before:?} -> {resized:?}");
+    assert_eq!(resized.0, before.0 - 80, "{before:?} -> {resized:?}");
     post_syscommand(h, 0xF030); // SC_MAXIMIZE
     let maximized = ch.changed("configuration after maximize");
     assert!(win::is_maximized(h));
