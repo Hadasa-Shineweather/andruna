@@ -185,6 +185,75 @@ pub fn camera_channels() -> Option<(File, File)> {
     channel_pair("ANDRUNA_CAMERA_CHANNEL")
 }
 
+/// Names the window channel of a window this process owns.
+pub const WINDOW_CHANNEL_ENV: &str = "ANDRUNA_WINDOW_CHANNEL";
+
+/// The window channel of a window this process owns (ADR 0172): with
+/// sysd's `window_owner` setting at `app`, `ANDRUNA_WINDOW_CHANNEL` names
+/// the read end (sysd to the app) among `ANDRUNA_HOST_CHANNEL`'s values,
+/// the write end the next one, as the capture channels are named.
+pub fn window_channels() -> Option<(File, File)> {
+    channel_pair(WINDOW_CHANNEL_ENV)
+}
+
+/// How long the host waits for sysd's window spec and the window.
+const WINDOW_WAIT: Duration = Duration::from_secs(30);
+
+/// Opens the window this process owns from sysd's spec on the window
+/// channel and makes its surfaces the guest's windows; the channel keeps
+/// running on a thread of its own.
+fn open_own_window(from_sysd: File, to_sysd: File) -> Result<(), String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("window-channel".into())
+        .spawn(move || {
+            let r = crate::window_host::serve(from_sysd, to_sysd, |c| {
+                let _ = tx.send(c);
+            });
+            if let Err(e) = r {
+                eprintln!("andruna-app: window channel: {e}");
+            }
+        })
+        .map_err(|e| format!("cannot start the window channel thread: {e}"))?;
+    let c = rx
+        .recv_timeout(WINDOW_WAIT)
+        .map_err(|_| "the app's window did not open".to_string())?;
+    crate::attach_guest_window(c)?;
+    andruna_linker::profile::mark("own window opened");
+    Ok(())
+}
+
+/// The guest's window channel: the window this process owns when sysd
+/// passed a window channel, else sysd's compositor's (`window`).
+fn connect_window(window: Option<&str>) -> Result<(), String> {
+    if let Some((r, w)) = window_channels() {
+        return open_own_window(r, w);
+    }
+    if let Some(h) = window {
+        connect_compositor(h)?;
+        andruna_linker::profile::mark("compositor connected");
+    }
+    Ok(())
+}
+
+/// `andruna-app --window-host`: only the window this process owns, from
+/// the window channel sysd passed, without a guest (tests and the
+/// development tools). Returns when sysd closes the channel.
+pub fn run_window_only() -> i32 {
+    let Some((r, w)) = window_channels() else {
+        eprintln!("andruna-app: {WINDOW_CHANNEL_ENV} names no window channel");
+        return EXIT_REFUSED;
+    };
+    let mut kept = None;
+    match crate::window_host::serve(r, w, |c| kept = Some(c)) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("andruna-app: window channel: {e}");
+            EXIT_REFUSED
+        }
+    }
+}
+
 fn channel_pair(env: &str) -> Option<(File, File)> {
     let at: usize = std::env::var(env).ok()?.parse().ok()?;
     let v = std::env::var(CHANNEL_ENV).ok()?;
@@ -430,10 +499,7 @@ fn start(a: &Attach, from_sysd: File) -> Result<std::convert::Infallible, String
     let layout = Layout::new(art, opts.data.as_deref());
     let p = plan(&opts, &layout)?;
     layout.install(&mounted_entries(&opts.action))?;
-    if let Some(h) = &opts.compositor {
-        connect_compositor(h)?;
-        andruna_linker::profile::mark("compositor connected");
-    }
+    connect_window(opts.compositor.as_deref())?;
     run_attached(p, from_sysd)
 }
 
@@ -449,9 +515,7 @@ fn start_framework(a: &Attach, from_sysd: File) -> Result<std::convert::Infallib
     let p = framework::plan(&start, &layout, system.as_ref()).map_err(unavailable)?;
     framework::prepare(&start, &layout.data)?;
     layout.install_with(&[], &mounts)?;
-    if let Some(h) = &a.window {
-        connect_compositor(h)?;
-    }
+    connect_window(a.window.as_deref())?;
     if matches!(a.entry, Entry::Framework { .. }) {
         crate::configure_webview(Path::new(&a.data_dir));
     }
