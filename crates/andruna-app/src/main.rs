@@ -11,6 +11,9 @@ fn main() {
     if args.len() == 1 && args[0] == "--host" {
         std::process::exit(andruna_app::host::run());
     }
+    if args.len() == 1 && args[0] == "--window-host" {
+        std::process::exit(andruna_app::host::run_window_only());
+    }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{USAGE}");
         return;

@@ -101,6 +101,22 @@ impl Splash {
         }
     }
 
+    /// [`Splash::load`] from an `.ico` file's bytes (a window drawn in the
+    /// app's process, which cannot read the package's files; ADR 0172).
+    pub fn from_ico(icon: Option<&[u8]>, light: SplashColors, dark: SplashColors) -> Self {
+        Self {
+            icon: icon.and_then(|b| match shell::icon_image_bytes(b, SPLASH_ICON_PX) {
+                Ok(i) => Some(i),
+                Err(e) => {
+                    eprintln!("andruna-compositor: splash icon: {e}");
+                    None
+                }
+            }),
+            light,
+            dark,
+        }
+    }
+
     /// The background and icon background in the app mode.
     pub fn colors(&self, night: bool) -> (u32, Option<u32>) {
         let c = if night { self.dark } else { self.light };
@@ -143,6 +159,10 @@ pub struct WindowSpec {
     pub app_user_model_id: Option<String>,
     /// The app's `.ico` file: caption, Alt+Tab and taskbar icon.
     pub icon: Option<std::path::PathBuf>,
+    /// The same icon as the `.ico` file's bytes, used when `icon` is
+    /// `None`: a window drawn in the app's process, which cannot read the
+    /// package's files (ADR 0172).
+    pub icon_bytes: Option<Arc<[u8]>>,
     /// The launcher's starting window this window replaces (ADR 0165):
     /// the window opens hidden at its place and shows over it with the
     /// app's first frame (or after [`STARTING_REVEAL_MS`]); when the
@@ -256,7 +276,8 @@ enum Cmd {
         window: WindowId,
         z: i32,
         rect: Rect,
-        process: usize,
+        /// `None`: this process.
+        process: Option<usize>,
         translucent: bool,
         reply: Sender<io::Result<SurfaceId>>,
     },
@@ -427,7 +448,28 @@ impl Compositor {
             window,
             z,
             rect,
-            process,
+            process: Some(process),
+            translucent,
+            reply,
+        })?
+    }
+
+    /// [`Compositor::add_app_surface`] for a producer in this process (an
+    /// app that runs its own window, ADR 0172): the surface goes to the
+    /// window's channel with a handle of this process; nothing crosses to
+    /// another process.
+    pub fn add_own_surface(
+        &self,
+        window: WindowId,
+        z: i32,
+        rect: Rect,
+        translucent: bool,
+    ) -> io::Result<SurfaceId> {
+        self.call(|reply| Cmd::AddAppSurface {
+            window,
+            z,
+            rect,
+            process: None,
             translucent,
             reply,
         })?
@@ -985,7 +1027,7 @@ fn command(c: Cmd) {
             let r = with_state(|s| add_surface(s, window, z, rect, !translucent))
                 .unwrap_or_else(|| Err(io::Error::other("compositor busy")))
                 .and_then(|id| {
-                    let offered = with_window(window, |_, w| offer_surface(w, id, Some(process)))
+                    let offered = with_window(window, |_, w| offer_surface(w, id, process))
                         .unwrap_or_else(|| Err(io::Error::other("no such window")));
                     if offered.is_err() {
                         command(Cmd::RemoveSurface(window, id));
@@ -1967,19 +2009,28 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
     {
         eprintln!("andruna-compositor: AppUserModelID {id}: {e}");
     }
-    let icons = spec.icon.as_deref().and_then(|p| {
-        // SM_CXSMICON and SM_CXICON at the window's DPI.
-        let small = 16 * dpi / 96;
-        let big = 32 * dpi / 96;
-        match (shell::load_icon(p, small), shell::load_icon(p, big)) {
-            (Ok(s), Ok(b)) => {
-                shell::set_window_icons(hwnd, &s, &b);
-                Some((s, b))
-            }
-            (Err(e), _) | (_, Err(e)) => {
-                eprintln!("andruna-compositor: icon {}: {e}", p.display());
-                None
-            }
+    // SM_CXSMICON and SM_CXICON at the window's DPI.
+    let small = 16 * dpi / 96;
+    let big = 32 * dpi / 96;
+    let loaded = match (spec.icon.as_deref(), spec.icon_bytes.as_deref()) {
+        (Some(p), _) => Some((
+            shell::load_icon(p, small).and_then(|s| Ok((s, shell::load_icon(p, big)?))),
+            p.display().to_string(),
+        )),
+        (None, Some(b)) => Some((
+            shell::load_icon_bytes(b, small).and_then(|s| Ok((s, shell::load_icon_bytes(b, big)?))),
+            "(bytes)".to_string(),
+        )),
+        (None, None) => None,
+    };
+    let icons = loaded.and_then(|(r, name)| match r {
+        Ok((s, b)) => {
+            shell::set_window_icons(hwnd, &s, &b);
+            Some((s, b))
+        }
+        Err(e) => {
+            eprintln!("andruna-compositor: icon {name}: {e}");
+            None
         }
     });
 
