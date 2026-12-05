@@ -433,7 +433,6 @@ fn load_in_job(test: &str, setup: JobSetup) -> Result<String, String> {
             (p, Some(j))
         }
     };
-    drop(launch);
     drop(out_w);
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
