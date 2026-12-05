@@ -623,7 +623,9 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         }
         mHandler.removeCallbacks(mEvaluate);
         if (next != Long.MAX_VALUE) {
-            mHandler.postAtTime(mEvaluate, Math.max(next, now + 10));
+            // As a delay: the jobs' times are elapsed realtime, the
+            // Handler's uptime, and the two differ once the PC has slept.
+            mHandler.postDelayed(mEvaluate, Math.max(next - now, 10));
         }
     }
 
