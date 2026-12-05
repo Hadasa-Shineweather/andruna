@@ -63,6 +63,16 @@ public final class ShortcutStoreTest {
         // A null store keeps nothing.
         new ShortcutStore(null).save(m);
         check(new ShortcutStore(null).load().isEmpty(), "null store");
+
+        // A save cut between removing the old file and renaming the new
+        // one: the new file is read.
+        File cut = new File(dir, "cut.bin");
+        new ShortcutStore(cut).save(Map.of("org.example.c",
+                new ShortcutStore.Entry(10_004, List.of(a))));
+        check(cut.renameTo(new File(dir, "cut.bin.new")), "rename to .new");
+        Map<String, ShortcutStore.Entry> rc = new ShortcutStore(cut).load();
+        check(rc.size() == 1 && rc.get("org.example.c").uid == 10_004,
+                "the .new file is read when the file is gone");
         System.out.println("ShortcutStoreTest: ok");
     }
 }

@@ -47,10 +47,20 @@ public final class ShortcutStore {
     /** The kept shortcuts by package; none when the file is missing or unreadable. */
     public Map<String, Entry> load() {
         Map<String, Entry> out = new LinkedHashMap<>();
-        if (mFile == null || !mFile.isFile()) {
+        if (mFile == null) {
             return out;
         }
-        try (DataInputStream in = new DataInputStream(new FileInputStream(mFile))) {
+        File file = mFile;
+        if (!file.isFile()) {
+            // save() ended between removing the old file and renaming the
+            // new one (Windows-backed directories): the new one is whole,
+            // since it was synced before.
+            file = new File(mFile.getPath() + ".new");
+            if (!file.isFile()) {
+                return out;
+            }
+        }
+        try (DataInputStream in = new DataInputStream(new FileInputStream(file))) {
             if (in.readInt() != MAGIC || in.readInt() != VERSION) {
                 return out;
             }
