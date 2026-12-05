@@ -771,12 +771,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   signal needs framework code in the app process (Dialog, Activity and
   Toast text). (java/services Control.java, crates/andruna-sysd,
   ui/src/Andruna.Manager, installer-of-record/code)
-- **Installer of record: no guest test** - the exact values are checked
-  by the host test of `InstallerSources` and by reading
-  `PackageManagerService`; no test app of our own queries
-  `getInstallSourceInfo` in a guest yet. Proper: a small test app built
-  like the existing test apps that prints its installer and exits, run
-  with the setting off and on. (aosp tests, installer-of-record/code)
+- **Installer of record: the guest test's APK is not committed yet** -
+  `tests/installer-app` (sources and build.py) and
+  `crates/andruna-sysd/tests/installer_source_app.rs` exist, but the
+  branch was written on a machine without the Android SDK, so
+  `installer.apk` was not built; the test skips without it (fails with
+  `ANDRUNA_REQUIRE_FRAMEWORK=1`), and no PR job compiles
+  `java/services` against the framework. Proper: build and commit the
+  APK (`python tests/installer-app/build.py`), compile the services
+  (`python java/services/build.py`) and run the test with the farm's
+  framework. (tests/installer-app, installer-of-record/code)
 
 - **Starting window** (ADR 0165) - the launcher reads ADR 0109's window
   settings by compiling sysd's `wm/settings.rs` as its own module
