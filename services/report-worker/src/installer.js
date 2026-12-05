@@ -1,4 +1,4 @@
-// Pure functions of the installer report (ADR 0173): validation, the
+// Pure functions of the installer report (ADR 0174): validation, the
 // marker, the counters kept in the issue and the issue text. No I/O here,
 // so that `node --test` covers them without a network or a Workers runtime.
 
@@ -198,7 +198,7 @@ export function installerBody(pkg, versionCode, counts) {
   return [
     installerMarker(pkg, versionCode),
     COUNTS_PREFIX + JSON.stringify(counts) + COUNTS_SUFFIX,
-    "_Reports from the Andruna app about the setting \"Set as installed from Google Play\" (ADR 0173). Each report says how the setting was changed and whether the app then got past its install-source check. Reports carry no user, device or IP identifier._",
+    "_Reports from the Andruna app about the setting \"Set as installed from Google Play\" (ADR 0174). Each report says how the setting was changed and whether the app then got past its install-source check. Reports carry no user, device or IP identifier._",
     "",
     "| | |",
     "| --- | --- |",

@@ -9,7 +9,7 @@ Plain JavaScript (an ES module), no framework, no dependencies.
 | --- | --- |
 | `src/worker.js` | The request handler: key check, body size cap, rate limits, GitHub calls |
 | `src/report.js` | Pure functions: validation, sanitizing, the deduplication marker, the issue text |
-| `src/installer.js` | Pure functions of the installer report (ADR 0173): validation, marker, counters, issue text |
+| `src/installer.js` | Pure functions of the installer report (ADR 0174): validation, marker, counters, issue text |
 | `test/report.test.js` | Unit tests of `src/report.js` |
 | `test/installer.test.js` | Unit tests of `src/installer.js`, and of the `/installer` handler against a fake GitHub, cache and KV |
 | `wrangler.toml` | Example configuration, without secrets |
@@ -47,7 +47,7 @@ The answer is always JSON: `{ "ok", "issue", "url", "duplicate", "error" }`.
 
 The automatic report sent when the user changes the per-app "Set as
 installed from Google Play" setting
-([ADR 0173](../../docs/decisions/0173-installer-of-record-set-by-the-user.md)),
+([ADR 0174](../../docs/decisions/0174-installer-of-record-set-by-the-user.md)),
 with the same `X-Report-Key`. The JSON body has exactly these fields, all
 required; any other field is refused with 400 `unknown_field`:
 

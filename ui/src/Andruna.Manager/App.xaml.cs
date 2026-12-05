@@ -80,7 +80,7 @@ public partial class App : Application
 
     /// <summary>
     /// The automatic report sent when the user changes an app's "installed
-    /// from Google Play" setting (ADR 0173); kept and tried again at the next
+    /// from Google Play" setting (ADR 0174); kept and tried again at the next
     /// start when the network fails.
     /// </summary>
     public static Core.Diagnostics.InstallerReportQueue InstallerReports { get; } = new(
@@ -139,7 +139,7 @@ public partial class App : Application
 
         HandleActivation(_activation, redirected: false);
 
-        // Installer reports a failed network kept: tried again now (ADR 0173).
+        // Installer reports a failed network kept: tried again now (ADR 0174).
         _ = Task.Run(async () =>
         {
             try

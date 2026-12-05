@@ -344,7 +344,7 @@ public final class Control {
     private final Map<Long, Launch> mLaunches = new HashMap<>();
 
     /**
-     * The installer of record the user set (ADR 0173), and the curated
+     * The installer of record the user set (ADR 0174), and the curated
      * list; set by the system server before the control reader starts.
      */
     private volatile InstallerSources mInstallerSources = new InstallerSources(null);
@@ -373,7 +373,7 @@ public final class Control {
     }
 
     /**
-     * The installer lines (ADR 0173):
+     * The installer lines (ADR 0174):
      * <pre>
      * installer-list &lt;installer-allowlist.json in hex|-&gt;
      * package-signers &lt;package&gt; &lt;sha256,...|-&gt;

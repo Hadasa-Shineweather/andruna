@@ -66,7 +66,7 @@ public static class SysdWire
         public const ushort WaitInstall = 0x0061;
         public const ushort CancelInstall = 0x0062;
 
-        // 0x0070..=0x007F: the installer of record the user set (ADR 0173).
+        // 0x0070..=0x007F: the installer of record the user set (ADR 0174).
         public const ushort GetInstallerSource = 0x0070;
         public const ushort SetInstallerSource = 0x0071;
 

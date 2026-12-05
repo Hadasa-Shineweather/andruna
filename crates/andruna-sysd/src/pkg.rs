@@ -237,7 +237,7 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
             ctx.supervisor.documents().forget_package(package);
             ctx.supervisor.reset_package_in_framework(package, true);
             // Its "installed from Google Play" setting goes on every
-            // uninstall (ADR 0173); the system server forgets its copy on
+            // uninstall (ADR 0174); the system server forgets its copy on
             // the package-reset line above.
             let sources =
                 crate::installer_source::InstallerSources::new(&ctx.layout.root.join("system"));

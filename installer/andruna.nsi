@@ -80,7 +80,7 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "Andruna contributors"
 !define MUI_FINISHPAGE_RUN_TEXT "$(FinishRun)"
 
 !insertmacro MUI_PAGE_WELCOME
-; The terms (ADR 0173): the automatic reports about the "installed from
+; The terms (ADR 0174): the automatic reports about the "installed from
 ; Google Play" setting, shown before anything is installed. The same text
 ; is in docs/user/<language>/terms.md.
 !define MUI_PAGE_HEADER_TEXT "$(TermsTitle)"

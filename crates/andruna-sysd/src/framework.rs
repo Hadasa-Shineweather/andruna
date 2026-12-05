@@ -17,7 +17,7 @@
 //! bluetooth <absent|off|on> <le|-> <classic|->       the PC's Bluetooth radio (ADR 0135)
 //! features <name,...>                                 the PC's hardware features (ADR 0138)
 //! package <name> <uid> <permission,...|->             a package and its granted permissions
-//! installer-list <hex of installer-allowlist.json|->  Andruna's curated installer list (ADR 0173)
+//! installer-list <hex of installer-allowlist.json|->  Andruna's curated installer list (ADR 0174)
 //! package-signers <name> <sha256,...|->               a package's signing certificate digests
 //! launch <seq> <package> <uid> <activity|->           before the app's process starts
 //! broker <handle>                                     the broker channel's end (ADR 0073, ADR 0089)
@@ -823,7 +823,7 @@ pub fn package_reset_line(package: &str, removed: bool) -> String {
     format!("package-reset {package} {how}\n")
 }
 
-/// Andruna's curated installer list (ADR 0173), shipped inside each
+/// Andruna's curated installer list (ADR 0174), shipped inside each
 /// release; the system server reads it from the `installer-list` line.
 pub const INSTALLER_ALLOWLIST: &str = include_str!("../../../installer-allowlist.json");
 
@@ -1549,19 +1549,19 @@ impl SystemServer {
         self.send(&package_line(package, uid, granted, rationale, ops))
     }
 
-    /// Sends the curated installer list (ADR 0173).
+    /// Sends the curated installer list (ADR 0174).
     pub fn send_installer_list(&self) -> io::Result<()> {
         self.send(&installer_list_line(INSTALLER_ALLOWLIST))
     }
 
-    /// Gives the system server the user's installer choice (ADR 0173).
+    /// Gives the system server the user's installer choice (ADR 0174).
     pub fn set_installer_source(&self, package: &str, choice: u8) -> io::Result<()> {
         let line = crate::installer_source::installer_source_line(package, choice);
         self.send(&line)
     }
 
     /// Tells the system server the digests of `package`'s signing
-    /// certificates (ADR 0173).
+    /// certificates (ADR 0174).
     pub fn announce_signers(&self, package: &str, signers: &[String]) -> io::Result<()> {
         self.send(&package_signers_line(package, signers))
     }
@@ -2066,7 +2066,7 @@ mod tests {
             ),
             "package a.b 1 - - android:manage_external_storage\n"
         );
-        // The installer lines (ADR 0173).
+        // The installer lines (ADR 0174).
         assert_eq!(installer_list_line("{}"), "installer-list 7b7d\n");
         assert_eq!(installer_list_line(""), "installer-list -\n");
         let list = installer_list_line(INSTALLER_ALLOWLIST);

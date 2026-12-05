@@ -42,7 +42,7 @@ public interface ISysdClient
     /// <summary>Stops an install (CancelInstall, 0x0062); false when it can no longer be stopped.</summary>
     Task<SysdResult<bool>> CancelInstallAsync(ulong install, CancellationToken ct = default);
 
-    /// <summary>The app's "installed from Google Play" setting (GetInstallerSource, 0x0070, ADR 0173).</summary>
+    /// <summary>The app's "installed from Google Play" setting (GetInstallerSource, 0x0070, ADR 0174).</summary>
     Task<SysdResult<InstallerSourceInfo>> GetInstallerSourceAsync(string package, CancellationToken ct = default);
 
     /// <summary>Changes it (SetInstallerSource, 0x0071); the setting after the change.</summary>

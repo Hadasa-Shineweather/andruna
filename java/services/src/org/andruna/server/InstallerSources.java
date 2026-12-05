@@ -19,7 +19,7 @@ import java.util.TreeMap;
 import java.util.regex.Pattern;
 
 /**
- * The installer of record the user set (ADR 0173): per package, whether
+ * The installer of record the user set (ADR 0174): per package, whether
  * the app is reported as installed from Google Play. Kept in a file of the
  * system server's data, so it survives restarts, and forgotten when the
  * package is uninstalled.

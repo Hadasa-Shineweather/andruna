@@ -1,4 +1,4 @@
-//! The installer of record the user set (ADR 0173): per package, whether
+//! The installer of record the user set (ADR 0174): per package, whether
 //! the app is reported as installed from Google Play.
 //!
 //! sysd keeps the user's choice in `system\installer-sources.txt`, so that

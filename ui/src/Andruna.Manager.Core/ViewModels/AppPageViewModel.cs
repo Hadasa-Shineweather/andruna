@@ -394,7 +394,7 @@ public sealed class AppPageViewModel : ObservableObject
     }
 
     /// <summary>
-    /// The "installed from Google Play" card (ADR 0173): shown when sysd
+    /// The "installed from Google Play" card (ADR 0174): shown when sysd
     /// answers GetInstallerSource (an older sysd hides it).
     /// </summary>
     public bool ShowsInstallerSource => _installer is not null;

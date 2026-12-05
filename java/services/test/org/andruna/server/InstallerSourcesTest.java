@@ -5,7 +5,7 @@ import java.nio.file.Files;
 import java.util.List;
 
 /**
- * Host test of {@link InstallerSources} (ADR 0173): the user's choice is
+ * Host test of {@link InstallerSources} (ADR 0174): the user's choice is
  * stored and survives a restart, the curated list applies only to the
  * certificate it names, the user's off wins over the list, and uninstall
  * forgets the choice. Run by {@code python java/services/build.py --test};

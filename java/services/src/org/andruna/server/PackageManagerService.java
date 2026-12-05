@@ -97,7 +97,7 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
      * No installer: packages are installed by Andruna from a file the user
      * chose, as Android answers for a package installed by adb (null),
      * unless the user set the app as installed from Google Play, or
-     * Andruna's list names it with its signing certificate (ADR 0173):
+     * Andruna's list names it with its signing certificate (ADR 0174):
      * then {@code com.android.vending}. An unknown package throws, as on
      * Android.
      */
@@ -110,7 +110,7 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     }
 
     /**
-     * The install source (ADR 0173). Set as installed from Google Play:
+     * The install source (ADR 0174). Set as installed from Google Play:
      * installing and initiating package {@code com.android.vending}, no
      * initiating signing info, originating package unchanged (none), no
      * update owner, {@code PACKAGE_SOURCE_STORE}. Otherwise no installer

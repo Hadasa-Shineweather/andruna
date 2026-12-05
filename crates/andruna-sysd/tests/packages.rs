@@ -411,7 +411,7 @@ fn installer_source(r: Response) -> (u8, u64, String) {
     }
 }
 
-/// The "installed from Google Play" setting (ADR 0173): kept per package
+/// The "installed from Google Play" setting (ADR 0174): kept per package
 /// across sysd's requests and its file, answered with the package's
 /// version code and signer digests, and forgotten on uninstall.
 #[test]

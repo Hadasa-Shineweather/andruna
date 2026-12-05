@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace Andruna.Manager.Core.Diagnostics;
 
-/// <summary>How the "installed from Google Play" setting was changed (ADR 0173).</summary>
+/// <summary>How the "installed from Google Play" setting was changed (ADR 0174).</summary>
 public enum InstallerTrigger
 {
     /// <summary>The user tried it from the suggestion dialog.</summary>
@@ -22,7 +22,7 @@ public enum InstallerHelped
 }
 
 /// <summary>
-/// The automatic report of ADR 0173, exactly the fields the worker's
+/// The automatic report of ADR 0174, exactly the fields the worker's
 /// <c>POST /installer</c> takes and nothing else: no user, device or log.
 /// </summary>
 public sealed record InstallerReportPayload(
@@ -76,7 +76,7 @@ public sealed record InstallerReportPayload(
 }
 
 /// <summary>
-/// Sends installer reports without asking (ADR 0173, disclosed in the
+/// Sends installer reports without asking (ADR 0174, disclosed in the
 /// terms). A report that cannot be sent now waits in a small file and is
 /// tried again at the next start of the manager, at most
 /// <see cref="MaxAttempts"/> times in all, then dropped. A report the

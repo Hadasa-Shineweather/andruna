@@ -9,7 +9,7 @@ compatibility_date = "2026-12-01"
 # own instead, add a route, for example:
 # routes = [{ pattern = "reports.example.org", custom_domain = true }]
 
-# Optional (ADR 0173): a KV namespace that maps an installer report's marker
+# Optional (ADR 0174): a KV namespace that maps an installer report's marker
 # to its issue number. Create it with
 # `wrangler kv namespace create INSTALLER_ISSUES` and paste the id here.
 # Without it the worker finds the issue by scanning.

@@ -109,7 +109,7 @@ pub trait PackageStore: Send + Sync {
     }
 
     /// The SHA-256 digests (lowercase hex) of the package's signing
-    /// certificates, for the curated installer list (ADR 0173). The
+    /// certificates, for the curated installer list (ADR 0174). The
     /// default: none.
     fn signers(&self, package: &str) -> Vec<String> {
         let _ = package;

@@ -247,7 +247,7 @@ public sealed record SendResult(SendFailure Failure, int? Issue = null, Uri? Iss
 
 /// <summary>
 /// Sends a report to the worker: one HTTPS POST when the user chooses Send.
-/// The one automatic report is the installer report of ADR 0173
+/// The one automatic report is the installer report of ADR 0174
 /// (<see cref="InstallerReportQueue"/>); nothing else is sent (no
 /// telemetry, no other background traffic).
 /// </summary>
@@ -266,7 +266,7 @@ public sealed class ReportClient(HttpClient http, ReportEndpointConfig endpoint,
     public Task<SendResult> SendAsync(ReportPayload payload, CancellationToken cancel = default) =>
         PostAsync(payload.Path, payload.ToJson(), cancel);
 
-    /// <summary>Sends an installer report (ADR 0173) to the worker's <c>/installer</c>.</summary>
+    /// <summary>Sends an installer report (ADR 0174) to the worker's <c>/installer</c>.</summary>
     public Task<SendResult> SendAsync(InstallerReportPayload payload, CancellationToken cancel = default) =>
         PostAsync(InstallerReportPayload.Path, payload.ToJson(), cancel);
 

@@ -755,7 +755,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 ## Product
 
 - **Installer of record: no detection or suggestion dialog yet** (ADR
-  0173) - the setting, its storage, the curated list, the exact
+  0174) - the setting, its storage, the curated list, the exact
   framework values and the report on a manual change are done; the
   detection (the app querying its own install source while the setting
   is off, then `store_intent`, `text` or `exit` within about 10 s), the

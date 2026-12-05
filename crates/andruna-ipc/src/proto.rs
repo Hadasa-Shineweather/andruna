@@ -100,7 +100,7 @@ mod kind {
     pub const WAIT_INSTALL: u16 = 0x0061;
     pub const CANCEL_INSTALL: u16 = 0x0062;
     // 0x0070..=0x007F (responses 0x8070..=0x807F): the installer of record
-    // the user set (ADR 0173).
+    // the user set (ADR 0174).
     pub const GET_INSTALLER_SOURCE: u16 = 0x0070;
     pub const SET_INSTALLER_SOURCE: u16 = 0x0071;
 
@@ -387,7 +387,7 @@ pub enum Request {
     /// From the process that began `install`: stop it and remove what it
     /// wrote; answered with [`Response::InstallCancelNoted`].
     CancelInstall { install: u64 },
-    /// The package's "installed from Google Play" setting (ADR 0173);
+    /// The package's "installed from Google Play" setting (ADR 0174);
     /// answered with [`Response::InstallerSource`].
     GetInstallerSource { package: String },
     /// Sets it: `choice` is [`INSTALLER_DEFAULT`] (the curated list

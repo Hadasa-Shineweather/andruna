@@ -8,7 +8,7 @@ using Andruna.Manager.Core.ViewModels;
 namespace Andruna.Manager.Tests;
 
 /// <summary>
-/// The app page's "Set as installed from Google Play" setting (ADR 0173):
+/// The app page's "Set as installed from Google Play" setting (ADR 0174):
 /// read from sysd, changed through sysd, and each change sends the
 /// automatic report with trigger "setting".
 /// </summary>

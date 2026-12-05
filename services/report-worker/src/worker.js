@@ -8,7 +8,7 @@
 //   REPORT_KEY    the value the app sends in X-Report-Key.
 //
 // Optional binding: INSTALLER_ISSUES, a Workers KV namespace that maps an
-// installer report's marker to its issue number (ADR 0173). Without it the
+// installer report's marker to its issue number (ADR 0174). Without it the
 // worker finds the issue by scanning.
 //
 // REPORT_KEY ships inside the app, so anyone can read it from the binary.
@@ -138,7 +138,7 @@ async function handle(request, env, ctx) {
 }
 
 /**
- * An installer report (ADR 0173): one issue per package and version code,
+ * An installer report (ADR 0174): one issue per package and version code,
  * whose counters are updated in place; no comment per report.
  */
 async function installer(input, ip, env, ctx) {

@@ -23,7 +23,7 @@ andruna-lx = { path = "../andruna-lx" }
 # Task windows: sysd's compositor thread (ADR 0055).
 andruna-compositor = { path = "../andruna-compositor" }
 andruna-pkg = { path = "../andruna-pkg" }
-# Reading the curated installer list (ADR 0173); already in the tree
+# Reading the curated installer list (ADR 0174); already in the tree
 # through andruna-pkg.
 serde_json = "1"
 # The keystore service (ADR 0091).

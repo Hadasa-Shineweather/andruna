@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Reads Andruna's curated list {@code installer-allowlist.json} (ADR 0173):
+ * Reads Andruna's curated list {@code installer-allowlist.json} (ADR 0174):
  *
  * <pre>
  * {"version": 1, "entries": [

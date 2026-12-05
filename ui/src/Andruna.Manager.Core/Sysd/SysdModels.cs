@@ -1,6 +1,6 @@
 namespace Andruna.Manager.Core.Sysd;
 
-/// <summary>The user's "installed from Google Play" choice for an app (ADR 0173).</summary>
+/// <summary>The user's "installed from Google Play" choice for an app (ADR 0174).</summary>
 public enum InstallerChoice : byte
 {
     /// <summary>No choice: Andruna's curated list decides.</summary>
