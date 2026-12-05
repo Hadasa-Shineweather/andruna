@@ -158,6 +158,12 @@ public final class SystemServer {
             bluetooth.setBroadcaster(am::sendSystemBroadcast);
             s.put(BluetoothManagerService.NAME, bluetooth);
         }
+        // The PC's sensors through sysd (ADR 0167); a PC without sensors
+        // lists none.
+        SensorService sensors = new SensorService(control, packages);
+        sensors.setProcessStates(am::processState);
+        am.setProcessDeaths(sensors::processDied);
+        s.put(SensorService.NAME, sensors);
         control.addPackageListener(am.intentSenders()::forgetPackage);
         location.setIntentSenders(am.intentSenders());
         control.addPackageListener(am.broadcasts()::forgetPackage);

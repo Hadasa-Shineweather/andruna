@@ -86,6 +86,7 @@ mod kind {
     pub const PERM_REQUEST: u16 = 0x0330;
     pub const LOCATION: u16 = 0x0350;
     pub const BLUETOOTH: u16 = 0x0340;
+    pub const SENSOR: u16 = 0x0378;
     pub const URI_HANDOFF: u16 = 0x0360;
     pub const HELLO_STATUS: u16 = 0x0370;
     pub const HELLO_VERIFY: u16 = 0x0371;
@@ -104,6 +105,7 @@ mod kind {
     pub const URI_HANDLER: u16 = 0x038C;
     pub const HELLO_STATE: u16 = 0x038D;
     pub const HELLO_RESULT: u16 = 0x038E;
+    pub const SENSOR_REPLY: u16 = 0x038F;
     pub const ERROR: u16 = 0x03FF;
 
     pub const CLIP_CHANGED: u16 = 0x03C0;
@@ -457,6 +459,10 @@ pub enum Call {
     /// (ADR 0135): `request` is an `andruna_bluetooth::wire::Request`;
     /// answered with [`Reply::Bluetooth`].
     Bluetooth { caller: Caller, request: Vec<u8> },
+    /// A request of the system server's sensor service (ADR 0167):
+    /// `request` is an `andruna_sensors::wire::Request`; answered with
+    /// [`Reply::Sensor`]. The caller is the app whose connection it is.
+    Sensor { caller: Caller, request: Vec<u8> },
     /// An implicit intent no installed Android app handles, for Windows'
     /// handler of its URI's scheme (ADR 0160). Without `open`, sysd only
     /// says whether Windows has a handler it would use; with `open`, it
@@ -562,6 +568,8 @@ pub enum Reply {
     Location(LocationAnswer),
     /// An `andruna_bluetooth::wire::Response`.
     Bluetooth(Vec<u8>),
+    /// An `andruna_sensors::wire::Response`.
+    Sensor(Vec<u8>),
     /// Windows' handler of a [`Call::UriHandoff`]'s scheme: its display
     /// name (`Google Chrome`, `Outlook`), empty when Windows has none.
     UriHandler {
@@ -1017,6 +1025,11 @@ impl Message {
                     w.bytes(request);
                     kind::BLUETOOTH
                 }
+                Call::Sensor { caller, request } => {
+                    w.caller(caller);
+                    w.bytes(request);
+                    kind::SENSOR
+                }
                 Call::UriHandoff { caller, uri, open } => {
                     w.caller(caller);
                     w.str(uri);
@@ -1111,6 +1124,10 @@ impl Message {
                 Reply::Bluetooth(b) => {
                     w.bytes(b);
                     kind::BLUETOOTH_REPLY
+                }
+                Reply::Sensor(b) => {
+                    w.bytes(b);
+                    kind::SENSOR_REPLY
                 }
                 Reply::UriHandler { app_name } => {
                     w.str(app_name);
@@ -1264,6 +1281,11 @@ impl Message {
                 request: r.bytes()?,
             }),
             kind::BLUETOOTH_REPLY => Message::Reply(Reply::Bluetooth(r.bytes()?)),
+            kind::SENSOR => Message::Call(Call::Sensor {
+                caller: r.caller()?,
+                request: r.bytes()?,
+            }),
+            kind::SENSOR_REPLY => Message::Reply(Reply::Sensor(r.bytes()?)),
             kind::URI_HANDOFF => Message::Call(Call::UriHandoff {
                 caller: r.caller()?,
                 uri: r.str()?,
@@ -1547,6 +1569,11 @@ mod tests {
                 request: vec![1],
             }),
             Message::Reply(Reply::Bluetooth(vec![0, 0, 0, 0])),
+            Message::Call(Call::Sensor {
+                caller: c.clone(),
+                request: vec![2, 7, 0, 0, 0],
+            }),
+            Message::Reply(Reply::Sensor(vec![0, 0, 0, 0])),
             Message::Notice(Notice::Bluetooth(vec![4, 2])),
             Message::Call(Call::UriHandoff {
                 caller: c.clone(),

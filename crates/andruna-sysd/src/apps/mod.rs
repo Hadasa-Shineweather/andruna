@@ -188,6 +188,9 @@ pub struct HostProcess {
     pub package: String,
     pub pid: u32,
     process: ContainedProcess,
+    /// The package's job, when it was started in one
+    /// ([`StartContext::package_job`]).
+    package_job: Option<Arc<crate::hardening::job::PackageJob>>,
     to_host: Mutex<Option<File>>,
     start: Instant,
     times: Mutex<StartTimes>,
@@ -204,6 +207,12 @@ fn ms(d: Duration) -> f64 {
 impl HostProcess {
     pub fn process(&self) -> BorrowedHandle<'_> {
         self.process.process()
+    }
+
+    /// The job of its package, when it runs in one (the window watcher
+    /// follows the processes in it).
+    pub fn package_job(&self) -> Option<&Arc<crate::hardening::job::PackageJob>> {
+        self.package_job.as_ref()
     }
 
     /// The process's memory counters now.
@@ -324,6 +333,10 @@ pub struct StartContext<'a> {
     /// Decides each camera the app opens (the package's `CAMERA` check,
     /// ADR 0151); `None`: the process gets no camera channel.
     pub camera: Option<CaptureCheck>,
+    /// Start the process in a job of its package with UI limits, nested in
+    /// `job` ([`crate::hardening::job::launch`]; app-owned windows, ADR
+    /// 0172). Else it is directly in `job`.
+    pub package_job: bool,
 }
 
 /// Whether the app may capture now (it may ask the user first).
@@ -534,7 +547,7 @@ pub fn start_host(
     if let Some((_, client)) = &binder_channel {
         inherit.push(client.as_handle());
     }
-    let p = appcontainer::launch(&Launch {
+    let launch = Launch {
         sandbox: &sandbox,
         capabilities: &caps,
         exe: &ctx.config.exe,
@@ -551,8 +564,13 @@ pub fn start_host(
         current_dir: Some(&data),
         suspended: true,
         less_privileged: None,
-    })
-    .map_err(launch_error)?;
+    };
+    let (p, package_job) = if ctx.package_job {
+        let (p, job) = crate::hardening::job::launch(&launch).map_err(launch_error)?;
+        (p, Some(Arc::new(job)))
+    } else {
+        (appcontainer::launch(&launch).map_err(launch_error)?, None)
+    };
     // Only the child holds these ends now, so reads see its end.
     drop(inherit);
     drop((host_in_r, host_out_w, out_w, err_w));
@@ -564,6 +582,8 @@ pub fn start_host(
     // An app-owned window's spec goes out now: the app waits for it before
     // it reports that it runs.
     if let Some(w) = ctx.window {
+        // Watched (and its job known) before it can report its window.
+        w.hardened(p.pid, package_job.clone());
         w.app_started(p.pid);
     }
     let binder = binder_channel
@@ -649,6 +669,7 @@ pub fn start_host(
         package: pkg.name.clone(),
         pid: p.pid,
         process: p,
+        package_job,
         to_host: Mutex::new(Some(File::from(std::os::windows::io::OwnedHandle::from(
             host_in_w,
         )))),

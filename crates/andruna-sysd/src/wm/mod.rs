@@ -86,6 +86,7 @@ use andruna_compositor::toast::{Anchor, Toast};
 use crate::{info, warn};
 
 pub mod broker;
+mod hardened;
 pub mod settings;
 
 use andruna_ipc::window::{self as proto, FromApp, ToApp};
@@ -341,6 +342,10 @@ pub struct WindowManager {
     /// The thread that watches the settings and saves placements for
     /// app-owned windows runs.
     broker_running: AtomicBool,
+    /// The window watcher and sysd's location indicators of app-owned
+    /// windows ([`crate::hardening`], [`hardened`]), started with the
+    /// first app-owned window's process.
+    hardening: std::sync::OnceLock<Option<Arc<crate::hardening::Hardening>>>,
 }
 
 /// The manager's title bar setting as last read (ADR 0166).
@@ -380,6 +385,7 @@ impl WindowManager {
             }),
             apps: Mutex::new(HashMap::new()),
             broker_running: AtomicBool::new(false),
+            hardening: std::sync::OnceLock::new(),
         })
     }
 
@@ -405,6 +411,7 @@ impl WindowManager {
                 s.location = Some(m);
             }
             self.send(window, ToApp::LocationUsed(m));
+            self.hardening_location_used(package, u);
             return;
         }
         if let Some(c) = self.running() {
@@ -1786,6 +1793,7 @@ impl WindowManager {
     /// ([`andruna_ipc::window::FromApp::decode_untrusted`]). False when the
     /// window was cut off: the wiring ends its channel.
     pub fn app_message(&self, window: WindowId, m: FromApp) -> bool {
+        let created = matches!(m, FromApp::Created { .. });
         let o = self
             .state()
             .broker
@@ -1801,6 +1809,9 @@ impl WindowManager {
         }
         let cut = o.refused.is_some();
         self.apply_effects(window, o.effects);
+        if created && !cut {
+            self.hardening_window_created(window);
+        }
         !cut
     }
 
@@ -1904,6 +1915,7 @@ impl WindowManager {
                     }
                 }
                 Effect::Gone { pid, announced } => {
+                    self.hardening_window_gone(&package);
                     self.state().tasks.remove(&window);
                     self.slots().remove(&window);
                     info!("task_window_closed", package = package, window = window.0);
