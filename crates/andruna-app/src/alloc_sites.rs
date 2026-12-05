@@ -352,10 +352,9 @@ mod sys {
     /// Whether the variable is set, without allocating.
     pub fn env_set(name: &str) -> bool {
         let mut w = [0u16; 64];
-        let mut n = 0;
-        for c in name.encode_utf16().take(w.len() - 1) {
-            w[n] = c;
-            n += 1;
+        let room = w.len() - 1;
+        for (d, c) in w[..room].iter_mut().zip(name.encode_utf16()) {
+            *d = c;
         }
         let mut buf = [0u16; 8];
         // SAFETY: w is NUL-terminated; buf is a valid output buffer.

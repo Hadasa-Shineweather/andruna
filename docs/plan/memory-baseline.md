@@ -147,6 +147,80 @@ Detail:
   MiB of committed view, charged as the section's commit once), the JIT
   cache and stacks reserved and committed whole, and the DLLs' commit.
 
+## Host private memory broken down (fix 5)
+
+Date 2026-12-05, main at `a19ad72`, same setup and tool as above (Editor
+1.98 in its window, `--survive 60`; boot image extension compiled). Two
+measurement aids were added to andruna-app for this:
+
+- `andruna-heap-<pid>.txt`, written with the maps on each request: one
+  line per Windows heap of the process (committed, uncommitted, bytes in
+  use and blocks in use, from `HeapWalk`).
+- With `ANDRUNA_MEMORY_SITES=1` as well, the live Rust heap by allocation
+  site: andruna-app's global allocator records the call stack of every
+  allocation (crates/andruna-app/src/alloc_sites.rs); the report lists
+  sites by live bytes, frames as `andruna-app.exe+0x...` for
+  `llvm-symbolizer`. Off by default; with it off the allocator is the
+  system allocator plus one atomic load per call. With it on every block
+  carries 16 more bytes, so the counters below come from runs without it
+  and the owners from a run with it.
+
+MiB, 42 s after start:
+
+| | System server | Editor (window) |
+| --- | ---: | ---: |
+| Private WS (counter) | 100.5 | 148.2 |
+| Host private (`mem-regions`) | 28.2 | 64.7 |
+| Windows process heap: committed | 32.8 | 58.7 |
+| Windows process heap: in use (blocks) | 26.0 (218,715) | 47.1 (252,387) |
+| Other Windows heaps, committed | 2.2 | 2.2 |
+| Live Rust heap (all of andruna-app's Rust code) | 24.6 | 25.0 |
+
+Owners of the live Rust heap (from the allocation sites):
+
+| Owner | System server | Editor |
+| --- | ---: | ---: |
+| andruna-linker: `.symtab` function symbols read for every loaded object (`debug::read_symtab`, kept in `Object.local_symbols`) | 13.1 (106,671 blocks) | 13.1 |
+| andruna-linker: a second copy of the same symbols in the crash report's ranges (`debug::register` clones `local_symbols`) | 10.6 (106,769 blocks) | 10.6 |
+| andruna-linker: everything else (objects, headers, lx's address space and names as called from the linker) | 0.6 | 0.6 |
+| andruna-app, andruna-lx (fd table, properties, signals, fs), andruna-gles, andruna-media, andruna-ipc together | under 0.3 | about 0.6 |
+
+Findings:
+
+- **The 28 MiB is the loader's symbol tables, kept twice.** About 24
+  MiB of the system server's 28 MiB of host private memory is the
+  `.symtab` function symbols of every guest library: one `String` per
+  symbol (about 107,000 per copy), once in the object and once more in
+  the crash handler's ranges. The rest of the Windows heap's committed
+  size (32.8 MiB committed for 26.0 MiB in use) is the heap's own
+  overhead on 218,000 small blocks.
+- **lx and andruna-app are not where the memory goes.** lx's address
+  space, names, fd table (grown on demand, no preallocation), properties
+  and signal tables, and andruna-app's own state are together under 1
+  MiB of the Rust heap. Thread stacks are reserved and committed but
+  under 1 MiB in the working set (see above). Nothing there is worth
+  trimming.
+- **Editor's extra 36 MiB is not Rust.** Its process heap has about 22
+  MiB more in use than the Rust heap explains: allocations of ANGLE, the
+  D3D11 driver and the C runtime through the process heap, plus the
+  write-combined driver allocation seen above. That belongs to fix 2.
+
+Proposed change (in andruna-linker, which this work did not change while
+the shared views work is open there; not measured):
+
+1. Keep one copy: `protect_and_register` (linker.rs) moves
+   `local_symbols` into `debug::register` (`std::mem::take`) instead of
+   cloning it; nothing else reads `local_symbols`. Estimated saving 11 to
+   13 MiB per process (one copy plus its heap overhead).
+2. Store the symbols compactly: one string table per object and
+   `(start, size, name offset)` entries, instead of a `String` each.
+   With 1, estimated 20 to 25 MiB per process.
+3. Or do not read `.symtab` at load at all: crash reports already carry
+   the build id and offset of every frame, and `cargo xtask symbolize`
+   resolves them with the symbol archive (ADR 0043). Read the symbols
+   lazily in the crash handler only if names are still wanted on
+   standard error. Estimated saving 24 to 28 MiB per process.
+
 ## Ranked fixes
 
 Savings are per app process (and per system server), private working set,
@@ -158,7 +232,7 @@ estimated from the measured categories.
 | 2 | Graphics in the app process: find and cut the 38 MiB that comes with a window (driver staging and write-combined buffers, swap chain count and size, ANGLE caches; one D3D11 device per process) | 15 to 25 (uncertain) | medium to high; needs a D3D11 and ANGLE breakdown first | andruna-gles, ANGLE configuration, compositor |
 | 3 | Keep boot image `.art` pages clean: pre-initialise in a template process and share the written pages (the warm process of ADR 0035, a zygote-like snapshot), or find which writes can be avoided | 10 to 12 | high | sysd boot image, ART patches |
 | 4 | Executable views for compiled app code (odex) and JIT-free framework: open with execute access and map `PAGE_EXECUTE_WRITECOPY` from the start, instead of converting a view to copies | 1 to 8 (grows with the app) | low | lx mem/file.rs |
-| 5 | Break down the 28 MiB common host private (lx tables, Rust heaps) and trim it | 5 to 15 (unknown) | unknown until measured | andruna-app, andruna-lx |
+| 5 | Broken down (see above): 24 MiB of the 28 is andruna-linker's `.symtab` symbols, kept twice. Keep one compact copy, or do not read `.symtab` at load | 11 to 28 (estimated, not measured) | low | andruna-linker debug.rs, linker.rs, object.rs |
 
 Arithmetic for Editor: 136 MiB beyond the app (150.1 minus 5.0 Java heap
 and 8.7 scudo); minus 42 (fix 1), 20 (fix 2), 11 (fix 3) and 1 to 8
