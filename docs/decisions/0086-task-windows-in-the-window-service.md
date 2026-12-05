@@ -6,6 +6,13 @@ Amended by [ADR 0163](0163-app-window-below-the-title-bar.md): the frame
 is the client area below the title bar, the `window` line has no
 `caption` field and the window service reports no inset sources.
 
+Amended by [ADR 0172](0172-app-owned-window.md) (2026-12-04): with `window_owner = "app"` the
+InputChannels (main and child) are created in the app process; sysd
+duplicates the consumer ends from the app's process for
+`@andruna input-channel` and `child-input`, and writes the `window`
+lines from the app's `Configuration` reports instead of its own
+compositor's events. The control lines do not change.
+
 ## Context
 The system server's window service (`IWindowSession`) answered every window
 as headless: the display's frame, no surface, an input channel pair it kept
