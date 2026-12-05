@@ -100,3 +100,19 @@ stay private, as on Android outside zygote's preload.
   the nterp entry points move into the view as well.
 - To verify after the change: rerun `boot-image-writes` (target: under 3
   MiB private per app), and measure the start time over 15 runs.
+
+## Implementation (2026-12-06)
+- sysd (`crates/andruna-sysd/src/apps/artfix.rs`, `bootimage.rs`) places
+  each image's `.vdex` file in the view after the images and writes each
+  ArtMethod's final `data_`. lx places a `.vdex` file of the view there
+  when ART maps it without an address. This happens only when libart
+  has ART patch 0007, found by its text `andruna-boot-image-fixup-v1`.
+- ART patch 0007 keeps the memory-shared flag of boot image methods (so
+  the hotness counters are not written either) and writes `data_` only
+  when it changes. When a dex file is not where the view expects it, it
+  reads the code item offset from the image file.
+- libart has no fixed address (ADR 0171 is not in place). On arm64 the
+  oat file's nterp trampoline stays. On x86_64, which runs without nterp,
+  the view holds the oat file's quick-to-interpreter bridge trampoline.
+- To measure: `boot-image-writes` on a started app (target: about 2.5
+  MiB), and the start time over 15 runs (not measured yet).
