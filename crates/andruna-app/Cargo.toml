@@ -24,6 +24,15 @@ andruna-linker = { path = "../andruna-linker" }
 andruna-media = { path = "../andruna-media" }
 andruna-lx = { path = "../andruna-lx" }
 andruna-webview = { path = "../andruna-webview" }
+# The measurement aids of docs/plan/memory-baseline.md: heap walks and
+# allocation sites.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Environment",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+] }
 
 [dev-dependencies]
 # A Binder broker for the framework tests (sysd runs it in production).

@@ -28,6 +28,7 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod alloc_sites;
 pub mod display;
 pub mod fonts;
 pub mod framework;

@@ -23,6 +23,7 @@ dependencies = [
  "andruna-seqpacket",
  "andruna-webview",
  "andruna-xlate",
+ "windows",
 ]
 
 [[package]]
