@@ -288,7 +288,11 @@ each choice is measured in
 
 ### Farm outputs and sources shared by the worktrees
 
-Before downloading a stage whose key it knows, `fetch-guest` looks in the
+With `--run`, `--branch` or `--commit` the key of each stage comes from the
+run's small marker artifact (`farm-key-<stage>-<arch>-<key>`, which holds
+the stage's manifest), so every mode knows it before the outputs are
+downloaded; only a run without a marker for the stage is downloaded
+outright. Before downloading a stage, `fetch-guest` looks in the
 other worktrees of the repository (and the main checkout): when one has
 installed the same key and every file still matches the manifest (size
 and SHA-256), it copies those files instead. Next it looks in

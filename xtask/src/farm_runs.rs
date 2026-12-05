@@ -85,14 +85,33 @@ pub fn find_key(stage: &str, arch: &str, key: &str) -> Result<Option<Found>> {
         .next())
 }
 
-fn run_has(run: u64, name: &str) -> Result<bool> {
+/// The names of the unexpired artifacts in an API answer.
+fn artifact_names(v: &Value) -> Vec<String> {
+    v["artifacts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["expired"].as_bool() == Some(false))
+        .filter_map(|a| a["name"].as_str().map(String::from))
+        .collect()
+}
+
+/// The names of a run's unexpired artifacts (a farm run has two per leg:
+/// the outputs and the marker).
+fn run_artifacts(run: u64) -> Result<Vec<String>> {
     let v = gh_api(
         &format!("repos/{{owner}}/{{repo}}/actions/runs/{run}/artifacts"),
-        &[("name", name)],
+        &[("per_page", "100")],
     )?;
-    Ok(v["artifacts"]
-        .as_array()
-        .is_some_and(|a| a.iter().any(|x| x["expired"].as_bool() == Some(false))))
+    Ok(artifact_names(&v))
+}
+
+/// [`run_artifacts`], asked once per run.
+fn run_artifacts_memo(memo: &mut BTreeMap<u64, Vec<String>>, run: u64) -> Result<&[String]> {
+    if let std::collections::btree_map::Entry::Vacant(e) = memo.entry(run) {
+        e.insert(run_artifacts(run)?);
+    }
+    Ok(&memo[&run])
 }
 
 // ---------------------------------------------------------------------------
@@ -324,7 +343,94 @@ struct Pick {
     run: u64,
     /// The key the outputs must have, when the pick was made by key.
     expected: Option<String>,
+    /// For a pick made by run (`--run`, `--branch`, `--commit`): the run's
+    /// marker for the stage, whose manifest gives the key before the
+    /// outputs are downloaded.
+    marker: Option<String>,
     what: String,
+}
+
+/// The pick of a stage from one run, given the names of the run's
+/// artifacts; none when the run lacks the stage's outputs. The run's marker
+/// for the stage (exactly one, its name ending in hex digits) goes with the
+/// pick: at install its manifest gives the stage's full key, so a copy on
+/// this machine with that key is used instead of a download.
+fn pick_in_run(
+    s: &'static Stage,
+    a: &'static str,
+    run: u64,
+    names: &[String],
+    what: String,
+) -> Option<Pick> {
+    let artifact = farm::artifact_name(s.name, a);
+    if !names.contains(&artifact) {
+        return None;
+    }
+    let prefix = farm::marker_name(s.name, a, "");
+    let markers: Vec<&String> = names
+        .iter()
+        .filter(|n| {
+            n.strip_prefix(&prefix)
+                .is_some_and(|k| !k.is_empty() && k.chars().all(|c| c.is_ascii_hexdigit()))
+        })
+        .collect();
+    Some(Pick {
+        stage: s,
+        arch: a,
+        run,
+        expected: None,
+        marker: match markers.as_slice() {
+            [m] => Some(m.to_string()),
+            _ => None,
+        },
+        what,
+    })
+}
+
+/// The newest run of a branch among artifacts found by name.
+fn newest_on_branch(found: Vec<Found>, branch: &str) -> Option<Found> {
+    found.into_iter().find(|f| f.head_branch == branch)
+}
+
+/// The full key in a stage's marker downloaded to `dir`: the marker holds
+/// the manifest of the stage's outputs, whose key must start with the part
+/// the marker's name carries.
+fn marker_key(dir: &Path, stage: &str, arch: &str, marker: &str) -> Result<String> {
+    let m = read_manifest(&dir.join(format!("{stage}-{arch}.json")))?;
+    let named = marker
+        .strip_prefix(&farm::marker_name(stage, arch, ""))
+        .unwrap_or("");
+    if m.format != farm::FORMAT
+        || m.stage != stage
+        || m.arch != arch
+        || named.is_empty()
+        || !m.key.starts_with(named)
+    {
+        return Err(Error::msg(format!(
+            "{marker} holds the manifest of {} {} (format {}, key {})",
+            m.stage, m.arch, m.format, m.key
+        )));
+    }
+    Ok(m.key)
+}
+
+/// Downloads a run's marker (a few kilobytes) and reads the stage's key
+/// from it.
+fn key_of_marker(run: u64, stage: &str, arch: &str, marker: &str) -> Result<String> {
+    let dir = util::repo_root()
+        .join("out")
+        .join(".farm-download")
+        .join(format!("{stage}-{arch}.marker"));
+    util::remove_dir_all_if_exists(&dir)?;
+    fs::create_dir_all(&dir)?;
+    let key = util::run(
+        gh().args(["run", "download", &run.to_string(), "-n", marker])
+            .arg("-D")
+            .arg(&dir),
+    )
+    .and_then(|()| marker_key(&dir, stage, arch, marker));
+    let _ = util::remove_dir_all_if_exists(&dir);
+    key
 }
 
 fn git_out(args: &[&str]) -> Result<String> {
@@ -347,29 +453,31 @@ pub fn fetch(o: &FetchOptions) -> Result<()> {
     let head = Tree::at("HEAD")?;
     let mut head_memo = BTreeMap::new();
     let mut base: Option<(Tree, BTreeMap<String, String>)> = None;
+    // The artifacts of the runs picked by run, branch or commit.
+    let mut runs: BTreeMap<u64, Vec<String>> = BTreeMap::new();
     let mut picks = Vec::new();
     let mut missing = Vec::new();
     for (s, a) in legs {
         let name = farm::artifact_name(s.name, a);
         let head_key = farm::key(&head, s, a, &mut head_memo)?;
         let pick = match &o.source {
-            Source::Run(id) => run_has(*id, &name)?.then(|| Pick {
-                stage: s,
-                arch: a,
-                run: *id,
-                expected: None,
-                what: format!("run {id}"),
-            }),
-            Source::Branch(b) => artifacts_named(&name)?
-                .into_iter()
-                .find(|f| &f.head_branch == b)
-                .map(|f| Pick {
-                    stage: s,
-                    arch: a,
-                    run: f.run_id,
-                    expected: None,
-                    what: format!("newest run on {b} ({})", short(&f.head_sha)),
-                }),
+            Source::Run(id) => pick_in_run(
+                s,
+                a,
+                *id,
+                run_artifacts_memo(&mut runs, *id)?,
+                format!("run {id}"),
+            ),
+            Source::Branch(b) => match newest_on_branch(artifacts_named(&name)?, b) {
+                Some(f) => pick_in_run(
+                    s,
+                    a,
+                    f.run_id,
+                    run_artifacts_memo(&mut runs, f.run_id)?,
+                    format!("newest run on {b} ({})", short(&f.head_sha)),
+                ),
+                None => None,
+            },
             Source::Commit(c) => {
                 let full = git_out(&["rev-parse", "--verify", &format!("{c}^{{commit}}")])
                     .unwrap_or_else(|_| c.clone());
@@ -377,13 +485,13 @@ pub fn fetch(o: &FetchOptions) -> Result<()> {
                     .into_iter()
                     .find(|f| f.head_sha == full)
                 {
-                    Some(f) => Some(Pick {
-                        stage: s,
-                        arch: a,
-                        run: f.run_id,
-                        expected: None,
-                        what: format!("run of {}", short(&full)),
-                    }),
+                    Some(f) => pick_in_run(
+                        s,
+                        a,
+                        f.run_id,
+                        run_artifacts_memo(&mut runs, f.run_id)?,
+                        format!("run of {}", short(&full)),
+                    ),
                     None => match Tree::at(&full) {
                         Ok(t) => {
                             let k = farm::key(&t, s, a, &mut BTreeMap::new())?;
@@ -392,6 +500,7 @@ pub fn fetch(o: &FetchOptions) -> Result<()> {
                                 arch: a,
                                 run: f.run_id,
                                 expected: Some(k),
+                                marker: None,
                                 what: format!(
                                     "same inputs as {} (built at {})",
                                     short(&full),
@@ -410,6 +519,7 @@ pub fn fetch(o: &FetchOptions) -> Result<()> {
                         arch: a,
                         run: f.run_id,
                         expected: Some(head_key.clone()),
+                        marker: None,
                         what: format!("same inputs as HEAD (built at {})", short(&f.head_sha)),
                     }),
                     None => {
@@ -437,6 +547,7 @@ pub fn fetch(o: &FetchOptions) -> Result<()> {
                                     arch: a,
                                     run: f.run_id,
                                     expected: Some(k),
+                                    marker: None,
                                     what: format!(
                                         "same inputs as the merge base {} (built at {})",
                                         short(&bt.commit),
@@ -585,10 +696,40 @@ fn up_to_date(root: &Path, stage: &str, arch: &str, key: &str) -> bool {
             .all(|f| fs::metadata(root.join(&f.path)).is_ok_and(|md| md.len() == f.size))
 }
 
+/// Warns when a stage picked by run was built from other inputs than HEAD.
+fn warn_other_inputs(run: u64, stage: &str, arch: &str, key: &str, head_key: &str) {
+    if key != head_key {
+        eprintln!(
+            "warning: {stage} {arch}: run {run} was built from other inputs than HEAD \
+             (key {} vs {}); the outputs may not match your checkout",
+            &key[..16.min(key.len())],
+            &head_key[..16.min(head_key.len())]
+        );
+    }
+}
+
 fn install(p: &Pick, head_key: &str) -> Result<()> {
     let root = util::repo_root();
     let (stage, arch) = (p.stage.name, p.arch);
-    if let Some(k) = &p.expected
+    // A pick made by run learns the key from the run's marker, so the
+    // checkout, the machine cache and other worktrees can serve it too.
+    let expected = match (&p.expected, &p.marker) {
+        (Some(k), _) => Some(k.clone()),
+        (None, Some(mk)) => match key_of_marker(p.run, stage, arch, mk) {
+            Ok(k) => Some(k),
+            Err(e) => {
+                eprintln!("warning: {stage} {arch}: no key from {mk} ({e}); downloading");
+                None
+            }
+        },
+        (None, None) => None,
+    };
+    if p.expected.is_none()
+        && let Some(k) = &expected
+    {
+        warn_other_inputs(p.run, stage, arch, k, head_key);
+    }
+    if let Some(k) = &expected
         && up_to_date(&root, stage, arch, k)
     {
         println!("  up to date (key {})", &k[..16]);
@@ -603,8 +744,7 @@ fn install(p: &Pick, head_key: &str) -> Result<()> {
     let started = std::time::Instant::now();
     // Artifacts are shared by every worktree on this machine: one download
     // per key (ADR 0103).
-    let cached = p
-        .expected
+    let cached = expected
         .as_deref()
         .and_then(|k| cache_dir(stage, arch, k));
     let from_cache = match &cached {
@@ -623,7 +763,7 @@ fn install(p: &Pick, head_key: &str) -> Result<()> {
         _ => false,
     };
     let from_cache = from_cache
-        || p.expected
+        || expected
             .as_deref()
             .is_some_and(|k| from_other_checkout(stage, arch, k, &dl));
     if !from_cache {
@@ -645,21 +785,15 @@ fn install(p: &Pick, head_key: &str) -> Result<()> {
             farm::FORMAT
         )));
     }
-    if let Some(k) = &p.expected {
+    if let Some(k) = &expected {
         if &m.key != k {
             return Err(Error::msg(format!(
                 "run {}: {stage} {arch} has key {}, expected {k}",
                 p.run, m.key
             )));
         }
-    } else if m.key != head_key {
-        eprintln!(
-            "warning: {stage} {arch}: run {} was built from other inputs than HEAD \
-             (key {} vs {}); the outputs may not match your checkout",
-            p.run,
-            &m.key[..16],
-            &head_key[..16]
-        );
+    } else {
+        warn_other_inputs(p.run, stage, arch, &m.key, head_key);
     }
     verify(&dl, &m)?;
     if !from_cache && let Some(c) = cache_dir(stage, arch, &m.key) {
@@ -852,6 +986,104 @@ mod tests {
         ]});
         let f = found_list(&v);
         assert_eq!(f.iter().map(|f| f.run_id).collect::<Vec<_>>(), [4, 1]);
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn pick_by_run_carries_the_stage_marker() {
+        let key = "0123456789abcdef".repeat(4);
+        let art = farm::stage("art").unwrap();
+        let framework = farm::stage("framework").unwrap();
+        // `--run`: the run's artifacts as the API lists them.
+        let listed = names(&[
+            "guest-art-x64",
+            &farm::marker_name("art", "x64", &key),
+            "guest-framework-java-any",
+            &farm::marker_name("framework-java", "any", &key),
+            "guest-framework-x64",
+        ]);
+        let p = pick_in_run(art, "x64", 7, &listed, "run 7".into()).unwrap();
+        assert_eq!((p.run, p.expected.as_deref()), (7, None));
+        assert_eq!(
+            p.marker.as_deref(),
+            Some(format!("farm-key-art-x64-{}", &key[..32]).as_str())
+        );
+        // The outputs without a marker of their own (framework-java's does
+        // not count): picked, downloaded without a key.
+        let p = pick_in_run(framework, "x64", 7, &listed, "run 7".into()).unwrap();
+        assert_eq!(p.marker, None);
+        // Not in the run: no pick.
+        assert!(pick_in_run(art, "arm64", 7, &listed, "run 7".into()).is_none());
+        // Two markers for one stage: no key rather than a guess.
+        let mut two = listed.clone();
+        two.push(farm::marker_name("art", "x64", &"f".repeat(64)));
+        let p = pick_in_run(art, "x64", 7, &two, "run 7".into()).unwrap();
+        assert_eq!(p.marker, None);
+
+        // `--branch`: the newest run of the branch, then the same pick.
+        let v = json!({"artifacts": [
+            {"name": "guest-art-x64", "expired": false, "created_at": "2026-01-01T00:00:00Z",
+             "workflow_run": {"id": 1, "repository_id": 7, "head_repository_id": 7,
+                              "head_sha": "a", "head_branch": "p3"}},
+            {"name": "guest-art-x64", "expired": false, "created_at": "2026-01-03T00:00:00Z",
+             "workflow_run": {"id": 3, "repository_id": 7, "head_repository_id": 7,
+                              "head_sha": "c", "head_branch": "main"}},
+            {"name": "guest-art-x64", "expired": false, "created_at": "2026-01-02T00:00:00Z",
+             "workflow_run": {"id": 2, "repository_id": 7, "head_repository_id": 7,
+                              "head_sha": "b", "head_branch": "p3"}}
+        ]});
+        let f = newest_on_branch(found_list(&v), "p3").unwrap();
+        assert_eq!(f.run_id, 2);
+        let run2 = json!({"artifacts": [
+            {"name": "guest-art-x64", "expired": false},
+            {"name": farm::marker_name("art", "x64", &key), "expired": false},
+            {"name": farm::marker_name("art", "x64", &"e".repeat(64)), "expired": true}
+        ]});
+        let p = pick_in_run(art, "x64", f.run_id, &artifact_names(&run2), "p3".into()).unwrap();
+        assert_eq!(p.run, 2);
+        assert!(p.marker.is_some());
+    }
+
+    #[test]
+    fn marker_key_reads_the_full_key() {
+        let key = "0123456789abcdef".repeat(4);
+        let marker = farm::marker_name("art", "x64", &key);
+        let dir = std::env::temp_dir().join(format!("xtask-farm-marker-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let write = |stage: &str, key: &str| {
+            let m = Manifest {
+                format: farm::FORMAT,
+                stage: stage.into(),
+                arch: "x64".into(),
+                key: key.into(),
+                commit: "c".into(),
+                git_ref: String::new(),
+                run_id: String::new(),
+                run_attempt: String::new(),
+                created: 0,
+                build_seconds: None,
+                roots: Vec::new(),
+                total_size: 0,
+                files: Vec::new(),
+            };
+            fs::write(dir.join("art-x64.json"), serde_json::to_string(&m).unwrap()).unwrap();
+        };
+        write("art", &key);
+        assert_eq!(marker_key(&dir, "art", "x64", &marker).unwrap(), key);
+        // A key the marker's name does not start: never taken.
+        write("art", &"f".repeat(64));
+        assert!(marker_key(&dir, "art", "x64", &marker).is_err());
+        // Another stage's manifest.
+        write("binder", &key);
+        assert!(marker_key(&dir, "art", "x64", &marker).is_err());
+        // A marker name without a key part.
+        write("art", &key);
+        assert!(marker_key(&dir, "art", "x64", "farm-key-art-x64-").is_err());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
