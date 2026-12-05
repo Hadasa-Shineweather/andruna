@@ -744,9 +744,7 @@ fn install(p: &Pick, head_key: &str) -> Result<()> {
     let started = std::time::Instant::now();
     // Artifacts are shared by every worktree on this machine: one download
     // per key (ADR 0103).
-    let cached = expected
-        .as_deref()
-        .and_then(|k| cache_dir(stage, arch, k));
+    let cached = expected.as_deref().and_then(|k| cache_dir(stage, arch, k));
     let from_cache = match &cached {
         Some(c) if c.join(farm::manifest_path(stage, arch)).is_file() => match copy_tree(c, &dl) {
             Ok(()) => true,
