@@ -1,6 +1,8 @@
 package org.andruna.bgsender;
 
 import android.app.Activity;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -23,7 +25,9 @@ import android.util.Log;
  *   <li>starts and binds the target's exported service, then unbinds and
  *       stops it;</li>
  *   <li>binds the target's service that is not exported, which is
- *       refused with a SecurityException.</li>
+ *       refused with a SecurityException;</li>
+ *   <li>schedules a persisted job of its own due in 20 s ({@link PingJob}),
+ *       which runs after the test has stopped this process.</li>
  * </ul>
  *
  * Each event is logged as a warning ("bg-sender: ..."), which sysd's log
@@ -31,6 +35,7 @@ import android.util.Log;
  */
 public class MainActivity extends Activity {
     static final String TARGET = "org.andruna.bgtarget";
+    static final long JOB_LATENCY_MS = 20_000;
 
     static void report(String what) {
         Log.w("BgSender", "bg-sender: " + what + " at " + SystemClock.elapsedRealtime() + " ms");
@@ -52,6 +57,15 @@ public class MainActivity extends Activity {
             }
         }, null, 0, null, null);
         report("broadcast sent");
+        // A persisted job due in 20 s: the test stops this process first, so
+        // the job scheduler has sysd start it again without a window.
+        JobScheduler js = getSystemService(JobScheduler.class);
+        int r = js.schedule(new JobInfo.Builder(7, new ComponentName(this, PingJob.class))
+                .setMinimumLatency(JOB_LATENCY_MS)
+                .setOverrideDeadline(JOB_LATENCY_MS + 30_000)
+                .setPersisted(true)
+                .build());
+        report("job scheduled " + (r == JobScheduler.RESULT_SUCCESS));
         // Theme.NoDisplay: the activity ends before onResume; the work goes
         // on in the application context.
         finish();
