@@ -459,13 +459,16 @@ mod tests {
         drop(peer);
         let r = c.send_commit(10_078, "a".into(), Box::new(|_, _| panic!("ran")));
         // The first write to a pipe whose peer is gone may still be taken.
-        if r.is_ok() {
-            let r = c.send_commit(10_078, "b".into(), Box::new(|_, _| panic!("ran")));
-            assert_eq!(r.unwrap_err(), SendError::Failed);
-            assert_eq!(c.waiting_commits(), 1);
-        } else {
-            assert_eq!(r.unwrap_err(), SendError::Failed);
-            assert_eq!(c.waiting_commits(), 0);
+        match r {
+            Ok(_) => {
+                let r = c.send_commit(10_078, "b".into(), Box::new(|_, _| panic!("ran")));
+                assert_eq!(r.unwrap_err(), SendError::Failed);
+                assert_eq!(c.waiting_commits(), 1);
+            }
+            Err(e) => {
+                assert_eq!(e, SendError::Failed);
+                assert_eq!(c.waiting_commits(), 0);
+            }
         }
         // Forgets the first one without running it.
         c.waiting().clear();
