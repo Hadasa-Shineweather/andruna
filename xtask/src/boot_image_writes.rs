@@ -538,11 +538,15 @@ fn read_private_pages(_pid: u32, _images: &[Image]) -> Result<Vec<Vec<(u32, Vec<
     Err(Error::msg("boot-image-writes runs on Windows only"))
 }
 
+/// The private pages of one image: (page index, page bytes).
+#[cfg(windows)]
+type PrivatePages = Vec<(u32, Vec<u8>)>;
+
 /// For each image, the pages of its view that are private copies in the
 /// process (`PAGE_READWRITE` where the view is `PAGE_WRITECOPY`), with
 /// their offset in the image and their contents.
 #[cfg(windows)]
-fn read_private_pages(pid: u32, images: &[Image]) -> Result<Vec<Vec<(u32, Vec<u8>)>>> {
+fn read_private_pages(pid: u32, images: &[Image]) -> Result<Vec<PrivatePages>> {
     use std::ffi::c_void;
 
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
