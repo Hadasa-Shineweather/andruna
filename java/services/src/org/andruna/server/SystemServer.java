@@ -42,6 +42,11 @@ public final class SystemServer {
                 android.os.Environment.getDataSystemDirectory(), "component-states.txt")));
         control.addRemovalListener(pkg -> java.util.Map.of("component-states",
                 packages.componentStates().forgetPackage(pkg)));
+        // The installer of record the user set (ADR 0173), kept across runs,
+        // forgotten when the package is uninstalled (not on clear data).
+        control.setInstallerSources(new InstallerSources(new java.io.File(
+                android.os.Environment.getDataSystemDirectory(), "installer-sources.txt")));
+        control.addRemovalListener(control::forgetInstaller);
         ActivityTaskManagerService atm = new ActivityTaskManagerService(control);
         Map<String, Binder> s = new LinkedHashMap<>();
         s.put(PackageManagerService.NAME, new PackageManagerService(packages, control));
