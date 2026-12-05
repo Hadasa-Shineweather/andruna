@@ -3,6 +3,14 @@
 **Status:** accepted, 2026-11-29
 maintainer delegated the decision and reviews it)
 
+Amended by [ADR 0172](0172-app-owned-window.md) (2026-12-04): with the sysd setting
+`window_owner = "app"` the app process creates its task window and
+runs the compositor for it in process; sysd keeps the window's spec,
+settings, placements and the system server's `window` lines and
+brokers them over the window channel. sysd's splash before the
+process exists is replaced by the launcher's starting window. The
+default stays `"sysd"` until the new path passes its tests.
+
 ## Context
 The architecture puts andruna-compositor inside sysd. Until now the
 compositor was a library driven by tests and a test host, while sysd

@@ -52,6 +52,11 @@ they are merged.
   dialog over its window, and apps can keep keys that work only after
   that confirmation. You need a Windows Hello PIN set up in Windows
   ([ADR 0169](../decisions/0169-windows-hello-for-biometrics-and-user-bound-keys.md)).
+- **PDF documents inside apps.** Apps that show PDF documents in their
+  own viewer (invoices, tickets, manuals, statements, through Android's
+  `PdfRenderer`) now show the pages inside the app, as on a phone.
+  Before, such apps could not show the document
+  ([ADR 0168](../decisions/0168-pdf-rendering-with-pdfium.md)).
 - **The camera in more apps.** Apps that use Android's newer camera
   interface (Camera2, and CameraX which builds on it) now see your PC's
   cameras: live preview, analysing frames and taking pictures, after you
@@ -75,6 +80,10 @@ they are merged.
 - **Signing in through the browser does not return to the app yet.** A
   sign-in that opens the browser and should come back to the app stays in
   the browser.
+- **A mouse click on a button in a web page may not register.** In the
+  web pages of some apps, clicking a button with the mouse may do
+  nothing, while touching it on a touch screen works. A fix is in
+  progress.
 - **Windows Hello always offers the PIN.** An app that asks for a
   fingerprint or a face only may get a PIN instead, because Windows'
   dialog cannot leave the PIN out. Apps that insist on a "strong"

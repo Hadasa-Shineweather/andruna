@@ -1,9 +1,9 @@
 # What works and what does not yet
 
-[×¢××¨××ª](../he/status.md) | [User guide](README.md)
+[עברית](../he/status.md) | [User guide](README.md)
 
-State of the coming version 0.1.0-alpha.2, 4 December 2026 (main at
-`41f55fc`); version 0.1.0-alpha.1 lacks what the
+State of the coming version 0.1.0-alpha.2, 5 December 2026 (main at
+`a19ad72`); version 0.1.0-alpha.1 lacks what the
 [release notes](../../release/RELEASE_NOTES-0.1.0-alpha.2.md) list. This
 page is derived from the project's plan documents; each line names its
 source in a hidden comment. When a plan document changes, this page is
@@ -84,6 +84,7 @@ DirGo also in ADR 0140. -->
 | Input | Mouse, touch, keyboard and text typing, including Hebrew with the Windows keyboard layout. |
 | Sound | Apps play sound through Windows: music and media players, game sounds and tones, and audio files (WAV, MP3, AAC, FLAC, Ogg Vorbis and Opus). Each app has its own entry, under its name, in the Windows volume mixer. When an app changes its media volume it changes your PC's volume, as on a phone; media apps pause or lower their sound for each other as on a phone. |
 | Video and media | `MediaPlayer`, `MediaCodec` and `MediaExtractor` decode audio and video with the decoders Windows has (H.264 and the common sound formats; HEVC and others when their Windows extension is installed), from files and from the internet; video plays in the app's window. |
+| PDF documents | Apps that show PDF documents in their own viewer (with Android's `PdfRenderer`: invoices, tickets, manuals, statements) show the pages inside the app, rendered on your PC as on a phone. |
 | Camera | Apps see your PC's cameras (front and back) after you allow the camera, through Android's older camera interface and the newer one (Camera2, CameraX): preview, analysing frames and taking pictures. Andruna asks with the same dialog as for the microphone. Pictures an app saves to the shared Pictures or DCIM folders are kept in that app's shared storage. Windows' camera privacy setting for desktop apps applies. |
 | Shared storage | Each app has shared storage of its own, inside its data. An app that asks for access to all files gets it only after you allow it in Andruna's dialog. |
 | Microphone | Apps can record from your PC's microphone after you allow it: Andruna asks with an Android-style dialog ("While using the app", "Only this time", "Don't allow") the first time an app asks. |
@@ -126,7 +127,8 @@ Wi-Fi: ADR 0124 (SSID and BSSID redacted, no scans). Power: ADR 0123.
 Keys: ADR 0091. Clipboard and file picker: ADR 0073, 0074, 0090. Clear
 data: merges 7a60ac4, 4bfa0b8. Isolation: ADR 0100, 0101, 0134.
 Problem reports: ui/README.md "Diagnostics", merge ca1182a. Idle stop:
-ADR 0132. Video and media: ADR 0150. Camera: ADR 0151; media store:
+ADR 0132. Video and media: ADR 0150. PDF documents: ADR 0168
+(crates/andruna-sysd/tests/pdf_app.rs). Camera: ADR 0151; media store:
 ADR 0128 amendment; Camera2: ADR 0156
 (crates/andruna-sysd/tests/camera2_app.rs). Starting window: ADR 0165.
 App window below the title bar and its color: ADR 0163, 0166. Links: ADR
@@ -194,8 +196,11 @@ ui/README.md "App page". Updates: roadmap phase
 - **Tested machines.** x64 was tested on a development PC and on CI
   machines; ARM64 only on CI machines, not on a physical ARM64 PC. The
   app tests above ran on x64.
-- **No PDF rendering inside apps** (`PdfRenderer`), and no
-  `media_metrics` service.
+- **A mouse click on a button in a web page may not register.** In the
+  web pages of some apps, clicking a button with the mouse may do
+  nothing, while touching it on a touch screen works. A fix is in
+  progress.
+- No `media_metrics` service.
 - This guide has no screenshots yet.
 
 <!-- Start times: app-sweep.md "Wide sweep: 49 apps" (median 1.7 s, 1.0 to
