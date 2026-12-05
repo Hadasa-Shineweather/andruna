@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use andruna_webview::proto::{self, Bounds, Command, Settings};
-use andruna_webview::{Config, Host, configure};
+use andruna_webview::{Config, Host, Parent, configure};
 use serde_json::Value;
 
 const PAGE: &str = r#"<!doctype html><html><head><title>Andruna page</title>
@@ -99,7 +99,7 @@ fn a_view_loads_an_app_document_with_scripts_assets_and_an_interface() {
     std::fs::create_dir_all(&root).unwrap();
     assert!(configure(Config {
         user_data: root.join("app_webview"),
-        adopter: None,
+        parent: Parent::None,
     }));
     let mut d = Driver {
         host: Host::get(),

@@ -207,18 +207,18 @@ fn open_own_window(from_sysd: File, to_sysd: File) -> Result<(), String> {
     std::thread::Builder::new()
         .name("window-channel".into())
         .spawn(move || {
-            let r = crate::window_host::serve(from_sysd, to_sysd, |c| {
-                let _ = tx.send(c);
+            let r = crate::window_host::serve(from_sysd, to_sysd, |c, hwnd| {
+                let _ = tx.send((c, hwnd));
             });
             if let Err(e) = r {
                 eprintln!("andruna-app: window channel: {e}");
             }
         })
         .map_err(|e| format!("cannot start the window channel thread: {e}"))?;
-    let c = rx
+    let (c, hwnd) = rx
         .recv_timeout(WINDOW_WAIT)
         .map_err(|_| "the app's window did not open".to_string())?;
-    crate::attach_guest_window(c)?;
+    crate::attach_guest_window(c, hwnd)?;
     andruna_linker::profile::mark("own window opened");
     Ok(())
 }
@@ -245,7 +245,7 @@ pub fn run_window_only() -> i32 {
         return EXIT_REFUSED;
     };
     let mut kept = None;
-    match crate::window_host::serve(r, w, |c| kept = Some(c)) {
+    match crate::window_host::serve(r, w, |c, _| kept = Some(c)) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("andruna-app: window channel: {e}");
