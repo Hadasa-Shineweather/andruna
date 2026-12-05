@@ -7,7 +7,8 @@
 //! golden_window` rewrites the file after an intended change.
 
 use andruna_ipc::window::{
-    ActivitySpec, AndroidConfig, Capture, ChromeText, Contact, Display, FromApp, ImeEvent, Layout,
+    ActivitySpec, AndroidConfig, CHILD_INPUT_FOCUSABLE, CHILD_INPUT_TOUCH_MODAL,
+    CHILD_INPUT_WATCH_OUTSIDE, Capture, ChromeText, Contact, Display, FromApp, ImeEvent, Layout,
     LocationUse, Orientation, Placement, Point, Rect, Settings, SizePreset, Space, Spec, Splash,
     SplashColors, StartingWindow, Step, ToApp,
 };
@@ -245,6 +246,36 @@ pub fn to_app() -> Vec<(&'static str, ToApp)> {
                 target_sdk: 34,
             }),
         ),
+        ("to_app.input_channel", ToApp::InputChannel { id: 12 }),
+        ("to_app.child_input", ToApp::ChildInput { id: 13 }),
+        (
+            "to_app.bind_child_input",
+            ToApp::BindChildInput {
+                child: 0x1_0000_0002,
+                surface: 0x0000_7F00_0000_1234,
+                rect: Rect::new(-10, 48, 400, 600),
+                flags: CHILD_INPUT_TOUCH_MODAL | CHILD_INPUT_FOCUSABLE,
+            },
+        ),
+        (
+            "to_app.bind_child_input_no_surface",
+            ToApp::BindChildInput {
+                child: 3,
+                surface: 0,
+                rect: Rect::default(),
+                flags: CHILD_INPUT_WATCH_OUTSIDE,
+            },
+        ),
+        (
+            "to_app.remove_child_input",
+            ToApp::RemoveChildInput {
+                child: 0x1_0000_0002,
+            },
+        ),
+        (
+            "to_app.unplace_child_input",
+            ToApp::UnplaceChildInput { child: 3 },
+        ),
     ]
 }
 
@@ -362,6 +393,34 @@ pub fn from_app() -> Vec<(&'static str, FromApp)> {
             FromApp::Captured {
                 id: 11,
                 capture: None,
+            },
+        ),
+        (
+            "from_app.input_channel",
+            FromApp::InputChannel {
+                id: 12,
+                handle: Some(0x2A8),
+            },
+        ),
+        (
+            "from_app.input_channel_none",
+            FromApp::InputChannel {
+                id: 14,
+                handle: None,
+            },
+        ),
+        (
+            "from_app.child_input",
+            FromApp::ChildInput {
+                id: 13,
+                channel: Some((0x1_0000_0002, 0x2B0)),
+            },
+        ),
+        (
+            "from_app.child_input_none",
+            FromApp::ChildInput {
+                id: 15,
+                channel: None,
             },
         ),
     ]
