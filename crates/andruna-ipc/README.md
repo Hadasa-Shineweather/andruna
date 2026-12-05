@@ -299,6 +299,11 @@ does not know a kind refuses the message and ends the channel.
 | Close | 0x020A | sysd to app | - |
 | ImeCommitted | 0x020B | sysd to app | `u32` id |
 | Activity | 0x020C | sysd to app | activity, as in Spec: the window's activity changed |
+| InputChannel | 0x020D | sysd to app | `u32` id: create the task window's main InputChannel |
+| ChildInput | 0x020E | sysd to app | `u32` id: create an InputChannel for a further window (ADR 0108) |
+| BindChildInput | 0x020F | sysd to app | `u64` child, `u64` surface (0: none), rectangle, `u32` flags (0x1 touch-modal, 0x2 focusable, 0x4 watch-outside) |
+| RemoveChildInput | 0x0210 | sysd to app | `u64` child |
+| UnplaceChildInput | 0x0211 | sysd to app | `u64` child |
 | Created | 0x0281 | app to sysd | `u64` HWND |
 | Configuration | 0x0282 | app to sysd | Android configuration, content rectangle, scale, letterboxed, `u32` changes, display |
 | Placement | 0x0283 | app to sysd | `i32` left, top, width and height in DIP |
@@ -313,6 +318,8 @@ does not know a kind refuses the message and ends the channel.
 | Driven | 0x028C | app to sysd | `u32` id, optional error text |
 | Idle | 0x028D | app to sysd | `u32` id, `bool` |
 | Captured | 0x028E | app to sysd | `u32` id, optional (`u64` section handle in the app, `u32` width, height) |
+| InputChannel | 0x028F | app to sysd | `u32` id, optional `u64` handle in the app: its end of a new seqpacket pair, given up; sysd takes it with `DuplicateHandle` and `DUPLICATE_CLOSE_SOURCE` and checks it is a seqpacket |
+| ChildInput | 0x0290 | app to sysd | `u32` id, optional (`u64` child id, not 0, `u64` handle in the app as for InputChannel) |
 
 The app is not trusted: sysd decodes with `FromApp::decode_untrusted`,
 which checks ranges, lengths, enumerations and handle forms, and passes

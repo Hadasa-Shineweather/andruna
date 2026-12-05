@@ -210,6 +210,88 @@ fn handles_are_checked() {
 }
 
 #[test]
+fn input_channel_handles_are_checked() {
+    let main = |handle| FromApp::InputChannel { id: 1, handle };
+    assert_eq!(main(Some(0x2A8)).validate(), Ok(()));
+    assert_eq!(main(None).validate(), Ok(()));
+    refused(&main(Some(0)), "handle");
+    refused(&main(Some(0x2A9)), "handle");
+    refused(&main(Some(u64::MAX)), "handle");
+    refused(&main(Some(1 << 32)), "handle");
+
+    let child = |channel| FromApp::ChildInput { id: 1, channel };
+    assert_eq!(child(Some((1, 0x2B0))).validate(), Ok(()));
+    assert_eq!(child(Some((u64::MAX, 0x2B0))).validate(), Ok(()));
+    assert_eq!(child(None).validate(), Ok(()));
+    refused(&child(Some((0, 0x2B0))), "child");
+    refused(&child(Some((1, 0))), "handle");
+    refused(&child(Some((1, 0x2B2))), "handle");
+    refused(&child(Some((1, u64::MAX))), "handle");
+    refused(&child(Some((1, 1 << 32))), "handle");
+}
+
+#[test]
+fn input_channel_replies_need_a_request() {
+    let mut s = Session::new();
+    assert!(s.accept(&FromApp::Created { hwnd: 0x10 }).is_ok());
+    let main = |id| FromApp::InputChannel {
+        id,
+        handle: Some(0x2A8),
+    };
+    let child = |id| FromApp::ChildInput {
+        id,
+        channel: Some((7, 0x2B0)),
+    };
+
+    // A reply to a request never sent.
+    assert!(s.accept(&main(1)).is_err());
+    assert!(s.accept(&child(1)).is_err());
+
+    // Each reply once, to its own kind of request.
+    assert!(s.sent(&ToApp::InputChannel { id: 1 }));
+    assert!(s.accept(&child(1)).is_err());
+    assert!(s.accept(&main(1)).is_ok());
+    assert!(s.accept(&main(1)).is_err());
+    assert!(s.sent(&ToApp::ChildInput { id: 2 }));
+    assert!(s.accept(&main(2)).is_err());
+    assert!(
+        s.accept(&FromApp::ChildInput {
+            id: 2,
+            channel: None
+        })
+        .is_ok()
+    );
+    assert!(s.accept(&child(2)).is_err());
+
+    // The child messages are not requests and are not limited.
+    for child in 0..2 * MAX_PENDING as u64 {
+        assert!(s.sent(&ToApp::BindChildInput {
+            child,
+            surface: 0,
+            rect: Rect::default(),
+            flags: 0,
+        }));
+        assert!(s.sent(&ToApp::UnplaceChildInput { child }));
+        assert!(s.sent(&ToApp::RemoveChildInput { child }));
+    }
+
+    // sysd stops asking when too many requests of a kind wait.
+    for id in 0..MAX_PENDING as u32 {
+        assert!(s.sent(&ToApp::InputChannel { id }));
+        assert!(s.sent(&ToApp::ChildInput { id }));
+    }
+    assert!(!s.sent(&ToApp::InputChannel { id: 999 }));
+    assert!(!s.sent(&ToApp::ChildInput { id: 999 }));
+    // An answer frees a place.
+    assert!(s.accept(&main(0)).is_ok());
+    assert!(s.sent(&ToApp::InputChannel { id: 999 }));
+    assert!(!s.sent(&ToApp::InputChannel { id: 1000 }));
+    assert!(s.accept(&child(0)).is_ok());
+    assert!(s.sent(&ToApp::ChildInput { id: 999 }));
+    assert!(!s.sent(&ToApp::ChildInput { id: 1000 }));
+}
+
+#[test]
 fn placement_and_frames_are_checked() {
     let p = |left, top, width_dip, height_dip| {
         FromApp::Placement(Placement {
