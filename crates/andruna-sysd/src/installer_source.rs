@@ -144,9 +144,7 @@ pub fn listed(json: &str, package: &str, signers: &[String]) -> bool {
         let pkg = e.get("package").and_then(|p| p.as_str());
         let cert = e.get("cert_sha256").and_then(|c| c.as_str());
         match (pkg, cert) {
-            (Some(p), Some(c)) if p == package => {
-                signers.iter().any(|s| s.eq_ignore_ascii_case(c))
-            }
+            (Some(p), Some(c)) if p == package => signers.iter().any(|s| s.eq_ignore_ascii_case(c)),
             _ => false,
         }
     })
@@ -175,10 +173,7 @@ pub fn handle(ctx: &Context, package: &str, choice: Option<u8>) -> Response {
             );
         }
         if let Err(e) = sources.set(package, choice) {
-            return Response::error(
-                ErrorCode::Internal,
-                format!("cannot keep the setting: {e}"),
-            );
+            return Response::error(ErrorCode::Internal, format!("cannot keep the setting: {e}"));
         }
         crate::info!(
             "installer_source_set",

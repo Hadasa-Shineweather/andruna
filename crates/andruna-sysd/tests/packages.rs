@@ -451,7 +451,10 @@ fn installer_source_is_kept_and_forgotten_on_uninstall() {
         fs::read_to_string(&file).unwrap(),
         format!("andruna-installer-sources 1\n{pkg} on\n")
     );
-    assert_eq!(installer_source(set(&mut c, INSTALLER_OFF)).0, INSTALLER_OFF);
+    assert_eq!(
+        installer_source(set(&mut c, INSTALLER_OFF)).0,
+        INSTALLER_OFF
+    );
     assert_eq!(code(set(&mut c, 9)), ErrorCode::InvalidChoice);
     assert_eq!(
         installer_source(get(&mut c)).0,
