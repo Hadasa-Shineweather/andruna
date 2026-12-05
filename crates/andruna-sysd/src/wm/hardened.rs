@@ -161,7 +161,11 @@ impl WindowManager {
         else {
             return;
         };
-        info!("location_choice_requested", package = package, from = "sysd_indicator");
+        info!(
+            "location_choice_requested",
+            package = package,
+            from = "sysd_indicator"
+        );
         let h = self
             .on_location_choice
             .lock()
