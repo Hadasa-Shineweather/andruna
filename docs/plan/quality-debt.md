@@ -47,13 +47,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   capture host in the app process and answer with a section (task T8).
   (crates/andruna-app/src/window_host.rs, aow/t3-app-host, ADR 0172)
 - **App-owned windows: messages sysd does not handle yet** - with
-  `window_owner=app`, sysd's broker passes IME events and commits,
-  keyboard layout changes and the driver's replies (`Driven`, `Idle`,
-  `Captured`) on as `Effect::Other` and only logs them; the driver,
-  screenshots, InputChannels and child surfaces answer `Unsupported` for
-  such a window. Proper: T6 (IME through andruna_inputd with the focus and
-  uid checks, HKL checked against Windows' list), T8 (driver and
-  screenshots over the channel), T5 (InputChannels created in the app).
+  `window_owner=app`, sysd's broker passes the driver's replies
+  (`Driven`, `Idle`, `Captured`) on as `Effect::Other` and only logs
+  them; the driver, screenshots, InputChannels and child surfaces answer
+  `Unsupported` for such a window. IME events and commits and keyboard
+  layout changes go to sysd's IME broker (`crates/andruna-sysd/src/ime`,
+  T6). Proper: T8 (driver and screenshots over the channel), T5
+  (InputChannels created in the app).
   (crates/andruna-sysd/src/wm/broker.rs, wm/mod.rs, aow/t4-sysd-broker,
   ADR 0172)
 - **App-owned windows: one window per app** - the broker keeps one
@@ -75,6 +75,24 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   is open, as sysd's compositor thread does for its own windows. Proper:
   a directory change notification on `system\` shared by both.
   (crates/andruna-sysd/src/wm/mod.rs, aow/t4-sysd-broker)
+
+- **App-owned window: the editor's uid is the last caller of startInput** -
+  sysd and andruna_inputd give IME text of an app-owned window only to
+  the input connection whose `startInputOrWindowGainedFocus` came from
+  the window's uid. andruna_inputd does not check that the caller's
+  window token is the focused window of the guest's window manager, so
+  a background process of the same uid could take the connection.
+  Proper: andruna_inputd accepts a connection only for the window the
+  window manager reports focused (the guest's focus lines). (aosp/guest/
+  input/inputd/inputd.cpp, crates/andruna-sysd/src/ime, aow/t6-ime, ADR
+  0172)
+- **App-owned window: one key character map for all apps** - sysd keeps
+  a single overlay in andruna_inputd and rewrites it for the layout of
+  the window that has the focus (on `KeyboardLayout`, on focus and on its
+  first IME text), as for its own task windows. A background app's key
+  events read with the focused window's map. Proper: a map per display
+  or per window in andruna_inputd. (crates/andruna-sysd/src/ime/broker.rs,
+  aow/t6-ime, ADR 0172)
 
 - **Windows Hello: which factor verified the user** - a prompt for a
   biometric only shows Windows Hello's dialog, which always offers the
