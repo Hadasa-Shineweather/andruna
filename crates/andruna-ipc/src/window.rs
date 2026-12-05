@@ -49,8 +49,13 @@
 //! 5. Requests with an id that the app answers with the same id:
 //!    [`ToApp::Drive`] with [`FromApp::Driven`], [`ToApp::InputIdle`] with
 //!    [`FromApp::Idle`], [`ToApp::CaptureMinimized`] with
-//!    [`FromApp::Captured`].
-//! 6. sysd: [`ToApp::Close`]; app: [`FromApp::Destroyed`] when the window
+//!    [`FromApp::Captured`], [`ToApp::InputChannel`] with
+//!    [`FromApp::InputChannel`], [`ToApp::ChildInput`] with
+//!    [`FromApp::ChildInput`].
+//! 6. Any time after a child's channel exists: sysd sends
+//!    [`ToApp::BindChildInput`], [`ToApp::UnplaceChildInput`] and
+//!    [`ToApp::RemoveChildInput`] for it.
+//! 7. sysd: [`ToApp::Close`]; app: [`FromApp::Destroyed`] when the window
 //!    is gone. The window also ends with the process.
 
 use std::fmt;
@@ -80,6 +85,14 @@ pub const MAX_DPI: u32 = 4 * 480;
 /// Longest location hold in [`LocationUse::Position`], in milliseconds.
 pub const MAX_HOLD_MS: u32 = 24 * 60 * 60 * 1000;
 
+/// [`ToApp::BindChildInput`] `flags`: the window is touch-modal.
+pub const CHILD_INPUT_TOUCH_MODAL: u32 = 0x1;
+/// [`ToApp::BindChildInput`] `flags`: the window can take focus.
+pub const CHILD_INPUT_FOCUSABLE: u32 = 0x2;
+/// [`ToApp::BindChildInput`] `flags`: the window watches touches outside
+/// it.
+pub const CHILD_INPUT_WATCH_OUTSIDE: u32 = 0x4;
+
 mod kind {
     pub const SPEC: u16 = 0x0201;
     pub const SET_TITLE: u16 = 0x0202;
@@ -93,6 +106,11 @@ mod kind {
     pub const CLOSE: u16 = 0x020A;
     pub const IME_COMMITTED: u16 = 0x020B;
     pub const ACTIVITY: u16 = 0x020C;
+    pub const INPUT_CHANNEL: u16 = 0x020D;
+    pub const CHILD_INPUT: u16 = 0x020E;
+    pub const BIND_CHILD_INPUT: u16 = 0x020F;
+    pub const REMOVE_CHILD_INPUT: u16 = 0x0210;
+    pub const UNPLACE_CHILD_INPUT: u16 = 0x0211;
 
     pub const CREATED: u16 = 0x0281;
     pub const CONFIGURATION: u16 = 0x0282;
@@ -108,6 +126,8 @@ mod kind {
     pub const DRIVEN: u16 = 0x028C;
     pub const IDLE: u16 = 0x028D;
     pub const CAPTURED: u16 = 0x028E;
+    pub const INPUT_CHANNEL_CREATED: u16 = 0x028F;
+    pub const CHILD_INPUT_CREATED: u16 = 0x0290;
 }
 
 // ---------------------------------------------------------------------------
@@ -426,6 +446,36 @@ pub enum ToApp {
     /// of the task): what it declares replaces [`Spec::activity`], and the
     /// window lays out again.
     Activity(ActivitySpec),
+    /// Create the task window's main InputChannel; answered by
+    /// [`FromApp::InputChannel`].
+    InputChannel {
+        id: u32,
+    },
+    /// Create an InputChannel for a further window of the app (ADR 0108);
+    /// answered by [`FromApp::ChildInput`].
+    ChildInput {
+        id: u32,
+    },
+    /// Place a further window's input: `child` is the id the app gave in
+    /// [`FromApp::ChildInput`], `surface` the surface it takes input for
+    /// (0 for none), `rect` its frame in the app's window pixels, `flags`
+    /// [`CHILD_INPUT_TOUCH_MODAL`], [`CHILD_INPUT_FOCUSABLE`] and
+    /// [`CHILD_INPUT_WATCH_OUTSIDE`].
+    BindChildInput {
+        child: u64,
+        surface: u64,
+        rect: Rect,
+        flags: u32,
+    },
+    /// Remove a further window's InputChannel.
+    RemoveChildInput {
+        child: u64,
+    },
+    /// Take a further window's input out of the window without removing
+    /// its InputChannel.
+    UnplaceChildInput {
+        child: u64,
+    },
 }
 
 /// The app to sysd. Untrusted: see [`FromApp::decode_untrusted`].
@@ -481,6 +531,29 @@ pub enum FromApp {
     Captured {
         id: u32,
         capture: Option<Capture>,
+    },
+    /// The answer to [`ToApp::InputChannel`]; `None` when the app could
+    /// not create the channel.
+    ///
+    /// `handle` is a handle value in the app's process. It names the
+    /// app's end of a new seqpacket pair, which the app gives up: sysd
+    /// takes it with `DuplicateHandle` and `DUPLICATE_CLOSE_SOURCE`, and
+    /// checks that it is a seqpacket before using it.
+    InputChannel {
+        id: u32,
+        handle: Option<u64>,
+    },
+    /// The answer to [`ToApp::ChildInput`]: the child's id (not 0) and
+    /// its handle, or `None` when the app could not create the channel.
+    ///
+    /// The handle is a handle value in the app's process. It names the
+    /// app's end of a new seqpacket pair, which the app gives up: sysd
+    /// takes it with `DuplicateHandle` and `DUPLICATE_CLOSE_SOURCE`, and
+    /// checks that it is a seqpacket before using it.
+    ChildInput {
+        id: u32,
+        /// `(child id, handle)`.
+        channel: Option<(u64, u64)>,
     },
 }
 
@@ -918,6 +991,39 @@ impl ToApp {
                 write_activity(&mut w, a);
                 w.0
             }
+            Self::InputChannel { id } => {
+                let mut w = W::new(kind::INPUT_CHANNEL);
+                w.u32(*id);
+                w.0
+            }
+            Self::ChildInput { id } => {
+                let mut w = W::new(kind::CHILD_INPUT);
+                w.u32(*id);
+                w.0
+            }
+            Self::BindChildInput {
+                child,
+                surface,
+                rect,
+                flags,
+            } => {
+                let mut w = W::new(kind::BIND_CHILD_INPUT);
+                w.u64(*child);
+                w.u64(*surface);
+                w.rect(*rect);
+                w.u32(*flags);
+                w.0
+            }
+            Self::RemoveChildInput { child } => {
+                let mut w = W::new(kind::REMOVE_CHILD_INPUT);
+                w.u64(*child);
+                w.0
+            }
+            Self::UnplaceChildInput { child } => {
+                let mut w = W::new(kind::UNPLACE_CHILD_INPUT);
+                w.u64(*child);
+                w.0
+            }
         }
     }
 
@@ -1006,6 +1112,16 @@ impl ToApp {
             kind::CLOSE => Self::Close,
             kind::IME_COMMITTED => Self::ImeCommitted { id: r.u32()? },
             kind::ACTIVITY => Self::Activity(read_activity(&mut r)?),
+            kind::INPUT_CHANNEL => Self::InputChannel { id: r.u32()? },
+            kind::CHILD_INPUT => Self::ChildInput { id: r.u32()? },
+            kind::BIND_CHILD_INPUT => Self::BindChildInput {
+                child: r.u64()?,
+                surface: r.u64()?,
+                rect: r.rect()?,
+                flags: r.u32()?,
+            },
+            kind::REMOVE_CHILD_INPUT => Self::RemoveChildInput { child: r.u64()? },
+            kind::UNPLACE_CHILD_INPUT => Self::UnplaceChildInput { child: r.u64()? },
             k => return Err(DecodeError::UnknownKind(k)),
         };
         r.end()?;
@@ -1140,6 +1256,21 @@ impl FromApp {
                 });
                 w.0
             }
+            Self::InputChannel { id, handle } => {
+                let mut w = W::new(kind::INPUT_CHANNEL_CREATED);
+                w.u32(*id);
+                w.opt(*handle, W::u64);
+                w.0
+            }
+            Self::ChildInput { id, channel } => {
+                let mut w = W::new(kind::CHILD_INPUT_CREATED);
+                w.u32(*id);
+                w.opt(*channel, |w, (child, handle)| {
+                    w.u64(child);
+                    w.u64(handle);
+                });
+                w.0
+            }
         }
     }
 
@@ -1238,6 +1369,14 @@ impl FromApp {
                         height: r.u32()?,
                     })
                 })?,
+            },
+            kind::INPUT_CHANNEL_CREATED => Self::InputChannel {
+                id: r.u32()?,
+                handle: r.opt(R::u64)?,
+            },
+            kind::CHILD_INPUT_CREATED => Self::ChildInput {
+                id: r.u32()?,
+                channel: r.opt(|r| Ok((r.u64()?, r.u64()?)))?,
             },
             k => return Err(DecodeError::UnknownKind(k)),
         };
@@ -1339,6 +1478,19 @@ impl FromApp {
                     }
                     Ok(())
                 }
+            },
+            Self::InputChannel { id: _, handle } => match handle {
+                Some(h) => check_kernel_handle("handle", *h),
+                None => Ok(()),
+            },
+            Self::ChildInput { id: _, channel } => match channel {
+                Some((child, handle)) => {
+                    if *child == 0 {
+                        return Err(Invalid::Field("child"));
+                    }
+                    check_kernel_handle("handle", *handle)
+                }
+                None => Ok(()),
             },
         }
     }
@@ -1501,6 +1653,8 @@ pub struct Session {
     drives: Vec<u32>,
     idles: Vec<u32>,
     captures: Vec<u32>,
+    inputs: Vec<u32>,
+    child_inputs: Vec<u32>,
     commits: u32,
 }
 
@@ -1527,6 +1681,8 @@ impl Session {
             ToApp::Drive { id, .. } => (&mut self.drives, *id),
             ToApp::InputIdle { id } => (&mut self.idles, *id),
             ToApp::CaptureMinimized { id } => (&mut self.captures, *id),
+            ToApp::InputChannel { id } => (&mut self.inputs, *id),
+            ToApp::ChildInput { id } => (&mut self.child_inputs, *id),
             ToApp::ImeCommitted { .. } => {
                 self.commits = self.commits.saturating_sub(1);
                 return true;
@@ -1559,6 +1715,8 @@ impl Session {
             FromApp::Driven { id, .. } => take(&mut self.drives, *id, "Driven")?,
             FromApp::Idle { id, .. } => take(&mut self.idles, *id, "Idle")?,
             FromApp::Captured { id, .. } => take(&mut self.captures, *id, "Captured")?,
+            FromApp::InputChannel { id, .. } => take(&mut self.inputs, *id, "InputChannel")?,
+            FromApp::ChildInput { id, .. } => take(&mut self.child_inputs, *id, "ChildInput")?,
             FromApp::ImeCommit { .. } => {
                 if self.commits >= MAX_PENDING_COMMITS {
                     return Err(Invalid::OutOfOrder("too many IME commits waiting"));

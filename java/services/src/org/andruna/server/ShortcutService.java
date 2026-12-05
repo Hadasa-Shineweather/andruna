@@ -11,6 +11,7 @@ import android.os.Binder;
 import android.os.Parcel;
 import android.os.RemoteException;
 import android.os.SystemClock;
+import android.util.Slog;
 
 import org.andruna.server.gen.UnsupportedIShortcutService;
 
@@ -20,9 +21,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * {@code shortcut}: an app's dynamic shortcuts, kept for the app while the
- * system server runs (set, add, update, remove, disable, enable, and read
- * back with getShortcuts). Nothing shows them yet: Andruna has no launcher
+ * {@code shortcut}: an app's dynamic shortcuts (set, add, update, remove,
+ * disable, enable, and read back with getShortcuts), kept across system
+ * server starts in its data ({@link ShortcutStore}, without bitmap icons),
+ * forgotten when the package is reset or removed. Nothing shows them yet:
+ * Andruna has no launcher
  * that lists shortcuts, and pinning is not supported
  * ({@code isRequestPinItemSupported} is false, as on a device whose
  * launcher cannot pin; {@code requestPinShortcut} returns false). Manifest
@@ -40,6 +43,7 @@ import java.util.Map;
  */
 public final class ShortcutService extends UnsupportedIShortcutService {
     public static final String NAME = "shortcut";
+    private static final String TAG = "AndrunaShortcuts";
     /** Android's defaults (config_shortcut... and ShortcutService). */
     private static final int MAX_SHORTCUTS = 15;
     private static final int MAX_UPDATES_PER_INTERVAL = 10;
@@ -48,16 +52,82 @@ public final class ShortcutService extends UnsupportedIShortcutService {
 
     private final Packages mPackages;
     private final Coverage mCoverage;
+    private final ShortcutStore mStore;
     /** Dynamic shortcuts by package, then by id, in the order they were set. */
     private final Map<String, Map<String, ShortcutInfo>> mShortcuts = new LinkedHashMap<>();
 
-    public ShortcutService(Packages packages) {
+    public ShortcutService(Packages packages, ShortcutStore store) {
         mPackages = packages;
+        mStore = store;
         mCoverage = new Coverage(NAME, getClass(), IShortcutService.Stub.class);
+        restore();
     }
 
     public Coverage coverage() {
         return mCoverage;
+    }
+
+    /** Loads the kept shortcuts of packages still installed with the same uid. */
+    private void restore() {
+        int n = 0;
+        for (Map.Entry<String, ShortcutStore.Entry> e : mStore.load().entrySet()) {
+            String pkg = e.getKey();
+            if (mPackages.uid(pkg) != e.getValue().uid) {
+                continue;
+            }
+            Map<String, ShortcutInfo> m = of(pkg);
+            for (byte[] bytes : e.getValue().shortcuts) {
+                Parcel p = Parcel.obtain();
+                try {
+                    p.unmarshall(bytes, 0, bytes.length);
+                    p.setDataPosition(0);
+                    ShortcutInfo s = ShortcutInfo.CREATOR.createFromParcel(p);
+                    m.put(s.getId(), s);
+                    n++;
+                } catch (RuntimeException ex) {
+                    Slog.w(TAG, "a kept shortcut of " + pkg + " is unreadable", ex);
+                } finally {
+                    p.recycle();
+                }
+            }
+        }
+        if (n > 0) {
+            Slog.i(TAG, n + " kept shortcut(s) restored");
+        }
+    }
+
+    /**
+     * Writes every package's shortcuts to the store. Their icons are not
+     * kept (a bitmap icon cannot be written as a parcel's bytes); resource
+     * icons are. Locked.
+     */
+    private void persistLocked() {
+        Map<String, ShortcutStore.Entry> out = new LinkedHashMap<>();
+        for (Map.Entry<String, Map<String, ShortcutInfo>> e : mShortcuts.entrySet()) {
+            List<byte[]> list = new ArrayList<>();
+            for (ShortcutInfo s : e.getValue().values()) {
+                ShortcutInfo copy = s.clone(0);
+                copy.clearIcon();
+                Parcel p = Parcel.obtain();
+                try {
+                    copy.writeToParcel(p, 0);
+                    list.add(p.marshall());
+                } catch (RuntimeException ex) {
+                    // A parcel with binders or file descriptors in its
+                    // intent's extras cannot be kept.
+                    Slog.w(TAG, "shortcut " + s.getId() + " of " + e.getKey()
+                            + " is not kept: " + ex);
+                } finally {
+                    p.recycle();
+                }
+            }
+            out.put(e.getKey(), new ShortcutStore.Entry(mPackages.uid(e.getKey()), list));
+        }
+        try {
+            mStore.save(out);
+        } catch (java.io.IOException ex) {
+            Slog.w(TAG, "cannot write the kept shortcuts", ex);
+        }
     }
 
     /** {@code package-reset}: the package's dynamic shortcuts go. */
@@ -65,6 +135,9 @@ public final class ShortcutService extends UnsupportedIShortcutService {
         Map<String, ShortcutInfo> gone;
         synchronized (this) {
             gone = mShortcuts.remove(packageName);
+            if (gone != null) {
+                persistLocked();
+            }
         }
         return Map.of("shortcuts", gone != null ? gone.size() : 0);
     }
@@ -115,6 +188,7 @@ public final class ShortcutService extends UnsupportedIShortcutService {
             s.addFlags(ShortcutInfo.FLAG_DYNAMIC);
             m.put(s.getId(), s);
         }
+        persistLocked();
         return true;
     }
 
@@ -151,6 +225,7 @@ public final class ShortcutService extends UnsupportedIShortcutService {
         }
         shortcut.addFlags(ShortcutInfo.FLAG_DYNAMIC);
         m.put(shortcut.getId(), shortcut);
+        persistLocked();
     }
 
     @Override
@@ -164,6 +239,7 @@ public final class ShortcutService extends UnsupportedIShortcutService {
                 old.copyNonNullFieldsFrom(s);
             }
         }
+        persistLocked();
         return true;
     }
 
@@ -175,12 +251,14 @@ public final class ShortcutService extends UnsupportedIShortcutService {
         for (String id : shortcutIds) {
             m.remove(id);
         }
+        persistLocked();
     }
 
     @Override
     public synchronized void removeAllDynamicShortcuts(String packageName, int userId) {
         check(packageName);
         of(packageName).clear();
+        persistLocked();
     }
 
     @Override
@@ -198,6 +276,7 @@ public final class ShortcutService extends UnsupportedIShortcutService {
             // A disabled shortcut is removed from the dynamic ones.
             m.remove(id);
         }
+        persistLocked();
     }
 
     @Override
