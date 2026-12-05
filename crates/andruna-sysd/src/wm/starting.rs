@@ -148,10 +148,7 @@ impl WindowManager {
     /// window, unless the spec asks for a window that does not activate.
     /// Returns whether it was let.
     pub(super) fn allow_activation(&self, task: WindowId, pid: u32) -> bool {
-        let activates = self
-            .slots()
-            .get(&task)
-            .is_some_and(|s| !s.spec.no_activate);
+        let activates = self.slots().get(&task).is_some_and(|s| !s.spec.no_activate);
         if activates {
             crate::sys::allow_foreground(pid);
         }
@@ -253,10 +250,8 @@ mod tests {
         if WindowOwner::from_env().is_some_and(|o| o != WindowOwner::App) {
             return None;
         }
-        let dir = std::env::temp_dir().join(format!(
-            "andruna-wm-starting-{name}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("andruna-wm-starting-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("window-settings.txt"), "window_owner=app\n").unwrap();
@@ -319,7 +314,10 @@ mod tests {
         assert!(wm.brokered(w));
         let splash = wm.splash_of(w).expect("no splash for a launch without one");
         let c = wm.running().expect("the splash needs sysd's compositor");
-        let splash_hwnd = c.native_window(splash).unwrap().expect("the splash has no window");
+        let splash_hwnd = c
+            .native_window(splash)
+            .unwrap()
+            .expect("the splash has no window");
         // The splash carries the package's AppUserModelID, as the app's
         // window does: one taskbar button for both.
         assert_eq!(
