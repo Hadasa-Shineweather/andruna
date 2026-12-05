@@ -236,16 +236,48 @@ fn connect_window(window: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// Vsyncs `--check-display-events` asks for, and how long it waits for
+/// each.
+const CHECK_FRAMES: u32 = 30;
+const CHECK_WAIT: Duration = Duration::from_secs(2);
+
 /// `andruna-app --window-host`: only the window this process owns, from
 /// the window channel sysd passed, without a guest (tests and the
 /// development tools). Returns when sysd closes the channel.
-pub fn run_window_only() -> i32 {
+///
+/// The window channel becomes the process's, as for a guest. With
+/// `check_display_events` (`--check-display-events`) a thread opens a
+/// display event connection on it as the guest's Choreographer does
+/// ([`crate::display::check`]) and writes what it saw to standard error:
+/// `display events: <n> vsyncs, period <ns> ns` or
+/// `display events failed: <why>`.
+pub fn run_window_only(check_display_events: bool) -> i32 {
     let Some((r, w)) = window_channels() else {
         eprintln!("andruna-app: {WINDOW_CHANNEL_ENV} names no window channel");
         return EXIT_REFUSED;
     };
-    let mut kept = None;
-    match crate::window_host::serve(r, w, |c| kept = Some(c)) {
+    let opened = |c| {
+        if let Err(e) = crate::attach_guest_window(c) {
+            eprintln!("andruna-app: {e}");
+            return;
+        }
+        if !check_display_events {
+            return;
+        }
+        let spawned = std::thread::Builder::new()
+            .name("display-events-check".into())
+            .spawn(|| match crate::display::check(CHECK_FRAMES, CHECK_WAIT) {
+                Ok(c) => eprintln!(
+                    "andruna-app: display events: {} vsyncs, period {} ns",
+                    c.vsyncs, c.period_ns
+                ),
+                Err(e) => eprintln!("andruna-app: display events failed: {e}"),
+            });
+        if let Err(e) = spawned {
+            eprintln!("andruna-app: display events failed: no thread: {e}");
+        }
+    };
+    match crate::window_host::serve(r, w, opened) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("andruna-app: window channel: {e}");

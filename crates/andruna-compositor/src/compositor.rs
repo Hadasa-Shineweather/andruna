@@ -2512,7 +2512,10 @@ fn drain_channel(s: &mut State, w: &mut Win) {
                 }
             }
             SurfaceMessage::OpenDisplayEvents { request } => {
-                let handle = open_display_events(s, w).unwrap_or(0);
+                let handle = open_display_events(s, w).unwrap_or_else(|e| {
+                    eprintln!("andruna-compositor: no display event connection: {e}");
+                    0
+                });
                 if let Some(p) = w.publisher.as_ref()
                     && p.send_surface(SurfaceMessage::DisplayEvents { request, handle })
                         .is_err()
