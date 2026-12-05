@@ -394,11 +394,19 @@ fn with_inputd(r: &[String]) {
         ) && locale.ends_with(" broadcast=true"),
         "{locale:?}"
     );
+    // The sensor service lists the sensors Windows reports on this PC
+    // (ADR 0167), through sysd's broker channel.
+    let present: Vec<i32> = andruna_sensors::host::present()
+        .iter()
+        .map(|p| p.info.kind)
+        .collect();
+    let accel = present.contains(&andruna_sensors::event::TYPE_ACCELEROMETER);
+    let want = format!("sensor sensors={} accelerometer={accel}", present.len());
+    assert!(r.contains(&want), "{want:?} missing in {r:?}");
     for want in [
         "accessibility enabled=false touch=false services=0 listener=true",
         "layout_inflater ok=true",
         "print jobs=0",
-        "sensor sensors=0 accelerometer=false",
         "vibrator has=false",
         "vibrator_manager ids=0 default=false",
         // PHONE_TYPE_NONE, SIM_STATE_ABSENT.
