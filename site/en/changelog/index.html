@@ -44,6 +44,54 @@
     <h1>Changelog</h1>
     <p class="lead prose">What changed in each version of Andruna, newest first. The current version is on the <a href="../download/">download page</a>.</p>
 <!-- changelog:start -->
+<article class="release" id="v0-1-0-alpha-2" aria-labelledby="v0-1-0-alpha-2-title">
+  <div class="release-meta">
+    <p class="tag"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 2.5v5l7 7 6-6-7-7h-5z"/><circle cx="5" cy="5.5" r="1"/></svg><a class="ltr" href="https://github.com/abaye123/andruna/releases/tag/v0.1.0-alpha.2">v0.1.0-alpha.2</a></p>
+    <p><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg>Not released yet</p>
+  </div>
+  <div class="box">
+  <div class="box-header release-title">
+    <h2 id="v0-1-0-alpha-2-title"><a href="#v0-1-0-alpha-2">Andruna <span class="ltr">0.1.0-alpha.2</span></a></h2>
+    <span class="label label-attention">Pre-release</span>
+  </div>
+  <div class="box-body release-body">
+<p>Not released yet. This draft collects the changes of the next version as they are merged.</p>
+<h3>What's new</h3>
+<ul>
+  <li><strong>Send a report without a GitHub account.</strong> <strong>Send report</strong> (Diagnostics, and the crash dialog) shows exactly what will be sent, with personal data and network addresses replaced and the log optional, and after you choose <strong>Send</strong> files it as a public issue on GitHub. The manual way (save the report and open GitHub) stays. The button appears only when the report service is configured (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0161-reports-sent-from-the-app.md">ADR 0161</a>).</li>
+</ul>
+<ul>
+  <li><strong>A window appears as soon as you click.</strong> Opening an app from the Start menu now shows a window at once, in the app's own colors and with its icon, while Andruna and the app start behind it; the app's first screen then takes its place without a jump. Before, nothing showed for about three seconds when Andruna was not running yet, and people clicked twice. Closing that window cancels the start (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0165-starting-window.md">ADR 0165</a>).</li>
+  <li><strong>The title bar takes the app's color.</strong> The title bar above an app now has the color the app gives its status bar, or its main theme color, with black or white text and buttons chosen for contrast. Apps without such a color keep the Windows look. To get the Windows look for every app, turn off <strong>Title bar in the app's color</strong> in Settings (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0166-title-bar-in-the-app-color.md">ADR 0166</a>).</li>
+  <li><strong>Apps are no longer cut off under the title bar.</strong> An app's window now starts below the title bar, as a Windows program's does. Apps that draw edge to edge used to put their top bar under the title bar, where part of it was hidden (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0163-app-window-below-the-title-bar.md">ADR 0163</a>).</li>
+  <li><strong>Minimize, maximize and close work in a maximized window.</strong> In a maximized app window these three buttons did not react to the mouse; they do now, and the maximize button offers Snap Layouts there too.</li>
+  <li><strong>Apps open in your language.</strong> Android's languages now follow the preferred languages you set in Windows, in the same order, so an app that has Hebrew opens in Hebrew, right to left, on a PC whose first language is Hebrew. An app with a language choice of its own keeps what you chose in it. The Andruna app follows the same Windows setting (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0139-system-services-apps-ask-for-by-name.md">ADR 0139</a>).</li>
+  <li><strong>Links open in your browser.</strong> A web link, an e-mail address, a phone number or a store link that no Android app handles now opens in the Windows program registered for it (your default browser, your mail program). Before, apps said that no browser is installed, or crashed. Only an app you are using can open a link, and Andruna refuses link types that could run a script or open a file on your PC (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0160-uri-handoff-between-android-and-windows.md">ADR 0160</a>).</li>
+  <li><strong>Windows Hello.</strong> An app that asks you to confirm it is you (a fingerprint, a face or the screen lock) now shows Windows Hello's own dialog over its window, and apps can keep keys that work only after that confirmation. You need a Windows Hello PIN set up in Windows (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0169-windows-hello-for-biometrics-and-user-bound-keys.md">ADR 0169</a>).</li>
+  <li><strong>PDF documents inside apps.</strong> Apps that show PDF documents in their own viewer (invoices, tickets, manuals, statements, through Android's <code>PdfRenderer</code>) now show the pages inside the app, as on a phone. Before, such apps could not show the document (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0168-pdf-rendering-with-pdfium.md">ADR 0168</a>).</li>
+  <li><strong>The camera in more apps.</strong> Apps that use Android's newer camera interface (Camera2, and CameraX which builds on it) now see your PC's cameras: live preview, analysing frames and taking pictures, after you allow the camera as before (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0156-camera2-on-the-pcs-cameras.md">ADR 0156</a>).</li>
+  <li><strong>Installing an app shows what it is doing.</strong> The install dialog names each step and how far it is, and <strong>Cancel</strong> stops the install and removes what it wrote.</li>
+</ul>
+<h3>Fixed</h3>
+<ul>
+  <li>A web page inside an app could stay blank because a helper process of Microsoft Edge WebView2 stalled when it started.</li>
+  <li>Removing Andruna now also removes the Windows sandbox profiles of its apps; profiles left behind by an earlier failed install or removal are cleaned up the next time Andruna starts (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0162-appcontainer-profile-ledger.md">ADR 0162</a>).</li>
+</ul>
+<h3>Good to know</h3>
+<ul>
+  <li><strong>Signing in through the browser does not return to the app yet.</strong> A sign-in that opens the browser and should come back to the app stays in the browser.</li>
+  <li><strong>A mouse click on a button in a web page may not register.</strong> In the web pages of some apps, clicking a button with the mouse may do nothing, while touching it on a touch screen works. A fix is in progress.</li>
+  <li><strong>Windows Hello always offers the PIN.</strong> An app that asks for a fingerprint or a face only may get a PIN instead, because Windows' dialog cannot leave the PIN out. Apps that insist on a "strong" biometric are told this PC has none.</li>
+  <li><strong>Camera limits.</strong> No video recording, autofocus control, flash or zoom; pictures carry no orientation information.</li>
+  <li><strong>Starting window.</strong> An animated start icon shows its first frame only, and the taskbar button may blink once when the app's first screen takes over.</li>
+</ul>
+<h3>Privacy</h3>
+<ul>
+  <li><strong>Privacy.</strong> No telemetry. Andruna makes no network connections of its own, except two you start yourself: the map you may open to choose a location by hand (its pictures come from OpenStreetMap), and a problem report you review and choose to send, which becomes a public GitHub issue. Nothing is sent automatically, not even after a crash.</li>
+</ul>
+  </div>
+  </div>
+</article>
 <article class="release" id="v0-1-0-alpha-1" aria-labelledby="v0-1-0-alpha-1-title">
   <div class="release-meta">
     <p class="tag"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 2.5v5l7 7 6-6-7-7h-5z"/><circle cx="5" cy="5.5" r="1"/></svg><a class="ltr" href="https://github.com/abaye123/andruna/releases/tag/v0.1.0-alpha.1">v0.1.0-alpha.1</a></p>

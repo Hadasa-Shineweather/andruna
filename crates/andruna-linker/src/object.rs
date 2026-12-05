@@ -246,8 +246,9 @@ pub struct Object {
     pub initialized: bool,
     /// `dlopen` root this object was loaded under (its local group).
     pub group_root: ObjectId,
-    /// Function symbols of `.symtab`, sorted, for crash reports.
-    pub local_symbols: Vec<(u64, u64, String)>,
+    /// Function symbols of `.symtab`, sorted, for crash reports; moved to
+    /// the crash handler's ranges when the object is linked.
+    pub local_symbols: crate::debug::Symbols,
 }
 
 impl Object {
