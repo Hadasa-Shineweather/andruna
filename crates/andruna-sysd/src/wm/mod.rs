@@ -49,11 +49,23 @@
 //! the same calls: the supervisor tells it each task window's main surface
 //! and frame ([`WindowNotice`], from [`WindowManager::set_listener`]), and
 //! the window's `InputChannel` comes from [`WindowManager::input_channel`].
+//!
+//! With the window setting `window_owner=app` (ADR 0172) the app process
+//! creates its own window and this manager is its broker ([`broker`]):
+//! [`WindowManager::open_task`] opens no window but keeps the task, its
+//! window spec ([`andruna_ipc::window::Spec`]) and the window channel; the
+//! channel wiring connects an [`broker::AppLink`]
+//! ([`WindowManager::connect`]) and passes the app's messages to
+//! [`WindowManager::app_message`], which checks them and
+//! turns them into the same notices, `window` lines, saved placements and
+//! handler calls as sysd's own windows give. Both kinds of window can be
+//! open at once; the setting applies to the next window opened.
 
 use std::collections::HashMap;
 use std::io;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -73,9 +85,12 @@ use andruna_compositor::toast::{Anchor, Toast};
 
 use crate::{info, warn};
 
+pub mod broker;
 pub mod settings;
 
-pub use settings::{WindowOpening, WindowSettings, WindowSizeChoices};
+use andruna_ipc::window::{self as proto, FromApp, ToApp};
+use broker::{APP_MAIN_SURFACE, AppLink, Broker, Effect, Win32, to_proto};
+pub use settings::{WindowOpening, WindowOwner, WindowSettings, WindowSizeChoices};
 
 /// What a task window shows.
 #[derive(Clone, Debug, Default)]
@@ -105,28 +120,79 @@ pub struct TaskSpec {
 /// A task window opened for an app process that is about to start.
 pub struct OpenedTask {
     pub window: WindowId,
-    app_end: InputChannel,
+    /// sysd's own window: the app's end of its window channel.
+    app_end: Option<InputChannel>,
+    /// A window the app owns (ADR 0172): the app's ends of the two pipes
+    /// of its window channel, the one it reads first.
+    app_pipes: Option<(io::PipeReader, io::PipeWriter)>,
+    wm: Weak<WindowManager>,
 }
 
+/// The environment entry naming the position of the app's read end of an
+/// app-owned window's channel among the values of
+/// [`crate::apps::CHANNEL_ENV`]; its write end follows (ADR 0172).
+pub const WINDOW_CHANNEL_ENV: &str = "ANDRUNA_WINDOW_CHANNEL";
+
 impl OpenedTask {
-    /// The app's end of the window channel: its handles go into the
-    /// launch handle list ([`InputChannel::handles`]); dropped once the
-    /// process has its copies.
-    pub fn app_channel(&self) -> &InputChannel {
-        &self.app_end
+    /// The app's end of sysd's window channel (`None` for a window the
+    /// app owns): its handles go into the launch handle list
+    /// ([`InputChannel::handles`]); dropped once the process has its
+    /// copies.
+    pub fn app_channel(&self) -> Option<&InputChannel> {
+        self.app_end.as_ref()
+    }
+
+    /// The app's ends of an app-owned window's channel, for the launch
+    /// handle list in this order ([`WINDOW_CHANNEL_ENV`]).
+    pub fn app_pipes(&self) -> Option<[BorrowedHandle<'_>; 2]> {
+        use std::os::windows::io::AsHandle;
+        let (r, w) = self.app_pipes.as_ref()?;
+        Some([r.as_handle(), w.as_handle()])
+    }
+
+    /// What the app process inherits for this window, given that `first`
+    /// handles come before them in the launch handle list, and the
+    /// environment entry that names them: sysd's window channel's three
+    /// handles and no entry for sysd's own window (the default); the two
+    /// pipes and [`WINDOW_CHANNEL_ENV`] for a window the app owns.
+    pub fn launch_handles(&self, first: usize) -> (Vec<BorrowedHandle<'_>>, Option<String>) {
+        let mut v = Vec::new();
+        if let Some(c) = self.app_channel() {
+            v.extend(c.handles());
+        }
+        let entry = self.app_pipes().map(|p| {
+            let at = first + v.len();
+            v.extend(p);
+            format!("{WINDOW_CHANNEL_ENV}={at}")
+        });
+        (v, entry)
+    }
+
+    /// The app process `pid` was created: for a window the app owns, sysd
+    /// sends it the window's spec and reads its reports from now on, on a
+    /// thread of its own (the process waits for the spec before it reports
+    /// that it runs).
+    pub fn app_started(&self, pid: u32) {
+        if self.app_pipes.is_none() {
+            return;
+        }
+        if let Some(wm) = self.wm.upgrade() {
+            wm.serve_app(self.window, pid);
+        }
     }
 
     /// The `--compositor` form of the channel for the child, from the
     /// values its three handles got there (in [`InputChannel::handles`]
-    /// order).
+    /// order); `None` for a window the app owns.
     pub fn child_arg(&self, values: &[usize]) -> Option<String> {
+        let app_end = self.app_end.as_ref()?;
         let [section, to_app, to_compositor] = values else {
             return None;
         };
         Some(
             andruna_compositor::channel::ChannelHandles {
                 section: *section,
-                capacity: self.app_end.capacity(),
+                capacity: app_end.capacity(),
                 to_app: *to_app,
                 to_compositor: *to_compositor,
             }
@@ -219,6 +285,8 @@ struct Task {
     /// The app's title bar color (ADR 0166), shown while the manager's
     /// setting is on.
     app_color: Option<u32>,
+    /// Who owns the Windows window (ADR 0172).
+    owner: WindowOwner,
 }
 
 #[derive(Default)]
@@ -227,6 +295,21 @@ struct State {
     /// The window started but did not open (the compositor failed); not
     /// retried until sysd restarts.
     failed: Option<String>,
+    /// The app-owned windows among `tasks` (ADR 0172).
+    broker: Broker,
+}
+
+/// The sysd side of an app-owned window's channel.
+struct AppSlot {
+    /// sysd's ends of the window channel (to the app, from the app),
+    /// until the app process starts.
+    pipes: Option<(io::PipeWriter, io::PipeReader)>,
+    link: Option<Arc<dyn AppLink>>,
+    /// The spec as it stands now (title, color, activity and settings
+    /// changes included), sent when the link connects.
+    spec: proto::Spec,
+    /// The latest location use, sent after the spec.
+    location: Option<proto::LocationUse>,
 }
 
 /// sysd's task windows (see the module documentation).
@@ -253,6 +336,11 @@ pub struct WindowManager {
     /// Whether title bars take the app's color (ADR 0166), and the
     /// settings file's time when that was read.
     title_bar: Mutex<TitleBarSetting>,
+    /// The channels of app-owned windows (ADR 0172).
+    apps: Mutex<HashMap<WindowId, AppSlot>>,
+    /// The thread that watches the settings and saves placements for
+    /// app-owned windows runs.
+    broker_running: AtomicBool,
 }
 
 /// The manager's title bar setting as last read (ADR 0166).
@@ -290,6 +378,8 @@ impl WindowManager {
                 app_color: true,
                 file_time: None,
             }),
+            apps: Mutex::new(HashMap::new()),
+            broker_running: AtomicBool::new(false),
         })
     }
 
@@ -309,6 +399,14 @@ impl WindowManager {
         let Some(window) = self.window_of(package) else {
             return;
         };
+        if self.brokered(window) {
+            let m = to_proto::location_use(u);
+            if let Some(s) = self.slots().get_mut(&window) {
+                s.location = Some(m);
+            }
+            self.send(window, ToApp::LocationUsed(m));
+            return;
+        }
         if let Some(c) = self.running() {
             let _ = c.location_used(window, u);
         }
@@ -357,8 +455,15 @@ impl WindowManager {
             t.app_color = color;
             *w
         };
-        if let Some(c) = self.running() {
-            let _ = c.set_caption_color(window, self.shown_color(color));
+        self.apply_caption_color(window, self.shown_color(color));
+    }
+
+    /// Shows caption color `c` on `window`, whoever owns it.
+    fn apply_caption_color(&self, window: WindowId, c: Option<u32>) {
+        if self.brokered(window) {
+            self.send(window, ToApp::SetCaptionColor(c));
+        } else if let Some(comp) = self.running() {
+            let _ = comp.set_caption_color(window, c);
         }
     }
 
@@ -388,10 +493,18 @@ impl WindowManager {
             .iter()
             .map(|(w, t)| (*w, t.app_color))
             .collect();
-        if let Some(c) = self.running() {
-            for (w, color) in colors {
-                let _ = c.set_caption_color(w, self.shown_color(color));
+        for (w, color) in colors {
+            if self.brokered(w) {
+                // The app's window follows the setting (ADR 0172).
+                self.send(w, ToApp::Settings(self.app_settings()));
             }
+            self.apply_caption_color(w, self.shown_color(color));
+        }
+    }
+
+    fn app_settings(&self) -> proto::Settings {
+        proto::Settings {
+            app_title_bar: self.app_title_bar(),
         }
     }
 
@@ -481,6 +594,12 @@ impl WindowManager {
         let Some(window) = self.window_of(package) else {
             return Ok(None);
         };
+        if self.brokered(window) {
+            // The app applies it; its next configuration reports the
+            // result. A window not connected yet gets it in its spec.
+            self.send(window, ToApp::Activity(to_proto::activity(&activity)));
+            return Ok(self.state().tasks.get(&window).and_then(|t| t.layout));
+        }
         let c = self.compositor()?;
         c.set_activity(window, activity)?;
         // Commands run in order: this layout follows the new activity.
@@ -566,8 +685,35 @@ impl WindowManager {
         }
     }
 
-    /// Opens a task window with its splash and window channel.
+    /// Who owns the next task window: the window settings, else
+    /// `ANDRUNA_WINDOW_OWNER`, else sysd.
+    pub fn window_owner(&self) -> WindowOwner {
+        match self.window_settings() {
+            Some(s) => s.window_owner(),
+            None => WindowOwner::from_env().unwrap_or_default(),
+        }
+    }
+
+    /// The chrome's names in the UI language for an app labeled `label`.
+    fn chrome_text(label: &str) -> ChromeText {
+        let lang = crate::l10n::Lang::current();
+        let text = |key: &str| crate::l10n::text(lang, key, &[("app", label)]);
+        ChromeText {
+            back: text("chrome_back"),
+            back_tip: text("chrome_back_tip"),
+            location: text("chrome_location"),
+            location_tip: text("chrome_location_tip"),
+            rtl: lang.is_rtl(),
+        }
+    }
+
+    /// Opens a task window with its splash and window channel; with
+    /// `window_owner=app`, keeps the task and its spec for the app's own
+    /// window instead ([`broker`]).
     pub fn open_task(self: &Arc<Self>, spec: &TaskSpec) -> io::Result<OpenedTask> {
+        if self.window_owner() == WindowOwner::App {
+            return self.open_app_task(spec);
+        }
         let c = self.compositor()?;
         let t = Instant::now();
         let splash = Splash::load(
@@ -587,7 +733,6 @@ impl WindowManager {
                 preset: Default::default(),
                 placement: None,
             });
-        let lang = crate::l10n::Lang::current();
         // The theme's color until the app reports its own (ADR 0166).
         let app_color = if andruna_compositor::sys::win::apps_use_dark_theme() {
             spec.caption_dark
@@ -599,19 +744,12 @@ impl WindowManager {
         } else {
             spec.title.as_str()
         };
-        let text = |key: &str| crate::l10n::text(lang, key, &[("app", label)]);
         let window = c.create_window(WindowSpec {
             title: spec.title.clone(),
             // Always on: the manager has no setting for the window chrome
             // (ADR 0145).
             bottom_bar: true,
-            chrome_text: ChromeText {
-                back: text("chrome_back"),
-                back_tip: text("chrome_back_tip"),
-                location: text("chrome_location"),
-                location_tip: text("chrome_location_tip"),
-                rtl: lang.is_rtl(),
-            },
+            chrome_text: Self::chrome_text(label),
             splash: Some(splash),
             starting_window: starting,
             client_size: spec.client_size,
@@ -643,6 +781,7 @@ impl WindowManager {
                 children: Vec::new(),
                 shown: starting.is_none(),
                 app_color,
+                owner: WindowOwner::Sysd,
             },
         );
         info!(
@@ -659,7 +798,12 @@ impl WindowManager {
             },
             ms = format!("{:.1}", t.elapsed().as_secs_f64() * 1000.0)
         );
-        Ok(OpenedTask { window, app_end })
+        Ok(OpenedTask {
+            window,
+            app_end: Some(app_end),
+            app_pipes: None,
+            wm: Arc::downgrade(self),
+        })
     }
 
     /// The app process `pid` (`process`: a handle with
@@ -671,6 +815,9 @@ impl WindowManager {
         pid: u32,
         process: BorrowedHandle<'_>,
     ) -> io::Result<SurfaceId> {
+        if self.brokered(window) {
+            return self.attach_app_process(window, pid);
+        }
         let c = self.compositor()?;
         let layout = match self.state().tasks.get(&window) {
             None => return Err(io::Error::other("no such task window")),
@@ -709,6 +856,7 @@ impl WindowManager {
         if !self.state().tasks.contains_key(&window) {
             return Err(io::Error::other("no such task window"));
         }
+        self.not_brokered(window)?;
         self.compositor()?.create_input_channel(window)
     }
 
@@ -721,6 +869,7 @@ impl WindowManager {
         if !self.state().tasks.contains_key(&window) {
             return Err(io::Error::other("no such task window"));
         }
+        self.not_brokered(window)?;
         self.compositor()?.create_child_input(window)
     }
 
@@ -735,6 +884,7 @@ impl WindowManager {
         rect: andruna_compositor::geom::Rect,
         flags: andruna_compositor::child_input::ChildFlags,
     ) -> io::Result<()> {
+        self.not_brokered(window)?;
         let surface = self.is_child(window, surface).then_some(surface);
         self.compositor()?
             .bind_child_input(window, id, surface, rect, flags)
@@ -742,12 +892,14 @@ impl WindowManager {
 
     /// Removes a channel from [`WindowManager::child_input`].
     pub fn remove_child_input(self: &Arc<Self>, window: WindowId, id: u64) -> io::Result<()> {
+        self.not_brokered(window)?;
         self.compositor()?.remove_child_input(window, id)
     }
 
     /// A further window is hidden: its channel takes no input until it is
     /// placed again.
     pub fn unplace_child_input(self: &Arc<Self>, window: WindowId, id: u64) -> io::Result<()> {
+        self.not_brokered(window)?;
         self.compositor()?.unplace_child_input(window, id)
     }
 
@@ -771,6 +923,7 @@ impl WindowManager {
         if !self.state().tasks.contains_key(&window) {
             return Err(io::Error::other("no such task window"));
         }
+        self.not_brokered(window)?;
         let c = self.compositor()?;
         let sid = c.add_app_surface(
             window,
@@ -880,6 +1033,7 @@ impl WindowManager {
         window: WindowId,
         g: &andruna_compositor::drive::Gesture,
     ) -> io::Result<()> {
+        self.not_brokered(window)?;
         let c = self
             .running()
             .ok_or_else(|| io::Error::other("no compositor"))?;
@@ -895,6 +1049,7 @@ impl WindowManager {
         quiet: Duration,
         timeout: Duration,
     ) -> io::Result<bool> {
+        self.not_brokered(window)?;
         let c = self
             .running()
             .ok_or_else(|| io::Error::other("no compositor"))?;
@@ -929,6 +1084,15 @@ impl WindowManager {
     /// Brings the package's window forward: `None` when it has none.
     pub fn focus_package(&self, package: &str) -> Option<bool> {
         let w = self.window_of(package)?;
+        if self.brokered(w) {
+            // sysd holds the foreground right from the launcher's request:
+            // it passes it on to the app before asking it to come forward
+            // (S9 part C, "Window focus and bring forward").
+            if let Some(pid) = self.state().broker.pid(w) {
+                crate::sys::allow_foreground(pid);
+            }
+            return Some(self.send(w, ToApp::Focus));
+        }
         let c = self.running()?;
         Some(c.focus(w).unwrap_or(false))
     }
@@ -948,8 +1112,17 @@ impl WindowManager {
         }
     }
 
-    /// Closes a task window.
+    /// Closes a task window. An app-owned one is asked to close and is
+    /// gone for sysd at once (its window ends with the process).
     pub fn close(&self, window: WindowId) {
+        if self.brokered(window) {
+            self.send(window, ToApp::Close);
+            let effects = self.state().broker.remove(window, Instant::now());
+            if let Some(effects) = effects {
+                self.apply_effects(window, effects);
+            }
+            return;
+        }
         if let Some(c) = self.running() {
             let _ = c.close(window);
         }
@@ -1003,11 +1176,21 @@ impl WindowManager {
     }
 
     pub fn native_window(&self, window: WindowId) -> Option<isize> {
+        if self.brokered(window) {
+            // Checked again: still a window of the app's process.
+            return self.state().broker.hwnd(window, &Win32);
+        }
         self.running()?.native_window(window).ok().flatten()
     }
 
     /// The package whose task window is the Windows window `hwnd`.
     pub fn package_of_native(&self, hwnd: isize) -> Option<String> {
+        let app = self.state().broker.window_of_hwnd(hwnd);
+        if let Some(w) = app
+            && self.native_window(w) == Some(hwnd)
+        {
+            return self.state().tasks.get(&w).map(|t| t.package.clone());
+        }
         let tasks: Vec<(WindowId, String)> = self
             .state()
             .tasks
@@ -1022,6 +1205,7 @@ impl WindowManager {
 
     /// The window as displayed.
     pub fn screenshot(&self, window: WindowId) -> io::Result<Image> {
+        self.not_brokered(window)?;
         self.running()
             .ok_or_else(|| io::Error::other("no compositor"))?
             .screenshot(window)
@@ -1326,6 +1510,482 @@ impl WindowManager {
     }
 }
 
+/// Windows the app process owns (ADR 0172): see [`broker`].
+impl WindowManager {
+    /// Whether the app process owns `window`.
+    fn brokered(&self, window: WindowId) -> bool {
+        self.state()
+            .tasks
+            .get(&window)
+            .is_some_and(|t| t.owner == WindowOwner::App)
+    }
+
+    /// An error for calls that need sysd's own window.
+    fn not_brokered(&self, window: WindowId) -> io::Result<()> {
+        if self.brokered(window) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the app process owns this window",
+            ));
+        }
+        Ok(())
+    }
+
+    fn slots(&self) -> std::sync::MutexGuard<'_, HashMap<WindowId, AppSlot>> {
+        self.apps.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Sends `m` to an app-owned window; title, color and settings also
+    /// update the spec a later connection gets. False when it was not
+    /// sent (not connected, refused by the session, or the link failed).
+    fn send(&self, window: WindowId, m: ToApp) -> bool {
+        let link = {
+            let mut g = self.slots();
+            let Some(s) = g.get_mut(&window) else {
+                return false;
+            };
+            match &m {
+                ToApp::SetTitle(t) => s.spec.title = t.clone(),
+                ToApp::SetCaptionColor(c) => s.spec.caption_color = *c,
+                ToApp::Settings(x) => s.spec.settings = *x,
+                ToApp::Activity(a) => s.spec.activity = *a,
+                _ => {}
+            }
+            s.link.clone()
+        };
+        let Some(link) = link else {
+            return false;
+        };
+        if !self.state().broker.sent(window, &m) {
+            return false;
+        }
+        match link.send(&m) {
+            Ok(()) => true,
+            Err(e) => {
+                warn!("app_window_send_failed", window = window.0, error = e);
+                false
+            }
+        }
+    }
+
+    /// `open_task` for a window the app process owns: no window, a task,
+    /// its spec and the window channel.
+    fn open_app_task(self: &Arc<Self>, spec: &TaskSpec) -> io::Result<OpenedTask> {
+        let t = Instant::now();
+        let starting = self
+            .starting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&spec.package);
+        let opening = self
+            .window_settings()
+            .map(|s| s.opening(&spec.package))
+            .unwrap_or(WindowOpening {
+                preset: Default::default(),
+                placement: None,
+            });
+        let app_color = if andruna_compositor::sys::win::apps_use_dark_theme() {
+            spec.caption_dark
+        } else {
+            spec.caption_light
+        };
+        let label = if spec.title.is_empty() {
+            spec.package.as_str()
+        } else {
+            spec.title.as_str()
+        };
+        // The container cannot read sysd's copy of the icon: its bytes go
+        // in the spec, when not too large.
+        let icon = spec
+            .icon
+            .as_deref()
+            .and_then(|p| std::fs::read(p).ok())
+            .filter(|b| b.len() <= proto::MAX_ICON_BYTES)
+            .unwrap_or_default();
+        let wire = proto::Spec {
+            title: spec.title.clone(),
+            activity: to_proto::activity(&Default::default()),
+            caption_color: self.shown_color(app_color),
+            splash: Some(proto::Splash {
+                light: to_proto::splash_colors(spec.splash_light),
+                dark: to_proto::splash_colors(spec.splash_dark),
+            }),
+            client_size: spec.client_size.map(|s| (s.width, s.height)),
+            size_preset: to_proto::size_preset(opening.preset),
+            placement: opening.placement.map(to_proto::placement),
+            no_activate: false,
+            app_user_model_id: andruna_pkg::desktop::app_user_model_id(&spec.package),
+            icon,
+            starting_window: starting.map(to_proto::starting_window),
+            // Always on, as for sysd's windows (ADR 0145).
+            bottom_bar: true,
+            chrome_text: to_proto::chrome_text(&Self::chrome_text(label)),
+            settings: self.app_settings(),
+        };
+        // The window channel: two pipes, frames of the window protocol
+        // (ADR 0172).
+        let (app_reads, to_app) = io::pipe()?;
+        let (from_app, app_writes) = io::pipe()?;
+        let window = {
+            let mut g = self.state();
+            let window = g.broker.open(t);
+            g.tasks.insert(
+                window,
+                Task {
+                    package: spec.package.clone(),
+                    title: label.to_string(),
+                    pid: None,
+                    surface: None,
+                    layout: None,
+                    display: None,
+                    opened: t,
+                    first_frame: None,
+                    children: Vec::new(),
+                    shown: starting.is_none(),
+                    app_color,
+                    owner: WindowOwner::App,
+                },
+            );
+            window
+        };
+        self.slots().insert(
+            window,
+            AppSlot {
+                pipes: Some((to_app, from_app)),
+                link: None,
+                spec: wire,
+                location: None,
+            },
+        );
+        self.start_broker_thread();
+        info!(
+            "task_window_opened",
+            package = spec.package,
+            activity = spec.activity.as_deref().unwrap_or("-"),
+            window = window.0,
+            owner = "app",
+            size = if starting.is_some() {
+                "starting_window"
+            } else if opening.placement.is_some() && spec.client_size.is_none() {
+                "saved"
+            } else {
+                opening.preset.name()
+            }
+        );
+        Ok(OpenedTask {
+            window,
+            app_end: None,
+            app_pipes: Some((app_reads, app_writes)),
+            wm: Arc::downgrade(self),
+        })
+    }
+
+    /// `attach_app` for an app-owned window: the process is known, so the
+    /// window it reported can be checked.
+    fn attach_app_process(&self, window: WindowId, pid: u32) -> io::Result<SurfaceId> {
+        let o = self.state().broker.attach(window, pid, &Win32);
+        if let Some(r) = &o.refused {
+            warn!(
+                "app_window_refused",
+                window = window.0,
+                pid = pid,
+                error = r
+            );
+        }
+        {
+            let mut g = self.state();
+            let Some(t) = g.tasks.get_mut(&window) else {
+                return Err(io::Error::other("no such task window"));
+            };
+            t.pid = Some(pid);
+            t.surface = Some(APP_MAIN_SURFACE);
+        }
+        self.apply_effects(window, o.effects);
+        // The supervisor announces the window when its layout is known
+        // ([`WindowManager::surface_of`]); otherwise the app's first
+        // configuration does.
+        Ok(APP_MAIN_SURFACE)
+    }
+
+    /// The app process `pid` of `window` was created
+    /// ([`OpenedTask::app_started`]): the process is known to the broker,
+    /// and a thread sends the spec and serves the window channel until it
+    /// ends or the app breaks the protocol.
+    fn serve_app(self: &Arc<Self>, window: WindowId, pid: u32) {
+        if let Err(e) = self.attach_app_process(window, pid) {
+            warn!("app_window_failed", window = window.0, error = e);
+            return;
+        }
+        let Some((to_app, from_app)) = self.slots().get_mut(&window).and_then(|s| s.pipes.take())
+        else {
+            return;
+        };
+        let me = Arc::downgrade(self);
+        let spawned = std::thread::Builder::new()
+            .name(format!("window-{pid}"))
+            .spawn(move || {
+                let connected = me.upgrade().map(|wm| {
+                    let link = broker::QueuedLink::start(to_app, pid)?;
+                    wm.connect(window, Arc::new(link))
+                });
+                match connected {
+                    Some(Ok(())) => {}
+                    Some(Err(e)) => {
+                        warn!("app_window_failed", window = window.0, pid = pid, error = e);
+                        return;
+                    }
+                    None => return,
+                }
+                let r = broker::serve(from_app, |m| {
+                    me.upgrade().is_some_and(|wm| wm.app_message(window, m))
+                });
+                match r {
+                    Ok(()) => info!("app_window_channel_closed", window = window.0, pid = pid),
+                    Err(e) => warn!(
+                        "app_window_channel_ended",
+                        window = window.0,
+                        pid = pid,
+                        error = e
+                    ),
+                }
+                // Whatever the app did, sysd sends nothing more; the window
+                // goes when the process ends (the supervisor closes it).
+                if let Some(wm) = me.upgrade()
+                    && let Some(s) = wm.slots().get_mut(&window)
+                {
+                    s.link = None;
+                }
+            });
+        if let Err(e) = spawned {
+            warn!("app_window_failed", window = window.0, pid = pid, error = e);
+        }
+    }
+
+    /// Connects the app's side of `window`: `link` carries what sysd sends
+    /// from now on, starting with the window's spec (and the location
+    /// indicator's state, when the app already used the location).
+    pub fn connect(&self, window: WindowId, link: Arc<dyn AppLink>) -> io::Result<()> {
+        let (spec, location) = {
+            let mut g = self.slots();
+            let s = g
+                .get_mut(&window)
+                .ok_or_else(|| io::Error::other("no such app window"))?;
+            s.link = Some(link);
+            (s.spec.clone(), s.location)
+        };
+        if !self.send(window, ToApp::Spec(Box::new(spec))) {
+            return Err(io::Error::other("the window spec was not sent"));
+        }
+        if let Some(u) = location {
+            self.send(window, ToApp::LocationUsed(u));
+        }
+        Ok(())
+    }
+
+    /// A message from the app that owns `window`, as the wiring decoded it
+    /// ([`andruna_ipc::window::FromApp::decode_untrusted`]). False when the
+    /// window was cut off: the wiring ends its channel.
+    pub fn app_message(&self, window: WindowId, m: FromApp) -> bool {
+        let o = self
+            .state()
+            .broker
+            .handle(window, m, Instant::now(), &Win32);
+        if let Some(r) = &o.refused {
+            let package = self.state().tasks.get(&window).map(|t| t.package.clone());
+            warn!(
+                "app_window_refused",
+                package = package.as_deref().unwrap_or("-"),
+                window = window.0,
+                error = r
+            );
+        }
+        let cut = o.refused.is_some();
+        self.apply_effects(window, o.effects);
+        !cut
+    }
+
+    /// Carries out what the broker decided for `window`.
+    fn apply_effects(&self, window: WindowId, effects: Vec<Effect>) {
+        for e in effects {
+            let Some((package, title, pid)) = self
+                .state()
+                .tasks
+                .get(&window)
+                .map(|t| (t.package.clone(), t.title.clone(), t.pid))
+            else {
+                return;
+            };
+            match e {
+                Effect::TaskChanged(change) => {
+                    if let Some(t) = self.state().tasks.get_mut(&window) {
+                        match change {
+                            TaskChange::Configuration { layout, .. } => t.layout = Some(layout),
+                            TaskChange::Display(d) => t.display = Some(d),
+                        }
+                    }
+                    self.task_changed(&package, change);
+                }
+                Effect::WindowLine { pid, layout } => self.notify(WindowNotice::Layout {
+                    package,
+                    pid,
+                    surface: APP_MAIN_SURFACE,
+                    layout,
+                }),
+                Effect::FirstFrame => {
+                    let mut g = self.state();
+                    if let Some(t) = g.tasks.get_mut(&window)
+                        && t.first_frame.is_none()
+                    {
+                        let now = Instant::now();
+                        t.first_frame = Some(now);
+                        info!(
+                            "first_frame",
+                            package = t.package,
+                            pid = t.pid.unwrap_or(0),
+                            owner = "app",
+                            ms = format!("{:.1}", (now - t.opened).as_secs_f64() * 1000.0)
+                        );
+                    }
+                    self.changed.notify_all();
+                }
+                Effect::Shown => {
+                    if let Some(t) = self.state().tasks.get_mut(&window) {
+                        t.shown = true;
+                    }
+                    info!("task_window_shown", package = package, window = window.0);
+                    self.changed.notify_all();
+                }
+                Effect::CloseRequested { pid } => {
+                    info!(
+                        "task_window_close_requested",
+                        package = package,
+                        window = window.0
+                    );
+                    let h = self
+                        .on_close
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                    if let Some(h) = h {
+                        let _ = std::thread::Builder::new()
+                            .name("task-close".into())
+                            .spawn(move || h(&package, pid));
+                    }
+                }
+                Effect::LocationChoice => {
+                    info!("location_choice_requested", package = package);
+                    let h = self
+                        .on_location_choice
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                    if let Some(h) = h {
+                        let _ = std::thread::Builder::new()
+                            .name("location-choice".into())
+                            .spawn(move || h(&package, &title));
+                    }
+                }
+                Effect::SavePlacement(p) => {
+                    if let Some(s) = self.window_settings() {
+                        match s.remember(&package, &p) {
+                            Ok(true) => info!(
+                                "window_placement_saved",
+                                package = package,
+                                left = p.left,
+                                top = p.top,
+                                width_dip = p.width_dip,
+                                height_dip = p.height_dip
+                            ),
+                            Ok(false) => {}
+                            Err(e) => {
+                                warn!("window_placement_failed", package = package, error = e)
+                            }
+                        }
+                    }
+                }
+                Effect::Gone { pid, announced } => {
+                    self.state().tasks.remove(&window);
+                    self.slots().remove(&window);
+                    info!("task_window_closed", package = package, window = window.0);
+                    if let (true, Some(pid)) = (announced, pid) {
+                        self.notify(WindowNotice::Closed { package, pid });
+                    }
+                    self.changed.notify_all();
+                }
+                Effect::CutOff => {
+                    // Nothing more is sent either; sysd still closes the
+                    // window when the app ends.
+                    if let Some(s) = self.slots().get_mut(&window) {
+                        s.link = None;
+                    }
+                    warn!(
+                        "app_window_cut_off",
+                        package = package,
+                        pid = pid.unwrap_or(0),
+                        window = window.0
+                    );
+                }
+                Effect::Other(m) => {
+                    // IME, keyboard layout and driver replies: handled by
+                    // the input and driver tasks of ADR 0172, not yet here.
+                    warn!(
+                        "app_window_message_unhandled",
+                        package = package,
+                        message = format!("{m:?}").chars().take(48).collect::<String>()
+                    );
+                }
+            }
+        }
+    }
+
+    /// Starts the thread that, for app-owned windows, watches the
+    /// manager's settings (sysd's compositor thread does it for its own
+    /// windows) and saves placements that waited; it ends with the last
+    /// app-owned window.
+    fn start_broker_thread(self: &Arc<Self>) {
+        if self.broker_running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let me = Arc::downgrade(self);
+        let spawned = std::thread::Builder::new()
+            .name("window-broker".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(SETTINGS_POLL);
+                    let Some(wm) = me.upgrade() else { break };
+                    wm.check_title_bar_setting();
+                    let due = wm.state().broker.tick(Instant::now());
+                    for (w, e) in due {
+                        wm.apply_effects(w, vec![e]);
+                    }
+                    // Checked and cleared under the state lock, so a
+                    // window opened meanwhile starts a new thread.
+                    let g = wm.state();
+                    if g.broker.is_empty() {
+                        wm.broker_running.store(false, Ordering::SeqCst);
+                        break;
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            self.broker_running.store(false, Ordering::SeqCst);
+            warn!("window_broker_failed", error = e);
+        }
+    }
+
+    /// Lets app-owned windows send the registered message `msg` to `hwnd`,
+    /// a window of sysd (S9 part D item 9). Other messages stay blocked.
+    pub fn accept_app_message(&self, hwnd: isize, msg: u32) -> io::Result<()> {
+        if !broker::may_accept_from_app(msg) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "only registered messages may come from an app's window",
+            ));
+        }
+        crate::sys::allow_message_from_lower(hwnd, msg)
+    }
+}
+
 fn event_loop(wm: Weak<WindowManager>, events: Receiver<Event>) {
     use std::sync::mpsc::RecvTimeoutError;
     // Ends when the compositor thread ends (its sender is dropped).
@@ -1349,5 +2009,264 @@ fn event_loop(wm: Weak<WindowManager>, events: Receiver<Event>) {
         // The compositor is gone: so are its windows.
         wm.state().tasks.clear();
         wm.changed.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::broker::{ScriptedLink, tests as b};
+    use super::*;
+
+    /// The app path end to end, with a scripted app: sysd opens no window,
+    /// sends the spec when the app connects, turns the app's messages into
+    /// task changes, `window` notices and saved placements, refuses a
+    /// window of another process, and forgets the task when it ends.
+    #[test]
+    fn an_app_owned_window_is_brokered() {
+        let dir = std::env::temp_dir().join(format!("andruna-wm-broker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("window-settings.txt"), "window_owner=app\n").unwrap();
+        let wm = WindowManager::new();
+        wm.set_window_settings(Some(WindowSettings::new(dir.clone())));
+        if WindowOwner::from_env().is_some_and(|o| o != WindowOwner::App) {
+            return;
+        }
+        let changes = Arc::new(Mutex::new(Vec::new()));
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let c2 = changes.clone();
+        wm.set_task_handler(Box::new(move |p: &str, c| {
+            c2.lock().unwrap().push((p.to_string(), c))
+        }));
+        let n2 = notices.clone();
+        wm.set_listener(Some(Box::new(move |n| n2.lock().unwrap().push(n))));
+
+        let opened = wm
+            .open_task(&TaskSpec {
+                package: "org.example.notes".into(),
+                title: "Notes".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let w = opened.window;
+        // No compositor was started: the app owns the window.
+        assert!(wm.running().is_none());
+        assert!(wm.brokered(w));
+        assert_eq!(wm.window_of("org.example.notes"), Some(w));
+        // The window channel is two pipes for the launch handle list.
+        assert!(opened.app_channel().is_none());
+        assert!(opened.app_pipes().is_some());
+        assert_eq!(opened.child_arg(&[1, 2, 3]), None);
+        // Calls that need sysd's own window say so.
+        assert_eq!(
+            wm.screenshot(w).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+
+        let link = Arc::new(ScriptedLink::default());
+        wm.connect(w, link.clone()).unwrap();
+        match &link.take()[..] {
+            [ToApp::Spec(s)] => {
+                assert_eq!(s.title, "Notes");
+                assert_eq!(s.app_user_model_id, "Andruna.App.org.example.notes");
+                assert!(s.bottom_bar);
+            }
+            other => panic!("{other:?}"),
+        }
+
+        // The app's window is checked once sysd knows the process: here
+        // the test's own window, owned by this process.
+        let own = crate::sys::TestWindow::new().unwrap();
+        let me = std::process::id();
+        assert!(wm.app_message(w, FromApp::Created { hwnd: own.0 as u64 }));
+        assert_eq!(wm.attach_app_process(w, me).unwrap(), APP_MAIN_SURFACE);
+        assert_eq!(wm.native_window(w), Some(own.0));
+        assert_eq!(
+            wm.package_of_native(own.0).as_deref(),
+            Some("org.example.notes")
+        );
+
+        assert!(wm.app_message(w, b::configuration(0)));
+        let got = changes.lock().unwrap().clone();
+        assert_eq!(got.len(), 2);
+        assert!(matches!(
+            got[0].1,
+            TaskChange::Configuration { changes: 0, .. }
+        ));
+        assert!(matches!(got[1].1, TaskChange::Display(_)));
+        assert!(matches!(
+            notices.lock().unwrap()[..],
+            [WindowNotice::Layout { pid, surface: APP_MAIN_SURFACE, .. }] if pid == me
+        ));
+        assert!(wm.surface_of(w).is_some());
+
+        // Title color and focus go to the app.
+        wm.set_app_color("org.example.notes", Some(0x336699));
+        assert_eq!(wm.focus_package("org.example.notes"), Some(true));
+        assert_eq!(
+            link.take(),
+            vec![ToApp::SetCaptionColor(Some(0x336699)), ToApp::Focus]
+        );
+
+        // A placement is saved for the package.
+        assert!(wm.app_message(
+            w,
+            FromApp::Placement(proto::Placement {
+                left: 10,
+                top: 20,
+                width_dip: 412,
+                height_dip: 915
+            })
+        ));
+        let s = WindowSettings::new(dir.clone());
+        assert_eq!(s.saved("org.example.notes").map(|p| p.left), Some(10));
+
+        // The first frame wakes waiters.
+        assert!(wm.app_message(w, FromApp::FirstFrame { at_ns: 1 }));
+        assert!(wm.first_frame(w, Duration::ZERO).is_some());
+
+        // The window ends: the task is gone, the window service hears it.
+        assert!(wm.app_message(w, FromApp::Destroyed));
+        assert_eq!(wm.window_of("org.example.notes"), None);
+        assert!(matches!(
+            notices.lock().unwrap().last(),
+            Some(WindowNotice::Closed { pid, .. }) if *pid == me
+        ));
+
+        // A second window claims a window of another process: refused, cut
+        // off, and closed by sysd when the app ends.
+        let w2 = wm
+            .open_task(&TaskSpec {
+                package: "org.example.evil".into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .window;
+        let link2 = Arc::new(ScriptedLink::default());
+        wm.connect(w2, link2.clone()).unwrap();
+        wm.attach_app_process(w2, me ^ 0x4000_0000).unwrap();
+        assert!(!wm.app_message(w2, FromApp::Created { hwnd: own.0 as u64 }));
+        assert_eq!(wm.native_window(w2), None);
+        assert!(!wm.app_message(w2, FromApp::Shown));
+        link2.take();
+        assert_eq!(wm.focus_package("org.example.evil"), Some(false));
+        assert!(link2.take().is_empty());
+        wm.close_package("org.example.evil", None);
+        assert_eq!(wm.count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The window channel over its two pipes, as andruna-app sees it: the
+    /// spec arrives first, the app's reports reach the task, sysd's
+    /// changes arrive as messages, and the window's end ends the task.
+    #[test]
+    fn the_window_channel_runs_over_the_pipes() {
+        if WindowOwner::from_env().is_some_and(|o| o != WindowOwner::App) {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("andruna-wm-pipes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("window-settings.txt"), "window_owner=app\n").unwrap();
+        let wm = WindowManager::new();
+        wm.set_window_settings(Some(WindowSettings::new(dir.clone())));
+        let mut opened = wm
+            .open_task(&TaskSpec {
+                package: "org.example.pipes".into(),
+                title: "Pipes".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let w = opened.window;
+        let (mut from_sysd, mut to_sysd) = opened.app_pipes.take().unwrap();
+        let me = std::process::id();
+        wm.serve_app(w, me);
+
+        match proto::recv_to_app(&mut from_sysd).unwrap() {
+            Some(ToApp::Spec(s)) => assert_eq!(s.title, "Pipes"),
+            m => panic!("{m:?}"),
+        }
+        let own = crate::sys::TestWindow::new().unwrap();
+        let send = |w: &mut io::PipeWriter, m: FromApp| proto::send(w, &m.encode()).unwrap();
+        send(&mut to_sysd, FromApp::Created { hwnd: own.0 as u64 });
+        send(&mut to_sysd, b::configuration(0));
+        send(&mut to_sysd, FromApp::FirstFrame { at_ns: 1 });
+        assert!(wm.first_frame(w, Duration::from_secs(5)).is_some());
+        assert_eq!(wm.native_window(w), Some(own.0));
+        assert!(wm.task_state("org.example.pipes").unwrap().0.is_some());
+
+        // The activity as the manifest declares it reaches the window.
+        let a = andruna_compositor::config::ActivitySpec {
+            resizeable: false,
+            ..Default::default()
+        };
+        wm.set_activity("org.example.pipes", a).unwrap();
+        match proto::recv_to_app(&mut from_sysd).unwrap() {
+            Some(ToApp::Activity(x)) => assert!(!x.resizeable),
+            m => panic!("{m:?}"),
+        }
+
+        send(&mut to_sysd, FromApp::Destroyed);
+        assert!(wm.wait_closed(w, Duration::from_secs(5)));
+        // sysd lets go of its end: the app reads the end of the channel.
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            match proto::recv_to_app(&mut from_sysd) {
+                Ok(None) | Err(_) => break,
+                Ok(Some(_)) => assert!(Instant::now() < end, "the channel stays open"),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The default path is unchanged: without settings (or with
+    /// `window_owner=sysd`) windows are sysd's, and the app process
+    /// inherits sysd's window channel only, with no pipes and no
+    /// `ANDRUNA_WINDOW_CHANNEL`.
+    #[test]
+    fn sysd_windows_pass_no_window_pipes() {
+        if WindowOwner::from_env().is_none() {
+            let wm = WindowManager::new();
+            assert_eq!(wm.window_owner(), WindowOwner::Sysd);
+            let dir =
+                std::env::temp_dir().join(format!("andruna-wm-default-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            wm.set_window_settings(Some(WindowSettings::new(dir.clone())));
+            assert_eq!(wm.window_owner(), WindowOwner::Sysd);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("window-settings.txt"), "window_owner=sysd\n").unwrap();
+            assert_eq!(wm.window_owner(), WindowOwner::Sysd);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        // sysd's own window, as `open_task` builds it on the default path.
+        let (_, app_end) = InputChannel::pair(DEFAULT_CAPACITY).unwrap();
+        let sysd = OpenedTask {
+            window: WindowId(1),
+            app_end: Some(app_end),
+            app_pipes: None,
+            wm: Weak::new(),
+        };
+        assert!(sysd.app_pipes().is_none());
+        let (handles, entry) = sysd.launch_handles(2);
+        assert_eq!(handles.len(), 3);
+        assert_eq!(entry, None);
+        assert!(sysd.child_arg(&[1, 2, 3]).is_some());
+        // Nothing is served for it.
+        sysd.app_started(42);
+
+        // A window the app owns: the two pipes, named by the entry.
+        let (r, _) = io::pipe().unwrap();
+        let (_, w) = io::pipe().unwrap();
+        let app = OpenedTask {
+            window: WindowId(2),
+            app_end: None,
+            app_pipes: Some((r, w)),
+            wm: Weak::new(),
+        };
+        let (handles, entry) = app.launch_handles(2);
+        assert_eq!(handles.len(), 2);
+        assert_eq!(entry.as_deref(), Some("ANDRUNA_WINDOW_CHANNEL=2"));
+        assert_eq!(app.child_arg(&[1, 2, 3]), None);
     }
 }
