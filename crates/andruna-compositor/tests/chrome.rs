@@ -507,12 +507,86 @@ fn strongest(img: &Image, r: Rect, bg: (u8, u8, u8)) -> (u8, u8, u8) {
     best
 }
 
+/// WCAG relative luminance of a (b, g, r) color.
+fn luminance(c: (u8, u8, u8)) -> f64 {
+    let lin = |v: u8| {
+        let v = v as f64 / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.2) + 0.7152 * lin(c.1) + 0.0722 * lin(c.0)
+}
+
+/// WCAG contrast ratio of two (b, g, r) colors.
+fn contrast(a: (u8, u8, u8), b: (u8, u8, u8)) -> f64 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// Checks that `p`, the strongest pixel of antialiased text drawn in
+/// `fg` on `bg`, is `fg` blended over `bg` (the same coverage in every
+/// channel where they differ, so no other color), on the side of `fg`
+/// (darker on a light caption, lighter on a dark one), and has at least
+/// WCAG AA text contrast (4.5:1) against `bg`. At 100 % scale a thin
+/// stroke covers no pixel fully, so `p` need not be `fg` itself.
+fn drawn_in(p: (u8, u8, u8), fg: (u8, u8, u8), bg: (u8, u8, u8)) -> Result<(), String> {
+    let cover: Vec<f64> = [(p.0, fg.0, bg.0), (p.1, fg.1, bg.1), (p.2, fg.2, bg.2)]
+        .into_iter()
+        .filter(|&(_, f, b)| (f as i32 - b as i32).abs() >= 32)
+        .map(|(p, f, b)| (p as f64 - b as f64) / (f as f64 - b as f64))
+        .collect();
+    let lo = cover.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = cover.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if cover.is_empty() || lo <= 0.0 || hi - lo > 0.15 {
+        return Err(format!("{p:?} is not {fg:?} blended over {bg:?}"));
+    }
+    if (luminance(p) < luminance(bg)) != (luminance(fg) < luminance(bg)) {
+        return Err(format!("{p:?} has the wrong polarity on {bg:?}"));
+    }
+    let r = contrast(p, bg);
+    if r < 4.5 {
+        return Err(format!(
+            "{p:?} has a contrast of {r:.2}:1 on {bg:?}, want 4.5:1"
+        ));
+    }
+    Ok(())
+}
+
+/// A check of `drawn_in` itself on the pixels CI's 100 % scale gives.
+#[test]
+fn drawn_in_accepts_blends_and_rejects_the_wrong_glyph() {
+    let yellow = (0x82, 0xE0, 0xFF);
+    let purple = (0x8C, 0x14, 0x4A);
+    let (black, white) = ((0, 0, 0), (0xFF, 0xFF, 0xFF));
+    // About 80 % black over the yellow, as seen at 96 dpi.
+    assert!(drawn_in((27, 46, 52), black, yellow).is_ok());
+    assert!(drawn_in(black, black, yellow).is_ok());
+    assert!(drawn_in((232, 208, 219), white, purple).is_ok());
+    // White on the light color, black on the dark one: wrong polarity.
+    assert!(drawn_in(white, black, yellow).is_err());
+    assert!(drawn_in(black, white, purple).is_err());
+    // A faint stroke without text contrast.
+    assert!(drawn_in((0x60, 0xA8, 0xC0), black, yellow).is_err());
+    // Another color, not black blended over the yellow.
+    assert!(drawn_in((0xC0, 0x20, 0x20), black, yellow).is_err());
+}
+
 /// The caption in an app's color (ADR 0166): its background is the
 /// color, the title and the back glyph are black on a light color and
 /// white on a dark one (WCAG contrast), DWM draws its buttons (glyphs,
 /// hover, pressed, close) for the same mode, and without a color the
 /// window has the Windows style again.
 fn caption_takes_the_app_color(rtl: bool) {
+    // The back glyph's font is part of Windows 11; a fallback glyph would
+    // pass the pixel checks below without being the product's glyph.
+    let fonts = std::path::Path::new(&std::env::var_os("WINDIR").expect("WINDIR")).join("Fonts");
+    assert!(
+        fonts.join("SegoeIcons.ttf").is_file(),
+        "Segoe Fluent Icons is not installed"
+    );
     let _g = desktop();
     let (c, rx) = Compositor::start().expect("compositor");
     let (w, h, dpi) = open(&c, &rx, rtl);
@@ -538,26 +612,20 @@ fn caption_takes_the_app_color(rtl: bool) {
         })
         .unwrap_or_else(|| panic!("the caption never took #{rgb:06X}"));
         save_shot(&format!("caption_{rgb:06X}_rtl{rtl}.bmp"), &img);
-        // Antialiased glyphs: the darkest (lightest) pixel is close to
-        // black (white).
-        let within = |c: (u8, u8, u8)| {
-            let d = |a: u8, b: u8| (a as i32 - b as i32).abs() <= 48;
-            d(c.0, fg.0) && d(c.1, fg.1) && d(c.2, fg.2)
-        };
+        // Antialiased glyphs: the darkest (lightest) pixel is black
+        // (white) blended over the color, with text contrast.
         let glyph = strongest(&img, back, bgr);
-        assert!(
-            within(glyph),
-            "#{rgb:06X}: the back glyph is {glyph:?}, want {fg:?}"
-        );
+        if let Err(e) = drawn_in(glyph, fg, bgr) {
+            panic!("#{rgb:06X} at {dpi} dpi: the back glyph: {e}");
+        }
         // The title, between the back button and the caption buttons
         // (both keep their sides in either direction).
         let buttons = win::caption_button_bounds(h).expect("caption buttons");
         let title = Rect::new(back.right, 0, buttons.left, caption);
         let text = strongest(&img, title, bgr);
-        assert!(
-            within(text),
-            "#{rgb:06X}: the title is {text:?}, want {fg:?}"
-        );
+        if let Err(e) = drawn_in(text, fg, bgr) {
+            panic!("#{rgb:06X} at {dpi} dpi: the title: {e}");
+        }
         assert_eq!(win::dark_frame(h), dark, "#{rgb:06X}: DWM's button mode");
     }
     // Back to the Windows style: Mica, not the app's color.
