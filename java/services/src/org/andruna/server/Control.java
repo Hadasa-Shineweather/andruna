@@ -375,7 +375,7 @@ public final class Control {
     /**
      * The installer lines (ADR 0173):
      * <pre>
-     * installer-list &lt;base64 of installer-allowlist.json|-&gt;
+     * installer-list &lt;installer-allowlist.json in hex|-&gt;
      * package-signers &lt;package&gt; &lt;sha256,...|-&gt;
      * installer-source &lt;package&gt; on|off|default
      * </pre>
@@ -393,9 +393,15 @@ public final class Control {
             }
             String json;
             try {
-                json = new String(java.util.Base64.getDecoder().decode(w[1]),
-                        StandardCharsets.UTF_8);
-            } catch (IllegalArgumentException e) {
+                if (w[1].length() % 2 != 0) {
+                    return false;
+                }
+                byte[] b = new byte[w[1].length() / 2];
+                for (int i = 0; i < b.length; i++) {
+                    b[i] = (byte) Integer.parseInt(w[1].substring(2 * i, 2 * i + 2), 16);
+                }
+                json = new String(b, StandardCharsets.UTF_8);
+            } catch (NumberFormatException e) {
                 return false;
             }
             int n = InstallerAllowlist.parse(json, mInstallerSources);

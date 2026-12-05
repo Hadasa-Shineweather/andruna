@@ -446,6 +446,11 @@ impl Supervisor {
         // Every installed package, so that package queries (installed
         // packages, intent resolution) answer about all of them, as the
         // package manager does; the system server may read their code.
+        // The curated installer list first, then each package's signer
+        // digests, which its entries are bound to (ADR 0173).
+        if let Err(e) = server.send_installer_list() {
+            warn!("installer_list_failed", error = e);
+        }
         for name in self.store.names() {
             if let Ok(Some(p)) = self.store.get(&name)
                 && let Some(uid) = p.uid
@@ -457,6 +462,7 @@ impl Supervisor {
                 let rationale = crate::permissions::rationale(&*self.store, &p.name);
                 let ops = crate::permissions::allowed_ops(&*self.store, &p.name);
                 let _ = server.announce(&p.name, uid, &p.permissions, &rationale, &ops);
+                let _ = server.announce_signers(&p.name, &self.store.signers(&p.name));
             }
         }
         // The launched activity's window attributes go to its task window;
@@ -1597,6 +1603,7 @@ impl Supervisor {
                 &crate::permissions::rationale(&*self.store, &pkg.name),
                 &crate::permissions::allowed_ops(&*self.store, &pkg.name),
             )
+            .and_then(|_| server.announce_signers(&pkg.name, &self.store.signers(&pkg.name)))
             .and_then(|_| server.launch(seq, &pkg.name, uid, activity, background))
             .map_err(|e| fail(format!("cannot reach the system server: {e}")))?;
         let fs = FrameworkStart {

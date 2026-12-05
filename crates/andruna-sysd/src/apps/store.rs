@@ -108,6 +108,14 @@ pub trait PackageStore: Send + Sync {
         None
     }
 
+    /// The SHA-256 digests (lowercase hex) of the package's signing
+    /// certificates, for the curated installer list (ADR 0173). The
+    /// default: none.
+    fn signers(&self, package: &str) -> Vec<String> {
+        let _ = package;
+        Vec::new()
+    }
+
     /// Changes the package's runtime permission state; `f` returns
     /// whether it changed anything. The default: unsupported.
     fn update_runtime(
@@ -431,6 +439,10 @@ impl PackageStore for DatabaseStore {
             requested: r.permissions,
             state: r.runtime,
         })
+    }
+
+    fn signers(&self, package: &str) -> Vec<String> {
+        self.db.get(package).map(|r| r.signing.signers).unwrap_or_default()
     }
 
     fn update_runtime(
