@@ -556,10 +556,9 @@ fn which_ui_limits_a_page_loads_under() {
         Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-limit-rows.txt"),
         &text,
     );
-    assert!(
-        !UI_LIMITS_UNDECIDED,
-        "measurement only while the UI limits are undecided:\n{text}"
-    );
+    if UI_LIMITS_UNDECIDED {
+        panic!("measurement only while the UI limits are undecided:\n{text}");
+    }
     assert!(
         broken.is_empty(),
         "UI_LIMITS has limits a page does not load under: {broken:?}\n{text}"
