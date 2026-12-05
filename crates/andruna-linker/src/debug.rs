@@ -46,7 +46,82 @@ struct Range {
     path: String,
     /// The GNU build id in hex, `none` when the object has none.
     build_id: String,
-    syms: Vec<(u64, u64, String)>,
+    syms: Symbols,
+}
+
+/// Function symbols of an object's `.symtab`, sorted by address, for crash
+/// reports: one string table and a fixed-size record per symbol (a
+/// `String` per symbol cost about 24 MiB per process, kept twice; see
+/// docs/plan/memory-baseline.md).
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub struct Symbols {
+    entries: Vec<SymbolEntry>,
+    names: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SymbolEntry {
+    start: u64,
+    size: u64,
+    /// Offset and length of the name in `names`.
+    name: u32,
+    len: u32,
+}
+
+impl Symbols {
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn name(&self, e: &SymbolEntry) -> &str {
+        &self.names[e.name as usize..e.name as usize + e.len as usize]
+    }
+
+    /// `(start, size, name)` of the `i`-th symbol in address order.
+    pub fn get(&self, i: usize) -> Option<(u64, u64, &str)> {
+        self.entries.get(i).map(|e| (e.start, e.size, self.name(e)))
+    }
+
+    /// Adds a symbol; [`Symbols::finish`] sorts them.
+    pub fn push(&mut self, start: u64, size: u64, name: &str) {
+        let (Ok(off), Ok(len)) = (u32::try_from(self.names.len()), u32::try_from(name.len()))
+        else {
+            return;
+        };
+        if off.checked_add(len).is_none() {
+            return;
+        }
+        self.names.push_str(name);
+        self.entries.push(SymbolEntry {
+            start,
+            size,
+            name: off,
+            len,
+        });
+    }
+
+    /// Sorts by address, then size, then name (the order a sorted
+    /// `(start, size, name)` list had), and gives back unused capacity.
+    pub fn finish(&mut self) {
+        let mut v = std::mem::take(&mut self.entries);
+        v.sort_by(|a, b| (a.start, a.size, self.name(a)).cmp(&(b.start, b.size, self.name(b))));
+        v.shrink_to_fit();
+        self.entries = v;
+        self.names.shrink_to_fit();
+    }
+
+    /// `(start, name)` of the symbol whose range holds `off`: the last one
+    /// starting at or before it, if `off` is within its size (a symbol of
+    /// size 0 covers its first byte).
+    pub fn containing(&self, off: u64) -> Option<(u64, &str)> {
+        let i = self.entries.partition_point(|e| e.start <= off);
+        let e = self.entries.get(i.checked_sub(1)?)?;
+        (off < e.start + e.size.max(1)).then(|| (e.start, self.name(e)))
+    }
 }
 
 /// Address ranges of loaded objects, for the handler (which only uses
@@ -71,7 +146,9 @@ pub fn trace(args: std::fmt::Arguments<'_>) {
     }
 }
 
-pub fn register(o: &Object) {
+/// Adds a linked object to the crash handler's ranges; `syms` is its
+/// `.symtab` symbols, moved out of the object (nothing else reads them).
+pub fn register(o: &Object, syms: Symbols) {
     let build_id = object_build_id(o).unwrap_or_else(|| "none".into());
     let mut r = RANGES.lock().unwrap_or_else(|e| e.into_inner());
     r.push(Range {
@@ -81,7 +158,7 @@ pub fn register(o: &Object) {
         name: o.name.clone(),
         path: o.path.clone(),
         build_id,
-        syms: o.local_symbols.clone(),
+        syms,
     });
     write_lldb_file(&r);
 }
@@ -163,12 +240,10 @@ fn describe_with(addr: u64, full: bool) -> Option<String> {
     let r = RANGES.try_lock().ok()?;
     let o = r.iter().find(|o| addr >= o.base && addr < o.end)?;
     let off = addr - o.bias;
-    let i = o.syms.partition_point(|s| s.0 <= off);
-    let sym = i
-        .checked_sub(1)
-        .and_then(|i| o.syms.get(i))
-        .filter(|s| off < s.0 + s.1.max(1))
-        .map(|s| format!(" ({}+{:#x})", s.2, off - s.0))
+    let sym = o
+        .syms
+        .containing(off)
+        .map(|(start, name)| format!(" ({}+{:#x})", name, off - start))
         .unwrap_or_default();
     let mut s = format!("{}+{:#x}{}", o.name, off, sym);
     if full {
@@ -443,11 +518,11 @@ fn read_frame(fp: u64) -> Option<(u64, u64)> {
 
 /// Function symbols of `.symtab` (not loaded at run time; read from the
 /// file), sorted by address, for crash reports.
-pub fn read_symtab(path: &Path) -> Vec<(u64, u64, String)> {
+pub fn read_symtab(path: &Path) -> Symbols {
     use crate::elf::*;
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut fh) = std::fs::File::open(path) else {
-        return vec![];
+        return Symbols::default();
     };
     let mut read_at = |off: u64, len: usize| -> Option<Vec<u8>> {
         if len > 256 << 20 {
@@ -459,19 +534,19 @@ pub fn read_symtab(path: &Path) -> Vec<(u64, u64, String)> {
         Some(v)
     };
     let Some(head) = read_at(0, 64) else {
-        return vec![];
+        return Symbols::default();
     };
     let Some(eh) = read_at_t::<Ehdr>(&head, 0) else {
-        return vec![];
+        return Symbols::default();
     };
     if eh.e_shoff == 0 || eh.e_shentsize as usize != 64 {
-        return vec![];
+        return Symbols::default();
     }
     let Some(sh) = read_at(eh.e_shoff, eh.e_shnum as usize * 64) else {
-        return vec![];
+        return Symbols::default();
     };
     let shdr = |i: usize| read_at_t::<Shdr>(&sh, (i * 64) as u64);
-    let mut out = vec![];
+    let mut out = Symbols::default();
     for i in 0..eh.e_shnum as usize {
         let Some(s) = shdr(i) else { break };
         if s.sh_type != SHT_SYMTAB {
@@ -498,14 +573,14 @@ pub fn read_symtab(path: &Path) -> Vec<(u64, u64, String)> {
                 continue;
             }
             let end = names[so..].iter().position(|&b| b == 0).unwrap_or(0);
-            out.push((
+            out.push(
                 sym.st_value,
                 sym.st_size,
-                String::from_utf8_lossy(&names[so..so + end]).into_owned(),
-            ));
+                &String::from_utf8_lossy(&names[so..so + end]),
+            );
         }
     }
-    out.sort();
+    out.finish();
     out
 }
 
@@ -636,6 +711,49 @@ mod host_image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lookup of the sorted `(start, size, name)` list the compact
+    /// table replaced, for comparison.
+    fn old_lookup(v: &[(u64, u64, String)], off: u64) -> Option<String> {
+        let i = v.partition_point(|s| s.0 <= off);
+        i.checked_sub(1)
+            .and_then(|i| v.get(i))
+            .filter(|s| off < s.0 + s.1.max(1))
+            .map(|s| format!(" ({}+{:#x})", s.2, off - s.0))
+    }
+
+    #[test]
+    fn compact_symbols_answer_as_the_sorted_list_did() {
+        let raw: Vec<(u64, u64, &str)> = vec![
+            (0x2000, 0x40, "b"),
+            (0x1000, 0x100, "a"),
+            (0x2000, 0x40, "a_alias"),
+            (0x2000, 0x10, "short"),
+            (0x3000, 0, "sized_zero"),
+            (0x1080, 0x20, "inner"),
+            (0x5000, 0x10, "z\u{e9}"),
+        ];
+        let mut c = Symbols::default();
+        for (a, b, n) in &raw {
+            c.push(*a, *b, n);
+        }
+        c.finish();
+        let mut old: Vec<(u64, u64, String)> = raw
+            .iter()
+            .map(|(a, b, n)| (*a, *b, n.to_string()))
+            .collect();
+        old.sort();
+        assert_eq!(c.len(), old.len());
+        for (i, o) in old.iter().enumerate() {
+            assert_eq!(c.get(i), Some((o.0, o.1, o.2.as_str())));
+        }
+        for off in (0..0x6000u64).step_by(4).chain([0x3000, 0x3001, 0x2040]) {
+            let new = c
+                .containing(off)
+                .map(|(start, name)| format!(" ({}+{:#x})", name, off - start));
+            assert_eq!(new, old_lookup(&old, off), "at {off:#x}");
+        }
+    }
 
     #[test]
     fn finds_the_gnu_build_id_note() {
