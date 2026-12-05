@@ -45,6 +45,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   is open, as sysd's compositor thread does for its own windows. Proper:
   a directory change notification on `system\` shared by both.
   (crates/andruna-sysd/src/wm/mod.rs, aow/t4-sysd-broker)
+- **App-owned windows: the splash is sysd's window** - with
+  `window_owner=app`, a launch without the launcher's starting window
+  (from the manager, a notification, a jump list entry, or the launcher
+  while sysd runs) shows the splash in a window of sysd's compositor,
+  which the app's window replaces as its starting window. sysd's
+  compositor (about 21 MiB private) so starts for every such launch and
+  the splash runs at medium integrity. Proper: the launcher's starting
+  window for every launch, or an early window in andruna-app (ADR 0172,
+  consequences), chosen by measuring which is on screen sooner.
+  (crates/andruna-sysd/src/wm/starting.rs, aow/t7-start-focus, ADR 0172)
 
 - **Windows Hello: which factor verified the user** - a prompt for a
   biometric only shows Windows Hello's dialog, which always offers the

@@ -26,6 +26,7 @@
 //! over a pair of byte streams (the host's pipes to sysd).
 
 use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -292,6 +293,9 @@ pub struct WindowHost {
     hwnd: isize,
     main: SurfaceId,
     caption: Mutex<Caption>,
+    /// The window waits hidden to replace its starting window (ADR 0165,
+    /// task T7) until the compositor reports it shown.
+    replacing: Arc<AtomicBool>,
     events: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -333,10 +337,12 @@ impl WindowHost {
             }
         };
         events.report(FromApp::Created { hwnd: hwnd as u64 });
+        let replacing = Arc::new(AtomicBool::new(spec.starting_window.is_some()));
         let weak = Arc::downgrade(&compositor);
+        let r = replacing.clone();
         let thread = std::thread::Builder::new()
             .name("window-events".into())
-            .spawn(move || forward(rx, weak, window, main, events))?;
+            .spawn(move || forward(rx, weak, window, main, r, events))?;
         Ok((
             WindowHost {
                 compositor: Some(compositor),
@@ -347,6 +353,7 @@ impl WindowHost {
                     app: spec.caption_color,
                     settings: spec.settings,
                 }),
+                replacing,
                 events: Some(thread),
             },
             connection,
@@ -406,8 +413,13 @@ impl WindowHost {
             ToApp::LocationUsed(u) => c.location_used(w, location_use(u))?,
             ToApp::Focus => {
                 // sysd allowed this process the foreground; Windows may
-                // still refuse, which only flashes the taskbar button.
-                c.focus(w)?;
+                // still refuse, which only flashes the taskbar button. A
+                // window still hidden behind its starting window is not
+                // activated: it shows active when it replaces it, and sysd
+                // brought the starting window forward.
+                if !self.replacing.load(Ordering::SeqCst) {
+                    c.focus(w)?;
+                }
             }
             ToApp::Drive { id, step: s } => {
                 let error = c.drive(w, step(s)).err().map(|e| e.to_string());
@@ -507,11 +519,15 @@ fn forward(
     compositor: Weak<Compositor>,
     window: WindowId,
     main: SurfaceId,
+    replacing: Arc<AtomicBool>,
     events: impl WindowEvents,
 ) {
     let mut display = w::Display::default();
     let mut first_frame = false;
     while let Ok(e) = rx.recv() {
+        if matches!(e, Event::Shown { window: win } if win == window) {
+            replacing.store(false, Ordering::SeqCst);
+        }
         if let Event::Configuration {
             window: win,
             layout,
