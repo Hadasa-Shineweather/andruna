@@ -333,10 +333,7 @@ mod tests {
             check_layout(0x1_0000_0000 | 0x0409_0409, &loaded),
             Err(Refusal::UnknownLayout)
         );
-        assert_eq!(
-            check_layout(0x0409_0409, &[]),
-            Err(Refusal::UnknownLayout)
-        );
+        assert_eq!(check_layout(0x0409_0409, &[]), Err(Refusal::UnknownLayout));
     }
 
     #[test]

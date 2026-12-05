@@ -340,7 +340,9 @@ impl Inner {
         let st = &mut *g;
         Self::expire(st, id, now, after);
         let Some(w) = st.windows.get_mut(&id) else {
-            return Err(Invalid::OutOfOrder("IME message of a window that is not open"));
+            return Err(Invalid::OutOfOrder(
+                "IME message of a window that is not open",
+            ));
         };
         after.reply = Some(w.reply.clone());
         check_text(&what)?;
@@ -455,7 +457,9 @@ impl Inner {
             let st = &mut *g;
             Self::expire(st, id, now, &mut after);
             let Some(w) = st.windows.get_mut(&id) else {
-                return Err(Invalid::OutOfOrder("keyboard layout of a window that is not open"));
+                return Err(Invalid::OutOfOrder(
+                    "keyboard layout of a window that is not open",
+                ));
             };
             after.reply = Some(w.reply.clone());
             if !w.budget.take(COST_LAYOUT, now) {

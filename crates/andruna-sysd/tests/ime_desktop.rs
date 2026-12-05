@@ -88,9 +88,7 @@ fn hebrew_text_of_the_foreground_window_reaches_the_ime_channel() {
         hwnd: h.0 as u64,
     };
     broker.open(window, registration, reply).unwrap();
-    inputd
-        .send(&header(KIND_EDITOR, UID), Send::Block)
-        .unwrap();
+    inputd.send(&header(KIND_EDITOR, UID), Send::Block).unwrap();
     let t = Instant::now();
     while channel.editor_uid() != Some(UID) {
         assert!(t.elapsed() < WAIT, "sysd did not take the editor report");
@@ -110,7 +108,9 @@ fn hebrew_text_of_the_foreground_window_reaches_the_ime_channel() {
     assert_eq!(u32::from_le_bytes(m[12..16].try_into().unwrap()), UID);
     assert_eq!(&m[33..], hello.as_bytes());
     let seq = u32::from_le_bytes(m[8..12].try_into().unwrap());
-    inputd.send(&header(KIND_COMMIT_ACK, seq), Send::Block).unwrap();
+    inputd
+        .send(&header(KIND_COMMIT_ACK, seq), Send::Block)
+        .unwrap();
     assert_eq!(app.recv_timeout(WAIT), Ok(ToApp::ImeCommitted { id: 1 }));
 
     // The layout Windows uses now is a loaded one, and its map is the one
@@ -127,9 +127,7 @@ fn hebrew_text_of_the_foreground_window_reaches_the_ime_channel() {
     let expected = kcm::generate(|scan, mods| ime::key_output(current, scan, mods));
     assert_eq!(overlays.lock().unwrap().last(), Some(&expected));
     if loaded.contains(&HEBREW) {
-        let hebrew = FromApp::KeyboardLayout {
-            hkl: HEBREW as u64,
-        };
+        let hebrew = FromApp::KeyboardLayout { hkl: HEBREW as u64 };
         assert_eq!(
             broker.handle(window, true, hebrew),
             Ok(Outcome::LayoutApplied)

@@ -121,7 +121,13 @@ impl Desktop for TestDesktop {
     }
 }
 
-fn open(broker: &ImeBroker, window: u64, package: &str, uid: u32, pid: u32) -> mpsc::Receiver<ToApp> {
+fn open(
+    broker: &ImeBroker,
+    window: u64,
+    package: &str,
+    uid: u32,
+    pid: u32,
+) -> mpsc::Receiver<ToApp> {
     let (tx, rx) = mpsc::channel();
     let reply: Reply = Arc::new(move |m| {
         let _ = tx.send(m);
@@ -153,7 +159,8 @@ fn text_reaches_only_an_editor_of_the_senders_uid() {
     };
 
     // Inside the build tree, never outside the repository.
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ime-uid-{}", std::process::id()));
+    let root =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ime-uid-{}", std::process::id()));
     let name = format!(r"\\.\pipe\Andruna.binder.imeuid.{}", std::process::id());
     let binder = Binder::start(&name).unwrap();
     let _sm = KillOnDrop(
@@ -187,13 +194,8 @@ fn text_reaches_only_an_editor_of_the_senders_uid() {
     // The editor's calls: composing, commit, andruna_inputd's probe.
     let ar = root.join("app");
     std::fs::create_dir_all(&ar).unwrap();
-    let mut acmd = binder.native_command(
-        &sm.elf_runner,
-        &app,
-        &["3".to_string()],
-        &sm.lib_dirs,
-        &ar,
-    );
+    let mut acmd =
+        binder.native_command(&sm.elf_runner, &app, &["3".to_string()], &sm.lib_dirs, &ar);
     acmd.stdout(Stdio::piped());
     let child = acmd.spawn().unwrap();
     binder.allow(child.id(), APP_UID);
@@ -206,11 +208,7 @@ fn text_reaches_only_an_editor_of_the_senders_uid() {
     // process.
     let t = Instant::now();
     while channel.editor_uid() != Some(APP_UID) {
-        assert!(
-            t.elapsed() < WAIT,
-            "editor uid: {:?}",
-            channel.editor_uid()
-        );
+        assert!(t.elapsed() < WAIT, "editor uid: {:?}", channel.editor_uid());
         std::thread::sleep(Duration::from_millis(5));
     }
 

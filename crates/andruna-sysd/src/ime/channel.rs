@@ -400,10 +400,7 @@ mod tests {
     #[test]
     fn own_acknowledgements_and_unknown_messages_are_told_apart() {
         let (c, _peer) = pair(true);
-        assert_eq!(
-            c.dispatch(&header(KIND_COMMIT_ACK, 5)),
-            Incoming::OwnAck(5)
-        );
+        assert_eq!(c.dispatch(&header(KIND_COMMIT_ACK, 5)), Incoming::OwnAck(5));
         assert_eq!(c.dispatch(&header(0x7F, 5)), Incoming::Unknown);
         assert_eq!(c.dispatch(&[1, 2, 3]), Incoming::Unknown);
         assert_eq!(c.dispatch(&[]), Incoming::Unknown);
@@ -493,8 +490,12 @@ mod tests {
             )
             .unwrap();
         recv(&theirs);
-        theirs.send(&header(KIND_EDITOR, 10_078), How::Block).unwrap();
-        theirs.send(&header(KIND_COMMIT_ACK, 9), How::Block).unwrap();
+        theirs
+            .send(&header(KIND_EDITOR, 10_078), How::Block)
+            .unwrap();
+        theirs
+            .send(&header(KIND_COMMIT_ACK, 9), How::Block)
+            .unwrap();
         theirs
             .send(&header(KIND_COMMIT_ACK, seq), How::Block)
             .unwrap();

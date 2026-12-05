@@ -240,9 +240,7 @@ impl Rig {
 
     /// andruna_inputd answers a commit.
     fn answer(&self, kind: u16, seq: u32) {
-        self.inputd()
-            .send(&header(kind, seq), Send::Block)
-            .unwrap();
+        self.inputd().send(&header(kind, seq), Send::Block).unwrap();
     }
 
     /// The next message andruna_inputd read.
@@ -253,7 +251,11 @@ impl Rig {
     /// andruna_inputd read nothing more.
     fn got_nothing(&self) {
         let r = self.received.recv_timeout(Duration::from_millis(150));
-        assert!(r.is_err(), "andruna_inputd read {:?}", r.map(|m| decode(&m)));
+        assert!(
+            r.is_err(),
+            "andruna_inputd read {:?}",
+            r.map(|m| decode(&m))
+        );
     }
 
     fn send(&self, window: u64, message: FromApp) -> Result<Outcome, Invalid> {
@@ -335,10 +337,7 @@ fn text_of_a_window_without_the_focus_is_dropped() {
     rig.editor(Some(UID_A));
 
     // No foreground window at all (a locked session).
-    assert_eq!(
-        rig.send(1, composing("a")),
-        dropped(Refusal::NoForeground)
-    );
+    assert_eq!(rig.send(1, composing("a")), dropped(Refusal::NoForeground));
     // Another window has the foreground, also one of the same process.
     rig.foreground(0x2000, 600);
     assert_eq!(rig.send(1, commit(1, "a")), dropped(Refusal::NotForeground));
@@ -355,8 +354,11 @@ fn text_of_a_window_without_the_focus_is_dropped() {
     );
     assert_eq!(app.try_recv(), Ok(ToApp::ImeCommitted { id: 3 }));
     assert_eq!(
-        rig.broker
-            .handle(WindowId(1), false, FromApp::ImeEvent(ImeEvent::FinishComposing)),
+        rig.broker.handle(
+            WindowId(1),
+            false,
+            FromApp::ImeEvent(ImeEvent::FinishComposing)
+        ),
         dropped(Refusal::TaskNotFocused)
     );
     rig.got_nothing();
@@ -618,10 +620,7 @@ fn text_over_the_protocols_limit_is_a_violation() {
     rig.foreground(0x1000, 500);
     rig.editor(Some(UID_A));
     let long = "x".repeat(MAX_IME_TEXT + 1);
-    assert_eq!(
-        rig.send(1, commit(1, &long)),
-        Err(Invalid::Field("text"))
-    );
+    assert_eq!(rig.send(1, commit(1, &long)), Err(Invalid::Field("text")));
     assert_eq!(rig.send(1, composing(&long)), Err(Invalid::Field("text")));
     assert_eq!(rig.send(1, commit(1, "")), Err(Invalid::Field("text")));
     assert!(app.try_recv().is_err());
@@ -720,7 +719,10 @@ fn the_map_follows_the_window_that_has_the_focus() {
     assert_eq!(current().as_deref(), Some("overlay of 0x4090409"));
     // B takes the focus.
     rig.foreground(0x2000, 600);
-    assert_eq!(rig.broker.focused(WindowId(2), true), Outcome::LayoutApplied);
+    assert_eq!(
+        rig.broker.focused(WindowId(2), true),
+        Outcome::LayoutApplied
+    );
     assert_eq!(current().as_deref(), Some("overlay of 0x40d040d"));
     // Back to A without a word from the window manager: A's first text
     // brings its map back.
@@ -857,7 +859,10 @@ fn frames_of_the_window_channel_drive_the_broker() {
         frame(commit(1, "early")),
         Err(Invalid::OutOfOrder(_))
     ));
-    assert_eq!(frame(FromApp::Created { hwnd: 0x000A_0B0C }), Ok(Outcome::NotIme));
+    assert_eq!(
+        frame(FromApp::Created { hwnd: 0x000A_0B0C }),
+        Ok(Outcome::NotIme)
+    );
     assert_eq!(
         frame(FromApp::KeyboardLayout { hkl: HEBREW as u64 }),
         Ok(Outcome::LayoutApplied)
@@ -869,10 +874,7 @@ fn frames_of_the_window_channel_drive_the_broker() {
     rig.answer(KIND_COMMIT_ACK, got.seq);
     assert_eq!(to_app.recv_timeout(WAIT), Ok(ToApp::ImeCommitted { id: 1 }));
     // What the protocol's validation refuses never reaches the broker.
-    assert_eq!(
-        frame(commit(2, "a\u{0}b")),
-        Err(Invalid::Field("text"))
-    );
+    assert_eq!(frame(commit(2, "a\u{0}b")), Err(Invalid::Field("text")));
     assert_eq!(
         frame(FromApp::KeyboardLayout { hkl: 0 }),
         Err(Invalid::Field("hkl"))
