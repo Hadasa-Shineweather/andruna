@@ -213,10 +213,16 @@ pub enum Reply {
     /// service, a job) needs `package`'s process, which is not running:
     /// `start-process <package> <reason>`. The process starts without a
     /// task window.
-    StartProcess { package: String, reason: String },
+    StartProcess {
+        package: String,
+        reason: String,
+    },
     /// A process started for background work is idle (no receiver, service
     /// or job runs in it): `stop-process <package> <pid>`.
-    StopProcess { package: String, pid: u32 },
+    StopProcess {
+        package: String,
+        pid: u32,
+    },
     /// What a package's media session shows in Windows' media controls
     /// (ADR 0133).
     Media(MediaUpdate),
@@ -702,8 +708,7 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
         "start-process" => {
             let package = w.next()?;
             let reason = w.next()?;
-            if !andruna_ipc::is_valid_package_name(package)
-                || !BACKGROUND_REASONS.contains(&reason)
+            if !andruna_ipc::is_valid_package_name(package) || !BACKGROUND_REASONS.contains(&reason)
             {
                 return None;
             }
