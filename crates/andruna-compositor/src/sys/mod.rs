@@ -5,6 +5,7 @@ pub mod capture;
 pub mod gfx;
 pub mod ime;
 pub mod inject;
+pub mod input_guard;
 pub mod pointer;
 pub mod shell;
 pub mod shm;

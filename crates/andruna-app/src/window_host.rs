@@ -307,6 +307,9 @@ impl WindowHost {
     /// ([`crate::attach_guest_window`]); `events` gets the window's
     /// reports, [`FromApp::Created`] first.
     pub fn open(spec: &w::Spec, events: impl WindowEvents) -> io::Result<(WindowHost, Connection)> {
+        // Input posted or sent to the window by another process is
+        // dropped (task T10 of the app-owned window plan).
+        andruna_compositor::sys::input_guard::set_enabled(true);
         let (compositor, rx) = Compositor::start()?;
         let compositor = Arc::new(compositor);
         let window = compositor.create_window(window_spec(spec))?;
