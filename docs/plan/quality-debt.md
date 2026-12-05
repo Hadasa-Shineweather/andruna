@@ -250,14 +250,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   shortcuts are not read, pinning is unsupported. Proper: persist them
   and map them (and pinned shortcuts) to Start menu jump lists or
   shortcuts. (p3-app-sweep-headless)
-- **Jobs** - `jobscheduler` runs an app's jobs only while its process is
-  attached (no process is started for a job), keeps them in memory (lost
-  when the system server restarts), and treats charging, battery not low,
-  storage not low and device idle as unmet (sysd does not report power or
-  storage state), so jobs with those constraints wait for their deadline.
-  Content-trigger jobs and user-initiated jobs are not supported. Proper:
-  sysd reports power and storage state; jobs persisted; processes started
-  for jobs. (p3-app-sweep-headless)
+- **Jobs** - `jobscheduler` starts an app's process for a ready job
+  (`start-process <package> job`), persists jobs with `isPersisted`
+  (jobs.bin in the system server's data), and decides charging and
+  battery not low from sysd's power line and storage not low from the
+  data volume's free space; but power and storage are looked at again
+  only every 60 s while a job waits on them (no change callback), the
+  network constraint uses the state at the system server's start, device
+  idle is always unmet (jobs with it wait for their deadline), and
+  content-trigger and user-initiated jobs are not supported. Proper:
+  change notifications for power, storage and network, Windows' idle
+  state. (JobSchedulerService, p3-app-sweep-headless)
 - **Starting activities** - `startActivity` starts activities of the
   caller's own package only (component or intent filter, first match),
   in the same task window; the source activity is paused but not stopped

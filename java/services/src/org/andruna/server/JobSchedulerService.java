@@ -31,24 +31,30 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * {@code jobscheduler}: apps' jobs, run while the app's process runs
- * ({@link AppServices}: no process is started for a job yet) and their
- * constraints are met, as far as Andruna knows them:
+ * {@code jobscheduler}: apps' jobs, run when their constraints are met, as
+ * far as Andruna knows them:
  * <ul>
  * <li>a network constraint is met when Windows reports internet access at
  * the system server's start (sysd's network line, ADR 0095), an unmetered
  * one also when Windows says the connection is not metered;</li>
- * <li>charging, battery not low, storage not low and device idle are not
- * known yet, so a job that requires one of them waits (until its
- * deadline, when it has one);</li>
+ * <li>charging and battery not low from sysd's power line (ADR 0139), by
+ * {@link JobConstraints}; storage not low from the free space of the
+ * data volume;</li>
+ * <li>device idle is not known, so such a job waits (until its deadline,
+ * when it has one);</li>
  * <li>minimum latency, deadlines, periodic jobs and back-off follow
  * JobInfo.</li>
  * </ul>
- * A job runs as JobServiceContext runs it: its JobService is bound in the
- * app's process, startJob gets JobParameters with a callback, jobFinished
- * ends it (rescheduled with back-off when asked), and a job that runs
- * longer than 10 minutes is stopped. Jobs are not persisted across system
- * server starts. See docs/plan/quality-debt.md.
+ * A job whose constraints are met while its app's process does not run
+ * makes the activity manager ask sysd for the process
+ * ({@code start-process <package> job}, ADR 0104); the job runs when it
+ * attaches. A job runs as JobServiceContext runs it: its JobService is
+ * bound in the app's process, startJob gets JobParameters with a callback,
+ * jobFinished ends it (rescheduled with back-off when asked), and a job
+ * that runs longer than 10 minutes is stopped. Persisted jobs
+ * (JobInfo.isPersisted, which needs RECEIVE_BOOT_COMPLETED) are kept in
+ * {@link JobStore} across system server starts. See
+ * docs/plan/quality-debt.md.
  *
  * <p>Implemented: schedule, enqueue, cancel, cancelAll,
  * cancelAllInNamespace, getAllPendingJobsInNamespace, getPendingJob,
@@ -191,18 +197,105 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
     private final Coverage mCoverage;
     private final Handler mHandler;
     private final List<Job> mJobs = new ArrayList<>();
+    private final JobStore mStore;
+    /** Packages whose process was asked for a job and has not attached yet. */
+    private final java.util.Set<String> mStarting = new java.util.HashSet<>();
+    private volatile java.util.function.Predicate<String> mProcessStarter;
     private int mWorkIds;
 
-    public JobSchedulerService(Control control, Packages packages, AppServices services) {
+    /** How often waiting power and storage constraints are looked at again. */
+    private static final long DEVICE_STATE_POLL_MS = 60_000;
+    private static final String RECEIVE_BOOT_COMPLETED =
+            "android.permission.RECEIVE_BOOT_COMPLETED";
+
+    public JobSchedulerService(Control control, Packages packages, AppServices services,
+            JobStore store) {
         super(Permissions.Enforcer.INSTANCE);
         mControl = control;
         mPackages = packages;
         mServices = services;
+        mStore = store;
         mCoverage = new Coverage(NAME, getClass(), IJobScheduler.Stub.class);
         HandlerThread t = new HandlerThread("andruna-jobs");
         t.start();
         mHandler = new Handler(t.getLooper());
-        services.addAttachListener(p -> mHandler.post(this::evaluate));
+        services.addAttachListener(p -> mHandler.post(() -> {
+            synchronized (this) {
+                mStarting.remove(p.packageName);
+            }
+            evaluate();
+        }));
+        restore();
+        mHandler.post(this::evaluate);
+    }
+
+    /**
+     * How a process is started for a job: blocks until the package's
+     * process attached (true) or did not come (false).
+     */
+    public void setProcessStarter(java.util.function.Predicate<String> starter) {
+        mProcessStarter = starter;
+    }
+
+    /** Loads the persisted jobs of packages still installed with the same uid. */
+    private void restore() {
+        long nowElapsed = SystemClock.elapsedRealtime();
+        long nowWall = System.currentTimeMillis();
+        int n = 0;
+        for (JobStore.Record r : mStore.load()) {
+            if (mPackages.uid(r.packageName) != r.uid) {
+                continue;
+            }
+            JobInfo info;
+            Parcel p = Parcel.obtain();
+            try {
+                p.unmarshall(r.info, 0, r.info.length);
+                p.setDataPosition(0);
+                info = JobInfo.CREATOR.createFromParcel(p);
+            } catch (RuntimeException e) {
+                Slog.w(TAG, "a persisted job of " + r.packageName + " is unreadable", e);
+                continue;
+            } finally {
+                p.recycle();
+            }
+            Job j = new Job(r.packageName, r.uid, r.namespace, info, nowElapsed);
+            j.earliest = JobStore.toElapsed(r.earliestWallMs, nowElapsed, nowWall);
+            j.deadline = JobStore.toElapsed(r.deadlineWallMs, nowElapsed, nowWall);
+            j.failures = r.failures;
+            mJobs.add(j);
+            n++;
+        }
+        if (n > 0) {
+            Slog.i(TAG, n + " persisted job(s) restored");
+        }
+    }
+
+    /** Writes the persisted jobs (all of them) to the store. Locked. */
+    private void persistLocked() {
+        long nowElapsed = SystemClock.elapsedRealtime();
+        long nowWall = System.currentTimeMillis();
+        List<JobStore.Record> out = new ArrayList<>();
+        for (Job j : mJobs) {
+            if (!j.info.isPersisted()) {
+                continue;
+            }
+            Parcel p = Parcel.obtain();
+            byte[] bytes;
+            try {
+                j.info.writeToParcel(p, 0);
+                bytes = p.marshall();
+            } finally {
+                p.recycle();
+            }
+            out.add(new JobStore.Record(j.packageName, j.uid, j.namespace,
+                    JobStore.toWall(j.earliest, nowElapsed, nowWall),
+                    JobStore.toWall(j.deadline, nowElapsed, nowWall), j.failures, bytes));
+        }
+        try {
+            mStore.save(out);
+        } catch (java.io.IOException e) {
+            Slog.w(TAG, "cannot write the persisted jobs", e);
+        }
     }
 
     public Coverage coverage() {
@@ -243,6 +336,11 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
                     + " does not require android.permission.BIND_JOB_SERVICE permission");
         }
         int uid = Binder.getCallingUid();
+        if (job.isPersisted() && Permissions.check(RECEIVE_BOOT_COMPLETED, uid)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            throw new IllegalArgumentException("Error: requested job be persisted without"
+                    + " holding RECEIVE_BOOT_COMPLETED permission.");
+        }
         synchronized (this) {
             Job existing = null;
             for (Job j : mJobs) {
@@ -269,6 +367,9 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
             if (work != null) {
                 work.setWorkId(++mWorkIds);
                 j.work.add(work);
+            }
+            if (job.isPersisted() || (existing != null && existing.info.isPersisted())) {
+                persistLocked();
             }
         }
         mHandler.post(this::evaluate);
@@ -321,6 +422,9 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
                         stop.add(j.running);
                     }
                 }
+            }
+            if (n > 0) {
+                persistLocked();
             }
         }
         for (Running r : stop) {
@@ -411,13 +515,19 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         if (now < j.earliest) {
             return "latency";
         }
-        if (mServices.process(j.packageName) == null) {
-            return "process";
+        String device = now >= j.deadline ? null : unmetConstraint(j);
+        if (device != null) {
+            return device;
         }
-        if (now >= j.deadline) {
-            // An expired deadline runs the job without its constraints.
-            return null;
-        }
+        // Ready but for its process: sysd is asked for it.
+        return mServices.process(j.packageName) == null ? "process" : null;
+    }
+
+    /**
+     * The constraint of {@code j} that is not met, or null (an expired
+     * deadline runs the job without them).
+     */
+    private String unmetConstraint(Job j) {
         JobInfo i = j.info;
         if (i.getRequiredNetwork() != null || i.getNetworkType() != JobInfo.NETWORK_TYPE_NONE) {
             Control.NetworkSpec n = mControl.network();
@@ -431,17 +541,22 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
                 return "network";
             }
         }
-        // Not known yet (power and storage state are not reported to the
-        // system server): such a job waits.
-        if (i.isRequireCharging()) {
+        Control.PowerSpec power = mControl.power();
+        if (i.isRequireCharging() && !JobConstraints.charging(power != null,
+                power != null && power.ac)) {
             return "charging";
         }
-        if (i.isRequireBatteryNotLow()) {
+        if (i.isRequireBatteryNotLow() && !JobConstraints.batteryNotLow(power != null,
+                power != null && power.ac, power != null ? power.batteryPercent : -1)) {
             return "battery";
         }
         if (i.isRequireStorageNotLow()) {
-            return "storage";
+            java.io.File data = android.os.Environment.getDataDirectory();
+            if (!JobConstraints.storageNotLow(data.getUsableSpace(), data.getTotalSpace())) {
+                return "storage";
+            }
         }
+        // Not known (Windows' idle state is not reported): such a job waits.
         if (i.isRequireDeviceIdle()) {
             return "idle";
         }
@@ -453,6 +568,7 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         long now = SystemClock.elapsedRealtime();
         long next = Long.MAX_VALUE;
         List<Job> run = new ArrayList<>();
+        List<String> processes = new ArrayList<>();
         synchronized (this) {
             for (Job j : mJobs) {
                 if (j.running != null) {
@@ -463,13 +579,47 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
                     run.add(j);
                 } else if (why.equals("latency")) {
                     next = Math.min(next, j.earliest);
-                } else if (j.deadline != Long.MAX_VALUE) {
-                    next = Math.min(next, j.deadline);
+                } else if (why.equals("process")) {
+                    if (mStarting.add(j.packageName)) {
+                        processes.add(j.packageName);
+                    }
+                } else {
+                    if (j.deadline != Long.MAX_VALUE) {
+                        next = Math.min(next, j.deadline);
+                    }
+                    if (!why.equals("network") && !why.equals("idle")) {
+                        // Power and storage change without a call here.
+                        next = Math.min(next, now + DEVICE_STATE_POLL_MS);
+                    }
                 }
             }
         }
         for (Job j : run) {
             start(j, now >= j.deadline);
+        }
+        java.util.function.Predicate<String> starter = mProcessStarter;
+        for (String pkg : processes) {
+            if (starter == null) {
+                synchronized (this) {
+                    mStarting.remove(pkg);
+                }
+                continue;
+            }
+            // Off the job thread: the start waits for the process to attach;
+            // the attach listener evaluates again.
+            Thread t = new Thread(() -> {
+                boolean ok = starter.test(pkg);
+                synchronized (this) {
+                    mStarting.remove(pkg);
+                }
+                if (!ok) {
+                    Slog.w(TAG, "the process of " + pkg + " did not start for its jobs");
+                    // Tried again at the next look, not at once.
+                    mHandler.postDelayed(this::evaluate, DEVICE_STATE_POLL_MS);
+                }
+            }, "job-process-start");
+            t.setDaemon(true);
+            t.start();
         }
         mHandler.removeCallbacks(mEvaluate);
         if (next != Long.MAX_VALUE) {
@@ -569,6 +719,9 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
                 j.deadline = now + j.info.getIntervalMillis();
             } else if (j.work.isEmpty()) {
                 mJobs.remove(j);
+            }
+            if (j.info.isPersisted()) {
+                persistLocked();
             }
         }
         mServices.unbind(r.binding);
