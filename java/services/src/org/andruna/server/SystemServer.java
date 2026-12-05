@@ -122,7 +122,12 @@ public final class SystemServer {
                 new ActivityManagerService(control, packages, atm, new SettingsProvider());
         AppServices appServices = new AppServices(packages);
         am.setAppServices(appServices);
-        JobSchedulerService jobs = new JobSchedulerService(control, packages, appServices);
+        // Persisted jobs are kept across runs in the system server's data.
+        JobSchedulerService jobs = new JobSchedulerService(control, packages, appServices,
+                new JobStore(new java.io.File(android.os.Environment.getDataSystemDirectory(),
+                        "jobs.bin")));
+        jobs.setProcessStarter(pkg -> am.startProcess(pkg, "job",
+                Broadcasts.START_TIMEOUT_MS) != null);
         control.addPackageListener(jobs::forgetPackage);
         s.put(JobSchedulerService.NAME, jobs);
         am.addProvider(new BrokerProvider(BrokerCodec.DOCUMENTS_AUTHORITY, control));

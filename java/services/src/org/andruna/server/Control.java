@@ -24,7 +24,7 @@ import java.util.Map;
  * andruna-system 2
  * display &lt;width&gt; &lt;height&gt; &lt;dpi&gt; &lt;refresh Hz&gt;
  * package &lt;name&gt; &lt;uid&gt; &lt;permission,...|-&gt; [&lt;rationale,...|-&gt; [&lt;app op,...&gt;]]
- * launch &lt;seq&gt; &lt;package&gt; &lt;uid&gt; &lt;activity|-&gt;
+ * launch &lt;seq&gt; &lt;package&gt; &lt;uid&gt; &lt;activity|-&gt; [background]
  * broker &lt;handle&gt;   the broker channel (ADR 0073, ADR 0089)
  * window ... / window-closed ... / input-channel ...   ({@link TaskWindows})
  * task-display &lt;package&gt; &lt;width&gt; &lt;height&gt; &lt;dpi&gt; &lt;refresh Hz&gt;
@@ -181,12 +181,18 @@ public final class Control {
         public final int uid;
         /** The activity, or null for the launcher activity. */
         public final String activity;
+        /**
+         * A process the system server asked for ({@code start-process}):
+         * no window and no activity, for a broadcast, a service or a job.
+         */
+        public final boolean background;
 
-        Launch(long seq, String packageName, int uid, String activity) {
+        Launch(long seq, String packageName, int uid, String activity, boolean background) {
             this.seq = seq;
             this.packageName = packageName;
             this.uid = uid;
             this.activity = activity;
+            this.background = background;
         }
     }
 
@@ -558,13 +564,14 @@ public final class Control {
                     return true;
                 }
                 case "launch": {
-                    if (w.length != 5) {
+                    boolean background = w.length == 6 && w[5].equals("background");
+                    if (w.length != 5 && !background) {
                         return false;
                     }
                     long seq = Long.parseLong(w[1]);
                     String activity = w[4].equals("-") ? null : w[4];
                     int uid = Integer.parseInt(w[3]);
-                    mLaunches.put(seq, new Launch(seq, w[2], uid, activity));
+                    mLaunches.put(seq, new Launch(seq, w[2], uid, activity, background));
                     if (!mPackages.containsKey(w[2])) {
                         mPackages.put(w[2], new Pkg(w[2], uid, new ArrayList<>()));
                     }
