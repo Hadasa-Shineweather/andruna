@@ -19,7 +19,7 @@ the app's settings; this changes only what the platform reports as the
 app's installer, never a licence check or Play Integrity result, and it
 is the one exception to "no automatic reports"
 ([installer of record set by the user](06-compatibility-policy.md#installer-of-record-set-by-the-user),
-[ADR 0173](../decisions/0173-installer-of-record-set-by-the-user.md)).
+[ADR 0174](../decisions/0174-installer-of-record-set-by-the-user.md)).
 
 ## Account sign-in
 

@@ -1,4 +1,4 @@
-# 0173 - Installer of record set by the user
+# 0174 - Installer of record set by the user
 
 **Status:** accepted by the maintainer, 2026-12-05 (approved for
 implementation 2026-12-06)

@@ -79,4 +79,4 @@ without a review screen and without an opt-out, as disclosed in the install
 terms. A report that cannot be sent is queued and retried at the next
 start, at most 3 attempts. Nothing else is sent automatically; problem
 reports keep the flow above. See
-[ADR 0173](0173-installer-of-record-set-by-the-user.md).
+[ADR 0174](0174-installer-of-record-set-by-the-user.md).
