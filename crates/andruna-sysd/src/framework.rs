@@ -2066,7 +2066,11 @@ mod tests {
         assert!(installer_list_line(INSTALLER_ALLOWLIST).starts_with("installer-list 7b"));
         assert_eq!(
             package_signers_line("a.b", &["ab".repeat(32), "cd".repeat(32)]),
-            format!("package-signers a.b {},{}\n", "ab".repeat(32), "cd".repeat(32))
+            format!(
+                "package-signers a.b {},{}\n",
+                "ab".repeat(32),
+                "cd".repeat(32)
+            )
         );
         assert_eq!(package_signers_line("a.b", &[]), "package-signers a.b -\n");
         assert_eq!(

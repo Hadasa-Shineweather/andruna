@@ -442,7 +442,10 @@ impl PackageStore for DatabaseStore {
     }
 
     fn signers(&self, package: &str) -> Vec<String> {
-        self.db.get(package).map(|r| r.signing.signers).unwrap_or_default()
+        self.db
+            .get(package)
+            .map(|r| r.signing.signers)
+            .unwrap_or_default()
     }
 
     fn update_runtime(
