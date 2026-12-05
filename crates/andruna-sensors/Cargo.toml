@@ -1,0 +1,33 @@
+[package]
+name = "andruna-sensors"
+description = "The PC's sensors for Android's sensor service (ADR 0167): Windows.Devices.Sensors read by sysd, converted to Android's sensor events and written to each app's event channel."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "andruna-sensors"
+path = "src/bin/andruna-sensors.rs"
+
+[dependencies]
+andruna-seqpacket = { path = "../andruna-seqpacket" }
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Devices_Sensors",
+    "Foundation",
+    "Foundation_Collections",
+    "Win32_Foundation",
+    "Win32_System_Performance",
+    "Win32_System_SystemInformation",
+    "Win32_System_WindowsProgramming",
+]
+
+[lints]
+workspace = true

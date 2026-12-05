@@ -645,6 +645,10 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             mBound.remove(proc.packageName, proc);
         }
         mBackground.died(proc.packageName, proc.pid);
+        java.util.function.IntConsumer deaths = mProcessDeaths;
+        if (deaths != null) {
+            deaths.accept(proc.pid);
+        }
         mBroadcasts.processDied(proc);
         recordExit(proc);
     }
@@ -889,6 +893,13 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     }
 
     /** The attached processes and the services bound in them. */
+    /** Told the pid of each app process that dies (the sensor service, ADR 0167). */
+    private volatile java.util.function.IntConsumer mProcessDeaths;
+
+    public void setProcessDeaths(java.util.function.IntConsumer deaths) {
+        mProcessDeaths = deaths;
+    }
+
     public void setAppServices(AppServices services) {
         mAppServices = services;
     }

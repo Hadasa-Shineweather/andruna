@@ -300,3 +300,263 @@ fn without_internet_a_contained_page_cannot_reach_the_network() {
     let _ = p.wait(Duration::from_secs(30));
     p.kill();
 }
+
+/// A page loads with the probe started as sysd starts an app whose window
+/// it owns (`window_owner = "app"`, ADR 0172): in a job of its package
+/// with the UI limits of `andruna_sysd::hardening::job::limits`, nested
+/// in a kill-on-close job like the supervisor's. WebView2's browser,
+/// renderer and GPU processes inherit the job (task T10).
+#[test]
+fn a_page_loads_in_the_package_job_with_its_ui_limits() {
+    use andruna_sysd::hardening::job;
+    let pkg = Pkg::install("job");
+    let outer = job::OuterJob::new().unwrap();
+    let temp = pkg.data().join("tmp");
+    std::fs::create_dir_all(&temp).unwrap();
+    let env = appcontainer::container_environment(&temp);
+    let args = vec![
+        pkg.data().join("webview2").display().to_string(),
+        "top".to_string(),
+        RED_PAGE.to_string(),
+        "0".to_string(),
+    ];
+    let (mut out_r, out_w) = std::io::pipe().unwrap();
+    let (p, package_job) = job::launch(&Launch {
+        sandbox: &pkg.sb,
+        capabilities: &[Capability::Runtime],
+        exe: &pkg.exe,
+        args: &args,
+        stdio: [None, Some(out_w.as_handle()), Some(out_w.as_handle())],
+        inherit: &[],
+        job: Some(outer.handle()),
+        environment: Some(&env),
+        handle_env: None,
+        current_dir: Some(&pkg.data()),
+        suspended: false,
+        less_privileged: None,
+    })
+    .unwrap();
+    drop(out_w);
+    assert_eq!(package_job.ui_limits().unwrap(), job::limits());
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut pending = String::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = out_r.read(&mut buf).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            pending.push_str(&String::from_utf8_lossy(&buf[..n]));
+            while let Some(i) = pending.find('\n') {
+                let line = pending[..i].trim_end().to_string();
+                pending.drain(..=i);
+                eprintln!("probe: {line}");
+                let _ = tx.send(line);
+            }
+        }
+    });
+    let title = pump_until(|| {
+        let l = rx.try_recv().ok()?;
+        fail_on_process_failure(&l);
+        l.strip_prefix("title ").map(str::to_string)
+    });
+    assert_eq!(
+        title.as_deref(),
+        Some("\"contained\""),
+        "the page did not load under the package job's UI limits"
+    );
+    assert_eq!(p.wait(Duration::from_secs(30)).unwrap(), Some(0));
+}
+
+/// The job a measured page load runs in, inside an outer kill-on-close
+/// job like the supervisor's.
+#[derive(Clone, Copy, Debug)]
+enum JobSetup {
+    /// No job of the package: the process is in the outer job only (as
+    /// every app process is with `window_owner = "sysd"`).
+    OuterOnly,
+    /// A package job nested in the outer job, with these UI limits and,
+    /// with `breakaway`, `JOB_OBJECT_LIMIT_BREAKAWAY_OK` (diagnostics: a
+    /// process WebView2 creates with `CREATE_BREAKAWAY_FROM_JOB` leaves
+    /// the package job then).
+    Package { ui_limits: u32, breakaway: bool },
+}
+
+/// What a page load gave: `Ok` with the page's title, or `Err` with the
+/// failure (the runtime's `processFailed` line, or the probe's exit
+/// code).
+fn load_in_job(test: &str, setup: JobSetup) -> Result<String, String> {
+    use andruna_sysd::hardening::job::{self, PackageJob};
+    let pkg = Pkg::install(test);
+    let outer = job::OuterJob::new().map_err(|e| format!("outer job: {e}"))?;
+    let temp = pkg.data().join("tmp");
+    std::fs::create_dir_all(&temp).map_err(|e| format!("temp: {e}"))?;
+    let env = appcontainer::container_environment(&temp);
+    let args = vec![
+        pkg.data().join("webview2").display().to_string(),
+        "top".to_string(),
+        RED_PAGE.to_string(),
+        "0".to_string(),
+    ];
+    let (mut out_r, out_w) = std::io::pipe().map_err(|e| format!("pipe: {e}"))?;
+    let launch = Launch {
+        sandbox: &pkg.sb,
+        capabilities: &[Capability::Runtime],
+        exe: &pkg.exe,
+        args: &args,
+        stdio: [None, Some(out_w.as_handle()), Some(out_w.as_handle())],
+        inherit: &[],
+        job: Some(outer.handle()),
+        environment: Some(&env),
+        handle_env: None,
+        current_dir: Some(&pkg.data()),
+        suspended: false,
+        less_privileged: None,
+    };
+    let (p, _package_job) = match setup {
+        JobSetup::OuterOnly => (
+            appcontainer::launch(&launch).map_err(|e| format!("launch: {e}"))?,
+            None,
+        ),
+        JobSetup::Package {
+            ui_limits,
+            breakaway,
+        } => {
+            let j = if breakaway {
+                PackageJob::with_breakaway(ui_limits)
+            } else {
+                PackageJob::with_limits(ui_limits)
+            }
+            .map_err(|e| format!("package job: {e}"))?;
+            let (p, j) = job::launch_in(&launch, j).map_err(|e| format!("launch: {e}"))?;
+            (p, Some(j))
+        }
+    };
+    drop(out_w);
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut pending = String::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = out_r.read(&mut buf).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            pending.push_str(&String::from_utf8_lossy(&buf[..n]));
+            while let Some(i) = pending.find('\n') {
+                let line = pending[..i].trim_end().to_string();
+                pending.drain(..=i);
+                let _ = tx.send(line);
+            }
+        }
+    });
+    let end = Instant::now() + Duration::from_secs(60);
+    let result = loop {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(l) => {
+                if l.contains("\"ev\":\"processFailed\"") {
+                    break Err(l);
+                }
+                if let Some(t) = l.strip_prefix("title ") {
+                    break Ok(t.to_string());
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let code = p.wait(Duration::from_secs(5)).ok().flatten();
+                break Err(format!("the probe ended without a title, exit {code:?}"));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if Instant::now() > end {
+            break Err("no title within 60 s".to_string());
+        }
+    };
+    p.kill();
+    // The jobs' processes end with the outer job (WebView2's too).
+    drop(outer);
+    result
+}
+
+/// Which jobs and UI limits WebView2's processes run under. A page is
+/// loaded once per row, all rows run, one line per row
+/// (`ui_limit <row> ok` or `ui_limit <row> FAIL <why>`); the lines also
+/// go to `ui-limit-rows.txt` in the test's temporary directory. The rows:
+/// the outer job only; a package job with no UI limits, with and
+/// without `JOB_OBJECT_LIMIT_BREAKAWAY_OK`; each candidate limit alone;
+/// all candidates with `JOB_OBJECT_LIMIT_BREAKAWAY_OK`. It fails when a
+/// row within the package job's own limits (`job::limits()`) does not
+/// load. Its result of 2026-12-05 (CI run 47563877502) is the table beside
+/// `andruna_sysd::hardening::job::UI_LIMITS`; it takes about two minutes.
+#[test]
+#[ignore = "measurement, about two minutes: cargo test -p andruna-webview --test appcontainer -- --ignored which_ui_limits_a_page_loads_under --nocapture"]
+fn which_ui_limits_a_page_loads_under() {
+    use andruna_sysd::hardening::job;
+    let all: u32 = job::CANDIDATE_LIMITS
+        .iter()
+        .map(|(_, f)| f)
+        .fold(0, |a, f| a | f);
+    let mut rows: Vec<(String, JobSetup)> = vec![
+        ("OUTER_JOB_ONLY".into(), JobSetup::OuterOnly),
+        (
+            "NO_UI_LIMITS".into(),
+            JobSetup::Package {
+                ui_limits: 0,
+                breakaway: false,
+            },
+        ),
+        (
+            "NO_UI_LIMITS+BREAKAWAY_OK".into(),
+            JobSetup::Package {
+                ui_limits: 0,
+                breakaway: true,
+            },
+        ),
+    ];
+    for (name, flag) in job::CANDIDATE_LIMITS {
+        rows.push((
+            (*name).to_string(),
+            JobSetup::Package {
+                ui_limits: *flag,
+                breakaway: false,
+            },
+        ));
+    }
+    rows.push((
+        "ALL_FIVE+BREAKAWAY_OK".into(),
+        JobSetup::Package {
+            ui_limits: all,
+            breakaway: true,
+        },
+    ));
+    let mut table = Vec::new();
+    let mut broken = Vec::new();
+    for (i, (name, setup)) in rows.iter().enumerate() {
+        let r = load_in_job(&format!("row{i}"), *setup);
+        let line = match &r {
+            Ok(_) => format!("ui_limit {name} ok"),
+            Err(why) => format!("ui_limit {name} FAIL {why}"),
+        };
+        println!("{line}");
+        eprintln!("{line}");
+        if let JobSetup::Package {
+            ui_limits,
+            breakaway: false,
+        } = setup
+            && r.is_err()
+            && ui_limits & !job::limits() == 0
+        {
+            broken.push(name.clone());
+        }
+        table.push(line);
+    }
+    let text = table.join("\n");
+    let _ = std::fs::write(
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-limit-rows.txt"),
+        &text,
+    );
+    assert!(
+        broken.is_empty(),
+        "a page does not load within the package job's limits: {broken:?}\n{text}"
+    );
+}

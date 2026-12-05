@@ -106,8 +106,8 @@ endif()
 # (ALooper), assets (AAssetManager, AAsset), configuration (AConfiguration)
 # and tracing (ATrace), on libandroid_runtime, libinput and libandroidfw as
 # on Android; Andruna's window conversions (on the view natives) and
-# sensors (none yet). Exported through AOSP's libandroid.map.txt; the
-# functions not built yet are not defined (--undefined-version). On Android
+# sensors (on the sensor service client in libandroid_runtime, ADR 0167).
+# Exported through AOSP's libandroid.map.txt; the functions not built yet are not defined (--undefined-version). On Android
 # libandroid.so holds libnativewindow, so the NDK's ANativeWindow_*
 # functions are found through it: here it needs the hwui stage's
 # libnativewindow.so, named by a link-only placeholder with that soname.
@@ -130,7 +130,7 @@ if(_fw_input)
     "${_na}/looper.cpp" "${_na}/native_activity.cpp" "${_na}/trace.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/jni/libandroid_window.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/jni/libandroid_surface_control.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/jni/sensor_none.cpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/jni/sensor_ndk.cpp")
   foreach(lib libandroid_runtime_jni libutils_framework)
     target_include_directories(android_ndk_so PRIVATE
       $<TARGET_PROPERTY:${lib},INCLUDE_DIRECTORIES>)

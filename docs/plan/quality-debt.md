@@ -9,6 +9,36 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
+- **UI limits on the package job** - with `window_owner = "app"` each
+  app process runs in a job of its package, but the job has no
+  `JOB_OBJECT_UILIMIT_*` at all (`UI_LIMITS = 0`, `CLIPBOARD_LIMITS_ON =
+  false`): WebView2's browser, renderer and GPU processes inherit the
+  app's job, and the renderer fails to launch under any UI limit
+  (`launchFailed`, exit code `0x12`, every one of `GLOBALATOMS`,
+  `SYSTEMPARAMETERS`, `DESKTOP`, `DISPLAYSETTINGS`, `EXITWINDOWS` alone,
+  CI run 47563877502). What they would close: a global atom table of the
+  app's own (`GLOBALATOMS`), depth behind the AppContainer for system
+  parameters, desktops and display settings, logging off and shutting
+  down (`EXITWINDOWS`), and with the clipboard limits a direct clipboard
+  that bypasses sysd's broker. The job still gives kill on close, the
+  watcher's process list and per-package accounting. Proper: WebView2's
+  browser in a helper process in the same AppContainer, in a job without
+  UI limits, and the app's own process in a job with them (together with
+  T9, andruna-queue#7). (crates/andruna-sysd/src/hardening/job.rs,
+  aow/t10-hardening, ADR 0172)
+
+- **App-owned window hardening** - the window watcher and the indicators
+  start once, with the first app-owned window's process, and are not
+  retried when they fail to start (the window then has no sysd
+  indicator, logged as `app_window_hardening_failed`). The posted input
+  guard accepts a key up without a source while the key is up, and a
+  character right after a real key down, whoever posted it. Proper:
+  retry the watcher; for the guard, a source check for every key
+  message once Windows reports one reliably for keys (measure on a
+  desktop first). (crates/andruna-sysd/src/hardening,
+  crates/andruna-compositor/src/sys/input_guard.rs, aow/t10-hardening,
+  ADR 0172)
+
 - **App-owned windows: messages sysd does not handle yet** - with
   `window_owner=app`, sysd's broker passes IME events and commits and
   keyboard layout changes on as `Effect::Other` and only logs them;
@@ -163,9 +193,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Direct3D texture (ADR 0072) in the child surface's visual without a
   copy, with release fences, and color layers as solid visuals.
   (p5-surface-control, ADR 0121)
-- **Sensors** - the NDK sensor manager reports no sensors until phase 6
-  reads the PC's (the Java SensorManager is unchanged). (p5-native-libs,
-  ADR 0113)
+- **Sensors** (ADR 0167) - the guest natives talk to `sensorservice`
+  through a hand-written client (aosp/guest/jni/sensor_client.cpp)
+  instead of AOSP's libsensor; sensor ranges and resolutions are typical
+  PC values, not the device's (Windows' sensor API does not report them);
+  the system server polls process states every 500 ms to pause a
+  background app's sensors. Proper: build libsensor once its libpermission,
+  virtual device AIDL and aconfig dependencies are built; read ranges from
+  the sensor driver's properties (`Windows.Devices.Sensors` custom
+  properties or the HID descriptor); an activity manager callback on
+  process state changes. (p6-sensors)
 - **Redundant OES forwarders in libandruna_view.so** -
   aosp/guest/view/opengl_es1.cpp defines the OES_fixed_point,
   OES_single_precision and OES_blend_* names (hidden) for the framework's
@@ -816,15 +853,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **System services of a PC** (ADR 0139) - `media_metrics` stays null
   (its AIDL is not in the pinned framework sources); downloads fail at
   once instead of downloading through sysd; no printing through Windows;
-  Windows' assistive technology is not bridged to accessibility; no
-  sensors from Windows; `ACTION_BATTERY_CHANGED` is current when read but
+  Windows' assistive technology is not bridged to accessibility;
+  `ACTION_BATTERY_CHANGED` is current when read but
   not sent on changes; a change of an app's own locales reaches a process
   of the app without a running activity only at its next activity or
   process; an activity that handles `locale` gets the new resources but
   its `onConfigurationChanged` was not seen to run in the services test
   (the change was sent as an activity configuration change; the cause in
   the client is not found yet). Proper: a download service in sysd,
-  Windows print and sensor bridges, the battery broadcast on sysd's power
+  Windows print bridge, the battery broadcast on sysd's power
   line, the process configuration sent to every process of the package,
   the handled locale change reaching `onConfigurationChanged` (then
   check `changed=true` in `system_services.rs` again).

@@ -16,8 +16,6 @@
 //                          stays with the Java side)
 //   DisplayManagerGlobal   nSignalNativeCallbacks: no NDK display callbacks
 //                          are registered (libandroid is not built)
-//   SystemSensorManager    no sensor service: an empty sensor list, direct
-//                          channels and operation parameters fail
 //
 // @CriticalNative methods take no JNIEnv or jclass; the others do.
 
@@ -95,33 +93,6 @@ void protologLogString(JNIEnv*, jclass, jint, jstring, jstring, jlong, jint, jlo
 // ---- android.hardware.display.DisplayManagerGlobal
 void signalNativeCallbacks(JNIEnv*, jclass, jfloat) {}
 
-// ---- android.hardware.SystemSensorManager
-// A manager object for the Java side to hold; it lists no sensor.
-char gNoSensors;
-void sensorClassInit(JNIEnv*, jclass) {}
-jlong sensorCreate(JNIEnv*, jclass, jstring) {
-    return static_cast<jlong>(reinterpret_cast<uintptr_t>(&gNoSensors));
-}
-jboolean sensorAtIndex(JNIEnv*, jclass, jlong, jobject, jint) {
-    return JNI_FALSE;
-}
-void sensorList(JNIEnv*, jclass, jlong, jobject) {}
-void sensorRuntimeList(JNIEnv*, jclass, jlong, jint, jobject) {}
-jboolean sensorFalse(JNIEnv*, jclass, jlong) {
-    return JNI_FALSE;
-}
-void sensorRegisterClient(JNIEnv*, jclass, jlong, jobject) {}
-jint sensorCreateDirectChannel(JNIEnv*, jclass, jlong, jint, jlong, jint, jint, jobject) {
-    return -ENODEV;
-}
-void sensorDestroyDirectChannel(JNIEnv*, jclass, jlong, jint) {}
-jint sensorConfigDirectChannel(JNIEnv*, jclass, jlong, jint, jint, jint) {
-    return -ENODEV;
-}
-jint sensorSetOperationParameter(JNIEnv*, jclass, jlong, jint, jint, jfloatArray, jintArray) {
-    return -ENODEV;
-}
-
 #define M(name, sig, fn) {name, sig, reinterpret_cast<void*>(fn)}
 
 const JNINativeMethod gDebugStore[] = {
@@ -170,25 +141,6 @@ const JNINativeMethod gDisplayManagerGlobal[] = {
         M("nSignalNativeCallbacks", "(F)V", signalNativeCallbacks),
 };
 
-const JNINativeMethod gSensors[] = {
-        M("nativeClassInit", "()V", sensorClassInit),
-        M("nativeCreate", "(Ljava/lang/String;)J", sensorCreate),
-        M("nativeGetSensorAtIndex", "(JLandroid/hardware/Sensor;I)Z", sensorAtIndex),
-        M("nativeGetDefaultDeviceSensorAtIndex", "(JLandroid/hardware/Sensor;I)Z",
-          sensorAtIndex),
-        M("nativeGetDynamicSensors", "(JLjava/util/List;)V", sensorList),
-        M("nativeGetRuntimeSensors", "(JILjava/util/List;)V", sensorRuntimeList),
-        M("nativeIsDataInjectionEnabled", "(J)Z", sensorFalse),
-        M("nativeIsReplayDataInjectionEnabled", "(J)Z", sensorFalse),
-        M("nativeIsHalBypassReplayDataInjectionEnabled", "(J)Z", sensorFalse),
-        M("nativeRegisterClientListener", "(JLandroid/os/IBinder;)V", sensorRegisterClient),
-        M("nativeCreateDirectChannel", "(JIJIILandroid/hardware/HardwareBuffer;)I",
-          sensorCreateDirectChannel),
-        M("nativeDestroyDirectChannel", "(JI)V", sensorDestroyDirectChannel),
-        M("nativeConfigDirectChannel", "(JIII)I", sensorConfigDirectChannel),
-        M("nativeSetOperationParameter", "(JII[F[I)I", sensorSetOperationParameter),
-};
-
 
 #undef M
 
@@ -206,7 +158,6 @@ const Table gTables[] = {
         T("com/android/internal/security/VerityUtils", gVerity),
         T("com/android/internal/protolog/ProtoLogNative", gProtoLog),
         T("android/hardware/display/DisplayManagerGlobal", gDisplayManagerGlobal),
-        T("android/hardware/SystemSensorManager", gSensors),
 };
 #undef T
 

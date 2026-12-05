@@ -860,3 +860,49 @@ input).
   without a WebView, or with the WebView2 processes outside the limited
   job; both need a probe first, as do the IME and a real drop under it.
 - Setting UI limits on a job nested in sysd's kill-on-close job works.
+
+### WebView2 under the UI limits (T10, measured 2026-12-05)
+
+**Status:** measured in CI, run 47563877502, on the x64 and arm64
+Windows runners, with andruna-webview's
+`which_ui_limits_a_page_loads_under` (now `#[ignore]`; `cargo test -p
+andruna-webview --test appcontainer -- --ignored
+which_ui_limits_a_page_loads_under --nocapture`). Each row starts
+`andruna-webview-probe` in a package's AppContainer, inside an outer
+kill-on-close job like sysd's, and loads a page; "loads" means the
+page's title was read. Both architectures gave the same result.
+
+| Row | Package job | Page |
+| --- | --- | --- |
+| `OUTER_JOB_ONLY` | none (the outer job only) | loads |
+| `NO_UI_LIMITS` | nested, no UI limits | loads |
+| `NO_UI_LIMITS+BREAKAWAY_OK` | nested, no UI limits, `JOB_OBJECT_LIMIT_BREAKAWAY_OK` | loads |
+| `GLOBALATOMS` | nested, this limit alone | fails |
+| `SYSTEMPARAMETERS` | nested, this limit alone | fails |
+| `DESKTOP` | nested, this limit alone | fails |
+| `DISPLAYSETTINGS` | nested, this limit alone | fails |
+| `EXITWINDOWS` | nested, this limit alone | fails |
+| `ALL_FIVE+BREAKAWAY_OK` | nested, the five limits, `JOB_OBJECT_LIMIT_BREAKAWAY_OK` | fails |
+
+Every failure is the same: the runtime reports `processFailed` with
+`rendererExited`, `launchFailed` and exit code `0x12`, the code T1 saw
+under `UILIMIT_HANDLES`.
+
+What it means:
+
+- A nested job does not stop WebView2; a UI restriction does, whichever
+  one. The renderer does not launch in a job with any
+  `JOBOBJECT_BASIC_UI_RESTRICTIONS` flag, even one (`DESKTOP`,
+  `EXITWINDOWS`) whose subject the renderer never touches.
+- Allowing breakaway does not help: WebView2 does not create the
+  renderer outside the job.
+- So "What T10 can use" above no longer holds for the five limits while
+  WebView2's processes share the app's job. The decision (main PC,
+  2026-12-05): the package job has no UI limits (`UI_LIMITS = 0` in
+  `crates/andruna-sysd/src/hardening/job.rs`), the clipboard limits stay
+  off, and `UILIMIT_HANDLES` is never set. The job is kept for kill on
+  close, the window watcher's process list and per-package accounting.
+  The way back to UI limits (WebView2's browser in a helper process of
+  the same AppContainer, in a job without them, the app's own process in
+  a job with them) is in `docs/plan/quality-debt.md`, "UI limits on the
+  package job".
