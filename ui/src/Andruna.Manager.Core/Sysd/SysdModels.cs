@@ -14,12 +14,16 @@ public enum InstallerChoice : byte
 }
 
 /// <summary>
-/// Body of the InstallerSource response (0x8070): the user's choice, the
-/// package's version code and the SHA-256 digests of its signing
-/// certificates, lowercase hex, comma-separated.
+/// Body of the InstallerSource response (0x8070): the user's choice,
+/// whether Andruna's curated list names the package with its signing
+/// certificate, the package's version code and the SHA-256 digests of its
+/// signing certificates, lowercase hex, comma-separated.
 /// </summary>
-public sealed record InstallerSourceInfo(InstallerChoice Choice, ulong VersionCode, string Signers)
+public sealed record InstallerSourceInfo(InstallerChoice Choice, bool Listed, ulong VersionCode, string Signers)
 {
+    /// <summary>Whether the app is reported as installed from Google Play now.</summary>
+    public bool Applies => Choice == InstallerChoice.On || (Choice == InstallerChoice.Default && Listed);
+
     /// <summary>The first signing certificate's digest, or an empty string.</summary>
     public string FirstSigner => Signers.Split(',', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
 }

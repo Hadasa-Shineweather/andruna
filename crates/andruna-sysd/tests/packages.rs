@@ -400,9 +400,13 @@ fn installer_source(r: Response) -> (u8, u64, String) {
     match r {
         Response::InstallerSource {
             choice,
+            listed,
             version_code,
             signers,
-        } => (choice, version_code, signers),
+        } => {
+            assert!(!listed, "the curated list starts empty");
+            (choice, version_code, signers)
+        }
         r => panic!("not an installer source: {r:?}"),
     }
 }

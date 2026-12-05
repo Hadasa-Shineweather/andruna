@@ -275,7 +275,7 @@ public static class SysdWire
                 Cancellable: r.Bool())),
             Kind.InstallCancelNoted => new SysdResponse.InstallCancelNoted(r.Bool()),
             Kind.InstallerSource => new SysdResponse.InstallerSource(new InstallerSourceInfo(
-                (InstallerChoice)r.U8(), r.U64(), r.Str())),
+                (InstallerChoice)r.U8(), r.Bool(), r.U64(), r.Str())),
             Kind.Error => new SysdResponse.Error(SysdErrorCodes.FromWire(r.U16()), r.Str()),
             _ => throw new SysdProtocolException($"unknown message kind 0x{kind:x4}"),
         };

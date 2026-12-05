@@ -399,6 +399,7 @@ internal static class TestWire
             case SysdResponse.InstallerSource { Value: var src }:
                 kind = SysdWire.Kind.InstallerSource;
                 body.Add((byte)src.Choice);
+                body.Add(src.Listed ? (byte)1 : (byte)0);
                 U64(src.VersionCode);
                 Str(src.Signers);
                 break;

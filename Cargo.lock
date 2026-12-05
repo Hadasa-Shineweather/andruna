@@ -179,6 +179,7 @@ dependencies = [
  "andruna-pkg",
  "andruna-seqpacket",
  "png",
+ "serde_json",
  "windows",
  "windows-core",
  "windows-future",

@@ -131,6 +131,27 @@ pub fn installer_source_line(package: &str, choice: u8) -> String {
     format!("installer-source {package} {}\n", choice_word(choice))
 }
 
+/// Whether the curated list `json` names `package` with one of `signers`
+/// (an entry applies only to the certificate it names).
+pub fn listed(json: &str, package: &str, signers: &[String]) -> bool {
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(json) else {
+        return false;
+    };
+    let Some(entries) = root.get("entries").and_then(|e| e.as_array()) else {
+        return false;
+    };
+    entries.iter().any(|e| {
+        let pkg = e.get("package").and_then(|p| p.as_str());
+        let cert = e.get("cert_sha256").and_then(|c| c.as_str());
+        match (pkg, cert) {
+            (Some(p), Some(c)) if p == package => {
+                signers.iter().any(|s| s.eq_ignore_ascii_case(c))
+            }
+            _ => false,
+        }
+    })
+}
+
 /// `GetInstallerSource` and `SetInstallerSource` (`choice` given).
 pub fn handle(ctx: &Context, package: &str, choice: Option<u8>) -> Response {
     if !is_valid_package_name(package) {
@@ -166,8 +187,10 @@ pub fn handle(ctx: &Context, package: &str, choice: Option<u8>) -> Response {
         );
         ctx.supervisor.set_installer_source(package, choice);
     }
+    let signers = &record.signing.signers;
     Response::InstallerSource {
         choice: sources.get(package),
+        listed: listed(crate::framework::INSTALLER_ALLOWLIST, package, signers),
         version_code: record.version_code,
         signers: record.signing.signers.join(","),
     }
@@ -222,6 +245,20 @@ mod tests {
         std::fs::write(file, "other\ncom.example.z on\n").unwrap();
         assert!(s.all().is_empty());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_list_entry_applies_only_to_its_certificate() {
+        let cert = "ab".repeat(32);
+        let json = format!(
+            r#"{{"version":1,"entries":[{{"package":"a.b","cert_sha256":"{cert}","date":"2026-12-06","issue":1}}]}}"#
+        );
+        assert!(listed(&json, "a.b", &[cert.to_uppercase()]));
+        assert!(!listed(&json, "a.b", &["cd".repeat(32)]));
+        assert!(!listed(&json, "a.c", &[cert.clone()]));
+        assert!(!listed("not json", "a.b", &[cert]));
+        let shipped = crate::framework::INSTALLER_ALLOWLIST;
+        assert!(serde_json::from_str::<serde_json::Value>(shipped).is_ok());
     }
 
     #[test]

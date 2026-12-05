@@ -555,12 +555,14 @@ pub enum Response {
         cancelling: bool,
     },
     /// The answer to [`Request::GetInstallerSource`] and
-    /// [`Request::SetInstallerSource`]: the user's choice, the package's
-    /// version code and the SHA-256 digests of its signing certificates
-    /// (lowercase hex, comma-separated), which the manager's report and
-    /// the curated list use.
+    /// [`Request::SetInstallerSource`]: the user's choice, whether
+    /// Andruna's curated list names the package with its signing
+    /// certificate, the package's version code and the SHA-256 digests of
+    /// its signing certificates (lowercase hex, comma-separated), which the
+    /// manager's report uses.
     InstallerSource {
         choice: u8,
+        listed: bool,
         version_code: u64,
         signers: String,
     },
@@ -1400,11 +1402,13 @@ impl Response {
             }
             Self::InstallerSource {
                 choice,
+                listed,
                 version_code,
                 signers,
             } => {
                 let mut w = Writer::new(kind::INSTALLER_SOURCE, id);
                 w.u8(*choice);
+                w.u8(u8::from(*listed));
                 w.u64(*version_code);
                 w.str(signers);
                 w
@@ -1552,6 +1556,7 @@ impl Response {
             },
             kind::INSTALLER_SOURCE => Self::InstallerSource {
                 choice: r.u8()?,
+                listed: r.bool()?,
                 version_code: r.u64()?,
                 signers: r.str()?,
             },

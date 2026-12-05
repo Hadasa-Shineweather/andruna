@@ -76,7 +76,16 @@ public partial class App : Application
         ? new StartMenu(Path.Combine(devRoot, "start-menu"), Path.Combine(AppContext.BaseDirectory, LaunchExecutable.ExecutableName), DebugOverrides.InstanceArguments)
         : StartMenu.ForCurrentUser(AppContext.BaseDirectory);
 
-    public static AppPageServices AppPageServices => new(Paths, Launcher, StartMenu, Language);
+    public static AppPageServices AppPageServices => new(Paths, Launcher, StartMenu, Language, InstallerReports, Identity.Version);
+
+    /// <summary>
+    /// The automatic report sent when the user changes an app's "installed
+    /// from Google Play" setting (ADR 0173); kept and tried again at the next
+    /// start when the network fails.
+    /// </summary>
+    public static Core.Diagnostics.InstallerReportQueue InstallerReports { get; } = new(
+        Path.Combine(Paths.Diagnostics, "installer-reports.jsonl"),
+        ReportEndpoint is { } endpoint ? new Core.Diagnostics.ReportClient(ReportHttp, endpoint) : null);
 
     /// <summary>How often the manager checks that its sysd connection is still open.</summary>
     private static readonly TimeSpan KeepAliveInterval = TimeSpan.FromSeconds(10);
@@ -129,6 +138,19 @@ public partial class App : Application
         AppInstance.GetCurrent().Activated += (_, a) => _dispatcher.TryEnqueue(() => HandleActivation(a, redirected: true));
 
         HandleActivation(_activation, redirected: false);
+
+        // Installer reports a failed network kept: tried again now (ADR 0173).
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await InstallerReports.FlushAsync().ConfigureAwait(false);
+            }
+            catch (IOException)
+            {
+                // The queue stays for the next start.
+            }
+        });
     }
 
     /// <summary>Opens the window (or brings it forward) for a request.</summary>

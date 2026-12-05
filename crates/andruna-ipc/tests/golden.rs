@@ -297,6 +297,7 @@ fn pkg_responses() -> Vec<(&'static str, u32, Response)> {
             21,
             Response::InstallerSource {
                 choice: andruna_ipc::proto::INSTALLER_ON,
+                listed: false,
                 version_code: 4012,
                 signers: "ab".repeat(32),
             },

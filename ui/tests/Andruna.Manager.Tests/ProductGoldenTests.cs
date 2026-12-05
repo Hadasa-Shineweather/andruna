@@ -53,7 +53,7 @@ public class ProductGoldenTests
         { "response.install_progress", new SysdResponse.Progress(new InstallProgress(7, InstallProgressStage.ExtractingLibraries, 3_000_000_000, 5_000_000_123, true)) },
         { "response.install_progress_compiling", new SysdResponse.Progress(new InstallProgress(9, InstallProgressStage.Compiling, 0, 0, true)) },
         { "response.install_cancel_noted", new SysdResponse.InstallCancelNoted(true) },
-        { "response.installer_source", new SysdResponse.InstallerSource(new InstallerSourceInfo(InstallerChoice.On, 4012, string.Concat(Enumerable.Repeat("ab", 32)))) },
+        { "response.installer_source", new SysdResponse.InstallerSource(new InstallerSourceInfo(InstallerChoice.On, false, 4012, string.Concat(Enumerable.Repeat("ab", 32)))) },
         { "response.error_cancelled", new SysdResponse.Error(SysdErrorCode.Cancelled, "the install was cancelled (cancelled)") },
         {
             "response.package_infos", new SysdResponse.PackageInfos([new PackageInfo(
