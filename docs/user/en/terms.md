@@ -25,5 +25,5 @@ this setting.
 See also [Privacy](privacy.md).
 
 <!-- Sources: the clause is the maintainer's text of 2026-12-05
-(docs/decisions/0173-installer-of-record-set-by-the-user.md); the same
+(docs/decisions/0174-installer-of-record-set-by-the-user.md); the same
 text is in installer/lang/en-US.nsh. -->

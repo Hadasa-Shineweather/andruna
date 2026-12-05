@@ -103,7 +103,7 @@ apps); the manager's only HTTP client is
 ui/src/Andruna.Manager.Core/Diagnostics/ReportSender.cs ReportClient, used
 only by the Send button of the review dialog (ADR 0161; the worker:
 services/report-worker, rate limit keys in src/report.js rateLimits); the
-automatic installer report: ADR 0173 and docs/spec/06-compatibility-policy.md
+automatic installer report: ADR 0174 and docs/spec/06-compatibility-policy.md
 "Installer of record set by the user" (worker POST /installer, the
 manager's queue of at most 3 attempts); docs/spec/01-product.md M-5 (telemetry off by default); self-update:
 roadmap phase 8; Google services: roadmap phase 7; INTERNET capability:

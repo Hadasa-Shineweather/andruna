@@ -66,7 +66,7 @@ as an ADR and listed here.
 | Camera2 lists the same cameras as LEGACY devices: Media Foundation's sizes and rates for PRIVATE, YUV_420_888 and JPEG streams, lens facing from the panel, automatic exposure and white balance that cannot be changed, fixed focus, no flash, zoom, face detection, manual control, RAW or reprocessing, a typical webcam's optics, timestamp source unknown | Proposed ([ADR 0156](../decisions/0156-camera2-on-the-pcs-cameras.md)) |
 | An app's process state (`getMyMemoryState`) is ranked from its activities and services as Android ranks them; exit reasons are the exits the system server saw since it started, `REASON_CRASH` after a reported crash, else `REASON_UNKNOWN` | Proposed ([ADR 0142](../decisions/0142-process-state-and-exit-reasons.md)) |
 | The primary shared storage volume is mounted at `/sdcard` with Android's standard directories, in each app's own data (not shared with other apps or Windows until D-19); all files access is Android's: `MANAGE_EXTERNAL_STORAGE` is not granted at install, and the app op is `MODE_ALLOWED` only after the user allows it in sysd's dialog, opened by the app's settings intent and kept per package | Proposed ([ADR 0146](../decisions/0146-shared-storage-in-the-app-data.md)) |
-| The user may set any app as installed from Google Play; a curated list sets some apps for every user; changes are reported automatically as disclosed in the terms | Decided by the maintainer, 2026-12-05 ([ADR 0173](../decisions/0173-installer-of-record-set-by-the-user.md)) |
+| The user may set any app as installed from Google Play; a curated list sets some apps for every user; changes are reported automatically as disclosed in the terms | Decided by the maintainer, 2026-12-05 ([ADR 0174](../decisions/0174-installer-of-record-set-by-the-user.md)) |
 
 ### Installer of record set by the user
 
@@ -92,7 +92,7 @@ turn the setting off for any app, including one on the list.
   user or device identifier and are published, grouped per app and
   version, as public issues.
 
-See [ADR 0173](../decisions/0173-installer-of-record-set-by-the-user.md).
+See [ADR 0174](../decisions/0174-installer-of-record-set-by-the-user.md).
 
 ## Review
 

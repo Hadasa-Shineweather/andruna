@@ -106,6 +106,6 @@
   תלמד אילו אפליקציות צריכות את ההגדרה ותוכל להגדיר אותן לכולם. אי אפשר
   לכבות את הדיווח; מי שלא רוצה בו, שלא ישתמש בהגדרה. תוכנית ההתקנה מציגה
   את התנאים האלה לפני ההתקנה ([תנאים](../user/he/terms.md),
-  [ADR 0173](../decisions/0173-installer-of-record-set-by-the-user.md)).
+  [ADR 0174](../decisions/0174-installer-of-record-set-by-the-user.md)).
 
 </div>

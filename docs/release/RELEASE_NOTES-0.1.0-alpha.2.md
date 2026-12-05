@@ -115,4 +115,4 @@ they are merged.
   can set them for everyone. It cannot be turned off; if you do not want
   it, do not use the setting. The installer shows these terms before
   installing ([Terms](../user/en/terms.md),
-  [ADR 0173](../decisions/0173-installer-of-record-set-by-the-user.md)).
+  [ADR 0174](../decisions/0174-installer-of-record-set-by-the-user.md)).
