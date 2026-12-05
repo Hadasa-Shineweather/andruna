@@ -1,0 +1,475 @@
+//! Validation of the window channel's app messages (ADR 0172) and a
+//! mutation fuzz test of both decoders.
+//!
+//! The fuzz test takes the golden payloads (`tests/golden/window-v1.txt`)
+//! as seeds and decodes many mutated copies of them (bit flips, byte
+//! changes, truncation, insertion, length fields set to extremes). It
+//! checks that the decoders never panic, and that whatever an untrusted
+//! decode accepts is canonical (encodes back to the same bytes) and valid.
+//! The crate has no `cargo fuzz` setup; this runs in `cargo test` with a
+//! fixed seed, so a failure reproduces. `ANDRUNA_FUZZ_ITERATIONS` raises
+//! the count for longer runs.
+
+use andruna_ipc::window::{
+    AndroidConfig, Capture, Display, FromApp, ImeEvent, Invalid, Layout, MAX_ERROR_TEXT,
+    MAX_IME_TEXT, MAX_PENDING, Placement, Rect, Session, Step, ToApp,
+};
+
+fn layout() -> Layout {
+    Layout {
+        config: AndroidConfig {
+            font_scale: 1.0,
+            density_dpi: 240,
+            screen_width_dp: 411,
+            screen_height_dp: 891,
+            smallest_screen_width_dp: 411,
+            orientation: 1,
+            screen_layout: 0x122,
+            ui_mode: 0x11,
+            touchscreen: 1,
+            keyboard: 2,
+            keyboard_hidden: 1,
+            hard_keyboard_hidden: 1,
+            navigation: 1,
+            navigation_hidden: 1,
+            bounds: Rect::new(0, 0, 617, 1337),
+            app_bounds: Rect::new(0, 0, 617, 1337),
+            max_bounds: Rect::new(0, 0, 2560, 1600),
+            windowing_mode: 5,
+        },
+        content: Rect::new(0, 48, 617, 1385),
+        scale: 1.0,
+        letterboxed: false,
+    }
+}
+
+fn display() -> Display {
+    Display {
+        dpi: 144,
+        width: 2560,
+        height: 1600,
+        refresh_period_ns: Some(16_666_667),
+    }
+}
+
+fn config_msg(f: impl FnOnce(&mut Layout, &mut Display)) -> FromApp {
+    let mut l = layout();
+    let mut d = display();
+    f(&mut l, &mut d);
+    FromApp::Configuration {
+        layout: l,
+        changes: 0,
+        display: d,
+    }
+}
+
+fn refused(m: &FromApp, field: &str) {
+    match m.validate() {
+        Err(Invalid::Field(f)) => assert_eq!(f, field, "{m:?}"),
+        other => panic!("{m:?}: expected field `{field}` refused, got {other:?}"),
+    }
+    // The untrusted decoder refuses the same message from its bytes.
+    assert!(FromApp::decode_untrusted(&m.encode()).is_err(), "{m:?}");
+}
+
+#[test]
+fn valid_configuration_passes() {
+    assert_eq!(config_msg(|_, _| {}).validate(), Ok(()));
+}
+
+#[test]
+fn configuration_out_of_range_is_refused() {
+    let cases: Vec<(&str, FromApp)> = vec![
+        (
+            "font_scale",
+            config_msg(|l, _| l.config.font_scale = f32::NAN),
+        ),
+        ("font_scale", config_msg(|l, _| l.config.font_scale = 0.0)),
+        ("font_scale", config_msg(|l, _| l.config.font_scale = 11.0)),
+        ("density_dpi", config_msg(|l, _| l.config.density_dpi = 0)),
+        (
+            "density_dpi",
+            config_msg(|l, _| l.config.density_dpi = 100_000),
+        ),
+        (
+            "screen_width_dp",
+            config_msg(|l, _| l.config.screen_width_dp = -1),
+        ),
+        (
+            "screen_height_dp",
+            config_msg(|l, _| l.config.screen_height_dp = i32::MAX),
+        ),
+        (
+            "smallest_screen_width_dp",
+            config_msg(|l, _| l.config.smallest_screen_width_dp = 1000),
+        ),
+        ("orientation", config_msg(|l, _| l.config.orientation = 3)),
+        (
+            "screen_layout",
+            config_msg(|l, _| l.config.screen_layout = 0x400),
+        ),
+        ("ui_mode", config_msg(|l, _| l.config.ui_mode = 0x40)),
+        ("touchscreen", config_msg(|l, _| l.config.touchscreen = -1)),
+        ("keyboard", config_msg(|l, _| l.config.keyboard = 4)),
+        (
+            "keyboard_hidden",
+            config_msg(|l, _| l.config.keyboard_hidden = 4),
+        ),
+        (
+            "hard_keyboard_hidden",
+            config_msg(|l, _| l.config.hard_keyboard_hidden = 3),
+        ),
+        ("navigation", config_msg(|l, _| l.config.navigation = 5)),
+        (
+            "navigation_hidden",
+            config_msg(|l, _| l.config.navigation_hidden = 3),
+        ),
+        (
+            "bounds",
+            config_msg(|l, _| l.config.bounds = Rect::new(10, 0, 5, 10)),
+        ),
+        (
+            "app_bounds",
+            config_msg(|l, _| l.config.app_bounds = Rect::new(0, 0, 10, i32::MAX)),
+        ),
+        (
+            "max_bounds",
+            config_msg(|l, _| l.config.max_bounds = Rect::new(-(1 << 21), 0, 0, 10)),
+        ),
+        (
+            "windowing_mode",
+            config_msg(|l, _| l.config.windowing_mode = 7),
+        ),
+        (
+            "content",
+            config_msg(|l, _| l.content = Rect::new(0, 0, 1 << 17, 10)),
+        ),
+        ("scale", config_msg(|l, _| l.scale = f32::INFINITY)),
+        ("scale", config_msg(|l, _| l.scale = -1.0)),
+        ("scale", config_msg(|l, _| l.scale = 17.0)),
+        ("display.dpi", config_msg(|_, d| d.dpi = 0)),
+        ("display.width", config_msg(|_, d| d.width = 0)),
+        ("display.height", config_msg(|_, d| d.height = 1 << 17)),
+        (
+            "display.refresh_period_ns",
+            config_msg(|_, d| d.refresh_period_ns = Some(0)),
+        ),
+        (
+            "display.refresh_period_ns",
+            config_msg(|_, d| d.refresh_period_ns = Some(i64::MAX)),
+        ),
+    ];
+    for (field, m) in &cases {
+        refused(m, field);
+    }
+}
+
+#[test]
+fn handles_are_checked() {
+    assert_eq!(FromApp::Created { hwnd: 0x2_0A3C }.validate(), Ok(()));
+    // Sign-extended 32-bit values are handles too.
+    assert_eq!(
+        FromApp::Created {
+            hwnd: 0xFFFF_FFFF_8000_0010
+        }
+        .validate(),
+        Ok(())
+    );
+    refused(&FromApp::Created { hwnd: 0 }, "hwnd");
+    refused(&FromApp::Created { hwnd: 1 << 32 }, "hwnd");
+    refused(
+        &FromApp::Created {
+            hwnd: 0x8000_0000_0000_0000,
+        },
+        "hwnd",
+    );
+
+    assert_eq!(
+        FromApp::KeyboardLayout { hkl: 0x040D_040D }.validate(),
+        Ok(())
+    );
+    refused(&FromApp::KeyboardLayout { hkl: 0 }, "hkl");
+    refused(&FromApp::KeyboardLayout { hkl: 0x0409_0000 }, "hkl");
+    refused(&FromApp::KeyboardLayout { hkl: 1 << 40 }, "hkl");
+
+    let cap = |section, width, height| FromApp::Captured {
+        id: 1,
+        capture: Some(Capture {
+            section,
+            width,
+            height,
+        }),
+    };
+    assert_eq!(cap(0x1F4, 10, 10).validate(), Ok(()));
+    refused(&cap(0, 10, 10), "section");
+    refused(&cap(0x1F5, 10, 10), "section");
+    refused(&cap(u64::MAX, 10, 10), "section");
+    refused(&cap(1 << 32, 10, 10), "section");
+    refused(&cap(0x1F4, 0, 10), "width");
+    refused(&cap(0x1F4, 10, 1 << 17), "height");
+}
+
+#[test]
+fn placement_and_frames_are_checked() {
+    let p = |left, top, width_dip, height_dip| {
+        FromApp::Placement(Placement {
+            left,
+            top,
+            width_dip,
+            height_dip,
+        })
+    };
+    assert_eq!(p(-1200, 40, 411, 891).validate(), Ok(()));
+    refused(&p(i32::MIN, 0, 10, 10), "left");
+    refused(&p(0, i32::MAX, 10, 10), "top");
+    refused(&p(0, 0, 0, 10), "width_dip");
+    refused(&p(0, 0, 10, -5), "height_dip");
+    refused(&FromApp::FirstFrame { at_ns: -1 }, "at_ns");
+}
+
+#[test]
+fn ime_text_is_checked() {
+    let composing = |text: &str, cursor, target| {
+        FromApp::ImeEvent(ImeEvent::Composing {
+            text: text.into(),
+            cursor,
+            target,
+        })
+    };
+    // Cursor and target count UTF-16 units: an astral character is two.
+    assert_eq!(composing("a\u{1F600}", 3, Some((1, 3))).validate(), Ok(()));
+    refused(&composing("ab", 3, None), "cursor");
+    refused(&composing("ab", -1, None), "cursor");
+    refused(&composing("ab", 0, Some((2, 1))), "target");
+    refused(&composing("ab", 0, Some((-1, 1))), "target");
+    refused(&composing("ab", 0, Some((0, 3))), "target");
+    refused(&composing("a\0b", 0, None), "text");
+    refused(&composing(&"x".repeat(MAX_IME_TEXT + 1), 0, None), "text");
+
+    let commit = |text: &str| FromApp::ImeCommit {
+        id: 1,
+        text: text.into(),
+    };
+    assert_eq!(commit("\u{5e9}\u{5dc}\u{5d5}\u{5dd}\n").validate(), Ok(()));
+    assert_eq!(commit(&"x".repeat(MAX_IME_TEXT)).validate(), Ok(()));
+    refused(&commit(""), "text");
+    refused(&commit("\u{1b}[2J"), "text");
+    refused(&commit(&"x".repeat(MAX_IME_TEXT + 1)), "text");
+    refused(
+        &FromApp::ImeEvent(ImeEvent::Commit {
+            text: String::new(),
+        }),
+        "text",
+    );
+
+    refused(
+        &FromApp::Driven {
+            id: 1,
+            error: Some("e".repeat(MAX_ERROR_TEXT + 1)),
+        },
+        "error",
+    );
+}
+
+#[test]
+fn malformed_bytes_are_refused() {
+    let good = FromApp::Idle { id: 3, idle: true }.encode();
+    assert!(FromApp::decode_untrusted(&good).is_ok());
+    // Another version.
+    let mut b = good.clone();
+    b[0] = 2;
+    assert!(FromApp::decode_untrusted(&b).is_err());
+    // A non-zero id in the header.
+    let mut b = good.clone();
+    b[4] = 1;
+    assert!(FromApp::decode_untrusted(&b).is_err());
+    // A boolean that is not 0 or 1.
+    let mut b = good.clone();
+    *b.last_mut().unwrap() = 2;
+    assert!(FromApp::decode_untrusted(&b).is_err());
+    // Trailing bytes and truncation.
+    let mut b = good.clone();
+    b.push(0);
+    assert!(FromApp::decode_untrusted(&b).is_err());
+    assert!(FromApp::decode_untrusted(&good[..good.len() - 1]).is_err());
+    // An unknown kind is refused, in both directions (new kinds do not
+    // change the version; see the module documentation).
+    let mut b = ToApp::Close.encode();
+    b[2..4].copy_from_slice(&0x02FFu16.to_le_bytes());
+    assert!(ToApp::decode(&b).is_err());
+    let mut b = FromApp::Destroyed.encode();
+    b[2..4].copy_from_slice(&0x02FFu16.to_le_bytes());
+    assert!(FromApp::decode_untrusted(&b).is_err());
+    // A kind of the other direction.
+    assert!(FromApp::decode(&ToApp::Close.encode()).is_err());
+    assert!(ToApp::decode(&FromApp::Destroyed.encode()).is_err());
+    // An unknown IME event tag.
+    let mut b = FromApp::ImeEvent(ImeEvent::FinishComposing).encode();
+    *b.last_mut().unwrap() = 9;
+    assert!(FromApp::decode_untrusted(&b).is_err());
+    // An absent optional value is one tag byte with nothing after it.
+    let mut b = FromApp::Captured {
+        id: 1,
+        capture: None,
+    }
+    .encode();
+    b.extend_from_slice(&[0; 16]);
+    assert!(FromApp::decode_untrusted(&b).is_err());
+}
+
+#[test]
+fn session_orders_messages() {
+    let mut s = Session::new();
+    // Nothing before Created.
+    assert!(s.accept(&FromApp::Shown).is_err());
+    assert!(s.accept(&FromApp::Created { hwnd: 0x10 }).is_ok());
+    assert!(s.created());
+    assert!(s.accept(&FromApp::Created { hwnd: 0x10 }).is_err());
+    assert!(s.accept(&config_msg(|_, _| {})).is_ok());
+
+    // Replies only to requests sysd made, once each.
+    assert!(s.accept(&FromApp::Idle { id: 1, idle: true }).is_err());
+    assert!(s.sent(&ToApp::InputIdle { id: 1 }));
+    assert!(s.accept(&FromApp::Driven { id: 1, error: None }).is_err());
+    assert!(s.accept(&FromApp::Idle { id: 1, idle: true }).is_ok());
+    assert!(s.accept(&FromApp::Idle { id: 1, idle: true }).is_err());
+    assert!(s.sent(&ToApp::Drive {
+        id: 5,
+        step: Step::Focus(true)
+    }));
+    assert!(s.accept(&FromApp::Driven { id: 5, error: None }).is_ok());
+    assert!(s.sent(&ToApp::CaptureMinimized { id: 6 }));
+    assert!(
+        s.accept(&FromApp::Captured {
+            id: 6,
+            capture: None
+        })
+        .is_ok()
+    );
+
+    // sysd stops asking when too many requests wait.
+    for id in 0..MAX_PENDING as u32 {
+        assert!(s.sent(&ToApp::InputIdle { id }));
+    }
+    assert!(!s.sent(&ToApp::InputIdle { id: 999 }));
+
+    // IME commits wait for ImeCommitted; their number is bounded.
+    let commit = FromApp::ImeCommit {
+        id: 1,
+        text: "a".into(),
+    };
+    let mut accepted = 0;
+    while s.accept(&commit).is_ok() {
+        accepted += 1;
+        assert!(accepted <= 10_000);
+    }
+    assert!(s.sent(&ToApp::ImeCommitted { id: 1 }));
+    assert!(s.accept(&commit).is_ok());
+
+    // Nothing after Destroyed.
+    assert!(s.accept(&FromApp::Destroyed).is_ok());
+    assert!(s.accept(&FromApp::CloseRequested).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// Mutation fuzzing.
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        // xorshift64*
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+}
+
+fn seeds() -> Vec<Vec<u8>> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/window-v1.txt");
+    let text = std::fs::read_to_string(path).unwrap();
+    text.lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|l| {
+            let hex = l.split_whitespace().nth(1).unwrap();
+            (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect()
+        })
+        .collect()
+}
+
+fn mutate(rng: &mut Rng, b: &mut Vec<u8>) {
+    for _ in 0..=rng.below(4) {
+        match rng.below(7) {
+            0 if !b.is_empty() => {
+                let i = rng.below(b.len());
+                b[i] ^= 1 << rng.below(8);
+            }
+            1 if !b.is_empty() => {
+                let i = rng.below(b.len());
+                b[i] = rng.next() as u8;
+            }
+            2 => {
+                let n = rng.below(b.len() + 1);
+                b.truncate(n);
+            }
+            3 => {
+                let i = rng.below(b.len() + 1);
+                b.insert(i, rng.next() as u8);
+            }
+            4 if b.len() >= 2 => {
+                // A length or count field at an extreme.
+                let i = rng.below(b.len() - 1);
+                let v: u16 = [0, 1, 0xFF, 0x7FFF, 0xFFFF][rng.below(5)];
+                b[i..i + 2].copy_from_slice(&v.to_le_bytes());
+            }
+            5 if b.len() >= 4 => {
+                let i = rng.below(b.len() - 3);
+                let v: u32 = [0, 0x8000_0000, 0xFFFF_FFFF, 0x7F80_0000][rng.below(4)];
+                b[i..i + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            _ => {
+                let n = rng.below(8);
+                for _ in 0..n {
+                    b.push(rng.next() as u8);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn fuzz_decoders() {
+    let iterations: usize = std::env::var("ANDRUNA_FUZZ_ITERATIONS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(100_000);
+    let seeds = seeds();
+    assert!(seeds.len() > 30);
+    let mut rng = Rng(0x5EED_0172_A0B1_C2D3);
+    let mut accepted = 0usize;
+    for _ in 0..iterations {
+        let mut b = seeds[rng.below(seeds.len())].clone();
+        mutate(&mut rng, &mut b);
+        if let Ok(m) = FromApp::decode_untrusted(&b) {
+            accepted += 1;
+            assert_eq!(m.encode(), b, "not canonical: {m:?}");
+            assert_eq!(m.validate(), Ok(()));
+            let mut s = Session::new();
+            let _ = s.accept(&FromApp::Created { hwnd: 0x10 });
+            let _ = s.accept(&m);
+        }
+        if let Ok(m) = ToApp::decode(&b) {
+            assert_eq!(m.encode(), b, "not canonical: {m:?}");
+        }
+    }
+    // Some mutations keep a valid message (a changed id or text byte);
+    // the test exercises the accept path as well as the refusals.
+    assert!(accepted > 0);
+}
