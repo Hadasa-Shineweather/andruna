@@ -23,6 +23,15 @@ public sealed class NoticesViewModel : ObservableObject
     /// <summary>The file name of the notices next to the manager executable.</summary>
     public const string FileName = "THIRD_PARTY_NOTICES.txt";
 
+    /// <summary>
+    /// The terms the installer shows (ADR 0174), installed next to the
+    /// manager: the Hebrew file for a Hebrew interface, else the English one.
+    /// The same viewer shows them.
+    /// </summary>
+    public static string TermsFile(string directory, string language) => Path.Combine(
+        directory,
+        language.StartsWith("he", StringComparison.OrdinalIgnoreCase) ? "terms-he-IL.txt" : "terms-en-US.txt");
+
     private readonly IStrings _strings;
     private NoticesState _state = NoticesState.Loading;
     private string _text = string.Empty;

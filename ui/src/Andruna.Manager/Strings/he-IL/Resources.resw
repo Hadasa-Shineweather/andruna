@@ -255,6 +255,12 @@
   <data name="AboutNoticesButton" xml:space="preserve">
     <value>הודעות צד שלישי</value>
   </data>
+  <data name="AboutTermsButton" xml:space="preserve">
+    <value>תנאים</value>
+  </data>
+  <data name="TermsTitle" xml:space="preserve">
+    <value>תנאים</value>
+  </data>
   <data name="ServiceUntrustedTitle" xml:space="preserve">
     <value>Andruna לא התחברה לשירות</value>
   </data>

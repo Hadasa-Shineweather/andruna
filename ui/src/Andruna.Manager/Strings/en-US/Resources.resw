@@ -255,6 +255,12 @@
   <data name="AboutNoticesButton" xml:space="preserve">
     <value>Third-party notices</value>
   </data>
+  <data name="AboutTermsButton" xml:space="preserve">
+    <value>Terms</value>
+  </data>
+  <data name="TermsTitle" xml:space="preserve">
+    <value>Terms</value>
+  </data>
   <data name="ServiceUntrustedTitle" xml:space="preserve">
     <value>Andruna didn't connect to the service</value>
   </data>

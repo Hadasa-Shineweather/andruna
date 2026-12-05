@@ -125,6 +125,24 @@ public sealed class NoticesViewModelTests : IDisposable
         Assert.False(string.IsNullOrWhiteSpace(vm.Text));
     }
 
+    [Theory]
+    [InlineData("en-US", "terms-en-US.txt", "Automatic reports")]
+    [InlineData("he-IL", "terms-he-IL.txt", "דיווחים אוטומטיים")]
+    [InlineData("fr-FR", "terms-en-US.txt", "Automatic reports")]
+    public async Task ShippedTerms_LoadInTheInterfaceLanguage(string language, string file, string heading)
+    {
+        // The installer's terms (ADR 0174), which the manager project copies next to the manager.
+        var dir = Path.Combine(RepoRoot(), "installer", "lang");
+        var path = NoticesViewModel.TermsFile(dir, language);
+        Assert.Equal(file, Path.GetFileName(path));
+        var vm = new NoticesViewModel(path, new KeyStrings());
+
+        await vm.LoadAsync();
+
+        Assert.Equal(NoticesState.Loaded, vm.State);
+        Assert.Contains(heading, vm.Text, StringComparison.Ordinal);
+    }
+
     private static string RepoRoot([CallerFilePath] string here = "") =>
         Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, "..", "..", ".."));
 }
