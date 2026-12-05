@@ -166,8 +166,7 @@ fn data_url(html: &str) -> String {
     s
 }
 
-const RED_PAGE: &str =
-    "<title>contained</title><body style='margin:0;background:#c33'></body>";
+const RED_PAGE: &str = "<title>contained</title><body style='margin:0;background:#c33'></body>";
 
 /// A page that is one big button and reports every press on it to the
 /// console as `andruna-click <event> <pointer type>`.
@@ -259,7 +258,8 @@ fn a_contained_view_is_a_child_of_the_apps_own_window() {
     let (p, rx) = start_child(&pkg, &data_url(RED_PAGE), 4000);
     let mut lines = Vec::new();
     let parent = next_line(&rx, &mut lines, Duration::from_secs(60), |l| {
-        l.strip_prefix("parent ").map(|h| h.parse::<isize>().unwrap())
+        l.strip_prefix("parent ")
+            .map(|h| h.parse::<isize>().unwrap())
     })
     .unwrap_or_else(|| panic!("the probe opened no window: {lines:?}"));
     let title = next_line(&rx, &mut lines, Duration::from_secs(60), |l| {
@@ -338,7 +338,8 @@ fn a_posted_click_reaches_a_page_in_the_apps_own_window() {
     let (p, rx) = start_child(&pkg, &data_url(CLICK_PAGE), 20000);
     let mut lines = Vec::new();
     let parent = next_line(&rx, &mut lines, Duration::from_secs(60), |l| {
-        l.strip_prefix("parent ").map(|h| h.parse::<isize>().unwrap())
+        l.strip_prefix("parent ")
+            .map(|h| h.parse::<isize>().unwrap())
     })
     .unwrap_or_else(|| panic!("the probe opened no window: {lines:?}"));
     next_line(&rx, &mut lines, Duration::from_secs(60), |l| {
@@ -347,8 +348,8 @@ fn a_posted_click_reaches_a_page_in_the_apps_own_window() {
     .unwrap_or_else(|| panic!("the page did not load: {lines:?}"));
     // The page's own window (in the browser process), under the view's
     // host window in the probe's window.
-    let page = wait_descendant(hwnd(parent), "Chrome_RenderWidgetHostHWND")
-        .expect("the page's window");
+    let page =
+        wait_descendant(hwnd(parent), "Chrome_RenderWidgetHostHWND").expect("the page's window");
     let mut r = RECT::default();
     // SAFETY: a window query with a valid out pointer, then two posted
     // messages to that window (a stale handle makes them fail).
@@ -401,11 +402,18 @@ fn a_real_mouse_click_reaches_a_page_in_the_apps_own_window() {
         .map_or("none", |(_, t)| t.as_str());
     eprintln!(
         "manual-result app-owned: down={} click={} pointerType={pointer} events={got:?}",
-        if has("pointerdown") && has("mousedown") { "yes" } else { "no" },
+        if has("pointerdown") && has("mousedown") {
+            "yes"
+        } else {
+            "no"
+        },
         if has("click") { "yes" } else { "no" },
     );
     p.kill();
-    assert!(has("pointerdown"), "the press did not reach the page: {got:?}");
+    assert!(
+        has("pointerdown"),
+        "the press did not reach the page: {got:?}"
+    );
     assert_eq!(pointer, "mouse", "the press was not a mouse press: {got:?}");
     assert!(has("mousedown") && has("click"), "{got:?}");
 }

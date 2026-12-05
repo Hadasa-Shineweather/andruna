@@ -137,7 +137,10 @@ fn a_webview_is_created_as_a_child_of_the_window_the_app_owns() {
             .expect("the view's host window is not a child of the task window");
         assert_eq!(GetParent(view).unwrap(), parent);
         let style = WINDOW_STYLE(GetWindowLongW(view, GWL_STYLE) as u32);
-        assert!(style.contains(WS_CHILD) && !style.contains(WS_POPUP), "{style:?}");
+        assert!(
+            style.contains(WS_CHILD) && !style.contains(WS_POPUP),
+            "{style:?}"
+        );
         let mut pid = 0u32;
         let _ = GetWindowThreadProcessId(view, Some(&mut pid));
         assert_eq!(pid, std::process::id());
