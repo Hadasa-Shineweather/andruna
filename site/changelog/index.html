@@ -44,6 +44,54 @@
     <h1>מה חדש</h1>
     <p class="lead prose">מה השתנה בכל גרסה של Andruna, מהחדשה לישנה. את הגרסה הנוכחית אפשר להוריד בעמוד <a href="../download/">ההורדה</a>.</p>
 <!-- changelog:start -->
+<article class="release" id="v0-1-0-alpha-2" aria-labelledby="v0-1-0-alpha-2-title">
+  <div class="release-meta">
+    <p class="tag"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 2.5v5l7 7 6-6-7-7h-5z"/><circle cx="5" cy="5.5" r="1"/></svg><a class="ltr" href="https://github.com/abaye123/andruna/releases/tag/v0.1.0-alpha.2">v0.1.0-alpha.2</a></p>
+    <p><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg>עוד לא פורסמה</p>
+  </div>
+  <div class="box">
+  <div class="box-header release-title">
+    <h2 id="v0-1-0-alpha-2-title"><a href="#v0-1-0-alpha-2">Andruna <span class="ltr">0.1.0-alpha.2</span></a></h2>
+    <span class="label label-attention">טרום הפצה</span>
+  </div>
+  <div class="box-body release-body">
+<p>עוד לא פורסמה. הטיוטה הזו אוספת את השינויים של הגרסה הבאה כשהם נכנסים.</p>
+<h3>מה חדש</h3>
+<ul>
+  <li><strong>שליחת דיווח בלי חשבון GitHub.</strong> <strong>שליחת דיווח</strong> (בעמוד האבחון ובחלון קריסה) מראה בדיוק מה יישלח, כשהמידע האישי וכתובות הרשת כבר הוחלפו והיומן לא חובה, ואחרי שבוחרים <strong>שליחה</strong> הדיווח מתפרסם ב-GitHub וגלוי לכולם. הדרך הידנית (שמירת הדוח ופתיחת GitHub) נשארת. הכפתור מופיע רק כששירות הדיווחים מוגדר (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0161-reports-sent-from-the-app.md">ADR 0161</a>).</li>
+</ul>
+<ul>
+  <li><strong>חלון נפתח מיד אחרי הלחיצה.</strong> כשפותחים אפליקציה מתפריט התחל מופיע מיד חלון בצבעים של האפליקציה ועם הסמל שלה, ובינתיים Andruna והאפליקציה עולות מאחוריו; כשהמסך הראשון של האפליקציה מוכן הוא תופס את מקומו בלי קפיצה. עד עכשיו, כש-Andruna עוד לא רצה, לא הופיע כלום במשך שלוש שניות בערך, ואנשים לחצו שוב. סגירת החלון הזה מבטלת את הפתיחה (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0165-starting-window.md">ADR 0165</a>).</li>
+  <li><strong>שורת הכותרת בצבע של האפליקציה.</strong> שורת הכותרת שמעל האפליקציה מקבלת את הצבע שהאפליקציה נותנת לשורת המצב שלה, או את הצבע הראשי שלה, והטקסט והכפתורים שחורים או לבנים, לפי מה שקריא יותר. אפליקציות בלי צבע כזה נשארות במראה של Windows. מי שרוצה את המראה של Windows בכל האפליקציות מכבה בהגדרות את <strong>שורת כותרת בצבע האפליקציה</strong> (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0166-title-bar-in-the-app-color.md">ADR 0166</a>).</li>
+  <li><strong>אפליקציות כבר לא נחתכות מתחת לשורת הכותרת.</strong> החלון של אפליקציה מתחיל עכשיו מתחת לשורת הכותרת, כמו בכל תוכנה של Windows. באפליקציות שמציירות עד קצה המסך הסרגל העליון נכנס קודם מתחת לשורת הכותרת, וחלק ממנו הוסתר (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0163-app-window-below-the-title-bar.md">ADR 0163</a>).</li>
+  <li><strong>מזעור, הגדלה וסגירה עובדים גם בחלון מוגדל.</strong> בחלון אפליקציה מוגדל שלושת הכפתורים האלה לא הגיבו לעכבר; עכשיו הם מגיבים, וכפתור ההגדלה מציע גם שם את פריסות ההצמדה.</li>
+  <li><strong>אפליקציות נפתחות בשפה שלכם.</strong> השפות של Android הן עכשיו השפות המועדפות שהגדרתם ב-Windows, באותו סדר. במחשב שהשפה הראשונה בו עברית, אפליקציה שיש לה עברית נפתחת בעברית ומימין לשמאל. אפליקציה שיש בה בחירת שפה משלה זוכרת את מה שבחרתם בה. גם האפליקציה Andruna עצמה הולכת לפי אותה הגדרה (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0139-system-services-apps-ask-for-by-name.md">ADR 0139</a>).</li>
+  <li><strong>קישורים נפתחים בדפדפן שלכם.</strong> קישור לאתר, כתובת דואר, מספר טלפון או קישור לחנות שאף אפליקציית Android לא מטפלת בו נפתח עכשיו בתוכנה של Windows שרשומה לו (דפדפן ברירת המחדל, תוכנת הדואר). עד עכשיו אפליקציות הודיעו שאין דפדפן מותקן, או קרסו. רק אפליקציה שאתם משתמשים בה כרגע יכולה לפתוח קישור, ו-Andruna לא פותחת סוגי קישורים שיכולים להריץ סקריפט או לפתוח קובץ במחשב (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0160-uri-handoff-between-android-and-windows.md">ADR 0160</a>).</li>
+  <li><strong>Windows Hello.</strong> אפליקציה שמבקשת לוודא שזה אתם (טביעת אצבע, זיהוי פנים או נעילת המסך) מציגה עכשיו את החלון של Windows Hello מעל החלון שלה, ואפליקציות יכולות לשמור מפתחות שנפתחים רק אחרי אימות כזה. צריך שיהיה מוגדר ב-Windows קוד PIN של Windows Hello (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0169-windows-hello-for-biometrics-and-user-bound-keys.md">ADR 0169</a>).</li>
+  <li><strong>מסמכי PDF בתוך אפליקציות.</strong> אפליקציות שמציגות מסמכי PDF בתוך האפליקציה עצמה (חשבוניות, כרטיסים, מדריכים, דפי חשבון, דרך <code>PdfRenderer</code> של Android) מציגות עכשיו את העמודים, כמו בטלפון. עד עכשיו אפליקציות כאלה לא הצליחו להציג את המסמך (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0168-pdf-rendering-with-pdfium.md">ADR 0168</a>).</li>
+  <li><strong>המצלמה ביותר אפליקציות.</strong> אפליקציות שמשתמשות בממשק המצלמה החדש של Android (‏Camera2, וגם CameraX שבנוי עליו) רואות עכשיו את המצלמות של המחשב: תצוגה חיה, עיבוד התמונה וצילום, אחרי שאישרתם את המצלמה כמו קודם (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0156-camera2-on-the-pcs-cameras.md">ADR 0156</a>).</li>
+  <li><strong>רואים מה קורה בזמן התקנת אפליקציה.</strong> חלון ההתקנה מציג כל שלב ואת ההתקדמות בו, ו<strong>ביטול</strong> עוצר את ההתקנה ומוחק את מה שכבר נכתב.</li>
+</ul>
+<h3>תוקן</h3>
+<ul>
+  <li>דף אינטרנט בתוך אפליקציה נשאר לפעמים ריק, כי תהליך עזר של Microsoft Edge WebView2 נתקע כשעלה.</li>
+  <li>הסרת Andruna מוחקת עכשיו גם את פרופילי הבידוד ש-Windows יצרה לאפליקציות שלה; פרופילים שנשארו מהתקנה או מהסרה שנכשלה בעבר מנוקים בפעם הבאה ש-Andruna עולה (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0162-appcontainer-profile-ledger.md">ADR 0162</a>).</li>
+</ul>
+<h3>כדאי לדעת</h3>
+<ul>
+  <li><strong>כניסה לחשבון דרך הדפדפן עוד לא חוזרת לאפליקציה.</strong> כניסה שפותחת את הדפדפן ואמורה לחזור בסופה לאפליקציה נשארת בדפדפן.</li>
+  <li><strong>לחיצת עכבר על כפתור בדף אינטרנט לפעמים לא נקלטת.</strong> בדפי האינטרנט של חלק מהאפליקציות, לחיצה בעכבר על כפתור לפעמים לא עושה כלום, ונגיעה בו במסך מגע כן עובדת. אנחנו כבר עובדים על תיקון.</li>
+  <li><strong>Windows Hello תמיד מציעה גם קוד PIN.</strong> אפליקציה שמבקשת רק טביעת אצבע או זיהוי פנים עשויה לקבל אימות בקוד PIN, כי אי אפשר להסיר אותו מהחלון של Windows. אפליקציות שדורשות זיהוי ביומטרי "חזק" מקבלות תשובה שאין כזה במחשב.</li>
+  <li><strong>מגבלות המצלמה.</strong> אין הקלטת וידאו, שליטה בפוקוס, פלאש או זום, והתמונות נשמרות בלי מידע על כיוון הצילום.</li>
+  <li><strong>חלון הפתיחה.</strong> סמל פתיחה מונפש מוצג בלי תנועה, וכפתור האפליקציה בשורת המשימות עשוי להבהב פעם אחת כשהמסך הראשון של האפליקציה מחליף את חלון הפתיחה.</li>
+</ul>
+<h3>פרטיות</h3>
+<ul>
+  <li><strong>פרטיות.</strong> אין טלמטריה. ל-Andruna אין חיבורי רשת משלה, חוץ משניים שאתם מפעילים בעצמכם: המפה שאפשר לפתוח כדי לבחור מיקום ידנית (התמונות שלה מגיעות מ-OpenStreetMap), ודיווח על בעיה שבדקתם ובחרתם לשלוח, שמתפרסם ב-GitHub וגלוי לכולם. שום דבר לא נשלח אוטומטית, גם לא אחרי קריסה.</li>
+</ul>
+  </div>
+  </div>
+</article>
 <article class="release" id="v0-1-0-alpha-1" aria-labelledby="v0-1-0-alpha-1-title">
   <div class="release-meta">
     <p class="tag"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 2.5v5l7 7 6-6-7-7h-5z"/><circle cx="5" cy="5.5" r="1"/></svg><a class="ltr" href="https://github.com/abaye123/andruna/releases/tag/v0.1.0-alpha.1">v0.1.0-alpha.1</a></p>
