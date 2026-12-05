@@ -2151,7 +2151,7 @@ mod tests {
             Some(first)
         );
         // A new launch waits for a new first draw.
-        s.launch(1, "com.example.app", 10_001, None).unwrap();
+        s.launch(1, "com.example.app", 10_001, None, false).unwrap();
         assert!(
             s.wait_drawn("com.example.app", Duration::from_millis(10))
                 .is_none()
@@ -2287,7 +2287,7 @@ mod tests {
             )
             .unwrap(),
         );
-        s.launch(1, "com.example.app", 10_001, Some(".Main"))
+        s.launch(1, "com.example.app", 10_001, Some(".Main"), false)
             .unwrap();
         let mut text = String::new();
         let mut reader = io::BufReader::new(r);
@@ -2336,6 +2336,6 @@ mod tests {
             s.wait_resumed("com.example.c", Duration::from_secs(5))
                 .is_err()
         );
-        assert!(s.launch(2, "com.example.c", 1, None).is_err());
+        assert!(s.launch(2, "com.example.c", 1, None, false).is_err());
     }
 }
