@@ -93,6 +93,32 @@ pub fn window(h: Hwnd, width: i32, height: i32) -> io::Result<Image> {
     Ok(dib.image())
 }
 
+/// The window's client area as DWM composes it ([`window`], cropped).
+/// Works for a window of another process too: `PrintWindow` from a
+/// process to a window of lower integrity is allowed (ADR 0172).
+pub fn client(h: Hwnd) -> io::Result<Image> {
+    let outer = super::win::window_rect(h);
+    let full = window(h, outer.width(), outer.height())?;
+    let (ox, oy) = super::win::client_origin(h);
+    let size = super::win::client_size(h);
+    let (dx, dy) = (
+        (ox - outer.left).max(0) as u32,
+        (oy - outer.top).max(0) as u32,
+    );
+    let w = (size.width as u32).min(full.width.saturating_sub(dx));
+    let ht = (size.height as u32).min(full.height.saturating_sub(dy));
+    let mut bgra = Vec::with_capacity((w * ht * 4) as usize);
+    for y in 0..ht {
+        let start = (((y + dy) * full.width + dx) * 4) as usize;
+        bgra.extend_from_slice(&full.bgra[start..start + (w * 4) as usize]);
+    }
+    Ok(Image {
+        width: w,
+        height: ht,
+        bgra,
+    })
+}
+
 /// A rectangle of the screen as it is displayed (the window must be
 /// visible and on top).
 pub fn screen(r: Rect) -> io::Result<Image> {

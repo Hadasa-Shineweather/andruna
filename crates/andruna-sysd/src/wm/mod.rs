@@ -88,6 +88,8 @@ use crate::{info, warn};
 pub mod broker;
 pub mod settings;
 
+pub mod app_drive;
+
 use andruna_ipc::window::{self as proto, FromApp, ToApp};
 use broker::{APP_MAIN_SURFACE, AppLink, Broker, Effect, Win32, to_proto};
 pub use settings::{WindowOpening, WindowOwner, WindowSettings, WindowSizeChoices};
@@ -341,6 +343,9 @@ pub struct WindowManager {
     /// The thread that watches the settings and saves placements for
     /// app-owned windows runs.
     broker_running: AtomicBool,
+
+    /// The driver's requests to app-owned windows waiting for answers.
+    requests: app_drive::Requests,
 }
 
 /// The manager's title bar setting as last read (ADR 0166).
@@ -380,6 +385,8 @@ impl WindowManager {
             }),
             apps: Mutex::new(HashMap::new()),
             broker_running: AtomicBool::new(false),
+
+            requests: Default::default(),
         })
     }
 
@@ -1033,7 +1040,9 @@ impl WindowManager {
         window: WindowId,
         g: &andruna_compositor::drive::Gesture,
     ) -> io::Result<()> {
-        self.not_brokered(window)?;
+        if self.brokered(window) {
+            return self.app_drive(window, g);
+        }
         let c = self
             .running()
             .ok_or_else(|| io::Error::other("no compositor"))?;
@@ -1049,7 +1058,9 @@ impl WindowManager {
         quiet: Duration,
         timeout: Duration,
     ) -> io::Result<bool> {
-        self.not_brokered(window)?;
+        if self.brokered(window) {
+            return self.app_wait_idle(window, quiet, timeout);
+        }
         let c = self
             .running()
             .ok_or_else(|| io::Error::other("no compositor"))?;
@@ -1205,7 +1216,9 @@ impl WindowManager {
 
     /// The window as displayed.
     pub fn screenshot(&self, window: WindowId) -> io::Result<Image> {
-        self.not_brokered(window)?;
+        if self.brokered(window) {
+            return self.app_screenshot(window);
+        }
         self.running()
             .ok_or_else(|| io::Error::other("no compositor"))?
             .screenshot(window)
@@ -1926,8 +1939,12 @@ impl WindowManager {
                     );
                 }
                 Effect::Other(m) => {
-                    // IME, keyboard layout and driver replies: handled by
-                    // the input and driver tasks of ADR 0172, not yet here.
+                    // The driver's answers go to their requests.
+                    let Some(m) = self.driver_answer(window, m) else {
+                        continue;
+                    };
+                    // IME and keyboard layout: handled by the input task of
+                    // ADR 0172, not yet here.
                     warn!(
                         "app_window_message_unhandled",
                         package = package,
@@ -2057,10 +2074,10 @@ mod tests {
         assert!(opened.app_channel().is_none());
         assert!(opened.app_pipes().is_some());
         assert_eq!(opened.child_arg(&[1, 2, 3]), None);
-        // Calls that need sysd's own window say so.
+        // Before the app reported its window there is no picture.
         assert_eq!(
             wm.screenshot(w).unwrap_err().kind(),
-            io::ErrorKind::Unsupported
+            io::ErrorKind::NotConnected
         );
 
         let link = Arc::new(ScriptedLink::default());

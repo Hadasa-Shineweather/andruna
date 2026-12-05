@@ -9,23 +9,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
-- **App-owned window: no picture of a minimized window** - with
-  `window_owner = "app"`, the app's window host answers
-  `ToApp::CaptureMinimized` with `Captured { capture: None }`: it has no
-  section with the minimized tree yet, so a screenshot of a minimized
-  app-owned window has no picture. Proper: compose the tree in a cloaked
-  capture host in the app process and answer with a section (task T8).
-  (crates/andruna-app/src/window_host.rs, aow/t3-app-host, ADR 0172)
 - **App-owned windows: messages sysd does not handle yet** - with
-  `window_owner=app`, sysd's broker passes IME events and commits,
-  keyboard layout changes and the driver's replies (`Driven`, `Idle`,
-  `Captured`) on as `Effect::Other` and only logs them; the driver,
-  screenshots, InputChannels and child surfaces answer `Unsupported` for
-  such a window. Proper: T6 (IME through andruna_inputd with the focus and
-  uid checks, HKL checked against Windows' list), T8 (driver and
-  screenshots over the channel), T5 (InputChannels created in the app).
-  (crates/andruna-sysd/src/wm/broker.rs, wm/mod.rs, aow/t4-sysd-broker,
-  ADR 0172)
+  `window_owner=app`, sysd's broker passes IME events and commits and
+  keyboard layout changes on as `Effect::Other` and only logs them;
+  InputChannels and child surfaces answer `Unsupported` for such a
+  window. Proper: T6 (IME through andruna_inputd with the focus and uid
+  checks, HKL checked against Windows' list), T5 (InputChannels created
+  in the app). (crates/andruna-sysd/src/wm/broker.rs, wm/mod.rs,
+  aow/t4-sysd-broker, ADR 0172)
 - **App-owned windows: one window per app** - the broker keeps one
   checked window handle per task window; the dialogs and WebView hosts an
   app creates are not reported, so sysd's list of an app's windows (for
