@@ -165,6 +165,13 @@ measurement aids were added to andruna-app for this:
   carries 16 more bytes, so the counters below come from runs without it
   and the owners from a run with it.
 
+Cost of the wrapper as shipped (variable unset), measured with the
+ignored test `alloc_sites::tests::alloc_cost_with_tracking_off` (release,
+10 million allocate-free pairs of 32 bytes, best of five interleaved
+rounds): System 21.9 to 22.5 ns per pair, the wrapper 21.7 to 22.2 ns, a
+difference of -0.1 to -0.3 ns in three runs. Not measurable, so the
+wrapper ships in release builds without a cargo feature.
+
 MiB, 42 s after start:
 
 | | System server | Editor (window) |
@@ -205,21 +212,61 @@ Findings:
   D3D11 driver and the C runtime through the process heap, plus the
   write-combined driver allocation seen above. That belongs to fix 2.
 
-Proposed change (in andruna-linker, which this work did not change while
-the shared views work is open there; not measured):
+### What was changed, before and after
 
-1. Keep one copy: `protect_and_register` (linker.rs) moves
-   `local_symbols` into `debug::register` (`std::mem::take`) instead of
-   cloning it; nothing else reads `local_symbols`. Estimated saving 11 to
-   13 MiB per process (one copy plus its heap overhead).
-2. Store the symbols compactly: one string table per object and
-   `(start, size, name offset)` entries, instead of a `String` each.
-   With 1, estimated 20 to 25 MiB per process.
-3. Or do not read `.symtab` at load at all: crash reports already carry
-   the build id and offset of every frame, and `cargo xtask symbolize`
-   resolves them with the symbol archive (ADR 0043). Read the symbols
-   lazily in the crash handler only if names are still wanted on
-   standard error. Estimated saving 24 to 28 MiB per process.
+In andruna-linker (debug.rs; linker.rs `protect_and_register` and the
+object's initializer; object.rs):
+
+1. One copy: `protect_and_register` moves `local_symbols` into
+   `debug::register` (`std::mem::take`) instead of cloning it; nothing
+   else reads them.
+2. Compact storage: `debug::Symbols` keeps one string table per object
+   and a 24-byte `(start, size, name offset, length)` record per symbol,
+   sorted as the old `(start, size, name)` list was, instead of a
+   `String` per symbol.
+
+Crash reports are unchanged in content: the frame lookup answers as the
+old sorted list did (unit test
+`compact_symbols_answer_as_the_sorted_list_did`, which compares both on
+overlapping, equal-start and size-zero symbols), and a real guest object
+loaded by the production loader still has its `static` function named in
+the frame the crash report prints (`tests/guest.rs`,
+`crash_report_frames_name_local_symbols`).
+
+Same setup, MiB, 42 s after start, one app at a time; before is main at
+`a19ad72` with the measurement aids, after is this change:
+
+| | System server before | after | Editor before | after |
+| --- | ---: | ---: | ---: | ---: |
+| Private WS (counter) | 100.5 | 83.7 | 148.2 | 131.9 |
+| Host private (`mem-regions`) | 28.2 | 11.4 | 64.7 | 48.2 |
+| Windows process heap: committed | 32.8 | 12.3 | 58.7 | 38.2 |
+| Windows process heap: blocks in use | 218,715 | 5,475 | 252,387 | 38,997 |
+| Live Rust heap | 24.6 | 10.0 | 25.0 | 10.4 |
+| of it, `.symtab` symbols | 23.7 | 9.0 | 23.7 | 9.0 |
+
+Saving: 16.8 MiB of private working set in the system server and 16.3
+MiB in Editor, per process. The symbols now take 9.0 MiB (6.5 MiB of
+names, 2.4 MiB of records) in about 100 blocks.
+
+### Not done: not reading `.symtab` at load (the maintainer's decision)
+
+The remaining 9 MiB per process could go too, by not reading `.symtab`
+at load. The trade-off:
+
+- For: about 9 MiB of private memory per process and the time to read
+  every library's symbol table at load. A crash report already carries,
+  for every frame, the object's file, build id and offset, and
+  `cargo xtask symbolize` resolves those to function, file and line with
+  the symbol archive of the build (ADR 0043), even for stripped files.
+- Against: the report written in the field would no longer name the
+  function of a guest frame (`libfoo.so+0x1234 (bar+0x10)` becomes
+  `libfoo.so+0x1234`). Reading a report without the symbol archive (a
+  user's log, a quick look at standard error) gets harder, and a build
+  without an archive cannot be resolved at all.
+- Middle ways: read `.symtab` lazily in the crash handler (it runs once,
+  at the end of the process, but then reads files from a fault handler);
+  or keep only symbols of the libraries most often in crash reports.
 
 ## Ranked fixes
 
@@ -232,7 +279,7 @@ estimated from the measured categories.
 | 2 | Graphics in the app process: find and cut the 38 MiB that comes with a window (driver staging and write-combined buffers, swap chain count and size, ANGLE caches; one D3D11 device per process) | 15 to 25 (uncertain) | medium to high; needs a D3D11 and ANGLE breakdown first | andruna-gles, ANGLE configuration, compositor |
 | 3 | Keep boot image `.art` pages clean: pre-initialise in a template process and share the written pages (the warm process of ADR 0035, a zygote-like snapshot), or find which writes can be avoided | 10 to 12 | high | sysd boot image, ART patches |
 | 4 | Executable views for compiled app code (odex) and JIT-free framework: open with execute access and map `PAGE_EXECUTE_WRITECOPY` from the start, instead of converting a view to copies | 1 to 8 (grows with the app) | low | lx mem/file.rs |
-| 5 | Broken down (see above): 24 MiB of the 28 is andruna-linker's `.symtab` symbols, kept twice. Keep one compact copy, or do not read `.symtab` at load | 11 to 28 (estimated, not measured) | low | andruna-linker debug.rs, linker.rs, object.rs |
+| 5 | Broken down (see above): 24 MiB of the 28 was andruna-linker's `.symtab` symbols, kept twice. Done: one compact copy (measured 16.3 to 16.8). Open: not reading `.symtab` at load, a further 9 (maintainer's decision) | 16.3 to 16.8 done, 9 more possible | low | andruna-linker debug.rs, linker.rs, object.rs |
 
 Arithmetic for Editor: 136 MiB beyond the app (150.1 minus 5.0 Java heap
 and 8.7 scudo); minus 42 (fix 1), 20 (fix 2), 11 (fix 3) and 1 to 8

@@ -591,7 +591,7 @@ impl Linker {
             linked: false,
             initialized: false,
             group_root: id,
-            local_symbols: vec![],
+            local_symbols: Default::default(),
         };
         if let Err(e) = Self::parse_dynamic(&mut o, dyn_ph) {
             return Err((e, o.image));
@@ -876,7 +876,8 @@ impl Linker {
         if self.config.unwind_tables && self.runs_code() && !self.is_translated(o.machine) {
             let _ = crate::unwind::register(o);
         }
-        crate::debug::register(o);
+        let syms = std::mem::take(&mut self.obj_mut(id).local_symbols);
+        crate::debug::register(self.obj(id), syms);
         self.obj_mut(id).linked = true;
         Ok(())
     }

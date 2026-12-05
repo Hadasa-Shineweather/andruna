@@ -456,6 +456,41 @@ mod tests {
         assert_eq!(l.size(), 26);
     }
 
+    /// The cost of the wrapper with tracking off (the shipped default):
+    /// 10 million allocate-free pairs of 32 bytes through `System` and
+    /// through `Tracking`, best of five rounds each, interleaved.
+    #[test]
+    #[ignore = "benchmark: cargo test --release -p andruna-app --lib alloc_cost -- --ignored --nocapture"]
+    fn alloc_cost_with_tracking_off() {
+        assert!(!sys::env_set("ANDRUNA_MEMORY_SITES"));
+        const N: u32 = 10_000_000;
+        let l = Layout::from_size_align(32, 8).unwrap();
+        let time = |a: &dyn GlobalAlloc| {
+            let t = std::time::Instant::now();
+            for _ in 0..N {
+                // SAFETY: a non-zero layout; the block is freed at once.
+                unsafe {
+                    let p = std::hint::black_box(a.alloc(l));
+                    a.dealloc(p, l);
+                }
+            }
+            t.elapsed()
+        };
+        let (mut system, mut tracking) = (Vec::new(), Vec::new());
+        for _ in 0..5 {
+            system.push(time(&System));
+            tracking.push(time(&Tracking));
+        }
+        assert!(!enabled());
+        let s = system.iter().min().unwrap().as_secs_f64() * 1e9 / N as f64;
+        let t = tracking.iter().min().unwrap().as_secs_f64() * 1e9 / N as f64;
+        println!(
+            "alloc+free of 32 bytes: System {s:.2} ns, Tracking (off) {t:.2} ns, difference {:.2} ns ({:+.1}%)",
+            t - s,
+            (t / s - 1.0) * 100.0
+        );
+    }
+
     #[test]
     fn module_names_resolve_this_binary() {
         let mut m = sys::Modules::default();
