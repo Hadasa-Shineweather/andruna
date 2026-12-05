@@ -180,6 +180,12 @@ public class ServiceConnectionTests
         public Task<SysdResult<ulong>> ClearPackageDataAsync(string package, bool cacheOnly, CancellationToken ct = default) =>
             (current() ?? Nothing).ClearPackageDataAsync(package, cacheOnly, ct);
 
+        public Task<SysdResult<InstallerSourceInfo>> GetInstallerSourceAsync(string package, CancellationToken ct = default) =>
+            (current() ?? Nothing).GetInstallerSourceAsync(package, ct);
+
+        public Task<SysdResult<InstallerSourceInfo>> SetInstallerSourceAsync(string package, InstallerChoice choice, CancellationToken ct = default) =>
+            (current() ?? Nothing).SetInstallerSourceAsync(package, choice, ct);
+
         public Task<SysdResult<MissingFunctionReport>> GetMissingFunctionsAsync(string package, CancellationToken ct = default) =>
             (current() ?? Nothing).GetMissingFunctionsAsync(package, ct);
 

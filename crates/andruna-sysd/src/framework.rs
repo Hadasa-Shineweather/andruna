@@ -1554,6 +1554,11 @@ impl SystemServer {
         self.send(&installer_list_line(INSTALLER_ALLOWLIST))
     }
 
+    /// Gives the system server the user's installer choice (ADR 0173).
+    pub fn set_installer_source(&self, package: &str, choice: u8) -> io::Result<()> {
+        self.send(&crate::installer_source::installer_source_line(package, choice))
+    }
+
     /// Tells the system server the digests of `package`'s signing
     /// certificates (ADR 0173).
     pub fn announce_signers(&self, package: &str, signers: &[String]) -> io::Result<()> {
@@ -2063,7 +2068,8 @@ mod tests {
         // The installer lines (ADR 0173).
         assert_eq!(installer_list_line("{}"), "installer-list 7b7d\n");
         assert_eq!(installer_list_line(""), "installer-list -\n");
-        assert!(installer_list_line(INSTALLER_ALLOWLIST).starts_with("installer-list 7b"));
+        let list = installer_list_line(INSTALLER_ALLOWLIST);
+        assert!(list.starts_with("installer-list 7b"));
         assert_eq!(
             package_signers_line("a.b", &["ab".repeat(32), "cd".repeat(32)]),
             format!(

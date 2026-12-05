@@ -42,6 +42,12 @@ public interface ISysdClient
     /// <summary>Stops an install (CancelInstall, 0x0062); false when it can no longer be stopped.</summary>
     Task<SysdResult<bool>> CancelInstallAsync(ulong install, CancellationToken ct = default);
 
+    /// <summary>The app's "installed from Google Play" setting (GetInstallerSource, 0x0070, ADR 0173).</summary>
+    Task<SysdResult<InstallerSourceInfo>> GetInstallerSourceAsync(string package, CancellationToken ct = default);
+
+    /// <summary>Changes it (SetInstallerSource, 0x0071); the setting after the change.</summary>
+    Task<SysdResult<InstallerSourceInfo>> SetInstallerSourceAsync(string package, InstallerChoice choice, CancellationToken ct = default);
+
     /// <summary>Removes a package (UninstallPackage, 0x0008).</summary>
     Task<SysdResult<bool>> UninstallPackageAsync(string package, bool keepData, CancellationToken ct = default);
 
@@ -214,6 +220,18 @@ public sealed class SysdClient : ISysdClient, IDialogClient, IDisposable
     {
         var r = await RequestAsync(SysdRequest.CancelInstall(install), ct).ConfigureAwait(false);
         return r.Value is SysdResponse.InstallCancelNoted c ? SysdResult<bool>.Ok(c.Cancelling) : Unexpected<bool>(r);
+    }
+
+    public async Task<SysdResult<InstallerSourceInfo>> GetInstallerSourceAsync(string package, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(SysdRequest.GetInstallerSource(package), ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.InstallerSource s ? SysdResult<InstallerSourceInfo>.Ok(s.Value) : Unexpected<InstallerSourceInfo>(r);
+    }
+
+    public async Task<SysdResult<InstallerSourceInfo>> SetInstallerSourceAsync(string package, InstallerChoice choice, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(SysdRequest.SetInstallerSource(package, choice), ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.InstallerSource s ? SysdResult<InstallerSourceInfo>.Ok(s.Value) : Unexpected<InstallerSourceInfo>(r);
     }
 
     public async Task<SysdResult<bool>> UninstallPackageAsync(string package, bool keepData, CancellationToken ct = default)
