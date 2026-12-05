@@ -32,6 +32,35 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   app-owned window has no picture. Proper: compose the tree in a cloaked
   capture host in the app process and answer with a section (task T8).
   (crates/andruna-app/src/window_host.rs, aow/t3-app-host, ADR 0172)
+- **App-owned windows: messages sysd does not handle yet** - with
+  `window_owner=app`, sysd's broker passes IME events and commits,
+  keyboard layout changes and the driver's replies (`Driven`, `Idle`,
+  `Captured`) on as `Effect::Other` and only logs them; the driver,
+  screenshots, InputChannels and child surfaces answer `Unsupported` for
+  such a window. Proper: T6 (IME through andruna_inputd with the focus and
+  uid checks, HKL checked against Windows' list), T8 (driver and
+  screenshots over the channel), T5 (InputChannels created in the app).
+  (crates/andruna-sysd/src/wm/broker.rs, wm/mod.rs, aow/t4-sysd-broker,
+  ADR 0172)
+- **App-owned windows: one window per app** - the broker keeps one
+  checked window handle per task window; the dialogs and WebView hosts an
+  app creates are not reported, so sysd's list of an app's windows (for
+  toasts, focus and the window watcher) has only the task window.
+  Proper: a `Created` per top-level window in the protocol and a bounded
+  list per app in the broker. (crates/andruna-sysd/src/wm/broker.rs,
+  aow/t4-sysd-broker, ADR 0172)
+- **App-owned windows: message filter not applied** -
+  `WindowManager::accept_app_message` lets an app's window send a
+  registered message to a sysd window (`ChangeWindowMessageFilterEx`, S9
+  part D item 9), but no sysd window calls it yet, since no message from
+  the app's window to sysd is defined. Proper: call it for each registered
+  message when one is added, on the window that receives it.
+  (crates/andruna-sysd/src/wm/mod.rs, aow/t4-sysd-broker)
+- **App-owned windows: settings by polling** - the broker's thread reads
+  the window settings file's time every 500 ms while an app-owned window
+  is open, as sysd's compositor thread does for its own windows. Proper:
+  a directory change notification on `system\` shared by both.
+  (crates/andruna-sysd/src/wm/mod.rs, aow/t4-sysd-broker)
 
 - **Windows Hello: which factor verified the user** - a prompt for a
   biometric only shows Windows Hello's dialog, which always offers the
