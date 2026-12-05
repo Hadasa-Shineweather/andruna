@@ -813,7 +813,8 @@ mod tests {
         .unwrap();
         // sysd's side, taking it out of this process.
         let me = andruna_sysd::documents::open_process_for_handles(std::process::id()).unwrap();
-        let back = andruna_sysd::wm::app_drive::picture::take_picture(me.as_handle(), &cap).unwrap();
+        let back =
+            andruna_sysd::wm::app_drive::picture::take_picture(me.as_handle(), &cap).unwrap();
         assert_eq!(back.bgra, img.bgra);
         // Pictures that cannot be described are not given.
         let empty = Image {

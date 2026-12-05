@@ -475,7 +475,6 @@ fn an_app_process_owns_and_draws_its_task_window() {
     });
     assert!(error.is_some(), "an unknown key code was applied");
 
-
     // Resize, maximize, restore.
     let before = (b.right - b.left, b.bottom - b.top);
     let r = win::window_rect(h);

@@ -82,9 +82,9 @@ impl Requests {
     /// it; returns the message when it is not such an answer.
     fn answer(&self, window: WindowId, m: FromApp) -> Option<FromApp> {
         let id = match &m {
-            FromApp::Driven { id, .. } | FromApp::Idle { id, .. } | FromApp::Captured { id, .. } => {
-                *id
-            }
+            FromApp::Driven { id, .. }
+            | FromApp::Idle { id, .. }
+            | FromApp::Captured { id, .. } => *id,
             _ => return Some(m),
         };
         let tx = {
@@ -373,7 +373,10 @@ mod tests {
                         },
                     }
                 }
-                ToApp::InputIdle { id } => FromApp::Idle { id: *id, idle: true },
+                ToApp::InputIdle { id } => FromApp::Idle {
+                    id: *id,
+                    idle: true,
+                },
                 ToApp::CaptureMinimized { id } => FromApp::Captured {
                     id: *id,
                     capture: Some(picture()),
