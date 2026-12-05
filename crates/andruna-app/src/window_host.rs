@@ -437,17 +437,13 @@ impl WindowHost {
             }
             ToApp::Close => c.close(w)?,
             ToApp::ImeCommitted { id } => c.ime_committed(id)?,
-            // InputChannels created in the app process come with task T5;
-            // until then the app has none to give, and sysd keeps its own.
-            ToApp::InputChannel { id } => {
-                return Ok(Some(FromApp::InputChannel { id, handle: None }));
-            }
-            ToApp::ChildInput { id } => {
-                return Ok(Some(FromApp::ChildInput { id, channel: None }));
-            }
-            ToApp::BindChildInput { .. }
+            // The window's InputChannels, created here (task T5,
+            // `crate::window_input`).
+            ToApp::InputChannel { .. }
+            | ToApp::ChildInput { .. }
+            | ToApp::BindChildInput { .. }
             | ToApp::RemoveChildInput { .. }
-            | ToApp::UnplaceChildInput { .. } => {}
+            | ToApp::UnplaceChildInput { .. } => return self.apply_input(m),
         }
         Ok(None)
     }

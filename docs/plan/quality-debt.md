@@ -39,12 +39,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   crates/andruna-compositor/src/sys/input_guard.rs, aow/t10-hardening,
   ADR 0172)
 
-- **App-owned windows: messages sysd does not handle yet** - with
-  `window_owner=app`, InputChannels and child surfaces answer
-  `Unsupported` for such a window (the driver's replies go to their
-  requests, T8; IME events and commits and keyboard layout changes go to
-  sysd's IME broker, T6). Proper: T5 (InputChannels created in the app).
-  (crates/andruna-sysd/src/wm/broker.rs, wm/mod.rs, ADR 0172)
+- **App-owned windows: InputChannels** - with `window_owner=app` the app
+  creates the main and child InputChannels in its own compositor
+  (`andruna_app::window_input`), and sysd asks for them on the window
+  channel and takes the app's ends out of its process
+  (`andruna_sysd::wm::app_input`). The driver's replies go to their
+  requests (T8); IME events and keyboard layouts go to sysd's IME broker
+  (T6). Left: sysd opens the app process by its id for each channel
+  instead of keeping the handle the supervisor holds, and waits up to 5 s
+  for the app's answer on the window service's thread. Proper: the app
+  process's handle kept with the app-owned window when the supervisor
+  attaches it. (crates/andruna-sysd/src/wm/app_input.rs, wm/mod.rs,
+  aow/t5-input-channels, ADR 0172)
 - **App-owned windows: no display events in the app's window host** -
   `__andruna_display_events_open` (crates/andruna-app/src/display.rs)
   asks the window channel for a vsync connection that the app's own
