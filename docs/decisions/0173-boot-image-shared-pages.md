@@ -1,6 +1,6 @@
 # 0173 - Boot image pages kept clean: the start-up fixup done once by sysd
 
-**Status:** proposed, 2026-12-06 (design for the maintainer's decision;
+**Status:** accepted, 2026-12-06 (option 2, decided by the maintainer;
 fix 3 of [the memory baseline](../plan/memory-baseline.md#ranked-fixes))
 
 ## Context
