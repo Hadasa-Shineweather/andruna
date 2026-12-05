@@ -173,7 +173,10 @@ pub fn launch_with(
     l: &Launch<'_>,
     ui_limits: u32,
 ) -> Result<(ContainedProcess, PackageJob), SandboxError> {
-    launch_in(l, PackageJob::with_limits(ui_limits).map_err(SandboxError::System)?)
+    launch_in(
+        l,
+        PackageJob::with_limits(ui_limits).map_err(SandboxError::System)?,
+    )
 }
 
 /// [`launch`] into a job made by the caller (diagnostics: a job of

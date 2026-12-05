@@ -493,7 +493,10 @@ const UI_LIMITS_UNDECIDED: bool = true;
 #[test]
 fn which_ui_limits_a_page_loads_under() {
     use andruna_sysd::hardening::job;
-    let all: u32 = job::CANDIDATE_LIMITS.iter().map(|(_, f)| f).fold(0, |a, f| a | f);
+    let all: u32 = job::CANDIDATE_LIMITS
+        .iter()
+        .map(|(_, f)| f)
+        .fold(0, |a, f| a | f);
     let mut rows: Vec<(String, JobSetup)> = vec![
         ("OUTER_JOB_ONLY".into(), JobSetup::OuterOnly),
         (
