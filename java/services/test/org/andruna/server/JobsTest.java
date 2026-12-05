@@ -83,5 +83,14 @@ public final class JobsTest {
         // A null store keeps nothing.
         new JobStore(null).save(List.of(new JobStore.Record("x", 1, null, 1, 2, 0, a)));
         check(new JobStore(null).load().isEmpty(), "null store");
+        // A save cut between removing the old file and renaming the new
+        // one: the new file is read.
+        File cut = new File(dir, "cut.bin");
+        new JobStore(cut).save(List.of(new JobStore.Record("org.example.c", 10_003, null, 5,
+                6, 0, a)));
+        check(cut.renameTo(new File(dir, "cut.bin.new")), "rename to .new");
+        List<JobStore.Record> rc = new JobStore(cut).load();
+        check(rc.size() == 1 && rc.get(0).packageName.equals("org.example.c"),
+                "the .new file is read when the file is gone");
     }
 }

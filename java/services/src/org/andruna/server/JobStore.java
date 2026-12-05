@@ -60,10 +60,20 @@ public final class JobStore {
     /** The persisted jobs; none when the file is missing or unreadable. */
     public List<Record> load() {
         List<Record> out = new ArrayList<>();
-        if (mFile == null || !mFile.isFile()) {
+        if (mFile == null) {
             return out;
         }
-        try (DataInputStream in = new DataInputStream(new FileInputStream(mFile))) {
+        File file = mFile;
+        if (!file.isFile()) {
+            // save() ended between removing the old file and renaming the
+            // new one (Windows-backed directories): the new one is whole,
+            // since it was synced before.
+            file = new File(mFile.getPath() + ".new");
+            if (!file.isFile()) {
+                return out;
+            }
+        }
+        try (DataInputStream in = new DataInputStream(new FileInputStream(file))) {
             if (in.readInt() != MAGIC || in.readInt() != VERSION) {
                 return out;
             }
