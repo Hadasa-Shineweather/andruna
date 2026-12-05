@@ -14,6 +14,13 @@ Never, in any tier: Play Integrity or SafetyNet attestation, Play Protect
 certification, Play Billing, Widevine. They return Android's standard
 "unavailable" results, and the management app explains why.
 
+In every tier, the user may set an app as installed from Google Play in
+the app's settings; this changes only what the platform reports as the
+app's installer, never a licence check or Play Integrity result, and it
+is the one exception to "no automatic reports"
+([installer of record set by the user](06-compatibility-policy.md#installer-of-record-set-by-the-user),
+[ADR 0173](../decisions/0173-installer-of-record-set-by-the-user.md)).
+
 ## Account sign-in
 
 - Google's own sign-in page in a WebView2 window with a private profile.

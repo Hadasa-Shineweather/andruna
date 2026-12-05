@@ -69,3 +69,14 @@ OpenStreetMap tiles of the manual location map, ADR 0136).
   if spam appears, the worker can move to a Durable Object or KV counter.
 - Reports from the app carry less than the manual `.zip` (no missing
   function counts, a shorter log); the manual way remains for those.
+
+## Amendment, 2026-12-05
+One decided exception to "no telemetry, no background traffic, no
+retries": when the user changes the per-app "Set as installed from Google
+Play" setting, by hand or by trying it from the suggestion dialog, the
+manager sends a short report to the worker's `POST /installer` endpoint
+without a review screen and without an opt-out, as disclosed in the install
+terms. A report that cannot be sent is queued and retried at the next
+start, at most 3 attempts. Nothing else is sent automatically; problem
+reports keep the flow above. See
+[ADR 0173](0173-installer-of-record-set-by-the-user.md).

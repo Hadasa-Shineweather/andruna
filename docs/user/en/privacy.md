@@ -3,9 +3,24 @@
 [עברית](../he/privacy.md) | [User guide](README.md)
 
 - **No telemetry.** Andruna collects no usage data, no crash data and no
-  identifiers, and has no setting for it because there is nothing to turn
-  on.
-- **No connections of its own**, with two exceptions you start yourself.
+  identifiers.
+- **One automatic report.** When you turn **Set as installed from Google
+  Play** on or off for an app, or Andruna suggests it and you try it, the
+  Andruna app sends a short report to Andruna's report service, without
+  asking each time. It contains only the app's package name, its version
+  code, the fingerprint (SHA-256) of its signing certificate, the Andruna
+  version, how the setting was changed (from the suggestion or by hand),
+  which signs of an install-source check Andruna saw, and whether the app
+  then got past the check. It contains no name, account, device
+  identifier, log or content from the app. The report service publishes
+  the reports, grouped per app and version, as a **public** issue on
+  GitHub. It sees your internet address and uses it only to limit how
+  many reports one network sends; it does not store it with the report.
+  These reports cannot be turned off; if you do not want them, do not use
+  this setting. If a report cannot be sent, the Andruna app tries again
+  the next time it starts, at most three times. This is part of the
+  [terms](terms.md) the installer shows.
+- **No other connections of its own**, except two you start yourself.
   The Andruna app and the Andruna service do not connect to the internet:
   no update checks, no accounts, no advertising. (This version has no
   automatic updates and no Google services.) The exceptions:
@@ -26,14 +41,17 @@
   from other apps ([Permissions and isolation](permissions-and-isolation.md)).
 - **Problem reports** are sent only when you choose to: either a file you
   save and attach yourself, or a report you review and send from the app
-  ([Reporting a problem](reporting-problems.md)). Nothing is sent
+  ([Reporting a problem](reporting-problems.md)). They are never sent
   automatically, not even after a crash.
 - **Your data stays on your PC**, in your user profile
   ([Where your data lives](data.md)).
 
-If a later version adds anything that sends data (for example update
-checks or optional crash reports), it will be off until you turn it on,
-and this page will say exactly what is sent.
+Earlier versions promised that nothing is sent automatically and that
+anything that sends data would be off until you turn it on. The report
+above is the one exception, decided so that Andruna can learn which apps
+need the setting and add them to its list for everyone.
+If a later version adds anything else that sends data, this page will say
+exactly what is sent.
 
 ## What network access apps get
 
@@ -84,7 +102,10 @@ only network code is crates/andruna-lx/src/inet, the sockets of guest
 apps); the manager's only HTTP client is
 ui/src/Andruna.Manager.Core/Diagnostics/ReportSender.cs ReportClient, used
 only by the Send button of the review dialog (ADR 0161; the worker:
-services/report-worker, rate limit keys in src/report.js rateLimits); docs/spec/01-product.md M-5 (telemetry off by default); self-update:
+services/report-worker, rate limit keys in src/report.js rateLimits); the
+automatic installer report: ADR 0173 and docs/spec/06-compatibility-policy.md
+"Installer of record set by the user" (worker POST /installer, the
+manager's queue of at most 3 attempts); docs/spec/01-product.md M-5 (telemetry off by default); self-update:
 roadmap phase 8; Google services: roadmap phase 7; INTERNET capability:
 crates/andruna-sysd/src/appcontainer/mod.rs capabilities_for. The promise
 in the last paragraph follows 01-product.md M-5 (off by default); the
