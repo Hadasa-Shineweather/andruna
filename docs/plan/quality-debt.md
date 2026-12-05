@@ -9,17 +9,35 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
+- **UI limits on the package job** - with `window_owner = "app"` each
+  app process runs in a job of its package, but the job has no
+  `JOB_OBJECT_UILIMIT_*` at all (`UI_LIMITS = 0`, `CLIPBOARD_LIMITS_ON =
+  false`): WebView2's browser, renderer and GPU processes inherit the
+  app's job, and the renderer fails to launch under any UI limit
+  (`launchFailed`, exit code `0x12`, every one of `GLOBALATOMS`,
+  `SYSTEMPARAMETERS`, `DESKTOP`, `DISPLAYSETTINGS`, `EXITWINDOWS` alone,
+  CI run 47563877502). What they would close: a global atom table of the
+  app's own (`GLOBALATOMS`), depth behind the AppContainer for system
+  parameters, desktops and display settings, logging off and shutting
+  down (`EXITWINDOWS`), and with the clipboard limits a direct clipboard
+  that bypasses sysd's broker. The job still gives kill on close, the
+  watcher's process list and per-package accounting. Proper: WebView2's
+  browser in a helper process in the same AppContainer, in a job without
+  UI limits, and the app's own process in a job with them (together with
+  T9, andruna-queue#7). (crates/andruna-sysd/src/hardening/job.rs,
+  aow/t10-hardening, ADR 0172)
+
 - **App-owned window hardening** - the window watcher and the indicators
   start once, with the first app-owned window's process, and are not
   retried when they fail to start (the window then has no sysd
-  indicator, logged as `app_window_hardening_failed`). The clipboard UI
-  limits stay off until a test shows copy and paste in a WebView2 page
-  works with them. The posted input guard accepts a key up without a
-  source while the key is up, and a character right after a real key
-  down, whoever posted it. Proper: retry the watcher; WebView2's
-  clipboard through sysd's broker, then `CLIPBOARD_LIMITS_ON`.
-  (crates/andruna-sysd/src/hardening, crates/andruna-compositor/src/sys/input_guard.rs,
-  aow/t10-hardening, ADR 0172)
+  indicator, logged as `app_window_hardening_failed`). The posted input
+  guard accepts a key up without a source while the key is up, and a
+  character right after a real key down, whoever posted it. Proper:
+  retry the watcher; for the guard, a source check for every key
+  message once Windows reports one reliably for keys (measure on a
+  desktop first). (crates/andruna-sysd/src/hardening,
+  crates/andruna-compositor/src/sys/input_guard.rs, aow/t10-hardening,
+  ADR 0172)
 
 - **App-owned window: no picture of a minimized window** - with
   `window_owner = "app"`, the app's window host answers

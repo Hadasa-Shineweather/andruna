@@ -478,19 +478,18 @@ fn load_in_job(test: &str, setup: JobSetup) -> Result<String, String> {
     result
 }
 
-/// While true, [`which_ui_limits_a_page_loads_under`] fails with its whole
-/// table, so every row shows in the CI log: the set of UI limits is not
-/// decided yet (task T10, issue andruna-queue#2).
-const UI_LIMITS_UNDECIDED: bool = true;
-
 /// Which jobs and UI limits WebView2's processes run under. A page is
 /// loaded once per row, all rows run, one line per row
 /// (`ui_limit <row> ok` or `ui_limit <row> FAIL <why>`); the lines also
 /// go to `ui-limit-rows.txt` in the test's temporary directory. The rows:
 /// the outer job only; a package job with no UI limits, with and
 /// without `JOB_OBJECT_LIMIT_BREAKAWAY_OK`; each candidate limit alone;
-/// all candidates with `JOB_OBJECT_LIMIT_BREAKAWAY_OK`.
+/// all candidates with `JOB_OBJECT_LIMIT_BREAKAWAY_OK`. It fails when a
+/// row within the package job's own limits (`job::limits()`) does not
+/// load. Its result of 2026-12-05 (CI run 47563877502) is the table beside
+/// `andruna_sysd::hardening::job::UI_LIMITS`; it takes about two minutes.
 #[test]
+#[ignore = "measurement, about two minutes: cargo test -p andruna-webview --test appcontainer -- --ignored which_ui_limits_a_page_loads_under --nocapture"]
 fn which_ui_limits_a_page_loads_under() {
     use andruna_sysd::hardening::job;
     let all: u32 = job::CANDIDATE_LIMITS
@@ -545,7 +544,7 @@ fn which_ui_limits_a_page_loads_under() {
             breakaway: false,
         } = setup
             && r.is_err()
-            && job::UI_LIMITS & ui_limits != 0
+            && ui_limits & !job::limits() == 0
         {
             broken.push(name.clone());
         }
@@ -556,11 +555,8 @@ fn which_ui_limits_a_page_loads_under() {
         Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-limit-rows.txt"),
         &text,
     );
-    if UI_LIMITS_UNDECIDED {
-        panic!("measurement only while the UI limits are undecided:\n{text}");
-    }
     assert!(
         broken.is_empty(),
-        "UI_LIMITS has limits a page does not load under: {broken:?}\n{text}"
+        "a page does not load within the package job's limits: {broken:?}\n{text}"
     );
 }

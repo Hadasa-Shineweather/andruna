@@ -1,6 +1,6 @@
 //! The job of a package: every app process runs in a job of its own,
 //! nested in the supervisor's kill-on-close job, with the UI limits of
-//! [`UI_LIMITS`].
+//! [`UI_LIMITS`] (none for now: WebView2 does not run under any).
 //!
 //! The job is part of the app-owned window path (`window_owner = "app"`,
 //! ADR 0172): [`crate::apps::start_host`] starts an app through [`launch`]
@@ -15,9 +15,9 @@
 //! with the supervisor's job, which kills the whole hierarchy when sysd's
 //! handle closes.
 //!
-//! The evidence for each flag is spike S9 task T1 (the probe of what one
-//! package's process can do to another's window, per limit, measured
-//! 2026-12-04).
+//! The evidence is spike S9 task T1 (what one package's process can do to
+//! another's window, per limit, measured 2026-12-04) and the WebView2
+//! measurement beside [`UI_LIMITS`] (2026-12-05).
 
 use std::io;
 use std::os::windows::io::{AsHandle, BorrowedHandle, OwnedHandle};
@@ -35,40 +35,49 @@ use crate::appcontainer::{self, ContainedProcess, Launch, SandboxError};
 pub use crate::sys::Job as OuterJob;
 
 /// The UI limits (`JOBOBJECT_BASIC_UI_RESTRICTIONS`) of every package's
-/// job. This is the only place that decides them.
+/// job. This is the only place that decides them. None, for now: the
+/// package's job keeps what it gives without them (the job dies with the
+/// supervisor's kill-on-close job, the window watcher follows the
+/// processes in it, and its processes are accounted per package).
 ///
-/// Not in the set, on purpose:
+/// Why none: WebView2's browser, renderer and GPU processes inherit the
+/// app's job, and the renderer does not start in a package job with any
+/// UI limit at all. Measured with andruna-webview's
+/// `which_ui_limits_a_page_loads_under`, CI run 47563877502 (x64 and
+/// arm64, 2026-12-05), a page load per row:
 ///
-/// - `JOB_OBJECT_UILIMIT_HANDLES` must never be set on an app's job.
-///   WebView2's processes inherit the job, and under this limit its
-///   renderer does not start: the T1 probe got `processFailed` with
-///   `launchFailed` and exit code `0x12`, and no page loaded. It is the
-///   limit that would hide other packages' windows; Windows already
-///   refuses `PostMessage`, `SendMessage`, `SetWindowPos` and
-///   `AttachThreadInput` between two packages' windows without it.
-/// - The clipboard limits: see [`CLIPBOARD_LIMITS`].
-pub const UI_LIMITS: u32 =
-    // A global atom table of the job's own: the app's global atoms are
-    // not seen outside it, and it does not see the desktop's. T1: an atom
-    // added by the app was no longer seen by the launcher; the IME
-    // context, TSF, the drop target and messages from sysd still worked.
-    JOB_OBJECT_UILIMIT_GLOBALATOMS.0
-    // No `SystemParametersInfo` changes. T1: the AppContainer refuses
-    // them already (access denied), so this adds depth, at no cost.
-    | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS.0
-    // No `CreateDesktop` or `SwitchDesktop`. T1: refused by the
-    // AppContainer already; depth, at no cost.
-    | JOB_OBJECT_UILIMIT_DESKTOP.0
-    // No `ChangeDisplaySettings`. T1: fails in the AppContainer already;
-    // depth, at no cost.
-    | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS.0
-    // No `ExitWindowsEx` (log off, shut down). T1 did not exercise it
-    // (where it is allowed it ends the session); an app never needs it.
-    | JOB_OBJECT_UILIMIT_EXITWINDOWS.0;
+/// | Package job | Page |
+/// | --- | --- |
+/// | none (the outer kill-on-close job only) | loads |
+/// | nested, no UI limits | loads |
+/// | nested, no UI limits, `JOB_OBJECT_LIMIT_BREAKAWAY_OK` | loads |
+/// | nested, `GLOBALATOMS` alone | fails |
+/// | nested, `SYSTEMPARAMETERS` alone | fails |
+/// | nested, `DESKTOP` alone | fails |
+/// | nested, `DISPLAYSETTINGS` alone | fails |
+/// | nested, `EXITWINDOWS` alone | fails |
+/// | nested, all five, `JOB_OBJECT_LIMIT_BREAKAWAY_OK` | fails |
+///
+/// Every failure is the runtime's `processFailed` with `rendererExited`,
+/// `launchFailed` and exit code `0x12`. So it is the UI restrictions
+/// themselves, whichever flag, not one flag's effect and not the nesting.
+/// What each flag would have closed (T1): `GLOBALATOMS` a global atom
+/// table of the job's own; `SYSTEMPARAMETERS`, `DESKTOP` and
+/// `DISPLAYSETTINGS` calls the AppContainer refuses already (depth only);
+/// `EXITWINDOWS` logging off or shutting down. The way back to them is in
+/// `docs/plan/quality-debt.md` ("UI limits on the package job").
+///
+/// Never, whatever changes: `JOB_OBJECT_UILIMIT_HANDLES`. Under it the
+/// T1 probe's WebView2 renderer did not start either (`launchFailed`,
+/// `0x12`). It is the limit that would hide other packages' windows;
+/// Windows already refuses `PostMessage`, `SendMessage`, `SetWindowPos`
+/// and `AttachThreadInput` between two packages' windows without it.
+/// The clipboard limits: see [`CLIPBOARD_LIMITS`].
+pub const UI_LIMITS: u32 = 0;
 
-/// Every UI limit T1 found safe without WebView2, by name: the candidates
-/// for [`UI_LIMITS`]. andruna-webview's per-flag test loads a page under
-/// each one alone.
+/// The UI limits T1 found safe without WebView2, by name: the rows of
+/// andruna-webview's `which_ui_limits_a_page_loads_under`, which loads a
+/// page under each one alone.
 pub const CANDIDATE_LIMITS: &[(&str, u32)] = &[
     ("GLOBALATOMS", JOB_OBJECT_UILIMIT_GLOBALATOMS.0),
     ("SYSTEMPARAMETERS", JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS.0),
@@ -83,23 +92,23 @@ pub const CANDIDATE_LIMITS: &[(&str, u32)] = &[
 /// both succeed, even in the background.
 ///
 /// They are not applied while [`CLIPBOARD_LIMITS_ON`] is false: WebView2's
-/// processes are in the job too, and copy and paste inside a page would
-/// stop working unless it goes through the broker.
+/// processes are in the job too, and like every UI limit measured (see
+/// [`UI_LIMITS`]) they would also keep its renderer from starting.
 pub const CLIPBOARD_LIMITS: u32 =
     JOB_OBJECT_UILIMIT_READCLIPBOARD.0 | JOB_OBJECT_UILIMIT_WRITECLIPBOARD.0;
 
-/// Whether [`CLIPBOARD_LIMITS`] are part of a package's job. Off until a
-/// run of andruna-webview's `copy_and_paste_in_a_page_with_the_clipboard_limits`
-/// test shows that copy and paste inside a WebView2 page works with them.
+/// Whether [`CLIPBOARD_LIMITS`] are part of a package's job. Off while
+/// WebView2's processes share the app's job (see [`UI_LIMITS`]).
 pub const CLIPBOARD_LIMITS_ON: bool = false;
 
-/// The UI limits a package's job gets.
-pub const fn limits() -> u32 {
+/// The UI limits a package's job gets: [`UI_LIMITS`], and
+/// [`CLIPBOARD_LIMITS`] while [`CLIPBOARD_LIMITS_ON`].
+pub fn limits() -> u32 {
+    let mut l = UI_LIMITS;
     if CLIPBOARD_LIMITS_ON {
-        UI_LIMITS | CLIPBOARD_LIMITS
-    } else {
-        UI_LIMITS
+        l |= CLIPBOARD_LIMITS;
     }
+    l
 }
 
 /// A package's job.
@@ -214,22 +223,29 @@ mod tests {
     use windows::Win32::System::JobObjects::JOB_OBJECT_UILIMIT_HANDLES;
 
     #[test]
-    fn the_limit_set_is_the_one_t1_allows() {
-        assert_eq!(UI_LIMITS, 0x20 | 0x08 | 0x40 | 0x10 | 0x80);
-        // Never: WebView2's renderer does not start under it.
-        assert_eq!(UI_LIMITS & JOB_OBJECT_UILIMIT_HANDLES.0, 0);
+    fn no_ui_limit_while_webview2_shares_the_job() {
+        // The measurement of 2026-12-05: WebView2's renderer does not
+        // start under any UI limit.
+        assert_eq!(UI_LIMITS, 0);
+        assert_eq!(limits(), 0);
+    }
+
+    #[test]
+    fn the_handles_limit_is_never_set() {
+        // Never: WebView2's renderer does not start under it (T1), with
+        // or without the clipboard limits.
         assert_eq!(limits() & JOB_OBJECT_UILIMIT_HANDLES.0, 0);
+        assert_eq!(CLIPBOARD_LIMITS & JOB_OBJECT_UILIMIT_HANDLES.0, 0);
+        for (name, flag) in CANDIDATE_LIMITS {
+            assert_eq!(flag & JOB_OBJECT_UILIMIT_HANDLES.0, 0, "{name}");
+        }
         assert_eq!(CLIPBOARD_LIMITS, 0x02 | 0x04);
-        assert_eq!(UI_LIMITS & CLIPBOARD_LIMITS, 0);
     }
 
     #[test]
     fn the_clipboard_limits_follow_their_switch() {
-        if CLIPBOARD_LIMITS_ON {
-            assert_eq!(limits(), UI_LIMITS | CLIPBOARD_LIMITS);
-        } else {
-            assert_eq!(limits(), UI_LIMITS);
-        }
+        let with = limits() & CLIPBOARD_LIMITS == CLIPBOARD_LIMITS;
+        assert_eq!(with, CLIPBOARD_LIMITS_ON);
     }
 
     #[test]
@@ -237,7 +253,8 @@ mod tests {
         let job = PackageJob::new().unwrap();
         assert_eq!(job.ui_limits().unwrap(), limits());
         assert!(job.pids().unwrap().is_empty());
-        let other = PackageJob::with_limits(UI_LIMITS | CLIPBOARD_LIMITS).unwrap();
-        assert_eq!(other.ui_limits().unwrap(), UI_LIMITS | CLIPBOARD_LIMITS);
+        // A job can still carry limits (the measurement's rows).
+        let other = PackageJob::with_limits(CLIPBOARD_LIMITS).unwrap();
+        assert_eq!(other.ui_limits().unwrap(), CLIPBOARD_LIMITS);
     }
 }
