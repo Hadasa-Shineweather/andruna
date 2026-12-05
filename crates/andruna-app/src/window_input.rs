@@ -92,7 +92,9 @@ impl WindowHost {
                 surface,
                 rect,
                 flags,
-            } => self.bind_child_input(child, surface, rect, flags).map(|()| None),
+            } => self
+                .bind_child_input(child, surface, rect, flags)
+                .map(|()| None),
             ToApp::RemoveChildInput { child } => self.remove_child_input(child).map(|()| None),
             ToApp::UnplaceChildInput { child } => self.unplace_child_input(child).map(|()| None),
             other => Err(invalid(&format!("not an InputChannel message: {other:?}"))),

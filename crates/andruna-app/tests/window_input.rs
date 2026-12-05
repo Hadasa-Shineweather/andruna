@@ -218,7 +218,10 @@ fn the_app_creates_its_windows_input_channels() {
         rect: w::Rect::new(0, 0, 4096, 4096),
         flags,
     };
-    assert!(host.apply(bind(8)).is_err(), "unknown flag bits are refused");
+    assert!(
+        host.apply(bind(8)).is_err(),
+        "unknown flag bits are refused"
+    );
     assert_eq!(host.apply(bind(TOUCH_MODAL | FOCUSABLE)).unwrap(), None);
     c.drive(window, touch(true)).unwrap();
     c.drive(window, touch(false)).unwrap();
