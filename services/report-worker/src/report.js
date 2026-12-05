@@ -36,8 +36,8 @@ export const LABELS = {
   suggestion: ["enhancement", "from-app"],
 };
 
-const PACKAGE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
-const VERSION = /^[0-9A-Za-z.+-]{1,40}$/;
+export const PACKAGE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
+export const VERSION = /^[0-9A-Za-z.+-]{1,40}$/;
 const WINDOWS_VERSION = /^[0-9.]{1,40}$/;
 const ZWSP = "​";
 

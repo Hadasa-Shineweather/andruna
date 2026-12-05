@@ -283,6 +283,19 @@ jobs:
           path: out/installer/Andruna-*-setup-*.exe
           if-no-files-found: error
 
+  # The report worker's unit tests (services/report-worker, no packages).
+  report-worker:
+    name: report worker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test
+        working-directory: services/report-worker
+        run: node --test
+
   deny:
     name: cargo deny
     runs-on: ubuntu-latest

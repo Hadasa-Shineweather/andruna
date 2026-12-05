@@ -7,6 +7,10 @@
 //                 repository only.
 //   REPORT_KEY    the value the app sends in X-Report-Key.
 //
+// Optional binding: INSTALLER_ISSUES, a Workers KV namespace that maps an
+// installer report's marker to its issue number (ADR 0173). Without it the
+// worker finds the issue by scanning.
+//
 // REPORT_KEY ships inside the app, so anyone can read it from the binary.
 // It is not authentication: it only keeps casual scanners and drive-by
 // requests out. The protection against abuse is the validation, the rate
@@ -24,10 +28,27 @@ import {
   title,
   validate,
 } from "./report.js";
+import {
+  LABELS as INSTALLER_LABELS,
+  addReport,
+  emptyCounts,
+  installerBody,
+  installerMarker,
+  installerRateLimits,
+  installerTitle,
+  parseCounts,
+  validateInstaller,
+} from "./installer.js";
 
 const DEFAULT_REPO = "abaye123/andruna";
-const LABEL_COLORS = { bug: "d73a4a", enhancement: "a2eeef", "from-app": "5319e7" };
+const LABEL_COLORS = {
+  bug: "d73a4a",
+  enhancement: "a2eeef",
+  "from-app": "5319e7",
+  "installer-source": "fbca04",
+};
 const HOUR = 3600;
+const DAY = 24 * HOUR;
 
 let labelsChecked = false;
 
@@ -44,7 +65,7 @@ export default {
 
 async function handle(request, env, ctx) {
   const url = new URL(request.url);
-  if (!(url.pathname in { "/report": 1, "/feedback": 1 })) {
+  if (!(url.pathname in { "/report": 1, "/feedback": 1, "/installer": 1 })) {
     return reply(404, { error: "not_found" });
   }
   if (request.method !== "POST") {
@@ -73,22 +94,23 @@ async function handle(request, env, ctx) {
     return reply(400, { error: "bad_json" });
   }
 
+  // The IP is used for the rate limits only and never stored with a report.
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+  if (url.pathname === "/installer") {
+    return installer(input, ip, env, ctx);
+  }
+
   const checked = validate(url.pathname, input);
   if (!checked.ok) {
     return reply(400, { error: checked.error });
   }
   const report = checked.report;
 
-  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
-  if (!(await allow(rateLimits(ip, report), ctx))) {
+  if (!(await allow(rateLimits(ip, report), ctx, HOUR))) {
     return reply(429, { error: "too_many" });
   }
 
-  const gh = github(env);
-  if (!labelsChecked) {
-    await ensureLabels(gh);
-    labelsChecked = true;
-  }
+  const gh = await labelled(github(env));
 
   const source = signatureSource(report);
   const mark = source ? marker(report.package, await signature(source)) : "";
@@ -113,6 +135,97 @@ async function handle(request, env, ctx) {
   }
   const issue = await r.json();
   return reply(201, { issue: issue.number, url: issue.html_url, duplicate: false });
+}
+
+/**
+ * An installer report (ADR 0173): one issue per package and version code,
+ * whose counters are updated in place; no comment per report.
+ */
+async function installer(input, ip, env, ctx) {
+  const checked = validateInstaller(input);
+  if (!checked.ok) {
+    return reply(400, { error: checked.error });
+  }
+  const report = checked.report;
+
+  if (!(await allow(installerRateLimits(ip, report), ctx, DAY))) {
+    return reply(429, { error: "too_many" });
+  }
+
+  const gh = await labelled(github(env));
+  const mark = installerMarker(report.package, report.versionCode);
+  const existing = await findInstallerIssue(gh, env.INSTALLER_ISSUES, mark);
+  if (existing) {
+    const counts = addReport(parseCounts(existing.body) ?? emptyCounts(), report);
+    const r = await gh("PATCH", `/issues/${existing.number}`, {
+      body: installerBody(report.package, report.versionCode, counts),
+    });
+    if (!r.ok) {
+      return githubFailed(r);
+    }
+    return reply(200, { issue: existing.number, url: existing.html_url, duplicate: true });
+  }
+
+  const r = await gh("POST", "/issues", {
+    title: installerTitle(report),
+    body: installerBody(report.package, report.versionCode, addReport(emptyCounts(), report)),
+    labels: INSTALLER_LABELS,
+  });
+  if (!r.ok) {
+    return githubFailed(r);
+  }
+  const issue = await r.json();
+  if (env.INSTALLER_ISSUES) {
+    await env.INSTALLER_ISSUES.put(mark, String(issue.number));
+  }
+  return reply(201, { issue: issue.number, url: issue.html_url, duplicate: false });
+}
+
+/**
+ * The issue (open or closed) whose first line is `mark`: through the KV
+ * map when it has the marker, else by scanning the issues labeled
+ * `installer-source`. The KV entry is written on a scan hit.
+ */
+async function findInstallerIssue(gh, kv, mark) {
+  if (kv) {
+    const number = Number(await kv.get(mark));
+    if (Number.isSafeInteger(number) && number > 0) {
+      const r = await gh("GET", `/issues/${number}`);
+      if (r.ok) {
+        const issue = await r.json();
+        if (hasMarker(issue.body, mark)) {
+          return issue;
+        }
+      }
+    }
+  }
+  for (let page = 1; page <= 10; page++) {
+    const r = await gh("GET", `/issues?state=all&labels=installer-source&per_page=100&page=${page}`);
+    if (!r.ok) {
+      return null;
+    }
+    const issues = await r.json();
+    const found = issues.find((i) => !i.pull_request && hasMarker(i.body, mark));
+    if (found) {
+      if (kv) {
+        await kv.put(mark, String(found.number));
+      }
+      return found;
+    }
+    if (issues.length < 100) {
+      return null;
+    }
+  }
+  return null;
+}
+
+/** The GitHub client, after making sure once that the labels reports use exist. */
+async function labelled(gh) {
+  if (!labelsChecked) {
+    await ensureLabels(gh);
+    labelsChecked = true;
+  }
+  return gh;
 }
 
 /** The answer the app reads: `{ ok, issue, url, duplicate, error }`. */
@@ -182,11 +295,11 @@ async function findOpenIssue(gh, mark) {
 }
 
 /**
- * Counts this request against each limit for an hour, in the Cache API of
- * the data center that serves it: best effort, as each data center keeps
- * its own counts and the cache may drop an entry early.
+ * Counts this request against each limit for `window` seconds, in the
+ * Cache API of the data center that serves it: best effort, as each data
+ * center keeps its own counts and the cache may drop an entry early.
  */
-async function allow(limits, ctx) {
+async function allow(limits, ctx, window) {
   const cache = caches.default;
   const now = Math.floor(Date.now() / 1000);
   const entries = [];
@@ -194,7 +307,7 @@ async function allow(limits, ctx) {
     const req = new Request(`https://rate-limit.invalid/${encodeURIComponent(key)}`);
     const hit = await cache.match(req);
     let count = 0;
-    let until = now + HOUR;
+    let until = now + window;
     if (hit) {
       const [c, u] = (await hit.text()).split(" ").map(Number);
       if (u > now) {

@@ -9,7 +9,9 @@ Plain JavaScript (an ES module), no framework, no dependencies.
 | --- | --- |
 | `src/worker.js` | The request handler: key check, body size cap, rate limits, GitHub calls |
 | `src/report.js` | Pure functions: validation, sanitizing, the deduplication marker, the issue text |
+| `src/installer.js` | Pure functions of the installer report (ADR 0173): validation, marker, counters, issue text |
 | `test/report.test.js` | Unit tests of `src/report.js` |
+| `test/installer.test.js` | Unit tests of `src/installer.js`, and of the `/installer` handler against a fake GitHub, cache and KV |
 | `wrangler.toml` | Example configuration, without secrets |
 
 ## Endpoints
@@ -41,6 +43,42 @@ The answer is always JSON: `{ "ok", "issue", "url", "duplicate", "error" }`.
 | 502 | `github_error` | GitHub refused the request (see the worker's logs) |
 | 503 | `not_configured` | A secret is missing |
 
+## `POST /installer`
+
+The automatic report sent when the user changes the per-app "Set as
+installed from Google Play" setting
+([ADR 0173](../../docs/decisions/0173-installer-of-record-set-by-the-user.md)),
+with the same `X-Report-Key`. The JSON body has exactly these fields, all
+required; any other field is refused with 400 `unknown_field`:
+
+| Field | Values |
+| --- | --- |
+| `package` | An Android package name (as above) |
+| `version_code` | A positive integer |
+| `cert_sha256` | 64 lowercase hex digits |
+| `andruna_version` | As above |
+| `trigger` | `dialog` or `setting` |
+| `signals` | A list, a subset of `store_intent`, `text`, `exit`; empty unless `trigger` is `dialog` |
+| `helped` | `yes`, `no` or `unknown` |
+
+- One issue per package and version code, whose first line is
+  `<!-- andruna-installer:<package>:<version_code> -->`, labeled
+  `installer-source` and `from-app`, titled with the first 12 hex digits
+  of the certificate. The first report opens it (201); a repeat rewrites
+  its body (200, `duplicate: true`), never adds a comment.
+- The counters live in the hidden second line
+  `<!-- andruna-installer-counts:{...} -->` (helped yes, no, unknown;
+  trigger dialog, setting; each signal; the first full certificate digest;
+  reports per 12-digit certificate prefix; the Andruna versions seen). The
+  visible tables are rebuilt from it, and a certificate that differs from
+  the majority is flagged. Anything in that line that is not a counter is
+  dropped when it is read.
+- The issue is found through the KV namespace `INSTALLER_ISSUES` (marker
+  to issue number) when it is bound, else, or when the entry is stale, by
+  scanning the issues labeled `installer-source`, open or closed.
+- The issue holds the package, version code, certificate digest, Andruna
+  versions and the counters; no user, device or IP identifier.
+
 ## What the worker does to the text
 
 - Control characters are removed (line feeds and tabs stay).
@@ -70,6 +108,11 @@ on its own, and the cache may drop an entry early):
 - 5 reports per IP address;
 - 1 crash per IP address, app and reason; 2 problems or suggestions per IP
   address, app (or none) and reason.
+
+Installer reports are counted per day instead, the same way: at most 20
+per IP address, and 1 per IP address, package, version code and
+`helped`. The IP address is a part of the cache key only; it is never
+written to an issue.
 
 ## `REPORT_KEY` is not a secret from users
 
@@ -104,9 +147,14 @@ Node.js 20 or newer; no packages to install.
    example from `node -e "console.log(crypto.randomUUID()+crypto.randomUUID())"`).
 4. **Check.** Without a key the worker answers 401:
    `curl -i -X POST https://andruna-report.<account>.workers.dev/report`.
-5. **Labels.** The worker creates `bug`, `enhancement` and `from-app` if
-   they are missing; nothing to do unless the token lacks the right.
-6. **The app.** Put the address and the key in
+5. **Labels.** The worker creates `bug`, `enhancement`, `from-app` and
+   `installer-source` if they are missing; nothing to do unless the token
+   lacks the right.
+6. **KV (optional, for installer reports).**
+   `wrangler kv namespace create INSTALLER_ISSUES`, put the printed id in
+   the commented `[[kv_namespaces]]` block of `wrangler.toml`, and
+   `wrangler deploy` again. Without it the worker scans the issues.
+7. **The app.** Put the address and the key in
    `ui/src/Andruna.Manager.Core/Diagnostics/ReportSender.cs`
    (`ReportEndpoint.Url` and `ReportEndpoint.Key`) and build. Until then
    the Send report buttons stay hidden. A Debug build can point at another
