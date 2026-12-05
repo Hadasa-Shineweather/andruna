@@ -368,3 +368,112 @@ fn a_page_loads_in_the_package_job_with_its_ui_limits() {
     );
     assert_eq!(p.wait(Duration::from_secs(30)).unwrap(), Some(0));
 }
+
+/// What a page load in a package job gave: `Ok` with the page's title,
+/// or `Err` with the failure (the runtime's `processFailed` line, or the
+/// probe's exit code).
+fn load_in_package_job(test: &str, ui_limits: u32) -> Result<String, String> {
+    use andruna_sysd::hardening::job;
+    let pkg = Pkg::install(test);
+    let outer = job::OuterJob::new().map_err(|e| format!("outer job: {e}"))?;
+    let temp = pkg.data().join("tmp");
+    std::fs::create_dir_all(&temp).map_err(|e| format!("temp: {e}"))?;
+    let env = appcontainer::container_environment(&temp);
+    let args = vec![
+        pkg.data().join("webview2").display().to_string(),
+        "top".to_string(),
+        RED_PAGE.to_string(),
+        "0".to_string(),
+    ];
+    let (mut out_r, out_w) = std::io::pipe().map_err(|e| format!("pipe: {e}"))?;
+    let (p, _package_job) = job::launch_with(
+        &Launch {
+            sandbox: &pkg.sb,
+            capabilities: &[Capability::Runtime],
+            exe: &pkg.exe,
+            args: &args,
+            stdio: [None, Some(out_w.as_handle()), Some(out_w.as_handle())],
+            inherit: &[],
+            job: Some(outer.handle()),
+            environment: Some(&env),
+            handle_env: None,
+            current_dir: Some(&pkg.data()),
+            suspended: false,
+            less_privileged: None,
+        },
+        ui_limits,
+    )
+    .map_err(|e| format!("launch: {e}"))?;
+    drop(out_w);
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut pending = String::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = out_r.read(&mut buf).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            pending.push_str(&String::from_utf8_lossy(&buf[..n]));
+            while let Some(i) = pending.find('\n') {
+                let line = pending[..i].trim_end().to_string();
+                pending.drain(..=i);
+                let _ = tx.send(line);
+            }
+        }
+    });
+    let end = Instant::now() + Duration::from_secs(60);
+    let result = loop {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(l) => {
+                if l.contains("\"ev\":\"processFailed\"") {
+                    break Err(l);
+                }
+                if let Some(t) = l.strip_prefix("title ") {
+                    break Ok(t.to_string());
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let code = p.wait(Duration::from_secs(5)).ok().flatten();
+                break Err(format!("the probe ended without a title, exit {code:?}"));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if Instant::now() > end {
+            break Err("no title within 60 s".to_string());
+        }
+    };
+    p.kill();
+    // The job's processes end with it (WebView2's too).
+    drop(outer);
+    result
+}
+
+/// Which UI limits WebView2's processes run under: a page is loaded once
+/// per candidate limit, in a package job with that limit alone. One line
+/// per limit (`ui_limit <NAME> ok` or `ui_limit <NAME> FAIL <why>`); it
+/// fails at the end if a limit of `UI_LIMITS` stops the page.
+#[test]
+fn which_ui_limits_a_page_loads_under() {
+    use andruna_sysd::hardening::job;
+    let mut lines = Vec::new();
+    for (name, flag) in job::CANDIDATE_LIMITS {
+        let r = load_in_package_job(&format!("flag{flag:x}"), *flag);
+        let line = match &r {
+            Ok(_) => format!("ui_limit {name} ok"),
+            Err(why) => format!("ui_limit {name} FAIL {why}"),
+        };
+        println!("{line}");
+        eprintln!("{line}");
+        lines.push((*name, *flag, r.is_ok()));
+    }
+    let broken: Vec<_> = lines
+        .iter()
+        .filter(|(_, flag, ok)| !ok && job::UI_LIMITS & flag != 0)
+        .map(|(name, _, _)| *name)
+        .collect();
+    assert!(
+        broken.is_empty(),
+        "UI_LIMITS has limits a page does not load under: {broken:?}; all: {lines:?}"
+    );
+}

@@ -66,6 +66,17 @@ pub const UI_LIMITS: u32 =
     // (where it is allowed it ends the session); an app never needs it.
     | JOB_OBJECT_UILIMIT_EXITWINDOWS.0;
 
+/// Every UI limit T1 found safe without WebView2, by name: the candidates
+/// for [`UI_LIMITS`]. andruna-webview's per-flag test loads a page under
+/// each one alone.
+pub const CANDIDATE_LIMITS: &[(&str, u32)] = &[
+    ("GLOBALATOMS", JOB_OBJECT_UILIMIT_GLOBALATOMS.0),
+    ("SYSTEMPARAMETERS", JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS.0),
+    ("DESKTOP", JOB_OBJECT_UILIMIT_DESKTOP.0),
+    ("DISPLAYSETTINGS", JOB_OBJECT_UILIMIT_DISPLAYSETTINGS.0),
+    ("EXITWINDOWS", JOB_OBJECT_UILIMIT_EXITWINDOWS.0),
+];
+
 /// The limits that close the Windows clipboard to the job's processes, so
 /// that sysd's clipboard broker is the only way to it. T1: with them the
 /// app's direct `OpenClipboard` read and write are refused; without them
