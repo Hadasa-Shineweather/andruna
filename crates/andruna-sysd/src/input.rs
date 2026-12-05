@@ -19,7 +19,10 @@
 //!   calls on the focused editor's `IRemoteInputConnection`;
 //! - kind [`KIND_LAYOUT_CHANGED`] (header only): the overlay file was
 //!   replaced, andruna_inputd reloads it and tells the registered
-//!   `IInputDevicesChangedListener`s.
+//!   `IInputDevicesChangedListener`s;
+//! - the IME text of app-owned windows with the sender's uid, and
+//!   andruna_inputd's reports about the editor
+//!   ([`crate::ime::channel`], kinds 0x42 to 0x44).
 
 use std::io::{self, BufRead, BufReader};
 use std::os::windows::io::AsRawHandle;
@@ -119,6 +122,8 @@ pub struct InputServices {
     acks: bool,
     /// Where acknowledged committed texts go (the compositor).
     on_ack: std::sync::Arc<Mutex<Option<AckHandler>>>,
+    /// The IME text of app-owned windows, on the same channel.
+    brokered: std::sync::Arc<crate::ime::Channel>,
     overlay: PathBuf,
     /// The overlay andruna_inputd has now.
     current: Mutex<String>,
@@ -263,28 +268,29 @@ impl InputServices {
             ms = format!("{:.1}", t.elapsed().as_secs_f64() * 1000.0)
         );
         let acks = ready.split(' ').any(|w| w == "acks=1");
+        // andruna_inputd gives text that names a uid only to an editor of
+        // that uid, and reports the editor's uid.
+        let uid_checks = ready.split(' ').any(|w| w == "uid=1");
         let ime = std::sync::Arc::new(ime);
         let on_ack: std::sync::Arc<Mutex<Option<AckHandler>>> = Default::default();
-        if acks {
-            // Acknowledgements of committed text: header only, kind 0x41,
-            // the commit's id in the header's sequence field.
+        let brokered = std::sync::Arc::new(crate::ime::Channel::new(ime.clone(), uid_checks));
+        if acks || uid_checks {
+            // Acknowledgements of committed text (header only, kind 0x41,
+            // the commit's id in the header's sequence field) for the
+            // compositor, and the messages of `crate::ime::channel`.
             let rx = ime.clone();
             let handler = on_ack.clone();
+            let brokered = brokered.clone();
             std::thread::Builder::new()
                 .name("inputd-acks".into())
                 .spawn(move || {
-                    while let Ok(m) = rx.recv(None) {
-                        if m.len() >= HEADER_LEN
-                            && u16::from_le_bytes([m[4], m[5]]) == KIND_COMMIT_ACK
-                        {
-                            let id = u32::from_le_bytes([m[8], m[9], m[10], m[11]]);
-                            if let Some(h) =
-                                handler.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-                            {
-                                h(id);
-                            }
+                    let own_ack = |id: u32| {
+                        let h = handler.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(h) = h.as_ref() {
+                            h(id);
                         }
-                    }
+                    };
+                    crate::ime::read_loop(&rx, &brokered, own_ack);
                 })?;
         }
         Ok(Self {
@@ -292,6 +298,7 @@ impl InputServices {
             ime,
             acks,
             on_ack,
+            brokered,
             overlay,
             current: Mutex::new(setup.overlay.clone()),
         })
@@ -346,6 +353,12 @@ impl InputServices {
     /// Where the acknowledgements of committed text go.
     pub fn set_commit_handler(&self, h: Box<dyn Fn(u32) + std::marker::Send + Sync>) {
         *self.on_ack.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
+    }
+
+    /// The channel for IME text of app-owned windows, which andruna_inputd
+    /// gives only to an editor of the sender's uid.
+    pub fn ime_channel(&self) -> &std::sync::Arc<crate::ime::Channel> {
+        &self.brokered
     }
 
     /// IME text for the focused editor.

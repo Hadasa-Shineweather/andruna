@@ -40,6 +40,7 @@ pub mod features;
 pub mod framework;
 pub mod hello;
 pub mod host;
+pub mod ime;
 pub mod input;
 pub mod installs;
 pub mod keystore;
