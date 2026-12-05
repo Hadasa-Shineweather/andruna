@@ -358,7 +358,15 @@ fn input_latency_of_an_app_owned_window() {
     report("key, posted", posted, "117 / 218 / 57 / 96");
     report("touch move, driver", driven, "104 / 214 / -");
     report("key, SendInput", sent_keys, "not measured");
-    report("mouse click, SendInput (WM_POINTER)", clicks, "not measured");
-    report("mouse wheel, SendInput (WM_POINTERWHEEL)", wheels, "not measured");
+    report(
+        "mouse click, SendInput (WM_POINTER)",
+        clicks,
+        "not measured",
+    );
+    report(
+        "mouse wheel, SendInput (WM_POINTERWHEEL)",
+        wheels,
+        "not measured",
+    );
     let _ = host.apply(ToApp::Close);
 }

@@ -83,8 +83,7 @@ fn open() -> (
 /// What sysd does with a value the app reported: takes the handle out of
 /// the app's process (here this one) and checks it.
 fn taken(value: u64) -> SeqPacket {
-    app_input::take_from_app(app_input::current_process(), value)
-        .expect("sysd takes the app's end")
+    app_input::take_from_app(app_input::current_process(), value).expect("sysd takes the app's end")
 }
 
 fn seq_of(m: &Message) -> Option<u32> {
@@ -173,10 +172,7 @@ fn the_app_creates_its_windows_input_channels() {
     });
     assert_eq!(
         keys,
-        [
-            (key::ACTION_DOWN, keycode::A),
-            (key::ACTION_UP, keycode::A)
-        ]
+        [(key::ACTION_DOWN, keycode::A), (key::ACTION_UP, keycode::A)]
     );
     c.drive(window, touch(true)).unwrap();
     c.drive(window, touch(false)).unwrap();
