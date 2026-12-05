@@ -85,6 +85,7 @@ use andruna_compositor::toast::{Anchor, Toast};
 
 use crate::{info, warn};
 
+pub mod app_input;
 pub mod broker;
 pub mod settings;
 
