@@ -242,7 +242,11 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
             let sources =
                 crate::installer_source::InstallerSources::new(&ctx.layout.root.join("system"));
             if let Err(e) = sources.forget(package) {
-                warn!("installer_source_not_forgotten", package = package, error = e);
+                warn!(
+                    "installer_source_not_forgotten",
+                    package = package,
+                    error = e
+                );
             }
             // Its keystore keys go with its data (kept with the data, so
             // a reinstall can still decrypt what the app encrypted), and

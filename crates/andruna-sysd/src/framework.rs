@@ -1556,7 +1556,8 @@ impl SystemServer {
 
     /// Gives the system server the user's installer choice (ADR 0173).
     pub fn set_installer_source(&self, package: &str, choice: u8) -> io::Result<()> {
-        self.send(&crate::installer_source::installer_source_line(package, choice))
+        let line = crate::installer_source::installer_source_line(package, choice);
+        self.send(&line)
     }
 
     /// Tells the system server the digests of `package`'s signing

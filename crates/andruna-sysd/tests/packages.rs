@@ -395,6 +395,87 @@ fn clear_cache_and_clear_data() {
     );
 }
 
+/// The choice, version code and signers of an InstallerSource answer.
+fn installer_source(r: Response) -> (u8, u64, String) {
+    match r {
+        Response::InstallerSource {
+            choice,
+            version_code,
+            signers,
+        } => (choice, version_code, signers),
+        r => panic!("not an installer source: {r:?}"),
+    }
+}
+
+/// The "installed from Google Play" setting (ADR 0173): kept per package
+/// across sysd's requests and its file, answered with the package's
+/// version code and signer digests, and forgotten on uninstall.
+#[test]
+fn installer_source_is_kept_and_forgotten_on_uninstall() {
+    use andruna_ipc::proto::{INSTALLER_DEFAULT, INSTALLER_OFF, INSTALLER_ON};
+    let f = Fixture::new("installer");
+    let key = TestKey::generate(KeyKind::P256, "sysd installer");
+    let mut c = f.client();
+    let pkg = "org.example.installer";
+    let p = f.apk("installer.apk", &ApkSpec::new(pkg), &key);
+    let installed = c.request(&Request::InstallPackage { paths: vec![p] });
+    let Ok(Response::Installed(installed)) = installed else {
+        panic!("not installed");
+    };
+    let get = |c: &mut Client| {
+        c.request(&Request::GetInstallerSource {
+            package: pkg.into(),
+        })
+        .unwrap()
+    };
+    let set = |c: &mut Client, choice: u8| {
+        c.request(&Request::SetInstallerSource {
+            package: pkg.into(),
+            choice,
+        })
+        .unwrap()
+    };
+    let (choice, version_code, signers) = installer_source(get(&mut c));
+    assert_eq!(choice, INSTALLER_DEFAULT);
+    assert_eq!(version_code, installed.version_code);
+    assert_eq!(signers.len(), 64, "one SHA-256 digest: {signers}");
+    assert!(signers.bytes().all(|b| b.is_ascii_hexdigit()));
+
+    assert_eq!(installer_source(set(&mut c, INSTALLER_ON)).0, INSTALLER_ON);
+    let file = f.ctx.layout.root.join(r"system\installer-sources.txt");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        format!("andruna-installer-sources 1\n{pkg} on\n")
+    );
+    assert_eq!(installer_source(set(&mut c, INSTALLER_OFF)).0, INSTALLER_OFF);
+    assert_eq!(code(set(&mut c, 9)), ErrorCode::InvalidChoice);
+    assert_eq!(
+        installer_source(get(&mut c)).0,
+        INSTALLER_OFF,
+        "an invalid choice changes nothing"
+    );
+
+    let r = c
+        .request(&Request::UninstallPackage {
+            package: pkg.into(),
+            keep_data: true,
+        })
+        .unwrap();
+    assert_eq!(r, Response::Uninstalled);
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "andruna-installer-sources 1\n",
+        "forgotten on uninstall, also when the data is kept"
+    );
+    assert_eq!(code(get(&mut c)), ErrorCode::NotInstalled);
+    let bad = c
+        .request(&Request::GetInstallerSource {
+            package: "not a package".into(),
+        })
+        .unwrap();
+    assert_eq!(code(bad), ErrorCode::InvalidPackageName);
+}
+
 /// An APK whose copy takes several chunks (8 MB of stored asset).
 fn big_spec(package: &str) -> ApkSpec {
     let mut spec = ApkSpec::new(package);

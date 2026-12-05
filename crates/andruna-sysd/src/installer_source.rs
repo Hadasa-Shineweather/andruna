@@ -108,8 +108,8 @@ impl InstallerSources {
         }
         let mut text = format!("{HEADER}\n");
         for (pkg, choice) in all {
-            text.push_str(pkg);
-            text.push_str(if *choice == INSTALLER_ON { " on\n" } else { " off\n" });
+            let word = choice_word(*choice);
+            text.push_str(&format!("{pkg} {word}\n"));
         }
         let tmp = self.path.with_extension("txt.new");
         std::fs::write(&tmp, text)?;
@@ -178,10 +178,8 @@ mod tests {
     use super::*;
 
     fn dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "andruna-installer-sources-{name}-{}",
-            std::process::id()
-        ));
+        let pid = std::process::id();
+        let d = std::env::temp_dir().join(format!("andruna-installer-sources-{name}-{pid}"));
         let _ = std::fs::remove_dir_all(&d);
         d
     }
@@ -220,7 +218,8 @@ mod tests {
         let s = InstallerSources::new(&d);
         assert_eq!(s.get("com.example.z"), INSTALLER_ON);
         assert_eq!(s.all().len(), 1);
-        std::fs::write(d.join("installer-sources.txt"), "other\ncom.example.z on\n").unwrap();
+        let file = d.join("installer-sources.txt");
+        std::fs::write(file, "other\ncom.example.z on\n").unwrap();
         assert!(s.all().is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
