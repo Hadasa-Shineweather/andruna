@@ -181,6 +181,18 @@ impl OpenedTask {
         }
     }
 
+    /// The uid sysd gives the app process of an app-owned window, before
+    /// [`OpenedTask::app_started`]: the window's IME text goes only to an
+    /// editor of that uid (ADR 0172). Nothing for sysd's own window.
+    pub fn set_app_uid(&self, uid: u32) {
+        if self.app_pipes.is_none() {
+            return;
+        }
+        if let Some(wm) = self.wm.upgrade() {
+            wm.ime_apps().uids.insert(self.window, uid);
+        }
+    }
+
     /// The `--compositor` form of the channel for the child, from the
     /// values its three handles got there (in [`InputChannel::handles`]
     /// order); `None` for a window the app owns.
@@ -341,6 +353,20 @@ pub struct WindowManager {
     /// The thread that watches the settings and saves placements for
     /// app-owned windows runs.
     broker_running: AtomicBool,
+    /// IME text and keyboard layouts of app-owned windows (ADR 0172).
+    ime: Mutex<ImeApps>,
+}
+
+/// What the window manager keeps for the IME of app-owned windows
+/// ([`crate::ime`]).
+struct ImeApps {
+    broker: crate::ime::ImeBroker,
+    /// The uid sysd gave each app-owned window's process.
+    uids: HashMap<WindowId, u32>,
+    /// The app-owned window last seen in the foreground.
+    foreground: Option<WindowId>,
+    /// The window manager, for the broker's answers to the apps.
+    me: Weak<WindowManager>,
 }
 
 /// The manager's title bar setting as last read (ADR 0166).
@@ -361,7 +387,7 @@ fn content_rect(l: &WindowLayout) -> Rect {
 impl WindowManager {
     /// A window manager; the compositor thread starts with the first window.
     pub fn new() -> Arc<Self> {
-        Arc::new(Self {
+        let wm = Arc::new(Self {
             compositor: Mutex::new(None),
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
@@ -380,7 +406,15 @@ impl WindowManager {
             }),
             apps: Mutex::new(HashMap::new()),
             broker_running: AtomicBool::new(false),
-        })
+            ime: Mutex::new(ImeApps {
+                broker: crate::ime::ImeBroker::system(),
+                uids: HashMap::new(),
+                foreground: None,
+                me: Weak::new(),
+            }),
+        });
+        wm.ime_apps().me = Arc::downgrade(&wm);
+        wm
     }
 
     /// What happens when the user clicks a location indicator (the
@@ -542,6 +576,8 @@ impl WindowManager {
 
     /// Where IME text and keyboard layout changes go (`None`: nowhere).
     pub fn set_input_services(&self, s: Option<Arc<crate::input::InputServices>>) {
+        // App-owned windows' text goes through sysd's checks (ADR 0172).
+        self.ime().set_input_services(s.clone());
         *self.input.lock().unwrap_or_else(|e| e.into_inner()) = s;
     }
 
@@ -1701,6 +1737,8 @@ impl WindowManager {
             t.surface = Some(APP_MAIN_SURFACE);
         }
         self.apply_effects(window, o.effects);
+        // A window reported before the process was known is checked now.
+        self.ime_open(window);
         // The supervisor announces the window when its layout is known
         // ([`WindowManager::surface_of`]); otherwise the app's first
         // configuration does.
@@ -1786,6 +1824,7 @@ impl WindowManager {
     /// ([`andruna_ipc::window::FromApp::decode_untrusted`]). False when the
     /// window was cut off: the wiring ends its channel.
     pub fn app_message(&self, window: WindowId, m: FromApp) -> bool {
+        let created = matches!(m, FromApp::Created { .. });
         let o = self
             .state()
             .broker
@@ -1801,7 +1840,11 @@ impl WindowManager {
         }
         let cut = o.refused.is_some();
         self.apply_effects(window, o.effects);
-        !cut
+        if created && !cut {
+            self.ime_open(window);
+        }
+        // The IME broker may have cut the window off too.
+        !cut && !self.state().broker.is_cut_off(window)
     }
 
     /// Carries out what the broker decided for `window`.
@@ -1904,6 +1947,7 @@ impl WindowManager {
                     }
                 }
                 Effect::Gone { pid, announced } => {
+                    self.ime_close(window);
                     self.state().tasks.remove(&window);
                     self.slots().remove(&window);
                     info!("task_window_closed", package = package, window = window.0);
@@ -1925,9 +1969,10 @@ impl WindowManager {
                         window = window.0
                     );
                 }
+                Effect::Other(m) if is_ime(&m) => self.ime_message(window, &package, m),
                 Effect::Other(m) => {
-                    // IME, keyboard layout and driver replies: handled by
-                    // the input and driver tasks of ADR 0172, not yet here.
+                    // Driver replies: handled by the driver task of ADR
+                    // 0172, not yet here.
                     warn!(
                         "app_window_message_unhandled",
                         package = package,
@@ -1958,6 +2003,7 @@ impl WindowManager {
                     for (w, e) in due {
                         wm.apply_effects(w, vec![e]);
                     }
+                    wm.ime_tick();
                     // Checked and cleared under the state lock, so a
                     // window opened meanwhile starts a new thread.
                     let g = wm.state();
@@ -1983,6 +2029,157 @@ impl WindowManager {
             ));
         }
         crate::sys::allow_message_from_lower(hwnd, msg)
+    }
+}
+
+/// Whether `m` is for sysd's IME broker ([`crate::ime`]).
+fn is_ime(m: &FromApp) -> bool {
+    matches!(
+        m,
+        FromApp::ImeEvent(_) | FromApp::ImeCommit { .. } | FromApp::KeyboardLayout { .. }
+    )
+}
+
+/// The IME broker's name for an app-owned task window.
+fn ime_window(window: WindowId) -> crate::ime::WindowId {
+    crate::ime::WindowId(window.0)
+}
+
+/// IME text and keyboard layouts of app-owned windows (ADR 0172): the
+/// window channel's messages go to sysd's IME broker ([`crate::ime`]),
+/// which forwards text only while the window has the focus and only to an
+/// editor of the window's uid, and takes a layout only from Windows' list.
+impl WindowManager {
+    fn ime_apps(&self) -> std::sync::MutexGuard<'_, ImeApps> {
+        self.ime.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn ime(&self) -> crate::ime::ImeBroker {
+        self.ime_apps().broker.clone()
+    }
+
+    /// Whether sysd's window manager takes `window` for a live task window
+    /// of its app: brokered, not cut off, and its window handle checked
+    /// again as one of the app's process. Whether it is Windows'
+    /// foreground window is the IME broker's own check.
+    fn ime_task_focused(&self, window: WindowId) -> bool {
+        if !self.brokered(window) {
+            return false;
+        }
+        // The state is unlocked before `native_window` locks it again.
+        let cut_off = self.state().broker.is_cut_off(window);
+        !cut_off && self.native_window(window).is_some()
+    }
+
+    /// Registers `window` with the IME broker once sysd knows its process,
+    /// its checked window handle and its uid; nothing before that, and
+    /// nothing again.
+    fn ime_open(&self, window: WindowId) {
+        let ime = self.ime();
+        if ime.is_open(ime_window(window)) {
+            return;
+        }
+        let (uid, me) = {
+            let a = self.ime_apps();
+            (a.uids.get(&window).copied(), a.me.clone())
+        };
+        let Some(uid) = uid else {
+            return;
+        };
+        let (pid, package) = {
+            let g = self.state();
+            let package = g.tasks.get(&window).map(|t| t.package.clone());
+            (g.broker.pid(window), package)
+        };
+        let (Some(pid), Some(package), Some(hwnd)) = (pid, package, self.native_window(window))
+        else {
+            return;
+        };
+        // Answers go out like sysd's own messages: through the window's
+        // session, on a link that never waits for the app.
+        let reply: crate::ime::Reply = Arc::new(move |m| {
+            if let Some(wm) = me.upgrade() {
+                wm.send(window, m);
+            }
+        });
+        let registration = crate::ime::Registration {
+            package,
+            uid,
+            pid,
+            hwnd: hwnd as i64 as u64,
+        };
+        if let Err(e) = ime.open(ime_window(window), registration, reply) {
+            warn!("ime_window_refused", window = window.0, error = e);
+        }
+    }
+
+    /// An IME message or a keyboard layout of an app-owned window, already
+    /// checked by the window's broker.
+    fn ime_message(&self, window: WindowId, package: &str, m: FromApp) {
+        let ime = self.ime();
+        let id = ime_window(window);
+        if !ime.is_open(id) {
+            self.ime_open(window);
+        }
+        if !ime.is_open(id) {
+            // No uid or no checked window: nothing is forwarded. The
+            // package and the reason, never the text.
+            warn!(
+                "ime_dropped",
+                package = package,
+                reason = "window_not_registered"
+            );
+            if let FromApp::ImeCommit { id: commit, .. } = m {
+                self.send(window, ToApp::ImeCommitted { id: commit });
+            }
+            return;
+        }
+        let focused = self.ime_task_focused(window);
+        if let Err(e) = ime.handle(id, focused, m) {
+            self.state().broker.cut_off(window);
+            if let Some(s) = self.slots().get_mut(&window) {
+                s.link = None;
+            }
+            warn!(
+                "app_window_cut_off",
+                package = package,
+                window = window.0,
+                error = e
+            );
+        }
+    }
+
+    /// The broker thread's periodic part: unanswered commits are answered,
+    /// and an app-owned window that came to the foreground gets its
+    /// keyboard layout's map.
+    fn ime_tick(&self) {
+        let ime = self.ime();
+        ime.tick();
+        let fg = ime
+            .foreground()
+            .and_then(|f| self.state().broker.window_of_hwnd(f.hwnd));
+        let changed = {
+            let mut a = self.ime_apps();
+            let changed = a.foreground != fg;
+            a.foreground = fg;
+            changed
+        };
+        if let (true, Some(w)) = (changed, fg) {
+            ime.focused(ime_window(w), self.ime_task_focused(w));
+        }
+    }
+
+    /// The window is gone: the IME broker forgets it.
+    fn ime_close(&self, window: WindowId) {
+        let ime = {
+            let mut a = self.ime_apps();
+            a.uids.remove(&window);
+            if a.foreground == Some(window) {
+                a.foreground = None;
+            }
+            a.broker.clone()
+        };
+        ime.close(ime_window(window));
     }
 }
 
@@ -2268,5 +2465,145 @@ mod tests {
         assert_eq!(handles.len(), 2);
         assert_eq!(entry.as_deref(), Some("ANDRUNA_WINDOW_CHANNEL=2"));
         assert_eq!(app.child_arg(&[1, 2, 3]), None);
+    }
+
+    /// IME text and layouts of an app-owned window through the window
+    /// manager (ADR 0172): the window channel's messages pass the window's
+    /// broker and reach sysd's IME broker, which forwards Hebrew text with
+    /// the window's uid only while the window is in the foreground, answers
+    /// over the window's link, and takes only a loaded layout. The test
+    /// plays andruna_inputd on the IME channel and sets the foreground.
+    #[test]
+    fn ime_of_an_app_owned_window_goes_through_sysds_checks() {
+        use andruna_seqpacket::{Send as How, SeqPacket};
+
+        use crate::ime::channel::{KIND_EDITOR, KIND_IME_FOR_UID};
+        use crate::ime::{Backend, Channel, Desktop, Foreground, ImeBroker, read_loop};
+        use crate::input::KIND_COMMIT_ACK;
+
+        if WindowOwner::from_env().is_some_and(|o| o != WindowOwner::App) {
+            return;
+        }
+        struct Seen(Arc<Mutex<Option<Foreground>>>);
+        impl Desktop for Seen {
+            fn foreground(&self) -> Option<Foreground> {
+                *self.0.lock().unwrap()
+            }
+            fn loaded_layouts(&self) -> Vec<isize> {
+                vec![0x040D_040D]
+            }
+            fn overlay(&self, hkl: isize) -> String {
+                format!("{hkl:#x}")
+            }
+        }
+        let header = |kind: u16, seq: u32| {
+            let mut v = Vec::new();
+            v.extend_from_slice(&12u32.to_le_bytes());
+            v.extend_from_slice(&kind.to_le_bytes());
+            v.extend_from_slice(&1u16.to_le_bytes());
+            v.extend_from_slice(&seq.to_le_bytes());
+            v
+        };
+        const UID: u32 = 10_078;
+        let wait = Duration::from_secs(10);
+
+        let dir = std::env::temp_dir().join(format!("andruna-wm-ime-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("window-settings.txt"), "window_owner=app\n").unwrap();
+        let wm = WindowManager::new();
+        wm.set_window_settings(Some(WindowSettings::new(dir.clone())));
+        let fg = Arc::new(Mutex::new(None));
+        wm.ime_apps().broker = ImeBroker::new(Box::new(Seen(fg.clone())));
+        let (ours, inputd) = SeqPacket::pair().unwrap();
+        let ours = Arc::new(ours);
+        let channel = Arc::new(Channel::new(ours.clone(), true));
+        {
+            let channel = channel.clone();
+            std::thread::spawn(move || read_loop(&ours, &channel, |_| {}));
+        }
+        let layouts = Arc::new(Mutex::new(Vec::<String>::new()));
+        let l2 = layouts.clone();
+        wm.ime().set_backend(Some(Backend {
+            channel: channel.clone(),
+            set_layout: Arc::new(move |o: &str| {
+                l2.lock().unwrap().push(o.to_string());
+                Ok(true)
+            }),
+        }));
+
+        let opened = wm
+            .open_task(&TaskSpec {
+                package: "org.example.hebrew".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let w = opened.window;
+        opened.set_app_uid(UID);
+        let link = Arc::new(ScriptedLink::default());
+        wm.connect(w, link.clone()).unwrap();
+        link.take();
+        let own = crate::sys::TestWindow::new().unwrap();
+        let me = std::process::id();
+        wm.attach_app_process(w, me).unwrap();
+        assert!(wm.app_message(w, FromApp::Created { hwnd: own.0 as u64 }));
+        assert!(wm.ime().is_open(ime_window(w)));
+        inputd.send(&header(KIND_EDITOR, UID), How::Block).unwrap();
+        let t = Instant::now();
+        while channel.editor_uid() != Some(UID) {
+            assert!(t.elapsed() < wait, "no editor report");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        // Not in the foreground: dropped, and the commit answered at once.
+        let hello = "\u{05E9}\u{05DC}\u{05D5}\u{05DD}";
+        let commit = |id: u32| FromApp::ImeCommit {
+            id,
+            text: hello.into(),
+        };
+        assert!(wm.app_message(w, commit(1)));
+        assert_eq!(link.take(), vec![ToApp::ImeCommitted { id: 1 }]);
+        assert!(inputd.recv(Some(Duration::from_millis(150))).is_err());
+
+        // In the foreground: forwarded with the window's uid, answered
+        // once the editor took it.
+        *fg.lock().unwrap() = Some(Foreground {
+            hwnd: own.0,
+            pid: me,
+        });
+        assert!(wm.app_message(w, commit(2)));
+        let m = inputd.recv(Some(wait)).unwrap();
+        assert_eq!(u16::from_le_bytes([m[4], m[5]]), KIND_IME_FOR_UID);
+        assert_eq!(u32::from_le_bytes(m[12..16].try_into().unwrap()), UID);
+        assert_eq!(&m[33..], hello.as_bytes());
+        assert!(link.take().is_empty());
+        let seq = u32::from_le_bytes(m[8..12].try_into().unwrap());
+        inputd
+            .send(&header(KIND_COMMIT_ACK, seq), How::Block)
+            .unwrap();
+        let t = Instant::now();
+        loop {
+            let got = link.take();
+            if !got.is_empty() {
+                assert_eq!(got, vec![ToApp::ImeCommitted { id: 2 }]);
+                break;
+            }
+            assert!(t.elapsed() < wait, "no ImeCommitted");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        // A loaded layout becomes the map; another one is refused, and
+        // neither cuts the window off.
+        let hebrew = FromApp::KeyboardLayout { hkl: 0x040D_040D };
+        assert!(wm.app_message(w, hebrew));
+        let russian = FromApp::KeyboardLayout { hkl: 0x0419_0419 };
+        assert!(wm.app_message(w, russian));
+        assert_eq!(*layouts.lock().unwrap(), vec!["0x40d040d".to_string()]);
+
+        // The window ends: the IME broker forgets it.
+        wm.close(w);
+        assert!(!wm.ime().is_open(ime_window(w)));
+        inputd.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

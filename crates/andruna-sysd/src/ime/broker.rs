@@ -699,6 +699,17 @@ impl ImeBroker {
         }
     }
 
+    /// Whether `window` is open ([`ImeBroker::open`]).
+    pub fn is_open(&self, window: WindowId) -> bool {
+        self.inner.state().windows.contains_key(&window)
+    }
+
+    /// The foreground window and its process, as the broker's [`Desktop`]
+    /// reads them from Windows now.
+    pub fn foreground(&self) -> Option<Foreground> {
+        self.inner.desktop.foreground()
+    }
+
     /// How many commits of `window` wait for andruna_inputd's answer.
     pub fn waiting_commits(&self, window: WindowId) -> usize {
         let g = self.inner.state();

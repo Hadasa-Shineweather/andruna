@@ -564,6 +564,8 @@ pub fn start_host(
     // An app-owned window's spec goes out now: the app waits for it before
     // it reports that it runs.
     if let Some(w) = ctx.window {
+        // Its IME text goes only to an editor of this uid (ADR 0172).
+        w.set_app_uid(fw.map_or(pkg.uid.unwrap_or(0), |f| f.uid));
         w.app_started(p.pid);
     }
     let binder = binder_channel
