@@ -132,9 +132,10 @@ pub struct Supervisor {
     startup: Startup,
     /// Windows' location and the manual locations (ADR 0136).
     location: Arc<crate::location::LocationService>,
-    /// Each app process starts in a job of its package with UI limits
-    /// ([`crate::hardening::job`], app-owned windows, ADR 0172).
-    package_jobs: AtomicBool,
+    /// Overrides whether app processes start in a job of their package
+    /// ([`Supervisor::set_package_jobs`]); `None`: the window owner setting
+    /// decides ([`WindowManager::package_jobs`]).
+    package_jobs: Mutex<Option<bool>>,
 }
 
 /// Where sysd's startup is ([`Supervisor::begin_startup`]).
@@ -265,22 +266,24 @@ impl Supervisor {
             proxy_wired: AtomicBool::new(false),
             startup: Startup::default(),
             location: Arc::new(crate::location::LocationService::windows(&layout_root)),
-            package_jobs: AtomicBool::new(crate::hardening::job::app_owned_from_env()),
+            package_jobs: Mutex::new(None),
         })
     }
 
     /// Whether app processes start in a job of their package
-    /// ([`crate::hardening::job::launch`]). Off by default (the
-    /// `window_owner = "sysd"` path); on with `ANDRUNA_WINDOW_OWNER=app`
-    /// or [`Supervisor::set_package_jobs`].
+    /// ([`crate::hardening::job::launch`]): with `window_owner=app` (the
+    /// window settings file or `ANDRUNA_WINDOW_OWNER`), unless
+    /// [`Supervisor::set_package_jobs`] overrides it. Off on the default
+    /// `window_owner=sysd` path.
     pub fn package_jobs(&self) -> bool {
-        self.package_jobs.load(Ordering::SeqCst)
+        let forced = *self.package_jobs.lock().unwrap_or_else(|e| e.into_inner());
+        forced.unwrap_or_else(|| self.windows.package_jobs())
     }
 
-    /// Turns package jobs on or off for the processes started from now
-    /// on. The window broker sets it with the `window_owner` setting.
-    pub fn set_package_jobs(&self, on: bool) {
-        self.package_jobs.store(on, Ordering::SeqCst);
+    /// Forces package jobs on or off for the processes started from now
+    /// on; `None` lets the window owner setting decide again.
+    pub fn set_package_jobs(&self, on: Option<bool>) {
+        *self.package_jobs.lock().unwrap_or_else(|e| e.into_inner()) = on;
     }
 
     /// Marks sysd's own startup as in progress: from now until
@@ -1745,6 +1748,10 @@ impl Supervisor {
         }
         // The app's window goes with it.
         self.windows.close_package(&r.package, Some(r.pid));
+        if !replaced {
+            // Its windows are no longer watched (app-owned windows).
+            self.windows.app_exited(&r.package);
+        }
         info!(
             "host_exited",
             package = r.package,

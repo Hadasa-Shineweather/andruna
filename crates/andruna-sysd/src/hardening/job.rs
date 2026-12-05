@@ -6,8 +6,9 @@
 //! ADR 0172): [`crate::apps::start_host`] starts an app through [`launch`]
 //! when its [`crate::apps::StartContext::package_job`] is set, which the
 //! supervisor does while [`crate::supervisor::Supervisor::package_jobs`]
-//! is on. With the default `window_owner = "sysd"` every app process stays
-//! directly in the supervisor's job, as before.
+//! is on (with `window_owner = "app"`, the settings file or
+//! `ANDRUNA_WINDOW_OWNER`). With the default `window_owner = "sysd"`
+//! every app process stays directly in the supervisor's job, as before.
 //!
 //! The processes an app starts (WebView2's browser, renderer and GPU
 //! processes) inherit the job: it does not allow breakaway. The job ends
@@ -80,13 +81,6 @@ pub const CLIPBOARD_LIMITS: u32 =
 /// run of andruna-webview's `copy_and_paste_in_a_page_with_the_clipboard_limits`
 /// test shows that copy and paste inside a WebView2 page works with them.
 pub const CLIPBOARD_LIMITS_ON: bool = false;
-
-/// Whether `ANDRUNA_WINDOW_OWNER` asks for app-owned windows (`app`), the
-/// environment override of the `window_owner` setting; the supervisor's
-/// default for [`crate::supervisor::Supervisor::package_jobs`].
-pub fn app_owned_from_env() -> bool {
-    std::env::var("ANDRUNA_WINDOW_OWNER").is_ok_and(|v| v.trim() == "app")
-}
 
 /// The UI limits a package's job gets.
 pub const fn limits() -> u32 {

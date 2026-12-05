@@ -2,9 +2,9 @@
 //! T10 of `docs/plan/app-owned-window.md`).
 //!
 //! - [`job`]: every app process is in a job of its package, nested in the
-//!   supervisor's kill-on-close job, with UI limits. It applies on both
-//!   window paths: [`crate::apps::start_host`] starts every app through
-//!   [`job::launch`].
+//!   supervisor's kill-on-close job, with UI limits, while
+//!   `window_owner = "app"`: [`crate::apps::start_host`] then starts it
+//!   through [`job::launch`].
 //! - [`watcher`]: sysd watches the top-level windows an app shows besides
 //!   its task window, takes `WS_EX_TOPMOST` from them and hides the ones
 //!   that cover a monitor.
@@ -12,9 +12,9 @@
 //!   small window of sysd over the app's window, driven by sysd's location
 //!   broker, so an app cannot leave it out.
 //! - [`Hardening`]: the watcher and the indicators behind the calls the
-//!   window broker makes for an app-owned window. Nothing constructs it
-//!   until `window_owner = "app"` exists; the window procedure's part (it
-//!   ignores posted input) is `andruna_compositor::sys::input_guard`.
+//!   window manager makes for an app-owned window (`crate::wm`'s
+//!   `hardened` module); the window procedure's part (it ignores posted
+//!   input) is `andruna_compositor::sys::input_guard`.
 //!
 //! All `unsafe` code of the module is in `win`.
 

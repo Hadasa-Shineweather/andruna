@@ -582,6 +582,8 @@ pub fn start_host(
     // An app-owned window's spec goes out now: the app waits for it before
     // it reports that it runs.
     if let Some(w) = ctx.window {
+        // Watched (and its job known) before it can report its window.
+        w.hardened(p.pid, package_job.clone());
         w.app_started(p.pid);
     }
     let binder = binder_channel
