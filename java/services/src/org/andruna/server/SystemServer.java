@@ -60,7 +60,10 @@ public final class SystemServer {
         s.put(WifiService.NAME, new WifiService(control));
         // TrafficStats and NetworkStatsManager (ADR 0155).
         s.put(NetworkStatsService.NAME, new NetworkStatsService(control));
-        ShortcutService shortcuts = new ShortcutService(packages);
+        // Apps' dynamic shortcuts, kept across runs in the system server's data.
+        ShortcutService shortcuts = new ShortcutService(packages, new ShortcutStore(
+                new java.io.File(android.os.Environment.getDataSystemDirectory(),
+                        "shortcuts.bin")));
         control.addPackageListener(shortcuts::forgetPackage);
         s.put(ShortcutService.NAME, shortcuts);
         s.put(DevicePolicyManagerService.NAME, new DevicePolicyManagerService());

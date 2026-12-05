@@ -246,10 +246,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   a window; and the user's music, pictures and videos indexed through
   sysd. (ADR 0128, ADR 0133)
 - **Shortcuts** - the `shortcut` service keeps an app's dynamic shortcuts
-  in memory while the system server runs; nothing shows them, manifest
-  shortcuts are not read, pinning is unsupported. Proper: persist them
-  and map them (and pinned shortcuts) to Start menu jump lists or
-  shortcuts. (p3-app-sweep-headless)
+  across system server starts (shortcuts.bin in its data), but without
+  their bitmap icons (a bitmap cannot be written as parcel bytes; Android
+  saves them as files); nothing shows them, manifest shortcuts
+  (`android.app.shortcuts`) are not read (the system server has no app
+  resources loader), pinning is unsupported. Proper: icons saved as
+  files; manifest shortcuts parsed from the app's resources; the
+  shortcuts (and pinned ones) mapped to the app's taskbar and Start menu
+  jump list (the jump list code is in andruna-compositor, the shell side
+  of the window). (ShortcutService, p3-app-sweep-headless)
 - **Jobs** - `jobscheduler` starts an app's process for a ready job
   (`start-process <package> job`), persists jobs with `isPersisted`
   (jobs.bin in the system server's data), and decides charging and
