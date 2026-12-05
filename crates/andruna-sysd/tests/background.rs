@@ -7,7 +7,9 @@
 //! then starts and binds the target's exported service in that process,
 //! unbinds and stops it, and is refused its service that is not exported.
 //! Once the target's process has been idle for 30 s the system server has
-//! sysd stop it (`stop-process`).
+//! sysd stop it (`stop-process`). Last, the sender's persisted job, due
+//! after the test has stopped the sender, makes the job scheduler start the
+//! sender's process again without a window (`start-process <package> job`).
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs (the ART root
 //! with the framework and andruna-services.jar, the system root, andruna-app);
@@ -158,6 +160,7 @@ fn broadcasts_and_services_start_another_apps_process() {
 
     let sender_want = [
         "broadcast sent",
+        "job scheduled true",
         "broadcast result 42 pong",
         "startService org.andruna.bgtarget.EchoService",
         "bindService true",
@@ -205,6 +208,21 @@ fn broadcasts_and_services_start_another_apps_process() {
             "target: no `{w}` within 180 s; seen {got:?}"
         );
     }
+    // The sender's process ends before its job is due (20 s after it was
+    // scheduled): the job scheduler has to have it started again.
+    let sender_pid = supervisor.host_pid(SENDER).expect("the sender runs");
+    supervisor.stop(SENDER).expect("stop the sender");
+    assert!(
+        supervisor
+            .wait_exit(SENDER, sender_pid, Duration::from_secs(15))
+            .is_some(),
+        "the sender did not end"
+    );
+    assert!(
+        !sent.iter().any(|e| e == "job ran 7"),
+        "the job ran before the sender was stopped; the test is too slow"
+    );
+
     // The target ran only for its receiver and service: one process, no
     // activity, no window; its private service was never created.
     assert!(!got.iter().any(|e| e == "activity"), "{got:?}");
@@ -251,6 +269,34 @@ fn broadcasts_and_services_start_another_apps_process() {
         "no background_idle for {TARGET}"
     );
     println!("idle background process stopped after {:?}", idle.elapsed());
+
+    // The job ran in a process sysd started for it, without a window.
+    let job = Instant::now();
+    let log = loop {
+        let log = std::fs::read_to_string(&log_file).unwrap_or_default();
+        if events(&log, "bg-sender: ").iter().any(|e| e == "job ran 7") {
+            break log;
+        }
+        assert!(
+            job.elapsed() < Duration::from_secs(90),
+            "the job did not run; seen {:?}",
+            events(&log, "bg-sender: ")
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    assert!(
+        log.contains(&format!(
+            "event=background_start package={SENDER} reason=job"
+        )),
+        "no background start of {SENDER} for its job"
+    );
+    assert!(
+        log.lines().any(|l| l.contains("event=host_started")
+            && l.contains(&format!("package={SENDER}"))
+            && l.contains("activity=(background)")),
+        "the sender was not started without a window"
+    );
+    assert_ne!(supervisor.host_pid(SENDER), Some(sender_pid));
 
     supervisor.shutdown();
     drop(_inputd);
