@@ -89,6 +89,11 @@ pub fn clear_handler() {
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // Posted or sent input, when the input guard is on (app-owned
+    // windows only).
+    if super::input_guard::drops(msg, wparam.0) {
+        return LRESULT(0);
+    }
     let handler = HANDLER.with(|c| c.borrow().clone());
     let m = Msg {
         hwnd: Hwnd::from(hwnd),

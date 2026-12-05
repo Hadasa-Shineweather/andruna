@@ -9,6 +9,22 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
+- **App-owned window hardening: parts not yet called** - the package job
+  is on with `ANDRUNA_WINDOW_OWNER=app` or
+  `Supervisor::set_package_jobs`, not yet with the `window_owner` setting
+  file; the window watcher and the location indicator
+  (`hardening::Hardening`) are built and tested but nothing in sysd
+  constructs them until the window broker (T4) calls `app_started`,
+  `window_created`, `location_used`, `window_destroyed` and
+  `app_exited`. The clipboard UI limits stay off until a test shows copy
+  and paste in a WebView2 page works with them. The posted input guard
+  accepts a key up without a source while the key is up, and a character
+  right after a real key down, whoever posted it. Proper: the broker
+  calls the hooks and sets package jobs from the setting; WebView2's
+  clipboard through sysd's broker, then `CLIPBOARD_LIMITS_ON`.
+  (crates/andruna-sysd/src/hardening, crates/andruna-compositor/src/sys/input_guard.rs,
+  aow/t10-hardening, ADR 0172)
+
 - **App-owned window: no picture of a minimized window** - with
   `window_owner = "app"`, the app's window host answers
   `ToApp::CaptureMinimized` with `Captured { capture: None }`: it has no

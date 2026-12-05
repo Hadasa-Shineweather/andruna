@@ -300,3 +300,71 @@ fn without_internet_a_contained_page_cannot_reach_the_network() {
     let _ = p.wait(Duration::from_secs(30));
     p.kill();
 }
+
+/// A page loads with the probe started as sysd starts an app whose window
+/// it owns (`window_owner = "app"`, ADR 0172): in a job of its package
+/// with the UI limits of `andruna_sysd::hardening::job::limits`, nested
+/// in a kill-on-close job like the supervisor's. WebView2's browser,
+/// renderer and GPU processes inherit the job (task T10).
+#[test]
+fn a_page_loads_in_the_package_job_with_its_ui_limits() {
+    use andruna_sysd::hardening::job;
+    let pkg = Pkg::install("job");
+    let outer = job::OuterJob::new().unwrap();
+    let temp = pkg.data().join("tmp");
+    std::fs::create_dir_all(&temp).unwrap();
+    let env = appcontainer::container_environment(&temp);
+    let args = vec![
+        pkg.data().join("webview2").display().to_string(),
+        "top".to_string(),
+        RED_PAGE.to_string(),
+        "0".to_string(),
+    ];
+    let (mut out_r, out_w) = std::io::pipe().unwrap();
+    let (p, package_job) = job::launch(&Launch {
+        sandbox: &pkg.sb,
+        capabilities: &[Capability::Runtime],
+        exe: &pkg.exe,
+        args: &args,
+        stdio: [None, Some(out_w.as_handle()), Some(out_w.as_handle())],
+        inherit: &[],
+        job: Some(outer.handle()),
+        environment: Some(&env),
+        handle_env: None,
+        current_dir: Some(&pkg.data()),
+        suspended: false,
+        less_privileged: None,
+    })
+    .unwrap();
+    drop(out_w);
+    assert_eq!(package_job.ui_limits().unwrap(), job::limits());
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut pending = String::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = out_r.read(&mut buf).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            pending.push_str(&String::from_utf8_lossy(&buf[..n]));
+            while let Some(i) = pending.find('\n') {
+                let line = pending[..i].trim_end().to_string();
+                pending.drain(..=i);
+                eprintln!("probe: {line}");
+                let _ = tx.send(line);
+            }
+        }
+    });
+    let title = pump_until(|| {
+        let l = rx.try_recv().ok()?;
+        fail_on_process_failure(&l);
+        l.strip_prefix("title ").map(str::to_string)
+    });
+    assert_eq!(
+        title.as_deref(),
+        Some("\"contained\""),
+        "the page did not load under the package job's UI limits"
+    );
+    assert_eq!(p.wait(Duration::from_secs(30)).unwrap(), Some(0));
+}

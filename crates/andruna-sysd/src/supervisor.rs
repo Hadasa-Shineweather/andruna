@@ -132,6 +132,9 @@ pub struct Supervisor {
     startup: Startup,
     /// Windows' location and the manual locations (ADR 0136).
     location: Arc<crate::location::LocationService>,
+    /// Each app process starts in a job of its package with UI limits
+    /// ([`crate::hardening::job`], app-owned windows, ADR 0172).
+    package_jobs: AtomicBool,
 }
 
 /// Where sysd's startup is ([`Supervisor::begin_startup`]).
@@ -262,7 +265,22 @@ impl Supervisor {
             proxy_wired: AtomicBool::new(false),
             startup: Startup::default(),
             location: Arc::new(crate::location::LocationService::windows(&layout_root)),
+            package_jobs: AtomicBool::new(crate::hardening::job::app_owned_from_env()),
         })
+    }
+
+    /// Whether app processes start in a job of their package
+    /// ([`crate::hardening::job::launch`]). Off by default (the
+    /// `window_owner = "sysd"` path); on with `ANDRUNA_WINDOW_OWNER=app`
+    /// or [`Supervisor::set_package_jobs`].
+    pub fn package_jobs(&self) -> bool {
+        self.package_jobs.load(Ordering::SeqCst)
+    }
+
+    /// Turns package jobs on or off for the processes started from now
+    /// on. The window broker sets it with the `window_owner` setting.
+    pub fn set_package_jobs(&self, on: bool) {
+        self.package_jobs.store(on, Ordering::SeqCst);
     }
 
     /// Marks sysd's own startup as in progress: from now until
@@ -1639,6 +1657,7 @@ impl Supervisor {
             icon: presentation.icon.as_deref(),
             capture,
             camera,
+            package_job: self.package_jobs(),
         };
         // Counted before the process exists, so its exit (which may come
         // at any time) is never counted first. The system server is not
