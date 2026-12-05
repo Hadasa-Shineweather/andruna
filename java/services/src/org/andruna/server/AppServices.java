@@ -25,20 +25,25 @@ import java.util.function.Consumer;
  * creates the service (scheduleCreateService) and binds it
  * (scheduleBindService); the app answers with publishService, and the
  * binder goes to the one waiting for it. Unbinding unbinds and stops the
- * service. Only services of processes that are attached are bound: no
- * process is started for a service yet.
+ * service.
  *
- * <p>An app may also start and bind its own services, as ActiveServices
- * does within one process: a service is one instance however it was
- * started or bound. A start creates it once (scheduleCreateService) and
- * delivers its intent (scheduleServiceArgs) with a new start id; a bind
- * with {@code BIND_AUTO_CREATE} creates it, each distinct intent is bound
- * once (scheduleBindService) and its binder goes to every connection of
- * that intent ({@code IServiceConnection.connected}). The last connection
- * of an intent unbinds it (onUnbind; onRebind when it returned true). The
+ * <p>Apps start and bind services, their own or (when the activity
+ * manager allowed it) another package's, as ActiveServices does: a
+ * service is one instance however it was started or bound. A start
+ * creates it once (scheduleCreateService) and delivers its intent
+ * (scheduleServiceArgs) with a new start id; a bind with
+ * {@code BIND_AUTO_CREATE} creates it, each distinct intent is bound once
+ * (scheduleBindService) and its binder goes to every connection of that
+ * intent ({@code IServiceConnection.connected}). The last connection of an
+ * intent unbinds it (onUnbind; onRebind when it returned true). The
  * service is destroyed when it is neither started (stopService, stopSelf)
  * nor bound with {@code BIND_AUTO_CREATE}. Services live as long as their
- * process.
+ * process; a client's connections go when the client's process ends.
+ *
+ * <p>A service whose process does not run yet is pending (ActiveServices'
+ * pending services): its starts and connections are kept, and it is
+ * brought up when the process attaches; the activity manager asks sysd for
+ * the process.
  */
 public final class AppServices {
     private static final String TAG = "AndrunaAppServices";
@@ -73,15 +78,18 @@ public final class AppServices {
         }
     }
 
-    /** A service an app started or bound in its own process (ServiceRecord). */
+    /** A service an app started or bound (ServiceRecord). */
     static final class Instance {
         final IBinder token = new Binder();
         final ComponentName component;
         final ServiceInfo info;
-        final Process process;
+        /** Its process; null while the process is being started (pending). */
+        Process process;
         boolean created;
         boolean started;
         int lastStartId;
+        /** Starts made while pending, delivered when it is brought up. */
+        final List<Intent> pendingStarts = new ArrayList<>();
         /** The bound intents, by filter equality (IntentBindRecord). */
         final Map<Intent.FilterComparison, IntentBind> binds = new HashMap<>();
 
@@ -100,6 +108,10 @@ public final class AppServices {
                 }
             }
             return false;
+        }
+
+        boolean runsIn(int uid) {
+            return process != null && process.uid == uid;
         }
     }
 
@@ -125,12 +137,18 @@ public final class AppServices {
         final IntentBind bind;
         final Instance instance;
         final long flags;
+        /** The client: its uid and package (its process's end unbinds it). */
+        final int clientUid;
+        final String clientPackage;
 
-        Connection(IServiceConnection conn, IntentBind bind, Instance instance, long flags) {
+        Connection(IServiceConnection conn, IntentBind bind, Instance instance, long flags,
+                int clientUid, String clientPackage) {
             this.conn = conn;
             this.bind = bind;
             this.instance = instance;
             this.flags = flags;
+            this.clientUid = clientUid;
+            this.clientPackage = clientPackage;
         }
     }
 
@@ -158,13 +176,26 @@ public final class AppServices {
         mAttachListeners.add(listener);
     }
 
-    /** An app process attached (ActivityManagerService.attachApplication). */
+    /**
+     * An app process attached (ActivityManagerService.attachApplication,
+     * after bindApplication): its pending services are brought up.
+     */
     public void attached(String packageName, int uid, int pid, IApplicationThread thread) {
         Process p = new Process(packageName, uid, pid, thread);
         java.util.List<Consumer<Process>> listeners;
+        List<Call> calls = new ArrayList<>();
         synchronized (this) {
             mProcesses.put(packageName, p);
             listeners = new java.util.ArrayList<>(mAttachListeners);
+            for (Instance inst : mInstances.values()) {
+                if (inst.process == null
+                        && inst.component.getPackageName().equals(packageName)) {
+                    inst.process = p;
+                    if (inst.started || inst.autoCreateBound()) {
+                        bringUp(inst, calls);
+                    }
+                }
+            }
         }
         try {
             thread.asBinder().linkToDeath(() -> died(p), 0);
@@ -172,12 +203,14 @@ public final class AppServices {
             died(p);
             return;
         }
+        call(null, calls);
         for (Consumer<Process> l : listeners) {
             l.accept(p);
         }
     }
 
     private void died(Process p) {
+        List<Call> calls = new ArrayList<>();
         synchronized (this) {
             if (mProcesses.get(p.packageName) == p) {
                 mProcesses.remove(p.packageName);
@@ -188,7 +221,20 @@ public final class AppServices {
                 l.removeIf(c -> c.instance.process == p);
             }
             mConnections.values().removeIf(List::isEmpty);
+            // Its connections to services of other processes go, as when
+            // Android's client process dies.
+            List<IBinder> gone = new ArrayList<>();
+            for (Map.Entry<IBinder, List<Connection>> e : mConnections.entrySet()) {
+                Connection c = e.getValue().get(0);
+                if (c.clientUid == p.uid && p.packageName.equals(c.clientPackage)) {
+                    gone.add(e.getKey());
+                }
+            }
+            for (IBinder b : gone) {
+                unbindLocked(mConnections.remove(b), calls);
+            }
         }
+        call(null, calls);
     }
 
     /** The running process of {@code packageName}, or null. */
@@ -246,12 +292,15 @@ public final class AppServices {
         }
     }
 
-    // --- services apps start and bind in their own process -----------------------
+    // --- services apps start and bind ----------------------------------------------
 
-    /** The instance of {@code component} in {@code p}, made when there is none. Locked. */
+    /**
+     * The instance of {@code component}, made when there is none: in
+     * {@code p}, or pending when {@code p} is null. Locked.
+     */
     private Instance instanceFor(ComponentName component, ServiceInfo info, Process p) {
         Instance inst = mInstances.get(component);
-        if (inst == null || inst.process != p) {
+        if (inst == null || (inst.process != null && inst.process != p)) {
             inst = new Instance(component, info, p);
             mInstances.put(component, inst);
         }
@@ -276,30 +325,49 @@ public final class AppServices {
     }
 
     /**
-     * Creates {@code inst} when it is not created yet; then binds each of
-     * its intents that has connections and is not bound
-     * (requestServiceBindingsLocked). Locked; the calls go to {@code out}.
+     * Creates {@code inst} when it is not created yet, delivers the starts
+     * made while it was pending, then binds each of its intents that has
+     * connections and is not bound (requestServiceBindingsLocked). Locked;
+     * the calls go to {@code out}. Nothing while it is pending.
      */
     private void bringUp(Instance inst, List<Call> out) {
+        Process p = inst.process;
+        if (p == null) {
+            return;
+        }
         if (!inst.created) {
             inst.created = true;
-            out.add(() -> inst.process.thread.scheduleCreateService(inst.token, inst.info,
+            out.add(() -> p.thread.scheduleCreateService(inst.token, inst.info,
                     CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO,
                     ActivityManager.PROCESS_STATE_SERVICE));
         }
+        for (Intent args : inst.pendingStarts) {
+            deliverStart(inst, args, out);
+        }
+        inst.pendingStarts.clear();
         for (IntentBind b : inst.binds.values()) {
             requestBind(inst, b, false, out);
         }
     }
 
+    /** Delivers one start (scheduleServiceArgs) with a new start id. Locked. */
+    private static void deliverStart(Instance inst, Intent args, List<Call> out) {
+        Process p = inst.process;
+        int startId = ++inst.lastStartId;
+        out.add(() -> p.thread.scheduleServiceArgs(inst.token,
+                new android.content.pm.ParceledListSlice<>(java.util.List.of(
+                        new android.app.ServiceStartArgs(false, startId, 0, args)))));
+    }
+
     /** Asks the service to bind {@code b} (requestServiceBindingLocked). Locked. */
     private void requestBind(Instance inst, IntentBind b, boolean rebind, List<Call> out) {
-        if (!inst.created || b.connections.isEmpty() || (b.requested && !rebind)) {
+        Process p = inst.process;
+        if (p == null || !inst.created || b.connections.isEmpty() || (b.requested && !rebind)) {
             return;
         }
         long seq = ++mBindSeq;
-        out.add(() -> inst.process.thread.scheduleBindService(inst.token, b.bindToken, b.intent,
-                rebind, ActivityManager.PROCESS_STATE_SERVICE, seq));
+        out.add(() -> p.thread.scheduleBindService(inst.token, b.bindToken, b.intent, rebind,
+                ActivityManager.PROCESS_STATE_SERVICE, seq));
         if (!rebind) {
             b.requested = true;
         }
@@ -318,6 +386,7 @@ public final class AppServices {
             return;
         }
         mInstances.remove(inst.component);
+        Process p = inst.process;
         for (IntentBind b : inst.binds.values()) {
             for (Connection c : b.connections) {
                 List<Connection> l = mConnections.get(c.conn.asBinder());
@@ -332,50 +401,53 @@ public final class AppServices {
                 }
             }
             if (inst.created && b.hasBound) {
-                out.add(() -> inst.process.thread.scheduleUnbindService(inst.token, b.bindToken,
+                out.add(() -> p.thread.scheduleUnbindService(inst.token, b.bindToken,
                         b.intent));
             }
         }
         if (inst.created) {
-            out.add(() -> inst.process.thread.scheduleStopService(inst.token));
+            out.add(() -> p.thread.scheduleStopService(inst.token));
         }
     }
 
     /**
-     * Starts {@code component} of the caller's own running process (an
-     * app's startService), creating it on its first start. The component,
-     * or null when the caller has no attached process or no such service.
+     * Starts {@code component} (an app's startService, the activity manager
+     * having checked the caller may), creating it on its first start; in
+     * its package's running process, or pending until the process
+     * attaches. The component, or null when there is no such service.
      */
-    public ComponentName start(ComponentName component, Intent intent, int callerUid) {
-        Process p = process(component.getPackageName());
+    public ComponentName start(ComponentName component, Intent intent) {
         ServiceInfo info = mPackages.serviceInfo(component, 0);
-        if (p == null || info == null || p.uid != callerUid) {
+        if (info == null) {
             return null;
         }
         List<Call> calls = new ArrayList<>();
         Intent args = new Intent(intent).setComponent(component);
         synchronized (this) {
-            Instance inst = instanceFor(component, info, p);
-            bringUp(inst, calls);
+            Instance inst = instanceFor(component, info, mProcesses.get(
+                    component.getPackageName()));
             inst.started = true;
-            int startId = ++inst.lastStartId;
-            calls.add(() -> p.thread.scheduleServiceArgs(inst.token,
-                    new android.content.pm.ParceledListSlice<>(java.util.List.of(
-                            new android.app.ServiceStartArgs(false, startId, 0, args)))));
+            if (inst.process == null) {
+                inst.pendingStarts.add(args);
+            } else {
+                bringUp(inst, calls);
+                deliverStart(inst, args, calls);
+            }
         }
         call(component, calls);
         return component;
     }
 
-    /** Stops the started {@code component} of the caller's package: 1 when it ran. */
-    public int stop(ComponentName component, int callerUid) {
+    /** Stops the started {@code component} (the caller was checked): 1 when it ran. */
+    public int stop(ComponentName component) {
         List<Call> calls = new ArrayList<>();
         synchronized (this) {
             Instance inst = mInstances.get(component);
-            if (inst == null || !inst.started || inst.process.uid != callerUid) {
+            if (inst == null || !inst.started) {
                 return 0;
             }
             inst.started = false;
+            inst.pendingStarts.clear();
             bringDownIfNeeded(inst, calls);
         }
         call(component, calls);
@@ -391,7 +463,7 @@ public final class AppServices {
         synchronized (this) {
             Instance inst = mInstances.get(component);
             if (inst == null || !inst.started || inst.token != token
-                    || inst.process.uid != Binder.getCallingUid()
+                    || !inst.runsIn(Binder.getCallingUid())
                     || (startId >= 0 && startId != inst.lastStartId)) {
                 return false;
             }
@@ -406,29 +478,30 @@ public final class AppServices {
     public synchronized boolean isStarted(ComponentName component, IBinder token) {
         Instance inst = mInstances.get(component);
         return inst != null && inst.started && inst.token == token
-                && inst.process.uid == Binder.getCallingUid();
+                && inst.runsIn(Binder.getCallingUid());
     }
 
     /**
-     * Binds {@code component} of the caller's own running process for
-     * {@code conn} (an app's bindService): 1 when the binding is made (the
-     * connection gets the binder when the service publishes it), 0 when the
-     * caller has no attached process or no such enabled service.
+     * Binds {@code component} for {@code conn} of {@code clientPackage}
+     * (an app's bindService, the activity manager having checked the
+     * caller may): 1 when the binding is made (the connection gets the
+     * binder when the service publishes it, after its process attaches
+     * when it is pending), 0 when there is no such enabled service.
      */
     public int bindApp(ComponentName component, Intent intent, IServiceConnection conn,
-            long flags, int callerUid) {
-        Process p = process(component.getPackageName());
+            long flags, int clientUid, String clientPackage) {
         ServiceInfo info = mPackages.serviceInfo(component, 0);
-        if (p == null || info == null || p.uid != callerUid) {
+        if (info == null) {
             return 0;
         }
         List<Call> calls = new ArrayList<>();
         synchronized (this) {
-            Instance inst = instanceFor(component, info, p);
+            Instance inst = instanceFor(component, info, mProcesses.get(
+                    component.getPackageName()));
             Intent bound = new Intent(intent).setComponent(component);
             IntentBind b = inst.binds.computeIfAbsent(new Intent.FilterComparison(bound),
                     k -> new IntentBind(bound));
-            Connection c = new Connection(conn, b, inst, flags);
+            Connection c = new Connection(conn, b, inst, flags, clientUid, clientPackage);
             b.connections.add(c);
             mConnections.computeIfAbsent(conn.asBinder(), k -> new ArrayList<>()).add(c);
             if ((flags & Context.BIND_AUTO_CREATE) != 0) {
@@ -457,35 +530,42 @@ public final class AppServices {
      */
     public boolean unbindApp(IServiceConnection conn, int callerUid) {
         List<Call> calls = new ArrayList<>();
-        ComponentName component = null;
         synchronized (this) {
             List<Connection> l = mConnections.get(conn.asBinder());
-            if (l == null || l.isEmpty() || l.get(0).instance.process.uid != callerUid) {
+            if (l == null || l.isEmpty() || l.get(0).clientUid != callerUid) {
                 return false;
             }
             mConnections.remove(conn.asBinder());
-            for (Connection c : l) {
-                Instance inst = c.instance;
-                IntentBind b = c.bind;
-                component = inst.component;
-                b.connections.remove(c);
-                if (b.connections.isEmpty() && b.hasBound && inst.created) {
-                    b.hasBound = false;
-                    b.doRebind = false;
-                    calls.add(() -> inst.process.thread.scheduleUnbindService(inst.token,
-                            b.bindToken, b.intent));
-                }
-                if ((c.flags & Context.BIND_AUTO_CREATE) != 0) {
-                    bringDownIfNeeded(inst, calls);
-                } else if (!inst.created && !inst.started && !hasConnections(inst)
-                        && mInstances.get(inst.component) == inst) {
-                    // Never created, and nothing waits for it any more.
-                    mInstances.remove(inst.component);
-                }
+            unbindLocked(l, calls);
+        }
+        call(null, calls);
+        return true;
+    }
+
+    /** Removes the connections {@code l} (of one binder). Locked. */
+    private void unbindLocked(List<Connection> l, List<Call> calls) {
+        if (l == null) {
+            return;
+        }
+        for (Connection c : l) {
+            Instance inst = c.instance;
+            IntentBind b = c.bind;
+            b.connections.remove(c);
+            if (b.connections.isEmpty() && b.hasBound && inst.created) {
+                b.hasBound = false;
+                b.doRebind = false;
+                Process p = inst.process;
+                calls.add(() -> p.thread.scheduleUnbindService(inst.token, b.bindToken,
+                        b.intent));
+            }
+            if ((c.flags & Context.BIND_AUTO_CREATE) != 0) {
+                bringDownIfNeeded(inst, calls);
+            } else if (!inst.created && !inst.started && !hasConnections(inst)
+                    && mInstances.get(inst.component) == inst) {
+                // Never created, and nothing waits for it any more.
+                mInstances.remove(inst.component);
             }
         }
-        call(component, calls);
-        return true;
     }
 
     private static boolean hasConnections(Instance inst) {
@@ -497,10 +577,39 @@ public final class AppServices {
         return false;
     }
 
+    /**
+     * The process of {@code packageName} did not start: its pending
+     * services go (their starts and connections are dropped, as Android
+     * drops a service whose process cannot be started).
+     */
+    public synchronized int dropPending(String packageName) {
+        int n = 0;
+        for (java.util.Iterator<Instance> it = mInstances.values().iterator(); it.hasNext();) {
+            Instance inst = it.next();
+            if (inst.process != null || !inst.component.getPackageName().equals(packageName)) {
+                continue;
+            }
+            it.remove();
+            n++;
+            for (IntentBind b : inst.binds.values()) {
+                for (Connection c : b.connections) {
+                    List<Connection> l = mConnections.get(c.conn.asBinder());
+                    if (l != null) {
+                        l.remove(c);
+                        if (l.isEmpty()) {
+                            mConnections.remove(c.conn.asBinder());
+                        }
+                    }
+                }
+            }
+        }
+        return n;
+    }
+
     /** The app's unbindFinished: onUnbind returned true, so a later bind calls onRebind. */
     public synchronized void unbindFinished(IBinder token, IBinder bindToken) {
         for (Instance inst : mInstances.values()) {
-            if (inst.token != token || inst.process.uid != Binder.getCallingUid()) {
+            if (inst.token != token || !inst.runsIn(Binder.getCallingUid())) {
                 continue;
             }
             for (IntentBind b : inst.binds.values()) {
@@ -514,7 +623,7 @@ public final class AppServices {
     /** Whether the process {@code pid} runs a started or bound service. */
     public synchronized boolean hasServices(int pid) {
         for (Instance inst : mInstances.values()) {
-            if (inst.process.pid == pid && inst.created) {
+            if (inst.process != null && inst.process.pid == pid && inst.created) {
                 return true;
             }
         }
@@ -535,7 +644,7 @@ public final class AppServices {
             b = mBindings.get(token);
             if (b == null) {
                 for (Instance inst : mInstances.values()) {
-                    if (inst.token != token || inst.process.uid != Binder.getCallingUid()) {
+                    if (inst.token != token || !inst.runsIn(Binder.getCallingUid())) {
                         continue;
                     }
                     for (IntentBind ib : inst.binds.values()) {

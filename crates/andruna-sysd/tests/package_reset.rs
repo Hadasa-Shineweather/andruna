@@ -103,6 +103,21 @@ fn wait_removed(events: &andruna_sysd::events::Events, after: &mut u64) -> bool 
     false
 }
 
+/// The first file named `name` under `dir`.
+fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if let Some(f) = find_file(&p, name) {
+                return Some(f);
+            }
+        } else if p.file_name().is_some_and(|n| n == name) {
+            return Some(p);
+        }
+    }
+    None
+}
+
 #[test]
 fn clear_data_and_uninstall_drop_the_apps_state_in_the_system_server() {
     let Some((art, _)) = common::guest() else {
@@ -213,6 +228,18 @@ fn clear_data_and_uninstall_drop_the_apps_state_in_the_system_server() {
         assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
     }
 
+    // The dynamic shortcut is kept in the system server's data
+    // (shortcuts.bin), so it outlives a system server restart.
+    let kept = |root: &Path| {
+        find_file(root, "shortcuts.bin")
+            .and_then(|f| std::fs::read(f).ok())
+            .is_some_and(|b| b.windows(PACKAGE.len()).any(|w| w == PACKAGE.as_bytes()))
+    };
+    assert!(
+        kept(&root),
+        "the shortcut of {PACKAGE} is not in shortcuts.bin"
+    );
+
     // Clear data: the system server drops all of it.
     let t = Instant::now();
     assert!(matches!(
@@ -245,6 +272,10 @@ fn clear_data_and_uninstall_drop_the_apps_state_in_the_system_server() {
     // Runtime receivers go with the stopped process or here.
     assert!(c.contains_key("receivers"), "{dropped}");
     assert!(wait_removed(&events, &mut after), "no NotificationRemoved");
+    assert!(
+        !kept(&root),
+        "the shortcut of {PACKAGE} is still in shortcuts.bin after clear data"
+    );
 
     // Again, then uninstall while it runs: dropped as well.
     let r = run(&supervisor, &log);

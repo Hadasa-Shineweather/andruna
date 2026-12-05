@@ -6,6 +6,11 @@ use andruna_app::{
     plan,
 };
 
+/// The system allocator, with allocation sites recorded when
+/// `ANDRUNA_MEMORY_SITES` is set (docs/plan/memory-baseline.md).
+#[global_allocator]
+static ALLOCATOR: andruna_app::alloc_sites::Tracking = andruna_app::alloc_sites::Tracking;
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() == 1 && args[0] == "--host" {
