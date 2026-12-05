@@ -236,6 +236,14 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
             // what the system services held for it.
             ctx.supervisor.documents().forget_package(package);
             ctx.supervisor.reset_package_in_framework(package, true);
+            // Its "installed from Google Play" setting goes on every
+            // uninstall (ADR 0173); the system server forgets its copy on
+            // the package-reset line above.
+            let sources =
+                crate::installer_source::InstallerSources::new(&ctx.layout.root.join("system"));
+            if let Err(e) = sources.forget(package) {
+                warn!("installer_source_not_forgotten", package = package, error = e);
+            }
             // Its keystore keys go with its data (kept with the data, so
             // a reinstall can still decrypt what the app encrypted), and
             // so do its window size choices (ADR 0109).

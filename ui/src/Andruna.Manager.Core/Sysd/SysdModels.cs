@@ -1,5 +1,29 @@
 namespace Andruna.Manager.Core.Sysd;
 
+/// <summary>The user's "installed from Google Play" choice for an app (ADR 0173).</summary>
+public enum InstallerChoice : byte
+{
+    /// <summary>No choice: Andruna's curated list decides.</summary>
+    Default = 0,
+
+    /// <summary>Set as installed from Google Play.</summary>
+    On = 1,
+
+    /// <summary>Turned off, also for an app on the list.</summary>
+    Off = 2,
+}
+
+/// <summary>
+/// Body of the InstallerSource response (0x8070): the user's choice, the
+/// package's version code and the SHA-256 digests of its signing
+/// certificates, lowercase hex, comma-separated.
+/// </summary>
+public sealed record InstallerSourceInfo(InstallerChoice Choice, ulong VersionCode, string Signers)
+{
+    /// <summary>The first signing certificate's digest, or an empty string.</summary>
+    public string FirstSigner => Signers.Split(',', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
+}
+
 /// <summary>Body of the Status response (kind 0x8002).</summary>
 public sealed record SysdStatus(
     uint Pid,

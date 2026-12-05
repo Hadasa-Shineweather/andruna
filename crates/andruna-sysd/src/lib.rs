@@ -41,6 +41,7 @@ pub mod framework;
 pub mod hello;
 pub mod host;
 pub mod input;
+pub mod installer_source;
 pub mod installs;
 pub mod keystore;
 pub mod l10n;

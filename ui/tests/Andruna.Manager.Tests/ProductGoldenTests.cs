@@ -31,6 +31,8 @@ public class ProductGoldenTests
         { "request.begin_install", SysdRequest.BeginInstall([@"C:\x\app.apk", @"C:\x\split.apk"]) },
         { "request.wait_install", SysdRequest.WaitInstall(0x0102030405060708, 7, 500) },
         { "request.cancel_install", SysdRequest.CancelInstall(0x0102030405060708) },
+        { "request.get_installer_source", SysdRequest.GetInstallerSource("com.example.app") },
+        { "request.set_installer_source", SysdRequest.SetInstallerSource("com.example.app", InstallerChoice.On) },
         { "request.wait_events", SysdRequest.WaitEvents(0x0102030405060708, 41, 25_000) },
         { "request.wait_events_now", SysdRequest.WaitEvents(0, ulong.MaxValue, 0) },
         { "request.get_missing_functions", SysdRequest.GetMissingFunctions("com.example.app") },
@@ -51,6 +53,7 @@ public class ProductGoldenTests
         { "response.install_progress", new SysdResponse.Progress(new InstallProgress(7, InstallProgressStage.ExtractingLibraries, 3_000_000_000, 5_000_000_123, true)) },
         { "response.install_progress_compiling", new SysdResponse.Progress(new InstallProgress(9, InstallProgressStage.Compiling, 0, 0, true)) },
         { "response.install_cancel_noted", new SysdResponse.InstallCancelNoted(true) },
+        { "response.installer_source", new SysdResponse.InstallerSource(new InstallerSourceInfo(InstallerChoice.On, 4012, string.Concat(Enumerable.Repeat("ab", 32)))) },
         { "response.error_cancelled", new SysdResponse.Error(SysdErrorCode.Cancelled, "the install was cancelled (cancelled)") },
         {
             "response.package_infos", new SysdResponse.PackageInfos([new PackageInfo(

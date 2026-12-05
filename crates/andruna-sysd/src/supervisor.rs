@@ -380,6 +380,17 @@ impl Supervisor {
     /// notifications, alarms, jobs, shortcuts, pending intents and
     /// receivers: its data was cleared, or it was uninstalled (`removed`).
     /// Without a system server there is nothing to forget.
+    /// Gives a running system server the user's installer choice for
+    /// `package` (ADR 0173); one started later reads every choice at its
+    /// start.
+    pub fn set_installer_source(&self, package: &str, choice: u8) {
+        if let Some(s) = self.system_server()
+            && let Err(e) = s.set_installer_source(package, choice)
+        {
+            warn!("installer_source_failed", package = package, error = e);
+        }
+    }
+
     pub fn reset_package_in_framework(&self, package: &str, removed: bool) {
         if let Some(s) = self.system_server()
             && let Err(e) = s.reset_package(package, removed)
@@ -450,6 +461,10 @@ impl Supervisor {
         // digests, which its entries are bound to (ADR 0173).
         if let Err(e) = server.send_installer_list() {
             warn!("installer_list_failed", error = e);
+        }
+        let system = self.layout.root.join("system");
+        for (package, choice) in crate::installer_source::InstallerSources::new(&system).all() {
+            let _ = server.set_installer_source(&package, choice);
         }
         for name in self.store.names() {
             if let Ok(Some(p)) = self.store.get(&name)

@@ -66,6 +66,10 @@ public static class SysdWire
         public const ushort WaitInstall = 0x0061;
         public const ushort CancelInstall = 0x0062;
 
+        // 0x0070..=0x007F: the installer of record the user set (ADR 0173).
+        public const ushort GetInstallerSource = 0x0070;
+        public const ushort SetInstallerSource = 0x0071;
+
         public const ushort Pong = 0x8001;
         public const ushort StatusReply = 0x8002;
         public const ushort Started = 0x8003;
@@ -89,6 +93,7 @@ public static class SysdWire
         public const ushort InstallBegun = 0x8060;
         public const ushort InstallProgress = 0x8061;
         public const ushort InstallCancelNoted = 0x8062;
+        public const ushort InstallerSource = 0x8070;
         public const ushort Error = 0x80FF;
     }
 
@@ -135,6 +140,13 @@ public static class SysdWire
                 break;
             case Kind.CancelInstall:
                 w.U64(request.InstallId);
+                break;
+            case Kind.GetInstallerSource:
+                w.Str(request.Package ?? string.Empty);
+                break;
+            case Kind.SetInstallerSource:
+                w.Str(request.Package ?? string.Empty);
+                w.U8((byte)request.InstallerChoice);
                 break;
             case Kind.UninstallPackage:
                 w.Str(request.Package ?? string.Empty);
@@ -262,6 +274,8 @@ public static class SysdWire
                 Total: r.U64(),
                 Cancellable: r.Bool())),
             Kind.InstallCancelNoted => new SysdResponse.InstallCancelNoted(r.Bool()),
+            Kind.InstallerSource => new SysdResponse.InstallerSource(new InstallerSourceInfo(
+                (InstallerChoice)r.U8(), r.U64(), r.Str())),
             Kind.Error => new SysdResponse.Error(SysdErrorCodes.FromWire(r.U16()), r.Str()),
             _ => throw new SysdProtocolException($"unknown message kind 0x{kind:x4}"),
         };
@@ -702,6 +716,9 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
     /// <summary>WaitInstall: the sequence number of the last progress seen (0 for none).</summary>
     public uint Sequence { get; init; }
 
+    /// <summary>SetInstallerSource: the user's choice.</summary>
+    public InstallerChoice InstallerChoice { get; init; }
+
     public IReadOnlyList<MissingFunction>? Entries { get; init; }
 
     public ulong DialogId { get; init; }
@@ -737,6 +754,11 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
         new(SysdWire.Kind.WaitInstall) { InstallId = install, Sequence = after, TimeoutMs = timeoutMs };
 
     public static SysdRequest CancelInstall(ulong install) => new(SysdWire.Kind.CancelInstall) { InstallId = install };
+
+    public static SysdRequest GetInstallerSource(string package) => new(SysdWire.Kind.GetInstallerSource, package);
+
+    public static SysdRequest SetInstallerSource(string package, InstallerChoice choice) =>
+        new(SysdWire.Kind.SetInstallerSource, package) { InstallerChoice = choice };
 
     public static SysdRequest UninstallPackage(string package, bool keepData) =>
         new(SysdWire.Kind.UninstallPackage, package) { KeepData = keepData };
@@ -843,6 +865,9 @@ public abstract record SysdResponse
 
     /// <summary>CancelInstall's answer (0x8062): false when the install can no longer be stopped.</summary>
     public sealed record InstallCancelNoted(bool Cancelling) : SysdResponse;
+
+    /// <summary>GetInstallerSource's and SetInstallerSource's answer (0x8070).</summary>
+    public sealed record InstallerSource(InstallerSourceInfo Value) : SysdResponse;
 
     public sealed record Error(SysdErrorCode Code, string Message) : SysdResponse;
 }
