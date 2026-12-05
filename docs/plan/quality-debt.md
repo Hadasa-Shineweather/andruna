@@ -462,9 +462,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   pressure from sysd, a task window given to a running process, per
   process queues. (Broadcasts, BackgroundProcesses,
   crates/andruna-sysd/src/supervisor.rs)
-- **Pending intents for services** - a PendingIntent for a service is not
-  started (no service lifecycle in the activity manager yet). Proper:
-  startService/bindService. (ADR 0104)
 - **Alarms only while the system server runs** - no wakeup of a sleeping
   PC, no persistence across a sysd restart (sysd also stops 45 s after
   the last app, ADR 0132), no doze quotas; an alarm is delivered at the
@@ -611,15 +608,20 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   exit code and whether it stopped the app (window closed, clear data),
   and the records are kept in the system server's data.
   (ActivityManagerService, p6-services-missing-calls, ADR 0142)
-- **App services bind only in the caller's process** - `bindService`
-  binds the caller's own package's services in its running process;
-  another package's service (its process would have to be started) and
-  isolated instances (`instanceName`) answer 0, counted as
-  `activity.bindService.otherPackage` and
+- **App services without process priorities** - apps start and bind
+  their own and other packages' exported services (the service's
+  process started through sysd without a window when it does not run,
+  ADR 0104 amendment), and pending intents start services; but isolated
+  instances (`instanceName`) answer 0, counted as
   `activity.bindServiceInstance.instanceName`; bind flags other than
-  `BIND_AUTO_CREATE` have no effect (no process priorities). Proper:
-  sysd starts the target package's process for a bind, as for a pending
-  intent's activity (ADR 0104). (AppServices, p6-services-missing-calls)
+  `BIND_AUTO_CREATE` have no effect (no process priorities); a
+  foreground service is an ordinary started one; Android's background
+  start restrictions (`startService` from an app in the background,
+  API 26) are not applied; a client is not told when a service it
+  waits for is dropped because its process did not start. Proper:
+  process states from the services' clients, isolated service
+  processes, the background start rules. (AppServices,
+  p6-services-missing-calls)
 - **Shared storage in the app's own data** - the primary volume is
   mounted, but each app's `/sdcard` (with the standard directories) is a
   directory of its own data: other apps, Windows and the media store do

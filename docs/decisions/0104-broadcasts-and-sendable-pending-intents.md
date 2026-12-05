@@ -66,6 +66,13 @@ sweep (FOSDEM) rely on both.
   each match to the new receiver; `unbroadcastIntent` removes one.
 - **Protected broadcasts**: an app sending an action of the framework
   manifest's `protected-broadcast` list gets a SecurityException.
+- **Services** (second part, same date): startService, bindService and
+  stopService reach another package's service when it is exported and
+  the caller holds its permission (a SecurityException otherwise, as
+  ActiveServices answers); a service whose process does not run waits,
+  pending, while sysd starts it (`start-process <package> service`).
+  Pending intents of services (`getService`, `getForegroundService`)
+  start their service as the pending intent's creator.
 - Tests: `BroadcastRulesTest`, `BackgroundProcessesTest`
   (`python java/services/build.py --test`),
-  `framework::tests::background_process_replies`.
+  `framework::tests::background_process_replies`; `ServiceRulesTest`.
