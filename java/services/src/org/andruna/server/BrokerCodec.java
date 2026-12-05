@@ -62,7 +62,7 @@ public final class BrokerCodec {
     /** A Bluetooth request (andruna-bluetooth's wire format) for the caller (ADR 0135). */
     public static final int BLUETOOTH = 0x0340;
     /** A sensor request (andruna-sensors' wire format) for the caller (ADR 0167). */
-    public static final int SENSOR = 0x0370;
+    public static final int SENSOR = 0x0378;
     /**
      * An intent's URI for Windows' handler of its scheme (ADR 0160):
      * {@code uri}, and {@code flag} to open it (else only asked whether
@@ -85,7 +85,38 @@ public final class BrokerCodec {
     /** Windows' handler of a URI_HANDOFF's scheme: its name in {@link Message#name}. */
     public static final int URI_HANDLER = 0x038C;
     /** The sensor response bytes. */
-    public static final int SENSOR_REPLY = 0x038D;
+    public static final int SENSOR_REPLY = 0x038F;
+    /** Whether Windows Hello can verify the user (ADR 0169): HELLO_STATE. */
+    public static final int HELLO_STATUS = 0x0370;
+    /**
+     * Windows Hello's dialog over the caller's task window: {@link Message#request},
+     * {@link Message#name} (the message shown), {@link Message#challenge}; HELLO_RESULT.
+     */
+    public static final int HELLO_VERIFY = 0x0371;
+    /** Cancels the caller's verification {@link Message#request}: DONE. */
+    public static final int HELLO_CANCEL = 0x0372;
+    /** {@link Message#availability}, sensors, enrolled, secureUserId. */
+    public static final int HELLO_STATE = 0x038D;
+    /** How a verification ended: {@link Message#outcome}. */
+    public static final int HELLO_RESULT = 0x038E;
+
+    /** Windows Hello availability and outcome codes (andruna_ipc::broker::hello). */
+    public static final int HELLO_AVAILABLE = 0;
+    public static final int HELLO_DEVICE_NOT_PRESENT = 1;
+    public static final int HELLO_NOT_CONFIGURED = 2;
+    public static final int HELLO_DISABLED_BY_POLICY = 3;
+    public static final int HELLO_DEVICE_BUSY = 4;
+    public static final int HELLO_UNKNOWN = 5;
+    public static final int HELLO_VERIFIED = 0;
+    public static final int HELLO_RETRIES_EXHAUSTED = 5;
+    public static final int HELLO_CANCELED = 6;
+    public static final int HELLO_NO_WINDOW = 7;
+    public static final int HELLO_BUSY = 8;
+    public static final int HELLO_FAILED = 9;
+    /** Biometric factor bits of HELLO_STATE's sensors and enrolled. */
+    public static final int HELLO_FINGERPRINT = 1;
+    public static final int HELLO_FACE = 2;
+    public static final int HELLO_IRIS = 4;
     public static final int ERROR = 0x03FF;
     public static final int CLIP_CHANGED = 0x03C0;
     /** A Bluetooth event (advertisement, connection, value, adapter state). */
@@ -258,6 +289,14 @@ public final class BrokerCodec {
         public boolean gnss;
         public boolean manual;
         public Fix fix;
+        // HELLO_VERIFY, HELLO_CANCEL, HELLO_STATE, HELLO_RESULT.
+        public long request;
+        public long challenge;
+        public int availability;
+        public int sensors;
+        public int enrolled;
+        public long secureUserId;
+        public int outcome;
         // Notices.
         public List<Caller> callers;
     }
@@ -391,6 +430,12 @@ public final class BrokerCodec {
             case DOC_CREATE -> w.caller(m.caller).str(m.uri).str(m.mimeType).str(m.name);
             case DOC_PERSIST, URI_HANDOFF -> w.caller(m.caller).str(m.uri).bool(m.flag);
             case URI_HANDLER -> w.str(m.name);
+            case HELLO_STATUS -> w.caller(m.caller);
+            case HELLO_VERIFY -> w.caller(m.caller).u32(m.request).str(m.name).u64(m.challenge);
+            case HELLO_CANCEL -> w.caller(m.caller).u32(m.request);
+            case HELLO_STATE -> w.u8(m.availability).u8(m.sensors).u8(m.enrolled)
+                    .u64(m.secureUserId);
+            case HELLO_RESULT -> w.u8(m.outcome);
             case KEYSTORE -> w.caller(m.caller).bytes(m.data);
             case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT, SENSOR_REPLY -> w.bytes(m.data);
             case BLUETOOTH, SENSOR -> w.caller(m.caller).bytes(m.data);
@@ -638,6 +683,24 @@ public final class BrokerCodec {
                 m.flag = r.bool();
             }
             case URI_HANDLER -> m.name = r.str();
+            case HELLO_STATUS -> m.caller = r.caller();
+            case HELLO_VERIFY -> {
+                m.caller = r.caller();
+                m.request = r.u32();
+                m.name = r.str();
+                m.challenge = r.u64();
+            }
+            case HELLO_CANCEL -> {
+                m.caller = r.caller();
+                m.request = r.u32();
+            }
+            case HELLO_STATE -> {
+                m.availability = r.u8();
+                m.sensors = r.u8();
+                m.enrolled = r.u8();
+                m.secureUserId = r.u64();
+            }
+            case HELLO_RESULT -> m.outcome = r.u8();
             case KEYSTORE -> {
                 m.caller = r.caller();
                 m.data = r.bytes();

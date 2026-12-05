@@ -29,8 +29,7 @@ import java.util.Objects;
  * service) fills the sent intent into the stored one as Android's
  * PendingIntentRecord does (not into an immutable one), cancels a one-shot
  * one and hands it to the {@link Targets}: a broadcast is sent as its
- * creator, an activity started (ADR 0104). Services are not started
- * (counted as a missing function).
+ * creator, an activity or a service started (ADR 0104).
  */
 public final class IntentSenders {
     private static final String TAG = "AndrunaIntentSenders";
@@ -46,6 +45,12 @@ public final class IntentSenders {
 
         /** Starts the activity {@code intent} names, in the creator's package. */
         int startActivity(Sender s, Intent intent);
+
+        /**
+         * Starts the service {@code intent} names, as the pending intent's
+         * creator (a foreground service too: there is no foreground state).
+         */
+        int startService(Sender s, Intent intent);
     }
 
     public void setTargets(Targets t) {
@@ -145,10 +150,14 @@ public final class IntentSenders {
                 case ActivityManager.INTENT_SENDER_ACTIVITY:
                     r = t.startActivity(this, finalIntent);
                     break;
+                case ActivityManager.INTENT_SENDER_SERVICE:
+                case ActivityManager.INTENT_SENDER_FOREGROUND_SERVICE:
+                    r = t.startService(this, finalIntent);
+                    break;
                 default:
                     Missing.count(Binder.getCallingUid(), "activity.IIntentSender.send");
                     Slog.w(TAG, "pending intent of " + packageName + " (type " + type
-                            + ") sent: services are not started");
+                            + ") sent: not supported");
                     r = ActivityManager.START_CANCELED;
                     break;
             }

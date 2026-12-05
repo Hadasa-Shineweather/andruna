@@ -74,6 +74,8 @@ pub struct Broker {
     shared_storage: Option<SharedStorage>,
     /// Windows' handlers for intents no Android app handles (ADR 0160).
     uri: Option<Arc<crate::uri::UriHandoff>>,
+    /// Windows Hello for the apps (ADR 0169).
+    hello: Option<Arc<crate::hello::HelloService>>,
 }
 
 /// The directory of a package's shared storage (its `sdcard`).
@@ -138,7 +140,14 @@ impl Broker {
             sensors: Mutex::new(None),
             shared_storage: None,
             uri: None,
+            hello: None,
         }
+    }
+
+    /// Serves Windows Hello too (ADR 0169).
+    pub fn with_hello(mut self, hello: Arc<crate::hello::HelloService>) -> Self {
+        self.hello = Some(hello);
+        self
     }
 
     /// Serves the URI handoff to Windows' handlers too (ADR 0160).
@@ -201,7 +210,10 @@ impl Broker {
             | Call::Location { caller, .. }
             | Call::Bluetooth { caller, .. }
             | Call::Sensor { caller, .. }
-            | Call::UriHandoff { caller, .. } => caller,
+            | Call::UriHandoff { caller, .. }
+            | Call::HelloStatus { caller }
+            | Call::HelloVerify { caller, .. }
+            | Call::HelloCancel { caller, .. } => caller,
         }
     }
 
@@ -373,6 +385,30 @@ impl Broker {
                 Some(u) => u.call(&caller, &uri, open),
                 None => Reply::error(ErrorCode::Unsupported, "no URI handoff in this sysd"),
             },
+            Call::HelloStatus { .. } | Call::HelloVerify { .. } | Call::HelloCancel { .. } => {
+                let Some(h) = &self.hello else {
+                    return Reply::error(ErrorCode::Unsupported, "no Windows Hello in this sysd");
+                };
+                use crate::hello::HelloCall;
+                match &call {
+                    Call::HelloVerify {
+                        caller,
+                        request,
+                        message,
+                        challenge,
+                    } => h.call(HelloCall::Verify {
+                        caller,
+                        request: *request,
+                        message,
+                        challenge: *challenge,
+                    }),
+                    Call::HelloCancel { caller, request } => h.call(HelloCall::Cancel {
+                        caller,
+                        request: *request,
+                    }),
+                    _ => h.call(HelloCall::Status),
+                }
+            }
             Call::Keystore { caller, request } => match &self.keystore {
                 Some(k) => Reply::Keystore(k.handle(&caller.package, &request)),
                 None => Reply::error(ErrorCode::Unsupported, "no keystore in this sysd"),

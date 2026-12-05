@@ -21,8 +21,10 @@ dependencies = [
  "andruna-lx",
  "andruna-media",
  "andruna-seqpacket",
+ "andruna-sysd",
  "andruna-webview",
  "andruna-xlate",
+ "windows",
 ]
 
 [[package]]
@@ -62,6 +64,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "andruna-gles",
  "andruna-seqpacket",
+ "andruna-sysd",
  "windows",
  "windows-core",
  "windows-numerics",
@@ -186,6 +189,7 @@ dependencies = [
  "andruna-seqpacket",
  "png",
  "windows",
+ "windows-core",
  "windows-future",
 ]
 

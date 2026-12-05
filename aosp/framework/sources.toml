@@ -236,33 +236,11 @@ aconfig = ["pdf/framework"]
 services = []
 # statslog-pdf-java-gen, which PdfProcessor reports its loads with.
 statslog = [{ module = "mediaprovider", package = "android.graphics.pdf", class = "PdfStatsLog" }]
-# PdfRenderer's natives (libpdfclient, pdfium) are not built: opening a
-# document fails with the IOException PdfRenderer reports for a document it
-# cannot open, instead of an UnsatisfiedLinkError from the constructor.
-[[source.rewrite]]
-file = "pdf/framework/java/android/graphics/pdf/PdfProcessor.java"
-old = """
-    public PdfProcessor() {
-        PdfDocumentProxy.loadLibPdf();
-"""
-new = """
-    public PdfProcessor() {
-        // Andruna: libpdfclient is not built; create() fails instead.
-"""
-[[source.rewrite]]
-file = "pdf/framework/java/android/graphics/pdf/PdfProcessor.java"
-old = """
-        Preconditions.checkNotNull(fileDescriptor, "Input FD cannot be null");
-        ensurePdfDestroyed();
-"""
-new = """
-        Preconditions.checkNotNull(fileDescriptor, "Input FD cannot be null");
-        if (true) {
-            // Andruna: libpdfclient (pdfium) is not built.
-            throw new IOException("PDF rendering is not available yet");
-        }
-        ensurePdfDestroyed();
-"""
+# PdfRenderer's natives (libpdfclient.so on PDFium), built by the guest
+# stage framework (aosp/guest/framework.cmake, ADR 0168). Its test data
+# (PDF test files) is never written.
+native = ["pdf/framework/libs/pdfClient"]
+skip = ["pdf/framework/libs/pdfClient/testdata"]
 
 [[source]]
 project = "frameworks/opt/net/voip"
@@ -443,6 +421,15 @@ commit = "6d20a0078c2bcaa2499dc5d032f337bfe1182d9e"
 purpose = "vold_aidl (android.os.IVold*), which IStorageManager imports: without it StorageManager's constructor is not built"
 jar = "framework"
 aidl = ["binder"]
+
+[[source]]
+project = "system/core"
+commit = "545d2487e38192a2ce25040897ced877cf6b4f53"
+purpose = "gatekeeper_aidl (android.service.gatekeeper.IGateKeeperService), as Soong compiles it into framework.jar: without it GateKeeper.getSecureUserId is not built, and keys requiring user authentication cannot be generated (ADR 0169)"
+jar = "framework"
+aidl_files = [
+  { dir = "gatekeeperd/binder", files = ["android/service/gatekeeper/IGateKeeperService.aidl"] },
+]
 
 # --- Static libraries of framework-minus-apex -------------------------------------
 

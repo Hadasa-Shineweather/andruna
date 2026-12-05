@@ -300,6 +300,13 @@ impl Response {
                 w.u8(kind::STARTED);
                 w.u64(s.op);
                 w.params(&s.params);
+                match s.challenge {
+                    Some(c) => {
+                        w.u8(1);
+                        w.u64(c);
+                    }
+                    None => w.u8(0),
+                }
             }
             Self::Data(d) => {
                 w.u8(kind::DATA);
@@ -346,6 +353,11 @@ impl Response {
             kind::STARTED => Self::Started(Started {
                 op: r.u64()?,
                 params: r.params()?,
+                challenge: match r.u8()? {
+                    0 => None,
+                    1 => Some(r.u64()?),
+                    _ => return Err(Truncated),
+                },
             }),
             kind::DATA => Self::Data(r.opt_bytes()?),
             kind::ERROR => Self::Error {
@@ -500,6 +512,12 @@ mod tests {
             Response::Started(Started {
                 op: 7,
                 params: vec![KeyParam::bytes(tag::NONCE, [1; 12])],
+                challenge: None,
+            }),
+            Response::Started(Started {
+                op: 8,
+                params: vec![],
+                challenge: Some(u64::MAX),
             }),
             Response::Data(None),
             Response::Data(Some(vec![1, 2])),

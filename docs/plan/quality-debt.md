@@ -9,6 +9,54 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
+- **App-owned window: no picture of a minimized window** - with
+  `window_owner = "app"`, the app's window host answers
+  `ToApp::CaptureMinimized` with `Captured { capture: None }`: it has no
+  section with the minimized tree yet, so a screenshot of a minimized
+  app-owned window has no picture. Proper: compose the tree in a cloaked
+  capture host in the app process and answer with a section (task T8).
+  (crates/andruna-app/src/window_host.rs, aow/t3-app-host, ADR 0172)
+- **App-owned windows: messages sysd does not handle yet** - with
+  `window_owner=app`, sysd's broker passes IME events and commits,
+  keyboard layout changes and the driver's replies (`Driven`, `Idle`,
+  `Captured`) on as `Effect::Other` and only logs them; the driver,
+  screenshots, InputChannels and child surfaces answer `Unsupported` for
+  such a window. Proper: T6 (IME through andruna_inputd with the focus and
+  uid checks, HKL checked against Windows' list), T8 (driver and
+  screenshots over the channel), T5 (InputChannels created in the app).
+  (crates/andruna-sysd/src/wm/broker.rs, wm/mod.rs, aow/t4-sysd-broker,
+  ADR 0172)
+- **App-owned windows: one window per app** - the broker keeps one
+  checked window handle per task window; the dialogs and WebView hosts an
+  app creates are not reported, so sysd's list of an app's windows (for
+  toasts, focus and the window watcher) has only the task window.
+  Proper: a `Created` per top-level window in the protocol and a bounded
+  list per app in the broker. (crates/andruna-sysd/src/wm/broker.rs,
+  aow/t4-sysd-broker, ADR 0172)
+- **App-owned windows: message filter not applied** -
+  `WindowManager::accept_app_message` lets an app's window send a
+  registered message to a sysd window (`ChangeWindowMessageFilterEx`, S9
+  part D item 9), but no sysd window calls it yet, since no message from
+  the app's window to sysd is defined. Proper: call it for each registered
+  message when one is added, on the window that receives it.
+  (crates/andruna-sysd/src/wm/mod.rs, aow/t4-sysd-broker)
+- **App-owned windows: settings by polling** - the broker's thread reads
+  the window settings file's time every 500 ms while an app-owned window
+  is open, as sysd's compositor thread does for its own windows. Proper:
+  a directory change notification on `system\` shared by both.
+  (crates/andruna-sysd/src/wm/mod.rs, aow/t4-sysd-broker)
+
+- **Windows Hello: which factor verified the user** - a prompt for a
+  biometric only shows Windows Hello's dialog, which always offers the
+  PIN too, and its result does not say which factor was used; the app is
+  told a biometric. Verification times are kept in sysd's memory only,
+  and the prompt's negative button and `BiometricManager.Strings` labels
+  are not served. Proper: Windows' biometric framework (WinBio) for
+  biometric-only prompts with Andruna's own dialog, which could also
+  offer `BIOMETRIC_STRONG` with keys bound to the enrolled templates.
+  (crates/andruna-sysd/src/hello.rs, java/services AuthService,
+  p6-windows-hello, ADR 0169)
+
 - **Commit charge of the managed heap** - RESOLVED (p6-lx-lazy-commit,
   ADR 0143): lx reserves large and `MAP_NORESERVE` private anonymous
   mappings and commits them on first touch; peak commit of the Notes app 1164 -> 339 to 344 MB and
@@ -49,14 +97,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (HttpEngine). Modules compiled with all their public classes but
   without their service (role, appsearch, health connect, device lock,
   profiling, NFC, UWB, ranging, VCN) answer null from `getSystemService`.
-  PdfRenderer's natives (libpdfclient with pdfium, BSD-3-Clause) are not
-  built: opening a document throws IOException("PDF rendering is not
-  available yet"); librtp_jni is not built: AudioStream and AudioGroup
+  librtp_jni is not built: AudioStream and AudioGroup
   throw as on a device without RTP support (the `rewrite` entries of
   `sources.toml`). MediaParser is built without ExoPlayer's extractors
   (external/exoplayer, not fetched): its parsing methods throw the repair
-  step's "not built" exception. Proper: build pdfium and libpdfclient,
-  librtp_jni and ExoPlayer's extractor library.
+  step's "not built" exception. Proper: build librtp_jni and ExoPlayer's
+  extractor library.
   The check covers classes only; public members that the repair step
   removed are not checked. Proper: build those modules (Cronet's natives
   included) and check members against the API signature files too.
@@ -211,14 +257,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   shortcuts are not read, pinning is unsupported. Proper: persist them
   and map them (and pinned shortcuts) to Start menu jump lists or
   shortcuts. (p3-app-sweep-headless)
-- **Jobs** - `jobscheduler` runs an app's jobs only while its process is
-  attached (no process is started for a job), keeps them in memory (lost
-  when the system server restarts), and treats charging, battery not low,
-  storage not low and device idle as unmet (sysd does not report power or
-  storage state), so jobs with those constraints wait for their deadline.
-  Content-trigger jobs and user-initiated jobs are not supported. Proper:
-  sysd reports power and storage state; jobs persisted; processes started
-  for jobs. (p3-app-sweep-headless)
+- **Jobs** - `jobscheduler` starts an app's process for a ready job
+  (`start-process <package> job`), persists jobs with `isPersisted`
+  (jobs.bin in the system server's data), and decides charging and
+  battery not low from sysd's power line and storage not low from the
+  data volume's free space; but power and storage are looked at again
+  only every 60 s while a job waits on them (no change callback), the
+  network constraint uses the state at the system server's start, device
+  idle is always unmet (jobs with it wait for their deadline), and
+  content-trigger and user-initiated jobs are not supported. Proper:
+  change notifications for power, storage and network, Windows' idle
+  state. (JobSchedulerService, p3-app-sweep-headless)
 - **Starting activities** - `startActivity` starts activities of the
   caller's own package only (component or intent filter, first match),
   in the same task window; the source activity is paused but not stopped
@@ -409,19 +458,20 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   size ViewRootImpl asked for; not investigated). Proper: per-window
   InputChannels with hit testing and focus in the compositor, a dim
   surface, relayout of further windows on resize. (p3-window-features)
-- **Broadcasts do not start processes** - a broadcast to a manifest
-  receiver of a package whose process is not running is dropped (logged,
-  counted as missing `activity.broadcast.startProcess`); implicit
-  broadcasts reach manifest receivers only when they name the package.
-  Proper: start the process through sysd (as pending intent activities
-  are) and keep Android's exempt list of implicit broadcasts. (ADR 0104)
-- **No sticky or protected broadcasts** - registerReceiver never returns a
-  sticky intent (ACTION_BATTERY_CHANGED and the like); apps may send
-  system actions. Proper: keep sticky intents the system sends and the
-  framework manifest's protected-broadcast list. (ADR 0104)
-- **Pending intents for services** - a PendingIntent for a service is not
-  started (no service lifecycle in the activity manager yet). Proper:
-  startService/bindService. (ADR 0104)
+- **Background processes** - sysd starts an app's process without a
+  window for a broadcast to a manifest receiver (`start-process`, ADR
+  0104 amendment); the system server stops it 30 s after its last
+  receiver ends unless it runs a service, instead of keeping it cached
+  by Android's LRU and memory rules. Opening the app while such a
+  process runs stops it and starts a new one with the window (the window
+  channel is passed at process start), so what ran in it ends. The
+  broadcast thread waits up to 30 s for the process, holding later
+  broadcasts back (Android queues them per process). The first implicit
+  broadcast parses every installed APK. Broadcast delivery groups and
+  options are not kept. Proper: a cached process state with memory
+  pressure from sysd, a task window given to a running process, per
+  process queues. (Broadcasts, BackgroundProcesses,
+  crates/andruna-sysd/src/supervisor.rs)
 - **Alarms only while the system server runs** - no wakeup of a sleeping
   PC, no persistence across a sysd restart (sysd also stops 45 s after
   the last app, ADR 0132), no doze quotas; an alarm is delivered at the
@@ -568,15 +618,24 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   exit code and whether it stopped the app (window closed, clear data),
   and the records are kept in the system server's data.
   (ActivityManagerService, p6-services-missing-calls, ADR 0142)
-- **App services bind only in the caller's process** - `bindService`
-  binds the caller's own package's services in its running process;
-  another package's service (its process would have to be started) and
-  isolated instances (`instanceName`) answer 0, counted as
-  `activity.bindService.otherPackage` and
+- **App services without process priorities** - apps start and bind
+  their own and other packages' exported services (the service's
+  process started through sysd without a window when it does not run,
+  ADR 0104 amendment), and pending intents start services; but isolated
+  instances (`instanceName`) answer 0, counted as
   `activity.bindServiceInstance.instanceName`; bind flags other than
-  `BIND_AUTO_CREATE` have no effect (no process priorities). Proper:
-  sysd starts the target package's process for a bind, as for a pending
-  intent's activity (ADR 0104). (AppServices, p6-services-missing-calls)
+  `BIND_AUTO_CREATE` have no effect (no process priorities); a
+  foreground service is an ordinary started one; Android's background
+  start restrictions (`startService` from an app in the background,
+  API 26) are not applied; a client is not told when a service it
+  waits for is dropped because its process did not start; a service
+  whose process ends is not restarted for its `BIND_AUTO_CREATE`
+  clients (their connections are dropped; the client only sees its
+  binder die), and a start sysd refuses is only seen when the 30 s wait
+  ends. Proper:
+  process states from the services' clients, isolated service
+  processes, the background start rules. (AppServices,
+  p6-services-missing-calls)
 - **Shared storage in the app's own data** - the primary volume is
   mounted, but each app's `/sdcard` (with the standard directories) is a
   directory of its own data: other apps, Windows and the media store do
@@ -716,12 +775,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   sysd (a dump of the failed process when `processFailed` arrives) rather
   than through WebView2's in-container handler.
   (`crates/andruna-webview/src/ui.rs`, `BROWSER_ARGUMENTS`)
-- **Large bundles** (ADR 0149) - the zip reader refuses zip64, so an
-  `.xapk` or `.apks` of 4 GiB or more (games with big OBB files) cannot
-  be installed. Proper: zip64 for bundle files only (APKs keep Android's
-  rule), in `crates/andruna-pkg/src/zip.rs`. An app's countries and device
-  groups are not known, so conditional modules and asset slices for them
-  are left out (`bundle.rs`).
+- **Bundle targeting** (ADR 0149) - an app's countries and device groups
+  are not known, so conditional modules and asset slices for them are left
+  out (`crates/andruna-pkg/src/bundle.rs`).
+- **APKs of 4 GiB inside a bundle** (ADR 0149) - a bundle file may be
+  zip64, but each APK in it keeps Android's rule (no zip64), and a bundle
+  is mapped whole to be read, so it needs that much address space, not
+  memory. No change planned: Android installs no such APK either.
 - **Toasts** - custom-view toasts (and text toasts from apps targeting
   Android 10 or older) are not shown; early `cancelToast` is not
   forwarded. (ADR 0096)

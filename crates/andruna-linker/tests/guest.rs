@@ -178,6 +178,49 @@ fn link_only_other_architecture() {
     );
 }
 
+/// A crash report frame in a guest object names the local (`static`)
+/// function it lies in, from the object's `.symtab`: the object is loaded
+/// by the production loader with the default configuration, and the frame
+/// is formatted by the function the crash report uses.
+#[test]
+fn crash_report_frames_name_local_symbols() {
+    let Some(exe) = object(arch(), "linker_test") else {
+        return;
+    };
+    let g = guest_dir(arch());
+    let config = andruna_linker::Config {
+        search: lib_dirs(&g)
+            .split(';')
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect(),
+        ..Default::default()
+    };
+    let mut l = andruna_linker::Linker::new(config);
+    let path = exe.display().to_string();
+    l.load(&path, None, andruna_linker::linker::rtld::NOW)
+        .expect("load linker_test");
+    let o = l
+        .objects()
+        .find(|o| o.path == path || o.name == "linker_test")
+        .expect("linker_test is loaded");
+    // The symbols moved to the crash handler when the object was linked.
+    assert!(o.local_symbols.is_empty());
+    let syms = andruna_linker::debug::read_symtab(&exe);
+    let (start, size, _) = (0..syms.len())
+        .filter_map(|i| syms.get(i))
+        .find(|s| s.2 == "thread_main")
+        .expect("thread_main in .symtab");
+    assert!(size > 4);
+    let addr = o.image.bias + start + 3;
+    let d = andruna_linker::debug::describe(addr).expect("a frame in linker_test");
+    assert!(
+        d.ends_with(&format!("+{:#x} (thread_main+0x3)", start + 3)),
+        "{d}"
+    );
+    assert!(d.starts_with(&o.name), "{d}");
+}
+
 /// A zip archive with the given entries, stored, each one's data page
 /// aligned (as an APK with `extractNativeLibs="false"`).
 fn stored_zip(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
