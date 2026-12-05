@@ -164,7 +164,6 @@ fn zip64_end(data: &[u8], locator: usize, classic: [(u64, u64); 3]) -> Result<En
 }
 
 fn bad<T>(m: impl Into<String>) -> Result<T> {
-
     err(Code::InvalidArchive, m)
 }
 
@@ -256,9 +255,7 @@ impl<'a> Archive<'a> {
                 if disk != 0 || cd_disk != 0 || n_disk != n_total {
                     return bad("multi-disk archives are not supported");
                 }
-                if n_total == u16::MAX
-                    || cd_size == u32::MAX as u64
-                    || cd_offset == u32::MAX as u64
+                if n_total == u16::MAX || cd_size == u32::MAX as u64 || cd_offset == u32::MAX as u64
                 {
                     return bad(if zip64 {
                         "the end record needs a zip64 end record, which is missing"
@@ -364,7 +361,10 @@ impl<'a> Archive<'a> {
                 ));
             }
             let data_offset = local + (LOCAL_LEN + l_name_len + l_extra_len) as u64;
-            if data_offset.checked_add(csize).is_none_or(|end| end > cd_offset) {
+            if data_offset
+                .checked_add(csize)
+                .is_none_or(|end| end > cd_offset)
+            {
                 return bad(format!("data of `{name}` runs into the central directory"));
             }
             if by_name.insert(name.clone(), entries.len()).is_some() {
@@ -635,7 +635,10 @@ mod tests {
 
     fn sample_zip64() -> Vec<u8> {
         let mut w = ZipWriter::new();
-        w.add(ZipEntry::stored("base.apk", b"PK\x03\x04 not really".to_vec()));
+        w.add(ZipEntry::stored(
+            "base.apk",
+            b"PK\x03\x04 not really".to_vec(),
+        ));
         w.add(ZipEntry::deflated("main.obb", vec![9u8; 70_000]));
         w.finish_zip64()
     }
