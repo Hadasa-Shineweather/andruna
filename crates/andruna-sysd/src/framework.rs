@@ -6,7 +6,10 @@
 //! `android` with uid 1000 that the supervisor starts before the first app
 //! with the framework entry (`org.andruna.server.SystemServer`, java/services).
 //! sysd talks to it over its standard input, a pipe only sysd holds, in
-//! UTF-8 lines:
+//! UTF-8 lines. They are queued and written by a thread of sysd's own, so
+//! that a caller never waits for the system server to read them (the pipe
+//! holds a few KiB; the callers may hold locks the system server's progress
+//! needs):
 //!
 //! ```text
 //! andruna-system 2                                    first line, protocol version
@@ -112,7 +115,8 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Write};
-use std::sync::{Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use andruna_compositor::config::{ActivitySpec, RequestedOrientation, WindowLayout};
@@ -1039,9 +1043,81 @@ struct State {
     reset: HashMap<String, String>,
 }
 
+/// At most this many bytes of control lines wait for the system server
+/// to read them; past it, sends fail as with a system server that ended.
+const MAX_QUEUED: usize = 16 << 20;
+
+/// sysd's end of the control channel. Lines are queued and written into
+/// the pipe by a thread of its own, so that no caller waits for the system
+/// server to read: a caller may hold a lock that the system server's
+/// progress needs (the supervisor's `starting` while the process is not
+/// started yet, or the output thread, whose replies the system server's
+/// reader may be writing).
+struct Control {
+    queue: mpsc::Sender<String>,
+    /// Bytes queued and not yet written.
+    queued: Arc<AtomicUsize>,
+    /// The writer met an error (the system server ended).
+    failed: Arc<AtomicBool>,
+}
+
+impl Control {
+    fn start(mut pipe: File) -> io::Result<Self> {
+        let (queue, lines) = mpsc::channel::<String>();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let failed = Arc::new(AtomicBool::new(false));
+        let (q, f) = (queued.clone(), failed.clone());
+        std::thread::Builder::new()
+            .name("system-server-control".into())
+            .spawn(move || {
+                // Ends when the queue's sender is gone (the system server
+                // ended or this end was dropped) or a write fails.
+                for line in lines {
+                    let t = Instant::now();
+                    let r = pipe.write_all(line.as_bytes()).and_then(|_| pipe.flush());
+                    q.fetch_sub(line.len(), Ordering::SeqCst);
+                    if t.elapsed() > Duration::from_millis(100) {
+                        // The system server reads its control channel
+                        // slowly: its reader is busy or blocked.
+                        crate::warn!(
+                            "control_write_slow",
+                            kind = line.split(' ').next().unwrap_or("").trim_end(),
+                            ms = t.elapsed().as_millis() as u64
+                        );
+                    }
+                    if r.is_err() {
+                        f.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                }
+            })?;
+        Ok(Self {
+            queue,
+            queued,
+            failed,
+        })
+    }
+
+    /// Queues `line`; never waits for the system server.
+    fn send(&self, line: &str) -> io::Result<()> {
+        let ended = || io::Error::new(io::ErrorKind::BrokenPipe, "the system server ended");
+        if self.failed.load(Ordering::SeqCst) {
+            return Err(ended());
+        }
+        if self.queued.fetch_add(line.len(), Ordering::SeqCst) + line.len() > MAX_QUEUED {
+            self.queued.fetch_sub(line.len(), Ordering::SeqCst);
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "the system server does not read its control channel",
+            ));
+        }
+        self.queue.send(line.to_owned()).map_err(|_| ended())
+    }
+}
+
 /// sysd's end of one system server process.
 pub struct SystemServer {
-    control: Mutex<Option<File>>,
+    control: Mutex<Option<Control>>,
     state: Mutex<State>,
     changed: Condvar,
     /// Missing-function reports go here (package, entries).
@@ -1076,7 +1152,7 @@ impl SystemServer {
         image_camera: bool,
     ) -> io::Result<Self> {
         let s = Self {
-            control: Mutex::new(Some(control)),
+            control: Mutex::new(Some(Control::start(control)?)),
             state: Mutex::default(),
             changed: Condvar::new(),
             on_missing,
@@ -1123,24 +1199,17 @@ impl SystemServer {
         Ok(s)
     }
 
+    /// Queues a control line (see [`Control`]): never waits for the system
+    /// server to read it.
     fn send(&self, line: &str) -> io::Result<()> {
         let mut g = self.control.lock().unwrap_or_else(|e| e.into_inner());
-        let w = g
-            .as_mut()
+        let c = g
+            .as_ref()
             .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "the system server ended"))?;
-        let kind = line.split(' ').next().unwrap_or("").trim_end();
-        let t = Instant::now();
-        let r = w.write_all(line.as_bytes()).and_then(|_| w.flush());
-        if t.elapsed() > Duration::from_millis(100) {
-            // The system server reads its control channel slowly: its reader
-            // is blocked, and a full pipe blocks sysd's thread here.
-            crate::warn!(
-                "control_write_slow",
-                kind = kind,
-                ms = t.elapsed().as_millis() as u64
-            );
-        }
-        if r.is_err() {
+        let r = c.send(line);
+        if r.as_ref()
+            .is_err_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
+        {
             *g = None;
         }
         r
@@ -2344,6 +2413,76 @@ mod tests {
             seen.lock().unwrap()[0],
             ("com.example.b".to_string(), false)
         );
+    }
+
+    /// The system server's control lines never block the caller, also when
+    /// nobody reads the pipe yet (the process is not started, or its reader
+    /// is busy): the supervisor sends them with its start lock held. They
+    /// arrive in order once the pipe is read.
+    #[test]
+    fn control_lines_do_not_wait_for_the_reader() {
+        let (r, w) = io::pipe().unwrap();
+        let s = Arc::new(
+            SystemServer::new(
+                File::from(std::os::windows::io::OwnedHandle::from(w)),
+                Arc::new(|_: &str, _: &[(String, u64)]| {}),
+            )
+            .unwrap(),
+        );
+        // Far more than the pipe's buffer (a few KiB), as with many
+        // installed packages; on a thread so that a send that blocks fails
+        // the test instead of hanging it.
+        const PACKAGES: usize = 2000;
+        let (tx, rx) = mpsc::channel();
+        let s2 = s.clone();
+        std::thread::spawn(move || {
+            let perms = ["android.permission.INTERNET".to_string()];
+            for i in 0..PACKAGES {
+                let name = format!("com.example.p{i:04}");
+                s2.announce(&name, 10_000 + i as u32, &perms, &[], &[])
+                    .unwrap();
+                s2.announce_signers(&name, &["ab".repeat(32)]).unwrap();
+            }
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(Duration::from_secs(20))
+            .expect("the sends returned without a reader");
+        let mut reader = io::BufReader::new(r);
+        let mut line = String::new();
+        for _ in 0..START_LINES {
+            line.clear();
+            io::BufRead::read_line(&mut reader, &mut line).unwrap();
+        }
+        for i in 0..PACKAGES {
+            line.clear();
+            io::BufRead::read_line(&mut reader, &mut line).unwrap();
+            assert_eq!(
+                line,
+                format!(
+                    "package com.example.p{i:04} {} android.permission.INTERNET\n",
+                    10_000 + i
+                )
+            );
+            line.clear();
+            io::BufRead::read_line(&mut reader, &mut line).unwrap();
+            assert!(
+                line.starts_with(&format!("package-signers com.example.p{i:04} ")),
+                "{line}"
+            );
+        }
+        // The reader is gone: the writer fails, and later sends report it.
+        drop(reader);
+        let t = Instant::now();
+        while s
+            .launch(1, "com.example.p0000", 10_000, None, false)
+            .is_ok()
+        {
+            assert!(
+                t.elapsed() < Duration::from_secs(10),
+                "sends kept succeeding"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]

@@ -602,8 +602,10 @@ impl Supervisor {
         drop(stdin_r);
         // Written only now that the system server runs and reads its control
         // channel: with many packages these lines are larger than the pipe's
-        // buffer, and a write before the start blocked this thread, which
-        // holds `starting`, so that no app could start.
+        // buffer. A write before the start once blocked this thread, which
+        // holds `starting`, so that no app could start; the control channel
+        // now queues its lines (framework::Control), and the order is kept
+        // so that they are not held in sysd's memory longer than needed.
         // Every installed package, so that package queries (installed
         // packages, intent resolution) answer about all of them, as the
         // package manager does; the system server may read their code.
