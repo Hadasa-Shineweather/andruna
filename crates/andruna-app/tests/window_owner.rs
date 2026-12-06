@@ -331,8 +331,9 @@ fn painted(h: Hwnd) -> Image {
 }
 
 /// Starts `andruna-app --window-host` in the package's AppContainer as
-/// sysd does, with the window channel as two inherited pipes.
-fn start_app(pkg: &Pkg) -> (ContainedProcess, Channel) {
+/// sysd does, with the window channel as two inherited pipes; the third
+/// value gets what the host says about its display events.
+fn start_app(pkg: &Pkg) -> (ContainedProcess, Channel, mpsc::Receiver<String>) {
     let (to_app_r, to_app_w) = std::io::pipe().unwrap();
     let (from_app_r, from_app_w): (PipeReader, PipeWriter) = std::io::pipe().unwrap();
     let (err_r, err_w) = std::io::pipe().unwrap();
@@ -387,14 +388,14 @@ fn start_app(pkg: &Pkg) -> (ContainedProcess, Channel) {
         reports,
         session: Session::new(),
     };
-    (process, ch)
+    (process, ch, display_events)
 }
 
 #[test]
 fn an_app_process_owns_and_draws_its_task_window() {
     win::init_thread();
     let pkg = Pkg::install("draw");
-    let (process, mut ch) = start_app(&pkg);
+    let (process, mut ch, display_events) = start_app(&pkg);
 
     ch.send(ToApp::Spec(Box::new(spec(&pkg.name))));
     let hwnd = ch.wait("Created", |m| match m {
@@ -706,7 +707,7 @@ fn the_app_window_replaces_its_starting_window() {
     let start = Starting::open(false);
     assert!(visible(start.hwnd));
     let pkg = Pkg::install("handover");
-    let (process, mut ch) = start_app(&pkg);
+    let (process, mut ch, _) = start_app(&pkg);
     let mut s = spec(&pkg.name);
     s.client_size = None;
     s.no_activate = false;
@@ -792,7 +793,7 @@ fn the_app_window_takes_the_foreground_from_its_starting_window() {
         "the test does not hold the foreground: run it from a focused terminal"
     );
     let pkg = Pkg::install("foreground");
-    let (process, mut ch) = start_app(&pkg);
+    let (process, mut ch, _) = start_app(&pkg);
     assert!(
         allow_foreground(process.pid),
         "AllowSetForegroundWindow failed"
@@ -839,7 +840,7 @@ fn focus_brings_the_running_app_window_to_the_foreground() {
         "the test does not hold the foreground: run it from a focused terminal"
     );
     let pkg = Pkg::install("focus");
-    let (process, mut ch) = start_app(&pkg);
+    let (process, mut ch, _) = start_app(&pkg);
     // Shown without activation: the other window keeps the foreground.
     ch.send(ToApp::Spec(Box::new(spec(&pkg.name))));
     let h = Hwnd(ch.wait("Created", |m| match m {
