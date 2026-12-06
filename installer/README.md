@@ -18,6 +18,7 @@ powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Arch x64  # one ar
 powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Unsigned  # local development only
 powershell -ExecutionPolicy Bypass -File installer\build.ps1 -NoRuntime # manager, sysd, launcher only
 powershell -ExecutionPolicy Bypass -File installer\build.ps1 -NoFramework # the runtime without the Android framework
+powershell -ExecutionPolicy Bypass -File installer\build.ps1 -NoWebView # the framework without the WebView provider
 ```
 
 Output: `out\installer\Andruna-<version>-setup-<arches>.exe`. The version
@@ -81,6 +82,7 @@ framework packages through the system server:
 | --- | --- |
 | `art\bin\andruna_app_process`, `art\lib64\libandroid_runtime.so` and the libraries it links, `art\framework\` (`framework.jar`, `framework-location.jar`, `framework-telecom.jar`, the module jars, `framework-res.apk`) | the ART root, where the guest farm's framework-java and framework stages stage them (`cargo xtask fetch-guest --stage framework-java --stage framework`); the build fails when `andruna_sysd::framework_files` would |
 | `art\framework\andruna-services.jar` | the system server's services: `-ServicesJar`, else `ANDRUNA_SERVICES_JAR`, else `out\services\andruna-services.jar` (`python java/services/build.py`) |
+| `art\framework\andruna-webkit.jar` | the WebView provider ([ADR 0116](../docs/decisions/0116-webview-on-webview2.md), [ADR 0144](../docs/decisions/0144-webview-provider-package.md)): `-WebkitJar`, else `ANDRUNA_WEBKIT_JAR`, else `out\webkit\andruna-webkit.jar` (`python java/webkit/build.py`). Without it every app that creates a WebView fails (`MissingWebViewPackageException`), so a missing jar fails the build; `-NoWebView` builds without it on purpose (and leaves out one the ART root carries) |
 | `system\lib64\` (added to the system root below) | every shared library of the hwui stage's output that the staged system and ART roots do not have (`libhwui.so`, `libgui.so`, `libui.so`, `libnativewindow.so`, `libnativedisplay.so`, `libandruna_overlay.so`, `libbinder_ndk.so`, ...), with the `DT_NEEDED` closure of the required ones checked: `-HwuiDirX64` / `-HwuiDirArm64`, else `ANDRUNA_HWUI_DIR_<ARCH>`, else `out\guest\<arch>\hwui\out` |
 
 The framework's boot image extension (`art\framework\<isa>\`) is left

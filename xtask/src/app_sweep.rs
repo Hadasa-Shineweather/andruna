@@ -481,6 +481,9 @@ pub struct Report {
     pub stage: Stage,
     pub survive_s: u64,
     pub runtime: String,
+    /// The locales the apps ran with: the fixed list, or `system` (the
+    /// PC's languages).
+    pub locales: String,
     pub apps: Vec<AppResult>,
 }
 
@@ -490,13 +493,14 @@ impl Report {
         let _ = writeln!(s, "# App sweep results\n");
         let _ = writeln!(
             s,
-            "Commit `{}`, {}, `--stage {}`, survival time {} s, {}. Runtime: {}.\n",
+            "Commit `{}`, {}, `--stage {}`, survival time {} s, {}. Runtime: {}. Locales: {}.\n",
             self.commit,
             self.arch,
             self.stage.name(),
             self.survive_s,
             self.generated,
-            self.runtime
+            self.runtime,
+            self.locales
         );
         s.push_str("| App | Version | License |");
         for (_, title, _) in STEPS {
@@ -1478,12 +1482,43 @@ pub struct Options {
     pub survive: std::time::Duration,
     pub timeout: std::time::Duration,
     pub keep_installed: bool,
+    /// The locales the apps run with (`ANDRUNA_TEST_LOCALES` of sysd,
+    /// comma-separated tags such as `en-US`); `None` follows the PC's
+    /// languages, as the product does. See [`default_locales`].
+    pub locales: Option<String>,
     /// Fail the command when an app does not reach every step of this
     /// stage.
     pub require: Option<Stage>,
     /// The native section: tests/app-sweep/native-apps.toml, with the
     /// apps' libnativeloader lines (ANDRUNA_LOG_PRIORITY=I) read back.
     pub native: bool,
+}
+
+/// The locales of a sweep without `--locale`: the scripts of the use
+/// stage look for the apps' English text and their left-to-right places,
+/// so that stage runs the apps in `en-US` on every PC; the other stages
+/// follow the PC's languages, as the product does.
+pub fn default_locales(stage: Stage) -> Option<String> {
+    (stage == Stage::Use).then(|| "en-US".to_string())
+}
+
+/// `--locale`: `system` for the PC's languages, else the fixed list.
+pub fn parse_locales(v: &str) -> Result<Option<String>> {
+    let v = v.trim();
+    if v.eq_ignore_ascii_case("system") {
+        return Ok(None);
+    }
+    let ok = !v.is_empty()
+        && v.split(',').all(|t| {
+            let t = t.trim();
+            !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+    if !ok {
+        return Err(Error::msg(format!(
+            "--locale `{v}`: use `system` or comma-separated locale tags such as en-US"
+        )));
+    }
+    Ok(Some(v.to_string()))
 }
 
 /// The steps an app must reach for `--require <stage>`.
@@ -1757,7 +1792,7 @@ mod imp {
     }
 
     impl Sysd {
-        fn start(runtime: &Path, root: &Path, native: bool) -> Result<Self> {
+        fn start(runtime: &Path, root: &Path, native: bool, locales: Option<&str>) -> Result<Self> {
             let exe = runtime.join("andruna-sysd.exe");
             let instance = instance(root);
             let endpoint = Endpoint::for_current_user(&instance)?;
@@ -1766,7 +1801,15 @@ mod imp {
                     "a sysd already serves the `{instance}` instance; end it first (a stale andruna-sysd process)"
                 )));
             }
-            let child = Command::new(&exe)
+            let mut cmd = Command::new(&exe);
+            // A fixed locale list (development and test roots only, which
+            // the sweep's is): the system server, the apps and sysd's own
+            // UI take it in place of the PC's languages.
+            match locales {
+                Some(l) => cmd.env("ANDRUNA_TEST_LOCALES", l),
+                None => cmd.env_remove("ANDRUNA_TEST_LOCALES"),
+            };
+            let child = cmd
                 .args(["--instance", instance.as_str(), "--root"])
                 .arg(root)
                 .args(["--idle-timeout-ms", "3600000"])
@@ -1806,6 +1849,17 @@ mod imp {
                     return Err(Error::msg("sysd logged no `ready` in 120 s"));
                 }
                 std::thread::sleep(Duration::from_millis(100));
+            }
+            // A sysd that predates ANDRUNA_TEST_LOCALES runs the apps in the
+            // PC's languages; the scripts' failures would not say why.
+            if let Some(l) = locales
+                && !read_logs(&root.join("logs"))
+                    .iter()
+                    .any(|line| line.event() == "locales_fixed")
+            {
+                return Err(Error::msg(format!(
+                    "sysd did not fix the locales to `{l}` (no `locales_fixed` in its log; a sysd without ANDRUNA_TEST_LOCALES?); pass --locale system to run in the PC's languages"
+                )));
             }
             Ok(Self {
                 child,
@@ -1898,11 +1952,12 @@ mod imp {
         std::fs::create_dir_all(&logs_out)?;
 
         println!(
-            "app-sweep: {} app(s), --stage {}",
+            "app-sweep: {} app(s), --stage {}, locales {}",
             apps.len(),
-            o.stage.name()
+            o.stage.name(),
+            o.locales.as_deref().unwrap_or("system")
         );
-        let mut sysd = Sysd::start(&runtime, &root, o.native)?;
+        let mut sysd = Sysd::start(&runtime, &root, o.native, o.locales.as_deref())?;
         let mut results = vec![];
         for app in apps {
             println!("app-sweep: {} {}", app.package, app.version_name);
@@ -1920,6 +1975,7 @@ mod imp {
             stage: o.stage,
             survive_s: o.survive.as_secs(),
             runtime: runtime.display().to_string(),
+            locales: o.locales.clone().unwrap_or_else(|| "system".into()),
             apps: results,
         };
         let json = serde_json::to_string_pretty(&report).map_err(|e| Error::msg(e.to_string()))?;
@@ -3299,6 +3355,21 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn scripted_runs_fix_the_locale_unless_told_otherwise() {
+        assert_eq!(default_locales(Stage::Use).as_deref(), Some("en-US"));
+        assert_eq!(default_locales(Stage::Interact), None);
+        assert_eq!(default_locales(Stage::Start), None);
+        assert_eq!(parse_locales("system").unwrap(), None);
+        assert_eq!(
+            parse_locales("he-IL,en-US").unwrap().as_deref(),
+            Some("he-IL,en-US")
+        );
+        assert!(parse_locales("").is_err());
+        assert!(parse_locales("en-US;x").is_err());
+        assert!(parse_locales("en-US,").is_err());
+    }
+
+    #[test]
     fn key_lparam_marks_extended_keys_and_releases() {
         // Backspace: scan 0x0E, not extended.
         assert_eq!(key_lparam(0x0E, true), 0x000E_0001);
@@ -3553,6 +3624,7 @@ mod tests {
             stage: Stage::Window,
             survive_s: 10,
             runtime: "r".into(),
+            locales: "en-US".into(),
             apps: vec![r],
         }
         .markdown();

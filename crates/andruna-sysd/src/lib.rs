@@ -452,6 +452,12 @@ fn run_server(mut cfg: ServerConfig) -> i32 {
     {
         cfg.idle_timeout = Duration::from_millis(ms);
     }
+    // Development and tests only, like the idle timeout above: a fixed
+    // locale list in place of Windows' languages (scripted app runs).
+    let fixed_locales = match std::env::var(locales::TEST_ENV) {
+        Ok(v) if cfg.root.is_some() && !v.trim().is_empty() => Some(locales::set_fixed(&v)),
+        _ => None,
+    };
     let layout = match layout(cfg.root.clone()) {
         Ok(l) => l,
         Err(_) => return EXIT_STARTUP_FAILED,
@@ -464,6 +470,14 @@ fn run_server(mut cfg: ServerConfig) -> i32 {
         root = layout.root.display(),
         idle_timeout_ms = cfg.idle_timeout.as_millis()
     );
+    match fixed_locales {
+        Some(Some(tags)) => info!("locales_fixed", locales = tags.join(",")),
+        Some(None) => warn!(
+            "locales_not_fixed",
+            reason = format!("{} names no locale", locales::TEST_ENV)
+        ),
+        None => {}
+    }
     match serve(&cfg, layout) {
         Ok(code) => code,
         Err(e) => {

@@ -1059,6 +1059,33 @@ these runs. sysd now puts them in a kill-on-close job (`Binder::contain`,
 test `contained_children_end_with_the_broker`), as it already did for app
 hosts and the system server; the sweep itself also runs in a kill-on-close
 job, so nothing it starts outlives it.
+### Fixed locale for the scripts (2026-12-06, branch `qa/after-alpha2`)
+
+Since ADR 0139's amendment the apps open in the PC's languages. On a PC
+whose first language is Hebrew, seven scripts failed (ArityCalc, Activity
+Launcher, Markor, Notes, Loop, Clock, Simple Counter): they look for the
+apps' English text, and Simple Counter's places are fractions of a
+left-to-right window.
+
+- sysd takes `ANDRUNA_TEST_LOCALES` (comma-separated tags) in place of
+  Windows' languages, only with a `--root` data root (development and
+  tests; the product ignores it), and logs `locales_fixed`. The list goes
+  through the same path as Windows' (`ro.andruna.locales`,
+  `persist.sys.locale`, the system server's default locale list), so the
+  apps run as on a phone set to that language.
+- `cargo xtask app-sweep --locale <tags>|system` sets it. Without
+  `--locale`, `--stage use` runs in `en-US`; the other stages follow the
+  PC's languages. The sweep stops when sysd did not log `locales_fixed`,
+  and results.md names the locales.
+
+Run: `--stage use --survive 6 --timeout 120`, x64, the seven apps, farm
+outputs (stage-dev), PC languages Hebrew then English. With the default
+(`en-US`): 7 of 7 used. With `--locale system` (control, run stopped
+after four apps): ArityCalc, Activity Launcher and Markor failed at the
+first check of English text or of its result ("5", "Activity Launcher",
+"Storage permission"); Notes failed on a system
+server that did not answer, which says nothing about the locale.
+
 ## Not done / next
 
 - arm64: the harness takes `--arch arm64` and the list has no native code,

@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using Andruna.Manager.Core.Sysd;
 using Andruna.Manager.Core.ViewModels;
+using Microsoft.Win32.SafeHandles;
 
 namespace Andruna.Manager.Tests;
 
@@ -302,6 +304,93 @@ public class InstallProgressTests
         return path;
     }
 
+    /// <summary>
+    /// A batch oplock on a file (FSCTL_REQUEST_BATCH_OPLOCK): another
+    /// process's open of the file for reading breaks it and waits until the
+    /// oplock's handle is closed (<see cref="Release"/>). Only for tests: it
+    /// stands for a slow source the copy has to wait for.
+    /// </summary>
+    private sealed class OplockHold : IDisposable
+    {
+        private const uint GenericRead = 0x80000000;
+        private const uint ShareAll = 0x7;
+        private const uint OpenExisting = 3;
+        private const uint FileFlagOverlapped = 0x40000000;
+        private const uint FsctlRequestBatchOplock = 0x00090008;
+        private const int ErrorIoPending = 997;
+
+        private readonly SafeFileHandle _file;
+        private readonly ManualResetEvent _broken;
+        private readonly IntPtr _overlapped;
+
+        private OplockHold(SafeFileHandle file, ManualResetEvent broken, IntPtr overlapped)
+        {
+            _file = file;
+            _broken = broken;
+            _overlapped = overlapped;
+        }
+
+        public static OplockHold Take(string path)
+        {
+            // A scanner may still have the new file open, which refuses the
+            // oplock for a moment.
+            var error = 0;
+            for (var attempt = 0; attempt < 50; attempt++)
+            {
+                var file = CreateFileW(path, GenericRead, ShareAll, IntPtr.Zero, OpenExisting, FileFlagOverlapped, IntPtr.Zero);
+                if (file.IsInvalid)
+                {
+                    throw new IOException($"cannot open {path}: error {Marshal.GetLastWin32Error()}");
+                }
+
+                var broken = new ManualResetEvent(false);
+                var overlapped = Marshal.AllocHGlobal(Marshal.SizeOf<NativeOverlapped>());
+                Marshal.StructureToPtr(new NativeOverlapped { EventHandle = broken.SafeWaitHandle.DangerousGetHandle() }, overlapped, false);
+                if (!DeviceIoControl(file, FsctlRequestBatchOplock, IntPtr.Zero, 0, IntPtr.Zero, 0, IntPtr.Zero, overlapped)
+                    && (error = Marshal.GetLastWin32Error()) == ErrorIoPending)
+                {
+                    return new OplockHold(file, broken, overlapped);
+                }
+
+                // Not granted (the request completed at once): nothing is pending.
+                file.Dispose();
+                broken.Dispose();
+                Marshal.FreeHGlobal(overlapped);
+                Thread.Sleep(100);
+            }
+
+            throw new IOException($"no batch oplock on {path}: error {error}");
+        }
+
+        /// <summary>Closes the handle: the waiting open goes on.</summary>
+        public void Release()
+        {
+            if (_file.IsClosed)
+            {
+                return;
+            }
+
+            _file.Dispose();
+            // Closing completes the request; its OVERLAPPED is freed after that.
+            if (_broken.WaitOne(TimeSpan.FromSeconds(10)))
+            {
+                Marshal.FreeHGlobal(_overlapped);
+            }
+        }
+
+        public void Dispose()
+        {
+            Release();
+            _broken.Dispose();
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool DeviceIoControl(SafeFileHandle file, uint code, IntPtr input, uint inputSize, IntPtr output, uint outputSize, IntPtr returned, IntPtr overlapped);
+    }
+
     /// <summary>The real sysd on its own instance and data root (under the test's temporary directory).</summary>
     private sealed class RealSysd : IAsyncDisposable
     {
@@ -428,12 +517,33 @@ public class InstallProgressTests
         var vm = new InstallViewModel(apk, sysd.Service, Strings, "he-IL") { WaitMs = 50 };
         Confirm(vm);
         Assert.Equal(ServiceState.Running, (await sysd.Service.CheckAsync()).State);
+        var reported = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(InstallViewModel.Progress) && vm.Progress is not null)
+            {
+                reported.TrySetResult();
+            }
+        };
+
+        // The file is held, as a slow disk or a scanning filter holds it:
+        // sysd's open for the copy waits until the hold ends. Without it the
+        // 64 MiB copy could end, and sysd refuse the file, before the cancel
+        // arrived (a race the test lost on a busy PC).
+        using var hold = OplockHold.Take(apk);
 
         // Cancel at once, as a user who clicks Cancel right after Install: the
         // cancel goes out with BeginInstall's answer, while sysd still copies.
         var install = vm.InstallAsync();
         await vm.CancelAsync();
-        await install;
+        Assert.True(vm.IsCancelling || vm.Stage == InstallStage.Cancelled);
+        // sysd noted the cancel once the dialog's first WaitInstall, which it
+        // sends only after the cancel was answered, answered too; or the
+        // install ended (a cancel noted before the copy began stops it
+        // there, without opening the file). Until then the copy waits.
+        await Task.WhenAny(reported.Task, install).WaitAsync(TimeSpan.FromSeconds(30));
+        hold.Release();
+        await install.WaitAsync(TimeSpan.FromSeconds(60));
 
         Assert.Equal(InstallStage.Cancelled, vm.Stage);
         Assert.False(vm.HasProblem);

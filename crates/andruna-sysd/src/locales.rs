@@ -11,6 +11,10 @@
 //! the runtime's start-up passes to the VM as its default locale, as on a
 //! phone). Andruna's own UI speaks the first language of the list that it
 //! has strings for ([`crate::l10n::Lang::current`]).
+//!
+//! Development and tests can fix the list ([`TEST_ENV`], honored only with
+//! a development or test data root): scripted app runs then see the same
+//! locales on every PC. The fixed list goes into the guest the same way.
 
 /// The property holding the comma-separated list (`LocaleList` syntax).
 pub const LIST_PROPERTY: &str = "ro.andruna.locales";
@@ -20,8 +24,41 @@ pub const DEFAULT_PROPERTY: &str = "persist.sys.locale";
 /// The list when Windows names no language.
 pub const FALLBACK: &str = "en-US";
 
-/// The user's languages now, as Android locale tags.
+/// Development and tests only: a comma-separated list of locales (for
+/// example `en-US`) used in place of Windows' languages. sysd reads it at
+/// start, and only with a development or test data root (`--root`); the
+/// product always follows Windows.
+pub const TEST_ENV: &str = "ANDRUNA_TEST_LOCALES";
+
+/// The list [`set_fixed`] fixed for this process.
+static FIXED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// The tags of a fixed list (`EN-us, iw` is `en-US, he`), made canonical
+/// as Windows' languages are; `None` when it names no locale.
+pub fn fixed_tags(list: &str) -> Option<Vec<String>> {
+    let given: Vec<String> = list.split(',').map(|t| t.trim().to_string()).collect();
+    if given.iter().all(|t| parts(t).is_none()) {
+        return None;
+    }
+    Some(android_tags(&given, ""))
+}
+
+/// Fixes this sysd's locale list to `list` ([`fixed_tags`]) in place of
+/// Windows' languages, for a development or test data root only
+/// ([`TEST_ENV`]); the list fixed, or `None` when `list` names no locale
+/// or a list was fixed already.
+pub fn set_fixed(list: &str) -> Option<Vec<String>> {
+    let tags = fixed_tags(list)?;
+    FIXED.set(tags.clone()).ok()?;
+    Some(tags)
+}
+
+/// The user's languages now, as Android locale tags (the fixed list in a
+/// development or test sysd that has one, [`TEST_ENV`]).
 pub fn current() -> Vec<String> {
+    if let Some(fixed) = FIXED.get() {
+        return fixed.clone();
+    }
     android_tags(
         &crate::sys::preferred_ui_languages(),
         &crate::sys::user_locale_name(),
@@ -177,6 +214,14 @@ mod tests {
             ["ro.andruna.locales=he-IL,en-US", "persist.sys.locale=he-IL"]
         );
         assert_eq!(properties(&[])[1], "persist.sys.locale=en-US");
+    }
+
+    #[test]
+    fn a_fixed_list_is_canonical() {
+        assert_eq!(fixed_tags("EN-us, iw-IL").unwrap(), ["en-US", "he-IL"]);
+        assert_eq!(fixed_tags("en-US").unwrap(), ["en-US"]);
+        assert_eq!(fixed_tags(" , 1x"), None);
+        assert_eq!(fixed_tags(""), None);
     }
 
     #[test]
