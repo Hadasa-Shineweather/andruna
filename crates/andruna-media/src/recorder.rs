@@ -137,7 +137,7 @@ pub fn params(codec: Codec, rate: u32, channels: u32, bit_rate: u32) -> Params {
     match codec {
         Codec::Aac => Params {
             // 44.1 kHz for the rates of its family, else 48 kHz.
-            rate: if rate != 0 && rate % 11_025 == 0 {
+            rate: if rate != 0 && rate.is_multiple_of(11_025) {
                 44_100
             } else {
                 48_000
