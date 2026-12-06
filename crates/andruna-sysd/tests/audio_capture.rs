@@ -234,8 +234,14 @@ fn record_audio_is_asked_for_and_capture_goes_through_sysd() {
     if !has_input {
         assert!(find(&seen, "record ").starts_with("record uninitialized"));
         let float = find(&seen, "float ");
-        assert!(float == "float min -1" || float == "float uninitialized", "{float}");
-        assert_eq!(find(&seen, "recorder "), "recorder prepare threw java.io.IOException");
+        assert!(
+            float == "float min -1" || float == "float uninitialized",
+            "{float}"
+        );
+        assert_eq!(
+            find(&seen, "recorder "),
+            "recorder prepare threw java.io.IOException"
+        );
         let rec = store.get(PACKAGE).unwrap();
         assert!(!rec.runtime.is_granted(MIC), "{:?}", rec.runtime);
         return;
