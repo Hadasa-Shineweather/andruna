@@ -177,6 +177,24 @@ public class NotificationBridgeTests
         Assert.Equal(("com.example.a", activity), NotificationBridge.TargetToOpen(args));
 
     [Fact]
+    public void Microphone_InUseShowsASilentNotice_RemovedWhenItStops()
+    {
+        var (bridge, toasts, _) = Create();
+
+        bridge.OnEvent(new SysdEvent.MicrophoneInUse(1, 0, "com.example.chat", true));
+        bridge.OnEvent(new SysdEvent.MicrophoneInUse(2, 0, "com.example.chat", false));
+
+        var toast = Assert.Single(toasts.Shown);
+        Assert.Equal(NotificationBridge.MicrophoneTag, toast.Tag);
+        Assert.Equal("com.example.chat", toast.Group);
+        Assert.Equal("MicrophoneInUseTitle:Chat", toast.Title);
+        Assert.Equal("MicrophoneInUseText", toast.Text);
+        Assert.True(toast.Silent);
+        Assert.Equal("com.example.chat", NotificationBridge.PackageToOpen(toast.Arguments));
+        Assert.Equal([(NotificationBridge.MicrophoneTag, "com.example.chat")], toasts.Removed);
+    }
+
+    [Fact]
     public void Removal_RemovesTheSameTagAndGroup_EmptyTitleUsesTheLabel()
     {
         var (bridge, toasts, _) = Create();
@@ -451,6 +469,7 @@ public class InstallViewModelTests
     [InlineData(SysdErrorCode.MixedPackages, "SysdErrorMixedPackages")]
     [InlineData(SysdErrorCode.MixedSigners, "SysdErrorMixedSigners")]
     [InlineData(SysdErrorCode.MissingBase, "SysdErrorMissingBase")]
+    [InlineData(SysdErrorCode.MissingSplits, "SysdErrorMissingSplits")]
     public async Task Refusals_AreExplained(SysdErrorCode code, string message)
     {
         await using var sysd = TestServices.PackageSysd([], (id, req) => req.Kind == SysdWire.Kind.InspectPackage
@@ -822,8 +841,38 @@ public sealed class DiagnosticsViewModelTests : IDisposable
         Assert.Contains("CrashReasonAccessViolation", text, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A start that never reached an app (issue 3) shows only in the
+    /// launcher's log: both a sent and a saved report carry it.
+    /// </summary>
     [Fact]
-    public async Task ReportForAnIssue_IsRedacted_InTheZipAndTheLink()
+    public async Task Reports_CarryTheLaunchersLog()
+    {
+        var paths = new AndrunaPaths(_dir);
+        Directory.CreateDirectory(paths.Logs);
+        File.WriteAllLines(Path.Combine(paths.Logs, "sysd.log"), ["ts=1 level=info event=listening"]);
+        File.WriteAllLines(Path.Combine(paths.Logs, DiagnosticsViewModel.LaunchLogFile), [
+            .. Enumerable.Range(1, 100).Select(i => $"ts={i} level=info event=launch package=com.example.old"),
+            "ts=101 level=error event=launch_failed package=com.example.app error=sysd_timeout",
+        ]);
+        await using var sysd = FakeSysd.Running("com.example.app");
+        var vm = new DiagnosticsViewModel(new ServiceConnection(sysd.Client(), new FakeHost(true)), sysd.Client, paths, Strings, "en-US", "0.1.0");
+        await vm.LoadAsync();
+
+        var sent = vm.BuildSendPayload(SendKind.Problem, "com.example.app", "it never opens").Log;
+        Assert.Contains("== launch.log ==", sent, StringComparison.Ordinal);
+        Assert.Contains("event=launch_failed package=com.example.app error=sysd_timeout", sent, StringComparison.Ordinal);
+        Assert.Contains("== sysd.log ==", sent, StringComparison.Ordinal);
+        Assert.DoesNotContain("ts=1 level=info event=launch ", sent, StringComparison.Ordinal);
+
+        var zip = Path.Combine(_dir, "report.zip");
+        await vm.SaveReportAsync(zip);
+        using var archive = ZipFile.OpenRead(zip);
+        Assert.Contains("logs/launch.log", archive.Entries.Select(e => e.FullName));
+    }
+
+    [Fact]
+    public async Task SavedReport_IsRedacted()
     {
         var paths = new AndrunaPaths(_dir);
         Directory.CreateDirectory(paths.Logs);
@@ -837,29 +886,22 @@ public sealed class DiagnosticsViewModelTests : IDisposable
         var vm = new DiagnosticsViewModel(new ServiceConnection(sysd.Client(), new FakeHost(true)), sysd.Client, paths, Strings, "en-US", "0.1.0-alpha.1", redaction);
         await vm.LoadAsync();
 
-        var draft = await vm.PrepareReportAsync(IssueKind.Bug, "com.example.app", @"Example stopped: C:\Users\dana\x");
-        Assert.Contains("labels=bug", draft.IssueUrl.Query, StringComparison.Ordinal);
-        Assert.Contains("- Andruna: 0.1.0-alpha.1", draft.IssueBody, StringComparison.Ordinal);
-        Assert.Contains(@"Example stopped: %USERPROFILE%\x", draft.IssueBody, StringComparison.Ordinal);
-        Assert.Contains("event=app_crashed package=com.example.app user=<user> mail=<email>", draft.IssueBody, StringComparison.Ordinal);
-        Assert.DoesNotContain("event=quiet", draft.IssueBody, StringComparison.Ordinal);
-
+        // The fallback of "Send report": the .zip under the diagnostics folder.
         var zip = Path.Combine(vm.ReportsDirectory, "report.zip");
-        await vm.SaveReportAsync(zip, draft.Summary);
+        await vm.SaveReportAsync(zip);
         using var archive = ZipFile.OpenRead(zip);
         using var log = new StreamReader(archive.GetEntry("logs/sysd.log")!.Open());
         var text = log.ReadToEnd();
+        using var summaryReader = new StreamReader(archive.GetEntry("summary.txt")!.Open());
+        var summary = summaryReader.ReadToEnd();
         Assert.Contains(@"root=%USERPROFILE%\AppData\Local\Andruna host=<pc>", text, StringComparison.Ordinal);
+        Assert.Contains("event=app_crashed package=com.example.app user=<user> mail=<email>", text, StringComparison.Ordinal);
+        Assert.Contains("Manager 0.1.0-alpha.1", summary, StringComparison.Ordinal);
         foreach (var secret in new[] { "dana", "DESKTOP-7Q2", "example.com" })
         {
             Assert.DoesNotContain(secret, text, StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain(secret, draft.IssueBody, StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain(secret, draft.Summary, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(secret, summary, StringComparison.OrdinalIgnoreCase);
         }
-
-        var feature = await vm.PrepareReportAsync(IssueKind.Feature);
-        Assert.Contains("labels=enhancement", feature.IssueUrl.Query, StringComparison.Ordinal);
-        Assert.Equal(string.Empty, feature.Summary);
     }
 
     [Fact]

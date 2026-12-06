@@ -181,6 +181,9 @@ public abstract record SysdEvent(ulong Seq, ulong TimeMs)
     /// <summary>An app's process ended abnormally (type 3).</summary>
     public sealed record AppCrashed(ulong Seq, ulong TimeMs, string Package, uint Pid, uint ExitCode, string Reason) : SysdEvent(Seq, TimeMs);
 
+    /// <summary>An app started (<paramref name="Active"/>) or stopped using the microphone (type 4, ADR 0176).</summary>
+    public sealed record MicrophoneInUse(ulong Seq, ulong TimeMs, string Package, bool Active) : SysdEvent(Seq, TimeMs);
+
     /// <summary>An event type this version does not know.</summary>
     public sealed record Unknown(ulong Seq, ulong TimeMs, ushort Type) : SysdEvent(Seq, TimeMs);
 }
@@ -223,6 +226,7 @@ public enum SysdErrorCode : ushort
     MixedPackages = 20,
     MixedSigners = 21,
     MissingBase = 22,
+    MissingSplits = 25,
     NotPermitted = 32,
     NoDialogHost = 48,
     UnknownDialog = 49,
@@ -238,7 +242,7 @@ public static class SysdErrorCodes
 
     /// <summary>True for the codes this client knows.</summary>
     public static bool IsKnown(this SysdErrorCode code) =>
-        code is >= SysdErrorCode.UnsupportedVersion and <= SysdErrorCode.UnknownInstall or SysdErrorCode.NotPermitted
+        code is >= SysdErrorCode.UnsupportedVersion and <= SysdErrorCode.MissingSplits or SysdErrorCode.NotPermitted
             or >= SysdErrorCode.NoDialogHost and <= SysdErrorCode.DialogTimedOut;
 }
 

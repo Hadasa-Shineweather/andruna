@@ -74,8 +74,33 @@ use crate::input::InputEvent;
 use crate::sys::shm::Handle;
 use crate::wire::{ChildGeometry, Message, SurfaceMessage, WireConfiguration};
 
-/// Receives the task's occluder rectangles (ADR 0116).
-pub type OccluderHandler = Box<dyn Fn(Vec<[i32; 4]>) + Send>;
+/// Where the app's area is in the task window and what is drawn above its
+/// main surface (ADR 0116), for placing the app's WebView windows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Occluders {
+    /// The app's area in the task window's client pixels (left, top,
+    /// right, bottom: below the title bar, above the bottom bar, inside a
+    /// letterbox). Empty until the compositor laid the window out.
+    pub area: [i32; 4],
+    /// App pixels to client pixels.
+    pub scale: f32,
+    /// The rectangles of the task's surfaces above its main surface, in
+    /// client pixels.
+    pub rects: Vec<[i32; 4]>,
+}
+
+impl Default for Occluders {
+    fn default() -> Self {
+        Occluders {
+            area: [0, 0, 0, 0],
+            scale: 1.0,
+            rects: Vec::new(),
+        }
+    }
+}
+
+/// Receives the task's occluders (ADR 0116).
+pub type OccluderHandler = Box<dyn Fn(Occluders) + Send>;
 
 /// Decides whether an input event was handled (the finished reply).
 pub type InputHandler = Box<dyn FnMut(&InputEvent) -> bool + Send>;
@@ -99,7 +124,7 @@ struct State {
     adopted: HashMap<u32, bool>,
     /// The task's surfaces above its main surface (ADR 0116), and who
     /// wants them.
-    occluders: Vec<[i32; 4]>,
+    occluders: Occluders,
     occluder_handler: Option<OccluderHandler>,
     next_request: u32,
     /// The channel failed (corrupted or closed); nothing more arrives.
@@ -207,10 +232,23 @@ impl Inner {
             Message::Surface(SurfaceMessage::ChildAdopted { request, ok }) => {
                 self.lock().adopted.insert(request, ok);
             }
-            Message::Surface(SurfaceMessage::Occluders { count, rects }) => {
+            Message::Surface(SurfaceMessage::Occluders {
+                count,
+                rects,
+                area,
+                scale,
+            }) => {
                 let n = (count as usize).min(rects.len());
                 let mut st = self.lock();
-                st.occluders = rects[..n].to_vec();
+                st.occluders = Occluders {
+                    area,
+                    scale: if scale.is_finite() && scale > 0.0 {
+                        scale
+                    } else {
+                        1.0
+                    },
+                    rects: rects[..n].to_vec(),
+                };
                 if let Some(h) = st.occluder_handler.as_ref() {
                     h(st.occluders.clone());
                 }
@@ -274,7 +312,7 @@ impl Connection {
                 display_events: HashMap::new(),
                 children: HashMap::new(),
                 adopted: HashMap::new(),
-                occluders: Vec::new(),
+                occluders: Occluders::default(),
                 occluder_handler: None,
                 next_request: 1,
                 broken: false,
@@ -559,9 +597,10 @@ impl Connection {
                 .0;
         }
     }
-    /// Gets the task's occluder rectangles now and on every change: the
-    /// rectangles, in client pixels, of its surfaces drawn above the main
-    /// surface, which the app's WebView windows must not cover (ADR 0116).
+    /// Gets the task's occluders now and on every change: the rectangles,
+    /// in client pixels, of its surfaces drawn above the main surface,
+    /// which the app's WebView windows must not cover, and where the app's
+    /// area is in the client area (ADR 0116).
     pub fn set_occluder_handler(&self, h: OccluderHandler) {
         let mut st = self.inner.lock();
         h(st.occluders.clone());

@@ -1,11 +1,14 @@
-"""Builds webview.apk from src/ with the Android SDK's own tools: aapt2
+"""Builds webview.apk (AndroidManifest.xml) and webview_dialog.apk
+(AndroidManifest-dialog.xml, org.andruna.webview.dialog: DialogActivity, a
+WebView in a dialog) from src/ with the Android SDK's own tools: aapt2
 links the manifest and the assets, javac and d8 build classes.dex, zipalign aligns, and
 apksigner signs (schemes v2 and v3) with a key generated for this run (the
 key is not kept). The APK is committed so the WebView test
 (crates/andruna-sysd/tests/webview_activity.rs) needs no SDK; rerun this script
 only to change the app.
 
-usage: python tests/webview-activity/build.py
+usage: python tests/webview-activity/build.py [webview_dialog.apk ...]
+       (names: build only those APKs)
        (needs ANDROID_HOME or %LOCALAPPDATA%\\Android\\Sdk with build-tools
        34+ and platforms/android-34+, and a JDK)
 """
@@ -38,6 +41,15 @@ def run(*args):
 
 
 def main():
+    only = set(sys.argv[1:])
+    for manifest, apk in (("AndroidManifest.xml", "webview.apk"),
+                          ("AndroidManifest-dialog.xml", "webview_dialog.apk")):
+        if only and apk not in only:
+            continue
+        build(manifest, apk)
+
+
+def build(manifest, apk):
     tools, android_jar = sdk()
     tool = lambda name: os.path.join(tools, name)
     # Inside the checkout's out directory, never outside the repository.
@@ -47,7 +59,7 @@ def main():
     try:
         linked = os.path.join(work, "linked.apk")
         run(tool("aapt2.exe"), "link", "-o", linked, "-I", android_jar,
-            "--manifest", os.path.join(SRC, "AndroidManifest.xml"), "-A", os.path.join(SRC, "assets"),
+            "--manifest", os.path.join(SRC, manifest), "-A", os.path.join(SRC, "assets"),
             "--min-sdk-version", "26", "--target-sdk-version", "36",
             "--version-code", "1", "--version-name", "1.0")
         classes = os.path.join(work, "classes")
@@ -66,7 +78,7 @@ def main():
         run("keytool", "-genkeypair", "-keystore", ks, "-storetype", "PKCS12",
             "-storepass", "webview", "-alias", "webview", "-keyalg", "EC",
             "-groupname", "secp256r1", "-dname", "CN=Andruna WebView test", "-validity", "36500")
-        out = os.path.join(HERE, "webview.apk")
+        out = os.path.join(HERE, apk)
         run(tool("apksigner.bat"), "sign", "--ks", ks, "--ks-pass", "pass:webview",
             "--v1-signing-enabled", "false", "--v2-signing-enabled", "true",
             "--v3-signing-enabled", "true", "--v4-signing-enabled", "false",

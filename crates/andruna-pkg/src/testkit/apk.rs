@@ -72,6 +72,14 @@ pub struct ApkSpec {
     pub extra: Vec<ZipEntry>,
     /// Store `resources.arsc` compressed (an alignment error from API 30).
     pub compress_resources: bool,
+    /// `<application android:isSplitRequired="true">`.
+    pub is_split_required: bool,
+    /// The `com.android.vending.splits.required` meta-data set to true.
+    pub splits_required_meta: bool,
+    /// `<manifest android:requiredSplitTypes>`.
+    pub required_split_types: Vec<String>,
+    /// `<manifest android:splitTypes>`.
+    pub split_types: Vec<String>,
 }
 
 impl ApkSpec {
@@ -98,6 +106,10 @@ impl ApkSpec {
             split: None,
             extra: Vec::new(),
             compress_resources: false,
+            is_split_required: false,
+            splits_required_meta: false,
+            required_split_types: Vec::new(),
+            split_types: Vec::new(),
         }
     }
 
@@ -129,6 +141,20 @@ impl ApkSpec {
             ));
         if let Some(s) = &self.split {
             m = m.attr(XmlAttr::plain_str("split", s));
+        }
+        if !self.required_split_types.is_empty() {
+            m = m.attr(XmlAttr::android_str(
+                "requiredSplitTypes",
+                attr::REQUIRED_SPLIT_TYPES,
+                &self.required_split_types.join(","),
+            ));
+        }
+        if !self.split_types.is_empty() {
+            m = m.attr(XmlAttr::android_str(
+                "splitTypes",
+                attr::SPLIT_TYPES,
+                &self.split_types.join(","),
+            ));
         }
         m = m.child(
             XmlElement::new("uses-sdk")
@@ -165,6 +191,24 @@ impl ApkSpec {
             ));
         if let Some(l) = label {
             app = app.attr(XmlAttr::android_ref("label", attr::LABEL, l));
+        }
+        if self.is_split_required {
+            app = app.attr(XmlAttr::android_bool(
+                "isSplitRequired",
+                attr::IS_SPLIT_REQUIRED,
+                true,
+            ));
+        }
+        if self.splits_required_meta {
+            app = app.child(
+                XmlElement::new("meta-data")
+                    .attr(XmlAttr::android_str(
+                        "name",
+                        attr::NAME,
+                        crate::manifest::META_SPLITS_REQUIRED,
+                    ))
+                    .attr(XmlAttr::android_bool("value", attr::VALUE, true)),
+            );
         }
         if let Some(i) = icon {
             app = app.attr(XmlAttr::android_ref("icon", attr::ICON, i));

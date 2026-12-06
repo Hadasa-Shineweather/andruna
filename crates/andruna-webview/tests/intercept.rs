@@ -445,6 +445,7 @@ fn requests_are_offered_to_the_app_and_its_responses_served() {
                 visible: true,
                 clip: None,
                 main: true,
+                holes: Vec::new(),
             },
             settings: Settings {
                 javascript: true,

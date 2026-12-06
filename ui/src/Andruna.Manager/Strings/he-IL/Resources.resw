@@ -663,14 +663,11 @@
   <data name="DiagOpenLogs" xml:space="preserve">
     <value>פתיחת תיקיית היומנים</value>
   </data>
-  <data name="DiagSaveReport" xml:space="preserve">
-    <value>שמירת דוח בעיה</value>
-  </data>
   <data name="DiagReportSavedTitle" xml:space="preserve">
     <value>דוח הבעיה נשמר</value>
   </data>
   <data name="DiagReportSavedMessage" xml:space="preserve">
-    <value>נשמר ב-&#x2068;{0}&#x2069;. צרפו את הקובץ כשאתם מדווחים על הבעיה. הוא כולל את היומנים, הקריסות והפונקציות החסרות, בלי נתוני אפליקציות.</value>
+    <value>נשמר ב-&#x2068;{0}&#x2069; ומוצג בסייר הקבצים. הוא כולל את היומנים, הקריסות והפונקציות החסרות, בלי נתוני אפליקציות.</value>
   </data>
   <data name="DiagReportFailedTitle" xml:space="preserve">
     <value>לא ניתן היה לשמור את דוח הבעיה</value>
@@ -678,52 +675,14 @@
   <data name="DiagReportFileName" xml:space="preserve">
     <value>דוח בעיה של Andruna</value>
   </data>
-  <data name="DiagReportFileType" xml:space="preserve">
-    <value>תיקייה דחוסה</value>
-  </data>
-  <data name="ReportProblemButton" xml:space="preserve">
-    <value>דיווח על בעיה</value>
-  </data>
-  <data name="SuggestFeatureButton" xml:space="preserve">
-    <value>הצעת תכונה</value>
-  </data>
-  <data name="ReportProblemTitle" xml:space="preserve">
-    <value>דיווח על בעיה</value>
-  </data>
-  <data name="SuggestFeatureTitle" xml:space="preserve">
-    <value>הצעת תכונה</value>
-  </data>
-  <data name="ReportPreviewBugIntro" xml:space="preserve">
-    <value>&#x200F;&#x2066;Andruna&#x2069; תשמור דוח בעיה (‎&#x2066;.zip&#x2069;) במחשב הזה ותציג אותו בסייר הקבצים, ואז תפתח בדפדפן דיווח חדש ב-&#x2066;GitHub&#x2069; עם הטקסט שלמטה. שום דבר לא נשלח עד שאתם שולחים את הדיווח בעצמכם.
-
-&#x2066;Andruna&#x2069; לא מצרפת את הקובץ בעצמה: אחרי שהדף ב-&#x2066;GitHub&#x2069; נפתח, גררו את קובץ ה-&#x2066;zip&#x2069; שבסייר הקבצים לתיבת הטקסט ושלחו.</value>
-  </data>
-  <data name="ReportPreviewFeatureIntro" xml:space="preserve">
-    <value>&#x200F;&#x2066;Andruna&#x2069; תפתח בדפדפן דיווח חדש ב-&#x2066;GitHub&#x2069; עם הטקסט שלמטה. שום דבר לא נשלח עד שאתם שולחים אותו בעצמכם.</value>
-  </data>
-  <data name="ReportPreviewIssueHeader" xml:space="preserve">
-    <value>הטקסט של הדיווח</value>
-  </data>
-  <data name="ReportPreviewSummaryHeader" xml:space="preserve">
-    <value>הסיכום בקובץ הדוח (הדוח כולל גם את היומנים של &#x2066;Andruna&#x2069;)</value>
-  </data>
-  <data name="ReportPreviewPrivacy" xml:space="preserve">
-    <value>שם המשתמש שלכם, שם המחשב, כתובות דוא"ל והתיקיות של פרופיל המשתמש מוחלפים בטקסט הזה ובקובץ הדוח. נתוני אפליקציות לעולם לא נכללים. דיווחים ב-&#x2066;GitHub&#x2069; גלויים לכולם.</value>
-  </data>
-  <data name="ReportPreviewContinueBug" xml:space="preserve">
-    <value>שמירת הדוח ופתיחת &#x2066;GitHub&#x2069;</value>
-  </data>
-  <data name="ReportPreviewContinueFeature" xml:space="preserve">
-    <value>פתיחת &#x2066;GitHub&#x2069;</value>
-  </data>
-  <data name="ReportOpenedTitle" xml:space="preserve">
-    <value>הדוח נשמר</value>
-  </data>
-  <data name="ReportOpenedMessage" xml:space="preserve">
-    <value>נשמר ב-&#x2068;{0}&#x2069;. גררו אותו אל הדיווח בדפדפן כדי לצרף אותו.</value>
-  </data>
   <data name="DiagRefresh" xml:space="preserve">
     <value>רענון</value>
+  </data>
+  <data name="MicrophoneInUseTitle" xml:space="preserve">
+    <value>&#x200F;&#x2068;{0}&#x2069; משתמשת במיקרופון</value>
+  </data>
+  <data name="MicrophoneInUseText" xml:space="preserve">
+    <value>האפליקציה מקליטה שמע. ההודעה תיעלם כשההקלטה תיפסק.</value>
   </data>
   <data name="CrashWindowTitle" xml:space="preserve">
     <value>Andruna</value>
@@ -755,14 +714,11 @@
   <data name="CrashReopen" xml:space="preserve">
     <value>פתיחה מחדש</value>
   </data>
-  <data name="CrashReportButton" xml:space="preserve">
-    <value>דיווח על בעיה</value>
-  </data>
   <data name="CrashClose" xml:space="preserve">
     <value>סגירה</value>
   </data>
   <data name="CrashHint" xml:space="preserve">
-    <value>אם זה קורה שוב, דוח בעיה עם היומנים עוזר לתקן את זה. נתוני האפליקציה שלכם לא נכללים בו.</value>
+    <value>שלחו דיווח כדי שאפשר יהיה לתקן את זה: לפני השליחה תראו בדיוק מה נשלח. נתוני האפליקציה שלכם לא נכללים בו.</value>
   </data>
   <data name="SysdErrorInvalidPackage" xml:space="preserve">
     <value>הקובץ אינו אפליקציית &#x2066;Android&#x2069; תקינה, או שהוא פגום. הורידו אותו שוב.</value>
@@ -796,6 +752,9 @@
   </data>
   <data name="SysdErrorMissingBase" xml:space="preserve">
     <value>החלק הראשי של האפליקציה (ה-&#x2066;APK&#x2069; הבסיסי) חסר. הוסיפו אותו לשאר הקבצים ונסו שוב.</value>
+  </data>
+  <data name="SysdErrorMissingSplits" xml:space="preserve">
+    <value>זה רק חלק מהאפליקציה. התקינו את הקובץ המלא, &#x2066;.apks&#x2069; או &#x2066;.xapk&#x2069;.</value>
   </data>
   <data name="SysdErrorInstallFailed" xml:space="preserve">
     <value>לא ניתן היה לשמור את האפליקציה במחשב. בדקו שיש מקום פנוי בדיסק ונסו שוב.</value>
@@ -1191,27 +1150,39 @@
     <value>הדיווח לא נשלח</value>
   </data>
   <data name="SendFailedBlocked" xml:space="preserve">
-    <value>החיבור נחסם על ידי הסינון של הרשת שלכם. בקשו מספק הסינון לאשר את שירות הדיווחים, או דווחו דרך &#x2066;GitHub&#x2069;.</value>
+    <value>החיבור נחסם על ידי הסינון של הרשת שלכם. בקשו מספק הסינון לאשר את שירות הדיווחים, או שמרו את הדיווח לקובץ.</value>
   </data>
   <data name="SendFailedTooMany" xml:space="preserve">
-    <value>מהרשת הזו נשלחו יותר מדי דיווחים בשעה האחרונה. נסו שוב מאוחר יותר, או דווחו דרך &#x2066;GitHub&#x2069;.</value>
+    <value>מהרשת הזו נשלחו יותר מדי דיווחים בשעה האחרונה. נסו שוב מאוחר יותר, או שמרו את הדיווח לקובץ.</value>
   </data>
   <data name="SendFailedTimeout" xml:space="preserve">
-    <value>שירות הדיווחים לא ענה בזמן. בדקו את החיבור לאינטרנט ונסו שוב, או דווחו דרך &#x2066;GitHub&#x2069;.</value>
+    <value>שירות הדיווחים לא ענה בזמן. בדקו את החיבור לאינטרנט ונסו שוב, או שמרו את הדיווח לקובץ.</value>
   </data>
   <data name="SendFailedNetwork" xml:space="preserve">
-    <value>אין חיבור לשירות הדיווחים. בדקו את החיבור לאינטרנט ונסו שוב, או דווחו דרך &#x2066;GitHub&#x2069;.</value>
+    <value>אין חיבור לשירות הדיווחים. בדקו את החיבור לאינטרנט ונסו שוב, או שמרו את הדיווח לקובץ.</value>
   </data>
   <data name="SendFailedRefused" xml:space="preserve">
-    <value>שירות הדיווחים לא מקבל דיווחים מהגרסה הזו של &#x2066;Andruna&#x2069;. דווחו דרך &#x2066;GitHub&#x2069;.</value>
+    <value>שירות הדיווחים לא מקבל דיווחים מהגרסה הזו של &#x2066;Andruna&#x2069;. שמרו את הדיווח לקובץ במקום זאת.</value>
   </data>
   <data name="SendFailedInvalid" xml:space="preserve">
-    <value>שירות הדיווחים דחה את הדיווח (&#x2068;{0}&#x2069;). דווחו דרך &#x2066;GitHub&#x2069;.</value>
+    <value>שירות הדיווחים דחה את הדיווח (&#x2068;{0}&#x2069;). שמרו את הדיווח לקובץ במקום זאת.</value>
   </data>
   <data name="SendFailedServer" xml:space="preserve">
-    <value>יש כרגע בעיה בשירות הדיווחים. נסו שוב מאוחר יותר, או דווחו דרך &#x2066;GitHub&#x2069;.</value>
+    <value>יש כרגע בעיה בשירות הדיווחים. נסו שוב מאוחר יותר, או שמרו את הדיווח לקובץ.</value>
   </data>
   <data name="SendFallbackButton" xml:space="preserve">
-    <value>דיווח דרך &#x2066;GitHub&#x2069;</value>
+    <value>שמירת הדיווח לקובץ</value>
+  </data>
+  <data name="SendErrorTitle" xml:space="preserve">
+    <value>הדיווח לא נשלח</value>
+  </data>
+  <data name="SendErrorMessage" xml:space="preserve">
+    <value>משהו השתבש בהכנת הדיווח: &#x2068;{0}&#x2069;. אפשר לשמור את הדיווח לקובץ במקום זאת.</value>
+  </data>
+  <data name="ReportProblemButton" xml:space="preserve">
+    <value>דיווח על בעיה</value>
+  </data>
+  <data name="SuggestFeatureButton" xml:space="preserve">
+    <value>הצעת תכונה</value>
   </data>
 </root>

@@ -286,7 +286,7 @@ to 605 ms after StartPackage with the system server running.
 
 | Blocker | Apps | Owner |
 | --- | --- | --- |
-| DisplayEventReceiver natives (Choreographer in androidx profileinstaller's initializer) | Activity Launcher, Coffee, FOSDEM, Teyin | display track, `p3-display-config` (ADR 0087) |
+| DisplayEventReceiver natives (Choreographer in androidx profileinstaller's initializer) | Activity Launcher, Coffee, FOSDEM, Teyin | display track, `p3-display-config` (ADR 0087). Fixed: the natives came with ADR 0087 and the four apps pass this point from round 5 on (below). A process started without a window (background work) still failed here with `status=-19` until ADR 0087's amendment of 2026-12-06 |
 | SurfaceControl natives (after onResume, or in the activity's onCreate) | Editor, AnDraw (after onResume), Flowit, Pocket Paint | window surfaces, `p3-window-surfaces` (ADR 0085) |
 | `android.net.ConnectivityManager` not on the boot class path, no `connectivity` service | Currency, Notally | framework build, missing classes (`p2-startup-audit`); then a `connectivity` service |
 | KeyEvent natives | ArityCalc | input track, `p3-input-java` |

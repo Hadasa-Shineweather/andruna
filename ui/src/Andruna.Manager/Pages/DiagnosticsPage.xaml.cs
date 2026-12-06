@@ -6,20 +6,19 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Navigation;
-using Windows.Storage.Pickers;
-using WinRT.Interop;
 
 namespace Andruna.Manager.Pages;
 
 /// <summary>
-/// From the crash dialog: the app and the crash to report; with
-/// <paramref name="Send"/>, through "Send report" (ADR 0161).
+/// From the crash dialog's "Send report" (ADR 0161): the app and the crash to report.
 /// </summary>
-internal sealed record CrashToReport(string Package, string Summary, uint ExitCode = 0, string? Reason = null, bool Send = false);
+internal sealed record CrashToReport(string Package, string Summary, uint ExitCode = 0, string? Reason = null);
 
 /// <summary>
 /// Diagnostics (M-3); the navigation parameter may name the app to show
-/// first, or a crash to report (<see cref="CrashToReport"/>).
+/// first, or a crash to report (<see cref="CrashToReport"/>). Reports go
+/// through the report worker only ("Send report", ADR 0161); saving the
+/// report to a file is the fallback when sending fails.
 /// </summary>
 public sealed partial class DiagnosticsPage : Page
 {
@@ -42,26 +41,22 @@ public sealed partial class DiagnosticsPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        if (e.Parameter is CrashToReport crash)
+        // An async void handler: whatever goes wrong becomes an error on the
+        // page, never an exception that ends the manager.
+        await GuardAsync(async () =>
         {
-            await LoadAsync(crash.Package);
-            if (crash.Send && Vm.CanSend)
+            if (e.Parameter is CrashToReport crash)
             {
+                await LoadAsync(crash.Package);
                 await SendReportAsync(SendKind.Crash, crash.Package, crash);
-            }
-            else
-            {
-                await ReportAsync(IssueKind.Bug, crash.Package, crash.Summary);
+                return;
             }
 
-            return;
-        }
-
-        await LoadAsync(e.Parameter as string);
+            await LoadAsync(e.Parameter as string);
 #if DEBUG
-        await DebugReviewAsync();
-        await DebugReportAsync();
+            await DebugReviewAsync();
 #endif
+        });
     }
 
     private async Task LoadAsync(string? package)
@@ -90,112 +85,110 @@ public sealed partial class DiagnosticsPage : Page
         Process.Start(new ProcessStartInfo(Vm.LogsDirectory) { UseShellExecute = true });
     }
 
-    private async void OnReportProblemClick(object sender, RoutedEventArgs e) => await ReportAsync(IssueKind.Bug, null, null);
-
-    private async void OnSuggestFeatureClick(object sender, RoutedEventArgs e) => await ReportAsync(IssueKind.Feature, null, null);
-
     /// <summary>
-    /// Shows what will be shared (redacted), then, when the user agrees,
-    /// saves the report .zip (problems only), shows it in Explorer and opens
-    /// the new-issue page in the browser with the text filled in.
+    /// The fallback when a report cannot be sent (ADR 0161): saves the
+    /// problem report (.zip, redacted) under the diagnostics folder and
+    /// shows it in File Explorer.
     /// </summary>
-    private async Task ReportAsync(IssueKind kind, string? package, string? crashSummary)
+    private async Task SaveToFileAsync()
     {
-        ReportDraft draft;
+        var (ok, message) = await SaveReportFileAsync();
+        ShowBar(ok ? InfoBarSeverity.Success : InfoBarSeverity.Error, Loc.Get(ok ? "DiagReportSavedTitle" : "DiagReportFailedTitle"), message);
+    }
+
+    /// <summary>Saves the report .zip and shows it in File Explorer; whether it worked, and what to tell the user.</summary>
+    private async Task<(bool Ok, string Message)> SaveReportFileAsync()
+    {
+        var zip = Path.Combine(Vm.ReportsDirectory, $"{Loc.Get("DiagReportFileName")} {DateTime.Now:yyyy-MM-dd HHmmss}.zip");
         try
         {
-            draft = await Vm.PrepareReportAsync(kind, package, crashSummary);
+            await Vm.SaveReportAsync(zip);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            ShowBar(InfoBarSeverity.Error, Loc.Get("DiagReportFailedTitle"), ex.Message);
-            return;
+            return (false, ex.Message);
         }
 
-        var body = new StackPanel { Spacing = 12, MaxWidth = 640 };
-        body.Children.Add(Ui.Paragraph(Loc.Get(kind == IssueKind.Bug ? "ReportPreviewBugIntro" : "ReportPreviewFeatureIntro")));
-        body.Children.Add(PreviewBox(Loc.Get("ReportPreviewIssueHeader"), draft.IssueBody));
-        if (kind == IssueKind.Bug)
+        if (!App.NoShell)
         {
-            body.Children.Add(PreviewBox(Loc.Get("ReportPreviewSummaryHeader"), draft.Summary));
+            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{zip}\"") { UseShellExecute = false });
         }
 
-        body.Children.Add(Ui.Paragraph(Loc.Get("ReportPreviewPrivacy"), "CaptionTextBlockStyle"));
-        var dialog = new ContentDialog
+        return (true, Loc.Format("DiagReportSavedMessage", zip));
+    }
+
+    /// <summary>The fallback as an action of an error bar.</summary>
+    private Button SaveToFileButton()
+    {
+        var button = new Button { Content = Loc.Get("SendFallbackButton") };
+        AutomationHelpers.SetId(button, "SaveReportToFile");
+        button.Click += async (_, _) =>
         {
-            XamlRoot = XamlRoot,
-            Title = Loc.Get(kind == IssueKind.Bug ? "ReportProblemTitle" : "SuggestFeatureTitle"),
-            Content = new ScrollViewer { Content = body, MaxHeight = 520 },
-            PrimaryButtonText = Loc.Get(kind == IssueKind.Bug ? "ReportPreviewContinueBug" : "ReportPreviewContinueFeature"),
-            CloseButtonText = Loc.Get("DialogCancel"),
-            DefaultButton = ContentDialogButton.Primary,
-            FlowDirection = App.FlowDirection,
-            RequestedTheme = ActualTheme,
+            ReportBar.IsOpen = false;
+            await GuardAsync(SaveToFileAsync);
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
-        {
-            return;
-        }
+        return button;
+    }
 
-        if (kind == IssueKind.Bug)
+    /// <summary>
+    /// Runs a report flow from an event handler. An exception in it (a
+    /// dialog that cannot be shown, a log that cannot be read, a bug) is
+    /// shown as an error with the save-to-file fallback; it never reaches
+    /// the dispatcher, where it would end the manager.
+    /// </summary>
+    private async Task GuardAsync(Func<Task> flow)
+    {
+        try
         {
-            var zip = Path.Combine(Vm.ReportsDirectory, $"{Loc.Get("DiagReportFileName")} {DateTime.Now:yyyy-MM-dd HHmmss}.zip");
+            await flow();
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Andruna: the report flow failed: {ex}");
             try
             {
-                await Vm.SaveReportAsync(zip, draft.Summary);
+                ShowBar(InfoBarSeverity.Error, Loc.Get("SendErrorTitle"), Loc.Format("SendErrorMessage", ex.Message), SaveToFileButton());
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception inner)
             {
-                ShowBar(InfoBarSeverity.Error, Loc.Get("DiagReportFailedTitle"), ex.Message);
-                return;
+                // The page itself is gone (its window closed): nothing to show it on.
+                Debug.WriteLine($"Andruna: the report error could not be shown: {inner.Message}");
             }
-
-            // Explorer with the file selected, for dragging it onto the issue.
-            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{zip}\"") { UseShellExecute = false });
-            ShowBar(InfoBarSeverity.Success, Loc.Get("ReportOpenedTitle"), Loc.Format("ReportOpenedMessage", zip));
         }
-
-        Process.Start(new ProcessStartInfo(draft.IssueUrl.AbsoluteUri) { UseShellExecute = true });
     }
 
-#if DEBUG
     /// <summary>
-    /// Debug builds only, for screenshots: ANDRUNA_MANAGER_DEBUG_REPORT
-    /// (<c>bug</c> or <c>feature</c>) opens "Report a problem" or "Suggest a
-    /// feature" for the selected app, as its button does.
+    /// Shows <paramref name="dialog"/> on this page once the page is in its
+    /// window. A dialog needs the page's XamlRoot, which a page navigated to
+    /// with a new window (a crash dialog's Send report while the main window
+    /// was closed) gets only when it is loaded; shown before that,
+    /// ContentDialog.ShowAsync throws E_INVALIDARG ("This element does not
+    /// have a XamlRoot").
     /// </summary>
-    private async Task DebugReportAsync()
+    private async Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog)
     {
-        var kind = Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_DEBUG_REPORT") switch
-        {
-            "bug" => IssueKind.Bug,
-            "feature" => IssueKind.Feature,
-            _ => (IssueKind?)null,
-        };
-        if (kind is { } k)
-        {
-            await ReportAsync(k, k == IssueKind.Bug ? Vm.SelectedApp?.Package : null, null);
-        }
+        await WhenLoadedAsync();
+        dialog.XamlRoot = XamlRoot;
+        return await dialog.ShowAsync();
     }
-#endif
 
-    private static StackPanel PreviewBox(string header, string text)
+    /// <summary>Completes once the page is loaded and has a XamlRoot.</summary>
+    private Task WhenLoadedAsync()
     {
-        var panel = new StackPanel { Spacing = 4 };
-        panel.Children.Add(Ui.Paragraph(header, "BodyStrongTextBlockStyle"));
-        // AcceptsReturn before Text: without it a TextBox keeps only the first line.
-        panel.Children.Add(new TextBox
+        if (IsLoaded && XamlRoot is not null)
         {
-            AcceptsReturn = true,
-            Text = text,
-            IsReadOnly = true,
-            TextWrapping = TextWrapping.NoWrap,
-            FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"),
-            FontSize = 12,
-            MaxHeight = 200,
-            FlowDirection = FlowDirection.LeftToRight,
-        });
-        return panel;
+            return Task.CompletedTask;
+        }
+
+        var loaded = new TaskCompletionSource();
+        RoutedEventHandler? handler = null;
+        handler = (_, _) =>
+        {
+            Loaded -= handler;
+            loaded.TrySetResult();
+        };
+        Loaded += handler;
+        return loaded.Task;
     }
 
     private void ShowBar(InfoBarSeverity severity, string title, string message, ButtonBase? action = null)
@@ -207,29 +200,4 @@ public sealed partial class DiagnosticsPage : Page
         ReportBar.IsOpen = true;
     }
 
-    private async void OnSaveReportClick(object sender, RoutedEventArgs e)
-    {
-        var picker = new FileSavePicker
-        {
-            SuggestedStartLocation = PickerLocationId.Desktop,
-            SuggestedFileName = $"{Loc.Get("DiagReportFileName")} {DateTime.Now:yyyy-MM-dd HHmm}",
-        };
-        picker.FileTypeChoices.Add(Loc.Get("DiagReportFileType"), [".zip"]);
-        InitializeWithWindow.Initialize(picker, NativeWindow.Handle(App.MainWindow!));
-        var file = await picker.PickSaveFileAsync();
-        if (file is null)
-        {
-            return;
-        }
-
-        try
-        {
-            await Vm.SaveReportAsync(file.Path);
-            ShowBar(InfoBarSeverity.Success, Loc.Get("DiagReportSavedTitle"), Loc.Format("DiagReportSavedMessage", file.Path));
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            ShowBar(InfoBarSeverity.Error, Loc.Get("DiagReportFailedTitle"), ex.Message);
-        }
-    }
 }

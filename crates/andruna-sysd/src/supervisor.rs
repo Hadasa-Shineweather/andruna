@@ -197,6 +197,50 @@ fn counts_as_activity(package: &str) -> bool {
     package != framework::SYSTEM_PACKAGE
 }
 
+/// Where a start request came from: `source` names it (the pipe request,
+/// `pending_intent`, `system_server:<reason>`, `api` for sysd's own
+/// callers), `client_pid` is the pipe client's process when known.
+#[derive(Clone, Copy, Debug)]
+pub struct StartOrigin<'a> {
+    pub source: &'a str,
+    pub client_pid: Option<u32>,
+}
+
+impl<'a> StartOrigin<'a> {
+    pub fn new(source: &'a str) -> Self {
+        Self {
+            source,
+            client_pid: None,
+        }
+    }
+
+    pub fn client(source: &'a str, pid: Option<u32>) -> Self {
+        Self {
+            source,
+            client_pid: pid,
+        }
+    }
+}
+
+/// Logs a start request as it arrives, before anything can refuse it: a
+/// start that never reaches an app still leaves its trace.
+fn log_start_request(
+    package: &str,
+    activity: Option<&str>,
+    origin: &StartOrigin<'_>,
+    background: bool,
+) {
+    let client = origin.client_pid.map(|p| p.to_string()).unwrap_or_default();
+    info!(
+        "start_request",
+        package = package,
+        activity = activity.unwrap_or(""),
+        source = origin.source,
+        client_pid = client,
+        background = background
+    );
+}
+
 impl Supervisor {
     /// A supervisor that starts `host_exe` with the ART root next to it
     /// (`art\`), packages from the [`RecordStore`] of `layout`.
@@ -540,7 +584,11 @@ impl Supervisor {
                 .name("pending-start".into())
                 .spawn(move || {
                     if let Some(sup) = me.upgrade()
-                        && let Err(e) = sup.start_activity(&package, &activity)
+                        && let Err(e) = sup.start_from(
+                            &package,
+                            Some(&activity),
+                            &StartOrigin::new("pending_intent"),
+                        )
                     {
                         warn!(
                             "pending_intent_start_failed",
@@ -561,7 +609,7 @@ impl Supervisor {
                     let Some(sup) = me.upgrade() else { return };
                     match r {
                         framework::ProcessRequest::Start { package, reason } => {
-                            if let Err(e) = sup.start_background(&package) {
+                            if let Err(e) = sup.start_background(&package, &reason) {
                                 warn!(
                                     "background_start_failed",
                                     package = package,
@@ -895,6 +943,21 @@ impl Supervisor {
                             )
                         {
                             warn!("surface_layout_failed", package = package, error = e);
+                        }
+                    }
+                    framework::Request::SurfaceDim {
+                        package,
+                        surface,
+                        per_mille,
+                    } => {
+                        if let Some(w) = sup.windows.window_of(&package)
+                            && let Err(e) = sup.windows.dim_child_surface(
+                                w,
+                                andruna_compositor::compositor::SurfaceId(surface),
+                                per_mille as f32 / 1000.0,
+                            )
+                        {
+                            warn!("surface_dim_failed", package = package, error = e);
                         }
                     }
                     framework::Request::ChildInput { token, package } => {
@@ -1364,26 +1427,52 @@ impl Supervisor {
         package: &str,
         activity: &str,
     ) -> Result<(u32, bool), Failure> {
-        if !is_valid_activity_name(activity) {
-            return Err(Failure::new(
-                ErrorCode::InvalidPackageName,
-                format!("`{activity}` is not a valid activity name"),
-            ));
-        }
-        self.start_with(package, Some(activity), false)
+        self.start_from(package, Some(activity), &StartOrigin::new("api"))
     }
 
     /// Starts `package`, or focuses it when it already runs. Returns the
     /// host's process id and whether it was already running.
     pub fn start(self: &Arc<Self>, package: &str) -> Result<(u32, bool), Failure> {
-        self.start_with(package, None, false)
+        self.start_from(package, None, &StartOrigin::new("api"))
+    }
+
+    /// Starts `package` (or its `activity`) with a window for a request
+    /// from `origin`, which the log names; as [`Supervisor::start`] and
+    /// [`Supervisor::start_activity`].
+    pub fn start_from(
+        self: &Arc<Self>,
+        package: &str,
+        activity: Option<&str>,
+        origin: &StartOrigin<'_>,
+    ) -> Result<(u32, bool), Failure> {
+        log_start_request(package, activity, origin, false);
+        if let Some(a) = activity
+            && !is_valid_activity_name(a)
+        {
+            return Err(Failure::new(
+                ErrorCode::InvalidPackageName,
+                format!("`{a}` is not a valid activity name"),
+            ));
+        }
+        self.start_with(package, activity, false)
     }
 
     /// Starts `package`'s process without a task window, for background
     /// work the system server has for it (a broadcast to a manifest
     /// receiver, a service, a job). Nothing happens when it already runs.
-    /// Only framework apps have such work.
-    pub fn start_background(self: &Arc<Self>, package: &str) -> Result<(u32, bool), Failure> {
+    /// Only framework apps have such work. `reason` is the system server's
+    /// (`broadcast`, `service`, `job`), for the log.
+    pub fn start_background(
+        self: &Arc<Self>,
+        package: &str,
+        reason: &str,
+    ) -> Result<(u32, bool), Failure> {
+        log_start_request(
+            package,
+            None,
+            &StartOrigin::new(&format!("system_server:{reason}")),
+            true,
+        );
         self.start_with(package, None, true)
     }
 
@@ -1776,6 +1865,20 @@ impl Supervisor {
                     .is_some_and(|s| s.may_use(&name, crate::permissions::RECORD_AUDIO))
             }))
         };
+        // While the app captures, the manager shows that it uses the
+        // microphone (ADR 0176).
+        let microphone_use: Option<crate::apps::UseSink> = capture.as_ref().map(|_| {
+            let me = Arc::downgrade(self);
+            let name = pkg.name.clone();
+            Arc::new(move |active: bool| {
+                if let Some(s) = me.upgrade() {
+                    s.events.publish(EventKind::MicrophoneInUse {
+                        package: name.clone(),
+                        active,
+                    });
+                }
+            }) as crate::apps::UseSink
+        });
         // Cameras too, after the CAMERA check (ADR 0151).
         let camera: Option<crate::apps::CaptureCheck> = if matches!(pkg.launch, Launchable::System)
         {
@@ -1807,6 +1910,7 @@ impl Supervisor {
             label: presentation.label.as_deref(),
             icon: presentation.icon.as_deref(),
             capture,
+            microphone_use,
             camera,
             camera_images,
             package_job: self.package_jobs(),
@@ -1889,8 +1993,18 @@ impl Supervisor {
             if hosts.get(&r.package).is_some_and(|x| Arc::ptr_eq(x, h)) {
                 hosts.remove(&r.package);
             }
-            hosts.contains_key(&r.package)
+            hosts.get(&r.package).map(|n| n.started())
         };
+        // The dialogs this process asked for (a permission question, a
+        // file picker, the image in place of a camera) end with it; a
+        // newer process of the package keeps its own.
+        let withdrawn = self
+            .dialogs
+            .withdraw(&r.package, replaced.unwrap_or_else(Instant::now));
+        if withdrawn > 0 {
+            info!("dialogs_withdrawn", package = r.package, count = withdrawn);
+        }
+        let replaced = replaced.is_some();
         {
             let mut b = self.background.lock().unwrap_or_else(|e| e.into_inner());
             if b.get(&r.package) == Some(&r.pid) {

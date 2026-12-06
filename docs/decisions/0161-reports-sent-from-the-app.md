@@ -80,3 +80,16 @@ terms. A report that cannot be sent is queued and retried at the next
 start, at most 3 attempts. Nothing else is sent automatically; problem
 reports keep the flow above. See
 [ADR 0174](0174-installer-of-record-set-by-the-user.md).
+
+## Amendment, 2026-12-06
+
+By the maintainer's decision, sending through the worker is the only way
+to report from the manager. The Diagnostics page has one reporting flow,
+"Report a problem" (with "Suggest a feature" beside it); the crash
+dialog's "Send report" opens the same flow. The browser path ("Save report
+and open GitHub", "Open GitHub", the prefilled new-issue link) is removed.
+"Save report to file" stays as a secondary choice inside the flow: always
+offered on the review screen, and again when sending fails. It saves the
+redacted `.zip` under `diagnostics\reports` and shows it in File Explorer;
+the full `.zip` (missing function counts, all logs) remains available
+that way.

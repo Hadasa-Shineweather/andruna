@@ -282,6 +282,7 @@ enum Cmd {
         reply: Sender<io::Result<SurfaceId>>,
     },
     MoveSurface(WindowId, SurfaceId, i32, i32),
+    SetSurfaceDim(WindowId, SurfaceId, f32),
     RemoveSurface(WindowId, SurfaceId),
     OfferSurface {
         window: WindowId,
@@ -479,6 +480,14 @@ impl Compositor {
 
     pub fn move_surface(&self, w: WindowId, s: SurfaceId, x: i32, y: i32) -> io::Result<()> {
         self.send(Cmd::MoveSurface(w, s, x, y))
+    }
+
+    /// Dims what is below a surface (a window with `FLAG_DIM_BEHIND`, its
+    /// `dimAmount`; 0: no dim): black at that opacity over the whole app
+    /// area, just below the surface. Only the topmost surface that dims
+    /// shows its dim, as the window manager keeps one dim layer per task.
+    pub fn set_surface_dim(&self, w: WindowId, s: SurfaceId, amount: f32) -> io::Result<()> {
+        self.send(Cmd::SetSurfaceDim(w, s, amount))
     }
 
     pub fn remove_surface(&self, w: WindowId, s: SurfaceId) -> io::Result<()> {
@@ -842,7 +851,10 @@ struct Win {
     adopted: bool,
     /// The starting window this hidden window replaces, until it shows.
     starting: Option<Hwnd>,
-    occluders_sent: Vec<[i32; 4]>,
+    occluders_sent: Option<(Vec<[i32; 4]>, [i32; 4], f32)>,
+    /// The dim layer below the topmost surface that dims, made when one
+    /// first does.
+    dim: Option<crate::sys::gfx::DimVisual>,
     /// The window's display event connections (ADR 0087).
     display_events: Vec<Arc<DisplayEventConnection>>,
     caption: Option<Caption>,
@@ -1067,6 +1079,35 @@ fn command(c: Cmd) {
                 send_occluders(win, false);
             });
         }
+        Cmd::SetSurfaceDim(w, sid, amount) => {
+            with_window(w, |s, win| {
+                let amount = if amount.is_finite() {
+                    amount.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let Some(v) = win
+                    .surfaces
+                    .iter_mut()
+                    .find(|v| v.id == sid && v.child.is_none())
+                else {
+                    return;
+                };
+                if v.dim == amount {
+                    return;
+                }
+                v.dim = amount;
+                if amount > 0.0 && win.dim.is_none() {
+                    match s.gfx.create_dim() {
+                        Ok(d) => win.dim = Some(d),
+                        Err(e) => eprintln!("andruna-compositor: no dim layer: {e}"),
+                    }
+                }
+                if restack(win).is_ok() {
+                    let _ = s.gfx.commit();
+                }
+            });
+        }
         Cmd::RemoveSurface(w, sid) => {
             with_window(w, |s, win| remove_surface(s, win, sid));
         }
@@ -1202,7 +1243,7 @@ fn command(c: Cmd) {
             with_window(w, |_, win| {
                 if !win.adopted {
                     win.adopted = true;
-                    win.occluders_sent.clear();
+                    win.occluders_sent = None;
                     send_occluders(win, true);
                 }
             });
@@ -1427,6 +1468,8 @@ struct Surf {
     size: (u32, u32),
     /// Set for a child surface (ADR 0120).
     child: Option<ChildPlace>,
+    /// The dim behind it (0: none), see [`Compositor::set_surface_dim`].
+    dim: f32,
 }
 
 /// Where a child surface is, relative to its parent (ADR 0120).
@@ -1482,6 +1525,7 @@ fn new_surface(
         visual: v,
         size,
         child,
+        dim: 0.0,
     });
     restack(w)?;
     s.gfx.commit()?;
@@ -1523,26 +1567,43 @@ fn occluders(w: &Win) -> Vec<[i32; 4]> {
         .collect()
 }
 
-/// Sends the window's app its occluders when they changed (`force`:
-/// always), if it has WebView windows.
+/// Sends the window's app, if it has WebView windows, its occluders and
+/// its area (where its WebView windows go and which they must not leave,
+/// so they never cover the title bar or the bottom bar; ADR 0163) when
+/// they changed (`force`: always).
 fn send_occluders(w: &mut Win, force: bool) {
     if !w.adopted {
         return;
     }
-    let now = occluders(w);
-    if !force && now == w.occluders_sent {
+    let rects = occluders(w);
+    // The app's area in the client area and its scale: the app's WebView
+    // windows are placed in client pixels and cut to the area. Empty
+    // before the first layout (the app keeps its WebView windows hidden).
+    let area = w.layout.map_or([0, 0, 0, 0], |l| {
+        [
+            l.content.left,
+            l.content.top,
+            l.content.right,
+            l.content.bottom,
+        ]
+    });
+    let scale = w.layout.map_or(1.0, |l| l.scale);
+    let now = (rects, area, scale);
+    if !force && w.occluders_sent.as_ref() == Some(&now) {
         return;
     }
-    let mut rects = [[0i32; 4]; crate::wire::MAX_OCCLUDERS];
-    rects[..now.len()].copy_from_slice(&now);
+    let mut wire = [[0i32; 4]; crate::wire::MAX_OCCLUDERS];
+    wire[..now.0.len()].copy_from_slice(&now.0);
     if let Some(p) = w.publisher.as_ref()
         && p.send_surface(SurfaceMessage::Occluders {
-            count: now.len() as u8,
-            rects,
+            count: now.0.len() as u8,
+            rects: wire,
+            area,
+            scale,
         })
         .is_ok()
     {
-        w.occluders_sent = now;
+        w.occluders_sent = Some(now);
     }
 }
 
@@ -1552,8 +1613,17 @@ fn send_occluders(w: &mut Win, force: bool) {
 fn restack(w: &Win) -> io::Result<()> {
     let mut tops: Vec<&Surf> = w.surfaces.iter().filter(|v| v.child.is_none()).collect();
     tops.sort_by_key(|v| v.z);
-    let mut layers = Vec::with_capacity(w.surfaces.len() * 2);
+    let mut layers = Vec::with_capacity(w.surfaces.len() * 2 + 1);
+    // One dim layer, below the topmost surface that dims (the window
+    // manager's dimmer), set to its amount.
+    let dim_below = dim_target(&tops);
     for t in tops {
+        if let (Some(id), Some(d)) = (dim_below.map(|(id, _)| id), &w.dim)
+            && id == t.id
+        {
+            let _ = d.set_amount(dim_below.map_or(0.0, |(_, a)| a));
+            layers.push(Layer::Dim(d));
+        }
         let mut kids: Vec<(&Surf, i32)> = w
             .surfaces
             .iter()
@@ -1576,6 +1646,15 @@ fn restack(w: &Win) -> io::Result<()> {
         }
     }
     w.tree.set_surfaces(&layers)
+}
+
+/// The surface the task's dim goes below, with its amount: the topmost
+/// one (of `tops`, sorted bottom first) that dims.
+fn dim_target(tops: &[&Surf]) -> Option<(SurfaceId, f32)> {
+    tops.iter()
+        .rev()
+        .find(|v| v.dim > 0.0)
+        .map(|v| (v.id, v.dim))
 }
 
 /// Removes a surface and its child surfaces; their producers get
@@ -2096,7 +2175,8 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
                 display_events: Vec::new(),
                 adopted: false,
                 starting,
-                occluders_sent: Vec::new(),
+                occluders_sent: None,
+                dim: None,
                 caption: None,
                 _icons: icons,
             },
@@ -2362,6 +2442,9 @@ fn relayout(h: Hwnd) {
         let _ = s.gfx.commit();
         let first = w.layout.is_none();
         w.layout = Some(layout);
+        // The app area moved or was scaled: the app's WebView windows
+        // follow (ADR 0116).
+        send_occluders(w, false);
         let changes = match changes {
             _ if first => Some(0),
             Some(c) if c != 0 => Some(c),
@@ -2560,7 +2643,7 @@ fn drain_channel(s: &mut State, w: &mut Win) {
                 }
                 if ok {
                     w.adopted = true;
-                    w.occluders_sent.clear();
+                    w.occluders_sent = None;
                     send_occluders(w, true);
                 }
             }

@@ -48,7 +48,7 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
-use crate::host::{Parent, Shared};
+use crate::host::{ContentArea, Parent, Shared};
 use crate::proto::{self, Bounds, Command, Settings};
 use crate::url;
 
@@ -398,7 +398,7 @@ fn command(c: Command, data: Vec<u8>) {
             let views: Vec<(HWND, Option<ICoreWebView2Controller>, Bounds)> = with_ui(|ui| {
                 ui.views
                     .values()
-                    .map(|v| (v.hwnd, v.controller.clone(), v.bounds))
+                    .map(|v| (v.hwnd, v.controller.clone(), v.bounds.clone()))
                     .collect()
             })
             .unwrap_or_default();
@@ -578,7 +578,7 @@ fn create(id: u32, bounds: Bounds, settings: Settings, language: Option<String>,
                 ui.waiting.push((
                     Command::Create {
                         id,
-                        bounds,
+                        bounds: bounds.clone(),
                         settings: settings.clone(),
                         language: language.clone(),
                     },
@@ -753,7 +753,7 @@ fn adopted(id: u32, child: bool) {
 /// creates the controller in it.
 fn placed(id: u32) {
     let Some((hwnd, bounds)) =
-        with_ui(|ui| ui.views.get(&id).map(|v| (v.hwnd, v.bounds))).flatten()
+        with_ui(|ui| ui.views.get(&id).map(|v| (v.hwnd, v.bounds.clone()))).flatten()
     else {
         return;
     };
@@ -787,26 +787,71 @@ fn placed(id: u32) {
 
 /// The part of a view's window to show, in its own coordinates: its
 /// visible part (`clip`) without the task's surfaces drawn above its
-/// window (occluders in client pixels, ADR 0116). `None`: all of it.
+/// window (occluders in client pixels, ADR 0116) and without the parts
+/// views of its own window draw over (`holes`). `None`: all of it.
 pub(crate) fn window_region(
     b: &Bounds,
     occluders: &[[i32; 4]],
 ) -> Option<([i32; 4], Vec<[i32; 4]>)> {
     let base = b.clip.unwrap_or([0, 0, b.width, b.height]);
-    let holes: Vec<[i32; 4]> = if b.main {
+    let overlaps =
+        |o: &[i32; 4]| o[0] < base[2] && o[2] > base[0] && o[1] < base[3] && o[3] > base[1];
+    let mut holes: Vec<[i32; 4]> = if b.main {
         occluders
             .iter()
             .map(|o| [o[0] - b.x, o[1] - b.y, o[2] - b.x, o[3] - b.y])
-            .filter(|o| o[0] < base[2] && o[2] > base[0] && o[1] < base[3] && o[3] > base[1])
+            .filter(overlaps)
             .collect()
     } else {
         Vec::new()
     };
+    holes.extend(b.holes.iter().copied().filter(overlaps));
     (b.clip.is_some() || !holes.is_empty()).then_some((base, holes))
 }
 
-/// Moves and shows or hides a host window and its controller.
+/// A view's frame (app pixels) in the task window's client pixels: moved
+/// by the app area's origin and scaled by its scale, with its visible part
+/// and holes scaled, and its visible part cut to the area (ADR 0163), so
+/// the view's window never covers the title bar, its caption buttons and
+/// drag area, or the bottom bar. Without an area: `b` as it is for a
+/// top-level window (`in_task_window` false), hidden for a view in a task
+/// window until the compositor sends the area.
+pub(crate) fn to_client(b: &Bounds, area: Option<ContentArea>, in_task_window: bool) -> Bounds {
+    let Some(a) = area else {
+        return Bounds {
+            visible: b.visible && !in_task_window,
+            ..b.clone()
+        };
+    };
+    let s = |v: i32| (v as f32 * a.scale).round() as i32;
+    let r = |q: [i32; 4]| [s(q[0]), s(q[1]), s(q[2]), s(q[3])];
+    let (x, y) = (a.rect[0] + s(b.x), a.rect[1] + s(b.y));
+    let (width, height) = (s(b.width.max(0)), s(b.height.max(0)));
+    let shown = b.clip.map_or([0, 0, width, height], r);
+    let clip = [
+        shown[0].max(a.rect[0] - x),
+        shown[1].max(a.rect[1] - y),
+        shown[2].min(a.rect[2] - x),
+        shown[3].min(a.rect[3] - y),
+    ];
+    let empty = clip[0] >= clip[2] || clip[1] >= clip[3];
+    Bounds {
+        x,
+        y,
+        width,
+        height,
+        visible: b.visible && !empty,
+        clip: (clip != [0, 0, width, height] && !empty).then_some(clip),
+        main: b.main,
+        holes: b.holes.iter().copied().map(r).collect(),
+    }
+}
+
+/// Moves and shows or hides a host window and its controller; `b` is the
+/// view's frame in app pixels.
 fn place(hwnd: HWND, controller: Option<&ICoreWebView2Controller>, b: &Bounds) {
+    let in_task_window = crate::host::config().is_some_and(|c| !matches!(c.parent, Parent::None));
+    let b = &to_client(b, crate::host::content(), in_task_window);
     let (w, h) = (b.width.max(0), b.height.max(0));
     let show = b.visible && w > 0 && h > 0;
     // SAFETY: Win32 calls on this thread's own window; the region is
@@ -867,12 +912,29 @@ fn apply_settings(c: &ICoreWebView2Controller, wv: &ICoreWebView2, s: &Settings)
                 let _ = st3.SetAreBrowserAcceleratorKeysEnabled(false);
             }
         }
+        if let Ok(c2) = c.cast::<ICoreWebView2Controller2>() {
+            let _ = c2.SetDefaultBackgroundColor(background_color(s.background));
+        }
         if let Ok(c3) = c.cast::<ICoreWebView2Controller3>() {
             let _ = c3.SetShouldDetectMonitorScaleChanges(false);
             if s.scale > 0.0 {
                 let _ = c3.SetRasterizationScale(s.scale);
             }
         }
+    }
+}
+
+/// The WebView2 base color for `setBackgroundColor`'s ARGB color: WebView2
+/// takes only fully transparent or opaque colors, so any alpha above 0 is
+/// shown opaque; none set is white.
+pub(crate) fn background_color(argb: Option<u32>) -> COREWEBVIEW2_COLOR {
+    let c = argb.unwrap_or(0xFFFF_FFFF);
+    let a = (c >> 24) as u8;
+    COREWEBVIEW2_COLOR {
+        A: if a == 0 { 0 } else { 255 },
+        R: (c >> 16) as u8,
+        G: (c >> 8) as u8,
+        B: c as u8,
     }
 }
 
@@ -894,7 +956,7 @@ fn controller_ready(id: u32, c: ICoreWebView2Controller) {
             v.webview = Some(wv.clone());
             (
                 v.hwnd,
-                v.bounds,
+                v.bounds.clone(),
                 v.settings.clone(),
                 std::mem::take(&mut v.queued),
             )
@@ -981,7 +1043,7 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
             Command::Bounds { bounds, .. } => {
                 with_ui(|ui| {
                     if let Some(v) = ui.views.get_mut(&id) {
-                        v.bounds = bounds;
+                        v.bounds = bounds.clone();
                     }
                 });
                 place(hwnd, Some(&controller), &bounds);
@@ -2176,6 +2238,85 @@ mod tests {
     }
 
     #[test]
+    fn frames_go_below_the_title_bar_in_client_pixels() {
+        let b = Bounds {
+            x: 84,
+            y: 467,
+            width: 450,
+            height: 300,
+            visible: true,
+            clip: Some([0, 10, 450, 300]),
+            main: false,
+            holes: vec![[402, 0, 450, 48]],
+        };
+        let area = |rect, scale| Some(ContentArea { rect, scale });
+        let c = to_client(&b, area([0, 48, 618, 1300], 1.0), true);
+        assert_eq!((c.x, c.y, c.width, c.height), (84, 515, 450, 300));
+        assert_eq!(c.clip, b.clip);
+        assert_eq!(c.holes, b.holes);
+        // A letterboxed window: offset and scaled.
+        let c = to_client(&b, area([100, 48, 400, 648], 0.5), true);
+        assert_eq!((c.x, c.y, c.width, c.height), (142, 282, 225, 150));
+        assert_eq!(c.clip, Some([0, 5, 225, 150]));
+        assert_eq!(c.holes, vec![[201, 0, 225, 24]]);
+    }
+
+    #[test]
+    fn views_are_cut_to_the_app_area_and_wait_for_it() {
+        // A WebView that fills the app's window from its top (y 0), in a
+        // task window whose app area starts below a 48 px title bar and
+        // ends above a 72 px bottom bar.
+        let area = Some(ContentArea {
+            rect: [0, 48, 618, 1300],
+            scale: 1.0,
+        });
+        let b = Bounds {
+            x: 0,
+            y: 0,
+            width: 618,
+            height: 1252,
+            visible: true,
+            clip: None,
+            main: true,
+            holes: Vec::new(),
+        };
+        let c = to_client(&b, area, true);
+        assert_eq!((c.x, c.y, c.width, c.height), (0, 48, 618, 1252));
+        assert!(c.visible);
+        assert_eq!(c.clip, None);
+        // A frame larger than the app's window is cut at its edges, so
+        // the title bar and the bottom bar stay uncovered.
+        let tall = Bounds {
+            y: -10,
+            height: 1400,
+            ..b.clone()
+        };
+        let c = to_client(&tall, area, true);
+        assert_eq!(c.y, 38);
+        assert_eq!(c.clip, Some([0, 10, 618, 1262]));
+        // Wholly outside: hidden.
+        let below = Bounds {
+            y: 2000,
+            ..b.clone()
+        };
+        assert!(!to_client(&below, area, true).visible);
+        // Before the compositor said where the app's area is, a view in a
+        // task window stays hidden; a top-level view is placed as given.
+        assert!(!to_client(&b, None, true).visible);
+        assert_eq!(to_client(&b, None, false), b);
+    }
+
+    #[test]
+    fn background_colors_are_opaque_or_transparent() {
+        let c = background_color(None);
+        assert_eq!((c.A, c.R, c.G, c.B), (255, 255, 255, 255));
+        let c = background_color(Some(0x0000_0000));
+        assert_eq!(c.A, 0);
+        let c = background_color(Some(0x80FF_8800));
+        assert_eq!((c.A, c.R, c.G, c.B), (255, 0xFF, 0x88, 0x00));
+    }
+
+    #[test]
     fn occluders_cut_main_window_views() {
         let b = Bounds {
             x: 100,
@@ -2185,6 +2326,7 @@ mod tests {
             visible: true,
             clip: None,
             main: true,
+            holes: Vec::new(),
         };
         assert_eq!(window_region(&b, &[]), None);
         // A dialog over the middle; another away from the view.
@@ -2193,8 +2335,20 @@ mod tests {
         assert_eq!(base, [0, 0, 300, 200]);
         assert_eq!(holes, vec![[50, 50, 150, 150]]);
         // A view in a dialog is not cut by the task's surfaces.
-        let d = Bounds { main: false, ..b };
+        let d = Bounds {
+            main: false,
+            ..b.clone()
+        };
         assert_eq!(window_region(&d, &occ), None);
+        // Views of its own window drawn over it (a close button in a
+        // dialog's corner) are cut out, in a dialog too.
+        let x = Bounds {
+            holes: vec![[260, 10, 290, 40], [400, 0, 410, 10]],
+            ..d
+        };
+        let (base, holes) = window_region(&x, &occ).unwrap();
+        assert_eq!(base, [0, 0, 300, 200]);
+        assert_eq!(holes, vec![[260, 10, 290, 40]]);
     }
 
     #[test]

@@ -33,7 +33,7 @@ line to the running instance and exits.
 | (none), `--page library` | The library |
 | `--page settings`, `--page notices`, `--page diagnostics` | That page |
 | `--app <package>` | The page of one installed app |
-| `--diagnostics <package>` | Diagnostics with that app selected (the crash dialog's "Report a problem") |
+| `--diagnostics <package>` | Diagnostics with that app selected (the crash dialog's "Send report") |
 | `--install <file>`, or a package file alone | The install dialog (the `.apk` file association) |
 | `--background` | No window: only the notification bridge and the system dialogs |
 | `--unregister` | Removes the Windows notification registration and exits (the uninstaller) |
@@ -89,34 +89,31 @@ andruna-launch starts it with `--background` after it started an app.
 - **Diagnostics** (M-3): service state; the app crashes sysd remembers
   (explained in plain language); the missing functions each app called,
   most-called first (03-components.md, "missing function counters"); the
-  last 200 lines of `sysd.log` and `host.log`; "Open logs folder"; "Save
-  problem report", a .zip with a summary (versions, crashes, counters) and
-  the logs, no app data. "Report a problem" and "Suggest a feature" show
-  what will be shared, then save the report under
-  `diagnostics
-eports` (problems only), show it in Explorer and open the
-  browser at the repository's new-issue page with the title, body and
-  label (`bug` or `enhancement`) filled in; no sign-in, no upload
-  (`Core/Diagnostics/IssueReport.cs`). The user name, machine name,
-  profile paths, e-mail addresses, account SIDs, IPv4 and IPv6 addresses
-  (not loopback), MAC addresses and `ssid=` values are replaced in the
-  summary, the logs in the .zip and the issue text. "Send report"
-  ([ADR 0161](../docs/decisions/0161-reports-sent-from-the-app.md)), shown
-  only when a report worker is configured (`ReportEndpoint` in
-  `Core/Diagnostics/ReportSender.cs`; Debug builds read
-  `ANDRUNA_REPORT_ENDPOINT` and `ANDRUNA_REPORT_KEY`): a description
-  (optional for a crash, else at least 10 characters), a review of every
-  field that is sent after redaction with "Include the log" and the
-  public-issue warning, then one HTTPS POST to the worker
+  last 200 lines of `sysd.log` and `host.log`; "Open logs folder".
+  Reporting has one flow, through the report worker
+  ([ADR 0161](../docs/decisions/0161-reports-sent-from-the-app.md);
+  `ReportEndpoint` in `Core/Diagnostics/ReportSender.cs`; Debug builds read
+  `ANDRUNA_REPORT_ENDPOINT` and `ANDRUNA_REPORT_KEY`): "Report a problem",
+  "Suggest a feature" and the crash dialog's "Send report" open a
+  description (optional for a crash, else at least 10 characters), then a
+  review of every field that is sent after redaction with "Include the
+  log" and the public-issue warning, then one HTTPS POST to the worker
   (`services/report-worker`), 30 s timeout. The result shows the issue
   number and link; a failure (network, timeout, 429, a refused key or
   report, 5xx, or a non-JSON answer such as a filter's block page) is
-  explained and offers "Report through GitHub". The crash dialog has the
-  same "Send report" button. `ANDRUNA_MANAGER_DEBUG_SEND_REVIEW`
-  (a description) and `ANDRUNA_MANAGER_DEBUG_SEND_CRASH`
-  (`<hex exit code>|<reason>`) open the review screen directly, for
-  screenshots (Debug only). `ANDRUNA_MANAGER_DEBUG_REPORT` (`bug` or
-  `feature`) opens "Report a problem" or "Suggest a feature", and
+  explained. "Save report to file", in the review and after a failed send,
+  saves a .zip with a summary (versions, crashes, counters) and the logs,
+  no app data, under `diagnostics\reports` and shows it in Explorer
+  (Debug builds with `ANDRUNA_MANAGER_NO_SHELL=1` do not open Explorer).
+  The user name, machine name, profile paths, e-mail addresses, account
+  SIDs, IPv4 and IPv6 addresses (not loopback), MAC addresses and `ssid=`
+  values are replaced in what is sent and in the .zip. An exception
+  anywhere in the flow is shown on the page with "Save report to file"; it
+  never reaches the dispatcher. Dialogs wait for the page to be in its
+  window (a page opened with a new window has no XamlRoot yet).
+  `ANDRUNA_MANAGER_DEBUG_SEND_REVIEW` (a description) and
+  `ANDRUNA_MANAGER_DEBUG_SEND_CRASH` (`<hex exit code>|<reason>`) open the
+  review screen directly, for screenshots (Debug only).
   `ANDRUNA_MANAGER_DEBUG_WIDTH` sets the window's width (at least 640), for
   the same purpose.
 - **Settings** (M-5, M-6): language (Windows, Hebrew, English), theme
@@ -138,8 +135,8 @@ eports` (problems only), show it in Explorer and open the
   A cancelled notification is removed.
 - **Crash dialog** (P-23): when an app process ends abnormally, a small
   window says which app stopped and why (the runtime's reason, or the exit
-  code explained), with "Open again", "Report a problem" (Diagnostics for
-  that app, opening the report for that crash) and "Close". It comes from sysd's dialog queue (below); only a
+  code explained), with "Open again", "Send report" (Diagnostics for
+  that app, opening the report flow for that crash) and "Close". It comes from sysd's dialog queue (below); only a
   sysd without the queue makes the manager show it for the AppCrashed event.
 - **System dialogs** (P-22, P-23,
   [ADR 0070](../docs/decisions/0070-system-dialogs-hosted-by-the-manager.md)):

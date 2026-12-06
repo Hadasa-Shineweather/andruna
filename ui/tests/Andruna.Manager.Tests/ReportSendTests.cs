@@ -212,7 +212,7 @@ public class ReportSendTests
     [Fact]
     public void LaunchRequest_CarriesTheCrashForSending()
     {
-        var r = new LaunchRequest("diagnostics", "com.example.notes") { CrashExitCode = 0xC0000005, CrashReason = string.Empty, SendReport = true };
-        Assert.True(r is { SendReport: true, CrashExitCode: 0xC0000005 });
+        var r = new LaunchRequest("diagnostics", "com.example.notes") { CrashSummary = "Notes stopped", CrashExitCode = 0xC0000005, CrashReason = string.Empty };
+        Assert.True(r is { CrashSummary: "Notes stopped", CrashExitCode: 0xC0000005 });
     }
 }
