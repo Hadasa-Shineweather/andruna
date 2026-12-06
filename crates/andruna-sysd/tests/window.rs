@@ -318,9 +318,16 @@ fn a_started_app_draws_into_its_task_window() {
 
     // A resize reaches the producer through sysd (configuration change,
     // main surface resized): the top half turns green at the new size.
-    let c = wm.compositor().unwrap();
     let t_resize = Instant::now();
-    c.set_client_size(w, Size::new(420, 560)).unwrap();
+    if wm.window_owner() == andruna_sysd::wm::WindowOwner::App {
+        // The app's own window (ADR 0172): sysd's compositor has no such
+        // window; the Windows window is resized as a user's resize would.
+        let _physical = win::PhysicalPixels::enter();
+        win::set_client_size(win::Hwnd(hwnd), Size::new(420, 560));
+    } else {
+        let c = wm.compositor().unwrap();
+        c.set_client_size(w, Size::new(420, 560)).unwrap();
+    }
     let (img, ok) = wait_for_picture(&env, w, (0, 255, 0));
     let [t, b, q] = probes(&img);
     assert!(

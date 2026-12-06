@@ -530,6 +530,12 @@ fn an_app_process_owns_and_draws_its_task_window() {
     // composed in a cloaked capture host, in a section of the app's
     // process that sysd takes out of it.
     let client = capture::client(h).unwrap();
+    // sysd's window watcher takes the capture host (cloaked, of the app's
+    // process) for the app's own, as it takes the task window.
+    let watcher =
+        andruna_sysd::hardening::watcher::Watcher::start(Some(Duration::from_millis(50))).unwrap();
+    watcher.watch(&pkg.name, process.pid, None);
+    watcher.sanction(&pkg.name, h.0);
     post_syscommand(h, 0xF020); // SC_MINIMIZE
     let end = Instant::now() + Duration::from_secs(5);
     while !win::is_minimized(h) && Instant::now() < end {
@@ -554,6 +560,27 @@ fn an_app_process_owns_and_draws_its_task_window() {
         "the minimized picture is black"
     );
     assert!(win::is_minimized(h), "the capture restored the window");
+    // Where DWM's caption buttons are on the window itself, the picture
+    // has the caption's color, not black.
+    let px = |x: u32, y: u32| {
+        let i = ((y * img.width + x) * 4) as usize;
+        u32::from_le_bytes([img.bgra[i], img.bgra[i + 1], img.bgra[i + 2], 0])
+    };
+    assert_eq!(
+        px(img.width - 4, 4),
+        CAPTION,
+        "the caption buttons' area of the minimized picture"
+    );
+    // The capture host stays after the capture: sweeps after it log no
+    // window of the app.
+    let sweeps = watcher.sweeps();
+    let end = Instant::now() + Duration::from_secs(5);
+    while watcher.sweeps() < sweeps + 3 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(watcher.sweeps() >= sweeps + 3, "the watcher sweeps");
+    assert_eq!(watcher.seen(), vec![], "windows the watcher acted on");
+    drop(watcher);
 
     // sysd closes the window; the process ends when the channel closes.
     ch.send(ToApp::Close);

@@ -28,8 +28,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use andruna_compositor::compositor::WindowId;
+use andruna_compositor::config::WindowLayout;
 use andruna_compositor::geom::Size;
 use andruna_compositor::sys::gfx::Image;
+use andruna_compositor::sys::win;
 use andruna_sysd::apps::store::{DatabaseStore, RecordStore};
 use andruna_sysd::binder::{Binder, ServiceManagerConfig};
 use andruna_sysd::input::{InputConfig, InputServices, InputSetup};
@@ -62,6 +65,52 @@ const CPU_COLOR: (u8, u8, u8) = (0x3F, 0x51, 0xB5);
 const LAYER_BLEND: (u8, u8, u8) = (0x80, 0xC4, 0xBD);
 const TEXTURE_COLOR: (u8, u8, u8) = (0xFF, 0x98, 0x00);
 const TEXTURE_GL_COLOR: (u8, u8, u8) = (0x4C, 0xAF, 0x50);
+
+/// Whether the task windows are the apps' own (`window_owner = "app"`,
+/// `ANDRUNA_WINDOW_OWNER=app`, ADR 0172): sysd's compositor has no such
+/// window, so the test resizes the Windows window itself and reads the
+/// layout the app reported.
+fn app_owned(supervisor: &Supervisor) -> bool {
+    supervisor.windows().window_owner() == andruna_sysd::wm::WindowOwner::App
+}
+
+/// The window's current layout.
+fn layout_of(supervisor: &Supervisor, window: WindowId) -> WindowLayout {
+    if app_owned(supervisor) {
+        return supervisor
+            .windows()
+            .surface_of(window)
+            .expect("the window has a layout")
+            .1;
+    }
+    supervisor
+        .windows()
+        .compositor()
+        .expect("compositor")
+        .layout(window)
+        .expect("layout")
+        .expect("the window has a layout")
+}
+
+/// Gives the window a client size, as a user's resize would.
+fn set_client_size(supervisor: &Supervisor, window: WindowId, size: Size) -> std::io::Result<()> {
+    if app_owned(supervisor) {
+        let h = supervisor.windows().native_window(window).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotConnected,
+                "the app has not reported its window",
+            )
+        })?;
+        let _physical = win::PhysicalPixels::enter();
+        win::set_client_size(win::Hwnd(h), size);
+        return Ok(());
+    }
+    supervisor
+        .windows()
+        .compositor()
+        .expect("compositor")
+        .set_client_size(window, size)
+}
 
 fn framework_missing(what: &str) -> bool {
     if std::env::var_os("ANDRUNA_REQUIRE_FRAMEWORK").is_some() {
@@ -196,22 +245,11 @@ fn resize_and_check(
     let img = supervisor.windows().screenshot(window).expect("screenshot");
     // The screenshot is the client area: the title bar, the app's window
     // (ADR 0163), then the bottom bar (ADR 0145).
-    let bar_below = img.height
-        - supervisor
-            .windows()
-            .compositor()
-            .expect("compositor")
-            .layout(window)
-            .expect("layout")
-            .expect("the window has a layout")
-            .content
-            .bottom as u32;
+    let before = layout_of(supervisor, window);
+    let bar_below = img.height - before.content.bottom as u32;
     let (ask_w, ask_h) = (img.height * 3 / 4, img.width * 3 / 4);
     let t_resize = Instant::now();
-    let compositor = supervisor.windows().compositor().expect("compositor");
-    compositor
-        .set_client_size(window, Size::new(ask_w as i32, ask_h as i32))
-        .expect("resize");
+    set_client_size(supervisor, window, Size::new(ask_w as i32, ask_h as i32)).expect("resize");
     let configured = server
         .wait_configured(package, seen, Duration::from_secs(60))
         .expect("the resize reached the activity as a configuration change");
@@ -225,10 +263,16 @@ fn resize_and_check(
     // below the window's minimum (220 dp and the caption: 252 px high at
     // 100 % on a CI runner's display). The app's window is the client
     // area below the title bar (ADR 0163).
-    let layout = compositor
-        .layout(window)
-        .expect("layout")
-        .expect("the window has a layout");
+    // An app that owns its window reports its new layout on its own: the
+    // configuration can reach the activity before sysd has the report.
+    let end = Instant::now() + Duration::from_secs(10);
+    let layout = loop {
+        let l = layout_of(supervisor, window);
+        if l != before || Instant::now() >= end {
+            break l;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
     let bounds = layout.config.window.bounds.size();
     assert_eq!(
         bounds.height,
@@ -576,13 +620,7 @@ fn an_activity_draws_into_its_task_window() {
     // insets: the top bar of an edge-to-edge app padded with the status
     // bars' insets only (statusBarsPadding) is whole right below the title
     // bar, none of it under it.
-    let layout = supervisor
-        .windows()
-        .compositor()
-        .expect("compositor")
-        .layout(window)
-        .expect("layout")
-        .expect("the window has a layout");
+    let layout = layout_of(&supervisor, window);
     let caption = andruna_compositor::config::dip_to_px(
         andruna_compositor::config::CAPTION_HEIGHT_DIP,
         layout.config.density_dpi * 96 / 160,
@@ -661,16 +699,22 @@ fn an_activity_draws_into_its_task_window() {
     // "Activity client record must not be null").
     let resizing = std::sync::atomic::AtomicBool::new(true);
     std::thread::scope(|s| {
-        let compositor = supervisor.windows().compositor().expect("compositor");
-        let base = compositor
-            .layout(window_cc)
-            .expect("layout")
-            .expect("the window has a layout")
+        // An app that owns its window has one (and a layout) only once its
+        // process created it: the resizes start then.
+        if app_owned(&supervisor) {
+            let end = Instant::now() + Duration::from_secs(60);
+            while supervisor.windows().surface_of(window_cc).is_none() {
+                assert!(Instant::now() < end, "window_cc's window has a layout");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let base = layout_of(&supervisor, window_cc)
             .config
             .window
             .bounds
             .size();
         let stop = &resizing;
+        let supervisor = &supervisor;
         let resizer = s.spawn(move || {
             let mut i = 0u32;
             while stop.load(std::sync::atomic::Ordering::Relaxed) || i % 2 == 1 {
@@ -679,9 +723,7 @@ fn an_activity_draws_into_its_task_window() {
                 } else {
                     (base.width, base.height)
                 };
-                compositor
-                    .set_client_size(window_cc, Size::new(w, h))
-                    .expect("resize at launch");
+                set_client_size(supervisor, window_cc, Size::new(w, h)).expect("resize at launch");
                 i += 1;
                 std::thread::sleep(Duration::from_millis(15));
             }

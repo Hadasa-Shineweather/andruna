@@ -251,6 +251,13 @@ pub fn window_facts(h: isize) -> Option<WindowFacts> {
             ..Default::default()
         };
         let _ = GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut mi);
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(
+            w,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut c_void,
+            size_of::<u32>() as u32,
+        );
         Some(WindowFacts {
             top_level: GetAncestor(w, GA_PARENT) == GetDesktopWindow(),
             visible: IsWindowVisible(w).as_bool(),
@@ -258,9 +265,15 @@ pub fn window_facts(h: isize) -> Option<WindowFacts> {
             class: String::from_utf16_lossy(&class[..n]),
             rect: rect(r),
             monitor: rect(mi.rcMonitor),
+            cloaked_by_app: cloaked & DWM_CLOAKED_APP != 0,
         })
     }
 }
+
+/// `DWM_CLOAKED_APP`: the window's own process cloaked it
+/// (`DWMWA_CLOAK`); not the shell's cloaking of another virtual desktop's
+/// windows.
+const DWM_CLOAKED_APP: u32 = 0x1;
 
 extern "system" fn collect_window(h: HWND, lparam: LPARAM) -> BOOL {
     // SAFETY: `lparam` is the vector of `top_level_windows`, alive and

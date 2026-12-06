@@ -580,6 +580,31 @@ pub struct Caption {
     pub buttons_left: i32,
 }
 
+impl Caption {
+    /// Fills where DWM's caption buttons are with the caption's color, in
+    /// a picture of the window's client area composed away from its
+    /// window (a minimized window's, ADR 0164): the caption stops where
+    /// the buttons start ([`DeviceGfx::draw_caption`]) and DWM draws them
+    /// only on the window itself, so that part would be black. The
+    /// buttons keep their distance from the right edge at any width.
+    /// Nothing changes without a caption color (the backdrop shows there).
+    pub fn fill_buttons_area(&self, img: &mut Image) {
+        let Some(bg) = self.background else {
+            return;
+        };
+        let from_right = (self.width - self.buttons_left).max(0) as u32;
+        let left = img.width.saturating_sub(from_right);
+        let rows = (self.height.max(0) as u32).min(img.height);
+        let px = [bg.0 as u8, (bg.0 >> 8) as u8, (bg.0 >> 16) as u8, 0xFF];
+        for y in 0..rows {
+            for x in left..img.width {
+                let i = ((y * img.width + x) * 4) as usize;
+                img.bgra[i..i + 4].copy_from_slice(&px);
+            }
+        }
+    }
+}
+
 /// The back arrow (Segoe Fluent Icons).
 pub const GLYPH_BACK: char = '\u{E72B}';
 /// The arrow pointing right: the back button of a right-to-left bar.
@@ -1107,5 +1132,51 @@ mod tests {
             assert!(Rgb(c).contrast(fg) >= Rgb(c).contrast(other));
             assert!(Rgb(c).contrast(fg) >= 4.5, "#{c:06X}");
         }
+    }
+
+    fn caption(background: Option<Rgb>) -> super::Caption {
+        super::Caption {
+            width: 100,
+            height: 2,
+            dpi: 96,
+            background,
+            foreground: Rgb(0),
+            title: String::new(),
+            glyphs: vec![],
+            buttons_left: 70,
+        }
+    }
+
+    #[test]
+    fn a_composed_captions_buttons_area_takes_the_caption_color() {
+        // A picture 40 px wide of a caption laid out 100 px wide with the
+        // buttons in its last 30 px: the last 30 px of the caption's rows.
+        let mut img = super::Image {
+            width: 40,
+            height: 3,
+            bgra: vec![0; 40 * 3 * 4],
+        };
+        caption(Some(Rgb(0x11_2233))).fill_buttons_area(&mut img);
+        let px = |x: u32, y: u32| {
+            let i = ((y * 40 + x) * 4) as usize;
+            [
+                img.bgra[i],
+                img.bgra[i + 1],
+                img.bgra[i + 2],
+                img.bgra[i + 3],
+            ]
+        };
+        assert_eq!(px(9, 0), [0; 4]);
+        assert_eq!(px(10, 0), [0x33, 0x22, 0x11, 0xFF]);
+        assert_eq!(px(39, 1), [0x33, 0x22, 0x11, 0xFF]);
+        assert_eq!(px(39, 2), [0; 4], "below the caption");
+        // Without a caption color nothing is drawn.
+        let mut plain = super::Image {
+            width: 40,
+            height: 3,
+            bgra: vec![0; 40 * 3 * 4],
+        };
+        caption(None).fill_buttons_area(&mut plain);
+        assert!(plain.bgra.iter().all(|&b| b == 0));
     }
 }
