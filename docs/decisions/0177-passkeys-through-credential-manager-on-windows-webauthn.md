@@ -55,10 +55,25 @@ phone or a security key.
 - **The check is online, by sysd.** There is no offline source of truth:
   the relying party publishes the statement and changes it when it signs
   its app anew, and Android's provider reads it from the network as well.
-  sysd fetches it with WinHTTP (HTTPS only, no redirects, at most 256 KiB,
-  10 s), outside the app's AppContainer, and keeps an answer for an hour
-  (a failure for a minute). The request tells the relying party's server
-  that this PC uses its app, which the app's own sign-in tells it anyway.
+- **The one network request, exactly** (an exception to ADR 0161's "no
+  connections of its own", for the maintainer to confirm):
+  - *When:* only while an app asks for a passkey (create or get) for the
+    user, and only when no answer for that relying party is kept. Never
+    in the background, at start, on a schedule or as a retry.
+  - *What:* one HTTPS `GET https://<rp id>/.well-known/assetlinks.json`
+    with WinHTTP, the user's proxy settings and the user agent `Andruna`;
+    no body, no cookies, no query, no identifiers of the user, the PC,
+    the app or the request. The relying party id is the one the app put
+    in its own request. No redirects are followed, at most 256 KiB are
+    read, each step times out after 10 s.
+  - *Kept:* the answer for an hour and a failure for a minute, in sysd's
+    memory only; nothing is written to disk.
+  - *Nothing else:* the challenge, the client data, credential ids, the
+    response of Windows and the user's choices never leave the PC through
+    Andruna (Windows' WebAuthn API talks to a phone or security key on
+    its own when the user picks one).
+  The request tells the relying party's server that this PC is about to
+  use its app's sign-in, which the app's sign-in itself tells it anyway.
 - **FIDO2's older API** (`com.google.android.gms.fido.fido2`) is part of
   Google Play services, not of Android, and Andruna ships no Play
   services: it is not offered. Apps that use only it keep failing as on
