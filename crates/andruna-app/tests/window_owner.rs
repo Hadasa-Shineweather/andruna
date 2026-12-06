@@ -25,7 +25,7 @@ use andruna_compositor::sys::win::{self, Hwnd};
 use andruna_compositor::sys::{capture, shell};
 use andruna_ipc::window::{self as w, FromApp, Session, ToApp};
 use andruna_sysd::Layout;
-use andruna_sysd::appcontainer::{self, Capability, Launch, Salt, Sandbox};
+use andruna_sysd::appcontainer::{self, Capability, ContainedProcess, Launch, Salt, Sandbox};
 
 /// The caption (title bar) color and the splash background the spec asks
 /// for, 0xRRGGBB.
@@ -45,16 +45,17 @@ struct Pkg {
 }
 
 impl Pkg {
-    fn install() -> Pkg {
-        let root =
-            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("aow-{}", std::process::id()));
+    /// `tag` keeps the packages of tests that run at once apart.
+    fn install(tag: &str) -> Pkg {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("aow-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let install = root.join("install");
         std::fs::create_dir_all(&install).unwrap();
         let exe = install.join("andruna-app.exe");
         std::fs::copy(env!("CARGO_BIN_EXE_andruna-app"), &exe).unwrap();
         appcontainer::grant_runtime(&install).unwrap();
-        let name = format!("org.andruna.test.aow.p{}", std::process::id());
+        let name = format!("org.andruna.test.aow.{tag}.p{}", std::process::id());
         let salt = Salt::generate().unwrap();
         let sandbox = appcontainer::install(&Layout::new(root.clone()), &name, &salt).unwrap();
         Pkg {
@@ -163,6 +164,8 @@ struct Channel {
     to_app: Option<PipeWriter>,
     reports: mpsc::Receiver<FromApp>,
     session: Session,
+    /// What the app says about its display event connection.
+    display_events: mpsc::Receiver<String>,
 }
 
 impl Channel {
@@ -173,8 +176,18 @@ impl Channel {
 
     /// The next report the test is waiting for (`want` picks it), checking
     /// every report against the session's order rules.
-    fn wait<T>(&mut self, what: &str, mut want: impl FnMut(&FromApp) -> Option<T>) -> T {
-        let end = Instant::now() + Duration::from_secs(20);
+    fn wait<T>(&mut self, what: &str, want: impl FnMut(&FromApp) -> Option<T>) -> T {
+        self.wait_within(what, Duration::from_secs(20), want)
+    }
+
+    /// [`Channel::wait`] for up to `timeout`.
+    fn wait_within<T>(
+        &mut self,
+        what: &str,
+        timeout: Duration,
+        mut want: impl FnMut(&FromApp) -> Option<T>,
+    ) -> T {
+        let end = Instant::now() + timeout;
         loop {
             let left = end
                 .checked_duration_since(Instant::now())
@@ -319,10 +332,9 @@ fn painted(h: Hwnd) -> Image {
     }
 }
 
-#[test]
-fn an_app_process_owns_and_draws_its_task_window() {
-    win::init_thread();
-    let pkg = Pkg::install();
+/// Starts `andruna-app --window-host` in the package's AppContainer as
+/// sysd does, with the window channel as two inherited pipes.
+fn start_app(pkg: &Pkg) -> (ContainedProcess, Channel) {
     let (to_app_r, to_app_w) = std::io::pipe().unwrap();
     let (from_app_r, from_app_w): (PipeReader, PipeWriter) = std::io::pipe().unwrap();
     let (err_r, err_w) = std::io::pipe().unwrap();
@@ -372,11 +384,20 @@ fn an_app_process_owns_and_draws_its_task_window() {
             }
         }
     });
-    let mut ch = Channel {
+    let ch = Channel {
         to_app: Some(to_app_w),
         reports,
         session: Session::new(),
+        display_events,
     };
+    (process, ch)
+}
+
+#[test]
+fn an_app_process_owns_and_draws_its_task_window() {
+    win::init_thread();
+    let pkg = Pkg::install("draw");
+    let (process, mut ch) = start_app(&pkg);
 
     ch.send(ToApp::Spec(Box::new(spec(&pkg.name))));
     let hwnd = ch.wait("Created", |m| match m {
@@ -415,7 +436,8 @@ fn an_app_process_owns_and_draws_its_task_window() {
     // Display events (vsync) come from the app's own compositor, inside
     // the AppContainer: a connection opens on the window channel and
     // every requested vsync arrives, as Choreographer needs to start.
-    let line = display_events
+    let line = ch
+        .display_events
         .recv_timeout(Duration::from_secs(90))
         .expect("the app said nothing about display events");
     assert!(
@@ -600,4 +622,278 @@ fn an_app_process_owns_and_draws_its_task_window() {
         Some(0),
         "the app process did not end cleanly"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The starting window hand-over and the foreground (ADR 0172, task T7).
+
+/// The tests that need the foreground take turns.
+static DESKTOP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A starting window as sysd's splash or the launcher's is: a window of
+/// this process, from its own compositor.
+struct Starting {
+    compositor: andruna_compositor::compositor::Compositor,
+    window: andruna_compositor::compositor::WindowId,
+    hwnd: Hwnd,
+}
+
+impl Starting {
+    fn open(activate: bool) -> Starting {
+        use andruna_compositor::compositor::{Compositor, WindowSpec};
+        let (compositor, _events) = Compositor::start().unwrap();
+        let window = compositor
+            .create_window(WindowSpec {
+                title: "Starting".into(),
+                client_size: Some(andruna_compositor::geom::Size::new(360, 640)),
+                no_activate: !activate,
+                ..Default::default()
+            })
+            .unwrap();
+        let hwnd = Hwnd(compositor.native_window(window).unwrap().unwrap());
+        Starting {
+            compositor,
+            window,
+            hwnd,
+        }
+    }
+
+    /// The protocol's form, with this process as its owner.
+    fn wire(&self) -> w::StartingWindow {
+        w::StartingWindow {
+            hwnd: self.hwnd.0 as i64 as u64,
+            pid: std::process::id(),
+        }
+    }
+}
+
+fn visible(h: Hwnd) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    // SAFETY: any handle value is accepted.
+    unsafe { IsWindowVisible(h.raw()) }.as_bool()
+}
+
+/// Whether `a` is above `b` in the z order.
+fn above(a: Hwnd, b: Hwnd) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDNEXT, GetWindow};
+    let mut h = a.raw();
+    for _ in 0..10_000 {
+        // SAFETY: a window handle; the end of the list is an error.
+        match unsafe { GetWindow(h, GW_HWNDNEXT) } {
+            Ok(next) if !next.is_invalid() => {
+                if next == b.raw() {
+                    return true;
+                }
+                h = next;
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn foreground() -> isize {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // SAFETY: no arguments.
+    unsafe { GetForegroundWindow() }.0 as isize
+}
+
+fn allow_foreground(pid: u32) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+    // SAFETY: no pointers.
+    unsafe { AllowSetForegroundWindow(pid) }.is_ok()
+}
+
+/// Waits up to five seconds for `f`.
+fn eventually(mut f: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        if f() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    f()
+}
+
+/// How long the app's window may wait hidden for its first frame before
+/// it shows anyway (`--window-host` has no guest, so it never draws).
+fn reveal_wait() -> Duration {
+    Duration::from_millis(u64::from(
+        andruna_compositor::compositor::STARTING_REVEAL_MS,
+    )) + Duration::from_secs(20)
+}
+
+/// The app's window replaces a starting window of another process (sysd's
+/// splash, the launcher's starting window): it opens hidden, so it has no
+/// taskbar button of its own and a `Focus` does not activate it; it shows
+/// at the starting window's place, above it, and reports `Shown`; the
+/// starting window then goes without cancelling the app. Later a `Focus`
+/// (a second launch of the running app) restores the minimized window.
+#[test]
+fn the_app_window_replaces_its_starting_window() {
+    win::init_thread();
+    let _g = DESKTOP.lock().unwrap_or_else(|e| e.into_inner());
+    let start = Starting::open(false);
+    assert!(visible(start.hwnd));
+    let pkg = Pkg::install("handover");
+    let (process, mut ch) = start_app(&pkg);
+    let mut s = spec(&pkg.name);
+    s.client_size = None;
+    s.no_activate = false;
+    s.starting_window = Some(start.wire());
+    ch.send(ToApp::Spec(Box::new(s)));
+    let h = Hwnd(ch.wait("Created", |m| match m {
+        FromApp::Created { hwnd } => Some(*hwnd as isize),
+        _ => None,
+    }));
+    assert!(win::is_window_of(h, process.pid));
+
+    // Hidden until it replaces the starting window: one taskbar button.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!visible(h), "the app's window shows before it replaces");
+    // A launch now (sysd sends Focus) leaves it hidden and inactive.
+    ch.send(ToApp::Focus);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!visible(h), "Focus showed the waiting window");
+    assert_ne!(foreground(), h.0, "Focus activated the waiting window");
+
+    // No frame comes (no guest): it shows when the reveal timer runs out.
+    ch.wait_within("Shown", reveal_wait(), |m| {
+        matches!(m, FromApp::Shown).then_some(())
+    });
+    assert!(
+        eventually(|| visible(h)),
+        "the app's window is not shown after Shown: minimized {}, foreground {:#x}, starting window foreground {}",
+        win::is_minimized(h),
+        foreground(),
+        foreground() == start.hwnd.0
+    );
+    assert_eq!(win::window_rect(h), win::window_rect(start.hwnd));
+    assert!(
+        above(h, start.hwnd),
+        "the app's window is below its starting window"
+    );
+
+    // The starting window goes (sysd closes it at Shown): the app is not
+    // cancelled.
+    start.compositor.close(start.window).unwrap();
+    assert!(eventually(|| !win::is_window(start.hwnd)));
+    std::thread::sleep(Duration::from_millis(500));
+    while let Ok(m) = ch.reports.try_recv() {
+        ch.session.accept(&m).unwrap();
+        assert_ne!(
+            m,
+            FromApp::CloseRequested,
+            "the starting window's end cancelled the app"
+        );
+    }
+    assert!(visible(h));
+
+    // A second launch of the running app: Focus restores its window.
+    post_syscommand(h, 0xF020); // SC_MINIMIZE
+    assert!(eventually(|| win::is_minimized(h)), "not minimized");
+    ch.send(ToApp::Focus);
+    assert!(
+        eventually(|| !win::is_minimized(h)),
+        "Focus did not restore the window"
+    );
+
+    ch.send(ToApp::Close);
+    ch.wait("Destroyed", |m| {
+        matches!(m, FromApp::Destroyed).then_some(())
+    });
+    drop(ch.to_app.take());
+    assert_eq!(process.wait(Duration::from_secs(10)).unwrap(), Some(0));
+}
+
+/// Desktop only: the test must be the foreground process (run it from a
+/// focused terminal, nothing else touched). A cold start: the starting
+/// window holds the foreground, the foreground right is passed to the
+/// app's process before the spec, and the app's window takes the
+/// foreground when it replaces the starting window.
+#[test]
+#[ignore = "needs the foreground of a real desktop"]
+fn the_app_window_takes_the_foreground_from_its_starting_window() {
+    win::init_thread();
+    let _g = DESKTOP.lock().unwrap_or_else(|e| e.into_inner());
+    let start = Starting::open(true);
+    assert!(
+        eventually(|| foreground() == start.hwnd.0),
+        "the test does not hold the foreground: run it from a focused terminal"
+    );
+    let pkg = Pkg::install("foreground");
+    let (process, mut ch) = start_app(&pkg);
+    assert!(
+        allow_foreground(process.pid),
+        "AllowSetForegroundWindow failed"
+    );
+    let mut s = spec(&pkg.name);
+    s.client_size = None;
+    s.no_activate = false;
+    s.starting_window = Some(start.wire());
+    ch.send(ToApp::Spec(Box::new(s)));
+    let h = Hwnd(ch.wait("Created", |m| match m {
+        FromApp::Created { hwnd } => Some(*hwnd as isize),
+        _ => None,
+    }));
+    ch.wait_within("Shown", reveal_wait(), |m| {
+        matches!(m, FromApp::Shown).then_some(())
+    });
+    assert!(
+        eventually(|| foreground() == h.0),
+        "the app's window did not take the foreground: {:#x}",
+        foreground()
+    );
+    start.compositor.close(start.window).unwrap();
+    assert!(eventually(|| foreground() == h.0));
+    ch.send(ToApp::Close);
+    ch.wait("Destroyed", |m| {
+        matches!(m, FromApp::Destroyed).then_some(())
+    });
+    drop(ch.to_app.take());
+    assert_eq!(process.wait(Duration::from_secs(10)).unwrap(), Some(0));
+}
+
+/// Desktop only, as above. A second launch of a running app (or a launch
+/// from a toast or a jump list entry while it runs): another window holds
+/// the foreground, the process that holds it passes the right to the app
+/// and sends `Focus`, and the app's window comes to the foreground.
+#[test]
+#[ignore = "needs the foreground of a real desktop"]
+fn focus_brings_the_running_app_window_to_the_foreground() {
+    win::init_thread();
+    let _g = DESKTOP.lock().unwrap_or_else(|e| e.into_inner());
+    let other = Starting::open(true);
+    assert!(
+        eventually(|| foreground() == other.hwnd.0),
+        "the test does not hold the foreground: run it from a focused terminal"
+    );
+    let pkg = Pkg::install("focus");
+    let (process, mut ch) = start_app(&pkg);
+    // Shown without activation: the other window keeps the foreground.
+    ch.send(ToApp::Spec(Box::new(spec(&pkg.name))));
+    let h = Hwnd(ch.wait("Created", |m| match m {
+        FromApp::Created { hwnd } => Some(*hwnd as isize),
+        _ => None,
+    }));
+    assert!(eventually(|| visible(h)));
+    assert_eq!(foreground(), other.hwnd.0);
+    assert!(
+        allow_foreground(process.pid),
+        "AllowSetForegroundWindow failed"
+    );
+    ch.send(ToApp::Focus);
+    assert!(
+        eventually(|| foreground() == h.0),
+        "Focus did not bring the app's window to the foreground: {:#x}",
+        foreground()
+    );
+    other.compositor.close(other.window).unwrap();
+    ch.send(ToApp::Close);
+    ch.wait("Destroyed", |m| {
+        matches!(m, FromApp::Destroyed).then_some(())
+    });
+    drop(ch.to_app.take());
+    assert_eq!(process.wait(Duration::from_secs(10)).unwrap(), Some(0));
 }

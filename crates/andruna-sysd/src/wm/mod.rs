@@ -59,7 +59,10 @@
 //! [`WindowManager::app_message`], which checks them and
 //! turns them into the same notices, `window` lines, saved placements and
 //! handler calls as sysd's own windows give. Both kinds of window can be
-//! open at once; the setting applies to the next window opened.
+//! open at once; the setting applies to the next window opened. Until the
+//! app's window replaces it, a launch without a launcher's starting window
+//! shows sysd's splash, and the foreground goes to the app's window
+//! ([`starting`]).
 
 use std::collections::HashMap;
 use std::io;
@@ -89,6 +92,7 @@ pub mod app_input;
 pub mod broker;
 mod hardened;
 pub mod settings;
+mod starting;
 
 pub mod app_drive;
 
@@ -360,6 +364,8 @@ pub struct WindowManager {
     /// The thread that watches the settings and saves placements for
     /// app-owned windows runs.
     broker_running: AtomicBool,
+    /// sysd's splashes for app-owned windows ([`starting`]).
+    splashes: starting::Splashes,
 
     /// The driver's requests to app-owned windows waiting for answers.
     requests: app_drive::Requests,
@@ -422,6 +428,7 @@ impl WindowManager {
             input_replies: Default::default(),
             apps: Mutex::new(HashMap::new()),
             broker_running: AtomicBool::new(false),
+            splashes: Default::default(),
 
             requests: Default::default(),
             hardening: std::sync::OnceLock::new(),
@@ -1162,6 +1169,9 @@ impl WindowManager {
             if let Some(pid) = self.state().broker.pid(w) {
                 crate::sys::allow_foreground(pid);
             }
+            // While the app's window waits to replace sysd's splash, the
+            // splash comes forward (ADR 0172, [`starting`]).
+            self.focus_splash(w);
             return Some(self.send(w, ToApp::Focus));
         }
         let c = self.running()?;
@@ -1463,6 +1473,9 @@ impl WindowManager {
                 }
             }
             Event::CloseRequested { window } => {
+                if self.splash_close_requested(window) {
+                    return;
+                }
                 let task = self
                     .state()
                     .tasks
@@ -1675,7 +1688,7 @@ impl WindowManager {
             .and_then(|p| std::fs::read(p).ok())
             .filter(|b| b.len() <= proto::MAX_ICON_BYTES)
             .unwrap_or_default();
-        let wire = proto::Spec {
+        let mut wire = proto::Spec {
             title: spec.title.clone(),
             activity: to_proto::activity(&Default::default()),
             caption_color: self.shown_color(app_color),
@@ -1699,6 +1712,16 @@ impl WindowManager {
         // (ADR 0172).
         let (app_reads, to_app) = io::pipe()?;
         let (from_app, app_writes) = io::pipe()?;
+        // Without a launcher's starting window, sysd's splash shows until
+        // the app's window replaces it ([`starting`]).
+        let splash = if starting.is_none() {
+            self.open_splash(spec, opening, app_color, label)
+        } else {
+            None
+        };
+        if let Some((_, sw)) = splash {
+            wire.starting_window = Some(to_proto::starting_window(sw));
+        }
         let window = {
             let mut g = self.state();
             let window = g.broker.open(t);
@@ -1714,13 +1737,16 @@ impl WindowManager {
                     opened: t,
                     first_frame: None,
                     children: Vec::new(),
-                    shown: starting.is_none(),
+                    shown: starting.is_none() && splash.is_none(),
                     app_color,
                     owner: WindowOwner::App,
                 },
             );
             window
         };
+        if let Some((s, _)) = splash {
+            self.keep_splash(window, s);
+        }
         self.slots().insert(
             window,
             AppSlot {
@@ -1795,6 +1821,9 @@ impl WindowManager {
         else {
             return;
         };
+        // Before the spec: the app's window takes the foreground when it
+        // shows ([`starting`]).
+        self.allow_activation(window, pid);
         let me = Arc::downgrade(self);
         let spawned = std::thread::Builder::new()
             .name(format!("window-{pid}"))
@@ -1935,6 +1964,7 @@ impl WindowManager {
                         t.shown = true;
                     }
                     info!("task_window_shown", package = package, window = window.0);
+                    self.end_splash(window, true);
                     self.changed.notify_all();
                 }
                 Effect::CloseRequested { pid } => {
@@ -1994,6 +2024,7 @@ impl WindowManager {
                     if let (true, Some(pid)) = (announced, pid) {
                         self.notify(WindowNotice::Closed { package, pid });
                     }
+                    self.end_splash(window, false);
                     self.changed.notify_all();
                 }
                 Effect::CutOff => {
@@ -2002,6 +2033,7 @@ impl WindowManager {
                     if let Some(s) = self.slots().get_mut(&window) {
                         s.link = None;
                     }
+                    self.end_splash(window, false);
                     warn!(
                         "app_window_cut_off",
                         package = package,
@@ -2288,8 +2320,9 @@ mod tests {
             })
             .unwrap();
         let w = opened.window;
-        // No compositor was started: the app owns the window.
-        assert!(wm.running().is_none());
+        // The app owns the window; sysd's compositor shows only the splash
+        // until the app's window replaces it ([`starting`]).
+        assert!(wm.splash_of(w).is_some());
         assert!(wm.brokered(w));
         assert_eq!(wm.window_of("org.example.notes"), Some(w));
         // The window channel is two pipes for the launch handle list.
