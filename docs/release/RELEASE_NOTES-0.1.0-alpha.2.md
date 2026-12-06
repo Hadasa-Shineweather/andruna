@@ -82,6 +82,14 @@ they are merged.
   sends an anonymous report (see Privacy below,
   [ADR 0174](../decisions/0174-installer-of-record-set-by-the-user.md)).
 
+- **Less memory per app.** Each app process, and Andruna's system
+  server, now uses about 60 to 70 MiB less private memory than in
+  0.1.0-alpha.1: the code and read-only data of Android's libraries and
+  of an app's compiled code are shared between processes instead of
+  copied into each, and the symbol tables of those libraries are kept
+  once in a compact form
+  ([ADR 0171](../decisions/0171-shared-views-for-elf-segments.md)).
+
 ## Fixed
 
 - A web page inside an app could stay blank because a helper process of

@@ -2,8 +2,9 @@
 
 What must be true before Andruna 0.1.0-alpha.1 is published as the first
 public alpha (roadmap phase 4, with what phases 5 and 6 brought). Each row
-has its status on main as of 2026-12-03 (main at `9909fbd`, the candidate's commit) and a footnote
-with the evidence. The
+has its status on main as of 2026-12-03 (main at `9909fbd`, the alpha.1
+candidate's commit) and a footnote with the evidence; R1, R4, R5 and R11
+are updated for 0.1.0-alpha.2 (main at `93dd2c8`, 2026-12-06). The
 maintainer closes each phase and decides the release.
 
 Status words: **Done** (evidence on main), **Partial** (some of the
@@ -74,6 +75,15 @@ of the earlier summary (`2b48840`, `213432d`, `9f0040d`, `fe077da`,
   legacy Camera API and a media store that keeps an app's own items (ADR
   0151, ADR 0128 amendment); system server calls Waze makes (`9909fbd`).
 
+**The alpha.2 release candidate** (0.1.0-alpha.2, 2026-12-06) is built from
+main `93dd2c8` with the guest stages of its farm run (47636285879; CI
+47636285809 and the Installer workflow 47636285950 green, the Installer
+workflow's end-to-end jobs on x64 and ARM64 included): signed, every
+binary checked (R1), its x64 payload tested with a private root and
+installed over the alpha.1 candidate's payload (R5). A first alpha.2
+build of the same commit lacked the WebView provider and is withdrawn
+(R1). What follows in this paragraph is about alpha.1.
+
 **The alpha's release candidate** is built from the final main `9909fbd`
 with the guest stages of its farm runs (47156818726 and the Installer
 workflow's 47156818915, both green): signed, every binary checked (R1),
@@ -122,17 +132,17 @@ issues removed for this main: the commit charge per app process (ADR
 
 | # | Item | Status | Evidence |
 | --- | --- | --- | --- |
-| R1 | Installer built from main at the release commit, both architectures, signed and timestamped; signer and timestamp verified | Done: the candidate from `9909fbd`, 263.8 MiB, SHA-256 `427F2B8F1CE2E6BC172F5C59DBF1AEDB3415CFDD66E609D460B2BB477EA1D7DF`; 505 files checked, none unsigned. Superseded: `bd9b7c6` (259.5 MiB) | [^r1] |
+| R1 | Installer built from main at the release commit, both architectures, signed and timestamped; signer and timestamp verified | Done for alpha.2: the candidate from `93dd2c8`, 287.5 MiB, SHA-256 `5EE439296CFC8EC04AD91A09294608801480DD3CEE84A983FD7B96FA198A8705`; 505 files checked, none unsigned. Alpha.1: `9909fbd`, 263.8 MiB, SHA-256 `427F2B8F1CE2E6BC172F5C59DBF1AEDB3415CFDD66E609D460B2BB477EA1D7DF` | [^r1] |
 | R2 | Signing certificate Windows trusts (today a self-signed certificate: SmartScreen warns) | Decision | [^r2] |
 | R3 | SHA-256 of the installer published with the release | Not done (the user docs ask users to compare it) | [^r3] |
-| R4 | Symbol archives of the release build kept (not published in the installer) | Written for the alpha's candidate (x64 125.3 MiB, ARM64 121.7 MiB); to be kept with the release | [^r4] |
-| R5 | End-to-end test green on the release installer, x64 and ARM64 | Partial: on x64 the candidate's payload with a private root (49 of 49 apps to their first frame and through typed input, 17 of 20 scripted apps usable, 11 of 11 native apps open, the camera test passing) and installed over the `bd9b7c6` candidate; ARM64 smoke-tested only (CI end-to-end on 9909fbd). The NSIS installer itself was not run on this PC | [^r5] |
+| R4 | Symbol archives of the release build kept (not published in the installer) | Written for the alpha.2 candidate (x64 150.4 MiB, ARM64 145.8 MiB; alpha.1: 125.3 and 121.7 MiB); to be kept with the release | [^r4] |
+| R5 | End-to-end test green on the release installer, x64 and ARM64 | Partial: alpha.2 on x64, the candidate's payload with a private root: 49 of 49 apps to their first frame and through typed input, 11 of 11 native apps open, 12 of 20 scripted apps usable (seven scripts expect English text or left-to-right positions, and apps now open in Hebrew on this PC), installed over the alpha.1 candidate's payload; the Installer workflow's end-to-end test (silent install, uninstall) on x64 and ARM64 for `93dd2c8`. ARM64 smoke-tested only. The NSIS installer itself was not run on this PC | [^r5] |
 | R6 | Isolation stated honestly to users (04-security.md) | Done: user docs, Permissions and isolation, Privacy (network access and app keys) | [^r6] |
 | R7 | User docs in English and Hebrew, matching the product | Done for main at `f9d6be7` (location, Bluetooth, the map's OpenStreetMap connection in Privacy), without screenshots | [^r7] |
 | R8 | Screenshots in the user docs (01-product.md asks for them) | Not done | [^r8] |
 | R9 | Release notes | Draft for `9909fbd`: [RELEASE_NOTES-0.1.0-alpha.1.md](RELEASE_NOTES-0.1.0-alpha.1.md) and [Hebrew](RELEASE_NOTES-0.1.0-alpha.1.he.md), numbers from the candidate; the SHA-256 line at release | |
 | R10 | Third-party notices complete for everything in the installer (ART, ANGLE, ICU, the system root, .NET, Windows App SDK) | To verify against the staged files | [^r10] |
-| R11 | Version 0.1.0-alpha.1 in the product (installer name, About page, sysd) | Done | [^r11] |
+| R11 | Version 0.1.0-alpha.2 in the product (installer name, About page, sysd) | Done | [^r11] |
 | R12 | Product name check (trademarks, domains) | Decision (open question 13) | [^r12] |
 | R13 | An issue tracker for problem reports | Partial: the manager opens prefilled issues on the repository's GitHub issues, and the repository has issue forms for problems and feature requests; whether issues are open to the public is the maintainer's decision | [^r13] |
 | R14 | Outside contributions: the CLA is a draft | Decision before accepting contributions (not needed for the release itself) | [^r14] |
@@ -141,7 +151,7 @@ issues removed for this main: the commit charge per app process (ADR
 
 ## Open questions for the maintainer
 
-1. Release the candidate built from `9909fbd` (R1)?
+1. Release the alpha.2 candidate built from `93dd2c8` (R1)?
 2. Signing certificate for the public installer (R2).
 3. Issue tracker (R13): public issues on the repository, with the bug and
    enhancement labels the forms use.
@@ -284,7 +294,36 @@ branch `p4-idle-stop`).
     `crates/andruna-sysd/tests/keystore_app.rs` end to end from two apps)
     and "The system server's service" (branch `p4-keystore-java`); ADR
     0091, 0092.
-[^r1]: Alpha release candidate, 2026-12-03: main `9909fbd`; Rust built with
+[^r1]: Alpha.2 release candidate, 2026-12-06: main `93dd2c8` (the
+    version commit `4ab534f` and a regenerated site changelog), built on
+    branch `rc/alpha-2`, whose only further commit changes the release
+    notes; the binaries' informational version therefore reads
+    `0.1.0-alpha.2+80743dc7`. Rust built with `cargo xtask build
+    --release` for x64 (11.1 min) and arm64 (9.3 min,
+    `CARGO_BUILD_JOBS=4`), then `installer\build.ps1 -SkipRustBuild`
+    (signing included, 7.0 min), NSIS 3.11, signing thumbprint
+    EBAE118B2C6434273890DE749EC457C34FE1A882. Guest stages from farm run
+    47636285879 with `cargo xtask fetch-guest --stage art --stage angle
+    --stage gles --stage input --stage hwui --stage framework-java
+    --stage framework` for each architecture (all "same inputs as HEAD");
+    `andruna-services.jar` and `andruna-webkit.jar` built locally with
+    `java/services/build.py` and `java/webkit/build.py`, as the Installer
+    workflow does.
+    `C:\dev\andruna\out\Andruna-0.1.0-alpha.2-setup-arm64-x64.exe`,
+    301515240 bytes (287.5 MiB), SHA-256
+    5EE439296CFC8EC04AD91A09294608801480DD3CEE84A983FD7B96FA198A8705;
+    ProductVersion 0.1.0-alpha.2; staged x64 506.2 MiB, arm64 497.2 MiB.
+    Signatures (`Get-AuthenticodeSignature` over the installer and every
+    .exe and .dll of both staged payloads): 505 files, 19 signed with the
+    thumbprint and timestamped (DigiCert), 486 signed by their vendor, 0
+    unsigned; the uninstaller is signed by makensis (`!uninstfinalize`,
+    which fails the build when signing fails) and was not checked
+    separately. Withdrawn: the first build of the same commit (SHA-256
+    A4A6CCC8...8B829BA459), made without `out\webkit\andruna-webkit.jar`:
+    build.ps1 only warns when it is missing, and Diary and Metro then
+    stopped with `MissingWebViewPackageException` in the window sweep.
+
+    Alpha.1 release candidate, 2026-12-03: main `9909fbd`; Rust built with
     `cargo xtask build --release` for x64 (9.0 min) and arm64 (8.3 min),
     then `installer\build.ps1 -SkipRustBuild` (signing included), NSIS
     3.11, signing thumbprint EBAE118B2C6434273890DE749EC457C34FE1A882.
@@ -311,9 +350,49 @@ branch `p4-idle-stop`).
 [^r3]: docs/spec/04-security.md "Supply chain and updates" (a SHA-256
     published with the release); docs/user/en/install.md step 2.
 [^r4]: installer/README.md "Symbol archive"; symbols.md (ADR 0063; CI
-    artifact `symbols`). Alpha candidate: `out\symbols\Andruna-0.1.0-alpha.1-symbols-x64.zip`
+    artifact `symbols`). Alpha.2 candidate:
+    `C:\dev\andruna\out\Andruna-0.1.0-alpha.2-symbols-x64.zip` (150.4 MiB)
+    and `-arm64.zip` (145.8 MiB), next to the installer.
+    Alpha.1 candidate: `out\symbols\Andruna-0.1.0-alpha.1-symbols-x64.zip`
     (125.3 MiB) and `-arm64.zip` (121.7 MiB) in the build worktree.
-[^r5]: Alpha candidate from `9909fbd`, x64, this PC (a loaded laptop),
+[^r5]: Alpha.2 candidate from `93dd2c8`, x64, this PC (a loaded laptop),
+    2026-12-06: the installer's x64 stage copied to a scratch folder,
+    `andruna-sysd --prepare-runtime --root <private root>` (12.3 s;
+    installed size 740.4 MiB), then `cargo xtask app-sweep --runtime
+    <folder>` with its private instance and data root, one run at a time.
+    `--stage window --survive 10`: 49 of 49 apps reach their first frame
+    and run 10 s (install 0.3 to 3.0 s; first frame median 0.9 s, Editor
+    1.7 s with the system server's start), Diary (WebView) and Open
+    Camera included. `--stage use`: 49 of 49 through typed input; 12 of
+    the 20 scripted apps usable. Of the eight others, seven fail the
+    same way when run alone: their scripts look for English text
+    (ArityCalc, Activity Launcher, Markor, Notes, Loop Habit Tracker,
+    Clock) or tap fixed left-to-right positions (Simple Counter), and the
+    apps now open in Hebrew, right to left, because Android's languages
+    follow Windows' preferred languages, Hebrew first on this PC (ADR
+    0139); the harness has no language override, so these runs say
+    nothing about those apps' tasks. FOSDEM Companion's schedule did not
+    load in 30 s, as for alpha.1. `--native --stage window --survive
+    10`: 11 of 11. No "has a console window" line and no "Failed to load
+    boot image extension" in these runs. Upgrade: the x64 payload of the
+    alpha.1 candidate (`9909fbd`) with Notally, 2048 and Editor installed
+    by it (`app-sweep --keep-installed`), overlaid by the new payload as
+    the installer does (`art\` and `system\` removed, the rest copied
+    over), `--prepare-runtime` with the same root (11.6 s), then
+    `andruna-launch` for each app: sysd found the three apps' code stale,
+    recompiled them (0.3 to 1.4 s) and each reached its first frame (0.5
+    to 0.6 s); working set about 214 MB per app process; the three apps
+    were then uninstalled through the same sysd (their AppContainer
+    profiles deleted). CI: the Installer workflow for `93dd2c8` (run
+    47636285950) builds the unsigned installer from the same farm stages
+    and runs `tests/e2e/run.ps1` on `windows-latest` (x64) and
+    `windows-11-arm` (ARM64), both green. Not run for alpha.2: the NSIS
+    installer on this PC (it registers per-user entries next to the
+    maintainer's installed product), anything on an ARM64 PC, the
+    `system_services`, `input_services` and `camera_app` tests, location
+    and Bluetooth on the payload.
+
+    Alpha.1 candidate from `9909fbd`, x64, this PC (a loaded laptop),
     2026-12-03: the installer's x64 stage copied to a scratch folder,
     `andruna-sysd --prepare-runtime --root <private root>` (12.1 s: boot
     image 2.5 s, framework extension 7.8 s; installed size 691.4 MiB),
@@ -365,10 +444,11 @@ branch `p4-idle-stop`).
     stages the file next to the manager (ui/README.md "Third-party
     notices"). Not checked file by file for this checklist.
 [^r11]: ui/Directory.Build.props (`VersionPrefix` 0.1.0, `VersionSuffix`
-    alpha.1: the manager's informational version on the About page);
-    Cargo.toml workspace version 0.1.0-alpha.1 (sysd's Status and log);
+    alpha.2: the manager's informational version on the About page);
+    Cargo.toml workspace version 0.1.0-alpha.2 (sysd's Status and log;
+    commit `4ab534f`); the candidate's ProductVersion 0.1.0-alpha.2;
     installer/build.ps1 `Get-Version` (installer name
-    `Andruna-0.1.0-alpha.1-setup-<arches>.exe`, stops when the two
+    `Andruna-0.1.0-alpha.2-setup-<arches>.exe`, stops when the two
     differ; numeric 0.1.0 in the version resource); installer/README.md.
 [^r12]: [docs/open-questions.md](../open-questions.md) #13.
 [^r13]: Merge `ca1182a`: ui/src/Andruna.Manager.Core/Diagnostics/IssueReport.cs
