@@ -84,6 +84,7 @@ impl Drop for Dib {
 /// content (works for occluded windows). The image is the window's outer
 /// rectangle.
 pub fn window(h: Hwnd, width: i32, height: i32) -> io::Result<Image> {
+    let _physical = super::win::PhysicalPixels::enter();
     let dib = Dib::new(width.max(1), height.max(1))?;
     // SAFETY: a valid window and memory DC.
     let ok = unsafe { PrintWindow(h.raw(), dib.dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)) };
@@ -95,8 +96,11 @@ pub fn window(h: Hwnd, width: i32, height: i32) -> io::Result<Image> {
 
 /// The window's client area as DWM composes it ([`window`], cropped).
 /// Works for a window of another process too: `PrintWindow` from a
-/// process to a window of lower integrity is allowed (ADR 0172).
+/// process to a window of lower integrity is allowed (ADR 0172). Sizes
+/// and picture are the window's real pixels whatever the calling thread's
+/// DPI awareness ([`super::win::PhysicalPixels`]).
 pub fn client(h: Hwnd) -> io::Result<Image> {
+    let _physical = super::win::PhysicalPixels::enter();
     let outer = super::win::window_rect(h);
     let full = window(h, outer.width(), outer.height())?;
     let (ox, oy) = super::win::client_origin(h);

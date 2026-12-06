@@ -29,8 +29,8 @@ use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegG
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetDpiForWindow,
-    GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor,
+    GetDpiForWindow, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CAPITAL, VK_NUMLOCK, VK_SCROLL};
 use windows::Win32::UI::Input::Pointer::EnableMouseInPointer;
@@ -121,6 +121,34 @@ pub fn init_thread() {
     unsafe {
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = EnableMouseInPointer(true);
+    }
+}
+
+/// The calling thread per-monitor DPI aware (v2) while it lives; the
+/// thread's previous awareness comes back when it is dropped. A thread of
+/// a process that is not DPI aware (sysd's) sees the windows of a DPI
+/// aware process (an app that owns its window, ADR 0172) in scaled
+/// logical pixels: their rectangles, and what `PrintWindow` draws, would
+/// not be the window's real pixels.
+pub struct PhysicalPixels(DPI_AWARENESS_CONTEXT);
+
+impl PhysicalPixels {
+    pub fn enter() -> PhysicalPixels {
+        // SAFETY: no pointers; only changes this thread's DPI awareness.
+        PhysicalPixels(unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+        })
+    }
+}
+
+impl Drop for PhysicalPixels {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: no pointers; the context the thread had before.
+            unsafe {
+                SetThreadDpiAwarenessContext(self.0);
+            }
+        }
     }
 }
 
@@ -530,15 +558,16 @@ pub fn show_above(h: Hwnd, other: Hwnd) {
             .ok()
             .filter(|a| !a.is_invalid() && *a != h.raw())
             .unwrap_or(HWND_TOP);
-        let _ = SetWindowPos(
-            h.raw(),
-            Some(above),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        // The window above `other` can belong to a process this one may
+        // not place windows against (a low-integrity app window over a
+        // starting window of sysd or the launcher, ADR 0172): the top of
+        // the z order is above `other` too, and showing it is what counts.
+        if SetWindowPos(h.raw(), Some(above), 0, 0, 0, 0, flags).is_err()
+            && SetWindowPos(h.raw(), Some(HWND_TOP), 0, 0, 0, 0, flags).is_err()
+        {
+            let _ = ShowWindow(h.raw(), SW_SHOWNOACTIVATE);
+        }
     }
 }
 

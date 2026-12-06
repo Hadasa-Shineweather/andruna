@@ -106,6 +106,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   is open, as sysd's compositor thread does for its own windows. Proper:
   a directory change notification on `system\` shared by both.
   (crates/andruna-sysd/src/wm/mod.rs, aow/t4-sysd-broker)
+- **App-owned windows: the splash is sysd's window** - with
+  `window_owner=app`, a launch without the launcher's starting window
+  (from the manager, a notification, a jump list entry, or the launcher
+  while sysd runs) shows the splash in a window of sysd's compositor,
+  which the app's window replaces as its starting window. sysd's
+  compositor (about 21 MiB private) so starts for every such launch and
+  the splash runs at medium integrity. Proper: the launcher's starting
+  window for every launch, or an early window in andruna-app (ADR 0172,
+  consequences), chosen by measuring which is on screen sooner.
+  (crates/andruna-sysd/src/wm/starting.rs, aow/t7-start-focus, ADR 0172)
 
 - **App-owned window: the editor's uid is the last caller of startInput** -
   sysd and andruna_inputd give IME text of an app-owned window only to
@@ -1045,6 +1055,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   message queue being idle. Proper: WebView2's own capture
   (`CapturePreview`) composited in, and an idle signal from the app's
   looper through the system server. (p6-background-driver, ADR 0164)
+  DWM draws the caption buttons only on the window itself, so in that
+  picture their area is filled with the caption color, without the
+  glyphs (nothing is filled without a caption color, where the backdrop
+  shows). Proper: the buttons drawn from the theme's glyphs, or the
+  picture taken from the restored window off screen.
+  (crates/andruna-compositor/src/sys/gfx.rs, aow/followups-15)
 
 - **arm64 translation test objects** - `crates/andruna-linker/tests/xlate`
   is compiled by the test itself with llvm-mingw's clang against the farm's

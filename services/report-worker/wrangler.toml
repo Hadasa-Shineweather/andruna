@@ -3,7 +3,16 @@
 # `wrangler secret put REPORT_KEY`.
 name = "andruna-report"
 main = "src/worker.js"
-compatibility_date = "2026-12-01"
+compatibility_date = "2026-12-04"
+# Match the deployed worker: no preview URLs, and logs kept for debugging
+# failed reports.
+preview_urls = false
+
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
 
 # The worker answers on its workers.dev address. To use a domain of your
 # own instead, add a route, for example:

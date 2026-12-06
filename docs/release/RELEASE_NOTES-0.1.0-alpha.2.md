@@ -87,6 +87,14 @@ they are merged.
   sends an anonymous report (see Privacy below,
   [ADR 0174](../decisions/0174-installer-of-record-set-by-the-user.md)).
 
+- **Less memory per app.** Each app process, and Andruna's system
+  server, now uses about 60 to 70 MiB less private memory than in
+  0.1.0-alpha.1: the code and read-only data of Android's libraries and
+  of an app's compiled code are shared between processes instead of
+  copied into each, and the symbol tables of those libraries are kept
+  once in a compact form
+  ([ADR 0171](../decisions/0171-shared-views-for-elf-segments.md)).
+
 ## Fixed
 
 - A web page inside an app could stay blank because a helper process of
@@ -122,6 +130,13 @@ they are merged.
 - **Starting window.** An animated start icon shows its first frame only,
   and the taskbar button may blink once when the app's first screen takes
   over.
+- **Apps that own their window (preview, off by default).** With the
+  preview setting that lets an app's own process draw its window, opening
+  an app from anywhere (the Start menu, a notification, the Andruna
+  library) shows its start window at once, the app's first screen takes
+  its place in the front, and opening an app that already runs brings its
+  window forward. The usual way, where Andruna draws the window, stays the
+  default ([ADR 0172](../decisions/0172-app-owned-window.md)).
 
 ## Privacy
 

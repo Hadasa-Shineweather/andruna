@@ -13,9 +13,9 @@
 //!   was shown, which no single event reports cheaply.
 //!
 //! What happens to a window is decided by [`decide`], a pure function:
-//! the app's task window and the kinds of window in [`ALLOWED_CLASSES`]
-//! are left alone; any other window is logged once and loses
-//! `WS_EX_TOPMOST`; a topmost window that covers a monitor is closed and
+//! the app's task window, its capture host ([`own_capture_host`]) and
+//! the kinds of window in [`ALLOWED_CLASSES`] are left alone; any other
+//! window is logged once and loses `WS_EX_TOPMOST`; a topmost window that covers a monitor is closed and
 //! hidden, whatever its class. The app shows its task window before its
 //! report of it reaches sysd; until then a task window's class is
 //! [`awaited`], not logged (for [`REPORT_GRACE`] at most).
@@ -71,6 +71,20 @@ pub const ALLOWED_CLASSES: &[&str] = &[
 /// The window class of a task window (andruna-compositor's).
 pub const TASK_WINDOW_CLASS: &str = "Andruna.Window";
 
+/// The window class of the compositor's capture host: the window in which
+/// the app composes its minimized task window for a screenshot (ADR 0164,
+/// ADR 0172), cloaked by the app so that it is never displayed.
+pub const CAPTURE_HOST_CLASS: &str = "Andruna.CaptureHost";
+
+/// Whether a window is the app's capture host: of [`CAPTURE_HOST_CLASS`],
+/// of the app's own process (`app_process`; not another process of its
+/// job) and cloaked by it, so never displayed. The same class uncloaked,
+/// or in another process, is an extra window like any other; one the app
+/// uncloaks later is logged by the next sweep.
+pub fn own_capture_host(f: &WindowFacts, app_process: bool) -> bool {
+    app_process && f.cloaked_by_app && f.class == CAPTURE_HOST_CLASS
+}
+
 /// How long after the watch starts a window of [`TASK_WINDOW_CLASS`] is
 /// taken for the task window the app has not reported yet: the app shows
 /// its window before its report reaches sysd.
@@ -98,6 +112,9 @@ pub struct WindowFacts {
     pub rect: Rect,
     /// The rectangle of the monitor it is on.
     pub monitor: Rect,
+    /// Its process cloaked it (`DWMWA_CLOAK`): DWM composes it but never
+    /// displays it.
+    pub cloaked_by_app: bool,
 }
 
 /// What the watcher does with a window.
@@ -174,6 +191,9 @@ struct Owner {
     package: String,
     /// The window is the app's reported task window.
     task_window: bool,
+    /// The window belongs to the app's own process, not to another
+    /// process of its job.
+    app_process: bool,
     /// The app has reported a task window.
     reported: bool,
     watched_for: Duration,
@@ -224,6 +244,7 @@ impl Shared {
             .map(|(name, w)| Owner {
                 package: name.clone(),
                 task_window: w.task_window == Some(hwnd),
+                app_process: w.pid == pid,
                 reported: w.task_window.is_some(),
                 watched_for: w.since.elapsed(),
             })
@@ -248,7 +269,10 @@ impl Shared {
         let Some(facts) = win::window_facts(hwnd) else {
             return;
         };
-        let action = decide(&facts, o.task_window);
+        // The capture host is the app's as its task window is: never
+        // displayed while it qualifies.
+        let sanctioned = o.task_window || own_capture_host(&facts, o.app_process);
+        let action = decide(&facts, sanctioned);
         // The task window before the app's report: looked at again by the
         // next sweep, once the report is in or the grace is over.
         let early = awaited(&facts, o.reported, o.watched_for);
@@ -448,7 +472,26 @@ mod tests {
             class: class.to_string(),
             rect,
             monitor: MONITOR,
+            cloaked_by_app: false,
         }
+    }
+
+    #[test]
+    fn only_the_apps_own_cloaked_capture_host_is_its_capture_host() {
+        let mut host = window(CAPTURE_HOST_CLASS, false, SMALL);
+        host.cloaked_by_app = true;
+        assert!(own_capture_host(&host, true));
+        // Shown (uncloaked): an extra window, logged.
+        let mut shown = host.clone();
+        shown.cloaked_by_app = false;
+        assert!(!own_capture_host(&shown, true));
+        assert!(decide(&shown, false).log);
+        // In another process of the app's job (WebView2's).
+        assert!(!own_capture_host(&host, false));
+        // Another class, cloaked.
+        let mut other = window("Fake.SignIn", false, SMALL);
+        other.cloaked_by_app = true;
+        assert!(!own_capture_host(&other, true));
     }
 
     const SMALL: Rect = Rect::new(100, 100, 500, 400);
