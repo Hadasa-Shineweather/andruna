@@ -206,6 +206,11 @@ fn ms(d: Duration) -> f64 {
 }
 
 impl HostProcess {
+    /// When the process was started.
+    pub fn started(&self) -> Instant {
+        self.start
+    }
+
     pub fn process(&self) -> BorrowedHandle<'_> {
         self.process.process()
     }

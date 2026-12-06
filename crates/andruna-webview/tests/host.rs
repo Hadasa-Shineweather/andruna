@@ -124,6 +124,7 @@ fn a_view_loads_an_app_document_with_scripts_assets_and_an_interface() {
                 visible: true,
                 clip: None,
                 main: true,
+                holes: Vec::new(),
             },
             settings,
             language: Some("he-IL".into()),

@@ -739,3 +739,155 @@ fn an_apk_given_in_the_environment_shows_its_window() {
     supervisor.shutdown();
     let _ = std::fs::copy(&env.log, shots.join(format!("{package}-sysd.log")));
 }
+
+/// DialogActivity's colors (webview_dialog.apk).
+const DIALOG_BACKGROUND: (u8, u8, u8) = (0x00, 0x89, 0x7B);
+const DIALOG_CLOSE: (u8, u8, u8) = (0xE5, 0x39, 0x35);
+const DIALOG_IMAGE: (u8, u8, u8) = (0x1E, 0x88, 0xE5);
+/// The dialog's panel, seen through the page's transparent top strip.
+const DIALOG_PANEL: (u8, u8, u8) = (0x8E, 0x24, 0xAA);
+/// The dialog window's dimAmount.
+const DIALOG_DIM: f32 = 0.6;
+
+/// The bounding box (left, top, right, bottom; exclusive) of the pixels
+/// near `color`, if there are at least 100 of them.
+fn find_box(img: &Image, color: (u8, u8, u8)) -> Option<(u32, u32, u32, u32)> {
+    find_box_near(img, color, 12)
+}
+
+fn find_box_near(img: &Image, color: (u8, u8, u8), tol: u8) -> Option<(u32, u32, u32, u32)> {
+    let (mut l, mut t, mut r, mut b, mut n) = (u32::MAX, u32::MAX, 0, 0, 0u32);
+    for y in 0..img.height {
+        for x in 0..img.width {
+            if near(rgb(img, x, y), color, tol) {
+                l = l.min(x);
+                t = t.min(y);
+                r = r.max(x + 1);
+                b = b.max(y + 1);
+                n += 1;
+            }
+        }
+    }
+    (n >= 100).then_some((l, t, r, b))
+}
+
+/// What the screenshot shows of DialogActivity's banner: the page, the
+/// close button over its top right corner, the image below it, and the
+/// activity dimmed around it. `Err` says what is wrong.
+fn check_banner(img: &Image) -> Result<(u32, u32, u32, u32), String> {
+    let page = find_box(img, PAGE).ok_or("no page")?;
+    let close = find_box(img, DIALOG_CLOSE).ok_or("no close button over the page")?;
+    let image = find_box(img, DIALOG_IMAGE).ok_or("no image")?;
+    // The page is where the dialog is: centered horizontally in the app
+    // area, not at the task window's corner.
+    let cx = (page.0 + page.2) / 2;
+    if cx.abs_diff(img.width / 2) > 6 {
+        return Err(format!("page {page:?} not centered in {}", img.width));
+    }
+    // Above the orange block, the page is transparent (the WebView's
+    // background color): the dialog's panel shows there, and the close
+    // button over the WebView's top right corner (its window is cut
+    // there).
+    // WebView2 blends what shows through a transparent page a little
+    // darker (about 12%), hence the wider tolerance.
+    let panel = find_box_near(img, DIALOG_PANEL, 32).ok_or("the page is not transparent")?;
+    if panel.0.abs_diff(page.0) > 3 || panel.3.abs_diff(page.1) > 3 {
+        return Err(format!("panel {panel:?} not above page {page:?}"));
+    }
+    if close.2.abs_diff(page.2) > 3 || close.1.abs_diff(panel.1) > 3 {
+        return Err(format!(
+            "close {close:?} not at the top right of the WebView {panel:?} {page:?}"
+        ));
+    }
+    // The image is right below the page, as wide.
+    if image.0.abs_diff(page.0) > 3 || image.2.abs_diff(page.2) > 3 || image.1.abs_diff(page.3) > 3
+    {
+        return Err(format!("image {image:?} not below page {page:?}"));
+    }
+    // Around the dialog: the activity, dimmed by the dialog's dimAmount.
+    let dimmed = |c: u8| (c as f32 * (1.0 - DIALOG_DIM)).round() as u8;
+    let want = (
+        dimmed(DIALOG_BACKGROUND.0),
+        dimmed(DIALOG_BACKGROUND.1),
+        dimmed(DIALOG_BACKGROUND.2),
+    );
+    let at = (page.0 / 2, (page.1 + page.3) / 2);
+    let got = rgb(img, at.0, at.1);
+    if !near(got, want, 10) {
+        return Err(format!(
+            "{got:?} at {at:?} beside the dialog, not the dimmed activity {want:?}"
+        ));
+    }
+    Ok(page)
+}
+
+/// A dialog that dims the activity below it and holds a WebView with a
+/// close button drawn over it and an image below it (an app's
+/// promotional banner): the dim layer shows (FLAG_DIM_BEHIND), the
+/// WebView's window sits where the WebView is in the dialog (not at the
+/// task window's corner), is cut where the close button is, and follows
+/// the dialog when the task window grows and when it is maximized (the
+/// window manager lays the dialog out again).
+#[test]
+fn a_webview_in_a_dimming_dialog_follows_the_dialog() {
+    let Some(env) = setup("webview-dialog") else {
+        return;
+    };
+    let (root, log, supervisor) = (env.root.clone(), env.log.clone(), env.supervisor.clone());
+    let apk = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(r"..\..\tests\webview-activity\webview_dialog.apk");
+    let report = env.store.install(&[apk]).expect("install");
+    let package = report.record.package.clone();
+    assert_eq!(package, "org.andruna.webview.dialog");
+    let mut r = Reports { log, seen: 0 };
+    supervisor.start(&package).expect("start");
+    let window = supervisor
+        .windows()
+        .window_of(&package)
+        .expect("a task window");
+    let t = Duration::from_secs(120);
+    supervisor.wait_resumed(&package, t).expect("resumed");
+    r.wait("dialog-web shown", t);
+    r.wait("dialog-web finished", t);
+    eprintln!("placed: {}", r.wait_any("dialog-web at ", t));
+
+    let settle = |name: &str| -> Image {
+        let end = Instant::now() + Duration::from_secs(15);
+        loop {
+            std::thread::sleep(Duration::from_millis(300));
+            let img = supervisor.windows().screenshot(window).expect("screenshot");
+            let ok = check_banner(&img);
+            if ok.is_ok() || Instant::now() > end {
+                let path = root.join(format!("{name}.png"));
+                write_png(&path, &img);
+                if let Err(e) = ok {
+                    panic!("{name}: {e} ({})", path.display());
+                }
+                return img;
+            }
+        }
+    };
+    let first = settle("1-banner");
+
+    // A larger window: the dialog is laid out again in the middle of the
+    // new size; the WebView's window follows it.
+    let hwnd = win::Hwnd(supervisor.windows().native_window(window).expect("hwnd"));
+    let before = win::window_rect(hwnd);
+    win::set_window_rect(
+        hwnd,
+        andruna_compositor::geom::Rect {
+            left: before.left,
+            top: before.top,
+            right: before.right + 240,
+            bottom: before.bottom + 160,
+        },
+    );
+    let grown = settle("2-grown");
+    assert!(grown.width > first.width, "the window grew");
+
+    // Maximized: the same again.
+    win::maximize(hwnd);
+    let max = settle("3-maximized");
+    assert!(max.width >= grown.width, "the window is maximized");
+    supervisor.shutdown();
+}

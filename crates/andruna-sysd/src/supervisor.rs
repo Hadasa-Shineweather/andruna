@@ -897,6 +897,21 @@ impl Supervisor {
                             warn!("surface_layout_failed", package = package, error = e);
                         }
                     }
+                    framework::Request::SurfaceDim {
+                        package,
+                        surface,
+                        per_mille,
+                    } => {
+                        if let Some(w) = sup.windows.window_of(&package)
+                            && let Err(e) = sup.windows.dim_child_surface(
+                                w,
+                                andruna_compositor::compositor::SurfaceId(surface),
+                                per_mille as f32 / 1000.0,
+                            )
+                        {
+                            warn!("surface_dim_failed", package = package, error = e);
+                        }
+                    }
                     framework::Request::ChildInput { token, package } => {
                         let channel = sup
                             .child_input_for(&package)
@@ -1889,8 +1904,18 @@ impl Supervisor {
             if hosts.get(&r.package).is_some_and(|x| Arc::ptr_eq(x, h)) {
                 hosts.remove(&r.package);
             }
-            hosts.contains_key(&r.package)
+            hosts.get(&r.package).map(|n| n.started())
         };
+        // The dialogs this process asked for (a permission question, a
+        // file picker, the image in place of a camera) end with it; a
+        // newer process of the package keeps its own.
+        let withdrawn = self
+            .dialogs
+            .withdraw(&r.package, replaced.unwrap_or_else(Instant::now));
+        if withdrawn > 0 {
+            info!("dialogs_withdrawn", package = r.package, count = withdrawn);
+        }
+        let replaced = replaced.is_some();
         {
             let mut b = self.background.lock().unwrap_or_else(|e| e.into_inner());
             if b.get(&r.package) == Some(&r.pid) {

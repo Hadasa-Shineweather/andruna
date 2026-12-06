@@ -75,7 +75,10 @@
 //! - occluders (0x23, compositor to app): u8 n (at most 8), n x (i32 left,
 //!   top, right, bottom): the rectangles, in the task window's client
 //!   pixels, of the task's surfaces drawn above its main surface; an app
-//!   clips its WebView windows by them (ADR 0116)
+//!   clips its WebView windows by them (ADR 0116); then i32 x, i32 y, f32
+//!   scale: where the app's area starts in the client area (below the
+//!   title bar, ADR 0163, and inside a letterbox) and app pixels to client
+//!   pixels, so the app places its WebView windows in client pixels
 
 use crate::input::{
     ImeEvent, InputEvent, KeyEvent, MotionEvent, MotionSample, PointerCoords, PointerProperties,
@@ -249,10 +252,14 @@ pub enum SurfaceMessage {
         ok: bool,
     },
     /// The task's surfaces above its main surface (ADR 0116): the first
-    /// `count` of `rects` (left, top, right, bottom in client pixels).
+    /// `count` of `rects` (left, top, right, bottom in client pixels), and
+    /// the app area's origin in client pixels and its scale (app pixels
+    /// to client pixels).
     Occluders {
         count: u8,
         rects: [[i32; 4]; MAX_OCCLUDERS],
+        origin: [i32; 2],
+        scale: f32,
     },
 }
 
@@ -560,7 +567,12 @@ fn encode_surface(w: &mut W, m: &SurfaceMessage) {
             w.u32(request);
             w.u8(ok as u8);
         }
-        SurfaceMessage::Occluders { count, rects } => {
+        SurfaceMessage::Occluders {
+            count,
+            rects,
+            origin,
+            scale,
+        } => {
             let n = (count as usize).min(MAX_OCCLUDERS);
             w.u8(n as u8);
             for r in &rects[..n] {
@@ -568,6 +580,9 @@ fn encode_surface(w: &mut W, m: &SurfaceMessage) {
                     w.i32(*v);
                 }
             }
+            w.i32(origin[0]);
+            w.i32(origin[1]);
+            w.f32(scale);
         }
     }
 }
@@ -781,9 +796,13 @@ pub fn decode(buf: &[u8]) -> Result<Message, DecodeError> {
                     *v = r.i32()?;
                 }
             }
+            let origin = [r.i32()?, r.i32()?];
+            let scale = r.f32()?;
             Message::Surface(SurfaceMessage::Occluders {
                 count: n as u8,
                 rects,
+                origin,
+                scale,
             })
         }
         KIND_CHILD_ADOPTED => Message::Surface(SurfaceMessage::ChildAdopted {
@@ -1039,6 +1058,8 @@ mod tests {
                     r[1] = [-5, 6, 700, 800];
                     r
                 },
+                origin: [0, 48],
+                scale: 1.5,
             }),
         ];
         for m in msgs {

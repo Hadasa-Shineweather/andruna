@@ -92,6 +92,15 @@ public final class WindowSession extends UnsupportedIWindowSession
         long child = -1;
         /** That surface's frame relative to the task window. */
         Rect childFrame;
+        /** The dim behind it sysd was told (per mille), or -1. */
+        int dim = -1;
+        /**
+         * What it was laid out with last (its attributes and requested
+         * size), to lay it out again when the task window's frame changes.
+         */
+        WindowManager.LayoutParams attrs;
+        int requestedWidth;
+        int requestedHeight;
         int z;
         /** Its own InputChannel's id (ADR 0108), or -1. */
         long input = -1;
@@ -529,6 +538,10 @@ public final class WindowSession extends UnsupportedIWindowSession
             s.surface = -1;
             return 0;
         }
+        s.attrs = new WindowManager.LayoutParams();
+        s.attrs.copyFrom(attrs);
+        s.requestedWidth = requestedWidth;
+        s.requestedHeight = requestedHeight;
         Rect task = new Rect(w.left, w.top, w.left + w.width, w.top + w.height);
         android.window.ClientWindowFrames frames = out != null ? out.frames
                 : new android.window.ClientWindowFrames();
@@ -543,9 +556,11 @@ public final class WindowSession extends UnsupportedIWindowSession
                     ? new Rect(parent.frame) : new Rect(task);
         }
         InsetsState insets = out != null ? out.insetsState : new InsetsState();
-        mLayout.computeFrames(attrs, insets, displayRect(), task,
-                android.app.WindowConfiguration.WINDOWING_MODE_FREEFORM, requestedWidth,
-                requestedHeight, WindowInsets.Type.defaultVisible(), 1f, frames);
+        synchronized (mLayout) {
+            mLayout.computeFrames(attrs, insets, displayRect(), task,
+                    android.app.WindowConfiguration.WINDOWING_MODE_FREEFORM, requestedWidth,
+                    requestedHeight, WindowInsets.Type.defaultVisible(), 1f, frames);
+        }
         Rect frame = new Rect(frames.frame);
         if (frame.isEmpty()) {
             return 0;
@@ -576,9 +591,18 @@ public final class WindowSession extends UnsupportedIWindowSession
                 return 0;
             }
             s.childFrame = rel;
+            s.dim = -1;
         } else if (!rel.equals(s.childFrame)) {
             mWindows.layoutSurface(s.packageName, s.child, rel);
             s.childFrame = rel;
+        }
+        // FLAG_DIM_BEHIND: the window manager's dim layer below the window,
+        // over the task, at its dimAmount (a dialog theme's
+        // backgroundDimAmount).
+        int dim = dimPerMille(attrs);
+        if (dim != s.dim) {
+            mWindows.dimSurface(s.packageName, s.child, dim);
+            s.dim = dim;
         }
         SurfaceControl sc = controlFor(s, s.child, attrs.format, surface.width(),
                 surface.height(), "AndrunaWindowSession.relayoutChild");
@@ -614,6 +638,18 @@ public final class WindowSession extends UnsupportedIWindowSession
     }
 
     /**
+     * The dim a window asks for below it, in thousandths: its
+     * {@code dimAmount} when it has {@code FLAG_DIM_BEHIND}, else 0.
+     */
+    static int dimPerMille(WindowManager.LayoutParams attrs) {
+        if ((attrs.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) == 0
+                || !(attrs.dimAmount > 0f)) {
+            return 0;
+        }
+        return Math.round(Math.min(attrs.dimAmount, 1f) * 1000f);
+    }
+
+    /**
      * The client computed its frame itself from its configuration's bounds
      * (ViewRootImpl's local layout, when the frame's position or size did
      * not both change) and sends only its attributes: the frame is the
@@ -646,6 +682,48 @@ public final class WindowSession extends UnsupportedIWindowSession
             Slog.i(TAG, "resized " + w);
         } catch (RemoteException e) {
             Slog.w(TAG, "resize not delivered to " + w.packageName, e);
+        }
+        relayoutChildren(w);
+    }
+
+    /**
+     * The task window's frame changed: its other shown windows (dialogs,
+     * popups) are laid out again in it, as WindowManagerService lays out
+     * every window of a resized task. Each gets its new frame (a centered
+     * dialog stays centered, a full-screen one fills the new size), its
+     * surface and input placed there, and {@code IWindow.resized} with the
+     * frame and the new configuration.
+     */
+    private void relayoutChildren(TaskWindows.Window w) {
+        java.util.List<State> children = new java.util.ArrayList<>();
+        synchronized (mStates) {
+            for (State s : mStates.values()) {
+                if (w.packageName.equals(s.packageName) && s.child >= 0 && s.attrs != null
+                        && s.window != null) {
+                    children.add(s);
+                }
+            }
+        }
+        // Parents first: a sub-window is laid out against its parent's frame.
+        children.sort(java.util.Comparator.comparingInt(s -> s.z));
+        for (State s : children) {
+            WindowRelayoutResult r = new WindowRelayoutResult(
+                    new android.window.ClientWindowFrames(),
+                    new android.util.MergedConfiguration(), new InsetsState(), null);
+            fill(r, w);
+            SurfaceControl unused = new SurfaceControl();
+            try {
+                relayoutChild(s, w, s.attrs, s.requestedWidth, s.requestedHeight,
+                        View.VISIBLE, r, unused);
+                s.window.resized(r, true /* reportDraw */, false /* forceLayout */,
+                        android.view.Display.DEFAULT_DISPLAY, false /* syncWithBuffers */,
+                        false /* dragResizing */);
+                Slog.i(TAG, "resized child window " + s.title + " frame " + s.frame);
+            } catch (RemoteException | RuntimeException e) {
+                Slog.w(TAG, "child window " + s.title + " not resized", e);
+            } finally {
+                unused.release();
+            }
         }
     }
 

@@ -393,6 +393,15 @@ public final class TaskWindows {
                 + frame.top + " " + frame.width() + " " + frame.height());
     }
 
+    /**
+     * The window of a surface from {@link #requestSurface} dims what is
+     * below it ({@code FLAG_DIM_BEHIND}) by {@code perMille} / 1000 (its
+     * {@code dimAmount}); 0: it does not.
+     */
+    public void dimSurface(String packageName, long id, int perMille) {
+        Control.reply("surface-dim " + packageName + " " + id + " " + perMille);
+    }
+
     /** Removes a surface from {@link #requestSurface}. */
     public void removeSurface(String packageName, long id) {
         Control.reply("surface-remove " + packageName + " " + id);
