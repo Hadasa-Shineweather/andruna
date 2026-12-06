@@ -60,7 +60,10 @@ public final class SystemServer {
         s.put(WifiService.NAME, new WifiService(control));
         // TrafficStats and NetworkStatsManager (ADR 0155).
         s.put(NetworkStatsService.NAME, new NetworkStatsService(control));
-        ShortcutService shortcuts = new ShortcutService(packages);
+        // Apps' dynamic shortcuts, kept across runs in the system server's data.
+        ShortcutService shortcuts = new ShortcutService(packages, new ShortcutStore(
+                new java.io.File(android.os.Environment.getDataSystemDirectory(),
+                        "shortcuts.bin")));
         control.addPackageListener(shortcuts::forgetPackage);
         s.put(ShortcutService.NAME, shortcuts);
         s.put(DevicePolicyManagerService.NAME, new DevicePolicyManagerService());
@@ -119,7 +122,12 @@ public final class SystemServer {
                 new ActivityManagerService(control, packages, atm, new SettingsProvider());
         AppServices appServices = new AppServices(packages);
         am.setAppServices(appServices);
-        JobSchedulerService jobs = new JobSchedulerService(control, packages, appServices);
+        // Persisted jobs are kept across runs in the system server's data.
+        JobSchedulerService jobs = new JobSchedulerService(control, packages, appServices,
+                new JobStore(new java.io.File(android.os.Environment.getDataSystemDirectory(),
+                        "jobs.bin")));
+        jobs.setProcessStarter(pkg -> am.startProcess(pkg, "job",
+                Broadcasts.START_TIMEOUT_MS) != null);
         control.addPackageListener(jobs::forgetPackage);
         s.put(JobSchedulerService.NAME, jobs);
         am.addProvider(new BrokerProvider(BrokerCodec.DOCUMENTS_AUTHORITY, control));
@@ -150,6 +158,12 @@ public final class SystemServer {
             bluetooth.setBroadcaster(am::sendSystemBroadcast);
             s.put(BluetoothManagerService.NAME, bluetooth);
         }
+        // The PC's sensors through sysd (ADR 0167); a PC without sensors
+        // lists none.
+        SensorService sensors = new SensorService(control, packages);
+        sensors.setProcessStates(am::processState);
+        am.setProcessDeaths(sensors::processDied);
+        s.put(SensorService.NAME, sensors);
         control.addPackageListener(am.intentSenders()::forgetPackage);
         location.setIntentSenders(am.intentSenders());
         control.addPackageListener(am.broadcasts()::forgetPackage);

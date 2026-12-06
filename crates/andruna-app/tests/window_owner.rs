@@ -451,6 +451,30 @@ fn an_app_process_owns_and_draws_its_task_window() {
     });
     assert!(idle, "a window without input is not idle");
 
+    // The driver's steps apply in the app's window (ADR 0164): Android's
+    // window focus, and an error for a key code no device has.
+    ch.send(ToApp::Drive {
+        id: 8,
+        step: w::Step::Focus(true),
+    });
+    let error = ch.wait("Driven", |m| match m {
+        FromApp::Driven { id: 8, error } => Some(error.clone()),
+        _ => None,
+    });
+    assert_eq!(error, None);
+    ch.send(ToApp::Drive {
+        id: 9,
+        step: w::Step::Key {
+            code: 9999,
+            down: true,
+        },
+    });
+    let error = ch.wait("Driven", |m| match m {
+        FromApp::Driven { id: 9, error } => Some(error.clone()),
+        _ => None,
+    });
+    assert!(error.is_some(), "an unknown key code was applied");
+
     // Resize, maximize, restore.
     let before = (b.right - b.left, b.bottom - b.top);
     let r = win::window_rect(h);
@@ -479,6 +503,35 @@ fn an_app_process_owns_and_draws_its_task_window() {
     }));
     let fixed = ch.changed("configuration after a fixed-size activity");
     assert_ne!(fixed, restored, "the fixed-size activity changed nothing");
+
+    // Minimized, the window's picture comes from the app: its content
+    // composed in a cloaked capture host, in a section of the app's
+    // process that sysd takes out of it.
+    let client = capture::client(h).unwrap();
+    post_syscommand(h, 0xF020); // SC_MINIMIZE
+    let end = Instant::now() + Duration::from_secs(5);
+    while !win::is_minimized(h) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(win::is_minimized(h));
+    ch.send(ToApp::CaptureMinimized { id: 10 });
+    let cap = ch.wait("Captured", |m| match m {
+        FromApp::Captured { id: 10, capture } => Some(*capture),
+        _ => None,
+    });
+    let cap = cap.expect("no picture of the minimized window");
+    let app = andruna_sysd::documents::open_process_for_handles(process.pid).unwrap();
+    let img = andruna_sysd::wm::app_drive::picture::take_picture(app.as_handle(), &cap).unwrap();
+    assert_eq!(
+        (img.width, img.height),
+        (client.width, client.height),
+        "a minimized window at its restored size"
+    );
+    assert!(
+        img.bgra.chunks(4).any(|p| p[..3] != [0, 0, 0]),
+        "the minimized picture is black"
+    );
+    assert!(win::is_minimized(h), "the capture restored the window");
 
     // sysd closes the window; the process ends when the channel closes.
     ch.send(ToApp::Close);

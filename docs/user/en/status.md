@@ -15,8 +15,9 @@ You can install Andruna, install Android apps into it and open them: each
 app runs in its own window on your desktop, isolated from your files and
 from other apps, with sound, web pages inside the app and native code. Many
 open-source apps work, and apps can use your PC's location, Bluetooth
-and camera after you allow it; apps that need Google services or sensors
-do not yet. This is an alpha: expect problems.
+and camera after you allow it, and the sensors your PC has (such as the
+accelerometer and the light sensor); apps that need Google services do
+not work yet. This is an alpha: expect problems.
 
 <!-- Installed product: docs/plan/phase4/e2e.md "The framework in the
 installer"; release candidate checks: docs/release/preview-checklist.md.
@@ -145,7 +146,7 @@ amendment. Proxy and CA stores: ADR 0148. -->
 | Camera: gaps | Video recording, autofocus control, flash and zoom are not there yet; pictures carry no orientation information. | Phase 6 |
 | Links: gaps | A sign-in that opens the browser and should return to the app stays in the browser. Links from Windows do not open Android apps. | Later |
 | Windows Hello: gaps | Windows' dialog always offers the PIN, so an app that asks for a fingerprint or a face only may get a PIN. Apps that insist on a "strong" biometric are told this PC has none. | Later |
-| Sensors | Not available: apps see a device without them. | Phase 6 |
+| Sensors: gaps | Apps get only the sensors Windows reports on your PC (accelerometer, gyroscope, compass, light, orientation, hinge angle, step counter); most PCs have few or none. Sensors Android computes in software (gravity, linear acceleration) and the device posture are not offered. | Later |
 | Bluetooth: gaps | Classic Bluetooth connections (sockets), pairing from an app, advertising and acting as a Bluetooth LE device are not there yet; headphones and speakers work through Windows itself. | Later |
 | Location: gaps | No "Allow all the time": apps get positions only as Android's "while using the app". No address lookup (geocoder), geofences or satellite details. | Later |
 | Other permissions | The microphone, the camera, location, nearby devices and all files access are asked for; other permissions are granted when the app is installed. Revoking a permission in the Andruna app is not there yet. | Later |
@@ -160,8 +161,8 @@ amendment. Proxy and CA stores: ADR 0148. -->
 (microG deferred, maintainer decision 5fbf1f6). Camera: ADR 0151, 0156
 (no recording, autofocus, flash or zoom; no EXIF orientation). Links: ADR
 0160 (direction B not implemented). Windows Hello: ADR 0169
-"Consequences". Sensors:
-ADR 0125 (services answer as a device without the feature). Bluetooth:
+"Consequences". Sensors: ADR 0167 (only the sensors Windows reports;
+"Consequences"). Bluetooth:
 ADR 0135 "Not yet". Location: ADR 0136 "Consequences" (not done: precise
 switch, geocoder, geofences, GNSS status; background location never
 granted). Permissions: ADR 0134, 0135, 0136 (revoking comes later). Native gaps: native-libraries.md "Not

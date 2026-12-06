@@ -2,8 +2,8 @@
 // libraries Andruna does not build (aosp/guest/jni). Force-included into
 // AndroidRuntime.cpp, whose registration table (andruna_reg_jni.inc) names
 // them. Each answers as the device without the feature does: tracing
-// disabled, no sensors, no performance hints, no fs-verity, no incremental
-// file system, no audio output; the camera on the host's cameras. Natives
+// disabled, no performance hints, no fs-verity, no incremental
+// file system, no audio output; the camera and the sensors on the host's. Natives
 // of these classes that are not listed stay
 // unregistered and throw UnsatisfiedLinkError.
 
@@ -33,6 +33,8 @@ inline int andrunaRegisterNatives(JNIEnv* env, const char* cls, const JNINativeM
     return 0;
 }
 
+// sensor_jni.cpp (ADR 0167)
+int register_andruna_sensors(JNIEnv* env);
 // perfetto_sdk_disabled.cpp
 int register_andruna_perfetto_sdk(JNIEnv* env);
 // debug_partial.cpp

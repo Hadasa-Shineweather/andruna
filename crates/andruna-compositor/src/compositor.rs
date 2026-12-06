@@ -1692,26 +1692,7 @@ fn caption_foreground(traits: &DeviceTraits, caption: Option<u32>) -> Rgb {
 }
 
 fn screenshot(h: Hwnd) -> io::Result<Image> {
-    let outer = win::window_rect(h);
-    let full = capture::window(h, outer.width(), outer.height())?;
-    let (ox, oy) = win::client_origin(h);
-    let size = win::client_size(h);
-    let (dx, dy) = (
-        (ox - outer.left).max(0) as u32,
-        (oy - outer.top).max(0) as u32,
-    );
-    let w = (size.width as u32).min(full.width.saturating_sub(dx));
-    let ht = (size.height as u32).min(full.height.saturating_sub(dy));
-    let mut bgra = Vec::with_capacity((w * ht * 4) as usize);
-    for y in 0..ht {
-        let start = (((y + dy) * full.width + dx) * 4) as usize;
-        bgra.extend_from_slice(&full.bgra[start..start + (w * 4) as usize]);
-    }
-    Ok(Image {
-        width: w,
-        height: ht,
-        bgra,
-    })
+    capture::client(h)
 }
 
 /// A minimized window's client area: its content tree is shown for a

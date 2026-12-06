@@ -26,6 +26,7 @@
 //! over a pair of byte streams (the host's pipes to sysd).
 
 use std::io::{self, Read, Write};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -43,6 +44,8 @@ use andruna_compositor::drive::{Contact, Point, Space, Step};
 use andruna_compositor::geom::{Rect, Size};
 use andruna_compositor::input::{ImeEvent, InputEvent};
 use andruna_compositor::producer::Connection;
+use andruna_compositor::sys::gfx::Image;
+use andruna_compositor::sys::shm::Section;
 use andruna_ipc::window::{self as w, FromApp, ToApp};
 
 /// Who owns an app's task window (sysd's `window_owner` setting).
@@ -307,6 +310,9 @@ impl WindowHost {
     /// ([`crate::attach_guest_window`]); `events` gets the window's
     /// reports, [`FromApp::Created`] first.
     pub fn open(spec: &w::Spec, events: impl WindowEvents) -> io::Result<(WindowHost, Connection)> {
+        // Input posted or sent to the window by another process is
+        // dropped (task T10 of the app-owned window plan).
+        andruna_compositor::sys::input_guard::set_enabled(true);
         let (compositor, rx) = Compositor::start()?;
         let compositor = Arc::new(compositor);
         let window = compositor.create_window(window_spec(spec))?;
@@ -418,12 +424,26 @@ impl WindowHost {
                 return Ok(Some(FromApp::Idle { id, idle }));
             }
             ToApp::CaptureMinimized { id } => {
-                // The minimized picture comes with the driver's work
-                // (task T8); until then there is none.
-                return Ok(Some(FromApp::Captured { id, capture: None }));
+                // The compositor shows a minimized window's content for a
+                // moment in its cloaked capture host (ADR 0164).
+                let capture = match c.screenshot(w).and_then(|img| give_picture(&img)) {
+                    Ok(cap) => Some(cap),
+                    Err(e) => {
+                        eprintln!("andruna-app: no picture of the minimized window: {e}");
+                        None
+                    }
+                };
+                return Ok(Some(FromApp::Captured { id, capture }));
             }
             ToApp::Close => c.close(w)?,
             ToApp::ImeCommitted { id } => c.ime_committed(id)?,
+            // The window's InputChannels, created here (task T5,
+            // `crate::window_input`).
+            ToApp::InputChannel { .. }
+            | ToApp::ChildInput { .. }
+            | ToApp::BindChildInput { .. }
+            | ToApp::RemoveChildInput { .. }
+            | ToApp::UnplaceChildInput { .. } => return self.apply_input(m),
         }
         Ok(None)
     }
@@ -438,6 +458,36 @@ impl Drop for WindowHost {
             let _ = t.join();
         }
     }
+}
+
+/// A picture for sysd: a new section of this process with the image's
+/// BGRA pixels, top row first, and its handle given up. sysd takes the
+/// handle with `DUPLICATE_CLOSE_SOURCE`, so this process keeps no copy
+/// (ADR 0172).
+pub fn give_picture(img: &Image) -> io::Result<w::Capture> {
+    let extent = 1..=w::MAX_EXTENT as u32;
+    if !extent.contains(&img.width) || !extent.contains(&img.height) {
+        return Err(io::Error::other(format!(
+            "a picture of {}x{} pixels",
+            img.width, img.height
+        )));
+    }
+    let len = img.width as usize * img.height as usize * 4;
+    if img.bgra.len() != len {
+        return Err(io::Error::other("the picture's pixels do not fit its size"));
+    }
+    let section = Section::create(len)?;
+    for (d, b) in section.bytes().iter().zip(&img.bgra) {
+        d.store(*b, Ordering::Relaxed);
+    }
+    // A second handle of the section, which nothing here owns; the view
+    // and the first handle go with `section`.
+    let value = section.handle().duplicate_into(None)?;
+    Ok(w::Capture {
+        section: value as u64,
+        width: img.width,
+        height: img.height,
+    })
 }
 
 /// What of a compositor event goes to sysd. `display` is the window's
@@ -741,6 +791,43 @@ mod tests {
             ),
             Some(FromApp::ImeEvent(w::ImeEvent::FinishComposing))
         );
+    }
+
+    #[test]
+    fn a_picture_is_given_as_a_section_sysd_takes() {
+        use std::os::windows::io::AsHandle;
+        let img = Image {
+            width: 3,
+            height: 2,
+            bgra: (0..24).collect(),
+        };
+        let cap = give_picture(&img).unwrap();
+        assert_eq!((cap.width, cap.height), (3, 2));
+        // What sysd accepts from the app.
+        FromApp::Captured {
+            id: 1,
+            capture: Some(cap),
+        }
+        .validate()
+        .unwrap();
+        // sysd's side, taking it out of this process.
+        let me = andruna_sysd::documents::open_process_for_handles(std::process::id()).unwrap();
+        let back =
+            andruna_sysd::wm::app_drive::picture::take_picture(me.as_handle(), &cap).unwrap();
+        assert_eq!(back.bgra, img.bgra);
+        // Pictures that cannot be described are not given.
+        let empty = Image {
+            width: 0,
+            height: 0,
+            bgra: Vec::new(),
+        };
+        assert!(give_picture(&empty).is_err());
+        let short = Image {
+            width: 2,
+            height: 2,
+            bgra: vec![0; 4],
+        };
+        assert!(give_picture(&short).is_err());
     }
 
     #[test]
