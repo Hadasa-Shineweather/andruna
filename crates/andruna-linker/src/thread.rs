@@ -195,6 +195,16 @@ unsafe extern "sysv64" fn switch_and_call(
     )
 }
 
+/// On arm64 the entry starts 16 bytes below the top, and with a zero link
+/// register. Windows ARM64 exception dispatch accepts a frame only when its
+/// establisher frame (the stack pointer at the function's entry) lies
+/// strictly below the TEB stack base, which is the top here: with `sp` at
+/// the top, the entry function's own frame (the one that catches, in a
+/// thread's start routine) was rejected and every exception it should
+/// have handled went unhandled. x64 gets the room from `call`, which pushes
+/// the return address. With `br` and a zero `x30`, a stack walk ends at the
+/// entry function (pc 0) instead of looping on this trampoline, which has
+/// no unwind information.
 #[cfg(target_arch = "aarch64")]
 #[unsafe(naked)]
 unsafe extern "C" fn switch_and_call(top: u64, entry: u64, a0: u64, a1: u64, save: *mut u64) -> ! {
@@ -202,14 +212,15 @@ unsafe extern "C" fn switch_and_call(top: u64, entry: u64, a0: u64, a1: u64, sav
         "mov x9, sp",
         "str x9, [x4]",
         "and x9, x0, #-16",
+        "sub x9, x9, #16",
         "mov sp, x9",
         "mov x16, x1",
         "mov x0, x2",
         "mov x1, x3",
         "mov x29, xzr",
         "mov x30, xzr",
-        "blr x16",
-        "brk #0",
+        // The entry never returns; a return would branch to 0 and fault.
+        "br x16",
     )
 }
 
@@ -615,7 +626,9 @@ mod tests {
     }
 
     /// An exception raised 200 KiB down a guest thread's stack, in host
-    /// code with its own handler, reaches that handler. With bounds that
+    /// code with its own handler, reaches that handler (here the thread's
+    /// start routine, whose frame begins at the top of the stack: on arm64
+    /// that frame must lie below the TEB stack base, see `switch_and_call`). With bounds that
     /// covered only the top of a split stack, Windows found no valid frame
     /// and ended the process with the raw exception code: the app crash in
     /// the shader compiler (0xC0000094, handled inside D3DCompile when the
