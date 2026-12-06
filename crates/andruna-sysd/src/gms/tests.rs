@@ -596,11 +596,12 @@ fn a_sign_in_that_adds_the_account_stays_signed_in_when_the_screen_closes() {
 fn a_screen_that_never_opens_fails_the_sign_in() {
     let f = fixture("screen-never");
     let (fake, s) = screen(&f, false);
-    f.google.set_driver(Arc::new(signin::MicrogSignIn::with_open_timeout(
-        s,
-        Arc::downgrade(&f.google),
-        Duration::from_millis(300),
-    )));
+    f.google
+        .set_driver(Arc::new(signin::MicrogSignIn::with_open_timeout(
+            s,
+            Arc::downgrade(&f.google),
+            Duration::from_millis(300),
+        )));
     f.google.begin_sign_in();
     let st = wait_for(&f, |s| s.sign_in == SignInState::Idle);
     assert_eq!(st.outcome, SignInOutcome::Failed);
