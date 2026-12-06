@@ -107,22 +107,94 @@ public sealed class WindowSizeStore(string systemDir)
         return new WindowSizeChoices(preset, remember, apps) { AppTitleBar = appTitleBar };
     }
 
-    /// <summary>Writes the choices; the file is replaced at once, so sysd never reads half of it.</summary>
+    /// <summary>
+    /// Writes the choices; the file is replaced at once, so sysd never reads half of it.
+    /// Lines this store does not own (other settings such as <c>window_owner</c>, comments)
+    /// are kept as they were, in order; the choices take the place of their old lines.
+    /// </summary>
     public void Save(WindowSizeChoices choices)
     {
-        var text = new StringBuilder()
-            .Append("default=").Append(Name(choices.Default)).Append('\n')
-            .Append("remember=").Append(choices.Remember ? "yes" : "no").Append('\n')
-            .Append("titlebar=").Append(choices.AppTitleBar ? "app" : "windows").Append('\n');
-        foreach (var (package, preset) in choices.Apps.OrderBy(a => a.Key, StringComparer.Ordinal))
+        var settings = new (string Key, string Line)[]
         {
-            text.Append("app.").Append(package).Append('=').Append(Name(preset)).Append('\n');
+            ("default", "default=" + Name(choices.Default)),
+            ("remember", "remember=" + (choices.Remember ? "yes" : "no")),
+            ("titlebar", "titlebar=" + (choices.AppTitleBar ? "app" : "windows")),
+        };
+        var apps = choices.Apps.OrderBy(a => a.Key, StringComparer.Ordinal)
+            .Select(a => "app." + a.Key + "=" + Name(a.Value))
+            .ToList();
+
+        var lines = new List<string>();
+        var written = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var line in ExistingLines())
+        {
+            var eq = line.IndexOf('=');
+            var key = eq < 0 ? null : line[..eq].Trim();
+            if (key is not null && settings.FirstOrDefault(s => s.Key == key) is { Line: not null } setting)
+            {
+                if (written.Add(key))
+                {
+                    lines.Add(setting.Line);
+                }
+            }
+            else if (key is not null && key.StartsWith("app.", StringComparison.Ordinal))
+            {
+                if (written.Add("app."))
+                {
+                    lines.AddRange(apps);
+                }
+            }
+            else
+            {
+                lines.Add(line);
+            }
+        }
+
+        foreach (var (key, line) in settings)
+        {
+            if (written.Add(key))
+            {
+                lines.Add(line);
+            }
+        }
+
+        if (written.Add("app."))
+        {
+            lines.AddRange(apps);
+        }
+
+        var text = new StringBuilder();
+        foreach (var line in lines)
+        {
+            text.Append(line).Append('\n');
         }
 
         Directory.CreateDirectory(systemDir);
         var temp = SettingsFile + ".tmp";
         File.WriteAllText(temp, text.ToString(), new UTF8Encoding(false));
         File.Move(temp, SettingsFile, overwrite: true);
+    }
+
+    /// <summary>The settings file's lines without line ends; none when it is missing or unreadable.</summary>
+    private List<string> ExistingLines()
+    {
+        string text;
+        try
+        {
+            text = File.ReadAllText(SettingsFile);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+
+        var lines = text.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
+        if (lines.Count > 0 && lines[^1].Length == 0)
+        {
+            lines.RemoveAt(lines.Count - 1);
+        }
+
+        return lines;
     }
 
     /// <summary>Sets one app's preset (null: the default) and forgets its saved size.</summary>
