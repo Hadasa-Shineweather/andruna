@@ -90,7 +90,9 @@ function Texts($root) {
     $root.FindAll($TS::Descendants, (Cond $A::ControlTypeProperty $CT::Text)) | ForEach-Object { $_.Current.Name }
 }
 function Wait-Text($root, [string]$pattern, [int]$timeoutS = 30) {
-    Wait-Until { Texts $root | Where-Object { $_ -match $pattern } | Select-Object -First 1 } "text /$pattern/" $timeoutS
+    # Matched without the bidi controls (isolates U+2066..U+2069, marks U+200E
+    # and U+200F) that keep names and numbers in their own direction.
+    Wait-Until { Texts $root | Where-Object { ($_ -replace '[‎‏⁦-⁩]', '') -match $pattern } | Select-Object -First 1 } "text /$pattern/" $timeoutS
 }
 function Scroll($root, [double]$percent) {
     $sv = $root.FindAll($TS::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | Where-Object {
