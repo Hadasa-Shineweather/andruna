@@ -115,7 +115,8 @@ fn run(supervisor: &Arc<Supervisor>, log: &Path, activity: &str, limit: Duration
 
 fn has(r: &[String], want: &str) {
     assert!(
-        r.iter().any(|l| l == want || l.starts_with(&format!("{want} "))),
+        r.iter()
+            .any(|l| l == want || l.starts_with(&format!("{want} "))),
         "{want:?} missing in {r:?}"
     );
 }

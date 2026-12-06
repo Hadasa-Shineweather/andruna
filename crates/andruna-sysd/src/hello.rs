@@ -97,7 +97,10 @@ fn now_ms() -> i64 {
 /// the user's keys as invalidated. Not without a Windows Hello PIN or
 /// device.
 pub fn has_secure_user_id(availability: u8) -> bool {
-    !matches!(availability, hello::NOT_CONFIGURED | hello::DEVICE_NOT_PRESENT)
+    !matches!(
+        availability,
+        hello::NOT_CONFIGURED | hello::DEVICE_NOT_PRESENT
+    )
 }
 
 /// Windows' `UserConsentVerifierAvailability` as an availability code.

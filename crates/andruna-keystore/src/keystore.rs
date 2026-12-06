@@ -349,8 +349,12 @@ impl Keystore {
     /// Returns the new secure id.
     pub fn credential_removed(&self) -> KsResult<u64> {
         let v = new_user_sid()?;
-        std::fs::write(self.dir.join(USER_SID_FILE), v.to_le_bytes())
-            .map_err(|e| err(error::SYSTEM_ERROR, format!("writing the user's secure id: {e}")))?;
+        std::fs::write(self.dir.join(USER_SID_FILE), v.to_le_bytes()).map_err(|e| {
+            err(
+                error::SYSTEM_ERROR,
+                format!("writing the user's secure id: {e}"),
+            )
+        })?;
         self.user_sid.store(v, Ordering::SeqCst);
         *self.last_auth_ms.lock().unwrap_or_else(|e| e.into_inner()) = None;
         Ok(v)
