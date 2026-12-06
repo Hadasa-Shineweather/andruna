@@ -174,9 +174,10 @@ internal static class InstallDialog
         private readonly InstallViewModel _vm;
         private readonly Image _icon = new() { Width = 64, Height = 64 };
         private readonly FontIcon _placeholder = new() { Glyph = "", FontSize = 32 };
-        private readonly TextBlock _label = new() { Style = Style("SubtitleTextBlockStyle"), TextWrapping = TextWrapping.Wrap };
+        // The app's label and the file name are in their own language, not the UI's.
+        private readonly TextBlock _label = new() { Style = Style("SubtitleTextBlockStyle"), TextWrapping = TextWrapping.Wrap, TextReadingOrder = TextReadingOrder.DetectFromContent };
         private readonly TextBlock _version = new() { Opacity = 0.8 };
-        private readonly TextBlock _file = new() { Style = Style("CaptionTextBlockStyle"), Opacity = 0.6, TextTrimming = TextTrimming.CharacterEllipsis };
+        private readonly TextBlock _file = new() { Style = Style("CaptionTextBlockStyle"), Opacity = 0.6, TextTrimming = TextTrimming.CharacterEllipsis, TextReadingOrder = TextReadingOrder.DetectFromContent };
         private readonly ProgressRing _ring = new() { Width = 20, Height = 20, IsActive = true };
         private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
         private readonly InfoBar _problem = new() { IsClosable = false, Severity = InfoBarSeverity.Error };

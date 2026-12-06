@@ -20,6 +20,7 @@ public sealed class SettingsViewModel : ObservableObject
     private WindowSizeChoices _windowChoices;
     private readonly CameraSettingsStore? _camera;
     private bool _imageInPlace;
+    private readonly string _productVersion;
     private readonly IStrings _strings;
     private readonly ServiceConnection _service;
     private readonly AppLanguage _startupLanguage;
@@ -43,8 +44,18 @@ public sealed class SettingsViewModel : ObservableObject
         _service = service;
         _strings = strings;
         VersionText = strings.Format("AboutVersionFormat", identity.Version, identity.Architecture);
+        _productVersion = identity.Version;
         _serviceText = strings.Get("AboutServiceChecking");
     }
+
+    /// <summary>
+    /// The version to show for sysd: what it reports, or the manager's full
+    /// product version (0.1.0-alpha.2) when sysd reports only its numeric
+    /// part (0.1.0) of the same release, so the service is not shown as a
+    /// different, final release.
+    /// </summary>
+    public static string ServiceVersion(string reported, string product) =>
+        !string.IsNullOrEmpty(reported) && product.StartsWith(reported + "-", StringComparison.Ordinal) ? product : reported;
 
     /// <summary>Raised after the theme setting changed, so the window can apply it.</summary>
     public event EventHandler<AppTheme>? ThemeChanged;
@@ -238,7 +249,7 @@ public sealed class SettingsViewModel : ObservableObject
         if (snapshot.State == ServiceState.Running)
         {
             var status = snapshot.Status!;
-            ServiceText = _strings.Format("AboutServiceRunningFormat", status.Version);
+            ServiceText = _strings.Format("AboutServiceRunningFormat", ServiceVersion(status.Version, _productVersion));
             ServiceDetail = _strings.Format("AboutServiceStatusFormat", FormatUptime(status.UptimeMs), status.Hosts, status.Pid);
         }
         else

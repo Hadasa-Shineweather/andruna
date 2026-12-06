@@ -78,7 +78,7 @@ public sealed partial class DiagnosticsPage
             body.Children.Add(apps);
         }
 
-        var hint = new TextBlock { TextWrapping = TextWrapping.Wrap, Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"] };
+        var hint = Ui.Paragraph(string.Empty, "CaptionTextBlockStyle");
         var text = new TextBox
         {
             Header = Loc.Get("SendDescriptionHeader"),
@@ -86,6 +86,7 @@ public sealed partial class DiagnosticsPage
             TextWrapping = TextWrapping.Wrap,
             MaxLength = ReportPayloadBuilder.MaxDescription,
             Height = 160,
+            TextReadingOrder = TextReadingOrder.UseFlowDirection,
         };
         text.Text = description;
         ScrollViewer.SetVerticalScrollBarVisibility(text, ScrollBarVisibility.Auto);
@@ -157,7 +158,7 @@ public sealed partial class DiagnosticsPage
             Title = Loc.Get("SendPublicTitle"),
             Message = Loc.Get(kind == SendKind.Suggestion ? "SendPublicMessageSuggestion" : "SendPublicMessage"),
         });
-        body.Children.Add(new TextBlock { Text = Loc.Get("SendReviewIntro"), TextWrapping = TextWrapping.Wrap });
+        body.Children.Add(Ui.Paragraph(Loc.Get("SendReviewIntro")));
 
         // AcceptsReturn before Text: without it a TextBox keeps only the first line.
         var preview = new TextBox
@@ -188,12 +189,7 @@ public sealed partial class DiagnosticsPage
         }
 
         body.Children.Add(preview);
-        body.Children.Add(new TextBlock
-        {
-            Text = Loc.Get("SendRedactionNote"),
-            TextWrapping = TextWrapping.Wrap,
-            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
-        });
+        body.Children.Add(Ui.Paragraph(Loc.Get("SendRedactionNote"), "CaptionTextBlockStyle"));
 
         var dialog = new ContentDialog
         {

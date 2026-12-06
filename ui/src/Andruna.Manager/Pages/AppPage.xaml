@@ -14,39 +14,42 @@
         <StackPanel Padding="36,20,36,36" MaxWidth="1000" HorizontalAlignment="Stretch">
 
             <!-- Header: icon, name, package, version, and the main actions. Only what sysd reported. -->
-            <Grid ColumnSpacing="20">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <Grid Width="72" Height="72" CornerRadius="16" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
-                    <FontIcon Glyph="&#xE71D;" FontSize="36" Visibility="{x:Bind local:Ui.Hide(Vm.HasIcon), Mode=OneWay}" />
-                    <Image Source="{x:Bind local:Ui.Image(Vm.IconPath), Mode=OneWay}" Visibility="{x:Bind local:Ui.Visible(Vm.HasIcon), Mode=OneWay}" />
+            <!-- The name keeps its line; the buttons go below it when the window is narrow. -->
+            <local:HeaderPanel Spacing="20">
+                <Grid ColumnSpacing="20">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid Width="72" Height="72" CornerRadius="16" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                        <FontIcon Glyph="&#xE71D;" FontSize="36" Visibility="{x:Bind local:Ui.Hide(Vm.HasIcon), Mode=OneWay}" />
+                        <Image Source="{x:Bind local:Ui.Image(Vm.IconPath), Mode=OneWay}" Visibility="{x:Bind local:Ui.Visible(Vm.HasIcon), Mode=OneWay}" />
+                    </Grid>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                        <TextBlock Text="{x:Bind Vm.Title, Mode=OneWay}" Style="{StaticResource TitleTextBlockStyle}" TextTrimming="CharacterEllipsis"
+                                   TextReadingOrder="DetectFromContent" />
+                        <TextBlock Text="{x:Bind Vm.PackageName}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   FlowDirection="LeftToRight" HorizontalAlignment="Left" IsTextSelectionEnabled="True" />
+                        <TextBlock Text="{x:Bind Vm.VersionText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
                 </Grid>
-                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                    <TextBlock Text="{x:Bind Vm.Title, Mode=OneWay}" Style="{StaticResource TitleTextBlockStyle}" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Text="{x:Bind Vm.PackageName}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                               FlowDirection="LeftToRight" HorizontalAlignment="Left" IsTextSelectionEnabled="True" />
-                    <TextBlock Text="{x:Bind Vm.VersionText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
-                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                </StackPanel>
-                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                    <Button Style="{StaticResource AccentButtonStyle}" IsEnabled="{x:Bind Vm.CanOpen, Mode=OneWay}" Click="OnOpenClick"
-                            AutomationProperties.Name="{l:Str Key=AppOpenButton}">
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <FontIcon Glyph="&#xE8A7;" FontSize="14" />
-                            <TextBlock Text="{l:Str Key=AppOpenButton}" />
-                        </StackPanel>
-                    </Button>
-                    <Button IsEnabled="{x:Bind Vm.CanPin, Mode=OneWay}" Click="OnPinClick" AutomationProperties.Name="{l:Str Key=AppPinButton}">
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <FontIcon Glyph="&#xE718;" FontSize="14" />
-                            <TextBlock Text="{l:Str Key=AppPinButton}" />
-                        </StackPanel>
-                    </Button>
-                </StackPanel>
-            </Grid>
+                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Button Style="{StaticResource AccentButtonStyle}" IsEnabled="{x:Bind Vm.CanOpen, Mode=OneWay}" Click="OnOpenClick"
+                                AutomationProperties.Name="{l:Str Key=AppOpenButton}">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <FontIcon Glyph="&#xE8A7;" FontSize="14" />
+                                <TextBlock Text="{l:Str Key=AppOpenButton}" />
+                            </StackPanel>
+                        </Button>
+                        <Button IsEnabled="{x:Bind Vm.CanPin, Mode=OneWay}" Click="OnPinClick" AutomationProperties.Name="{l:Str Key=AppPinButton}">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <FontIcon Glyph="&#xE718;" FontSize="14" />
+                                <TextBlock Text="{l:Str Key=AppPinButton}" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+            </local:HeaderPanel>
 
             <InfoBar Margin="0,20,0,0"
                      IsOpen="{x:Bind Vm.HasProblem, Mode=OneWay}"

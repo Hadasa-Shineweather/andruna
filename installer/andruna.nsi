@@ -99,7 +99,12 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "Andruna contributors"
 !include "lang\en-US.nsh"
 !include "lang\he-IL.nsh"
 LicenseLangString TermsFile ${LANG_ENGLISH} "${__FILEDIR__}\lang\terms-en-US.txt"
-LicenseLangString TermsFile ${LANG_HEBREW} "${__FILEDIR__}\lang\terms-he-IL.txt"
+; Hebrew as rich text: a plain text file is laid out left to right and left
+; aligned in the terms control, and its paragraphs take their direction from
+; their first word (Andruna). terms-he-IL.rtf is terms-he-IL.txt with each
+; paragraph right to left and right aligned (\rtlpar\qr); a test keeps the two
+; texts the same.
+LicenseLangString TermsFile ${LANG_HEBREW} "${__FILEDIR__}\lang\terms-he-IL.rtf"
 
 Function .onInit
   ${IfNot} ${AtLeastBuild} 22000
