@@ -128,20 +128,6 @@ jobs:
           cargo xtask compat-scan --sweep --fetch --baseline
           if ($LASTEXITCODE -ne 0) { throw "an app gained a compatibility gap (see the step's output and out/compat-scan)" }
 
-      - name: TEMPORARY framework jars (farm)
-        if: success() || failure()
-        uses: actions/download-artifact@v4
-        with:
-          pattern: guest-{framework-java,java}-any
-          path: .
-          merge-multiple: true
-      - name: TEMPORARY andruna-services.jar compiles
-        if: success() || failure()
-        run: |
-          $env:PATH = "$env:JAVA_HOME_21_X64\bin;$env:PATH"
-          python java/services/build.py
-          if ($LASTEXITCODE -ne 0) { throw "java/services/build.py failed" }
-
       - name: Report
         if: always()
         uses: actions/upload-artifact@v4
