@@ -77,6 +77,7 @@
 <ul>
   <li>דף אינטרנט בתוך אפליקציה נשאר לפעמים ריק, כי תהליך עזר של Microsoft Edge WebView2 נתקע כשעלה.</li>
   <li>הסרת Andruna מוחקת עכשיו גם את פרופילי הבידוד ש-Windows יצרה לאפליקציות שלה; פרופילים שנשארו מהתקנה או מהסרה שנכשלה בעבר מנוקים בפעם הבאה ש-Andruna עולה (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0162-appcontainer-profile-ledger.md">ADR 0162</a>).</li>
+  <li>כשהאפליקציה עצמה פותחת את החלון שלה (ההגדרה <code>window_owner=app</code>), אפליקציות שמציירות את המסך שלהן נעצרו מיד בעלייה, כי לא קיבלו את קצב הרענון של המסך. עכשיו הן מקבלות אותו מהחלון של האפליקציה עצמה (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0172-app-owned-window.md">ADR 0172</a>).</li>
 </ul>
 <h3>כדאי לדעת</h3>
 <ul>

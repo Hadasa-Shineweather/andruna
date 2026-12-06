@@ -77,6 +77,7 @@
 <ul>
   <li>A web page inside an app could stay blank because a helper process of Microsoft Edge WebView2 stalled when it started.</li>
   <li>Removing Andruna now also removes the Windows sandbox profiles of its apps; profiles left behind by an earlier failed install or removal are cleaned up the next time Andruna starts (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0162-appcontainer-profile-ledger.md">ADR 0162</a>).</li>
+  <li>When an app opens its own window (the <code>window_owner=app</code> setting), apps that draw their screen stopped right at start because they got no display refresh timing. They now get it from the app's own window (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0172-app-owned-window.md">ADR 0172</a>).</li>
 </ul>
 <h3>Good to know</h3>
 <ul>
