@@ -58,10 +58,13 @@ public sealed class SettingsViewModel : ObservableObject
         !string.IsNullOrEmpty(reported) && product.StartsWith(reported + "-", StringComparison.Ordinal) ? product : reported;
 
     /// <summary>
-    /// A version for a sentence: its hyphens do not break the line
-    /// (0.1.0-alpha.2 stays whole; U+2011, the non-breaking hyphen).
+    /// A version for a sentence: left to right as a whole, and its hyphens do
+    /// not break the line (0.1.0-alpha.2 stays whole; U+2011, the
+    /// non-breaking hyphen). Left-to-right marks (U+200E) around it, not an
+    /// isolate: WinUI's text layout ignores the isolates, and in a Hebrew
+    /// sentence the version was shown as "alpha.2-0.1.0".
     /// </summary>
-    public static string Unbroken(string version) => version.Replace('-', '\u2011');
+    public static string Unbroken(string version) => "\u200e" + version.Replace('-', '\u2011') + "\u200e";
 
     /// <summary>Raised after the theme setting changed, so the window can apply it.</summary>
     public event EventHandler<AppTheme>? ThemeChanged;

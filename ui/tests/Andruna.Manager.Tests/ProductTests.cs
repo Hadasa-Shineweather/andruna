@@ -799,7 +799,7 @@ public sealed class DiagnosticsViewModelTests : IDisposable
         await vm.LoadAsync("com.example.app");
 
         Assert.True(vm.ServiceRunning);
-        Assert.Equal("AboutServiceRunningFormat:0.1.0", vm.ServiceText);
+        Assert.Equal("AboutServiceRunningFormat:\u200E0.1.0\u200E", vm.ServiceText);
         var crash = Assert.Single(vm.Crashes);
         Assert.Equal(("CrashTitle:Example", "CrashReasonAccessViolation"), (crash.Title, crash.Explanation));
         Assert.Equal(new DiagnosticsApp("com.example.app", "Example"), vm.SelectedApp);

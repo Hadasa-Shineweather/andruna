@@ -239,8 +239,8 @@ public partial class RightToLeftTests
     [Fact]
     public void Versions_DoNotBreakAtTheirHyphen()
     {
-        Assert.Equal("0.1.0\u2011alpha.2", SettingsViewModel.Unbroken("0.1.0-alpha.2"));
-        Assert.Equal("0.1.0", SettingsViewModel.Unbroken("0.1.0"));
+        Assert.Equal("\u200E0.1.0\u2011alpha.2\u200E", SettingsViewModel.Unbroken("0.1.0-alpha.2"));
+        Assert.Equal("\u200E0.1.0\u200E", SettingsViewModel.Unbroken("0.1.0"));
     }
 
     [GeneratedRegex("[\u05D0-\u05EA]")]
