@@ -57,6 +57,7 @@ Commands:
             [--arch x64|arm64] [--out <dir>] [--cache <dir>] [--runtime <dir>]
             [--bin-dir <dir>] [--art-root <dir>] [--survive <s>] [--timeout <s>]
             [--keep-installed] [--require install|start|resume|window|interact] [--native]
+            [--locale <tag>[,<tag>]...|system]
         Fetch the apps of tests/app-sweep/apps.toml (pinned SHA-256, mirrors
         in order; cache default .cache/app-sweep), install each through a
         sysd of its own (instance app-sweep, data root <out>/root), start it
@@ -69,6 +70,9 @@ Commands:
         out/guest/<arch>/art-root) unless --runtime names an install folder.
         Writes <out>/results.json and results.md (default out/app-sweep).
         --require fails the command when an app misses a step of that stage.
+        --locale fixes the apps' locales (sysd's ANDRUNA_TEST_LOCALES);
+        `system` follows the PC's languages. Default: en-US for --stage use
+        (the scripts read English text, left to right), system otherwise.
         With the framework in the ART root, the system root, the hwui and gles
         outputs are staged too and apps start through the system server;
         onCreate and onResume are read from the app's event log (ADR 0094),
@@ -582,12 +586,13 @@ fn run(args: &[String]) -> Result<()> {
                     }),
                 }
             };
+            let stage = match opts.value("--stage")? {
+                Some(s) => app_sweep::Stage::parse(&s)?,
+                None => app_sweep::Stage::Start,
+            };
             let o = app_sweep::Options {
                 apps: opts.values("--app")?,
-                stage: match opts.value("--stage")? {
-                    Some(s) => app_sweep::Stage::parse(&s)?,
-                    None => app_sweep::Stage::Start,
-                },
+                stage,
                 arch,
                 out: opts.value("--out")?.map(PathBuf::from).unwrap_or_else(|| {
                     root.join("out").join(if native {
@@ -606,6 +611,10 @@ fn run(args: &[String]) -> Result<()> {
                 survive: secs(opts.value("--survive")?, "--survive", 10)?,
                 timeout: secs(opts.value("--timeout")?, "--timeout", 60)?,
                 keep_installed: opts.flag("--keep-installed"),
+                locales: match opts.value("--locale")? {
+                    Some(v) => app_sweep::parse_locales(&v)?,
+                    None => app_sweep::default_locales(stage),
+                },
                 require: match opts.value("--require")? {
                     Some(s) => Some(app_sweep::Stage::parse(&s)?),
                     None => None,

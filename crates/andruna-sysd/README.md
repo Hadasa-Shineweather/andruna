@@ -14,6 +14,13 @@ What exists now:
   logfmt line per event, rotated at 1 MiB with four old files kept.
 - **Idle shutdown**: exits 30 s (`--idle-timeout-ms`) after the last client
   disconnected and the last host process ended.
+- **Locales** (`locales.rs`, ADR 0139): the guest's system locale list
+  is Windows' preferred languages. Development and tests only: with a
+  `--root` data root, `ANDRUNA_TEST_LOCALES` (comma-separated tags, for
+  example `en-US`) fixes the list in place of Windows' (logged as
+  `locales_fixed`); it reaches the guest through the same properties.
+  The app sweep's scripted runs use it (`cargo xtask app-sweep
+  --locale`). The product (no `--root`) ignores it.
 - **Pipe server** with the protocol of [andruna-ipc](../andruna-ipc/README.md):
   ping, status, start package or activity, focus window, list packages,
   the event stream, missing-function counters.
