@@ -21,7 +21,8 @@ public sealed partial class SettingsPage : Page
             App.Identity,
             App.Service,
             Loc.Strings,
-            new WindowSizeStore(App.Paths.System));
+            new WindowSizeStore(App.Paths.System),
+            new CameraSettingsStore(App.Paths.System));
         Vm.ThemeChanged += (_, theme) => App.MainWindow?.ApplyTheme(theme);
         InitializeComponent();
 

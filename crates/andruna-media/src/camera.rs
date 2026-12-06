@@ -45,6 +45,9 @@ pub enum Panel {
     Other,
     /// No physical location: a camera plugged into the PC (USB).
     External,
+    /// Not a device: the image the user chooses in place of a camera
+    /// ([`crate::camera_image`], ADR 0175).
+    Image,
 }
 
 impl Panel {
@@ -54,6 +57,7 @@ impl Panel {
             Panel::Back => 1,
             Panel::Other => 2,
             Panel::External => 3,
+            Panel::Image => 4,
         }
     }
 
@@ -62,6 +66,7 @@ impl Panel {
             0 => Panel::Front,
             1 => Panel::Back,
             2 => Panel::Other,
+            4 => Panel::Image,
             _ => Panel::External,
         }
     }
@@ -803,7 +808,13 @@ mod tests {
         pld[8] = 6 << 3;
         assert_eq!(panel_from_pld(&pld), Panel::External);
         assert_eq!(panel_from_pld(&[0; 4]), Panel::External);
-        for p in [Panel::Front, Panel::Back, Panel::Other, Panel::External] {
+        for p in [
+            Panel::Front,
+            Panel::Back,
+            Panel::Other,
+            Panel::External,
+            Panel::Image,
+        ] {
             assert_eq!(Panel::from_code(p.code()), p);
         }
     }

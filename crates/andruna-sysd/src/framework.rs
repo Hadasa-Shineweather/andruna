@@ -1033,6 +1033,17 @@ pub struct SystemServer {
 
 impl SystemServer {
     pub fn new(control: File, on_missing: crate::apps::MissingSink) -> io::Result<Self> {
+        Self::with_image_camera(control, on_missing, false)
+    }
+
+    /// As [`Self::new`]; `image_camera`: the user allows an image in place
+    /// of a camera (ADR 0175), so the camera features are declared even
+    /// without a PC camera.
+    pub fn with_image_camera(
+        control: File,
+        on_missing: crate::apps::MissingSink,
+        image_camera: bool,
+    ) -> io::Result<Self> {
         let s = Self {
             control: Mutex::new(Some(control)),
             state: Mutex::default(),
@@ -1075,7 +1086,7 @@ impl SystemServer {
         let bt = andruna_bluetooth::adapter().ok().flatten();
         crate::info!("bluetooth", state = bluetooth_line(bt.as_ref()).trim_end());
         s.send(&bluetooth_line(bt.as_ref()))?;
-        let hw = crate::features::detect();
+        let hw = crate::features::detect_with(image_camera);
         crate::info!("features", list = crate::features::line(&hw).trim_end());
         s.send(&crate::features::line(&hw))?;
         Ok(s)

@@ -106,6 +106,7 @@ public static class SysdWire
         public const ushort Permission = 1;
         public const ushort Crash = 2;
         public const ushort FilePicker = 3;
+        public const ushort CameraSource = 4;
     }
 
     /// <summary>Encodes a request payload (without the length prefix).</summary>
@@ -361,6 +362,10 @@ public static class SysdWire
                     b.U8(f.Multiple ? (byte)1 : (byte)0);
                     b.Str(f.SuggestedName);
                     b.Str(f.InitialDir);
+                    break;
+                case DialogBody.CameraSource cs:
+                    type = DialogType.CameraSource;
+                    b.Str(cs.Camera);
                     break;
                 case DialogBody.Unknown u:
                     type = u.Type;
@@ -639,6 +644,7 @@ public static class SysdWire
                 DialogType.Permission => new DialogBody.Permission(body.Str(), body.StrList(), body.Bool(), (WindowsLocation)body.U8()),
                 DialogType.Crash => new DialogBody.Crash(body.U32(), body.U32(), body.Str()),
                 DialogType.FilePicker => new DialogBody.FilePicker((PickerMode)body.U8(), body.StrList(), body.StrList(), body.Bool(), body.Str(), body.Str()),
+                DialogType.CameraSource => new DialogBody.CameraSource(body.Str()),
                 _ => new DialogBody.Unknown(type),
             };
             if (d is not DialogBody.Unknown)

@@ -456,6 +456,10 @@ internal static class TestWire
                 Str(f.SuggestedName);
                 Str(f.InitialDir);
                 break;
+            case DialogBody.CameraSource cs:
+                type = SysdWire.DialogType.CameraSource;
+                Str(cs.Camera);
+                break;
             case DialogBody.Unknown u:
                 type = u.Type;
                 break;
@@ -525,6 +529,7 @@ internal static class TestWire
                 SysdWire.DialogType.Permission => new DialogBody.Permission(Str(), Strs(), payload[at++] == 1, (WindowsLocation)payload[at++]),
                 SysdWire.DialogType.Crash => new DialogBody.Crash(U32(), U32(), Str()),
                 SysdWire.DialogType.FilePicker => new DialogBody.FilePicker((PickerMode)payload[at++], Strs(), Strs(), payload[at++] == 1, Str(), Str()),
+                SysdWire.DialogType.CameraSource => new DialogBody.CameraSource(Str()),
                 _ => new DialogBody.Unknown(type),
             };
             at = end;

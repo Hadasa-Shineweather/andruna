@@ -9,6 +9,8 @@
 
 #![allow(dead_code)]
 
+pub mod camera_image;
+
 use std::path::{Path, PathBuf};
 
 use andruna_sysd::Layout;

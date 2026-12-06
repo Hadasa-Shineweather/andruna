@@ -57,6 +57,7 @@ macro_rules! gfn {
 pub mod analysis;
 pub mod camera;
 pub mod camera_host;
+pub mod camera_image;
 pub mod camera_remote;
 pub mod codec;
 pub mod codecs;
@@ -93,11 +94,13 @@ pub mod errno {
     pub const EBUSY: i32 = -16;
     pub const ENOENT: i32 = -2;
     pub const ENODEV: i32 = -19;
+    pub const EFBIG: i32 = -27;
     pub const ENOSPC: i32 = -28;
     pub const EINVAL: i32 = -22;
     pub const ENOSYS: i32 = -38;
     pub const EOPNOTSUPP: i32 = -95;
     pub const ETIMEDOUT: i32 = -110;
+    pub const ECANCELED: i32 = -125;
 }
 
 static SESSION: Mutex<Option<(String, Option<String>)>> = Mutex::new(None);

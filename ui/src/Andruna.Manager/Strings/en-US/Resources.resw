@@ -171,6 +171,30 @@
   <data name="SettingsAppTitleBarDescription" xml:space="preserve">
     <value>The title bar of each app's window takes the app's color. Off: the Windows style. Open windows change at once</value>
   </data>
+  <data name="SettingsCameraHeader" xml:space="preserve">
+    <value>Camera</value>
+  </data>
+  <data name="SettingsImageInPlaceTitle" xml:space="preserve">
+    <value>Allow choosing an image from the PC instead of taking a photo</value>
+  </data>
+  <data name="SettingsImageInPlaceDescription" xml:space="preserve">
+    <value>Apps that take photos, for example of a cheque or a document, can get an image file you choose instead of a picture from the camera. Some apps check that a live camera is used and will still refuse.</value>
+  </data>
+  <data name="CameraSourceWindowTitle" xml:space="preserve">
+    <value>Camera</value>
+  </data>
+  <data name="CameraSourceAsk" xml:space="preserve">
+    <value>{0} wants to use the camera.</value>
+  </data>
+  <data name="CameraSourceUseCamera" xml:space="preserve">
+    <value>Use the camera</value>
+  </data>
+  <data name="CameraSourceChooseImage" xml:space="preserve">
+    <value>Choose an image</value>
+  </data>
+  <data name="CameraSourceCancel" xml:space="preserve">
+    <value>Cancel</value>
+  </data>
   <data name="AppSectionGpu" xml:space="preserve">
     <value>Graphics processor</value>
   </data>

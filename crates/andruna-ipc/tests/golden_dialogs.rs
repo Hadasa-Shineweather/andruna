@@ -6,8 +6,9 @@
 //! rewrites it after an intended change.
 
 use andruna_ipc::{
-    CrashDialog, Dialog, DialogBody, ErrorCode, FilePickerDialog, ManualLocation, PermissionDialog,
-    PickedDocument, PickerMode, Request, Response, WindowsLocation, choice,
+    CameraSourceDialog, CrashDialog, Dialog, DialogBody, ErrorCode, FilePickerDialog,
+    ManualLocation, PermissionDialog, PickedDocument, PickerMode, Request, Response,
+    WindowsLocation, choice,
 };
 
 fn haifa() -> ManualLocation {
@@ -40,6 +41,12 @@ fn camera() -> DialogBody {
         permissions: vec!["android.permission.CAMERA".into()],
         one_time: true,
         windows_location: WindowsLocation::Unknown,
+    })
+}
+
+fn camera_source() -> DialogBody {
+    DialogBody::CameraSource(CameraSourceDialog {
+        camera: "Integrated Camera".into(),
     })
 }
 
@@ -117,6 +124,15 @@ fn requests() -> Vec<(&'static str, u32, Request)> {
                     r"C:\Users\user\Pictures\a.png".into(),
                     "C:\\Users\\user\\Pictures\\\u{5ea}\u{5de}\u{5d5}\u{5e0}\u{5d4}.jpg".into(),
                 ],
+            },
+        ),
+        (
+            "request.request_dialog_camera_source",
+            28,
+            Request::RequestDialog {
+                package: "com.example.bank".into(),
+                body: camera_source(),
+                timeout_ms: 60_000,
             },
         ),
         (
@@ -291,6 +307,20 @@ fn responses() -> Vec<(&'static str, u32, Response)> {
             Response::PickResult {
                 shown_us: 0,
                 documents: vec![],
+            },
+        ),
+        (
+            "response.dialogs_camera_source",
+            34,
+            Response::Dialogs {
+                cancelled: vec![],
+                dialog: Some(Dialog {
+                    id: 11,
+                    package: "com.example.bank".into(),
+                    label: "Bank".into(),
+                    icon_png: String::new(),
+                    body: camera_source(),
+                }),
             },
         ),
         (

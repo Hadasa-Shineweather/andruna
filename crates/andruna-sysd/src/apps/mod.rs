@@ -333,6 +333,9 @@ pub struct StartContext<'a> {
     /// Decides each camera the app opens (the package's `CAMERA` check,
     /// ADR 0151); `None`: the process gets no camera channel.
     pub camera: Option<CaptureCheck>,
+    /// An image the user chooses in place of a camera (ADR 0175); `None`:
+    /// never.
+    pub camera_images: Option<Arc<dyn andruna_media::camera_remote::ImageSource>>,
     /// Start the process in a job of its package with UI limits, nested in
     /// `job` ([`crate::hardening::job::launch`]; app-owned windows, ADR
     /// 0172). Else it is directly in `job`.
@@ -615,10 +618,11 @@ pub fn start_host(
     {
         drop((control_client, data_client));
         let package = pkg.name.clone();
+        let images = ctx.camera_images.clone();
         let served = thread::Builder::new()
             .name(format!("camera-{}", p.pid))
             .spawn(move || {
-                andruna_media::camera_remote::serve(
+                andruna_media::camera_remote::serve_with(
                     File::from(control),
                     File::from(data),
                     move || {
@@ -627,6 +631,7 @@ pub fn start_host(
                         ok
                     },
                     &andruna_media::camera_remote::MediaFoundation,
+                    images.as_deref().unwrap_or(&andruna_media::camera_remote::NoImages),
                 )
             });
         if let Err(e) = served {
