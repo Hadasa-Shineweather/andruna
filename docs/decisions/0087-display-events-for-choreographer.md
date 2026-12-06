@@ -70,3 +70,23 @@ the hwui stage, libandroid_runtime in the framework stage).
   receivers.
 - The wire format of the window channel gains two message kinds (0x20,
   0xA0); both sides ship together.
+
+## Amendment, 2026-12-06 (pending the maintainer's review)
+- **A process without a window gets a vsync source of its own.** Since
+  background starts (ADR 0104, amendment of 2026-12-05) an app process
+  can run without a window channel. `__andruna_display_events_open` then
+  returned `-ENODEV`, `nativeInit` threw, and an app whose startup code
+  calls `Choreographer.getInstance()` (androidx's `InitializationProvider`
+  does during `bindApplication`) crashed at start. On Android
+  Choreographer always has a vsync source. Now such a process serves its
+  connections itself: the same `DisplayEventServer`, pacing and records
+  as the compositor's, fed by a timer source on the uptime clock
+  (`VsyncSource::start_timer`) at the primary display's refresh rate, or
+  60 Hz when Windows reports none. The connection carries display id 0
+  and no mode changes.
+- The timer thread runs only while some connection waits for a vsync,
+  as the compositor clock's does: a background process that does not
+  draw has no wakeups.
+- A process with a window is unchanged: its connections come from the
+  compositor on its window channel. The window channel is in place
+  before the guest starts, so a process never switches sources.

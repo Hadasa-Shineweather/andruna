@@ -10,6 +10,10 @@
 //! sysd stop it (`stop-process`). Last, the sender's persisted job, due
 //! after the test has stopped the sender, makes the job scheduler start the
 //! sender's process again without a window (`start-process <package> job`).
+//! The target's content provider asks for Choreographer while its
+//! application is bound, as androidx's InitializationProvider does, and
+//! gets a frame although the process has no window (ADR 0087, amendment
+//! of 2026-12-06).
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs (the ART root
 //! with the framework and andruna-services.jar, the system root, andruna-app);
@@ -170,6 +174,8 @@ fn broadcasts_and_services_start_another_apps_process() {
         "done",
     ];
     let target_want = [
+        "choreographer",
+        "frame",
         "receiver",
         "service created",
         "service started",

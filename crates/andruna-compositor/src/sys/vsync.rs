@@ -13,6 +13,27 @@ pub fn wait_for_compositor_clock(timeout_ms: u32) -> bool {
     r != WAIT_TIMEOUT.0
 }
 
+/// The primary display's refresh rate in Hz, when Windows reports one
+/// (`EnumDisplaySettingsW` of the calling thread's desktop; 0 and 1 mean
+/// the hardware default and are not a rate).
+pub fn primary_refresh_hz() -> Option<u32> {
+    use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
+    let mut mode = DEVMODEW {
+        dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    // SAFETY: `mode` is a DEVMODEW with its size set; a null device name
+    // means the display of the calling thread's desktop (the primary).
+    let ok = unsafe {
+        EnumDisplaySettingsW(
+            windows::core::PCWSTR::null(),
+            ENUM_CURRENT_SETTINGS,
+            &mut mode,
+        )
+    };
+    (ok.as_bool() && mode.dmDisplayFrequency > 1).then_some(mode.dmDisplayFrequency)
+}
+
 /// A display target's identity: adapter LUID and video present source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TargetId {

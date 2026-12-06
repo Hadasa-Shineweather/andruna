@@ -18,7 +18,9 @@
 //!
 //! [`DisplayEventServer`] owns one subscription to the [`VsyncSource`],
 //! held only while some connection waits for a vsync: no app drawing means
-//! no wakeups, as with SurfaceFlinger's event thread.
+//! no wakeups, as with SurfaceFlinger's event thread. A process without
+//! a window serves its own connections from a timer source instead
+//! ([`DisplayEventServer::start_timer`]).
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
@@ -477,6 +479,18 @@ impl DisplayEventServer {
     /// Starts the dispatch thread; the vsync source starts with the first
     /// request.
     pub fn start() -> std::io::Result<DisplayEventServer> {
+        Self::start_with(None)
+    }
+
+    /// A server fed by a timer source ticking every `period_ns`
+    /// ([`VsyncSource::start_timer`]), for a process without a window.
+    pub fn start_timer(period_ns: i64) -> std::io::Result<DisplayEventServer> {
+        Self::start_with(Some(period_ns))
+    }
+
+    /// `timer`: the timer source's period, `None` for the compositor
+    /// clock.
+    fn start_with(timer: Option<i64>) -> std::io::Result<DisplayEventServer> {
         let shared = Arc::new(Shared {
             state: Mutex::new(ServerState::default()),
             wake: Condvar::new(),
@@ -484,7 +498,7 @@ impl DisplayEventServer {
         let s = shared.clone();
         let join = std::thread::Builder::new()
             .name("display-events".into())
-            .spawn(move || dispatch(s))?;
+            .spawn(move || dispatch(s, timer))?;
         Ok(DisplayEventServer {
             shared,
             join: Some(join),
@@ -571,7 +585,7 @@ fn read_requests(c: Arc<Connection>) {
 /// ticks. SurfaceFlinger keeps its vsync on for a while the same way.
 const IDLE_TICKS: u32 = 12;
 
-fn dispatch(shared: Arc<Shared>) {
+fn dispatch(shared: Arc<Shared>, timer: Option<i64>) {
     let mut source: Option<VsyncSource> = None;
     let mut rx: Option<Receiver<VsyncEvent>> = None;
     let mut idle = 0u32;
@@ -600,7 +614,11 @@ fn dispatch(shared: Arc<Shared>) {
         };
         if rx.is_none() {
             if source.is_none() {
-                match VsyncSource::start() {
+                let started = match timer {
+                    Some(p) => VsyncSource::start_timer(p),
+                    None => VsyncSource::start(),
+                };
+                match started {
                     Ok(s) => source = Some(s),
                     Err(_) => {
                         std::thread::sleep(Duration::from_millis(100));
@@ -795,5 +813,28 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(server.connections(), 0);
+    }
+
+    #[test]
+    fn a_timer_server_serves_a_process_without_a_window() {
+        let server = DisplayEventServer::start_timer(P60).unwrap();
+        let (_conn, app) = server.connect(None, Some(P60)).unwrap();
+        let mut last = None;
+        for _ in 0..3 {
+            app.send(&Request::Next.encode(), How::Block).unwrap();
+            let m = app.recv(Some(Duration::from_secs(2))).expect("a vsync");
+            match Event::decode(&m) {
+                Some(Event::Vsync(h, v)) => {
+                    assert_eq!(v.frame_interval, P60);
+                    assert!(h.timestamp <= crate::clock::uptime_ns());
+                    if let Some(l) = last {
+                        assert!(h.timestamp > l);
+                    }
+                    last = Some(h.timestamp);
+                }
+                other => panic!("not a vsync: {other:?}"),
+            }
+        }
+        assert_eq!(server.connections(), 1);
     }
 }
