@@ -81,6 +81,10 @@ they are merged.
   apps; profiles left behind by an earlier failed install or removal are
   cleaned up the next time Andruna starts
   ([ADR 0162](../decisions/0162-appcontainer-profile-ledger.md)).
+- When an app opens its own window (the `window_owner=app` setting), apps
+  that draw their screen stopped right at start because they got no
+  display refresh timing. They now get it from the app's own window
+  ([ADR 0172](../decisions/0172-app-owned-window.md)).
 
 ## Good to know
 

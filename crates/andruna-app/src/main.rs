@@ -16,8 +16,16 @@ fn main() {
     if args.len() == 1 && args[0] == "--host" {
         std::process::exit(andruna_app::host::run());
     }
-    if args.len() == 1 && args[0] == "--window-host" {
-        std::process::exit(andruna_app::host::run_window_only());
+    if args.first().is_some_and(|a| a == "--window-host") {
+        let check = match &args[1..] {
+            [] => false,
+            [a] if a == "--check-display-events" => true,
+            _ => {
+                eprintln!("andruna-app: --window-host [--check-display-events]");
+                std::process::exit(2);
+            }
+        };
+        std::process::exit(andruna_app::host::run_window_only(check));
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{USAGE}");

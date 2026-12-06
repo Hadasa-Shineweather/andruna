@@ -10,7 +10,9 @@
 //! the title, AppUserModelID and an icon from bytes, and that a resize,
 //! maximize and restore reach the app as configuration changes. The window
 //! is moved with `SetWindowPos` and posted `WM_SYSCOMMAND`s only: no real
-//! input is sent.
+//! input is sent. The contained process also opens a display event
+//! connection on its own window channel (`--check-display-events`), as the
+//! guest's Choreographer does, and the test sees its vsyncs arrive.
 
 use std::io::{PipeReader, PipeWriter};
 use std::os::windows::io::{AsHandle, AsRawHandle};
@@ -329,7 +331,12 @@ fn an_app_process_owns_and_draws_its_task_window() {
     // The window channel is the first pair of inherited handles (sysd
     // names its position among the host channel's handles).
     env.push("ANDRUNA_WINDOW_CHANNEL=0".into());
-    let args = vec!["--window-host".to_string()];
+    // The host also opens a display event connection on its window
+    // channel, as the guest's Choreographer does, and says what came.
+    let args = vec![
+        "--window-host".to_string(),
+        "--check-display-events".to_string(),
+    ];
     let process = appcontainer::launch(&Launch {
         sandbox: &pkg.sandbox,
         capabilities: &[Capability::Runtime],
@@ -346,10 +353,14 @@ fn an_app_process_owns_and_draws_its_task_window() {
     })
     .unwrap();
     drop((to_app_r, from_app_w, err_w));
+    let (display_tx, display_events) = mpsc::channel();
     std::thread::spawn(move || {
         use std::io::BufRead;
         for line in std::io::BufReader::new(err_r).lines().map_while(Result::ok) {
             eprintln!("app: {line}");
+            if line.contains("display events") {
+                let _ = display_tx.send(line);
+            }
         }
     });
     let (tx, reports) = mpsc::channel();
@@ -399,6 +410,17 @@ fn an_app_process_owns_and_draws_its_task_window() {
         integrity_level(process.process()),
         0x1000,
         "not low integrity"
+    );
+
+    // Display events (vsync) come from the app's own compositor, inside
+    // the AppContainer: a connection opens on the window channel and
+    // every requested vsync arrives, as Choreographer needs to start.
+    let line = display_events
+        .recv_timeout(Duration::from_secs(90))
+        .expect("the app said nothing about display events");
+    assert!(
+        line.contains("display events: 30 vsyncs"),
+        "display events in the app's window host: {line}"
     );
 
     // What sysd decided: title, AppUserModelID, the icon from bytes.

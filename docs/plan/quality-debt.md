@@ -51,14 +51,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   process's handle kept with the app-owned window when the supervisor
   attaches it. (crates/andruna-sysd/src/wm/app_input.rs, wm/mod.rs,
   aow/t5-input-channels, ADR 0172)
-- **App-owned windows: no display events in the app's window host** -
-  `__andruna_display_events_open` (crates/andruna-app/src/display.rs)
-  asks the window channel for a vsync connection that the app's own
-  window host (crates/andruna-app/src/window_host.rs) does not answer, so
-  it gets `EIO` and HWUI stops ("Initialization of Choreographer
-  failed"): an app that draws with HWUI cannot run with
-  `window_owner=app` yet. Proper: the window host serves display events
-  from its compositor. (crates/andruna-app, ADR 0172)
 - **App-owned windows: one window per app** - the broker keeps one
   checked window handle per task window; the dialogs and WebView hosts an
   app creates are not reported, so sysd's list of an app's windows (for
