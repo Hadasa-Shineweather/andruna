@@ -151,10 +151,8 @@ fn frame(handle: u64) -> (u32, u32, Vec<u8>) {
 
 fn close(handle: u64) {
     // SAFETY: a handle of this test.
-    assert_eq!(
-        unsafe { andruna_media::camera_host::camera_close(handle) },
-        0
-    );
+    let r = unsafe { andruna_media::camera_host::camera_close(handle) };
+    assert_eq!(r, 0);
 }
 
 #[test]
