@@ -510,7 +510,9 @@ mod tests {
             let [b, g, _, _] = i.pixel(x, y);
             (b as u32, g as u32)
         };
-        let cases: [(u16, (u32, u32), [(u32, u32); 3]); 8] = [
+        // (orientation, size shown, the stored (x, y) at three corners)
+        type Case = (u16, (u32, u32), [(u32, u32); 3]);
+        let cases: [Case; 8] = [
             (1, (3, 2), [(0, 0), (2, 0), (0, 1)]),
             (2, (3, 2), [(2, 0), (0, 0), (2, 1)]),
             (3, (3, 2), [(2, 1), (0, 1), (2, 0)]),
