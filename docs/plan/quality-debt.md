@@ -867,6 +867,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   dangerous protocols. (java/services UriHandoff.java,
   crates/andruna-sysd/src/uri.rs, p6-view-intent-browser)
 
+- **Vsync of a process without a window** - an app process started for
+  background work serves its Choreographer from a timer at the primary
+  display's refresh rate read once at the first connection (60 Hz when
+  Windows reports none), not from the compositor clock; a rate change
+  later is not followed and the records carry display id 0. The guest's
+  `display_event_receiver.cpp` still says such a process has no
+  connection (comment only; left to avoid a framework stage rebuild).
+  Proper: the compositor clock (DWM) when the session has one, the timer
+  only without it, and the comment updated with the next framework
+  change. (crates/andruna-app/src/display.rs,
+  crates/andruna-compositor/src/vsync.rs, fix/triage-small, ADR 0087
+  amendment of 2026-12-06)
+
 ## Performance
 
 - **One ANGLE lock for every GL call** - ANGLE is built with
@@ -1075,6 +1088,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   against a Workers runtime. Proper: a Durable Object or KV counter, and
   handler tests in a local Workers runtime with a fake GitHub.
   (services/report-worker, p4-report-send, ADR 0161)
+
+- **The launcher's log writer** - andruna-launch writes `launch.log`
+  with a small logfmt writer of its own (64 KB, one rotated file), a
+  second copy of sysd's format and timestamp code, because the launcher
+  does not link sysd. Proper: one shared logging module (in a small
+  crate both use). (crates/andruna-launch/src/log.rs, fix/triage-small)
 
 ## Tests and CI
 
