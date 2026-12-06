@@ -326,7 +326,7 @@ branch `p4-idle-stop`).
     changed. Rust built with `cargo xtask build --release` for x64 and
     arm64 (4.1 min together), then `installeruild.ps1 -SkipRustBuild`
     (signing included, 8.0 min), NSIS 3.11 from the repository's cache.
-    `C:\devndruna\out\Andruna-0.1.0-alpha.2-setup-arm64-x64.exe`,
+    `C:\dev\andruna\out\Andruna-0.1.0-alpha.2-setup-arm64-x64.exe`,
     301901640 bytes (287.9 MiB), SHA-256
     BAEEE54479AEC71B1A8E83F1773B97A9EA55A1FD70A7DA107CBC41830DBAAA3D;
     staged x64 507.9 MiB, arm64 497.3 MiB. Signatures: 505 files, 19
@@ -416,7 +416,7 @@ branch `p4-idle-stop`).
     published with the release); docs/user/en/install.md step 2.
 [^r4]: installer/README.md "Symbol archive"; symbols.md (ADR 0063; CI
     artifact `symbols`). Third alpha.2 candidate:
-    `C:\devndruna\out\Andruna-0.1.0-alpha.2-symbols-x64.zip` (150.8 MiB,
+    `C:\dev\andruna\out\Andruna-0.1.0-alpha.2-symbols-x64.zip` (150.8 MiB,
     SHA-256 B0529CBB...6D20E9F3) and `-arm64.zip`
     (145.8 MiB, SHA-256 E1BE85DD...173F3A50). Second alpha.2 candidate (now `.superseded`):
     `C:\dev\andruna\out\Andruna-0.1.0-alpha.2-symbols-x64.zip` (150.8 MiB,
