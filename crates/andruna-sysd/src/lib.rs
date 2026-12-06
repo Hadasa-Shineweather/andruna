@@ -35,6 +35,7 @@ pub mod documents;
 pub mod drive;
 
 pub mod cacerts;
+pub mod camera_source;
 pub mod events;
 pub mod features;
 pub mod framework;
@@ -43,6 +44,7 @@ pub mod hello;
 pub mod host;
 pub mod ime;
 pub mod input;
+pub mod installer_source;
 pub mod installs;
 pub mod keystore;
 pub mod l10n;

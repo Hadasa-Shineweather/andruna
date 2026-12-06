@@ -34,6 +34,7 @@ public class DialogGoldenTests
         { "request.request_dialog_picker_open", SysdRequest.RequestDialog("com.example.notes", Picker(PickerMode.Open), 600_000) },
         { "request.request_dialog_picker_create", SysdRequest.RequestDialog("com.example.notes", Picker(PickerMode.Create), 600_000) },
         { "request.finish_picker", SysdRequest.FinishPicker(9, [@"C:\Users\user\Pictures\a.png", @"C:\Users\user\Pictures\תמונה.jpg"]) },
+        { "request.request_dialog_camera_source", SysdRequest.RequestDialog("com.example.bank", new DialogBody.CameraSource("Integrated Camera"), 60_000) },
         { "request.get_location_settings", SysdRequest.GetLocationSettings("com.example.maps") },
         { "request.set_manual_location_app", SysdRequest.SetManualLocation("com.example.maps", Haifa) },
         { "request.set_manual_location_all_clear", SysdRequest.SetManualLocation(string.Empty, null) },
@@ -69,6 +70,7 @@ public class DialogGoldenTests
                 new PickedDocument("content://org.andruna.documents/document/0123456789abcdef0123456789abcdef", "תמונה.jpg", "image/jpeg", 48_213)]))
         },
         { "response.pick_result_cancelled", new SysdResponse.PickResult(new PickOutcome(0, [])) },
+        { "response.dialogs_camera_source", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(11, "com.example.bank", "Bank", string.Empty, new DialogBody.CameraSource("Integrated Camera")))) },
         { "response.error_no_dialog_host", new SysdResponse.Error(SysdErrorCode.NoDialogHost, "no manager") },
         { "response.error_unknown_dialog", new SysdResponse.Error(SysdErrorCode.UnknownDialog, "x") },
         { "response.error_invalid_choice", new SysdResponse.Error(SysdErrorCode.InvalidChoice, "x") },
@@ -408,6 +410,20 @@ public class PermissionPromptTests
         Assert.Equal(key + ":\u2068Example\u2069", p.Question);
         Assert.Empty(p.Details);
         Assert.Equal(("PermissionWindowTitle", "Example", "com.example.app", @"C:\x\icon.png"), (p.WindowTitle, p.Label, p.Package, p.IconPngPath));
+    }
+
+    [Fact]
+    public void CameraSource_AsksWhetherToUseTheCameraOrAnImage()
+    {
+        var d = new SysdDialog(4, "com.example.bank", "Bank", @"C:\x\icon.png", new DialogBody.CameraSource("Integrated Camera"));
+        var p = PermissionPrompt.ForCameraSource(d, Strings);
+        Assert.Equal("CameraSourceAsk:\u2068Bank\u2069", p.Question);
+        Assert.Equal("CameraSourceWindowTitle", p.WindowTitle);
+        Assert.Empty(p.Details);
+        Assert.False(p.OffersManualLocation);
+        Assert.Equal(
+            [new PromptButton("CameraSourceUseCamera", DialogChoice.CameraUse), new PromptButton("CameraSourceChooseImage", DialogChoice.CameraChooseImage), new PromptButton("CameraSourceCancel", DialogChoice.Dismissed)],
+            p.Buttons);
     }
 
     [Fact]

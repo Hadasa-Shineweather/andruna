@@ -371,6 +371,12 @@ impl Context {
                 Some(owner) => self.installs.cancel(owner, install),
                 None => Response::error(ErrorCode::UnknownInstall, "the caller is not known"),
             },
+            Request::GetInstallerSource { package } => {
+                crate::installer_source::handle(self, &package, None)
+            }
+            Request::SetInstallerSource { package, choice } => {
+                crate::installer_source::handle(self, &package, Some(choice))
+            }
             Request::StartActivity { package, activity } => {
                 match self.supervisor.start_activity(&package, &activity) {
                     Ok((pid, already_running)) => Response::Started {
@@ -645,7 +651,7 @@ fn dialog_kind(b: &andruna_ipc::DialogBody) -> &'static str {
         andruna_ipc::DialogBody::Permission(_) => "permission",
         andruna_ipc::DialogBody::Crash(_) => "crash",
         andruna_ipc::DialogBody::FilePicker(_) => "file_picker",
-
+        andruna_ipc::DialogBody::CameraSource(_) => "camera_source",
         andruna_ipc::DialogBody::Unknown(_) => "unknown",
     }
 }

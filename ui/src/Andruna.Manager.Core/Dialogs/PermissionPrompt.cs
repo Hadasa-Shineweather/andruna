@@ -112,6 +112,29 @@ public sealed record PermissionPrompt(
             note);
     }
 
+    /// <summary>
+    /// The camera source question (ADR 0175), shown as a permission request
+    /// is: "&lt;App&gt; wants to use the camera." with "Use the camera",
+    /// "Choose an image" and "Cancel". Cancel and closing the window are both
+    /// <see cref="DialogChoice.Dismissed"/>: the app's camera does not open.
+    /// </summary>
+    public static PermissionPrompt ForCameraSource(SysdDialog dialog, IStrings strings)
+    {
+        var label = Isolate(string.IsNullOrWhiteSpace(dialog.Label) ? dialog.Package : dialog.Label);
+        return new PermissionPrompt(
+            strings.Get("CameraSourceWindowTitle"),
+            strings.Format("CameraSourceAsk", label),
+            [],
+            dialog.Label,
+            dialog.Package,
+            dialog.IconPngPath,
+            [
+                new(strings.Get("CameraSourceUseCamera"), DialogChoice.CameraUse),
+                new(strings.Get("CameraSourceChooseImage"), DialogChoice.CameraChooseImage),
+                new(strings.Get("CameraSourceCancel"), DialogChoice.Dismissed),
+            ]);
+    }
+
     /// <summary>First-strong isolation (U+2068 ... U+2069): a Latin label reads correctly inside a Hebrew sentence and the reverse.</summary>
     /// <summary>Isolates a name as its own direction inside a sentence (FSI, PDI).</summary>
     internal static string Isolate(string s) => "⁨" + s + "⁩";

@@ -17,6 +17,9 @@
 //!   the policy), `android.hardware.camera.external` for a camera plugged
 //!   into a PC that has a built-in one. Not autofocus or flash: Andruna
 //!   does not control either.
+//!   While the user allows an image in place of a camera (ADR 0175), the
+//!   camera "Andruna image" is a back camera: `android.hardware.camera`
+//!   and `.any` even without a PC camera.
 //!
 //! - Sensors (ADR 0167), each only when Windows reports it:
 //!   `android.hardware.sensor.accelerometer`, `.gyroscope`, `.compass`
@@ -41,6 +44,12 @@ pub struct Hardware {
 
 /// This PC's hardware.
 pub fn detect() -> Hardware {
+    detect_with(false)
+}
+
+/// This PC's hardware; `image_camera`: the camera "Andruna image" is
+/// offered (ADR 0175).
+pub fn detect_with(image_camera: bool) -> Hardware {
     Hardware {
         touch_points: touch_points(),
         microphone: andruna_media::devices::default_device(true).is_some(),
@@ -48,14 +57,20 @@ pub fn detect() -> Hardware {
         sensor_types: andruna_sensors::host::present()
             .iter()
             .fold(0, |m, p| m | 1u64 << p.info.kind),
-        ..cameras(&andruna_media::camera::panels())
+        ..cameras(&andruna_media::camera::panels(), image_camera)
     }
 }
 
-/// The camera part of [`Hardware`] for these devices.
-fn cameras(panels: &[andruna_media::camera::Panel]) -> Hardware {
+/// The camera part of [`Hardware`] for these devices, and the image
+/// camera when `image` (ADR 0175).
+fn cameras(panels: &[andruna_media::camera::Panel], image: bool) -> Hardware {
+    use andruna_media::camera::Panel;
     use andruna_media::camera_remote::{Facing, logical};
-    let l = logical(panels);
+    let mut panels = panels.to_vec();
+    if image {
+        panels.push(Panel::Image);
+    }
+    let l = logical(&panels);
     let has = |f: Facing| l.iter().any(|c| c.facing == f);
     Hardware {
         camera_back: has(Facing::Back),
@@ -184,7 +199,7 @@ mod tests {
     #[test]
     fn a_pc_camera_gives_the_back_and_front_features() {
         use andruna_media::camera::Panel;
-        let laptop = names(&cameras(&[Panel::Front]));
+        let laptop = names(&cameras(&[Panel::Front], false));
         for f in [
             "android.hardware.camera.any",
             "android.hardware.camera",
@@ -193,11 +208,29 @@ mod tests {
             assert!(laptop.contains(&f), "{f}");
         }
         assert!(!laptop.contains(&"android.hardware.camera.external"));
-        let two = names(&cameras(&[Panel::Front, Panel::External]));
+        let two = names(&cameras(&[Panel::Front, Panel::External], false));
         assert!(two.contains(&"android.hardware.camera.external"));
-        let desktop = names(&cameras(&[Panel::External]));
+        let desktop = names(&cameras(&[Panel::External], false));
         assert!(desktop.contains(&"android.hardware.camera"));
         assert!(!desktop.contains(&"android.hardware.camera.external"));
-        assert!(!names(&cameras(&[])).contains(&"android.hardware.camera.any"));
+        assert!(!names(&cameras(&[], false)).contains(&"android.hardware.camera.any"));
+    }
+
+    #[test]
+    fn the_image_camera_gives_the_back_camera_features() {
+        use andruna_media::camera::Panel;
+        // No PC camera: the image camera alone, as the back camera.
+        let none = names(&cameras(&[], true));
+        assert!(none.contains(&"android.hardware.camera.any"));
+        assert!(none.contains(&"android.hardware.camera"));
+        assert!(!none.contains(&"android.hardware.camera.front"));
+        assert!(!none.contains(&"android.hardware.camera.external"));
+        // With a PC camera: what it gives, and nothing more.
+        assert_eq!(
+            names(&cameras(&[Panel::Front], true)),
+            names(&cameras(&[Panel::Front], false))
+        );
+        // Off: nothing changes.
+        assert_eq!(cameras(&[], false), Hardware::default());
     }
 }

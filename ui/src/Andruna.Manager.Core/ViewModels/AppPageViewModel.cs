@@ -37,6 +37,8 @@ public sealed class AppPageViewModel : ObservableObject
     private readonly WindowSizeStore _windows;
     private LocationSettings? _location;
     private bool _requestsLocation;
+    private InstallerSourceInfo? _installer;
+    private bool _changingInstaller;
 
     public AppPageViewModel(string packageName, ServiceConnection service, IStrings strings, AppPageServices services)
     {
@@ -178,6 +180,7 @@ public sealed class AppPageViewModel : ObservableObject
             }
 
             DataSizeText = PackageList.FormatSize(await Task.Run(() => AndrunaPaths.DirectorySize(_services.Paths.DataDir(PackageName))));
+            await LoadInstallerSourceAsync();
             await LoadPermissionsAsync();
         }
         finally
@@ -390,6 +393,90 @@ public sealed class AppPageViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// The "installed from Google Play" card (ADR 0174): shown when sysd
+    /// answers GetInstallerSource (an older sysd hides it).
+    /// </summary>
+    public bool ShowsInstallerSource => _installer is not null;
+
+    /// <summary>Whether the app is reported as installed from Google Play now.</summary>
+    public bool IsInstalledFromPlay => _installer?.Applies ?? false;
+
+    /// <summary>Andruna's curated list names this app: the line under the setting.</summary>
+    public bool IsOnInstallerList => _installer?.Listed ?? false;
+
+    public bool CanChangeInstallerSource => _installer is not null && !_changingInstaller && IsInstalled;
+
+    /// <summary>Reads the app's setting from sysd.</summary>
+    public async Task LoadInstallerSourceAsync()
+    {
+        var r = await _service.Client.GetInstallerSourceAsync(PackageName);
+        _installer = r.IsOk ? r.Value : null;
+        RaiseInstaller();
+    }
+
+    /// <summary>
+    /// Turns the setting on or off. On an app of Andruna's list, on means
+    /// "follow the list" and off is kept as the user's choice. A change
+    /// sends the automatic report the terms describe (trigger "setting").
+    /// </summary>
+    public async Task SetInstalledFromPlayAsync(bool on)
+    {
+        if (_installer is not { } before || before.Applies == on || _changingInstaller)
+        {
+            RaiseInstaller();
+            return;
+        }
+
+        var choice = on
+            ? before.Listed ? InstallerChoice.Default : InstallerChoice.On
+            : before.Listed ? InstallerChoice.Off : InstallerChoice.Default;
+        _changingInstaller = true;
+        RaiseInstaller();
+        try
+        {
+            var r = await _service.Client.SetInstallerSourceAsync(PackageName, choice);
+            if (!r.IsOk)
+            {
+                Notice = new UserMessage(
+                    _strings.Get("AppInstallerFailedTitle"),
+                    r.ErrorCode is { } code ? ServiceMessages.ForError(code, _strings) : ServiceMessages.ForResult(r, _service.Host.IsInstalled, _strings).Message);
+                return;
+            }
+
+            _installer = r.Value;
+            // The page shows the new state now, not after the report (which
+            // can wait for the network up to its timeout).
+            _changingInstaller = false;
+            RaiseInstaller();
+            if (_services.InstallerReports is { } reports && r.Value!.Applies != before.Applies)
+            {
+                var payload = Diagnostics.InstallerReportPayload.Build(
+                    PackageName,
+                    (long)r.Value.VersionCode,
+                    r.Value.FirstSigner,
+                    _services.AndrunaVersion,
+                    Diagnostics.InstallerTrigger.Setting,
+                    null,
+                    Diagnostics.InstallerHelped.Unknown);
+                await reports.SubmitAsync(payload);
+            }
+        }
+        finally
+        {
+            _changingInstaller = false;
+            RaiseInstaller();
+        }
+    }
+
+    private void RaiseInstaller()
+    {
+        foreach (var name in new[] { nameof(ShowsInstallerSource), nameof(IsInstalledFromPlay), nameof(IsOnInstallerList), nameof(CanChangeInstallerSource) })
+        {
+            OnPropertyChanged(name);
+        }
+    }
+
     private async Task LoadPermissionsAsync()
     {
         var apks = _services.Paths.InstalledApks(PackageName);
@@ -428,4 +515,10 @@ public sealed class AppPageViewModel : ObservableObject
 }
 
 /// <summary>What the app page works with besides sysd.</summary>
-public sealed record AppPageServices(AndrunaPaths Paths, IAppLauncher Launcher, StartMenu StartMenu, string Locale);
+public sealed record AppPageServices(
+    AndrunaPaths Paths,
+    IAppLauncher Launcher,
+    StartMenu StartMenu,
+    string Locale,
+    Diagnostics.InstallerReportQueue? InstallerReports = null,
+    string AndrunaVersion = "0.0.0");

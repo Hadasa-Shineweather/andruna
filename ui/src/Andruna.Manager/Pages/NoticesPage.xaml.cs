@@ -8,6 +8,9 @@ using Microsoft.UI.Xaml.Navigation;
 
 namespace Andruna.Manager.Pages;
 
+/// <summary>A text file this page shows instead of the notices, with the resource key of its title.</summary>
+public sealed record TextDocument(string Path, string TitleKey);
+
 /// <summary>Third-party notices, opened from Settings > About.</summary>
 public sealed partial class NoticesPage : Page
 {
@@ -20,11 +23,19 @@ public sealed partial class NoticesPage : Page
         Breadcrumb.ItemsSource = new[] { Loc.Get("SettingsTitle"), Loc.Get("NoticesTitle") };
     }
 
-    public NoticesViewModel Vm { get; }
+    public NoticesViewModel Vm { get; private set; }
 
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        // Settings > About opens the terms (ADR 0174) on this page too.
+        if (e.Parameter is TextDocument doc)
+        {
+            Vm = new NoticesViewModel(doc.Path, Loc.Strings);
+            Breadcrumb.ItemsSource = new[] { Loc.Get("SettingsTitle"), Loc.Get(doc.TitleKey) };
+            Bindings.Update();
+        }
+
         _loading = new CancellationTokenSource();
         try
         {

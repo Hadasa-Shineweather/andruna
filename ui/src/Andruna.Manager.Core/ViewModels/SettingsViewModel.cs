@@ -18,6 +18,8 @@ public sealed class SettingsViewModel : ObservableObject
     private readonly SettingsStore _store;
     private readonly WindowSizeStore _windows;
     private WindowSizeChoices _windowChoices;
+    private readonly CameraSettingsStore? _camera;
+    private bool _imageInPlace;
     private readonly IStrings _strings;
     private readonly ServiceConnection _service;
     private readonly AppLanguage _startupLanguage;
@@ -29,11 +31,13 @@ public sealed class SettingsViewModel : ObservableObject
     /// <summary>How often About asks sysd for its state while the page is visible.</summary>
     public static readonly TimeSpan ServiceWatchInterval = TimeSpan.FromSeconds(1);
 
-    public SettingsViewModel(SettingsStore store, ManagerSettings current, AppLanguage startupLanguage, AppIdentity identity, ServiceConnection service, IStrings strings, WindowSizeStore windows)
+    public SettingsViewModel(SettingsStore store, ManagerSettings current, AppLanguage startupLanguage, AppIdentity identity, ServiceConnection service, IStrings strings, WindowSizeStore windows, CameraSettingsStore? camera = null)
     {
         _store = store;
         _windows = windows;
         _windowChoices = windows.Load();
+        _camera = camera;
+        _imageInPlace = camera?.LoadImageInPlace() ?? false;
         _settings = current;
         _startupLanguage = startupLanguage;
         _service = service;
@@ -156,6 +160,35 @@ public sealed class SettingsViewModel : ObservableObject
             }
 
             UpdateWindows(_windowChoices with { AppTitleBar = value });
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>
+    /// Camera: an app that takes a photo may get an image file the user chooses
+    /// instead (ADR 0175). Off by default; sysd reads it at the next camera use.
+    /// </summary>
+    public bool ImageInPlaceOfCamera
+    {
+        get => _imageInPlace;
+        set
+        {
+            if (value == _imageInPlace || _camera is null)
+            {
+                return;
+            }
+
+            try
+            {
+                _camera.SaveImageInPlace(value);
+                _imageInPlace = value;
+                SaveError = null;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                SaveError = _strings.Get("SettingsSaveFailed");
+            }
+
             OnPropertyChanged();
         }
     }

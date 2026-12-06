@@ -80,6 +80,14 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "Andruna contributors"
 !define MUI_FINISHPAGE_RUN_TEXT "$(FinishRun)"
 
 !insertmacro MUI_PAGE_WELCOME
+; The terms (ADR 0174): the automatic reports about the "installed from
+; Google Play" setting, shown before anything is installed. The same text
+; is in docs/user/<language>/terms.md.
+!define MUI_PAGE_HEADER_TEXT "$(TermsTitle)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(TermsSubtitle)"
+!define MUI_LICENSEPAGE_TEXT_TOP "$(TermsTop)"
+!define MUI_LICENSEPAGE_TEXT_BOTTOM "$(TermsBottom)"
+!insertmacro MUI_PAGE_LICENSE "$(TermsFile)"
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -90,6 +98,8 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "Andruna contributors"
 !insertmacro MUI_LANGUAGE "Hebrew"
 !include "lang\en-US.nsh"
 !include "lang\he-IL.nsh"
+LicenseLangString TermsFile ${LANG_ENGLISH} "${__FILEDIR__}\lang\terms-en-US.txt"
+LicenseLangString TermsFile ${LANG_HEBREW} "${__FILEDIR__}\lang\terms-he-IL.txt"
 
 Function .onInit
   ${IfNot} ${AtLeastBuild} 22000

@@ -28,10 +28,10 @@ pub use pipe::{
     Client, Connection, DEFAULT_INSTANCE, Endpoint, Error, PipeListener, PipeSecurity, Waker,
 };
 pub use proto::{
-    CompileStatus, CrashDialog, Dialog, DialogBody, ErrorCode, Event, EventKind, FilePickerDialog,
-    InstallOutcome, InstallProgress, InstallStage, ManualLocation, MissingFunction, Notification,
-    PROTOCOL_VERSION, PackageDetails, PackageInfo, PermissionDialog, PickedDocument, PickerMode,
-    Request, Response, Status, TaskWindowState, WindowsLocation, choice, is_valid_activity_name,
-    is_valid_package_name,
+    CameraSourceDialog, CompileStatus, CrashDialog, Dialog, DialogBody, ErrorCode, Event,
+    EventKind, FilePickerDialog, InstallOutcome, InstallProgress, InstallStage, ManualLocation,
+    MissingFunction, Notification, PROTOCOL_VERSION, PackageDetails, PackageInfo, PermissionDialog,
+    PickedDocument, PickerMode, Request, Response, Status, TaskWindowState, WindowsLocation,
+    choice, is_valid_activity_name, is_valid_package_name,
 };
 pub use sys::Sid;

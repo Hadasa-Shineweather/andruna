@@ -301,6 +301,12 @@ pub struct WindowHost {
     events: Option<std::thread::JoinHandle<()>>,
 }
 
+/// The main surface's id. sysd names it to the window service without
+/// asking the app (its `APP_MAIN_SURFACE`), and the guest's `AndrunaView`
+/// takes the surface of that id from the window channel; it is the first
+/// surface of the window's compositor.
+pub const MAIN_SURFACE: SurfaceId = SurfaceId(1);
+
 /// The main surface's rectangle: the app's bounds in the window.
 fn content_rect(l: &WindowLayout) -> Rect {
     let b = l.config.window.app_bounds;
@@ -332,6 +338,12 @@ impl WindowHost {
                 .layout(window)?
                 .ok_or_else(|| io::Error::other("the window has no layout"))?;
             let main = compositor.add_own_surface(window, 0, content_rect(&layout), false)?;
+            if main != MAIN_SURFACE {
+                return Err(io::Error::other(format!(
+                    "the main surface is {}, not the {} the window service names",
+                    main.0, MAIN_SURFACE.0
+                )));
+            }
             // The app's WebViews are created as child windows of this
             // window, never adopted (task T9): they are clipped by the
             // surfaces above the main one all the same.
@@ -848,6 +860,43 @@ mod tests {
             bgra: vec![0; 4],
         };
         assert!(give_picture(&short).is_err());
+    }
+
+    /// The window's main surface reaches the guest's end of the window
+    /// channel under the id the window service names to the guest (sysd's
+    /// `APP_MAIN_SURFACE`), as `andruna_window_surface(1)` asks for it.
+    #[test]
+    fn the_main_surface_is_attached_as_the_surface_sysd_names() {
+        assert_eq!(MAIN_SURFACE, andruna_sysd::wm::broker::APP_MAIN_SURFACE);
+        let s = w::Spec {
+            starting_window: None,
+            icon: Vec::new(),
+            placement: None,
+            client_size: Some((400, 600)),
+            ..spec()
+        };
+        let (host, connection) = WindowHost::open(&s, |_: FromApp| {}).unwrap();
+        assert_eq!(host.main_surface(), MAIN_SURFACE);
+        let main = connection
+            .surface(MAIN_SURFACE.0, Duration::from_secs(10))
+            .expect("the compositor attached no surface 1");
+        assert_eq!(main.id(), MAIN_SURFACE.0);
+        assert!(main.is_open());
+        assert_eq!(main.z(), 0);
+        let (width, height) = main.size();
+        assert!(width > 1 && height > 1, "{width}x{height}");
+        // Closing the window detaches it.
+        host.apply(ToApp::Close).unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while main.is_open() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !main.is_open(),
+            "the closed window's surface stays attached"
+        );
+        drop(connection);
+        drop(host);
     }
 
     #[test]

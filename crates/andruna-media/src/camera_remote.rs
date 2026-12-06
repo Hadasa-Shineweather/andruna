@@ -25,6 +25,10 @@
 //! Which camera an app sees under which facing is decided here
 //! ([`logical`]): per the compatibility policy, a PC camera is offered both
 //! as a back and as a front camera.
+//!
+//! While the user allows it (ADR 0175), sysd lists one more camera, "Andruna
+//! image", and an open may get an image the user chose in place of the
+//! device ([`serve_with`], [`ImageSource`], [`crate::camera_image`]).
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -168,11 +172,14 @@ pub struct Logical {
 /// external, except that on a PC without a built-in camera the first one
 /// is offered as back and front instead. Back cameras come first, then
 /// front, then external, as on Android (id 0 back, id 1 front).
+/// The image the user chooses in place of a camera ([`Panel::Image`], ADR
+/// 0175) comes last, as a back camera, and is not counted above: alone,
+/// it is the only camera.
 pub fn logical(panels: &[Panel]) -> Vec<Logical> {
     let builtin: Vec<(usize, Facing)> = panels
         .iter()
         .enumerate()
-        .filter(|(_, p)| **p != Panel::External)
+        .filter(|(_, p)| !matches!(**p, Panel::External | Panel::Image))
         .map(|(i, p)| {
             (
                 i,
@@ -228,6 +235,16 @@ pub fn logical(panels: &[Panel]) -> Vec<Logical> {
         device,
         facing: Facing::External,
     }));
+    out.extend(
+        panels
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| **p == Panel::Image)
+            .map(|(device, _)| Logical {
+                device,
+                facing: Facing::Back,
+            }),
+    );
     out
 }
 
@@ -634,6 +651,8 @@ impl Drop for RemoteCamera {
 struct Served {
     /// Stops the capture when dropped.
     _capture: Box<dyn Send>,
+    /// The device index.
+    device: usize,
     started: Arc<AtomicBool>,
     /// Frames sent to the app.
     sent: Arc<AtomicU32>,
@@ -700,13 +719,131 @@ fn send_frame(w: &Mutex<File>, id: u32, seq: u32, f: &crate::camera::Frame<'_>) 
     true
 }
 
+/// What an open of a camera gets (ADR 0175).
+#[derive(Clone)]
+pub enum Choice {
+    /// The device itself.
+    Camera,
+    /// An image the user chose, in place of the device.
+    Image(Arc<crate::camera_image::Image>),
+    /// The user cancelled: the open fails with `ECANCELED`.
+    Cancel,
+}
+
+/// Whether an image the user chooses may take a camera's place (ADR
+/// 0175), and asking the user for it. sysd's is the user's setting and
+/// the manager's dialogs; [`NoImages`] never offers one.
+pub trait ImageSource: Send + Sync {
+    /// Whether the camera "Andruna image" is listed (the setting, read at
+    /// each list).
+    fn offers_image(&self) -> bool;
+    /// An app opens the PC camera `camera` (after its `CAMERA` check):
+    /// asks whether it gets the camera or an image. [`Choice::Camera`]
+    /// without asking while the setting is off.
+    fn ask(&self, camera: &str) -> Choice;
+    /// An app opens the camera "Andruna image": the image the user picks
+    /// ([`Choice::Image`]), else [`Choice::Cancel`].
+    fn pick(&self) -> Choice;
+}
+
+/// No image in place of a camera.
+pub struct NoImages;
+
+impl ImageSource for NoImages {
+    fn offers_image(&self) -> bool {
+        false
+    }
+    fn ask(&self, _camera: &str) -> Choice {
+        Choice::Camera
+    }
+    fn pick(&self) -> Choice {
+        Choice::Cancel
+    }
+}
+
+/// How long the answer for a camera is kept after the app closed it: an
+/// app that changes the preview or picture size closes the camera and
+/// opens it again at once, and the answer holds for that (ADR 0175).
+pub const ANSWER_KEPT: Duration = Duration::from_secs(5);
+
+/// The answer given for one device of one app process.
+struct Answer {
+    choice: Choice,
+    /// Streams of the device open with it.
+    open: u32,
+    /// When the last of them was closed.
+    closed: Option<Instant>,
+}
+
+/// The answers of one app process, by device index.
+#[derive(Default)]
+pub struct Answers(HashMap<usize, Answer>);
+
+impl Answers {
+    /// The answer that still holds for `device` at `now`: while a stream
+    /// of it is open, or within [`ANSWER_KEPT`] after the last one closed.
+    pub fn held(&self, device: usize, now: Instant) -> Option<Choice> {
+        let a = self.0.get(&device)?;
+        let recent = |t: Instant| now.duration_since(t) < ANSWER_KEPT;
+        let holds = a.open > 0 || a.closed.is_some_and(recent);
+        holds.then(|| a.choice.clone())
+    }
+
+    /// A stream of `device` opened with `choice`.
+    pub fn opened(&mut self, device: usize, choice: Choice) {
+        let a = self.0.entry(device).or_insert(Answer {
+            choice: choice.clone(),
+            open: 0,
+            closed: None,
+        });
+        a.choice = choice;
+        a.open += 1;
+        a.closed = None;
+    }
+
+    /// A stream of `device` closed at `now`.
+    pub fn closed(&mut self, device: usize, now: Instant) {
+        if let Some(a) = self.0.get_mut(&device) {
+            a.open = a.open.saturating_sub(1);
+            if a.open == 0 {
+                a.closed = Some(now);
+            }
+        }
+    }
+}
+
+/// The devices an app sees: the opener's, then the camera "Andruna
+/// image" when offered.
+fn listed(opener: &dyn Opener, images: &dyn ImageSource) -> Vec<Device> {
+    let mut d = opener.devices();
+    if images.offers_image() {
+        d.push(crate::camera_image::device());
+    }
+    d
+}
+
 /// Serves one app process's camera channels until the process closes them
 /// (sysd runs it on a thread of its own). `allow` decides each open: the
 /// package's `CAMERA` check (it may ask the user).
-pub fn serve(mut control: File, data: File, allow: impl Fn() -> bool, opener: &dyn Opener) {
+pub fn serve(control: File, data: File, allow: impl Fn() -> bool, opener: &dyn Opener) {
+    serve_with(control, data, allow, opener, &NoImages);
+}
+
+/// [`serve`], with an image in place of a camera when the user allows it
+/// (ADR 0175): `images` lists the camera "Andruna image" and, after the
+/// `CAMERA` check, asks which source an open gets. The answer holds until
+/// the app closes the camera ([`Answers`]).
+pub fn serve_with(
+    mut control: File,
+    data: File,
+    allow: impl Fn() -> bool,
+    opener: &dyn Opener,
+    images: &dyn ImageSource,
+) {
     let writer = Arc::new(Mutex::new(data));
     let mut streams: HashMap<u32, Served> = HashMap::new();
     let mut devices: Option<Vec<Device>> = None;
+    let mut answers = Answers::default();
     let mut buf = vec![0u8; 4096];
     loop {
         let n = match control.read(&mut buf) {
@@ -719,7 +856,7 @@ pub fn serve(mut control: File, data: File, allow: impl Fn() -> bool, opener: &d
         let mut reply = header(REPLY, id);
         let status: i32 = match kind {
             LIST => {
-                let d = opener.devices();
+                let d = listed(opener, images);
                 put(&mut reply, 0);
                 reply.extend_from_slice(&encode_list(&d));
                 devices = Some(d);
@@ -729,9 +866,16 @@ pub fn serve(mut control: File, data: File, allow: impl Fn() -> bool, opener: &d
                 continue;
             }
             OPEN => {
-                let d = devices.get_or_insert_with(|| opener.devices());
+                let d = devices.get_or_insert_with(|| listed(opener, images));
                 let t0 = Instant::now();
-                let r = open_served(id, body, &allow, opener, d, &writer, &streams);
+                let ctx = OpenContext {
+                    allow: &allow,
+                    opener,
+                    images,
+                    devices: d,
+                    writer: &writer,
+                };
+                let r = open_served(id, body, &ctx, &streams, &mut answers);
                 match &r {
                     Ok((_, m)) => crate::log(
                         true,
@@ -769,6 +913,7 @@ pub fn serve(mut control: File, data: File, allow: impl Fn() -> bool, opener: &d
             },
             CLOSE => match streams.remove(&id) {
                 Some(s) => {
+                    answers.closed(s.device, Instant::now());
                     crate::log(
                         true,
                         format_args!(
@@ -798,14 +943,21 @@ pub fn serve(mut control: File, data: File, allow: impl Fn() -> bool, opener: &d
     streams.clear();
 }
 
-fn open_served(
+/// What [`open_served`] opens with.
+struct OpenContext<'a, A: Fn() -> bool> {
+    allow: &'a A,
+    opener: &'a dyn Opener,
+    images: &'a dyn ImageSource,
+    devices: &'a [Device],
+    writer: &'a Arc<Mutex<File>>,
+}
+
+fn open_served<A: Fn() -> bool>(
     id: u32,
     body: &[u8],
-    allow: &impl Fn() -> bool,
-    opener: &dyn Opener,
-    devices: &[Device],
-    writer: &Arc<Mutex<File>>,
+    ctx: &OpenContext<'_, A>,
     streams: &HashMap<u32, Served>,
+    answers: &mut Answers,
 ) -> Result<(Served, Mode), i32> {
     let (Some(dev), Some(w), Some(h), Some(fps)) =
         (word(body, 0), word(body, 1), word(body, 2), word(body, 3))
@@ -815,45 +967,78 @@ fn open_served(
     if streams.contains_key(&id) {
         return Err(errno::EINVAL);
     }
-    let device = devices.get(dev as usize).ok_or(errno::ENODEV)?;
+    let index = dev as usize;
+    let device = ctx.devices.get(index).ok_or(errno::ENODEV)?;
     if !device.modes.iter().any(|m| m.width == w && m.height == h) {
         return Err(errno::EINVAL);
     }
-    if !allow() {
+    if !(ctx.allow)() {
         return Err(errno::EACCES);
     }
+    // The answer for this camera holds until the app closes it; else the
+    // user is asked (after the permission check, as the policy says).
+    let choice = match answers.held(index, Instant::now()) {
+        Some(c) => c,
+        None if device.panel == Panel::Image => ctx.images.pick(),
+        None => ctx.images.ask(&device.name),
+    };
     let started = Arc::new(AtomicBool::new(false));
     let sent = Arc::new(AtomicU32::new(0));
     let (s2, w2, w3, n2) = (
         started.clone(),
-        writer.clone(),
-        writer.clone(),
+        ctx.writer.clone(),
+        ctx.writer.clone(),
         sent.clone(),
     );
     let mut seq = 0u32;
-    let (capture, mode) = opener.open(
-        device,
-        Mode {
-            width: w,
-            height: h,
-            max_fps: fps,
-            min_fps: fps,
-        },
-        Box::new(move |f| {
-            if s2.load(Ordering::SeqCst) {
-                seq = seq.wrapping_add(1);
-                if send_frame(&w2, id, seq, f) {
-                    n2.fetch_add(1, Ordering::SeqCst);
-                }
+    let want = Mode {
+        width: w,
+        height: h,
+        max_fps: fps,
+        min_fps: fps,
+    };
+    let sink: crate::camera::Sink = Box::new(move |f| {
+        if s2.load(Ordering::SeqCst) {
+            seq = seq.wrapping_add(1);
+            if send_frame(&w2, id, seq, f) {
+                n2.fetch_add(1, Ordering::SeqCst);
             }
-        }),
-        Box::new(move || {
-            let _ = send(&w3, &header(GONE, id));
-        }),
-    )?;
+        }
+    });
+    let (capture, mode): (Box<dyn Send>, Mode) = match &choice {
+        Choice::Cancel => return Err(errno::ECANCELED),
+        Choice::Camera if device.panel == Panel::Image => return Err(errno::ENODEV),
+        Choice::Camera => ctx.opener.open(
+            device,
+            want,
+            sink,
+            Box::new(move || {
+                let _ = send(&w3, &header(GONE, id));
+            }),
+        )?,
+        Choice::Image(img) => {
+            // At most the rate the camera has at this size.
+            let top = device
+                .modes
+                .iter()
+                .filter(|m| m.width == w && m.height == h)
+                .map(|m| m.max_fps)
+                .max()
+                .unwrap_or(crate::camera_image::FPS);
+            let want = Mode {
+                max_fps: if fps == 0 { top } else { fps.min(top) },
+                ..want
+            };
+            let (s, mode) = crate::camera_image::stream(img, want, sink)?;
+            let s: Box<dyn Send> = Box::new(s);
+            (s, mode)
+        }
+    };
+    answers.opened(index, choice);
     Ok((
         Served {
             _capture: capture,
+            device: index,
             started,
             sent,
             mode,
@@ -884,6 +1069,45 @@ mod tests {
             vec![(1, Back), (1, Front), (0, External)]
         );
         assert!(l(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_image_camera_comes_last_as_a_back_camera() {
+        use Facing::*;
+        let l = |p: &[Panel]| -> Vec<(usize, Facing)> {
+            logical(p).iter().map(|l| (l.device, l.facing)).collect()
+        };
+        // No PC camera: the image camera alone, id 0.
+        assert_eq!(l(&[Panel::Image]), vec![(0, Back)]);
+        // After the PC's cameras, which keep their ids.
+        assert_eq!(
+            l(&[Panel::Front, Panel::Image]),
+            vec![(0, Back), (0, Front), (1, Back)]
+        );
+        assert_eq!(
+            l(&[Panel::External, Panel::Front, Panel::Image]),
+            vec![(1, Back), (1, Front), (0, External), (2, Back)]
+        );
+    }
+
+    #[test]
+    fn an_answer_holds_until_the_camera_is_closed() {
+        let t0 = Instant::now();
+        let mut a = Answers::default();
+        assert!(a.held(0, t0).is_none());
+        a.opened(0, Choice::Camera);
+        assert!(matches!(a.held(0, t0), Some(Choice::Camera)));
+        // Another device is asked on its own.
+        assert!(a.held(1, t0).is_none());
+        // Two streams (preview and picture): held while either is open.
+        a.opened(0, Choice::Camera);
+        a.closed(0, t0);
+        assert!(a.held(0, t0 + ANSWER_KEPT * 3).is_some());
+        // Closed and opened again at another size at once: still held.
+        a.closed(0, t0);
+        assert!(a.held(0, t0 + Duration::from_millis(300)).is_some());
+        // Closed for good: asked again next time.
+        assert!(a.held(0, t0 + ANSWER_KEPT).is_none());
     }
 
     #[test]

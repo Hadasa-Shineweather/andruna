@@ -246,8 +246,10 @@ public sealed record SendResult(SendFailure Failure, int? Issue = null, Uri? Iss
 }
 
 /// <summary>
-/// Sends a report to the worker: one HTTPS POST when the user chooses Send,
-/// nothing else (no retries, no background traffic, no telemetry).
+/// Sends a report to the worker: one HTTPS POST when the user chooses Send.
+/// The one automatic report is the installer report of ADR 0174
+/// (<see cref="InstallerReportQueue"/>); nothing else is sent (no
+/// telemetry, no other background traffic).
 /// </summary>
 public sealed class ReportClient(HttpClient http, ReportEndpointConfig endpoint, TimeSpan? timeout = null)
 {
@@ -261,14 +263,21 @@ public sealed class ReportClient(HttpClient http, ReportEndpointConfig endpoint,
         Timeout = Timeout.InfiniteTimeSpan,
     };
 
-    public async Task<SendResult> SendAsync(ReportPayload payload, CancellationToken cancel = default)
+    public Task<SendResult> SendAsync(ReportPayload payload, CancellationToken cancel = default) =>
+        PostAsync(payload.Path, payload.ToJson(), cancel);
+
+    /// <summary>Sends an installer report (ADR 0174) to the worker's <c>/installer</c>.</summary>
+    public Task<SendResult> SendAsync(InstallerReportPayload payload, CancellationToken cancel = default) =>
+        PostAsync(InstallerReportPayload.Path, payload.ToJson(), cancel);
+
+    private async Task<SendResult> PostAsync(string path, string json, CancellationToken cancel)
     {
         using var timer = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         timer.CancelAfter(_timeout);
-        var uri = new Uri(endpoint.BaseUri, payload.Path);
+        var uri = new Uri(endpoint.BaseUri, path);
         using var request = new HttpRequestMessage(HttpMethod.Post, uri)
         {
-            Content = new StringContent(payload.ToJson(), Encoding.UTF8, "application/json"),
+            Content = new StringContent(json, Encoding.UTF8, "application/json"),
         };
         request.Headers.Add("X-Report-Key", endpoint.Key);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));

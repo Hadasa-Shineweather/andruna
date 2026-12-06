@@ -238,6 +238,11 @@ public sealed class DialogPump(
                 Track(session);
                 presenter.ShowFilePicker(session, FilePickerPrompt.For(d, strings));
                 break;
+            case DialogBody.CameraSource:
+                // The same window as a permission request (ADR 0175).
+                Track(session);
+                presenter.ShowPermission(session, PermissionPrompt.ForCameraSource(d, strings));
+                break;
             default:
                 // A type this manager does not know: closed without a choice.
                 Report(SysdRequestKind.Finish, d.Id, DialogChoice.Dismissed, null);

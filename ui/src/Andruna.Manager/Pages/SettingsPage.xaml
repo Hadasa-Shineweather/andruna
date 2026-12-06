@@ -135,6 +135,26 @@
                 </Border>
             </StackPanel>
 
+            <TextBlock Text="{l:Str Key=SettingsCameraHeader}" Style="{StaticResource SectionHeaderStyle}" />
+            <Border Style="{StaticResource CardStyle}">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <FontIcon Glyph="&#xE722;" FontSize="20" VerticalAlignment="Center" />
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock Text="{l:Str Key=SettingsImageInPlaceTitle}" TextWrapping="Wrap" />
+                        <TextBlock Text="{l:Str Key=SettingsImageInPlaceDescription}" Style="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <ToggleSwitch Grid.Column="2" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent=""
+                                  IsOn="{x:Bind Vm.ImageInPlaceOfCamera, Mode=TwoWay}"
+                                  AutomationProperties.Name="{l:Str Key=SettingsImageInPlaceTitle}" />
+                </Grid>
+            </Border>
+
             <TextBlock Text="{l:Str Key=SettingsAboutHeader}" Style="{StaticResource SectionHeaderStyle}" />
             <Border Style="{StaticResource CardStyle}">
                 <Grid ColumnSpacing="16">
@@ -152,8 +172,12 @@
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                         <TextBlock Text="{l:Str Key=AboutDescription}" Margin="0,6,0,0" TextWrapping="Wrap" />
                     </StackPanel>
-                    <Button Grid.Column="2" VerticalAlignment="Top" Content="{l:Str Key=AboutNoticesButton}"
-                            Click="OnNoticesClick" />
+                    <StackPanel Grid.Column="2" Spacing="8" VerticalAlignment="Top">
+                        <Button HorizontalAlignment="Stretch" Content="{l:Str Key=AboutNoticesButton}"
+                                Click="OnNoticesClick" />
+                        <Button HorizontalAlignment="Stretch" Content="{l:Str Key=AboutTermsButton}"
+                                Click="OnTermsClick" />
+                    </StackPanel>
                 </Grid>
             </Border>
         </StackPanel>

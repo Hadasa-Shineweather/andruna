@@ -106,6 +106,7 @@ DirGo also in ADR 0140. -->
 | Clipboard and files | Apps use the Windows clipboard, and can ask you to pick a file with the Windows file dialog. |
 | Start menu | Each installed app gets its own Start menu entry with its icon, and an entry in Windows "Installed apps". |
 | Removing apps | From the app's page in Andruna, or from Windows "Installed apps". You can keep the app's data. Clearing an app's cache or data is on its page too. Clearing an app's data or removing it also removes its notifications, alarms, scheduled work and shortcuts. |
+| Installed from Google Play | On an app's page you can set the app as installed from Google Play, for apps that refuse to start otherwise. It cannot change checks made on Google's servers (Play Integrity, licence checks), so most banking and payment apps will still refuse. Changing it sends an anonymous report ([Terms](terms.md), [Privacy](privacy.md)). |
 | The Andruna app | Library with search, app page, Diagnostics (including how app keys are protected on this PC) and Settings, in English and Hebrew, light and dark. |
 | Isolation | Every app process runs in its own Windows AppContainer, separate from your files and from other apps. Network access follows the app's Android Internet permission; the microphone is opened by Andruna's service for apps you allowed ([Privacy](privacy.md)). |
 | Problems | A crash dialog that explains what happened, and **Report a problem** / **Suggest a feature**, which show you what will be shared and then send it for you as a public GitHub issue, or prepare one for you to file yourself ([Reporting a problem](reporting-problems.md)). |
@@ -138,7 +139,8 @@ App window below the title bar and its color: ADR 0163, 0166. Links: ADR
 0160. Language: ADR 0139 amendments of 2026-12-03 and 2026-12-04. Windows
 Hello: ADR 0169 (crates/andruna-sysd/tests/hello.rs). Sending a report:
 ADR 0161. Shared storage and all files access: ADR 0146 and its
-amendment. Proxy and CA stores: ADR 0148. -->
+amendment. Proxy and CA stores: ADR 0148. Installed from Google Play: ADR
+0174. -->
 
 ## What does not work yet
 
