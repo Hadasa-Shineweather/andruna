@@ -130,7 +130,19 @@ pub(crate) fn set_stack_bounds(base: u64, limit: u64) {
 /// `FAST_FAIL_INVALID_SET_OF_CONTEXT` when the stack pointer of the
 /// resumed context lies outside them), so every emulated instruction on a
 /// guest thread ended the process there.
+///
+/// A stack lx mapped is described by lx's own table
+/// ([`andruna_lx::mem::stack_region`]): a stack mapped over address space
+/// that earlier unmaps split is several Windows allocations, and the
+/// allocation holding the top can be a few pages long. With bounds that
+/// small the stack pointer soon left them, and Windows code that reads
+/// them (exception dispatch, stack checks in system libraries such as the
+/// shader compiler ANGLE calls) then misbehaved. `AllocationBase` is the
+/// fallback for memory lx does not own.
 fn region_of(top: u64) -> (u64, u64) {
+    if let Some((start, end)) = andruna_lx::mem::stack_region((top - 16) as usize) {
+        return (end as u64, start as u64);
+    }
     let mut mbi = MEMORY_BASIC_INFORMATION::default();
     // SAFETY: queries the address space only.
     let n = unsafe {
@@ -511,6 +523,131 @@ mod tests {
             st.base - limit <= 64 << 10,
             "only the guard below the stack"
         );
+    }
+
+    /// A stack mapped where earlier unmaps split the address space, as a
+    /// new thread's stack lands where freed stacks were: Windows holds it
+    /// as several allocations, and the bounds must still cover all of it
+    /// (with the top allocation only, the stack pointer of a thread deep in
+    /// a call left them; seen as a crash inside the shader compiler).
+    #[test]
+    fn stack_bounds_cover_a_stack_mapped_over_split_address_space() {
+        let (a, len, bottom, top) = split_stack();
+
+        // The precondition: Windows sees an allocation that starts well
+        // above the bottom of the stack.
+        let mut mbi = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: queries the address space only.
+        let n = unsafe {
+            VirtualQuery(
+                Some((top - 16) as *const c_void),
+                &mut mbi,
+                core::mem::size_of_val(&mbi),
+            )
+        };
+        assert_ne!(n, 0);
+        assert!(
+            mbi.AllocationBase as u64 > bottom,
+            "the stack is one Windows allocation; the test does not split it"
+        );
+
+        let (base, limit) = region_of(top);
+        assert!(base >= top, "{base:#x} below the top {top:#x}");
+        assert_eq!(
+            limit, bottom,
+            "the bounds end above the bottom of the stack"
+        );
+        // Every page of the stack is usable down to the bottom.
+        // SAFETY: the stack is mapped read-write and committed.
+        unsafe { (bottom as *mut u8).write_volatile(1) };
+        andruna_lx::mem::munmap(a, len).unwrap();
+    }
+
+    /// A 1 MiB stack with a guard page below, mapped where earlier unmaps
+    /// split the address space into 16 KiB pieces, committed as
+    /// `clone_thread` commits a stack: `(mapping, its length, bottom, top)`.
+    fn split_stack() -> (usize, usize, u64, u64) {
+        use andruna_lx::linux::mman::*;
+        use andruna_lx::mem::{mmap, mprotect, munmap};
+        let g = PAGE_SIZE;
+        let size = 1usize << 20;
+        let piece = 0x4000;
+        let rw = PROT_READ | PROT_WRITE;
+        let anon = MAP_PRIVATE | MAP_ANONYMOUS;
+        let a = mmap(0, size + g, rw, anon, -1, 0).unwrap();
+        for k in (1..size / piece).step_by(2) {
+            munmap(a + g + k * piece, piece).unwrap();
+        }
+        let b = mmap(a, size + g, rw, anon | MAP_FIXED | MAP_NORESERVE, -1, 0).unwrap();
+        assert_eq!(b, a);
+        mprotect(a, g, PROT_NONE).unwrap();
+        let bottom = (a + g) as u64;
+        let top = bottom + size as u64;
+        andruna_lx::mem::commit_stack(top as usize).unwrap();
+        (a, size + g, bottom, top)
+    }
+
+    /// What `unwinding_child` saw: 1 when the exception deep in its stack
+    /// was caught.
+    static CAUGHT: AtomicU64 = AtomicU64::new(0);
+
+    #[inline(never)]
+    fn deep(n: u32) -> u32 {
+        // 8 KiB of stack per level, kept by black_box.
+        let mut frame = [0u8; 8192];
+        frame[0] = n as u8;
+        std::hint::black_box(&mut frame);
+        if n == 0 {
+            // Unwinding here is a Windows exception (RaiseException): the
+            // dispatcher walks the frames and accepts only those inside
+            // the TEB stack bounds.
+            std::panic::resume_unwind(Box::new(7u32));
+        }
+        deep(n - 1) + u32::from(frame[1])
+    }
+
+    gfn! {
+        unsafe fn unwinding_child(_func: u64, _arg: u64) -> () {
+            let r = std::panic::catch_unwind(|| deep(24));
+            CAUGHT.store(u64::from(r.is_err()), Ordering::SeqCst);
+            exit_current(0, None)
+        }
+    }
+
+    /// An exception raised 200 KiB down a guest thread's stack, in host
+    /// code with its own handler, reaches that handler. With bounds that
+    /// covered only the top of a split stack, Windows found no valid frame
+    /// and ended the process with the raw exception code: the app crash in
+    /// the shader compiler (0xC0000094, handled inside D3DCompile when the
+    /// bounds are right).
+    #[test]
+    fn exceptions_deep_in_a_split_guest_stack_reach_their_handler() {
+        let (a, len, _bottom, top) = split_stack();
+        let tid = Box::new(AtomicI32::new(-1));
+        let tls = Box::new([0u64; 8]);
+        let ctid = tid.as_ptr();
+        let flags =
+            CLONE_VM | CLONE_THREAD | CLONE_SETTLS | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID;
+        let r = clone_thread(
+            flags,
+            top,
+            ctid,
+            tls.as_ptr() as u64,
+            ctid,
+            unwinding_child as usize as u64,
+            0,
+            0,
+        );
+        assert!(r > 0);
+        for _ in 0..5000 {
+            if tid.load(Ordering::Acquire) == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(tid.load(Ordering::Acquire), 0, "the thread did not end");
+        assert_eq!(CAUGHT.load(Ordering::SeqCst), 1);
+        andruna_lx::mem::munmap(a, len).unwrap();
     }
 
     gfn! {

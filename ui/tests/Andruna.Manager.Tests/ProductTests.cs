@@ -823,7 +823,7 @@ public sealed class DiagnosticsViewModelTests : IDisposable
     }
 
     [Fact]
-    public async Task ReportForAnIssue_IsRedacted_InTheZipAndTheLink()
+    public async Task SavedReport_IsRedacted()
     {
         var paths = new AndrunaPaths(_dir);
         Directory.CreateDirectory(paths.Logs);
@@ -837,29 +837,22 @@ public sealed class DiagnosticsViewModelTests : IDisposable
         var vm = new DiagnosticsViewModel(new ServiceConnection(sysd.Client(), new FakeHost(true)), sysd.Client, paths, Strings, "en-US", "0.1.0-alpha.1", redaction);
         await vm.LoadAsync();
 
-        var draft = await vm.PrepareReportAsync(IssueKind.Bug, "com.example.app", @"Example stopped: C:\Users\dana\x");
-        Assert.Contains("labels=bug", draft.IssueUrl.Query, StringComparison.Ordinal);
-        Assert.Contains("- Andruna: 0.1.0-alpha.1", draft.IssueBody, StringComparison.Ordinal);
-        Assert.Contains(@"Example stopped: %USERPROFILE%\x", draft.IssueBody, StringComparison.Ordinal);
-        Assert.Contains("event=app_crashed package=com.example.app user=<user> mail=<email>", draft.IssueBody, StringComparison.Ordinal);
-        Assert.DoesNotContain("event=quiet", draft.IssueBody, StringComparison.Ordinal);
-
+        // The fallback of "Send report": the .zip under the diagnostics folder.
         var zip = Path.Combine(vm.ReportsDirectory, "report.zip");
-        await vm.SaveReportAsync(zip, draft.Summary);
+        await vm.SaveReportAsync(zip);
         using var archive = ZipFile.OpenRead(zip);
         using var log = new StreamReader(archive.GetEntry("logs/sysd.log")!.Open());
         var text = log.ReadToEnd();
+        using var summaryReader = new StreamReader(archive.GetEntry("summary.txt")!.Open());
+        var summary = summaryReader.ReadToEnd();
         Assert.Contains(@"root=%USERPROFILE%\AppData\Local\Andruna host=<pc>", text, StringComparison.Ordinal);
+        Assert.Contains("event=app_crashed package=com.example.app user=<user> mail=<email>", text, StringComparison.Ordinal);
+        Assert.Contains("Manager 0.1.0-alpha.1", summary, StringComparison.Ordinal);
         foreach (var secret in new[] { "dana", "DESKTOP-7Q2", "example.com" })
         {
             Assert.DoesNotContain(secret, text, StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain(secret, draft.IssueBody, StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain(secret, draft.Summary, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(secret, summary, StringComparison.OrdinalIgnoreCase);
         }
-
-        var feature = await vm.PrepareReportAsync(IssueKind.Feature);
-        Assert.Contains("labels=enhancement", feature.IssueUrl.Query, StringComparison.Ordinal);
-        Assert.Equal(string.Empty, feature.Summary);
     }
 
     [Fact]

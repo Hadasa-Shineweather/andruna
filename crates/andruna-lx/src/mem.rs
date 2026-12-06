@@ -816,6 +816,20 @@ pub fn commit_stack(top: usize) -> SysResult<()> {
     }
 }
 
+/// The extent `[start, end)` of the stack around `addr`, as Linux sees it:
+/// the run of adjacent accessible mappings lx owns that contains `addr`,
+/// bounded by a `PROT_NONE` guard or a gap. `None` when lx does not own
+/// the page at `addr`.
+///
+/// The thread runtime describes a guest stack to Windows with it (the TEB
+/// stack bounds). Windows allocations cannot serve for that: a mapping
+/// made over placeholders that earlier unmaps split (thread stacks freed
+/// and mapped again) is several Windows allocations, so the allocation
+/// that holds the top of a stack can be a few pages long.
+pub fn stack_region(addr: usize) -> Option<(usize, usize)> {
+    lock(&SPACE).accessible_run(addr)
+}
+
 /// [`commit_stack`] for a signal stack `[sp, sp+size)`: its lazy pages.
 pub(crate) fn commit_signal_stack(sp: usize, size: usize) -> SysResult<()> {
     let start = sp & !(PAGE_SIZE - 1);
@@ -1181,6 +1195,30 @@ impl AddressSpace {
                 ..
             })
         )
+    }
+
+    /// The run of adjacent accessible Linux mappings that contains `addr`.
+    fn accessible_run(&self, addr: usize) -> Option<(usize, usize)> {
+        let ok = |k: &Kind| k.prot().is_some_and(|p| p != PROT_NONE);
+        let (&first, span) = self.spans.range(..=addr).next_back()?;
+        if span.end <= addr || !ok(&span.kind) {
+            return None;
+        }
+        let mut start = first;
+        while let Some((&s, sp)) = self.spans.range(..start).next_back() {
+            if sp.end != start || !ok(&sp.kind) {
+                break;
+            }
+            start = s;
+        }
+        let mut end = span.end;
+        while let Some(sp) = self.spans.get(&end) {
+            if !ok(&sp.kind) {
+                break;
+            }
+            end = sp.end;
+        }
+        Some((start, end))
     }
 
     /// The run of adjacent lazy, accessible spans that contains `addr`.
