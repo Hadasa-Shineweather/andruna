@@ -411,7 +411,7 @@ mod wic {
             ];
             for name in names {
                 let mut v = PROPVARIANT::default();
-                if reader.GetMetadataByName(name, Some(&mut v)).is_ok()
+                if reader.GetMetadataByName(name, &mut v).is_ok()
                     && let Ok(o) = PropVariantToUInt32(&v)
                     && (1..=8).contains(&o)
                 {
