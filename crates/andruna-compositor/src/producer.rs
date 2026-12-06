@@ -78,9 +78,10 @@ use crate::wire::{ChildGeometry, Message, SurfaceMessage, WireConfiguration};
 /// main surface (ADR 0116), for placing the app's WebView windows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Occluders {
-    /// The app area's origin in the task window's client pixels (below
-    /// the title bar, inside a letterbox).
-    pub origin: [i32; 2],
+    /// The app's area in the task window's client pixels (left, top,
+    /// right, bottom: below the title bar, above the bottom bar, inside a
+    /// letterbox). Empty until the compositor laid the window out.
+    pub area: [i32; 4],
     /// App pixels to client pixels.
     pub scale: f32,
     /// The rectangles of the task's surfaces above its main surface, in
@@ -91,7 +92,7 @@ pub struct Occluders {
 impl Default for Occluders {
     fn default() -> Self {
         Occluders {
-            origin: [0, 0],
+            area: [0, 0, 0, 0],
             scale: 1.0,
             rects: Vec::new(),
         }
@@ -234,13 +235,13 @@ impl Inner {
             Message::Surface(SurfaceMessage::Occluders {
                 count,
                 rects,
-                origin,
+                area,
                 scale,
             }) => {
                 let n = (count as usize).min(rects.len());
                 let mut st = self.lock();
                 st.occluders = Occluders {
-                    origin,
+                    area,
                     scale: if scale.is_finite() && scale > 0.0 {
                         scale
                     } else {

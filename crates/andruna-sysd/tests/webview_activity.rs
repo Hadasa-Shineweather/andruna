@@ -690,6 +690,94 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
     supervisor.shutdown();
 }
 
+const HTCAPTION: isize = 2;
+const HTMINBUTTON: isize = 8;
+const HTMAXBUTTON: isize = 9;
+const HTCLOSE: isize = 20;
+
+/// A WebView from the very top of a full-screen, immersive activity
+/// (`TopActivity`: edge to edge, system bars hidden, a status bar color
+/// the title bar takes, ADR 0166) leaves the task window's title bar
+/// whole (ADR 0163): no child window covers the caption, the caption
+/// moves the window and Windows' minimize, maximize and close buttons
+/// answer the hit test. Before the fix the WebView's window was placed at
+/// the app window's coordinates as if they were the task window's, over
+/// the whole title bar.
+#[test]
+fn a_webview_at_the_top_of_an_immersive_activity_leaves_the_title_bar() {
+    let Some(env) = setup("webview-top") else {
+        return;
+    };
+    let (root, log, store, supervisor) = (
+        env.root.clone(),
+        env.log.clone(),
+        env.store.clone(),
+        env.supervisor.clone(),
+    );
+    let apk =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\webview-activity\webview.apk");
+    let report = store.install(&[apk]).expect("install");
+    assert_eq!(report.record.package, PACKAGE);
+    supervisor
+        .start_activity(PACKAGE, "org.andruna.webview.TopActivity")
+        .expect("start");
+    let window = supervisor
+        .windows()
+        .window_of(PACKAGE)
+        .expect("a task window");
+    supervisor
+        .wait_resumed(PACKAGE, Duration::from_secs(180))
+        .expect("the activity resumed");
+    supervisor
+        .windows()
+        .first_frame(window, Duration::from_secs(60))
+        .expect("the first frame");
+    let mut r = Reports { log, seen: 0 };
+    r.wait("top-finished ", Duration::from_secs(60));
+    let h = win::Hwnd(supervisor.windows().native_window(window).expect("hwnd"));
+    let dpi = win::dpi(h);
+    let caption =
+        andruna_compositor::config::dip_to_px(andruna_compositor::config::CAPTION_HEIGHT_DIP, dpi);
+    let client = win::client_to_screen(
+        h,
+        andruna_compositor::geom::Rect::from_size(0, 0, win::client_size(h)),
+    );
+    let title_bottom = client.top + caption;
+    // The WebView's window is shown, entirely below the title bar.
+    let end = Instant::now() + Duration::from_secs(15);
+    let children = loop {
+        let c = win::shown_child_rects(h);
+        if !c.is_empty() || Instant::now() > end {
+            break c;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let img = supervisor.windows().screenshot(window).expect("screenshot");
+    write_png(&root.join("top.png"), &img);
+    eprintln!("screenshot: {}", root.join("top.png").display());
+    assert!(!children.is_empty(), "the WebView's window is not shown");
+    for c in &children {
+        assert!(
+            c.top >= title_bottom && c.bottom <= client.bottom,
+            "a child window {c:?} covers the title bar (client {client:?}, caption {caption} px)"
+        );
+    }
+    // The caption moves the window; the buttons are Windows' own.
+    let mid = (client.left + client.width() / 2, client.top + caption / 2);
+    assert_eq!(win::nc_hit_test(h, mid.0, mid.1), HTCAPTION, "caption");
+    let b = win::client_to_screen(h, win::caption_button_bounds(h).expect("caption buttons"));
+    let third = b.width() / 3;
+    for (i, want) in [HTMINBUTTON, HTMAXBUTTON, HTCLOSE].into_iter().enumerate() {
+        let (x, y) = (
+            b.left + third * i as i32 + third / 2,
+            b.top + b.height() / 2,
+        );
+        assert!(y < title_bottom, "button {i} below the title bar");
+        assert_eq!(win::nc_hit_test(h, x, y), want, "button {i} at ({x}, {y})");
+    }
+    supervisor.shutdown();
+}
+
 /// An app's WebView, for checking an app that is not in the repository:
 /// `ANDRUNA_WEBVIEW_APK` names its APK, `ANDRUNA_WEBVIEW_SHOTS` a directory
 /// for the screenshots and the log (default: the test's data root). The

@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 
 use crate::body::BodyRef;
 
-/// A view's frame in its task window's client area, in pixels.
+/// A view's frame in its app window, in pixels (`View.getLocationInWindow`,
+/// or its place in the task for a view in a dialog); the host places it in
+/// the task window by the app's area ([`crate::host::ContentArea`]).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Bounds {
