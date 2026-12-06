@@ -44,7 +44,10 @@ pub fn parse(text: &str) -> Result<Pin> {
     };
     let bad = |m: String| Err(Error::msg(format!("microg.json: {m}")));
     if !pin.release.starts_with("https://github.com/microg/") || !pin.release.ends_with('/') {
-        return bad(format!("release `{}` is not a microG release address", pin.release));
+        return bad(format!(
+            "release `{}` is not a microG release address",
+            pin.release
+        ));
     }
     if !is_hex(&pin.signer) {
         return bad("signer is not 64 lowercase hex digits".into());
