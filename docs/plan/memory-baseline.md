@@ -357,6 +357,103 @@ of the farm's libraries is 64 KiB aligned, so each is a view.
 - Against main before fixes 1, 4 and 5 (148.9, 151.4 and 100.7 MiB):
   Editor 61.6 MiB less, Notally 69.8, system server 61.0.
 
+## Fix 3: measured (2026-12-06)
+
+### First attempt: `.vdex` files after the images
+
+[ADR 0173](../decisions/0173-boot-image-shared-pages.md) option 2, branch
+`land/boot-image` (`a6d85f91`, farm run 47625412477). Window stage,
+`--survive 60`, framework boot image extension compiled
+(`stage-dev --boot-ext`), `boot-image-writes` 30 s after the app's host
+started, one run each. Before: the branch's andruna-sysd and andruna-app
+with main's farm outputs (`75f2ca0f`, libart without ART patch 0007, so
+sysd builds the view as on main). After: the branch's farm outputs.
+
+Boot image private pages, MiB:
+
+| Process | Before | After |
+| --- | ---: | ---: |
+| Notally 6.2 | 15.60 | 15.65 |
+| 2048 1.4.2 | 15.46 | 15.46 |
+| Editor 1.98 | 15.58 | 15.66 |
+| System server | 14.41 to 14.43 | 14.41 to 14.43 |
+
+No change: `ArtMethod.data_` is still the majority on 3,357 pages
+(747,799 changed words) in every app. sysd fixes the view up
+(`boot_image_fixed` for all ten images), but the `.vdex` files ART keeps
+are not at their place in the view:
+
+- ART reserves the 64 MiB after the boot image for its non-moving space
+  (`0x6ae40000` to `0x6ee40000`, an anonymous `MAP_FIXED` mapping) before
+  it opens the `.vdex` files it keeps, and the view had placed the
+  `.vdex` files exactly there. A diagnostic print in lx showed each
+  `.vdex` placed and unmapped once (the validation in `BootImageLayout`),
+  then the reservation, then the second open refused. The guest maps
+  show the `.vdex` files outside the view and the non-moving space where
+  the view had placed them.
+- After an `rw-p` `.vdex` mapping is unmapped, lx kept its pages marked
+  not pristine, so a later mapping could not be placed there either.
+
+ART patch 0007 then finds every `data_` outside the dex files, reads the
+code item offset from the image file for each method and writes it.
+
+Time to first frame (app sweep, window stage, `--survive 5`, five runs
+each, the three apps in one sweep), ms:
+
+| App | Before (median, range) | After (median, range) |
+| --- | --- | --- |
+| Notally | 780 (601 to 4730) | 1405 (1305 to 1436) |
+| 2048 | 647 (626 to 1077) | 1323 (1222 to 3934) |
+| Editor | 2467 (1646 to 4899) | 4910 (3916 to 9033) |
+
+The start-up is about 0.6 to 2.4 s slower, consistent with one `pread`
+of the image file per boot image method in the patch's fallback; it was
+not profiled. The before and after runs were not interleaved.
+
+### The fix: `.vdex` files below the image base
+
+The `.vdex` files go below the image base, lx marks an unmapped
+copy-on-write run pristine again when Windows still reports all its
+pages as copy-on-write, and ART patch 0007 reads each image's ArtMethods
+section once. Branch `land/boot-image` at `f6a88cae` (farm run
+47633494143), same setup as above. Before and after ran on the same
+staged `out/` and binaries, one after the other, with only libart.so
+swapped: main's (farm run 47337077981, without patch 0007, so sysd builds
+the view as on main) for before, the branch's for after. The guest maps
+show the ten `.vdex` files at their place in the view (`0x5c810000` to
+`0x5fff4000`).
+
+Boot image private pages, MiB (one run each, before and after
+interleaved):
+
+| Process | Before | After |
+| --- | ---: | ---: |
+| Notally 6.2 | 15.60 | 5.98 |
+| 2048 1.4.2 | 15.46 | 5.82 |
+| Editor 1.98 | 15.58 | 5.96 |
+| System server | 14.41 to 14.43 | 4.37 to 4.39 |
+
+About 9.6 MiB less per app and 10.0 MiB less for the system server. Of
+what stays in 2048 (5.82 MiB): ArtMethods 3.46 (the framework image 341
+pages instead of 2,632; the core images about as before), class static
+fields 1.27, `Class.name_` 0.48, other `Class` fields 0.36. The tool
+compares with the image file, not with the fixed-up view, so the
+ArtMethods pages are listed under `data_` whatever else was written on
+them; what ART still writes there (for example entry points when a class
+is initialised) was not broken down.
+
+Time to first frame (app sweep, window stage, `--survive 5`, the three
+apps in one sweep, five rounds, each round before then after), ms:
+
+| App | Before (median, range) | After (median, range) |
+| --- | --- | --- |
+| Notally | 865 (848 to 1356) | 884 (533 to 1360) |
+| 2048 | 675 (602 to 1156) | 656 (600 to 948) |
+| Editor | 1551 (1466 to 2406) | 1570 (1464 to 1592) |
+
+No difference beyond the run-to-run spread. Every run reached the first
+frame and survived.
+
 ## Comparison with Android
 
 Android does not publish a reference number for a simple app, and the
