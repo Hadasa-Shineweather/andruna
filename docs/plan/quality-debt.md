@@ -39,23 +39,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   crates/andruna-compositor/src/sys/input_guard.rs, aow/t10-hardening,
   ADR 0172)
 
-- **App-owned window: no picture of a minimized window** - with
-  `window_owner = "app"`, the app's window host answers
-  `ToApp::CaptureMinimized` with `Captured { capture: None }`: it has no
-  section with the minimized tree yet, so a screenshot of a minimized
-  app-owned window has no picture. Proper: compose the tree in a cloaked
-  capture host in the app process and answer with a section (task T8).
-  (crates/andruna-app/src/window_host.rs, aow/t3-app-host, ADR 0172)
-- **App-owned windows: messages sysd does not handle yet** - with
-  `window_owner=app`, sysd's broker passes IME events and commits,
-  keyboard layout changes and the driver's replies (`Driven`, `Idle`,
-  `Captured`) on as `Effect::Other` and only logs them; the driver,
-  screenshots, InputChannels and child surfaces answer `Unsupported` for
-  such a window. Proper: T6 (IME through andruna_inputd with the focus and
-  uid checks, HKL checked against Windows' list), T8 (driver and
-  screenshots over the channel), T5 (InputChannels created in the app).
-  (crates/andruna-sysd/src/wm/broker.rs, wm/mod.rs, aow/t4-sysd-broker,
-  ADR 0172)
+- **App-owned windows: InputChannels** - with `window_owner=app` the app
+  creates the main and child InputChannels in its own compositor
+  (`andruna_app::window_input`), and sysd asks for them on the window
+  channel and takes the app's ends out of its process
+  (`andruna_sysd::wm::app_input`). The driver's replies go to their
+  requests (T8); IME events and keyboard layouts go to sysd's IME broker
+  (T6). Left: sysd opens the app process by its id for each channel
+  instead of keeping the handle the supervisor holds, and waits up to 5 s
+  for the app's answer on the window service's thread. Proper: the app
+  process's handle kept with the app-owned window when the supervisor
+  attaches it. (crates/andruna-sysd/src/wm/app_input.rs, wm/mod.rs,
+  aow/t5-input-channels, ADR 0172)
 - **App-owned windows: one window per app** - the broker keeps one
   checked window handle per task window; the dialogs and WebView hosts an
   app creates are not reported, so sysd's list of an app's windows (for
@@ -85,6 +80,24 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   window for every launch, or an early window in andruna-app (ADR 0172,
   consequences), chosen by measuring which is on screen sooner.
   (crates/andruna-sysd/src/wm/starting.rs, aow/t7-start-focus, ADR 0172)
+
+- **App-owned window: the editor's uid is the last caller of startInput** -
+  sysd and andruna_inputd give IME text of an app-owned window only to
+  the input connection whose `startInputOrWindowGainedFocus` came from
+  the window's uid. andruna_inputd does not check that the caller's
+  window token is the focused window of the guest's window manager, so
+  a background process of the same uid could take the connection.
+  Proper: andruna_inputd accepts a connection only for the window the
+  window manager reports focused (the guest's focus lines). (aosp/guest/
+  input/inputd/inputd.cpp, crates/andruna-sysd/src/ime, aow/t6-ime, ADR
+  0172)
+- **App-owned window: one key character map for all apps** - sysd keeps
+  a single overlay in andruna_inputd and rewrites it for the layout of
+  the window that has the focus (on `KeyboardLayout`, on focus and on its
+  first IME text), as for its own task windows. A background app's key
+  events read with the focused window's map. Proper: a map per display
+  or per window in andruna_inputd. (crates/andruna-sysd/src/ime/broker.rs,
+  aow/t6-ime, ADR 0172)
 
 - **Windows Hello: which factor verified the user** - a prompt for a
   biometric only shows Windows Hello's dialog, which always offers the
@@ -630,6 +643,26 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **WebView user agent version** - the default user agent carries the
   installed WebView2's version, queried once per process. Proper: follow
   runtime updates (NewBrowserVersionAvailable). (p6-webview2, ADR 0117)
+- **App-owned window: WebView2's browser started by the app process** -
+  with `window_owner = "app"` the WebView host window is a child of the
+  app's own task window (task T9), but the WebView2 environment is still
+  created by the app process itself, so WebView2's browser and renderer
+  processes inherit the app's job, and that job cannot carry UI limits
+  (WebView2's renderer does not start under any `JOB_OBJECT_UILIMIT_*`
+  flag, task T10). Proper: start WebView2's browser from a helper process
+  in the same AppContainer, in a job without UI limits, with the app's
+  own process in a job with them; the host window stays the app's (the
+  controller is created in it by window handle, which works across
+  processes of one container and one integrity level), so only
+  `ensure_environment` in `crates/andruna-webview/src/ui.rs` and the
+  environment's process change. (aow/t9-webview, ADR 0172)
+- **App-owned window: the real-mouse WebView test uses the probe's
+  window** - `tests/app_window.rs` checks the click in a plain top-level
+  window that `andruna-webview-probe` opens in the package's container,
+  not in andruna-compositor's task window in andruna-app with a guest
+  (that needs a staged guest and the farm's stages). Proper: the same
+  click in an app's WebView activity with `window_owner = "app"` in the
+  app sweep (task T11). (aow/t9-webview, ADR 0172)
 - **Task description label and icon not on the Windows window** -
   `Activity.setTaskDescription` is kept by the activity task service per
   package; its colors reach the title bar (ADR 0166), but its label and

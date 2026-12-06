@@ -87,6 +87,7 @@ DirGo also in ADR 0140. -->
 | Video and media | `MediaPlayer`, `MediaCodec` and `MediaExtractor` decode audio and video with the decoders Windows has (H.264 and the common sound formats; HEVC and others when their Windows extension is installed), from files and from the internet; video plays in the app's window. |
 | PDF documents | Apps that show PDF documents in their own viewer (with Android's `PdfRenderer`: invoices, tickets, manuals, statements) show the pages inside the app, rendered on your PC as on a phone. |
 | Camera | Apps see your PC's cameras (front and back) after you allow the camera, through Android's older camera interface and the newer one (Camera2, CameraX): preview, analysing frames and taking pictures. Andruna asks with the same dialog as for the microphone. Pictures an app saves to the shared Pictures or DCIM folders are kept in that app's shared storage. Windows' camera privacy setting for desktop apps applies. |
+| Camera: an image from your PC | When you turn on **Allow choosing an image from the PC instead of taking a photo** (Settings, Camera; off by default), apps that take photos, for example of a cheque or a document, can get an image file you choose instead. Andruna asks when an app opens a camera ("Use the camera", "Choose an image"), and offers one more camera, "Andruna image", also on a PC without a camera. The app gets only the picture, never the file. Some apps check that a live camera is used and will still refuse. |
 | Shared storage | Each app has shared storage of its own, inside its data. An app that asks for access to all files gets it only after you allow it in Andruna's dialog. |
 | Microphone | Apps can record from your PC's microphone after you allow it: Andruna asks with an Android-style dialog ("While using the app", "Only this time", "Don't allow") the first time an app asks. |
 | Location | Apps can ask for your location: Andruna asks with the same kind of dialog, where you can also allow only an approximate location. The position comes from Windows' location service. When Windows has none, you can choose a location by hand, from an offline list of cities or on a map, for one app or for all apps. |
@@ -131,7 +132,8 @@ Problem reports: ui/README.md "Diagnostics", merge ca1182a. Idle stop:
 ADR 0132. Video and media: ADR 0150. PDF documents: ADR 0168
 (crates/andruna-sysd/tests/pdf_app.rs). Camera: ADR 0151; media store:
 ADR 0128 amendment; Camera2: ADR 0156
-(crates/andruna-sysd/tests/camera2_app.rs). Starting window: ADR 0165.
+(crates/andruna-sysd/tests/camera2_app.rs). An image in place of a
+camera: ADR 0175. Starting window: ADR 0165.
 App window below the title bar and its color: ADR 0163, 0166. Links: ADR
 0160. Language: ADR 0139 amendments of 2026-12-03 and 2026-12-04. Windows
 Hello: ADR 0169 (crates/andruna-sysd/tests/hello.rs). Sending a report:

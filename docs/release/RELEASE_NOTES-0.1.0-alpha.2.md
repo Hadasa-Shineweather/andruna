@@ -62,6 +62,13 @@ they are merged.
   cameras: live preview, analysing frames and taking pictures, after you
   allow the camera as before
   ([ADR 0156](../decisions/0156-camera2-on-the-pcs-cameras.md)).
+- **An image from your PC in place of the camera.** Apps that photograph
+  a cheque or a document can get an image file you choose instead of a
+  picture from the camera, also on a PC without a camera. Turn on
+  **Allow choosing an image from the PC instead of taking a photo** in
+  Settings (off by default); Andruna then asks when an app opens a camera.
+  Some apps check that a live camera is used and will still refuse
+  ([ADR 0175](../decisions/0175-an-image-chosen-in-place-of-a-camera.md)).
 - **Installing an app shows what it is doing.** The install dialog names
   each step and how far it is, and **Cancel** stops the install and
   removes what it wrote.
@@ -74,6 +81,10 @@ they are merged.
   apps; profiles left behind by an earlier failed install or removal are
   cleaned up the next time Andruna starts
   ([ADR 0162](../decisions/0162-appcontainer-profile-ledger.md)).
+- When an app opens its own window (the `window_owner=app` setting), apps
+  that draw their screen stopped right at start because they got no
+  display refresh timing. They now get it from the app's own window
+  ([ADR 0172](../decisions/0172-app-owned-window.md)).
 
 ## Good to know
 
@@ -107,4 +118,19 @@ they are merged.
   own, except two you start yourself: the map you may open to choose a
   location by hand (its pictures come from OpenStreetMap), and a problem
   report you review and choose to send, which becomes a public GitHub
-  issue. Nothing is sent automatically, not even after a crash.
+  issue. Problem reports are never sent automatically, not even after a
+  crash.
+- **The promise changed: one automatic report.** Until now Andruna
+  promised that nothing is sent automatically. Now, when you turn the new
+  **Set as installed from Google Play** setting on or off for an app, or
+  try it when Andruna suggests it, Andruna sends a short report without
+  asking each time: the app's package name, version code and signing
+  certificate fingerprint, the Andruna version, how the setting was
+  changed, the signs Andruna saw and whether the app then started. It
+  carries no name, account, device identifier, log or app content, and is
+  published, grouped per app and version, as a public GitHub issue. We
+  made this change so that Andruna learns which apps need the setting and
+  can set them for everyone. It cannot be turned off; if you do not want
+  it, do not use the setting. The installer shows these terms before
+  installing ([Terms](../user/en/terms.md),
+  [ADR 0174](../decisions/0174-installer-of-record-set-by-the-user.md)).

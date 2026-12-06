@@ -296,6 +296,8 @@ enum Cmd {
     SetAppProcess(WindowId, usize),
     SetTitle(WindowId, String),
     LocationUsed(WindowId, LocationUse),
+    /// The window's app makes its child windows itself (ADR 0172).
+    ClipChildWindows(WindowId),
     /// Input straight into the window's input path (ADR 0164).
     Drive(WindowId, Step, Sender<io::Result<()>>),
     /// Whether the window's input is all handled (`None`: no window).
@@ -594,6 +596,14 @@ impl Compositor {
     /// broker): the location indicator shows while it does (ADR 0145).
     pub fn location_used(&self, w: WindowId, u: LocationUse) -> io::Result<()> {
         self.send(Cmd::LocationUsed(w, u))
+    }
+
+    /// The window's app creates child windows (its WebViews, ADR 0116) in
+    /// the window itself, without asking to adopt them (the app's own task
+    /// window, ADR 0172): the app gets the occluder rectangles from now
+    /// on, as after an adoption.
+    pub fn clip_child_windows(&self, w: WindowId) -> io::Result<()> {
+        self.send(Cmd::ClipChildWindows(w))
     }
 
     pub fn set_title(&self, w: WindowId, title: &str) -> io::Result<()> {
@@ -1182,6 +1192,15 @@ fn command(c: Cmd) {
                 relayout(h);
             }
         }
+        Cmd::ClipChildWindows(w) => {
+            with_window(w, |_, win| {
+                if !win.adopted {
+                    win.adopted = true;
+                    win.occluders_sent.clear();
+                    send_occluders(win, true);
+                }
+            });
+        }
         Cmd::SetTitle(w, t) => {
             if let Some(h) = with_window(w, |_, win| {
                 win.spec.title = t.clone();
@@ -1692,26 +1711,7 @@ fn caption_foreground(traits: &DeviceTraits, caption: Option<u32>) -> Rgb {
 }
 
 fn screenshot(h: Hwnd) -> io::Result<Image> {
-    let outer = win::window_rect(h);
-    let full = capture::window(h, outer.width(), outer.height())?;
-    let (ox, oy) = win::client_origin(h);
-    let size = win::client_size(h);
-    let (dx, dy) = (
-        (ox - outer.left).max(0) as u32,
-        (oy - outer.top).max(0) as u32,
-    );
-    let w = (size.width as u32).min(full.width.saturating_sub(dx));
-    let ht = (size.height as u32).min(full.height.saturating_sub(dy));
-    let mut bgra = Vec::with_capacity((w * ht * 4) as usize);
-    for y in 0..ht {
-        let start = (((y + dy) * full.width + dx) * 4) as usize;
-        bgra.extend_from_slice(&full.bgra[start..start + (w * 4) as usize]);
-    }
-    Ok(Image {
-        width: w,
-        height: ht,
-        bgra,
-    })
+    capture::client(h)
 }
 
 /// A minimized window's client area: its content tree is shown for a
@@ -2531,7 +2531,10 @@ fn drain_channel(s: &mut State, w: &mut Win) {
                 }
             }
             SurfaceMessage::OpenDisplayEvents { request } => {
-                let handle = open_display_events(s, w).unwrap_or(0);
+                let handle = open_display_events(s, w).unwrap_or_else(|e| {
+                    eprintln!("andruna-compositor: no display event connection: {e}");
+                    0
+                });
                 if let Some(p) = w.publisher.as_ref()
                     && p.send_surface(SurfaceMessage::DisplayEvents { request, handle })
                         .is_err()

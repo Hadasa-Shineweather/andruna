@@ -42,8 +42,34 @@ install dialog and on the app's page.
 - **Nearby devices (Bluetooth).** Asked for the same way. Andruna's
   service uses the PC's Bluetooth for the app; apps cannot switch it on
   or off.
-- **Camera.** Not available yet.
+- **Camera.** Asked for the same way. Andruna's service opens the camera
+  for the app, so Windows' camera privacy setting applies too.
 - **Other permissions** are granted when the app is installed.
+
+## An image from your PC in place of the camera
+
+Apps that photograph a cheque, a document or a receipt need a sharp
+picture, and a PC camera often cannot take one (or the PC has none). In
+the Andruna app's **Settings**, under **Camera**, you can turn on
+**Allow choosing an image from the PC instead of taking a photo**. It is
+off by default. While it is on:
+
+- When an app opens a camera, Andruna asks "<App> wants to use the
+  camera." with **Use the camera**, **Choose an image** and **Cancel**.
+  **Choose an image** opens Windows' file dialog, outside the app's box;
+  the app then gets the image you chose as the camera's picture. Your
+  answer holds until the app closes the camera. **Cancel** gives the app a
+  camera error.
+- Apps also see one more camera, "Andruna image", even on a PC without a
+  camera. Opening it goes straight to the file dialog.
+- The app still needs the camera permission, asked for as before the
+  setting.
+- The app gets only the picture, never the file or where it is. Files
+  larger than 32 MB, files that are not images, and files inside
+  Andruna's own app data are refused.
+- The app is not told that the picture comes from a file. Some apps check
+  that a live camera is used (for example a moving face) and will still
+  refuse.
 
 ## What isolation does not cover
 
@@ -63,5 +89,6 @@ internetClient and privateNetworkClientServer, ADR 0100);
 docs/plan/phase2/app-lifecycle.md (token SID checked); docs/plan/phase4/e2e.md
 step 5; spike S7 docs/plan/spike-results/S7.md. File dialog:
 docs/plan/phase4/clipboard-and-files.md. Permission dialog: ui/README.md
-"System dialogs". Camera, microphone, location: roadmap phase 6. Package
+"System dialogs". Camera, microphone, location: roadmap phase 6; camera
+ADR 0151, an image in place of the camera ADR 0175. Package
 trust: docs/plan/phase2/pkg.md "Signatures". -->

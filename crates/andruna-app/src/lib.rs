@@ -37,6 +37,7 @@ pub mod layout;
 pub mod memory_maps;
 pub mod surfaces;
 pub mod window_host;
+pub mod window_input;
 
 pub use layout::{ArtRoot, Layout};
 
@@ -843,18 +844,45 @@ pub(crate) fn install_compositor(c: andruna_compositor::producer::Connection) ->
     Ok(())
 }
 
+/// The task window this process owns (ADR 0172), once it is open.
+static OWN_WINDOW: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+
 /// Makes the window channel of the window this process runs itself
 /// ([`window_host::WindowHost::open`]) the guest's: its windows are that
-/// compositor's surfaces.
-pub fn attach_guest_window(c: andruna_compositor::producer::Connection) -> Result<(), String> {
-    install_compositor(c).map_err(|()| "the process has a window channel already".to_string())
+/// compositor's surfaces, and `hwnd`, the window, is the parent of the
+/// app's WebViews ([`configure_webview`]).
+pub fn attach_guest_window(
+    c: andruna_compositor::producer::Connection,
+    hwnd: isize,
+) -> Result<(), String> {
+    install_compositor(c).map_err(|()| "the process has a window channel already".to_string())?;
+    let _ = OWN_WINDOW.set(hwnd);
+    Ok(())
+}
+
+/// Where the app's WebView windows go: into the task window this process
+/// owns (`own_window`) as its children from the start, else adopted into
+/// sysd's task window through `adopt` (the window channel to sysd's
+/// compositor), else nowhere (top-level windows, without a window).
+fn webview_parent(
+    own_window: Option<isize>,
+    adopt: Option<andruna_webview::Adopter>,
+) -> andruna_webview::Parent {
+    match (own_window, adopt) {
+        (Some(h), _) => andruna_webview::Parent::Window(h),
+        (None, Some(a)) => andruna_webview::Parent::Adopted(a),
+        (None, None) => andruna_webview::Parent::None,
+    }
 }
 
 /// The app's WebViews (ADR 0116): their WebView2 profile in the
-/// package's data directory, their windows adopted into the task window
-/// through the compositor connection (top-level windows without one).
+/// package's data directory, their windows children of the task window:
+/// created in it when this process owns the window (`window_owner =
+/// "app"`, ADR 0172), adopted into it through the compositor connection
+/// when sysd does (top-level windows without either).
 pub fn configure_webview(data_dir: &Path) {
-    let adopter = COMPOSITOR.get().map(|_| {
+    let own = OWN_WINDOW.get().copied();
+    let adopter = COMPOSITOR.get().filter(|_| own.is_none()).map(|_| {
         Box::new(|hwnd: isize| {
             COMPOSITOR
                 .get()
@@ -867,7 +895,7 @@ pub fn configure_webview(data_dir: &Path) {
     }
     andruna_webview::configure(andruna_webview::Config {
         user_data: data_dir.join("webview2"),
-        adopter,
+        parent: webview_parent(own, adopter),
     });
 }
 
@@ -884,6 +912,26 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn webviews_go_into_the_window_the_app_owns_without_adoption() {
+        use andruna_webview::Parent;
+        let adopt = || Some(Box::new(|_: isize| true) as andruna_webview::Adopter);
+        // The app's own task window (`window_owner = "app"`): created in it,
+        // the adopter (sysd's compositor) is not used.
+        assert!(matches!(
+            webview_parent(Some(0x5150), adopt()),
+            Parent::Window(0x5150)
+        ));
+        assert!(matches!(
+            webview_parent(Some(0x5150), None),
+            Parent::Window(0x5150)
+        ));
+        // sysd's task window: adopted, as before.
+        assert!(matches!(webview_parent(None, adopt()), Parent::Adopted(_)));
+        // No window channel at all.
+        assert!(matches!(webview_parent(None, None), Parent::None));
     }
 
     #[test]

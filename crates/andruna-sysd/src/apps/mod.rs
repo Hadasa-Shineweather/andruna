@@ -584,6 +584,8 @@ pub fn start_host(
     if let Some(w) = ctx.window {
         // Watched (and its job known) before it can report its window.
         w.hardened(p.pid, package_job.clone());
+        // Its IME text goes only to an editor of this uid (ADR 0172).
+        w.set_app_uid(fw.map_or(pkg.uid.unwrap_or(0), |f| f.uid));
         w.app_started(p.pid);
     }
     let binder = binder_channel

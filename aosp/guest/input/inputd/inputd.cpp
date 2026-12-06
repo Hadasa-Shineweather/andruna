@@ -60,6 +60,16 @@
  * The same descriptor carries kind 0x40 from sysd (no body): the keyboard
  * layout changed and the --kcm file has the new overlay
  * (crates/andruna-sysd/src/input.rs).
+ * Text of an app-owned window (ADR 0172) comes as kind 0x42: the header,
+ * the uid of the package the window belongs to (u32), then the body of
+ * kind 3. It is given only to an input connection that a process of that
+ * uid started (the calling uid of startInputOrWindowGainedFocus); any
+ * other text is dropped, and a Commit with a sequence is answered with a
+ * header-only message of kind 0x44 instead of 0x41. After every
+ * startInputOrWindowGainedFocus a header-only message of kind 0x43 tells
+ * sysd the uid whose editor has the input connection, in the sequence
+ * field (0xFFFFFFFF: none). The ready line says "uid=1"
+ * (crates/andruna-sysd/src/ime/channel.rs).
  *
  * Device descriptions: the text andruna_compositor::input::devices::to_config
  * writes. Transaction codes: generated from the .aidl files of the pinned
@@ -109,16 +119,33 @@ const char16_t* const kFuture = u"com.android.internal.infra.IAndroidFuture";
 // The IME descriptor, for acknowledgements of committed text.
 int gImeFd = -1;
 
-// A header-only message of kind 0x41 with sequence `seq` (the compositor's
-// wire format: u32 length, u16 kind, u16 version, u32 seq).
-void sendCommitAck(uint32_t seq) {
-    if (gImeFd < 0 || seq == 0) return;
-    uint8_t m[12] = {12, 0, 0, 0, 0x41, 0, 1, 0, 0, 0, 0, 0};
+// A header-only message of `kind` with `seq` in the sequence field (the
+// compositor's wire format: u32 length, u16 kind, u16 version, u32 seq).
+void sendHeader(uint8_t kind, uint32_t seq) {
+    if (gImeFd < 0) return;
+    uint8_t m[12] = {12, 0, 0, 0, kind, 0, 1, 0, 0, 0, 0, 0};
     m[8] = seq & 0xFF;
     m[9] = (seq >> 8) & 0xFF;
     m[10] = (seq >> 16) & 0xFF;
     m[11] = (seq >> 24) & 0xFF;
     send(gImeFd, m, sizeof(m), MSG_DONTWAIT);
+}
+
+// Kind 0x41: the editor took the committed text with sequence `seq`.
+void sendCommitAck(uint32_t seq) {
+    if (seq != 0) sendHeader(0x41, seq);
+}
+
+// Kind 0x44: the committed text with sequence `seq` named a uid whose
+// editor does not have the input connection; nobody got it.
+void sendCommitRefused(uint32_t seq) {
+    if (seq != 0) sendHeader(0x44, seq);
+}
+
+// Kind 0x43: the uid whose editor has the input connection now.
+const uint32_t kNoEditor = 0xFFFFFFFF;
+void sendEditor(uint32_t uid) {
+    sendHeader(0x43, uid);
 }
 
 // The AndroidFuture of a probe call: its complete() (one-way, the first
@@ -425,6 +452,8 @@ private:
 // The editor that gets IME text.
 std::mutex gImeLock;
 sp<IBinder> gConnection;
+// The uid of the process that started input with gConnection.
+uint32_t gConnectionUid = kNoEditor;
 // The client (IInputMethodClient) of the focused window.
 sp<IBinder> gActiveClient;
 const int32_t gSessionId = 0;
@@ -538,17 +567,23 @@ private:
             data.readNullableStrongBinder(&conn);
         }
         data.setDataPosition(start);
+        // Text that names a uid goes only to a connection of that uid.
+        const uint32_t uid = static_cast<uint32_t>(IPCThreadState::self()->getCallingUid());
         bool focusChanged = false;
         {
             std::lock_guard<std::mutex> g(gImeLock);
             gConnection = conn;
+            gConnectionUid = conn != nullptr ? uid : kNoEditor;
+            // Under the lock, so the reports reach sysd in the order the
+            // connections changed (the send never waits).
+            sendEditor(gConnectionUid);
             if (client != nullptr && windowToken != nullptr && gActiveClient != client) {
                 gActiveClient = client;
                 focusChanged = true;
             }
         }
-        fprintf(stderr, "andruna_inputd: startInput connection=%s seq=%d\n",
-                conn ? "set" : "none", startInputSeq);
+        fprintf(stderr, "andruna_inputd: startInput connection=%s uid=%u seq=%d\n",
+                conn ? "set" : "none", uid, startInputSeq);
         if (client == nullptr) return;
         if (focusChanged) setClientActive(client, true);
         sendStartInputResult(client, startInputSeq);
@@ -570,12 +605,16 @@ void writeCharSequence(Parcel* p, const std::string& utf8) {
     p->writeString8(utf8.c_str(), utf8.size());
 }
 
-void imeCall(uint32_t code, const std::string* text, int32_t newCursorPosition = 1) {
-    sp<IBinder> conn;
-    {
-        std::lock_guard<std::mutex> g(gImeLock);
-        conn = gConnection;
-    }
+// The input connection for one IME message: the current one, or with
+// `forUid` only the one a process of `uid` started (else null).
+sp<IBinder> connectionFor(bool forUid, uint32_t uid) {
+    std::lock_guard<std::mutex> g(gImeLock);
+    if (forUid && gConnectionUid != uid) return nullptr;
+    return gConnection;
+}
+
+void imeCall(const sp<IBinder>& conn, uint32_t code, const std::string* text,
+             int32_t newCursorPosition = 1) {
     if (conn == nullptr) {
         fprintf(stderr, "andruna_inputd: IME text without an input connection\n");
         return;
@@ -592,13 +631,8 @@ void imeCall(uint32_t code, const std::string* text, int32_t newCursorPosition =
 
 // getTextBeforeCursor(header, 0, 0, future) after a commit: its future
 // completes once the editor's thread ran the commit (see the file comment).
-void probeCommit(uint32_t seq) {
+void probeCommit(const sp<IBinder>& conn, uint32_t seq) {
     if (seq == 0) return;
-    sp<IBinder> conn;
-    {
-        std::lock_guard<std::mutex> g(gImeLock);
-        conn = gConnection;
-    }
     if (conn == nullptr) {
         sendCommitAck(seq);
         return;
@@ -642,26 +676,47 @@ void imeLoop(int fd) {
             reloadLayout();
             continue;
         }
-        if (kind != 3 || n < 12 + 17) continue;
-        uint8_t op = b[12];
-        int32_t cursor = static_cast<int32_t>(rd32(b + 13));
-        uint32_t tn = rd32(b + 12 + 13);
-        if (12 + 17 + tn > static_cast<uint32_t>(n)) continue;
-        std::string text(reinterpret_cast<const char*>(b + 12 + 17), tn);
+        // Kind 3 is text of one of sysd's own task windows. Kind 0x42 is
+        // text of an app-owned window: the uid of its package comes
+        // before the body.
+        const bool forUid = kind == 0x42;
+        if (kind != 3 && !forUid) continue;
+        const size_t head = forUid ? 16 : 12;
+        const size_t size = static_cast<size_t>(n);
+        if (size < head + 17) continue;
+        const uint32_t seq = rd32(b + 8);
+        const uint32_t uid = forUid ? rd32(b + 12) : kNoEditor;
+        const uint8_t* body = b + head;
+        uint8_t op = body[0];
+        int32_t cursor = static_cast<int32_t>(rd32(body + 1));
+        uint32_t tn = rd32(body + 13);
+        if (tn > size - head - 17) continue;
+        std::string text(reinterpret_cast<const char*>(body + 17), tn);
+        // One connection for the whole message, so the text and the probe
+        // of a commit go to the same editor.
+        sp<IBinder> conn = connectionFor(forUid, uid);
+        if (forUid && conn == nullptr) {
+            // Never the text.
+            fprintf(stderr, "andruna_inputd: IME text of uid %u dropped: no editor of that uid\n",
+                    uid);
+            if (op == 2) sendCommitRefused(seq);
+            continue;
+        }
         using namespace remote_input_connection;
         switch (op) {
             case 1:
                 // The caret before the composition: 0, else after it (a
                 // caret inside it needs the editor's absolute offsets, a
                 // setSelection).
-                imeCall(TRANSACTION_setComposingText, &text, cursor == 0 && tn > 0 ? 0 : 1);
+                imeCall(conn, TRANSACTION_setComposingText, &text,
+                        cursor == 0 && tn > 0 ? 0 : 1);
                 break;
             case 2:
-                imeCall(TRANSACTION_commitText, &text);
-                probeCommit(rd32(b + 8));
+                imeCall(conn, TRANSACTION_commitText, &text);
+                probeCommit(conn, seq);
                 break;
             case 3:
-                imeCall(TRANSACTION_finishComposingText, nullptr);
+                imeCall(conn, TRANSACTION_finishComposingText, nullptr);
                 break;
         }
     }
@@ -684,6 +739,8 @@ int main(int argc, char** argv) {
     }
     gKcm = loadKcm();
     if (!gKcm) return 2;
+    // Before the services exist: the first startInput reports its editor.
+    gImeFd = imeFd;
 
     sp<ProcessState> ps = ProcessState::self();
     ps->setThreadPoolMaxThreadCount(4);
@@ -694,10 +751,9 @@ int main(int argc, char** argv) {
         fprintf(stderr, "andruna_inputd: addService failed\n");
         return 1;
     }
-    printf("INPUTD_READY devices=%zu acks=1\n", gDevices.size());
+    printf("INPUTD_READY devices=%zu acks=1 uid=1\n", gDevices.size());
     fflush(stdout);
     if (imeFd >= 0) {
-        gImeFd = imeFd;
         std::thread(imeLoop, imeFd).detach();
     }
     IPCThreadState::self()->joinThreadPool();

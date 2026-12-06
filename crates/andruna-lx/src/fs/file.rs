@@ -29,6 +29,9 @@ pub struct RegularFile {
     /// Handles with execute access for executable mappings, opened again
     /// from `handle` on first use: (with write access, handle).
     exec: Mutex<Vec<(bool, OwnedHandle)>>,
+    /// Opening the file for read and execute failed once (its ACL does not
+    /// allow it): later read-only executable sections fail at once.
+    exec_denied: std::sync::atomic::AtomicBool,
 }
 
 impl RegularFile {
@@ -47,6 +50,7 @@ impl RegularFile {
             pos: Mutex::new(0),
             path,
             exec: Mutex::new(Vec::new()),
+            exec_denied: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -90,7 +94,15 @@ impl RegularFile {
         if write {
             access |= GENERIC_WRITE.0;
         }
-        let h = os::reopen(self.handle.raw(), access)?;
+        use std::sync::atomic::Ordering::Relaxed;
+        if !write && self.exec_denied.load(Relaxed) {
+            return Err(Errno::EACCES);
+        }
+        let h = os::reopen(self.handle.raw(), access).inspect_err(|_| {
+            if !write {
+                self.exec_denied.store(true, Relaxed);
+            }
+        })?;
         let s = crate::sys::section::create(h.raw(), protect)?;
         cache.push((write, h));
         Ok(s)
