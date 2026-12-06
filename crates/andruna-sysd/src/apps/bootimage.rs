@@ -23,8 +23,8 @@
 //! memory") and every framework process runs without the extension.
 //!
 //! When libart accepts a fixed-up view (ART patch 0007, ADR 0173), the
-//! view also holds the images' `.vdex` files after the images, where lx
-//! places them, and sysd writes the start-up values of the boot image's
+//! view also holds the images' `.vdex` files below the image base, where
+//! lx places them, and sysd writes the start-up values of the boot image's
 //! ArtMethods into the view once ([`super::artfix`]), so that the pages
 //! stay shared instead of becoming about 13 MiB of private copies in every
 //! process.
@@ -257,39 +257,45 @@ pub fn layout(art_root: &Path) -> io::Result<Option<Layout>> {
             return Err(bad("boot image pieces overlap"));
         }
     }
-    let mut end = end.max(extents.iter().map(|e| e.addr + e.len).max().unwrap_or(end));
-    // The `.vdex` files after the images, outside what ART reserves for
-    // them, when libart accepts a fixed-up view.
+    let end = end.max(extents.iter().map(|e| e.addr + e.len).max().unwrap_or(end));
+    // The `.vdex` files below the image base, when libart accepts a
+    // fixed-up view. Not after the images: ART reserves the address range
+    // right after the boot image for its non-moving space (the boot image
+    // reservation's extra part), before it opens the `.vdex` files it
+    // keeps.
     let libart = art_root.join("lib64").join("libart.so");
     let libart = accepts_fixup(&libart).then_some(libart);
+    let mut start = base;
     if libart.is_some() {
-        let mut at = round_up(end, GRANULARITY);
-        let arts: Vec<Extent> = extents
+        let vdexes: Vec<(String, PathBuf, u64)> = extents
             .iter()
             .filter(|e| e.rel.ends_with(".art"))
-            .cloned()
+            .filter_map(|art| {
+                let vdex = art.file.with_extension("vdex");
+                let len = fs::metadata(&vdex).map(|m| m.len()).unwrap_or(0);
+                (len > 0).then(|| (vdex_rel(&art.rel), vdex, round_up(len, PAGE)))
+            })
             .collect();
-        for art in arts {
-            let vdex = art.file.with_extension("vdex");
-            let len = fs::metadata(&vdex).map(|m| m.len()).unwrap_or(0);
-            if len == 0 {
-                continue;
-            }
-            let len = round_up(len, PAGE);
+        let total: u64 = vdexes.iter().map(|v| v.2).sum();
+        start = base
+            .checked_sub(round_up(total, GRANULARITY))
+            .ok_or_else(|| bad("no room for the .vdex files below the image base"))?;
+        let mut at = start;
+        for (rel, file, len) in vdexes {
             extents.push(Extent {
-                rel: vdex_rel(&art.rel),
-                file: vdex,
+                rel,
+                file,
                 offset: 0,
                 addr: at,
                 len,
             });
             at += len;
         }
-        end = end.max(at);
+        extents.sort_by_key(|e| e.addr);
     }
     Ok(Some(Layout {
-        base,
-        size: round_up(end - base, GRANULARITY),
+        base: start,
+        size: round_up(end - start, GRANULARITY),
         extents,
         libart,
     }))
@@ -733,7 +739,7 @@ mod tests {
     }
 
     /// With a libart that accepts it (ART patch 0007), the view holds the
-    /// `.vdex` file after the images and the ArtMethods' start-up values;
+    /// `.vdex` file below the image base and the ArtMethods' start-up values;
     /// without, the view is the files as they are.
     #[test]
     fn view_with_the_start_up_fixup() {
@@ -783,24 +789,27 @@ mod tests {
         fs::write(lib.join("libart.so"), &so).unwrap();
         let l = layout(&root).unwrap().unwrap();
         assert_eq!(l.libart, Some(lib.join("libart.so")));
-        let x = l.extents.last().unwrap();
+        // The `.vdex` file below the image base, which starts the view.
+        let x = l.extents.first().unwrap();
         assert_eq!(
             (x.rel.as_str(), x.addr, x.len),
             (
                 format!("javalib/{ISA}/boot.vdex").as_str(),
-                0x6002_0000,
+                0x5fff_0000,
                 0x1000
             )
         );
+        assert_eq!(l.base, 0x5fff_0000);
         assert_eq!(l.size, 0x3_0000);
         let path = build_view_file(&l, &cache).unwrap();
         let blob = fs::read(&path).unwrap();
+        let image_blob = &blob[0x1_0000..];
         // The second dex file's data starts after the first (0x100 + 0x90).
         let entry = if artfix::NTERP { nterp } else { bridge };
-        assert_eq!(method(&blob, 0), (0x6002_0190 + 0x10, entry));
-        assert_eq!(method(&blob, 1), (0x6002_0190 + 0x20, compiled));
+        assert_eq!(method(image_blob, 0), (0x5fff_0190 + 0x10, entry));
+        assert_eq!(method(image_blob, 1), (0x5fff_0190 + 0x20, compiled));
         // The `.vdex` file is in the view as it is.
-        assert_eq!(&blob[0x2_0000..0x2_0000 + v.len()], &v[..]);
+        assert_eq!(&blob[..v.len()], &v[..]);
         // A new view file for the fixed-up layout.
         assert_ne!(build_view_file(&plain, &cache).unwrap(), path);
         let b = BootImage::open(&root, &cache).unwrap().unwrap();
@@ -808,7 +817,7 @@ mod tests {
             b.describe()
                 .extents
                 .iter()
-                .any(|e| e.path == format!("javalib/{ISA}/boot.vdex") && e.addr == 0x6002_0000)
+                .any(|e| e.path == format!("javalib/{ISA}/boot.vdex") && e.addr == 0x5fff_0000)
         );
         drop(b);
         let _ = fs::remove_dir_all(&root);

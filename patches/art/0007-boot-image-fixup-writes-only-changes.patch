@@ -15,8 +15,9 @@ final data_ and entry points there; under ANDRUNA this loop:
   does, so the flags and the hotness counters stay as they are;
 - takes data_ as a pointer when it points into the method's dex file,
   as an offset when it is one, and else reads the offset dex2oat wrote
-  from the image file (the view was built for dex files at another
-  place); it writes data_ only when the value changes;
+  from the image file, whose ArtMethods section it reads once (the view
+  was built for dex files at another place); it writes data_ only when
+  the value changes;
 - keeps the oat file's nterp trampoline where nterp is used (libart has
   no fixed address, so its nterp entry point cannot be in the view; only
   the nterp-to-nterp fast call is lost), and uses the oat file's
@@ -30,7 +31,7 @@ diff --git a/runtime/class_linker.cc b/runtime/class_linker.cc
 index 4b3c6677..0b91afe2 100644
 --- a/runtime/class_linker.cc
 +++ b/runtime/class_linker.cc
-@@ -2093,6 +2093,31 @@ static void VerifyAppImage(const ImageHeader& header,
+@@ -2093,6 +2093,42 @@ static void VerifyAppImage(const ImageHeader& header,
    }
  }
 
@@ -40,21 +41,32 @@ index 4b3c6677..0b91afe2 100644
 +// maps the boot image from one shared view in which sysd has already
 +// written the final code item pointers, for the dex files at the place the
 +// view gives them; when a dex file is elsewhere in this process, those
-+// pointers do not apply and the offsets come from the file.
++// pointers do not apply and the offsets come from the file. The image's
++// ArtMethods section is read once, into `methods`.
 +static uintptr_t AndrunaImageCodeItemOffset(gc::space::ImageSpace* space,
 +                                            ArtMethod* method,
 +                                            PointerSize pointer_size,
-+                                            std::unique_ptr<File>* file) {
++                                            std::vector<uint8_t>* methods) {
 +  const std::string& name = space->GetImageFilename();
 +  CHECK(!space->GetImageHeader().HasCompressedBlock()) << name;
-+  if (*file == nullptr) {
-+    file->reset(OS::OpenFileForReading(name.c_str()));
-+    CHECK(*file != nullptr) << "andruna-boot-image-fixup-v1: cannot open " << name;
-+  }
-+  uint64_t value = 0;
++  const ImageSection& section = space->GetImageHeader().GetMethodsSection();
 +  size_t offset = static_cast<size_t>(reinterpret_cast<uint8_t*>(method) - space->Begin()) +
 +                  ArtMethod::DataOffset(pointer_size).Uint32Value();
-+  CHECK((*file)->PreadFully(&value, static_cast<size_t>(pointer_size), offset)) << name;
++  size_t size = static_cast<size_t>(pointer_size);
++  uint64_t value = 0;
++  if (offset >= section.Offset() && offset - section.Offset() + size <= section.Size()) {
++    if (methods->empty()) {
++      std::unique_ptr<File> file(OS::OpenFileForReading(name.c_str()));
++      CHECK(file != nullptr) << "andruna-boot-image-fixup-v1: cannot open " << name;
++      methods->resize(section.Size());
++      CHECK(file->PreadFully(methods->data(), section.Size(), section.Offset())) << name;
++    }
++    memcpy(&value, methods->data() + (offset - section.Offset()), size);
++  } else {
++    std::unique_ptr<File> file(OS::OpenFileForReading(name.c_str()));
++    CHECK(file != nullptr) << "andruna-boot-image-fixup-v1: cannot open " << name;
++    CHECK(file->PreadFully(&value, size, offset)) << name;
++  }
 +  return static_cast<uintptr_t>(value);
 +}
 +#endif
@@ -62,7 +74,7 @@ index 4b3c6677..0b91afe2 100644
  bool ClassLinker::AddImageSpace(gc::space::ImageSpace* space,
                                  Handle<mirror::ClassLoader> class_loader,
                                  ClassLoaderContext* context,
-@@ -2302,7 +2327,15 @@ bool ClassLinker::AddImageSpace(gc::space::ImageSpace* space,
+@@ -2302,7 +2338,15 @@ bool ClassLinker::AddImageSpace(gc::space::ImageSpace* space,
      //
      // We need to disable the flag before doing ResetCounter below, as counters
      // of shared memory method always hold the "hot" value.
@@ -79,12 +91,12 @@ index 4b3c6677..0b91afe2 100644
          runtime->GetJITOptions()->GetProfileSaverOptions().GetProfileBootClassPath() ||
          runtime->IsJavaDebuggable()) {
        header.VisitPackedArtMethods([&](ArtMethod& method) REQUIRES_SHARED(Locks::mutator_lock_) {
-@@ -2313,13 +2346,37 @@ bool ClassLinker::AddImageSpace(gc::space::ImageSpace* space,
+@@ -2313,13 +2357,37 @@ bool ClassLinker::AddImageSpace(gc::space::ImageSpace* space,
      ScopedTrace trace("AppImage:UpdateCodeItemAndNterp");
      bool can_use_nterp = interpreter::CanRuntimeUseNterp();
      uint16_t hotness_threshold = jit::Jit::GetInitialHotnessThreshold();
 +#if defined(ANDRUNA)
-+    std::unique_ptr<File> andruna_image_file;
++    std::vector<uint8_t> andruna_image_methods;
 +#endif
      header.VisitPackedArtMethods([&](ArtMethod& method) REQUIRES_SHARED(Locks::mutator_lock_) {
        // In the image, the `data` pointer field of the ArtMethod contains the code
@@ -100,7 +112,7 @@ index 4b3c6677..0b91afe2 100644
 +        uintptr_t data = reinterpret_cast<uintptr_t>(method.GetDataPtrSize(image_pointer_size_));
 +        if (data >= size && data - begin >= size) {
 +          data = AndrunaImageCodeItemOffset(
-+              space, &method, image_pointer_size_, &andruna_image_file);
++              space, &method, image_pointer_size_, &andruna_image_methods);
 +          CHECK_LT(data, size) << method.PrettyMethod();
 +        }
 +        const void* code_item = data < size
@@ -117,7 +129,7 @@ index 4b3c6677..0b91afe2 100644
          // The hotness counter may have changed since we compiled the image
          // through a system property, so reset it with the runtime value. We
          // do not change it for runtime images, as we rely on the value the
-@@ -2330,6 +2387,19 @@ bool ClassLinker::AddImageSpace(gc::space::ImageSpace* space,
+@@ -2330,6 +2398,19 @@ bool ClassLinker::AddImageSpace(gc::space::ImageSpace* space,
          }
        }
        if (method.GetEntryPointFromQuickCompiledCode() == nterp_trampoline_) {
@@ -137,7 +149,7 @@ index 4b3c6677..0b91afe2 100644
          if (can_use_nterp) {
            // Set image methods' entry point that point to the nterp trampoline to the
            // nterp entry point. This allows taking the fast path when doing a
-@@ -2339,6 +2409,7 @@ bool ClassLinker::AddImageSpace(gc::space::ImageSpace* space,
+@@ -2339,6 +2420,7 @@ bool ClassLinker::AddImageSpace(gc::space::ImageSpace* space,
          } else {
            method.SetEntryPointFromQuickCompiledCode(GetQuickToInterpreterBridge());
          }

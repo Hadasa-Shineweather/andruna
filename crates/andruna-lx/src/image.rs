@@ -82,6 +82,11 @@ struct Run {
     state: State,
     /// The pages still hold the view's contents: never writable here.
     pristine: bool,
+    /// The pages are the view's, mapped copy-on-write when claimed and
+    /// neither re-protected nor written by lx since: a page Windows still
+    /// reports as copy-on-write was never written, so it holds the view's
+    /// contents again once unmapped.
+    cow: bool,
 }
 
 #[derive(Debug)]
@@ -159,6 +164,7 @@ pub fn adopt(base: usize, len: usize, mut extents: Vec<Extent>) -> SysResult<()>
             end,
             state: State::Unmapped,
             pristine: true,
+            cow: false,
         },
     );
     *g = Some(Region {
@@ -404,7 +410,7 @@ impl Region {
         self.runs.range(s..e).map(|(k, r)| (*k, *r)).collect()
     }
 
-    fn set(&mut self, s: usize, e: usize, state: State, pristine: Option<bool>) {
+    fn set(&mut self, s: usize, e: usize, state: State, pristine: Option<bool>, cow: bool) {
         self.split_at(s);
         self.split_at(e);
         for (_, run) in self.runs.range_mut(s..e) {
@@ -412,6 +418,7 @@ impl Region {
             if let Some(p) = pristine {
                 run.pristine = p;
             }
+            run.cow = cow;
         }
         self.merge(s, e);
     }
@@ -426,7 +433,11 @@ impl Region {
             };
             if let Some(p) = prev {
                 let pr = self.runs[&p];
-                if pr.end == k && pr.state == cur.state && pr.pristine == cur.pristine {
+                if pr.end == k
+                    && pr.state == cur.state
+                    && pr.pristine == cur.pristine
+                    && pr.cow == cur.cow
+                {
                     self.runs.remove(&k);
                     self.runs.get_mut(&p).expect("run exists").end = cur.end;
                     continue;
@@ -519,14 +530,14 @@ impl Region {
                     // Pages that are never writable keep the view's (zero)
                     // contents.
                     let pristine = prot & PROT_WRITE == 0;
-                    self.set(s, e, mapped(prot, true, false), Some(pristine));
+                    self.set(s, e, mapped(prot, true, false), Some(pristine), true);
                 } else if prot & (PROT_READ | PROT_WRITE | PROT_EXEC) == 0 {
                     os::protect(s, e - s, PAGE_NOACCESS)?;
-                    self.set(s, e, mapped(prot, true, true), None);
+                    self.set(s, e, mapped(prot, true, true), None, false);
                 } else {
                     zero_fill(s, e)?;
                     os::protect(s, e - s, view_protection(prot))?;
-                    self.set(s, e, mapped(prot, true, false), Some(false));
+                    self.set(s, e, mapped(prot, true, false), Some(false), false);
                 }
                 Ok(())
             }
@@ -553,7 +564,7 @@ impl Region {
                 {
                     os::protect(s, e - s, view_protection(prot))?;
                     let pristine = prot & PROT_WRITE == 0;
-                    self.set(s, e, mapped(prot, false, false), Some(pristine));
+                    self.set(s, e, mapped(prot, false, false), Some(pristine), true);
                     lock(&STATS).adopted += e - s;
                     return Ok(());
                 }
@@ -577,7 +588,7 @@ impl Region {
                     unsafe { core::ptr::write_bytes((s + done) as *mut u8, 0, size - done) };
                 }
                 os::protect(s, e - s, view_protection(prot))?;
-                self.set(s, e, mapped(prot, false, false), Some(false));
+                self.set(s, e, mapped(prot, false, false), Some(false), false);
                 lock(&STATS).copied += size;
                 Ok(())
             }
@@ -585,11 +596,24 @@ impl Region {
     }
 
     fn unmap(&mut self, s: usize, e: usize) -> SysResult<()> {
+        let runs = self.runs_in(s, e);
+        // Before the pages become inaccessible: copy-on-write pages that
+        // were never written still hold the view's contents.
+        let clean: Vec<bool> = runs
+            .iter()
+            .map(|(k, run)| {
+                run.pristine
+                    || (run.cow
+                        && matches!(run.state, State::Mapped { .. })
+                        && never_written(*k, run.end))
+            })
+            .collect();
         os::protect(s, e - s, PAGE_NOACCESS)?;
-        for (k, run) in self.runs_in(s, e) {
+        for ((k, _), pristine) in runs.into_iter().zip(clean) {
             let r = self.runs.get_mut(&k).expect("run exists");
             r.state = State::Unmapped;
-            r.pristine = run.pristine;
+            r.pristine = pristine;
+            r.cow = false;
         }
         self.merge(s, e);
         Ok(())
@@ -613,6 +637,7 @@ impl Region {
             os::protect(k, run.end - k, view_protection(prot))?;
             let r = self.runs.get_mut(&k).expect("run exists");
             r.state = mapped(prot, anon, zero_pending && !accessible);
+            r.cow = false;
             if prot & PROT_WRITE != 0 || (zero_pending && accessible) {
                 r.pristine = false;
             }
@@ -652,10 +677,12 @@ impl Region {
             if prot & (PROT_READ | PROT_WRITE | PROT_EXEC) == 0 {
                 let r = self.runs.get_mut(&k).expect("run exists");
                 r.state = mapped(prot, true, true);
+                r.cow = false;
                 continue;
             }
             zero_fill(k, run.end)?;
             os::protect(k, run.end - k, view_protection(prot))?;
+            self.runs.get_mut(&k).expect("run exists").cow = false;
         }
         self.merge(s, e);
         Ok(())
@@ -668,6 +695,26 @@ fn mapped(prot: u32, anon: bool, zero_pending: bool) -> State {
         anon,
         zero_pending,
     }
+}
+
+/// Whether Windows reports every page of `[s, e)` as copy-on-write: a
+/// copy-on-write page that is written becomes read-write.
+fn never_written(s: usize, e: usize) -> bool {
+    let mut a = s;
+    while a < e {
+        let Some(r) = os::query(a) else {
+            return false;
+        };
+        if r.state != MEM_COMMIT
+            || r.kind != MEM_MAPPED
+            || !(r.protect == PAGE_WRITECOPY || r.protect == PAGE_EXECUTE_WRITECOPY)
+            || r.base + r.size <= a
+        {
+            return false;
+        }
+        a = r.base + r.size;
+    }
+    true
 }
 
 /// Zeroes `[s, e)` through copy-on-write (the shared view is unchanged).
@@ -970,6 +1017,21 @@ mod tests {
         assert_eq!(read(again + 11), data[11]);
         crate::mem::munmap(again, data.len()).unwrap();
         crate::mem::munmap(at, data.len()).unwrap();
+        // A writable mapping that was never written leaves the view's pages
+        // as they were: the next mapping takes the place again.
+        let at = crate::mem::mmap(0, data.len(), rw, MAP_PRIVATE, vfd, 0).unwrap();
+        assert_eq!(at, base + AT3);
+        assert_eq!(read(at + 11), data[11]);
+        crate::mem::munmap(at, data.len()).unwrap();
+        let at = crate::mem::mmap(0, data.len(), rw, MAP_PRIVATE, vfd, 0).unwrap();
+        assert_eq!(at, base + AT3);
+        // A written one does not: the next mapping goes elsewhere.
+        write(at + 11, data[11].wrapping_add(1));
+        crate::mem::munmap(at, data.len()).unwrap();
+        let moved = crate::mem::mmap(0, data.len(), rw, MAP_PRIVATE, vfd, 0).unwrap();
+        assert!(outside(moved));
+        assert_eq!(read(moved + 11), data[11]);
+        crate::mem::munmap(moved, data.len()).unwrap();
         // Another file of the view is not placed without an address.
         let plain = crate::mem::mmap(0, data.len(), PROT_READ, MAP_PRIVATE, fd, 0).unwrap();
         assert!(outside(plain));
