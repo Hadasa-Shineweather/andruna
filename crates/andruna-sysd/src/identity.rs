@@ -39,6 +39,22 @@ pub struct DeviceIdentity {
     pub sdk: u32,
     /// `brand/product/device:release/id/incremental:user/release-keys`.
     pub fingerprint: String,
+    /// `ro.bootloader`: what starts Andruna's system, sysd, at this
+    /// version (`andruna-<incremental>`).
+    pub bootloader: String,
+    /// `ro.build.date.utc`: when this build was made (seconds since 1970,
+    /// the time sysd's executable was written).
+    pub build_time: u64,
+}
+
+/// The time the running executable was written, else now.
+fn build_time() -> u64 {
+    let t = std::env::current_exe()
+        .and_then(std::fs::metadata)
+        .and_then(|m| m.modified())
+        .unwrap_or_else(|_| std::time::SystemTime::now());
+    t.duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 impl DeviceIdentity {
@@ -57,6 +73,8 @@ impl DeviceIdentity {
             device: ANDRUNA.into(),
             hardware: ANDRUNA.into(),
             build_id: BUILD_ID.into(),
+            bootloader: format!("{ANDRUNA}-{incremental}"),
+            build_time: build_time(),
             incremental,
             release: RELEASE.into(),
             sdk: SDK,
@@ -79,7 +97,10 @@ impl DeviceIdentity {
 
     /// The system properties `android.os.Build` reads (`key=value`).
     pub fn properties(&self) -> Vec<String> {
+        let date = self.build_time.to_string();
         [
+            ("ro.bootloader", self.bootloader.as_str()),
+            ("ro.build.date.utc", &date),
             ("ro.product.manufacturer", self.manufacturer.as_str()),
             ("ro.product.model", &self.model),
             ("ro.product.brand", &self.brand),

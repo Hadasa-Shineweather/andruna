@@ -63,6 +63,7 @@ pub mod protection;
 pub mod proxy;
 pub mod regwatch;
 pub mod runtime;
+pub mod serial;
 pub mod server;
 pub mod supervisor;
 mod sys;
