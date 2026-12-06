@@ -656,7 +656,13 @@ fn the_app_window_replaces_its_starting_window() {
     ch.wait_within("Shown", reveal_wait(), |m| {
         matches!(m, FromApp::Shown).then_some(())
     });
-    assert!(visible(h));
+    assert!(
+        eventually(|| visible(h)),
+        "the app's window is not shown after Shown: minimized {}, foreground {:#x}, starting window foreground {}",
+        win::is_minimized(h),
+        foreground(),
+        foreground() == start.hwnd.0
+    );
     assert_eq!(win::window_rect(h), win::window_rect(start.hwnd));
     assert!(
         above(h, start.hwnd),

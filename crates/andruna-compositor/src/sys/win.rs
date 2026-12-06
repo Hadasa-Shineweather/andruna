@@ -530,15 +530,16 @@ pub fn show_above(h: Hwnd, other: Hwnd) {
             .ok()
             .filter(|a| !a.is_invalid() && *a != h.raw())
             .unwrap_or(HWND_TOP);
-        let _ = SetWindowPos(
-            h.raw(),
-            Some(above),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        // The window above `other` can belong to a process this one may
+        // not place windows against (a low-integrity app window over a
+        // starting window of sysd or the launcher, ADR 0172): the top of
+        // the z order is above `other` too, and showing it is what counts.
+        if SetWindowPos(h.raw(), Some(above), 0, 0, 0, 0, flags).is_err()
+            && SetWindowPos(h.raw(), Some(HWND_TOP), 0, 0, 0, 0, flags).is_err()
+        {
+            let _ = ShowWindow(h.raw(), SW_SHOWNOACTIVATE);
+        }
     }
 }
 
