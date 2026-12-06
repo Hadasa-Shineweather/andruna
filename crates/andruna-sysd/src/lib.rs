@@ -36,12 +36,14 @@ pub mod drive;
 
 pub mod cacerts;
 pub mod camera_source;
+pub mod checkin;
 pub mod events;
 pub mod features;
 pub mod framework;
 pub mod hardening;
 pub mod hello;
 pub mod host;
+pub mod identity;
 pub mod ime;
 pub mod input;
 pub mod installer_source;
