@@ -74,9 +74,9 @@ fn sign_out() {
     assert!(s.email.is_empty());
     let root = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("Andruna");
     assert!(!root.join("system").join("accounts.dat").exists());
-    for f in andruna_sysd::gms::checkin_files(
-        &root.join("data").join(andruna_sysd::gms::MICROG_PACKAGE),
-    ) {
+    for f in
+        andruna_sysd::gms::checkin_files(&root.join("data").join(andruna_sysd::gms::MICROG_PACKAGE))
+    {
         assert!(!f.exists(), "{} is left", f.display());
     }
     println!("signed out: no account, no stored token, no check-in state, tier 0");
