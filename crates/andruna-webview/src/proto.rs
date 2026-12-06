@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::body::BodyRef;
 
 /// A view's frame in its task window's client area, in pixels.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Bounds {
     pub x: i32,
@@ -30,6 +30,12 @@ pub struct Bounds {
     /// rectangles (ADR 0116).
     #[serde(default = "yes")]
     pub main: bool,
+    /// Parts of the view that views of its own window draw over (an
+    /// image or a close button on top of it), relative to its frame
+    /// (`[left, top, right, bottom]` each): the host window is cut there so
+    /// they show, as the view's window is above all composed content.
+    #[serde(default)]
+    pub holes: Vec<[i32; 4]>,
 }
 
 fn yes() -> bool {
@@ -136,6 +142,9 @@ pub struct Settings {
     /// `setSupportMultipleWindows`: `window.open` goes to
     /// `WebChromeClient.onCreateWindow` instead of loading in this view.
     pub multiple_windows: bool,
+    /// `WebView.setBackgroundColor` (ARGB): the page's base color where it
+    /// draws nothing. `None`: white.
+    pub background: Option<u32>,
 }
 
 impl Default for Settings {
@@ -147,6 +156,7 @@ impl Default for Settings {
             zoom: false,
             debugging: false,
             multiple_windows: false,
+            background: None,
         }
     }
 }
@@ -412,6 +422,7 @@ mod tests {
                     visible: true,
                     clip: None,
                     main: true,
+                    holes: Vec::new(),
                 },
                 settings: Settings {
                     javascript: true,

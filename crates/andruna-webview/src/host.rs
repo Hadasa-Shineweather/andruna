@@ -66,6 +66,28 @@ pub(crate) fn occluders() -> Vec<[i32; 4]> {
     OCCLUDERS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// Where the app's area starts in the task window's client area and its
+/// scale (app pixels to client pixels): views give their frames in app
+/// pixels, their host windows are placed in client pixels.
+static CONTENT: Mutex<([i32; 2], f32)> = Mutex::new(([0, 0], 1.0));
+
+/// Sets where the app's area is in the task window (below the title bar,
+/// inside a letterbox; ADR 0163) and the occluder rectangles, and places
+/// the views again.
+pub fn set_task_layout(origin: [i32; 2], scale: f32, rects: Vec<[i32; 4]>) {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    *CONTENT.lock().unwrap_or_else(|e| e.into_inner()) = (origin, scale);
+    set_occluders(rects);
+}
+
+pub(crate) fn content() -> ([i32; 2], f32) {
+    *CONTENT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Sets the configuration (once; later calls are ignored).
 pub fn configure(config: Config) -> bool {
     CONFIG.set(config).is_ok()

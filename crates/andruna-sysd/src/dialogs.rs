@@ -9,7 +9,9 @@
 //! ([`Dialogs::finish`]). When the holder's process ends without a
 //! choice, the dialog goes back to the queue for the next manager. When
 //! the requester gives up, the holder is told in its next answer
-//! (`cancelled`) and closes the dialog.
+//! (`cancelled`) and closes the dialog. When the app process a dialog
+//! was asked for ends, sysd withdraws it ([`Dialogs::withdraw`]): a
+//! pending question or file picker never outlives the process that asked.
 //!
 //! When a dialog is queued and no manager is polling, the handler set
 //! with [`Dialogs::set_no_host_handler`] runs; sysd starts the manager in
@@ -69,6 +71,8 @@ pub enum RequestError {
     TimedOut,
     /// sysd is stopping.
     Stopped,
+    /// The app process it was asked for ended ([`Dialogs::withdraw`]).
+    Withdrawn,
 }
 
 /// Why [`Dialogs::shown`] or [`Dialogs::finish`] was refused.
@@ -94,6 +98,9 @@ struct Entry {
     paths: Vec<String>,
     /// A requester waits for the choice (else the entry ends with it).
     awaited: bool,
+    /// The app process it was asked for ended: no longer shown, and the
+    /// requester gets [`RequestError::Withdrawn`].
+    withdrawn: bool,
 }
 
 #[derive(Default)]
@@ -180,6 +187,7 @@ impl Dialogs {
                 choice: None,
                 paths: Vec::new(),
                 awaited,
+                withdrawn: false,
             });
             (id, self.present(&s), s.last_poll)
         };
@@ -216,6 +224,15 @@ impl Dialogs {
                 return Err(RequestError::Stopped);
             };
             let e = &s.entries[i];
+            if e.withdrawn {
+                let e = s.entries.remove(i);
+                if let Some(pid) = e.holder {
+                    s.cancelled.entry(pid).or_default().push(id);
+                }
+                drop(s);
+                self.changed.notify_all();
+                return Err(RequestError::Withdrawn);
+            }
             if let Some(choice) = e.choice {
                 let shown_us = e.shown_us;
                 let e = s.entries.remove(i);
@@ -307,10 +324,9 @@ impl Dialogs {
             self.reclaim(&mut s);
             let cancelled = s.cancelled.remove(&pid).unwrap_or_default();
             let now = Instant::now();
-            let next = s
-                .entries
-                .iter_mut()
-                .find(|e| e.holder.is_none() && e.choice.is_none() && e.expires > now);
+            let next = s.entries.iter_mut().find(|e| {
+                e.holder.is_none() && e.choice.is_none() && !e.withdrawn && e.expires > now
+            });
             let claimed = next.map(|e| {
                 e.holder = Some(pid);
                 Claimed {
@@ -414,6 +430,33 @@ impl Dialogs {
         Ok(done)
     }
 
+    /// Withdraws the dialogs requested for `package` before `before` that
+    /// someone still waits for: the app process they were asked for
+    /// ended. Each requester gets [`RequestError::Withdrawn`], and a
+    /// manager showing one is told to close it (`cancelled`). Dialogs no
+    /// one waits for (a crash dialog) stay. Returns how many.
+    pub fn withdraw(&self, package: &str, before: Instant) -> usize {
+        let mut n = 0;
+        {
+            let mut s = self.lock();
+            for e in &mut s.entries {
+                if e.package == package
+                    && e.awaited
+                    && !e.withdrawn
+                    && e.choice.is_none()
+                    && e.created < before
+                {
+                    e.withdrawn = true;
+                    n += 1;
+                }
+            }
+        }
+        if n > 0 {
+            self.changed.notify_all();
+        }
+        n
+    }
+
     /// Ends every wait: requesters get [`RequestError::Stopped`], managers
     /// an empty answer.
     pub fn stop(&self) {
@@ -454,6 +497,73 @@ mod tests {
             exit_code: 1,
             reason: String::new(),
         })
+    }
+
+    fn picker() -> DialogBody {
+        DialogBody::FilePicker(FilePickerDialog {
+            mode: PickerMode::Open,
+            mime_types: vec!["image/*".into()],
+            patterns: vec!["*.png".into()],
+            multiple: false,
+            suggested_name: String::new(),
+            initial_dir: String::new(),
+        })
+    }
+
+    /// A shown picker whose app process ended is withdrawn: the requester
+    /// returns at once, the manager is told to close it, and no later
+    /// manager gets it again (a new process of the app starts clean).
+    /// Another package's question and the package's crash dialog stay.
+    #[test]
+    fn a_dialog_does_not_outlive_its_app_process() {
+        let d = Arc::new(all_alive());
+        let d2 = d.clone();
+        let req = thread::spawn(move || d2.request("a.b", picker(), Duration::from_secs(60)));
+        let shown = d.wait(7, Duration::from_secs(5)).1.unwrap();
+        let d3 = d.clone();
+        let other = thread::spawn(move || d3.request("c.d", camera(), Duration::from_secs(60)));
+        let crash_id = d.post("a.b", crash(), CRASH_TTL);
+        // The other request is queued before the process ends.
+        while d.len() < 3 {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let t = Instant::now();
+        assert_eq!(d.withdraw("a.b", Instant::now()), 1);
+        assert_eq!(req.join().unwrap(), Err(RequestError::Withdrawn));
+        assert!(t.elapsed() < Duration::from_secs(1));
+        let (cancelled, first) = d.wait(7, Duration::from_secs(5));
+        assert_eq!(cancelled, vec![shown.id]);
+        let first = first.unwrap();
+        let second = d.wait(8, Duration::from_secs(5)).1.unwrap();
+        assert!([first.id, second.id].contains(&crash_id));
+        assert!(![first.id, second.id].contains(&shown.id));
+        assert_eq!(d.wait(9, Duration::from_millis(50)).1, None);
+        assert_eq!(
+            d.finish(7, shown.id, choice::DISMISSED),
+            Err(ReportError::Unknown)
+        );
+        let (holder, q) = if first.package == "c.d" {
+            (7, first)
+        } else {
+            (8, second)
+        };
+        d.finish(holder, q.id, choice::DENY).unwrap();
+        assert_eq!(other.join().unwrap().unwrap().choice, choice::DENY);
+    }
+
+    /// A dialog a newer process of the package asked for stays.
+    #[test]
+    fn a_newer_process_keeps_its_dialog() {
+        let d = Arc::new(all_alive());
+        let cutoff = Instant::now();
+        thread::sleep(Duration::from_millis(5));
+        let d2 = d.clone();
+        let req = thread::spawn(move || d2.request("a.b", picker(), Duration::from_secs(60)));
+        let shown = d.wait(7, Duration::from_secs(5)).1.unwrap();
+        assert_eq!(d.withdraw("a.b", cutoff), 0);
+        d.finish_picked(7, shown.id, vec!["C:\\x.png".into()])
+            .unwrap();
+        assert_eq!(req.join().unwrap().unwrap().choice, choice::PICKED);
     }
 
     fn all_alive() -> Dialogs {

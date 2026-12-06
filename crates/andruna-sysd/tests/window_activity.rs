@@ -330,14 +330,20 @@ fn resize_and_check(
     );
 }
 
+/// The dialog theme's `backgroundDimAmount` (an AlertDialog's window has
+/// `FLAG_DIM_BEHIND`).
+const DIALOG_DIM: f32 = 0.6;
+
 /// A dialog over the activity: the dialog theme's light panel in the
-/// middle, the activity's background at the window's left and right
-/// edges (no dim layer: ADR 0108).
+/// middle, the activity's background dimmed by the dialog's dim layer at
+/// the window's left and right edges.
 fn shows_dialog(img: &Image) -> bool {
     let (w, h) = (img.width, img.height);
+    let dim = |c: u8| (c as f32 * (1.0 - DIALOG_DIM)).round() as u8;
+    let dimmed = (dim(BACKGROUND.0), dim(BACKGROUND.1), dim(BACKGROUND.2));
     let edges = [(w / 40, h / 2), (w - w / 40, h / 2)]
         .into_iter()
-        .all(|(x, y)| near(rgb(img, x, y), BACKGROUND, 12));
+        .all(|(x, y)| near(rgb(img, x, y), dimmed, 12));
     let mut light = 0u32;
     let mut total = 0u32;
     for y in (h * 9 / 20)..(h * 11 / 20) {

@@ -61,7 +61,20 @@ channel by id (ADR 0047, ADR 0055).
   frames, with their shadows and rounded corners, and take their input as
   on Android: a dialog keeps the activity from getting touches and keys,
   and a popup closes on a touch outside it.
-- `FLAG_DIM_BEHIND` draws no dim layer; window animations and
-  `TYPE_APPLICATION_OVERLAY`/system windows are not composed.
+- Window animations and `TYPE_APPLICATION_OVERLAY`/system windows are
+  not composed.
 - The window channel's `Attach` message gains a field; both sides ship
   together.
+
+## Amendment (2026-12-06): dim layer and relayout on resize
+- **Dim.** A window with `FLAG_DIM_BEHIND` asks sysd for a dim at its
+  `relayout` (`@andruna surface-dim <package> <surface> <dimAmount x
+  1000>`). The compositor puts one black layer at that opacity over the
+  whole app area, just below the topmost surface that dims, as
+  WindowManagerService keeps one dim layer per task. A dialog whose
+  theme draws its panel on a transparent window relies on it (white text
+  over a dimmed activity).
+- **Resize.** When the task window's frame changes, the window service
+  lays out the task's other windows again with their last attributes
+  and requested size, moves their surfaces and input there, and sends
+  each `IWindow.resized` with its new frame and configuration.

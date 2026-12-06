@@ -576,15 +576,21 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   between resize and present. (p3-window-features, ADR 0088)
 
 - **More windows per task** - dialogs and popups draw in surfaces of
-  their own and get input channels of their own (ADR 0108), but
-  `FLAG_DIM_BEHIND` draws no dim layer, a task window resize does not
-  re-lay out them, a hidden and shown again window keeps its channel's
-  old placement until its next relayout, and pointer capture and drag
-  between windows are not handled. The window test's AlertDialog
+  their own and get input channels of their own (ADR 0108), and are laid
+  out again when the task window's frame changes, but a hidden and shown
+  again window keeps its channel's old placement until its next
+  relayout, and pointer capture and drag between windows are not
+  handled. `FLAG_DIM_BEHIND` draws one black dim layer at the topmost
+  dimming window's `dimAmount` over the whole app area; it is set at
+  `relayout` only (a `dimAmount` changed through `relayoutAsync` waits
+  for the next relayout), it does not fade in or out, and it does not dim
+  a WebView's window of the activity below (the WebView stays above all
+  composed content). The window test's AlertDialog
   shows its message clipped by its scroll view (the frame matches the
   size ViewRootImpl asked for; not investigated). Proper: per-window
-  InputChannels with hit testing and focus in the compositor, a dim
-  surface, relayout of further windows on resize. (p3-window-features)
+  InputChannels with hit testing and focus in the compositor, the dim in
+  the compositor's layer tree with the window animations.
+  (p3-window-features)
 - **Background processes** - sysd starts an app's process without a
   window for a broadcast to a manifest receiver (`start-process`, ADR
   0104 amendment); the system server stops it 30 s after its last
@@ -660,9 +666,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   surface and the host cuts them out of main-window WebViews, so a dialog,
   popup or SurfaceView over a WebView shows. Left: the cut is a surface's
   whole rectangle (a dialog's transparent shadow margin shows the window
-  background, not the page), at most 8 rectangles, and a WebView in a
-  dialog, popup or letterboxed (size-compatibility) window is neither cut
-  nor placed with the surface offset and content scale. Proper: the
+  background, not the page), at most 8 rectangles. A WebView in a dialog
+  or popup is placed at its window's offset in the task window (from the
+  activity's window, found through the view's context: without an
+  activity it keeps its own window's coordinates) and is not cut by the
+  task's other surfaces. Views of the WebView's own window drawn after it
+  and over it (a close button, an image) are cut out of its window by
+  their rectangles (at most 8; containers that draw nothing are looked
+  into, but a view with a transparent background still cuts its whole
+  rectangle; custom drawing order and elevation are not considered).
+  WebView windows are placed in client pixels from the app area's origin
+  and scale the compositor sends with the occluders (below the title bar,
+  inside a letterbox), but a letterboxed WebView's page is rasterized at
+  the app's density, not scaled with the window. Proper: the
   compositor places each adopted window from the surface it belongs to
   (offset, scale) and cuts it by the opaque part of what is above, or
   hosts the WebView2 visual in the composition tree once a cross-process
@@ -675,7 +691,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (requests are denied), HTTP authentication and SSL error callbacks
   (WebView2 shows its own), objects returned from JavaScript interface
   methods (null), `file://` links written in pages (blocked: app files
-  load from an https origin). Proper: implement each on the matching
+  load from an https origin), a translucent `setBackgroundColor` (shown
+  opaque: WebView2 takes only opaque or fully transparent base colors). Proper: implement each on the matching
   WebView2 API (PostWebMessage, CallDevToolsProtocolMethod for find and
   state, ClearBrowsingData). (p6-webview2, ADR 0117)
 - **WebView request interception** - `shouldInterceptRequest`,

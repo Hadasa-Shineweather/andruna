@@ -500,6 +500,9 @@ impl Context {
                 "the dialog was shown but not answered in time",
             ),
             Err(RequestError::Stopped) => Response::error(ErrorCode::Internal, "sysd is stopping"),
+            Err(RequestError::Withdrawn) => {
+                Response::error(ErrorCode::Internal, "the app process ended")
+            }
         }
     }
 

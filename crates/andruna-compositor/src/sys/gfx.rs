@@ -747,6 +747,7 @@ impl WindowTree {
                         None => continue,
                     },
                     Layer::Content(s) => &s.visual,
+                    Layer::Dim(d) => &d.visual,
                 };
                 // On top of the ones added before.
                 self.content.AddVisual(v, false, None).map_err(to_io)?;
@@ -804,6 +805,41 @@ pub enum Layer<'a> {
     /// through the surface's transparent pixels (a `SurfaceView`'s hole).
     Backing(&'a SurfaceVisual),
     Content(&'a SurfaceVisual),
+    /// The task's dim layer (`FLAG_DIM_BEHIND`), below the window that
+    /// dims.
+    Dim(&'a DimVisual),
+}
+
+/// Half the side of the dim layer, in app pixels around the content's
+/// origin: more than any app area, so it covers all of it (the content's
+/// clip and the window's client area bound it).
+const DIM_EXTENT: f32 = 32768.0;
+
+/// The dim layer of a task window: black over the whole app area at the
+/// dimming window's `dimAmount` (WindowManager's dim layer).
+pub struct DimVisual {
+    visual: IDCompositionVisual2,
+    effect: IDCompositionEffectGroup,
+    amount: std::cell::Cell<f32>,
+}
+
+impl DimVisual {
+    /// The dim's opacity (0 to 1).
+    pub fn set_amount(&self, amount: f32) -> io::Result<()> {
+        let a = amount.clamp(0.0, 1.0);
+        if self.amount.get() == a {
+            return Ok(());
+        }
+        // SAFETY: a COM call with a plain value.
+        unsafe { self.effect.SetOpacity2(a) }.map_err(to_io)?;
+        self.amount.set(a);
+        Ok(())
+    }
+
+    /// The opacity set last.
+    pub fn amount(&self) -> f32 {
+        self.amount.get()
+    }
 }
 
 /// Where a surface's buffer is shown, in app pixels of the content area.
@@ -1051,6 +1087,41 @@ impl Gfx {
             };
             s.apply()?;
             Ok(s)
+        }
+    }
+
+    /// A dim layer ([`DimVisual`]), at opacity 0 until set.
+    pub fn create_dim(&self) -> io::Result<DimVisual> {
+        let k = BACKING_PX as f32;
+        let side = 2.0 * DIM_EXTENT;
+        // SAFETY: COM calls with valid arguments.
+        unsafe {
+            let visual = self.dcomp.CreateVisual().map_err(to_io)?;
+            visual.SetContent(&self.black()?).map_err(to_io)?;
+            visual
+                .SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR)
+                .map_err(to_io)?;
+            visual
+                .SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD)
+                .map_err(to_io)?;
+            visual
+                .SetTransform2(&Matrix3x2 {
+                    M11: side / k,
+                    M12: 0.0,
+                    M21: 0.0,
+                    M22: side / k,
+                    M31: -DIM_EXTENT,
+                    M32: -DIM_EXTENT,
+                })
+                .map_err(to_io)?;
+            let effect = self.dcomp.CreateEffectGroup().map_err(to_io)?;
+            effect.SetOpacity2(0.0).map_err(to_io)?;
+            visual.SetEffect(&effect).map_err(to_io)?;
+            Ok(DimVisual {
+                visual,
+                effect,
+                amount: std::cell::Cell::new(0.0),
+            })
         }
     }
 

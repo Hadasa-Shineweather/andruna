@@ -488,6 +488,7 @@ impl Documents {
                 RequestError::NoHost => DocError::NoDialogHost,
                 RequestError::TimedOut => DocError::Io(io::Error::from(io::ErrorKind::TimedOut)),
                 RequestError::Stopped => DocError::Io(io::Error::other("sysd is stopping")),
+                RequestError::Withdrawn => DocError::Io(io::Error::other("the app process ended")),
             })?;
         if outcome.choice != choice::PICKED {
             info!("picker_dismissed", package = package);

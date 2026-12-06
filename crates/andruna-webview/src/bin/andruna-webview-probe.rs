@@ -160,6 +160,7 @@ fn main() {
                 visible: true,
                 clip: None,
                 main: true,
+                holes: Vec::new(),
             },
             settings: Settings {
                 javascript: true,
