@@ -33,11 +33,20 @@ internal static class DebugOverrides
 
     public static string? Instance => Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_INSTANCE") is { Length: > 0 } i ? i : null;
 
+    /// <summary>
+    /// <c>ANDRUNA_MANAGER_NO_SHELL</c>: files the manager saved are not shown
+    /// in File Explorer (end-to-end tests, which must not open windows of
+    /// the user's shell).
+    /// </summary>
+    public static bool NoShell => Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_NO_SHELL") == "1";
+
     /// <summary>The report worker: ANDRUNA_REPORT_ENDPOINT and ANDRUNA_REPORT_KEY, else the built-in one.</summary>
     public static Core.Diagnostics.ReportEndpointConfig? ReportEndpoint =>
         Core.Diagnostics.ReportEndpoint.Resolve(Environment.GetEnvironmentVariable);
 #else
     public static Core.Diagnostics.ReportEndpointConfig? ReportEndpoint => Core.Diagnostics.ReportEndpoint.BuiltIn;
+
+    public static bool NoShell => false;
 
     public static string? PipeName => null;
 

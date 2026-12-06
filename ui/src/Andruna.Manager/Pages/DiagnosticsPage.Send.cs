@@ -9,13 +9,18 @@ using Microsoft.UI.Xaml.Media;
 namespace Andruna.Manager.Pages;
 
 /// <summary>
-/// "Send report" (ADR 0161): a description, a review of exactly what is
-/// sent, then one HTTPS request to the report worker, which files a public
-/// GitHub issue. Only offered when a worker is configured.
+/// "Report a problem" (and "Suggest a feature", and the crash dialog's
+/// "Send report"; ADR 0161), the one way to report from the manager: a
+/// description, a review of exactly what is sent, then one HTTPS request to
+/// the report worker, which files a public GitHub issue. Saving the report
+/// to a file is a secondary choice in the review, and the fallback when
+/// sending fails.
 /// </summary>
 public sealed partial class DiagnosticsPage
 {
-    private async void OnSendReportClick(object sender, RoutedEventArgs e) => await SendReportAsync(SendKind.Problem, Vm.SelectedApp?.Package, null);
+    private async void OnReportProblemClick(object sender, RoutedEventArgs e) => await GuardAsync(() => SendReportAsync(SendKind.Problem, Vm.SelectedApp?.Package, null));
+
+    private async void OnSuggestFeatureClick(object sender, RoutedEventArgs e) => await GuardAsync(() => SendReportAsync(SendKind.Suggestion, null, null));
 
     /// <summary>The whole flow; <paramref name="crash"/> comes from the crash dialog.</summary>
     private async Task SendReportAsync(SendKind kind, string? package, CrashToReport? crash, string? description = null, bool reviewOnly = false)
@@ -48,7 +53,7 @@ public sealed partial class DiagnosticsPage
                 continue;
             }
 
-            await SendAndShowAsync(review.Payload, kind, package, crash);
+            await SendAndShowAsync(review.Payload);
             return;
         }
     }
@@ -89,13 +94,13 @@ public sealed partial class DiagnosticsPage
             TextReadingOrder = TextReadingOrder.UseFlowDirection,
         };
         text.Text = description;
+        AutomationHelpers.SetId(text, "SendDescription");
         ScrollViewer.SetVerticalScrollBarVisibility(text, ScrollBarVisibility.Auto);
         body.Children.Add(text);
         body.Children.Add(hint);
 
         var dialog = new ContentDialog
         {
-            XamlRoot = XamlRoot,
             Title = Loc.Get("SendTitle"),
             Content = new ScrollViewer { Content = body, MaxHeight = 520 },
             PrimaryButtonText = Loc.Get("SendNext"),
@@ -125,7 +130,7 @@ public sealed partial class DiagnosticsPage
         }
 
         Update();
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary)
         {
             return null;
         }
@@ -175,6 +180,7 @@ public sealed partial class DiagnosticsPage
         ScrollViewer.SetVerticalScrollBarVisibility(preview, ScrollBarVisibility.Auto);
         ScrollViewer.SetHorizontalScrollBarVisibility(preview, ScrollBarVisibility.Auto);
         AutomationHelpers.SetName(preview, Loc.Get("SendReviewIntro"));
+        AutomationHelpers.SetId(preview, "SendPreview");
 
         if (kind != SendKind.Suggestion)
         {
@@ -191,9 +197,39 @@ public sealed partial class DiagnosticsPage
         body.Children.Add(preview);
         body.Children.Add(Ui.Paragraph(Loc.Get("SendRedactionNote"), "CaptionTextBlockStyle"));
 
+        // The report as a file, always at hand as a secondary choice: the
+        // .zip with the full logs, shown in File Explorer.
+        if (kind != SendKind.Suggestion)
+        {
+            var saved = Ui.Paragraph(string.Empty, "CaptionTextBlockStyle");
+            saved.Visibility = Visibility.Collapsed;
+            AutomationHelpers.SetId(saved, "SaveReportResult");
+            var save = new HyperlinkButton { Content = Loc.Get("SendFallbackButton"), Padding = new Thickness(0) };
+            AutomationHelpers.SetId(save, "SaveReportToFile");
+            save.Click += async (_, _) =>
+            {
+                save.IsEnabled = false;
+                try
+                {
+                    var (_, message) = await SaveReportFileAsync();
+                    saved.Text = message;
+                }
+                catch (Exception ex)
+                {
+                    saved.Text = Loc.Format("SendErrorMessage", ex.Message);
+                }
+                finally
+                {
+                    saved.Visibility = Visibility.Visible;
+                    save.IsEnabled = true;
+                }
+            };
+            body.Children.Add(save);
+            body.Children.Add(saved);
+        }
+
         var dialog = new ContentDialog
         {
-            XamlRoot = XamlRoot,
             Title = Loc.Get("SendReviewTitle"),
             Content = new ScrollViewer { Content = body, MaxHeight = 560 },
             PrimaryButtonText = Loc.Get("SendButton"),
@@ -202,8 +238,10 @@ public sealed partial class DiagnosticsPage
             DefaultButton = ContentDialogButton.Close,
             FlowDirection = App.FlowDirection,
             RequestedTheme = ActualTheme,
+            // Without a report worker (a development build) the file is the only way.
+            IsPrimaryButtonEnabled = Vm.CanSend,
         };
-        var result = await dialog.ShowAsync();
+        var result = await ShowDialogAsync(dialog);
         var choice = result switch
         {
             ContentDialogResult.Primary => ReviewChoice.Send,
@@ -214,16 +252,17 @@ public sealed partial class DiagnosticsPage
     }
 
     /// <summary>Step 3: sends, then shows the issue or why it failed, with the manual way as the fallback.</summary>
-    private async Task SendAndShowAsync(ReportPayload payload, SendKind kind, string? package, CrashToReport? crash)
+    private async Task SendAndShowAsync(ReportPayload payload)
     {
         var progress = new ContentDialog
         {
-            XamlRoot = XamlRoot,
             Title = Loc.Get("SendSendingTitle"),
             Content = new ProgressBar { IsIndeterminate = true, MinWidth = 320 },
             FlowDirection = App.FlowDirection,
             RequestedTheme = ActualTheme,
         };
+        await WhenLoadedAsync();
+        progress.XamlRoot = XamlRoot;
         _ = progress.ShowAsync();
         SendResult result;
         try
@@ -242,6 +281,7 @@ public sealed partial class DiagnosticsPage
                 Content = Loc.Format(result.Duplicate ? "SendDoneDuplicateLink" : "SendDoneLink", result.Issue!.Value),
             };
             var url = result.IssueUrl!;
+            AutomationHelpers.SetId(link, "SentIssueLink");
             link.Click += (_, _) => Process.Start(new ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true });
             ShowBar(InfoBarSeverity.Success, Loc.Get("SendDoneTitle"), Loc.Get(result.Duplicate ? "SendDoneDuplicateMessage" : "SendDoneMessage"), link);
             return;
@@ -257,14 +297,7 @@ public sealed partial class DiagnosticsPage
             SendFailure.Invalid => Loc.Format("SendFailedInvalid", result.Error ?? string.Empty),
             _ => Loc.Get("SendFailedServer"),
         };
-        var fallback = new Button { Content = Loc.Get("SendFallbackButton") };
-        var issueKind = kind == SendKind.Suggestion ? IssueKind.Feature : IssueKind.Bug;
-        fallback.Click += async (_, _) =>
-        {
-            ReportBar.IsOpen = false;
-            await ReportAsync(issueKind, package, crash?.Summary);
-        };
-        ShowBar(InfoBarSeverity.Error, Loc.Get("SendFailedTitle"), message, fallback);
+        ShowBar(InfoBarSeverity.Error, Loc.Get("SendFailedTitle"), message, SaveToFileButton());
     }
 
 #if DEBUG
@@ -286,7 +319,7 @@ public sealed partial class DiagnosticsPage
         {
             var parts = c.Split('|', 2);
             var code = Convert.ToUInt32(parts[0], 16);
-            crash = new CrashToReport(Vm.SelectedApp?.Package ?? string.Empty, string.Empty, code, parts.Length > 1 ? parts[1] : string.Empty, true);
+            crash = new CrashToReport(Vm.SelectedApp?.Package ?? string.Empty, string.Empty, code, parts.Length > 1 ? parts[1] : string.Empty);
         }
 
         await SendReportAsync(crash is null ? SendKind.Problem : SendKind.Crash, Vm.SelectedApp?.Package, crash, description, reviewOnly: true);
@@ -294,9 +327,12 @@ public sealed partial class DiagnosticsPage
 #endif
 }
 
-/// <summary>Sets UI Automation names, for screen readers and end-to-end checks.</summary>
+/// <summary>Sets UI Automation names, for screen readers, and ids, for end-to-end checks.</summary>
 internal static class AutomationHelpers
 {
     public static void SetName(DependencyObject element, string name) =>
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(element, name);
+
+    public static void SetId(DependencyObject element, string id) =>
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(element, id);
 }

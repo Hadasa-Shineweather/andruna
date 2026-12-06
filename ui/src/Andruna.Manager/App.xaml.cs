@@ -84,6 +84,9 @@ public partial class App : Application
     /// <summary>The report worker (ADR 0161), or null: then "Send report" is hidden.</summary>
     public static Core.Diagnostics.ReportEndpointConfig? ReportEndpoint { get; } = DebugOverrides.ReportEndpoint;
 
+    /// <summary>Whether saved files stay out of File Explorer (Debug builds, end-to-end tests).</summary>
+    public static bool NoShell => DebugOverrides.NoShell;
+
     private static readonly Lazy<HttpClient> ReportHttpClient = new(Core.Diagnostics.ReportClient.NewHttpClient);
 
     /// <summary>The HTTP client of "Send report", created on the first send.</summary>

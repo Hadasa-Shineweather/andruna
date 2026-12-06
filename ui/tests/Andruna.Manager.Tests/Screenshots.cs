@@ -201,13 +201,6 @@ public class Screenshots
                     });
                 }
 
-                // "Report a problem" and "Suggest a feature": the text above what is shared.
-                foreach (var kind in new[] { "bug", "feature" })
-                {
-                    Run(["--diagnostics", "com.example.notes"], settings, root, "ANDRUNA_MANAGER_SNAPSHOT", Path.Combine(output, $"report-{kind}-{suffix}.png"),
-                        new Dictionary<string, string> { ["ANDRUNA_MANAGER_DEBUG_REPORT"] = kind });
-                }
-
                 Volatile.Write(ref nextDialog, new DialogBody.Crash(8812, 0xC0000005, string.Empty));
                 Run(["--background"], settings, root, "ANDRUNA_MANAGER_SNAPSHOT_CRASH", Path.Combine(output, $"crash-{suffix}.png"));
 
