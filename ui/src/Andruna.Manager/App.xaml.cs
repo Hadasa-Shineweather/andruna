@@ -78,6 +78,17 @@ public partial class App : Application
 
     public static AppPageServices AppPageServices => new(Paths, Launcher, StartMenu, Language, InstallerReports, Identity.Version);
 
+    // Static initializers run in the order they are written: ReportEndpoint
+    // and ReportHttpClient come before InstallerReports, which uses them.
+
+    /// <summary>The report worker (ADR 0161), or null: then "Send report" is hidden.</summary>
+    public static Core.Diagnostics.ReportEndpointConfig? ReportEndpoint { get; } = DebugOverrides.ReportEndpoint;
+
+    private static readonly Lazy<HttpClient> ReportHttpClient = new(Core.Diagnostics.ReportClient.NewHttpClient);
+
+    /// <summary>The HTTP client of "Send report", created on the first send.</summary>
+    public static HttpClient ReportHttp => ReportHttpClient.Value;
+
     /// <summary>
     /// The automatic report sent when the user changes an app's "installed
     /// from Google Play" setting (ADR 0174); kept and tried again at the next
@@ -102,14 +113,6 @@ public partial class App : Application
     public static App? Instance => Current as App;
 
     public static MainWindow? MainWindow => Instance?._window;
-
-    /// <summary>The report worker (ADR 0161), or null: then "Send report" is hidden.</summary>
-    public static Core.Diagnostics.ReportEndpointConfig? ReportEndpoint { get; } = DebugOverrides.ReportEndpoint;
-
-    private static readonly Lazy<HttpClient> ReportHttpClient = new(Core.Diagnostics.ReportClient.NewHttpClient);
-
-    /// <summary>The HTTP client of "Send report", created on the first send.</summary>
-    public static HttpClient ReportHttp => ReportHttpClient.Value;
 
     /// <summary>A client of its own for the event stream (its connection does not keep sysd running).</summary>
     public static SysdClient NewEventsClient() => new(PipeName, callTimeout: TimeSpan.FromSeconds(5));
