@@ -100,4 +100,19 @@ they are merged.
   own, except two you start yourself: the map you may open to choose a
   location by hand (its pictures come from OpenStreetMap), and a problem
   report you review and choose to send, which becomes a public GitHub
-  issue. Nothing is sent automatically, not even after a crash.
+  issue. Problem reports are never sent automatically, not even after a
+  crash.
+- **The promise changed: one automatic report.** Until now Andruna
+  promised that nothing is sent automatically. Now, when you turn the new
+  **Set as installed from Google Play** setting on or off for an app, or
+  try it when Andruna suggests it, Andruna sends a short report without
+  asking each time: the app's package name, version code and signing
+  certificate fingerprint, the Andruna version, how the setting was
+  changed, the signs Andruna saw and whether the app then started. It
+  carries no name, account, device identifier, log or app content, and is
+  published, grouped per app and version, as a public GitHub issue. We
+  made this change so that Andruna learns which apps need the setting and
+  can set them for everyone. It cannot be turned off; if you do not want
+  it, do not use the setting. The installer shows these terms before
+  installing ([Terms](../user/en/terms.md),
+  [ADR 0174](../decisions/0174-installer-of-record-set-by-the-user.md)).
