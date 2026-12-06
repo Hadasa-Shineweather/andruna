@@ -679,7 +679,7 @@
     <value>רענון</value>
   </data>
   <data name="MicrophoneInUseTitle" xml:space="preserve">
-    <value>{0} משתמשת במיקרופון</value>
+    <value>&#x200F;&#x2068;{0}&#x2069; משתמשת במיקרופון</value>
   </data>
   <data name="MicrophoneInUseText" xml:space="preserve">
     <value>האפליקציה מקליטה שמע. ההודעה תיעלם כשההקלטה תיפסק.</value>

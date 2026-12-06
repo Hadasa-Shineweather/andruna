@@ -679,7 +679,7 @@
     <value>Refresh</value>
   </data>
   <data name="MicrophoneInUseTitle" xml:space="preserve">
-    <value>{0} is using the microphone</value>
+    <value>&#x2068;{0}&#x2069; is using the microphone</value>
   </data>
   <data name="MicrophoneInUseText" xml:space="preserve">
     <value>The app is recording audio. This notice goes away when it stops.</value>
