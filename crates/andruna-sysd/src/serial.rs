@@ -23,7 +23,8 @@ fn path(root: &Path) -> PathBuf {
 /// at least one of them not `0`.
 pub fn valid(s: &str) -> bool {
     s.len() == LEN
-        && s.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
         && s.bytes().any(|b| b != b'0')
 }
 
@@ -65,7 +66,12 @@ pub fn get_or_create(root: &Path) -> io::Result<String> {
     std::fs::write(&tmp, format!("{HEADER}\n{serial}\n"))?;
     // A file there that is not readable as a serial is replaced; a valid
     // one written meanwhile by another process is kept.
-    if std::fs::read_to_string(&p).ok().as_deref().and_then(parse).is_none() {
+    if std::fs::read_to_string(&p)
+        .ok()
+        .as_deref()
+        .and_then(parse)
+        .is_none()
+    {
         let _ = std::fs::remove_file(&p);
     }
     let linked = std::fs::hard_link(&tmp, &p);
