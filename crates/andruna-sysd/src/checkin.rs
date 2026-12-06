@@ -314,7 +314,12 @@ mod tests {
         assert_eq!(find(&build, BUILD_SDK), Value::Varint(37));
         assert_eq!(find(&build, BUILD_GMS_VERSION), Value::Varint(252432036));
         // A first check-in: no Android ID and no token are sent.
-        assert!(fields(&wire).unwrap().iter().all(|(f, _)| *f != 2 && *f != 13));
+        assert!(
+            fields(&wire)
+                .unwrap()
+                .iter()
+                .all(|(f, _)| *f != 2 && *f != 13)
+        );
         assert_eq!(text(&wire, REQ_LOCALE), "en_US");
         assert!(user_agent(&id).starts_with("Android-Checkin/2.0 (andruna "));
     }
