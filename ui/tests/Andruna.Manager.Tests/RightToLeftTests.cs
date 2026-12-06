@@ -228,6 +228,21 @@ public partial class RightToLeftTests
     public void ServiceVersion_IsTheFullProductVersionOfTheSameRelease(string reported, string product, string expected) =>
         Assert.Equal(expected, SettingsViewModel.ServiceVersion(reported, product));
 
+    [Fact]
+    public void Reports_CarryNoBidiControls()
+    {
+        var context = new Andruna.Manager.Core.Diagnostics.RedactionContext("someone", "PC", []);
+        var text = "Service: ⁦Andruna⁩ ⁨0.1.0‑alpha.2⁩ ‏ok";
+        Assert.Equal("Service: Andruna 0.1.0-alpha.2 ok", Andruna.Manager.Core.Diagnostics.Redactor.Redact(text, context));
+    }
+
+    [Fact]
+    public void Versions_DoNotBreakAtTheirHyphen()
+    {
+        Assert.Equal("0.1.0\u2011alpha.2", SettingsViewModel.Unbroken("0.1.0-alpha.2"));
+        Assert.Equal("0.1.0", SettingsViewModel.Unbroken("0.1.0"));
+    }
+
     [GeneratedRegex("[\u05D0-\u05EA]")]
     private static partial Regex HebrewLetter();
 

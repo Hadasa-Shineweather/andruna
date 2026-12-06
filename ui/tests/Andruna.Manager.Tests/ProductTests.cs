@@ -282,7 +282,16 @@ public class EventPumpTests
         using var cts = new CancellationTokenSource();
 
         var run = pump.RunAsync(() => true, cts.Token);
-        while (pump.Delivered < 2)
+        // The events are delivered, and the pump has asked for the next ones.
+        int Asked()
+        {
+            lock (requests)
+            {
+                return requests.Count;
+            }
+        }
+
+        while (pump.Delivered < 2 || Asked() < 3)
         {
             await Task.Delay(10);
         }

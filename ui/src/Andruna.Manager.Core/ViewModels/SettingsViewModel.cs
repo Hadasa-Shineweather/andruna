@@ -43,7 +43,7 @@ public sealed class SettingsViewModel : ObservableObject
         _startupLanguage = startupLanguage;
         _service = service;
         _strings = strings;
-        VersionText = strings.Format("AboutVersionFormat", identity.Version, identity.Architecture);
+        VersionText = strings.Format("AboutVersionFormat", Unbroken(identity.Version), identity.Architecture);
         _productVersion = identity.Version;
         _serviceText = strings.Get("AboutServiceChecking");
     }
@@ -56,6 +56,12 @@ public sealed class SettingsViewModel : ObservableObject
     /// </summary>
     public static string ServiceVersion(string reported, string product) =>
         !string.IsNullOrEmpty(reported) && product.StartsWith(reported + "-", StringComparison.Ordinal) ? product : reported;
+
+    /// <summary>
+    /// A version for a sentence: its hyphens do not break the line
+    /// (0.1.0-alpha.2 stays whole; U+2011, the non-breaking hyphen).
+    /// </summary>
+    public static string Unbroken(string version) => version.Replace('-', '\u2011');
 
     /// <summary>Raised after the theme setting changed, so the window can apply it.</summary>
     public event EventHandler<AppTheme>? ThemeChanged;
@@ -249,7 +255,7 @@ public sealed class SettingsViewModel : ObservableObject
         if (snapshot.State == ServiceState.Running)
         {
             var status = snapshot.Status!;
-            ServiceText = _strings.Format("AboutServiceRunningFormat", ServiceVersion(status.Version, _productVersion));
+            ServiceText = _strings.Format("AboutServiceRunningFormat", Unbroken(ServiceVersion(status.Version, _productVersion)));
             ServiceDetail = _strings.Format("AboutServiceStatusFormat", FormatUptime(status.UptimeMs), status.Hosts, status.Pid);
         }
         else

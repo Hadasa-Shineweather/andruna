@@ -187,7 +187,7 @@ public sealed class DiagnosticsViewModel : ObservableObject
             if (ServiceRunning)
             {
                 var s = snapshot.Status!;
-                ServiceText = _strings.Format("AboutServiceRunningFormat", SettingsViewModel.ServiceVersion(s.Version, _appVersion));
+                ServiceText = _strings.Format("AboutServiceRunningFormat", SettingsViewModel.Unbroken(SettingsViewModel.ServiceVersion(s.Version, _appVersion)));
                 ServiceDetail = _strings.Format("AboutServiceStatusFormat", SettingsViewModel.FormatUptime(s.UptimeMs), s.Hosts, s.Pid);
             }
             else
