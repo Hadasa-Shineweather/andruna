@@ -9,6 +9,8 @@
 
 #![allow(dead_code)]
 
+pub mod camera_image;
+
 use std::path::{Path, PathBuf};
 
 use andruna_sysd::Layout;
@@ -29,19 +31,7 @@ pub fn missing(what: &str) -> bool {
 }
 
 pub fn app_exe() -> Option<PathBuf> {
-    let profile = if cfg!(debug_assertions) {
-        "debug"
-    } else {
-        "release"
-    };
-    let p = std::env::var_os("ANDRUNA_APP_EXE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let target = std::env::var_os("CARGO_TARGET_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| repo().join("target"));
-            target.join(profile).join("andruna-app.exe")
-        });
+    let p = app_exe_path();
     if p.is_file() {
         Some(p)
     } else {
@@ -52,20 +42,37 @@ pub fn app_exe() -> Option<PathBuf> {
 
 /// andruna-app if it is built, without reporting a skip.
 pub fn app_exe_quiet() -> Option<PathBuf> {
+    let p = app_exe_path();
+    p.is_file().then_some(p)
+}
+
+/// `ANDRUNA_APP_EXE`, else `target/<profile>/andruna-app.exe`, else the
+/// same under a target triple (`target/<triple>/<profile>`, as a build with
+/// `--target` leaves it). The first that exists wins; when none does, the
+/// plain path is returned so the skip message names it.
+fn app_exe_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("ANDRUNA_APP_EXE") {
+        return PathBuf::from(p);
+    }
     let profile = if cfg!(debug_assertions) {
         "debug"
     } else {
         "release"
     };
-    let p = std::env::var_os("ANDRUNA_APP_EXE")
+    let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let target = std::env::var_os("CARGO_TARGET_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| repo().join("target"));
-            target.join(profile).join("andruna-app.exe")
-        });
-    p.is_file().then_some(p)
+        .unwrap_or_else(|| repo().join("target"));
+    let plain = target.join(profile).join("andruna-app.exe");
+    if plain.is_file() {
+        return plain;
+    }
+    std::fs::read_dir(&target)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path().join(profile).join("andruna-app.exe"))
+        .find(|p| p.is_file())
+        .unwrap_or(plain)
 }
 
 /// ART root and the test dex directory, or None (skipped).

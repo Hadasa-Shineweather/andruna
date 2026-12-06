@@ -171,6 +171,30 @@
   <data name="SettingsAppTitleBarDescription" xml:space="preserve">
     <value>שורת הכותרת של חלון כל אפליקציה מקבלת את צבע האפליקציה. כשהאפשרות כבויה: סגנון Windows. חלונות פתוחים משתנים מיד</value>
   </data>
+  <data name="SettingsCameraHeader" xml:space="preserve">
+    <value>מצלמה</value>
+  </data>
+  <data name="SettingsImageInPlaceTitle" xml:space="preserve">
+    <value>אפשר בחירת תמונה מהמחשב במקום צילום במצלמה</value>
+  </data>
+  <data name="SettingsImageInPlaceDescription" xml:space="preserve">
+    <value>אפליקציות שמצלמות, למשל צ'ק או מסמך, יכולות לקבל קובץ תמונה שתבחרו במקום צילום מהמצלמה. חלק מהאפליקציות בודקות שמשתמשים במצלמה חיה, והן ימשיכו לסרב.</value>
+  </data>
+  <data name="CameraSourceWindowTitle" xml:space="preserve">
+    <value>מצלמה</value>
+  </data>
+  <data name="CameraSourceAsk" xml:space="preserve">
+    <value>{0} רוצה להשתמש במצלמה.</value>
+  </data>
+  <data name="CameraSourceUseCamera" xml:space="preserve">
+    <value>השתמש במצלמה</value>
+  </data>
+  <data name="CameraSourceChooseImage" xml:space="preserve">
+    <value>בחר תמונה</value>
+  </data>
+  <data name="CameraSourceCancel" xml:space="preserve">
+    <value>ביטול</value>
+  </data>
   <data name="AppSectionGpu" xml:space="preserve">
     <value>מעבד גרפי</value>
   </data>
@@ -254,6 +278,12 @@
   </data>
   <data name="AboutNoticesButton" xml:space="preserve">
     <value>הודעות צד שלישי</value>
+  </data>
+  <data name="AboutTermsButton" xml:space="preserve">
+    <value>תנאים</value>
+  </data>
+  <data name="TermsTitle" xml:space="preserve">
+    <value>תנאים</value>
   </data>
   <data name="ServiceUntrustedTitle" xml:space="preserve">
     <value>Andruna לא התחברה לשירות</value>
@@ -1057,6 +1087,21 @@ Andruna לא מצרפת את הקובץ בעצמה: אחרי שהדף ב-GitHub 
   </data>
   <data name="AppLocationFailedTitle" xml:space="preserve">
     <value>המיקום לא נשמר</value>
+  </data>
+  <data name="AppSectionInstaller" xml:space="preserve">
+    <value>מקור ההתקנה</value>
+  </data>
+  <data name="AppInstallerFromPlay" xml:space="preserve">
+    <value>הגדר כמותקן מ-Google Play</value>
+  </data>
+  <data name="AppInstallerDescription" xml:space="preserve">
+    <value>אומר לאפליקציה הזו ש-Google Play התקין אותה. חלק מהאפליקציות צריכות את זה כדי לפעול. ההגדרה לא יכולה לשנות בדיקות שנעשות בשרתים של Google (Play Integrity, בדיקת רישיון), ולכן אפליקציות שמסתמכות עליהן, כמו רוב אפליקציות הבנקים והתשלומים, ימשיכו לסרב. Andruna שולחת דיווח אנונימי כשמשנים את ההגדרה (ראו התנאים).</value>
+  </data>
+  <data name="AppInstallerListed" xml:space="preserve">
+    <value>מסומנת לכל המשתמשים לפי רשימת Andruna</value>
+  </data>
+  <data name="AppInstallerFailedTitle" xml:space="preserve">
+    <value>ההגדרה לא שונתה</value>
   </data>
   <data name="SendReportButton" xml:space="preserve">
     <value>שליחת דיווח</value>

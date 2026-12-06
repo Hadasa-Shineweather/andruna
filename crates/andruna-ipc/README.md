@@ -70,6 +70,8 @@ stays open.
 | BeginInstall | 0x0060 | `strs` APK paths | InstallBegun (0x8060): `u64` install handle. The install of InstallPackage, run in the background |
 | WaitInstall | 0x0061 | `u64` install, `u32` after (sequence number, 0 for none), `u32` timeout ms | InstallProgress (0x8061): `u32` seq, `u8` stage (0 waiting, 1 copying, 2 verifying, 3 native libraries, 4 compiling, 5 registering, 6 finished), `u64` done, `u64` total (0: no fraction), `bool` cancellable; when it has ended, Installed (0x8007) or the error InstallPackage gives (23 Cancelled after a cancel) |
 | CancelInstall | 0x0062 | `u64` install | InstallCancelNoted (0x8062): `bool` cancelling (false: it registers the package or has ended) |
+| GetInstallerSource | 0x0070 | `str` package | InstallerSource (0x8070): `u8` choice (0 the curated list decides, 1 on, 2 off), `bool` the curated list names the package with its signing certificate, `u64` version code, `str` signing certificate SHA-256 digests, comma-separated (ADR 0174) |
+| SetInstallerSource | 0x0071 | `str` package, `u8` choice | InstallerSource (0x8070), after the choice is kept and given to a running system server |
 | (any) | | | Error (0x80FF): `u16` code, `str` message |
 
 `strs` is a `u32` count followed by that many strings. A locale is a tag
@@ -197,6 +199,7 @@ u16 type, u32 body length, body
 | 1 | Permission | `str` group, `strs` permissions, `bool` one-time offered | 0 dismissed, 1 allow (or "while using the app"), 2 only this time (one-time only), 3 don't allow |
 | 2 | Crash | `u32` pid, `u32` exit code, `str` reason | 0 dismissed, 1 close, 2 open again, 3 report a problem |
 | 3 | File picker | `u8` mode (1 open, 2 create, 3 folder), `strs` MIME types, `strs` patterns (empty: all files), `bool` multiple, `str` suggested name, `str` initial folder | 0 dismissed (FinishDialog), 1 picked (only through FinishPicker with the paths: one, or more when multiple) |
+| 4 | Camera source ([ADR 0175](../../docs/decisions/0175-an-image-chosen-in-place-of-a-camera.md)) | `str` the camera's name | 0 dismissed (Cancel), 1 use the camera, 2 choose an image (sysd then queues a file picker) |
 
 Unknown types are skipped and answered 0. RequestDialog is a test
 trigger: sysd accepts it only with `--test-dialogs` (else NotPermitted)

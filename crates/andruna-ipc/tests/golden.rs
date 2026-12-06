@@ -172,6 +172,21 @@ fn pkg_requests() -> Vec<(&'static str, u32, Request)> {
                 install: 0x0102_0304_0506_0708,
             },
         ),
+        (
+            "request.get_installer_source",
+            20,
+            Request::GetInstallerSource {
+                package: "com.example.app".into(),
+            },
+        ),
+        (
+            "request.set_installer_source",
+            21,
+            Request::SetInstallerSource {
+                package: "com.example.app".into(),
+                choice: andruna_ipc::proto::INSTALLER_ON,
+            },
+        ),
     ]
 }
 
@@ -276,6 +291,16 @@ fn pkg_responses() -> Vec<(&'static str, u32, Response)> {
             "response.install_cancel_noted",
             19,
             Response::InstallCancelNoted { cancelling: true },
+        ),
+        (
+            "response.installer_source",
+            21,
+            Response::InstallerSource {
+                choice: andruna_ipc::proto::INSTALLER_ON,
+                listed: false,
+                version_code: 4012,
+                signers: "ab".repeat(32),
+            },
         ),
         (
             "response.error_cancelled",

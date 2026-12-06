@@ -8,11 +8,21 @@
 //! Java side: answers (resources, JavaScript interface results) come back
 //! as commands and complete a deferral.
 //!
-//! A host window starts as a hidden popup of this process. The adopter
-//! (sysd's compositor, over the window channel) makes it a child of the
-//! app's task window, where the view's frame puts it; the adoption runs
-//! on a helper thread while this thread keeps pumping messages, because
-//! reparenting sends messages to this thread's window.
+//! Where a host window goes depends on who owns the app's task window
+//! ([`crate::host::Parent`], [`placement`]):
+//!
+//! - sysd (`window_owner = "sysd"`): the host window starts as a hidden
+//!   popup of this process. The adopter (sysd's compositor, over the
+//!   window channel) makes it a child of the task window, where the view's
+//!   frame puts it; the adoption runs on a helper thread while this thread
+//!   keeps pumping messages, because reparenting sends messages to this
+//!   thread's window.
+//! - the app (`window_owner = "app"`, ADR 0172): the task window is a
+//!   window of this process, and the host window is created as its child,
+//!   hidden, then placed at the view's frame. No adoption, no other
+//!   process: the top-level window, the host window and WebView2's windows
+//!   are all in the app's AppContainer at one integrity level, which is
+//!   what lets a real mouse press reach the page (spike S9 part A).
 //!
 //! This module is the FFI wrapper of the crate: every `unsafe` block is a
 //! COM or Win32 call with arguments that live across the call.
@@ -38,7 +48,7 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
-use crate::host::Shared;
+use crate::host::{Parent, Shared};
 use crate::proto::{self, Bounds, Command, Settings};
 use crate::url;
 
@@ -590,18 +600,22 @@ fn create(id: u32, bounds: Bounds, settings: Settings, language: Option<String>,
         }
         None => return,
     }
-    // SAFETY: a hidden popup of the class registered by this thread.
+    let placement = placement(id, crate::host::config().map(|c| &c.parent));
+    let (ex_style, style, parent) = host_window_style(&placement);
+    // SAFETY: a hidden window of the class registered by this thread: a
+    // popup, or a child of the app's own task window (a stale parent
+    // handle makes the call fail).
     let hwnd = unsafe {
         CreateWindowExW(
-            WS_EX_NOPARENTNOTIFY | WS_EX_TOOLWINDOW,
+            ex_style,
             CLASS,
             w!("Andruna WebView"),
-            WS_POPUP | WS_CLIPCHILDREN,
+            style,
             bounds.x,
             bounds.y,
             bounds.width.max(1),
             bounds.height.max(1),
-            None,
+            parent.map(|p| HWND(p as *mut _)),
             None,
             None,
             None,
@@ -636,10 +650,17 @@ fn create(id: u32, bounds: Bounds, settings: Settings, language: Option<String>,
             },
         )
     });
-    let adopt = id != COOKIE_VIEW && crate::host::config().is_some_and(|c| c.adopter.is_some());
-    if !adopt {
-        adopted(id, false);
-        return;
+    match placement {
+        Placement::TopLevel => {
+            adopted(id, false);
+            return;
+        }
+        // A child of the app's own window already: nothing to adopt.
+        Placement::Child(_) => {
+            placed(id);
+            return;
+        }
+        Placement::Adopted => {}
     }
     // The compositor reparents the window and sends it messages: wait for
     // its answer on another thread while this one pumps.
@@ -648,9 +669,10 @@ fn create(id: u32, bounds: Bounds, settings: Settings, language: Option<String>,
     let spawned = std::thread::Builder::new()
         .name("andruna-webview-adopt".into())
         .spawn(move || {
-            let ok = crate::host::config()
-                .and_then(|c| c.adopter.as_ref())
-                .is_some_and(|a| a(raw));
+            let ok = match crate::host::config().map(|c| &c.parent) {
+                Some(Parent::Adopted(a)) => a(raw),
+                _ => false,
+            };
             // SAFETY: posting to this module's message window.
             let _ = unsafe {
                 PostMessageW(
@@ -666,12 +688,50 @@ fn create(id: u32, bounds: Bounds, settings: Settings, language: Option<String>,
     }
 }
 
-/// The host window is placed (a child of the task window when `child`):
-/// creates the controller in it.
+/// How a view's host window is placed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Placement {
+    /// A top-level window of this process.
+    TopLevel,
+    /// A popup that another process adopts into the task window.
+    Adopted,
+    /// A child of this window (the app's own task window) from its
+    /// creation.
+    Child(isize),
+}
+
+/// Where view `id`'s host window goes under the process's configuration.
+/// The hidden view that holds the cookie manager stays top-level.
+pub(crate) fn placement(id: u32, parent: Option<&Parent>) -> Placement {
+    match parent {
+        _ if id == COOKIE_VIEW => Placement::TopLevel,
+        Some(Parent::Adopted(_)) => Placement::Adopted,
+        Some(Parent::Window(h)) => Placement::Child(*h),
+        Some(Parent::None) | None => Placement::TopLevel,
+    }
+}
+
+/// The extended style, style and parent a host window is created with:
+/// hidden in every case (placing it shows it).
+pub(crate) fn host_window_style(p: &Placement) -> (WINDOW_EX_STYLE, WINDOW_STYLE, Option<isize>) {
+    match *p {
+        Placement::Child(parent) => (
+            WS_EX_NOPARENTNOTIFY,
+            WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+            Some(parent),
+        ),
+        Placement::TopLevel | Placement::Adopted => (
+            WS_EX_NOPARENTNOTIFY | WS_EX_TOOLWINDOW,
+            WS_POPUP | WS_CLIPCHILDREN,
+            None,
+        ),
+    }
+}
+
+/// The adoption ended (a child of the task window when `child`); a
+/// top-level host window comes here without one.
 fn adopted(id: u32, child: bool) {
-    let Some((hwnd, bounds)) =
-        with_ui(|ui| ui.views.get(&id).map(|v| (v.hwnd, v.bounds))).flatten()
-    else {
+    let Some(hwnd) = with_ui(|ui| ui.views.get(&id).map(|v| v.hwnd)).flatten() else {
         return;
     };
     if child {
@@ -681,11 +741,22 @@ fn adopted(id: u32, child: bool) {
             let st = (st & !WS_POPUP.0) | WS_CHILD.0 | WS_CLIPSIBLINGS.0;
             SetWindowLongW(hwnd, GWL_STYLE, st as i32);
         }
-    } else if id != COOKIE_VIEW && crate::host::config().is_some_and(|c| c.adopter.is_some()) {
+    } else if placement(id, crate::host::config().map(|c| &c.parent)) == Placement::Adopted {
         log(format_args!(
             "view {id}: the task window did not take its window"
         ));
     }
+    placed(id);
+}
+
+/// The host window is where it stays: puts it at the view's frame and
+/// creates the controller in it.
+fn placed(id: u32) {
+    let Some((hwnd, bounds)) =
+        with_ui(|ui| ui.views.get(&id).map(|v| (v.hwnd, v.bounds))).flatten()
+    else {
+        return;
+    };
     place(hwnd, None, &bounds);
     let env = with_ui(|ui| ui.env.clone()).flatten();
     let Some(env) = env else {
@@ -2044,6 +2115,37 @@ mod tests {
             failed_reason_name(COREWEBVIEW2_PROCESS_FAILED_REASON_LAUNCH_FAILED.0),
             "launchFailed"
         );
+    }
+
+    #[test]
+    fn host_windows_follow_the_task_windows_owner() {
+        // sysd's task window: a popup that sysd's compositor adopts.
+        let adopter = Parent::Adopted(Box::new(|_| true));
+        assert_eq!(placement(1, Some(&adopter)), Placement::Adopted);
+        let (ex, style, parent) = host_window_style(&Placement::Adopted);
+        assert!(style.contains(WS_POPUP) && !style.contains(WS_CHILD));
+        assert!(ex.contains(WS_EX_TOOLWINDOW));
+        assert_eq!(parent, None);
+
+        // The app's own task window: a child of it from the start, never
+        // adopted.
+        let own = Parent::Window(0x1234);
+        assert_eq!(placement(1, Some(&own)), Placement::Child(0x1234));
+        let (ex, style, parent) = host_window_style(&Placement::Child(0x1234));
+        assert!(style.contains(WS_CHILD) && style.contains(WS_CLIPSIBLINGS));
+        assert!(!style.contains(WS_POPUP) && !style.contains(WS_VISIBLE));
+        assert!(!ex.contains(WS_EX_TOOLWINDOW));
+        assert_eq!(parent, Some(0x1234));
+
+        // No task window, and the cookie manager's hidden view: top-level.
+        assert_eq!(placement(1, Some(&Parent::None)), Placement::TopLevel);
+        assert_eq!(placement(1, None), Placement::TopLevel);
+        for p in [&adopter, &own] {
+            assert_eq!(placement(COOKIE_VIEW, Some(p)), Placement::TopLevel);
+        }
+        let (_, style, parent) = host_window_style(&Placement::TopLevel);
+        assert!(style.contains(WS_POPUP) && !style.contains(WS_VISIBLE));
+        assert_eq!(parent, None);
     }
 
     #[test]

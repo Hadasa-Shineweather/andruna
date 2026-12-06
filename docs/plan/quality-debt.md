@@ -58,23 +58,32 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   crates/andruna-compositor/src/sys/input_guard.rs, aow/t10-hardening,
   ADR 0172)
 
-- **App-owned window: no picture of a minimized window** - with
-  `window_owner = "app"`, the app's window host answers
-  `ToApp::CaptureMinimized` with `Captured { capture: None }`: it has no
-  section with the minimized tree yet, so a screenshot of a minimized
-  app-owned window has no picture. Proper: compose the tree in a cloaked
-  capture host in the app process and answer with a section (task T8).
-  (crates/andruna-app/src/window_host.rs, aow/t3-app-host, ADR 0172)
-- **App-owned windows: messages sysd does not handle yet** - with
-  `window_owner=app`, sysd's broker passes IME events and commits,
-  keyboard layout changes and the driver's replies (`Driven`, `Idle`,
-  `Captured`) on as `Effect::Other` and only logs them; the driver,
-  screenshots, InputChannels and child surfaces answer `Unsupported` for
-  such a window. Proper: T6 (IME through andruna_inputd with the focus and
-  uid checks, HKL checked against Windows' list), T8 (driver and
-  screenshots over the channel), T5 (InputChannels created in the app).
-  (crates/andruna-sysd/src/wm/broker.rs, wm/mod.rs, aow/t4-sysd-broker,
-  ADR 0172)
+- **App-owned main surface and task window by convention** - sysd names
+  an app-owned window's main surface 1 to the window service without
+  asking the app (`APP_MAIN_SURFACE`); the app's compositor gives its
+  first surface id 1 (surface ids now have their own count) and
+  `WindowHost::open` fails when it does not. Until the app reports its
+  task window, the window watcher takes a window of the class
+  `Andruna.Window` (the app's word) for it, for up to 30 seconds, and
+  does not log it. Proper: the app reports its main surface id with
+  `FromApp::Created` (a window protocol change), and the watcher learns
+  the task window's handle before the window is shown (the app reports
+  it before `ShowWindow`). (crates/andruna-app/src/window_host.rs,
+  crates/andruna-sysd/src/hardening/watcher.rs, aow/main-surface,
+  andruna-queue#14, ADR 0172)
+
+- **App-owned windows: InputChannels** - with `window_owner=app` the app
+  creates the main and child InputChannels in its own compositor
+  (`andruna_app::window_input`), and sysd asks for them on the window
+  channel and takes the app's ends out of its process
+  (`andruna_sysd::wm::app_input`). The driver's replies go to their
+  requests (T8); IME events and keyboard layouts go to sysd's IME broker
+  (T6). Left: sysd opens the app process by its id for each channel
+  instead of keeping the handle the supervisor holds, and waits up to 5 s
+  for the app's answer on the window service's thread. Proper: the app
+  process's handle kept with the app-owned window when the supervisor
+  attaches it. (crates/andruna-sysd/src/wm/app_input.rs, wm/mod.rs,
+  aow/t5-input-channels, ADR 0172)
 - **App-owned windows: one window per app** - the broker keeps one
   checked window handle per task window; the dialogs and WebView hosts an
   app creates are not reported, so sysd's list of an app's windows (for
@@ -94,6 +103,24 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   is open, as sysd's compositor thread does for its own windows. Proper:
   a directory change notification on `system\` shared by both.
   (crates/andruna-sysd/src/wm/mod.rs, aow/t4-sysd-broker)
+
+- **App-owned window: the editor's uid is the last caller of startInput** -
+  sysd and andruna_inputd give IME text of an app-owned window only to
+  the input connection whose `startInputOrWindowGainedFocus` came from
+  the window's uid. andruna_inputd does not check that the caller's
+  window token is the focused window of the guest's window manager, so
+  a background process of the same uid could take the connection.
+  Proper: andruna_inputd accepts a connection only for the window the
+  window manager reports focused (the guest's focus lines). (aosp/guest/
+  input/inputd/inputd.cpp, crates/andruna-sysd/src/ime, aow/t6-ime, ADR
+  0172)
+- **App-owned window: one key character map for all apps** - sysd keeps
+  a single overlay in andruna_inputd and rewrites it for the layout of
+  the window that has the focus (on `KeyboardLayout`, on focus and on its
+  first IME text), as for its own task windows. A background app's key
+  events read with the focused window's map. Proper: a map per display
+  or per window in andruna_inputd. (crates/andruna-sysd/src/ime/broker.rs,
+  aow/t6-ime, ADR 0172)
 
 - **Windows Hello: which factor verified the user** - a prompt for a
   biometric only shows Windows Hello's dialog, which always offers the
@@ -408,6 +435,26 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   limits the rate, and set it up as DirectShow's path does.
   (`aosp/guest/jni/camera_legacy.cpp`, `aosp/guest/jni/camera_common.cpp`,
   `crates/andruna-media/src/camera.rs`)
+- **An image in place of a camera: shortcuts** - (ADR 0175) sysd keeps the
+  answer to "Use the camera / Choose an image / Cancel" while a stream of
+  that camera is open and for 5 s after the last one closed, because the
+  guest closes and reopens the camera when the app changes the preview or
+  picture size and the camera channel has no "the app released the
+  camera" message. An app that closes the camera and opens it again
+  within 5 s is not asked again. Proper: the guest's camera objects send
+  an explicit release (`Camera.release`, `CameraDevice.close`) on the
+  channel, and the answer ends there. The camera features are read when
+  the system server starts, so turning the setting on gives a PC without
+  a camera `android.hardware.camera` only after Andruna restarts (the
+  camera list follows the setting at each app start). Proper: the system
+  server re-reads the features when the setting changes. Cancel fails the
+  open with `ECANCELED`, which the legacy camera reports as "Fail to
+  connect to camera service" and Camera2 as `ERROR_CAMERA_DISCONNECTED`;
+  apps that start `ACTION_IMAGE_CAPTURE` still get no camera app (none is
+  installed). Proper: a capture activity that offers the same choice.
+  (`crates/andruna-media/src/camera_remote.rs`,
+  `crates/andruna-sysd/src/camera_source.rs`,
+  `crates/andruna-sysd/src/features.rs`)
 - **Bluetooth gaps** - on the PC's radio (ADR 0135) these are not done:
   classic discovery (`startDiscovery` false), RFCOMM and L2CAP sockets
   (`createRfcommSocketToServiceRecord` has no socket manager), pairing
@@ -639,6 +686,26 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **WebView user agent version** - the default user agent carries the
   installed WebView2's version, queried once per process. Proper: follow
   runtime updates (NewBrowserVersionAvailable). (p6-webview2, ADR 0117)
+- **App-owned window: WebView2's browser started by the app process** -
+  with `window_owner = "app"` the WebView host window is a child of the
+  app's own task window (task T9), but the WebView2 environment is still
+  created by the app process itself, so WebView2's browser and renderer
+  processes inherit the app's job, and that job cannot carry UI limits
+  (WebView2's renderer does not start under any `JOB_OBJECT_UILIMIT_*`
+  flag, task T10). Proper: start WebView2's browser from a helper process
+  in the same AppContainer, in a job without UI limits, with the app's
+  own process in a job with them; the host window stays the app's (the
+  controller is created in it by window handle, which works across
+  processes of one container and one integrity level), so only
+  `ensure_environment` in `crates/andruna-webview/src/ui.rs` and the
+  environment's process change. (aow/t9-webview, ADR 0172)
+- **App-owned window: the real-mouse WebView test uses the probe's
+  window** - `tests/app_window.rs` checks the click in a plain top-level
+  window that `andruna-webview-probe` opens in the package's container,
+  not in andruna-compositor's task window in andruna-app with a guest
+  (that needs a staged guest and the farm's stages). Proper: the same
+  click in an app's WebView activity with `window_owner = "app"` in the
+  app sweep (task T11). (aow/t9-webview, ADR 0172)
 - **Task description label and icon not on the Windows window** -
   `Activity.setTaskDescription` is kept by the activity task service per
   package; its colors reach the title bar (ADR 0166), but its label and
@@ -809,6 +876,34 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   background worker process. (ADR 0118 and its amendment)
 
 ## Product
+
+- **Installer of record: no detection or suggestion dialog yet** (ADR
+  0174) - the setting, its storage, the curated list, the exact
+  framework values and the report on a manual change are done; the
+  detection (the app querying its own install source while the setting
+  is off, then `store_intent`, `text` or `exit` within about 10 s), the
+  suggestion dialog (once per versionCode, Try / Not now / Don't ask
+  again) and the `helped` measurement on the next launch are not. Every
+  report sent today has trigger `setting` and helped `unknown`. Proper:
+  the system server replies `installer-query <pkg>` from
+  `getInstallerPackageName` and `getInstallSourceInfo` when the caller is
+  the package itself and the setting is off; sysd records the time,
+  matches `market://details?id=` and Play store URLs in `startActivity`
+  and the process exit in `Supervisor::ended`, and publishes an event
+  the manager turns into the dialog and the `dialog` report; the `text`
+  signal needs framework code in the app process (Dialog, Activity and
+  Toast text). (java/services Control.java, crates/andruna-sysd,
+  ui/src/Andruna.Manager, installer-of-record/code)
+- **Installer of record: the guest test's APK is not committed yet** -
+  `tests/installer-app` (sources and build.py) and
+  `crates/andruna-sysd/tests/installer_source_app.rs` exist, but the
+  branch was written on a machine without the Android SDK, so
+  `installer.apk` was not built; the test skips without it (fails with
+  `ANDRUNA_REQUIRE_FRAMEWORK=1`), and no PR job compiles
+  `java/services` against the framework. Proper: build and commit the
+  APK (`python tests/installer-app/build.py`), compile the services
+  (`python java/services/build.py`) and run the test with the farm's
+  framework. (tests/installer-app, installer-of-record/code)
 
 - **Starting window** (ADR 0165) - the launcher reads ADR 0109's window
   settings by compiling sysd's `wm/settings.rs` as its own module

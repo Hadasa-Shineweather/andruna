@@ -76,7 +76,27 @@ public partial class App : Application
         ? new StartMenu(Path.Combine(devRoot, "start-menu"), Path.Combine(AppContext.BaseDirectory, LaunchExecutable.ExecutableName), DebugOverrides.InstanceArguments)
         : StartMenu.ForCurrentUser(AppContext.BaseDirectory);
 
-    public static AppPageServices AppPageServices => new(Paths, Launcher, StartMenu, Language);
+    public static AppPageServices AppPageServices => new(Paths, Launcher, StartMenu, Language, InstallerReports, Identity.Version);
+
+    // Static initializers run in the order they are written: ReportEndpoint
+    // and ReportHttpClient come before InstallerReports, which uses them.
+
+    /// <summary>The report worker (ADR 0161), or null: then "Send report" is hidden.</summary>
+    public static Core.Diagnostics.ReportEndpointConfig? ReportEndpoint { get; } = DebugOverrides.ReportEndpoint;
+
+    private static readonly Lazy<HttpClient> ReportHttpClient = new(Core.Diagnostics.ReportClient.NewHttpClient);
+
+    /// <summary>The HTTP client of "Send report", created on the first send.</summary>
+    public static HttpClient ReportHttp => ReportHttpClient.Value;
+
+    /// <summary>
+    /// The automatic report sent when the user changes an app's "installed
+    /// from Google Play" setting (ADR 0174); kept and tried again at the next
+    /// start when the network fails.
+    /// </summary>
+    public static Core.Diagnostics.InstallerReportQueue InstallerReports { get; } = new(
+        Path.Combine(Paths.Diagnostics, "installer-reports.jsonl"),
+        ReportEndpoint is { } endpoint ? new Core.Diagnostics.ReportClient(ReportHttp, endpoint) : null);
 
     /// <summary>How often the manager checks that its sysd connection is still open.</summary>
     private static readonly TimeSpan KeepAliveInterval = TimeSpan.FromSeconds(10);
@@ -93,14 +113,6 @@ public partial class App : Application
     public static App? Instance => Current as App;
 
     public static MainWindow? MainWindow => Instance?._window;
-
-    /// <summary>The report worker (ADR 0161), or null: then "Send report" is hidden.</summary>
-    public static Core.Diagnostics.ReportEndpointConfig? ReportEndpoint { get; } = DebugOverrides.ReportEndpoint;
-
-    private static readonly Lazy<HttpClient> ReportHttpClient = new(Core.Diagnostics.ReportClient.NewHttpClient);
-
-    /// <summary>The HTTP client of "Send report", created on the first send.</summary>
-    public static HttpClient ReportHttp => ReportHttpClient.Value;
 
     /// <summary>A client of its own for the event stream (its connection does not keep sysd running).</summary>
     public static SysdClient NewEventsClient() => new(PipeName, callTimeout: TimeSpan.FromSeconds(5));
@@ -129,6 +141,19 @@ public partial class App : Application
         AppInstance.GetCurrent().Activated += (_, a) => _dispatcher.TryEnqueue(() => HandleActivation(a, redirected: true));
 
         HandleActivation(_activation, redirected: false);
+
+        // Installer reports a failed network kept: tried again now (ADR 0174).
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await InstallerReports.FlushAsync().ConfigureAwait(false);
+            }
+            catch (IOException)
+            {
+                // The queue stays for the next start.
+            }
+        });
     }
 
     /// <summary>Opens the window (or brings it forward) for a request.</summary>

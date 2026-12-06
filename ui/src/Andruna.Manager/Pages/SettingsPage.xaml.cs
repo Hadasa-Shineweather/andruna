@@ -21,7 +21,8 @@ public sealed partial class SettingsPage : Page
             App.Identity,
             App.Service,
             Loc.Strings,
-            new WindowSizeStore(App.Paths.System));
+            new WindowSizeStore(App.Paths.System),
+            new CameraSettingsStore(App.Paths.System));
         Vm.ThemeChanged += (_, theme) => App.MainWindow?.ApplyTheme(theme);
         InitializeComponent();
 
@@ -79,4 +80,8 @@ public sealed partial class SettingsPage : Page
     private void OnRestartClick(object sender, RoutedEventArgs e) => App.Restart();
 
     private void OnNoticesClick(object sender, RoutedEventArgs e) => Frame.Navigate(typeof(NoticesPage));
+
+    private void OnTermsClick(object sender, RoutedEventArgs e) => Frame.Navigate(
+        typeof(NoticesPage),
+        new TextDocument(Core.ViewModels.NoticesViewModel.TermsFile(AppContext.BaseDirectory, App.Language), "TermsTitle"));
 }

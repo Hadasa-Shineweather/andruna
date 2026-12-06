@@ -26,6 +26,7 @@
 //! over a pair of byte streams (the host's pipes to sysd).
 
 use std::io::{self, Read, Write};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -43,6 +44,8 @@ use andruna_compositor::drive::{Contact, Point, Space, Step};
 use andruna_compositor::geom::{Rect, Size};
 use andruna_compositor::input::{ImeEvent, InputEvent};
 use andruna_compositor::producer::Connection;
+use andruna_compositor::sys::gfx::Image;
+use andruna_compositor::sys::shm::Section;
 use andruna_ipc::window::{self as w, FromApp, ToApp};
 
 /// Who owns an app's task window (sysd's `window_owner` setting).
@@ -295,6 +298,12 @@ pub struct WindowHost {
     events: Option<std::thread::JoinHandle<()>>,
 }
 
+/// The main surface's id. sysd names it to the window service without
+/// asking the app (its `APP_MAIN_SURFACE`), and the guest's `AndrunaView`
+/// takes the surface of that id from the window channel; it is the first
+/// surface of the window's compositor.
+pub const MAIN_SURFACE: SurfaceId = SurfaceId(1);
+
 /// The main surface's rectangle: the app's bounds in the window.
 fn content_rect(l: &WindowLayout) -> Rect {
     let b = l.config.window.app_bounds;
@@ -326,6 +335,16 @@ impl WindowHost {
                 .layout(window)?
                 .ok_or_else(|| io::Error::other("the window has no layout"))?;
             let main = compositor.add_own_surface(window, 0, content_rect(&layout), false)?;
+            if main != MAIN_SURFACE {
+                return Err(io::Error::other(format!(
+                    "the main surface is {}, not the {} the window service names",
+                    main.0, MAIN_SURFACE.0
+                )));
+            }
+            // The app's WebViews are created as child windows of this
+            // window, never adopted (task T9): they are clipped by the
+            // surfaces above the main one all the same.
+            compositor.clip_child_windows(window)?;
             Ok((hwnd, connection, main))
         })();
         let (hwnd, connection, main) = match opened {
@@ -421,23 +440,26 @@ impl WindowHost {
                 return Ok(Some(FromApp::Idle { id, idle }));
             }
             ToApp::CaptureMinimized { id } => {
-                // The minimized picture comes with the driver's work
-                // (task T8); until then there is none.
-                return Ok(Some(FromApp::Captured { id, capture: None }));
+                // The compositor shows a minimized window's content for a
+                // moment in its cloaked capture host (ADR 0164).
+                let capture = match c.screenshot(w).and_then(|img| give_picture(&img)) {
+                    Ok(cap) => Some(cap),
+                    Err(e) => {
+                        eprintln!("andruna-app: no picture of the minimized window: {e}");
+                        None
+                    }
+                };
+                return Ok(Some(FromApp::Captured { id, capture }));
             }
             ToApp::Close => c.close(w)?,
             ToApp::ImeCommitted { id } => c.ime_committed(id)?,
-            // InputChannels created in the app process come with task T5;
-            // until then the app has none to give, and sysd keeps its own.
-            ToApp::InputChannel { id } => {
-                return Ok(Some(FromApp::InputChannel { id, handle: None }));
-            }
-            ToApp::ChildInput { id } => {
-                return Ok(Some(FromApp::ChildInput { id, channel: None }));
-            }
-            ToApp::BindChildInput { .. }
+            // The window's InputChannels, created here (task T5,
+            // `crate::window_input`).
+            ToApp::InputChannel { .. }
+            | ToApp::ChildInput { .. }
+            | ToApp::BindChildInput { .. }
             | ToApp::RemoveChildInput { .. }
-            | ToApp::UnplaceChildInput { .. } => {}
+            | ToApp::UnplaceChildInput { .. } => return self.apply_input(m),
         }
         Ok(None)
     }
@@ -452,6 +474,36 @@ impl Drop for WindowHost {
             let _ = t.join();
         }
     }
+}
+
+/// A picture for sysd: a new section of this process with the image's
+/// BGRA pixels, top row first, and its handle given up. sysd takes the
+/// handle with `DUPLICATE_CLOSE_SOURCE`, so this process keeps no copy
+/// (ADR 0172).
+pub fn give_picture(img: &Image) -> io::Result<w::Capture> {
+    let extent = 1..=w::MAX_EXTENT as u32;
+    if !extent.contains(&img.width) || !extent.contains(&img.height) {
+        return Err(io::Error::other(format!(
+            "a picture of {}x{} pixels",
+            img.width, img.height
+        )));
+    }
+    let len = img.width as usize * img.height as usize * 4;
+    if img.bgra.len() != len {
+        return Err(io::Error::other("the picture's pixels do not fit its size"));
+    }
+    let section = Section::create(len)?;
+    for (d, b) in section.bytes().iter().zip(&img.bgra) {
+        d.store(*b, Ordering::Relaxed);
+    }
+    // A second handle of the section, which nothing here owns; the view
+    // and the first handle go with `section`.
+    let value = section.handle().duplicate_into(None)?;
+    Ok(w::Capture {
+        section: value as u64,
+        width: img.width,
+        height: img.height,
+    })
 }
 
 /// What of a compositor event goes to sysd. `display` is the window's
@@ -540,13 +592,14 @@ fn forward(
 }
 
 /// Runs the window channel: waits for sysd's [`ToApp::Spec`], opens the
-/// window, hands the guest's end of its surface channel to `opened`, then
-/// applies sysd's messages and sends the window's reports until sysd
-/// closes the channel (the window closes with it).
+/// window, hands the guest's end of its surface channel and the window's
+/// handle (the parent of the app's WebViews) to `opened`, then applies
+/// sysd's messages and sends the window's reports until sysd closes the
+/// channel (the window closes with it).
 pub fn serve<R: Read, W: Write + Send + 'static>(
     mut from_sysd: R,
     to_sysd: W,
-    opened: impl FnOnce(Connection),
+    opened: impl FnOnce(Connection, isize),
 ) -> io::Result<()> {
     let spec = match w::recv_to_app(&mut from_sysd)? {
         Some(ToApp::Spec(s)) => s,
@@ -567,7 +620,7 @@ pub fn serve<R: Read, W: Write + Send + 'static>(
         }
     };
     let (host, connection) = WindowHost::open(&spec, send.clone())?;
-    opened(connection);
+    opened(connection, host.hwnd());
     while let Some(m) = w::recv_to_app(&mut from_sysd)? {
         match host.apply(m) {
             Ok(Some(reply)) => send(reply),
@@ -755,6 +808,80 @@ mod tests {
             ),
             Some(FromApp::ImeEvent(w::ImeEvent::FinishComposing))
         );
+    }
+
+    #[test]
+    fn a_picture_is_given_as_a_section_sysd_takes() {
+        use std::os::windows::io::AsHandle;
+        let img = Image {
+            width: 3,
+            height: 2,
+            bgra: (0..24).collect(),
+        };
+        let cap = give_picture(&img).unwrap();
+        assert_eq!((cap.width, cap.height), (3, 2));
+        // What sysd accepts from the app.
+        FromApp::Captured {
+            id: 1,
+            capture: Some(cap),
+        }
+        .validate()
+        .unwrap();
+        // sysd's side, taking it out of this process.
+        let me = andruna_sysd::documents::open_process_for_handles(std::process::id()).unwrap();
+        let back =
+            andruna_sysd::wm::app_drive::picture::take_picture(me.as_handle(), &cap).unwrap();
+        assert_eq!(back.bgra, img.bgra);
+        // Pictures that cannot be described are not given.
+        let empty = Image {
+            width: 0,
+            height: 0,
+            bgra: Vec::new(),
+        };
+        assert!(give_picture(&empty).is_err());
+        let short = Image {
+            width: 2,
+            height: 2,
+            bgra: vec![0; 4],
+        };
+        assert!(give_picture(&short).is_err());
+    }
+
+    /// The window's main surface reaches the guest's end of the window
+    /// channel under the id the window service names to the guest (sysd's
+    /// `APP_MAIN_SURFACE`), as `andruna_window_surface(1)` asks for it.
+    #[test]
+    fn the_main_surface_is_attached_as_the_surface_sysd_names() {
+        assert_eq!(MAIN_SURFACE, andruna_sysd::wm::broker::APP_MAIN_SURFACE);
+        let s = w::Spec {
+            starting_window: None,
+            icon: Vec::new(),
+            placement: None,
+            client_size: Some((400, 600)),
+            ..spec()
+        };
+        let (host, connection) = WindowHost::open(&s, |_: FromApp| {}).unwrap();
+        assert_eq!(host.main_surface(), MAIN_SURFACE);
+        let main = connection
+            .surface(MAIN_SURFACE.0, Duration::from_secs(10))
+            .expect("the compositor attached no surface 1");
+        assert_eq!(main.id(), MAIN_SURFACE.0);
+        assert!(main.is_open());
+        assert_eq!(main.z(), 0);
+        let (width, height) = main.size();
+        assert!(width > 1 && height > 1, "{width}x{height}");
+        // Closing the window detaches it.
+        host.apply(ToApp::Close).unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while main.is_open() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !main.is_open(),
+            "the closed window's surface stays attached"
+        );
+        drop(connection);
+        drop(host);
     }
 
     #[test]

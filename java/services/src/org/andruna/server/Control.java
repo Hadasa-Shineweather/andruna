@@ -342,6 +342,120 @@ public final class Control {
     }
 
     private final Map<Long, Launch> mLaunches = new HashMap<>();
+
+    /**
+     * The installer of record the user set (ADR 0174), and the curated
+     * list; set by the system server before the control reader starts.
+     */
+    private volatile InstallerSources mInstallerSources = new InstallerSources(null);
+    /** Package to the SHA-256 digests of its signing certificates (sysd's package-signers). */
+    private final Map<String, List<String>> mSigners = new HashMap<>();
+
+    void setInstallerSources(InstallerSources s) {
+        // The list may have come before the services were created.
+        s.copyListFrom(mInstallerSources);
+        mInstallerSources = s;
+    }
+
+    public InstallerSources installerSources() {
+        return mInstallerSources;
+    }
+
+    /** The signing certificate digests sysd gave for {@code packageName}, possibly empty. */
+    public synchronized List<String> signers(String packageName) {
+        List<String> s = mSigners.get(packageName);
+        return s != null ? s : java.util.Collections.emptyList();
+    }
+
+    /** Whether {@code packageName} is reported as installed from Google Play now. */
+    public boolean installedFromPlay(String packageName) {
+        return mInstallerSources.applies(packageName, signers(packageName));
+    }
+
+    /**
+     * The installer lines (ADR 0174):
+     * <pre>
+     * installer-list &lt;installer-allowlist.json in hex|-&gt;
+     * package-signers &lt;package&gt; &lt;sha256,...|-&gt;
+     * installer-source &lt;package&gt; on|off|default
+     * </pre>
+     * {@code installer-source} is answered with {@code installer-source
+     * <package> <on|off|default> <applied|not-applied>}: the user's choice
+     * and whether the app is reported as installed from Google Play now.
+     */
+    private boolean applyInstaller(String[] w) {
+        if (w[0].equals("installer-list")) {
+            if (w.length != 2) {
+                return false;
+            }
+            if (w[1].equals("-")) {
+                return true;
+            }
+            String json;
+            try {
+                if (w[1].length() % 2 != 0) {
+                    return false;
+                }
+                byte[] b = new byte[w[1].length() / 2];
+                for (int i = 0; i < b.length; i++) {
+                    b[i] = (byte) Integer.parseInt(w[1].substring(2 * i, 2 * i + 2), 16);
+                }
+                json = new String(b, StandardCharsets.UTF_8);
+            } catch (NumberFormatException e) {
+                return false;
+            }
+            int n = InstallerAllowlist.parse(json, mInstallerSources);
+            Slog.i(TAG, "installer list: " + n + " entries");
+            return n >= 0;
+        }
+        if (w[0].equals("package-signers")) {
+            if (w.length != 3 || !InstallerSources.validPackage(w[1])) {
+                return false;
+            }
+            List<String> digests = new ArrayList<>();
+            if (!w[2].equals("-")) {
+                for (String d : w[2].split(",")) {
+                    String ok = InstallerSources.digest(d);
+                    if (ok == null) {
+                        return false;
+                    }
+                    digests.add(ok);
+                }
+            }
+            synchronized (this) {
+                mSigners.put(w[1], digests);
+            }
+            return true;
+        }
+        if (w.length != 3 || !InstallerSources.validPackage(w[1])) {
+            return false;
+        }
+        int choice;
+        switch (w[2]) {
+            case "on": choice = InstallerSources.ON; break;
+            case "off": choice = InstallerSources.OFF; break;
+            case "default": choice = InstallerSources.FOLLOW_LIST; break;
+            default: return false;
+        }
+        try {
+            mInstallerSources.set(w[1], choice);
+        } catch (java.io.IOException e) {
+            // Holds until the system server ends.
+            Slog.w(TAG, "cannot keep the installer source of " + w[1], e);
+        }
+        reply("installer-source " + w[1] + " " + w[2] + " "
+                + (installedFromPlay(w[1]) ? "applied" : "not-applied"));
+        return true;
+    }
+
+    /** Forgets the installer choice and signers of an uninstalled package. */
+    Map<String, Integer> forgetInstaller(String packageName) {
+        boolean had = mInstallerSources.forgetPackage(packageName);
+        synchronized (this) {
+            mSigners.remove(packageName);
+        }
+        return java.util.Map.of("installer-source", had ? 1 : 0);
+    }
     private final Map<String, Pkg> mPackages = new HashMap<>();
     private BluetoothSpec mBluetooth;
     private List<String> mFeatures = new ArrayList<>();
@@ -391,6 +505,10 @@ public final class Control {
     /** Applies one control line; false for a line it does not accept. */
     public boolean apply(String line) {
         String[] w = line.trim().split(" ");
+        if (w.length > 0 && (w[0].equals("installer-list") || w[0].equals("package-signers")
+                || w[0].equals("installer-source"))) {
+            return applyInstaller(w);
+        }
         // Listeners run outside the lock (they call into the app).
         if (w.length > 0 && w[0].equals("task-display")) {
             DisplaySpec d;

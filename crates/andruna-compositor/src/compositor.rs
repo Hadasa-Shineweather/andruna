@@ -296,6 +296,8 @@ enum Cmd {
     SetAppProcess(WindowId, usize),
     SetTitle(WindowId, String),
     LocationUsed(WindowId, LocationUse),
+    /// The window's app makes its child windows itself (ADR 0172).
+    ClipChildWindows(WindowId),
     /// Input straight into the window's input path (ADR 0164).
     Drive(WindowId, Step, Sender<io::Result<()>>),
     /// Whether the window's input is all handled (`None`: no window).
@@ -596,6 +598,14 @@ impl Compositor {
         self.send(Cmd::LocationUsed(w, u))
     }
 
+    /// The window's app creates child windows (its WebViews, ADR 0116) in
+    /// the window itself, without asking to adopt them (the app's own task
+    /// window, ADR 0172): the app gets the occluder rectangles from now
+    /// on, as after an adoption.
+    pub fn clip_child_windows(&self, w: WindowId) -> io::Result<()> {
+        self.send(Cmd::ClipChildWindows(w))
+    }
+
     pub fn set_title(&self, w: WindowId, title: &str) -> io::Result<()> {
         self.send(Cmd::SetTitle(w, title.to_owned()))
     }
@@ -845,7 +855,12 @@ struct State {
     gfx: Gfx,
     wins: HashMap<isize, Win>,
     ids: HashMap<WindowId, isize>,
+    /// The next window id.
     next_id: u64,
+    /// The next surface id: its own count, so the first surface of a
+    /// compositor is 1 whatever windows it opened before (an app's own
+    /// window names its main surface 1 to the window service, ADR 0172).
+    next_surface: u64,
     events: Sender<Event>,
     traits: DeviceTraits,
     layout_kcm: Option<isize>,
@@ -946,6 +961,7 @@ fn run(rx: Receiver<Cmd>, events: Sender<Event>, ready: Sender<io::Result<(u32, 
             wins: HashMap::new(),
             ids: HashMap::new(),
             next_id: 1,
+            next_surface: 1,
             events,
             traits: device_traits(),
             layout_kcm: None,
@@ -1181,6 +1197,15 @@ fn command(c: Cmd) {
             if let Some(h) = h {
                 relayout(h);
             }
+        }
+        Cmd::ClipChildWindows(w) => {
+            with_window(w, |_, win| {
+                if !win.adopted {
+                    win.adopted = true;
+                    win.occluders_sent.clear();
+                    send_occluders(win, true);
+                }
+            });
         }
         Cmd::SetTitle(w, t) => {
             if let Some(h) = with_window(w, |_, win| {
@@ -1447,8 +1472,8 @@ fn new_surface(
 ) -> io::Result<SurfaceId> {
     let v = s.gfx.create_surface(opaque)?;
     v.set_position(rect.left, rect.top)?;
-    let id = SurfaceId(s.next_id);
-    s.next_id += 1;
+    let id = SurfaceId(s.next_surface);
+    s.next_surface += 1;
     let size = (rect.width().max(1) as u32, rect.height().max(1) as u32);
     v.set_size(size)?;
     w.surfaces.push(Surf {
@@ -1692,26 +1717,7 @@ fn caption_foreground(traits: &DeviceTraits, caption: Option<u32>) -> Rgb {
 }
 
 fn screenshot(h: Hwnd) -> io::Result<Image> {
-    let outer = win::window_rect(h);
-    let full = capture::window(h, outer.width(), outer.height())?;
-    let (ox, oy) = win::client_origin(h);
-    let size = win::client_size(h);
-    let (dx, dy) = (
-        (ox - outer.left).max(0) as u32,
-        (oy - outer.top).max(0) as u32,
-    );
-    let w = (size.width as u32).min(full.width.saturating_sub(dx));
-    let ht = (size.height as u32).min(full.height.saturating_sub(dy));
-    let mut bgra = Vec::with_capacity((w * ht * 4) as usize);
-    for y in 0..ht {
-        let start = (((y + dy) * full.width + dx) * 4) as usize;
-        bgra.extend_from_slice(&full.bgra[start..start + (w * 4) as usize]);
-    }
-    Ok(Image {
-        width: w,
-        height: ht,
-        bgra,
-    })
+    capture::client(h)
 }
 
 /// A minimized window's client area: its content tree is shown for a
@@ -2531,7 +2537,10 @@ fn drain_channel(s: &mut State, w: &mut Win) {
                 }
             }
             SurfaceMessage::OpenDisplayEvents { request } => {
-                let handle = open_display_events(s, w).unwrap_or(0);
+                let handle = open_display_events(s, w).unwrap_or_else(|e| {
+                    eprintln!("andruna-compositor: no display event connection: {e}");
+                    0
+                });
                 if let Some(p) = w.publisher.as_ref()
                     && p.send_surface(SurfaceMessage::DisplayEvents { request, handle })
                         .is_err()

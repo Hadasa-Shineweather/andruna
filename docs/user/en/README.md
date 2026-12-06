@@ -28,7 +28,8 @@ docs/plan/phase3/app-sweep.md "Wide sweep: 49 apps". -->
 | [Permissions and isolation](permissions-and-isolation.md) | What an app can and cannot reach on your PC |
 | [Where your data lives](data.md) | The folders Andruna uses |
 | [Reporting a problem](reporting-problems.md) | The problem report file and what happens with it |
-| [Privacy](privacy.md) | What Andruna collects (nothing) and what it sends (nothing) |
+| [Privacy](privacy.md) | What Andruna collects (nothing) and the one report it sends automatically |
+| [Terms](terms.md) | The automatic reports about the "installed from Google Play" setting |
 
 Andruna is free software under the GNU Affero General Public License,
 version 3. Android is a trademark of Google LLC. Andruna is not affiliated

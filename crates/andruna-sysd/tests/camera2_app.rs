@@ -56,7 +56,9 @@ fn events(log: &str) -> Vec<String> {
 
 /// Starts the app, answers its permission dialog with `answer` as the
 /// manager would, waits for "done" and stops it; returns the run's events.
-fn run(sup: &Arc<Supervisor>, log_file: &Path, answer: u16) -> Vec<String> {
+/// With `image`, the user allows an image in place of a camera (ADR 0175)
+/// and chooses that file whenever asked.
+fn run(sup: &Arc<Supervisor>, log_file: &Path, answer: u16, image: Option<&Path>) -> Vec<String> {
     let before = events(&std::fs::read_to_string(log_file).unwrap_or_default()).len();
     let (pid, _) = sup.start(PACKAGE).expect("start");
     let me = std::process::id();
@@ -64,10 +66,16 @@ fn run(sup: &Arc<Supervisor>, log_file: &Path, answer: u16) -> Vec<String> {
     let mut answered = false;
     let mut seen = Vec::new();
     while t.elapsed() < Duration::from_secs(600) {
-        if !answered {
+        if !answered || image.is_some() {
             let (_, claimed) = sup.dialogs().wait(me, Duration::from_millis(200));
             if let Some(c) = claimed {
                 assert_eq!(c.package, PACKAGE);
+                if let Some(img) = image
+                    && common::camera_image::answer(sup, me, &c, img)
+                {
+                    assert!(answered, "asked for the source before the permission");
+                    continue;
+                }
                 let DialogBody::Permission(p) = &c.body else {
                     panic!("not a permission dialog: {:?}", c.body);
                 };
@@ -196,12 +204,13 @@ fn camera2_lists_previews_and_captures_through_sysd() {
     let log_file = root.join("sysd.log");
 
     println!("run (Only this time):");
-    let seen = run(&sup, &log_file, choice::ALLOW_ONCE);
+    let seen = run(&sup, &log_file, choice::ALLOW_ONCE, None);
     assert_eq!(find(&seen, "result "), format!("result 9 {CAMERA}=granted"));
     if !has_camera {
         eprintln!("no camera on this machine: the capture is not tested");
         assert_eq!(find(&seen, "ids="), "ids=;");
         find(&seen, "no camera");
+        image_run(&sup, &log_file, &layout, &root, has_camera);
         return;
     }
     // A PC camera is offered as a back and a front camera, as the legacy
@@ -279,4 +288,50 @@ fn camera2_lists_previews_and_captures_through_sysd() {
     // The process ended: so did "only this time".
     let rec = store.get(PACKAGE).unwrap();
     assert!(!rec.runtime.is_granted(CAMERA), "{:?}", rec.runtime);
+    image_run(&sup, &log_file, &layout, &root, has_camera);
+}
+
+/// The user allows an image in place of a camera (ADR 0175) and chooses a
+/// test image: the camera "Andruna image" is listed after the PC's cameras
+/// as a back camera, and the app's preview and still capture show the
+/// image.
+fn image_run(sup: &Arc<Supervisor>, log_file: &Path, layout: &Layout, root: &Path, pc: bool) {
+    println!("run with an image in place of the camera:");
+    std::fs::create_dir_all(root.join("system")).unwrap();
+    let settings = root.join("system").join("camera-settings.txt");
+    std::fs::write(&settings, "image_in_place=yes\n").unwrap();
+    let outside = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("andruna-camera2-image-{}", std::process::id()));
+    let (image_file, image) = common::camera_image::test_image(&outside);
+    let seen = run(sup, log_file, choice::ALLOW_ONCE, Some(&image_file));
+    assert_eq!(find(&seen, "result "), format!("result 9 {CAMERA}=granted"));
+    let (ids, id) = if pc {
+        ("ids=0,1,2;", "2")
+    } else {
+        ("ids=0;", "0")
+    };
+    assert_eq!(find(&seen, "ids="), ids);
+    let c = find(&seen, &format!("camera id={id} "));
+    for want in ["facing=1 ", "af=[0] ", "flash=false "] {
+        assert!(
+            c.contains(want),
+            "the image camera, back-facing: {want}: {c}"
+        );
+    }
+    assert_eq!(find(&seen, "capture open "), "capture open opened");
+    let yuv = find(&seen, "preview yuv=");
+    assert!(num(yuv, "yuv") >= 2, "frames arrive: {yuv}");
+    assert!(yuv.contains("increasing=true"), "{yuv}");
+    let still = find(&seen, "still ");
+    assert!(still.contains("soi=true"), "a JPEG picture: {still}");
+    let dir = andruna_sysd::appcontainer::data_dir(layout, PACKAGE).join("sdcard/DCIM/Camera");
+    let picture = common::camera_image::newest_file_of_size(&dir, num(still, "jpeg") as u64)
+        .expect("the picture is in the app's shared storage");
+    common::camera_image::assert_picture_shows(&std::fs::read(&picture).unwrap(), &image);
+    let log = std::fs::read_to_string(log_file).unwrap();
+    assert!(
+        log.contains("event=camera_image_chosen package=org.andruna.camera2 width=800 height=600"),
+        "sysd read the chosen image"
+    );
+    let _ = std::fs::remove_dir_all(&outside);
 }

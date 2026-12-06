@@ -95,15 +95,47 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
 
     /**
      * No installer: packages are installed by Andruna from a file the user
-     * chose, as Android answers for a package installed by adb (null). An
-     * unknown package throws, as on Android.
+     * chose, as Android answers for a package installed by adb (null),
+     * unless the user set the app as installed from Google Play, or
+     * Andruna's list names it with its signing certificate (ADR 0174):
+     * then {@code com.android.vending}. An unknown package throws, as on
+     * Android.
      */
     @Override
     public String getInstallerPackageName(String packageName) {
         if (packageName == null || mPackages.get(packageName) == null) {
             throw new IllegalArgumentException("Unknown package: " + packageName);
         }
-        return null;
+        return mControl.installedFromPlay(packageName) ? InstallerSources.PLAY_STORE : null;
+    }
+
+    /**
+     * The install source (ADR 0174). Set as installed from Google Play:
+     * installing and initiating package {@code com.android.vending}, no
+     * initiating signing info, originating package unchanged (none), no
+     * update owner, {@code PACKAGE_SOURCE_STORE}. Otherwise no installer
+     * and {@code PACKAGE_SOURCE_UNSPECIFIED}, as for a package installed
+     * from a file. An unknown package throws, as on Android.
+     */
+    @Override
+    public android.content.pm.InstallSourceInfo getInstallSourceInfo(String packageName,
+            int userId) {
+        if (packageName == null || mPackages.get(packageName) == null) {
+            throw new IllegalArgumentException("Unknown package: " + packageName);
+        }
+        return installSourceInfo(mControl.installedFromPlay(packageName));
+    }
+
+    /** The answer of {@link #getInstallSourceInfo} for either state of the setting. */
+    static android.content.pm.InstallSourceInfo installSourceInfo(boolean fromPlay) {
+        if (fromPlay) {
+            return new android.content.pm.InstallSourceInfo(InstallerSources.PLAY_STORE,
+                    null /* initiatingPackageSigningInfo */, null /* originatingPackageName */,
+                    InstallerSources.PLAY_STORE, null /* updateOwnerPackageName */,
+                    android.content.pm.PackageInstaller.PACKAGE_SOURCE_STORE);
+        }
+        return new android.content.pm.InstallSourceInfo(null, null, null, null, null,
+                android.content.pm.PackageInstaller.PACKAGE_SOURCE_UNSPECIFIED);
     }
 
     @Override

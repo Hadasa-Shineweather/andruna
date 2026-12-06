@@ -181,6 +181,23 @@ pub fn current_layout() -> isize {
     unsafe { GetKeyboardLayout(0) }.0 as isize
 }
 
+/// The keyboard layouts loaded for the user (Windows' current set of
+/// input locales), as layout handle values. A layout an app-owned window
+/// reports is accepted only when it is one of these (ADR 0172).
+pub fn loaded_layouts() -> Vec<isize> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayoutList;
+    // SAFETY: without a buffer the call only returns the count.
+    let n = unsafe { GetKeyboardLayoutList(None) };
+    if n <= 0 {
+        return Vec::new();
+    }
+    let mut list = vec![HKL::default(); n as usize];
+    // SAFETY: the slice says how many entries the buffer holds.
+    let n = unsafe { GetKeyboardLayoutList(Some(&mut list)) };
+    list.truncate(n.max(0) as usize);
+    list.into_iter().map(|h| h.0 as isize).collect()
+}
+
 /// The first UTF-16 unit of the character a key types now (with the
 /// current keyboard state), without changing the keyboard state; this is
 /// the `WM_CHAR` the key's translation will produce. The bool is true for

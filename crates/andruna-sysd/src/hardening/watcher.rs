@@ -16,7 +16,9 @@
 //! the app's task window and the kinds of window in [`ALLOWED_CLASSES`]
 //! are left alone; any other window is logged once and loses
 //! `WS_EX_TOPMOST`; a topmost window that covers a monitor is closed and
-//! hidden, whatever its class.
+//! hidden, whatever its class. The app shows its task window before its
+//! report of it reaches sysd; until then a task window's class is
+//! [`awaited`], not logged (for [`REPORT_GRACE`] at most).
 //!
 //! The class of a window is the app's word (it can register a class of
 //! any name), so the allow list only saves small windows from the log and
@@ -65,6 +67,23 @@ pub const ALLOWED_CLASSES: &[&str] = &[
     "tooltips_class32",
     "ComboLBox",
 ];
+
+/// The window class of a task window (andruna-compositor's).
+pub const TASK_WINDOW_CLASS: &str = "Andruna.Window";
+
+/// How long after the watch starts a window of [`TASK_WINDOW_CLASS`] is
+/// taken for the task window the app has not reported yet: the app shows
+/// its window before its report reaches sysd.
+pub const REPORT_GRACE: Duration = Duration::from_secs(30);
+
+/// Whether a window is the app's task window before the app reported it
+/// (`reported`: the app has reported one): of [`TASK_WINDOW_CLASS`],
+/// within [`REPORT_GRACE`] of the watch's start. Such a window is not
+/// logged and keeps topmost; one that covers a monitor while topmost is
+/// still closed ([`decide`]).
+pub fn awaited(f: &WindowFacts, reported: bool, watched_for: Duration) -> bool {
+    !reported && watched_for < REPORT_GRACE && f.class == TASK_WINDOW_CLASS
+}
 
 /// What the watcher knows about a window.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +165,18 @@ struct Watched {
     /// The process and those in its job, as of the last refresh.
     pids: Vec<u32>,
     task_window: Option<isize>,
+    /// When the watch started ([`awaited`]).
+    since: Instant,
+}
+
+/// What the watcher knows of the app a window belongs to.
+struct Owner {
+    package: String,
+    /// The window is the app's reported task window.
+    task_window: bool,
+    /// The app has reported a task window.
+    reported: bool,
+    watched_for: Duration,
 }
 
 #[derive(Default)]
@@ -184,13 +215,18 @@ impl Shared {
         }
     }
 
-    /// The package of a watched process, and whether `hwnd` is its task
+    /// The app of a watched process, and whether `hwnd` is its task
     /// window.
-    fn owner(&self, pid: u32, hwnd: isize) -> Option<(String, bool)> {
+    fn owner(&self, pid: u32, hwnd: isize) -> Option<Owner> {
         self.apps()
             .iter()
             .find(|(_, w)| w.pids.contains(&pid))
-            .map(|(name, w)| (name.clone(), w.task_window == Some(hwnd)))
+            .map(|(name, w)| Owner {
+                package: name.clone(),
+                task_window: w.task_window == Some(hwnd),
+                reported: w.task_window.is_some(),
+                watched_for: w.since.elapsed(),
+            })
     }
 
     /// Looks at one window and acts on it.
@@ -206,16 +242,20 @@ impl Shared {
             *last_refresh = Instant::now();
             owner = self.owner(pid, hwnd);
         }
-        let Some((package, task_window)) = owner else {
+        let Some(o) = owner else {
             return;
         };
         let Some(facts) = win::window_facts(hwnd) else {
             return;
         };
-        let action = decide(&facts, task_window);
-        if action == Action::NONE {
+        let action = decide(&facts, o.task_window);
+        // The task window before the app's report: looked at again by the
+        // next sweep, once the report is in or the grace is over.
+        let early = awaited(&facts, o.reported, o.watched_for);
+        if action == Action::NONE || (early && !action.close) {
             return;
         }
+        let package = o.package;
         let first = self
             .logged
             .lock()
@@ -319,6 +359,7 @@ impl Watcher {
                 job,
                 pids: vec![pid],
                 task_window: None,
+                since: Instant::now(),
             },
         );
         self.shared.refresh();
@@ -418,6 +459,25 @@ mod tests {
             let f = window("Andruna.Window", topmost, rect);
             assert_eq!(decide(&f, true), Action::NONE);
         }
+    }
+
+    #[test]
+    fn the_task_window_is_awaited_until_the_app_reports_it() {
+        let f = window(TASK_WINDOW_CLASS, false, SMALL);
+        let soon = Duration::from_millis(200);
+        // Shown before the app's report reached sysd: not an extra window.
+        assert!(awaited(&f, false, soon));
+        // Once the app reported its task window, another one is.
+        assert!(!awaited(&f, true, soon));
+        // An app that never reports one does not keep the grace.
+        assert!(!awaited(&f, false, REPORT_GRACE));
+        // Only the task window's class is awaited.
+        assert!(!awaited(&window("Fake.SignIn", false, SMALL), false, soon));
+        // A topmost one over the monitor is still closed: the watcher
+        // skips an awaited window only when `decide` does not close it.
+        let cover = window(TASK_WINDOW_CLASS, true, MONITOR);
+        assert!(awaited(&cover, false, soon));
+        assert!(decide(&cover, false).close);
     }
 
     #[test]
