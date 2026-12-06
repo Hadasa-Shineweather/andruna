@@ -1703,6 +1703,16 @@ impl SizedSource for crate::guestfs::GuestFile {
 
 fn open_file(path: &str, host: bool) -> Result<Box<dyn SizedSource>> {
     if host {
+        // Through lx where a mount holds the file: its segments are then
+        // file mappings, shared between processes (crate::image).
+        if let Some(g) = crate::guestfs::guest_path_of(Path::new(path))
+            && let Ok(f) = crate::guestfs::GuestFile::open(&g)
+        {
+            return Ok(Box::new(f));
+        }
+        if let Ok(f) = crate::guestfs::GuestFile::from_host(Path::new(path)) {
+            return Ok(Box::new(f));
+        }
         let f = std::fs::File::open(path)
             .map_err(|e| Error::new(format!("cannot open \"{path}\": {e}")))?;
         Ok(Box::new(HostFile { file: f }))

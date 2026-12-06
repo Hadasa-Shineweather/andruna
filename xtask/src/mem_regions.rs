@@ -307,7 +307,11 @@ impl Row {
     pub fn backing(&self) -> &'static str {
         match &self.guest {
             None => "host",
-            Some(g) if g.name.starts_with("[elf]") => "elf-copy",
+            // An object the linker named: copied, or a view of its file.
+            Some(g) if g.name.starts_with("[elf]") => match self.win {
+                WinType::Private => "elf-copy",
+                _ => "view",
+            },
             Some(g) if g.name.starts_with('/') => match self.win {
                 WinType::Private => "copy",
                 _ => "view",
