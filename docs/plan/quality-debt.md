@@ -39,6 +39,20 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   crates/andruna-compositor/src/sys/input_guard.rs, aow/t10-hardening,
   ADR 0172)
 
+- **App-owned main surface and task window by convention** - sysd names
+  an app-owned window's main surface 1 to the window service without
+  asking the app (`APP_MAIN_SURFACE`); the app's compositor gives its
+  first surface id 1 (surface ids now have their own count) and
+  `WindowHost::open` fails when it does not. Until the app reports its
+  task window, the window watcher takes a window of the class
+  `Andruna.Window` (the app's word) for it, for up to 30 seconds, and
+  does not log it. Proper: the app reports its main surface id with
+  `FromApp::Created` (a window protocol change), and the watcher learns
+  the task window's handle before the window is shown (the app reports
+  it before `ShowWindow`). (crates/andruna-app/src/window_host.rs,
+  crates/andruna-sysd/src/hardening/watcher.rs, aow/main-surface,
+  andruna-queue#14, ADR 0172)
+
 - **App-owned windows: InputChannels** - with `window_owner=app` the app
   creates the main and child InputChannels in its own compositor
   (`andruna_app::window_input`), and sysd asks for them on the window
