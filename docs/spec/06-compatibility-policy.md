@@ -79,6 +79,33 @@ as an ADR and listed here.
 | The user may choose an image file in place of a camera, when they turn this on | Decided by the maintainer, 2026-12-06 ([ADR 0175](../decisions/0175-an-image-chosen-in-place-of-a-camera.md)) |
 | An app's process state (`getMyMemoryState`) is ranked from its activities and services as Android ranks them; exit reasons are the exits the system server saw since it started, `REASON_CRASH` after a reported crash, else `REASON_UNKNOWN` | Proposed ([ADR 0142](../decisions/0142-process-state-and-exit-reasons.md)) |
 | The primary shared storage volume is mounted at `/sdcard` with Android's standard directories, in each app's own data (not shared with other apps or Windows until D-19); all files access is Android's: `MANAGE_EXTERNAL_STORAGE` is not granted at install, and the app op is `MODE_ALLOWED` only after the user allows it in sysd's dialog, opened by the app's settings intent and kept per package | Proposed ([ADR 0146](../decisions/0146-shared-storage-in-the-app-data.md)) |
+| The user may set any app as installed from Google Play; a curated list sets some apps for every user; changes are reported automatically as disclosed in the terms | Decided by the maintainer, 2026-12-05 ([ADR 0174](../decisions/0174-installer-of-record-set-by-the-user.md)) |
+
+### Installer of record set by the user
+
+Rule 2 has one decided exception. The user may set any app as installed
+from Google Play in the app's settings in the management app; Andruna
+then reports `com.android.vending` as the app's installing and initiating
+package, with no initiating signing info and `PACKAGE_SOURCE_STORE`.
+Andruna also ships a curated global list of apps set this way for every
+user; the maintainer adds each entry by hand from the reports, and an
+entry applies only to the signing certificate it names. The user can
+turn the setting off for any app, including one on the list.
+
+- The setting is offered for every app. Andruna does not exclude any
+  category; the user decides and bears the outcome.
+- The value stays on the PC. Andruna never sends it to Google and never
+  presents it as a Play licence, a Play Integrity verdict or a purchase.
+  Licence checks and Play Integrity keep their honest results, and the
+  setting's text says so.
+- Turning the setting on or off sends an automatic report, as disclosed
+  in Andruna's terms: the package name, version code, signing certificate
+  digest, Andruna version, how the setting was changed, the signals
+  Andruna saw and whether the app got past its check. Reports carry no
+  user or device identifier and are published, grouped per app and
+  version, as public issues.
+
+See [ADR 0174](../decisions/0174-installer-of-record-set-by-the-user.md).
 
 ## Review
 

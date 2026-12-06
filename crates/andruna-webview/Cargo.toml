@@ -27,6 +27,9 @@ features = [
     "Win32_System_Threading",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
+    # The probe's own window (src/bin): mouse input as pointer messages,
+    # as andruna-compositor sets up its windows' thread.
+    "Win32_UI_Input_Pointer",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ]

@@ -30,7 +30,8 @@ docs/plan/phase3/app-sweep.md "Wide sweep: 49 apps". -->
 | [הרשאות ובידוד](permissions-and-isolation.md) | למה אפליקציה יכולה להגיע במחשב, ולמה לא |
 | [איפה הנתונים נשמרים](data.md) | התיקיות ש-Andruna משתמשת בהן |
 | [דיווח על בעיה](reporting-problems.md) | קובץ דוח הבעיה ומה קורה איתו |
-| [פרטיות](privacy.md) | מה Andruna אוספת (כלום) ומה היא שולחת (כלום) |
+| [פרטיות](privacy.md) | מה Andruna אוספת (כלום) והדיווח האחד שהיא שולחת אוטומטית |
+| [תנאים](terms.md) | הדיווחים האוטומטיים על ההגדרה "הגדר כמותקן מ-Google Play" |
 
 Andruna היא תוכנה חופשית ברישיון GNU Affero General Public License, גרסה 3.
 Android הוא סימן מסחרי של Google LLC. ל-Andruna אין קשר ל-Google או

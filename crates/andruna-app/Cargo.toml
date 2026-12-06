@@ -23,6 +23,9 @@ andruna-linker = { path = "../andruna-linker" }
 # Audio output and input for the guest (ADR 0114).
 andruna-media = { path = "../andruna-media" }
 andruna-lx = { path = "../andruna-lx" }
+# The window host's display event check (`--window-host
+# --check-display-events`) reads its connection directly.
+andruna-seqpacket = { path = "../andruna-seqpacket" }
 andruna-webview = { path = "../andruna-webview" }
 # The measurement aids of docs/plan/memory-baseline.md: heap walks and
 # allocation sites.
@@ -37,18 +40,17 @@ windows = { version = "0.62", features = [
 [dev-dependencies]
 # A Binder broker for the framework tests (sysd runs it in production).
 andruna-binder = { path = "../andruna-binder" }
-# The app's end of an InputChannel pipe (the framework input test).
-andruna-seqpacket = { path = "../andruna-seqpacket" }
 # Whether arm64 translation is in the build (tests/xlate_art.rs).
 andruna-xlate = { path = "../andruna-xlate" }
 # tests/window_owner.rs: a package's AppContainer, started as sysd does.
 andruna-sysd = { path = "../andruna-sysd" }
 # tests/window_owner.rs: the app process's integrity level, and messages
-# to its window.
+# to its window. tests/input_latency.rs: the mouse wheel through SendInput.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

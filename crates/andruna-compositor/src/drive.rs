@@ -201,16 +201,20 @@ const MOVE_INTERVAL: Duration = Duration::from_millis(8);
 
 /// Runs a gesture on a window, sleeping between its steps.
 pub fn perform(c: &Compositor, w: WindowId, g: &Gesture) -> io::Result<()> {
+    perform_with(g, |s| c.drive(w, s))
+}
+
+/// Runs a gesture through `apply`, which applies one step at once (the
+/// compositor of this process, or the window channel to the process that
+/// owns the window, ADR 0172), sleeping between the steps.
+pub fn perform_with(g: &Gesture, apply: impl Fn(Step) -> io::Result<()>) -> io::Result<()> {
     let touch = |contacts: &[(u32, Point, bool)]| {
-        c.drive(
-            w,
-            Step::Touch(
-                contacts
-                    .iter()
-                    .map(|&(id, at, down)| Contact { id, at, down })
-                    .collect(),
-            ),
-        )
+        apply(Step::Touch(
+            contacts
+                .iter()
+                .map(|&(id, at, down)| Contact { id, at, down })
+                .collect(),
+        ))
     };
     match g {
         Gesture::Tap { at, hold } => {
@@ -259,14 +263,11 @@ pub fn perform(c: &Compositor, w: WindowId, g: &Gesture) -> io::Result<()> {
                 crate::android::motion::BUTTON_PRIMARY
             };
             let mouse = |buttons, in_range| {
-                c.drive(
-                    w,
-                    Step::Mouse {
-                        at: *at,
-                        buttons,
-                        in_range,
-                    },
-                )
+                apply(Step::Mouse {
+                    at: *at,
+                    buttons,
+                    in_range,
+                })
             };
             mouse(0, true)?;
             std::thread::sleep(MOVE_INTERVAL);
@@ -280,52 +281,37 @@ pub fn perform(c: &Compositor, w: WindowId, g: &Gesture) -> io::Result<()> {
             at,
             vertical,
             horizontal,
-        } => c.drive(
-            w,
-            Step::Scroll {
-                at: *at,
-                vertical: *vertical,
-                horizontal: *horizontal,
-            },
-        ),
+        } => apply(Step::Scroll {
+            at: *at,
+            vertical: *vertical,
+            horizontal: *horizontal,
+        }),
         Gesture::Key { code, modifiers } => {
             for m in modifiers {
-                c.drive(
-                    w,
-                    Step::Key {
-                        code: *m,
-                        down: true,
-                    },
-                )?;
-            }
-            c.drive(
-                w,
-                Step::Key {
-                    code: *code,
+                apply(Step::Key {
+                    code: *m,
                     down: true,
-                },
-            )?;
+                })?;
+            }
+            apply(Step::Key {
+                code: *code,
+                down: true,
+            })?;
             std::thread::sleep(Duration::from_millis(30));
-            c.drive(
-                w,
-                Step::Key {
-                    code: *code,
-                    down: false,
-                },
-            )?;
+            apply(Step::Key {
+                code: *code,
+                down: false,
+            })?;
             for m in modifiers.iter().rev() {
-                c.drive(
-                    w,
-                    Step::Key {
-                        code: *m,
-                        down: false,
-                    },
-                )?;
+                apply(Step::Key {
+                    code: *m,
+                    down: false,
+                })?;
             }
             Ok(())
         }
-        Gesture::Text(t) => c.drive(w, Step::Text(t.clone())),
-        Gesture::Focus(f) => c.drive(w, Step::Focus(*f)),
+        Gesture::Text(t) => apply(Step::Text(t.clone())),
+        Gesture::Focus(f) => apply(Step::Focus(*f)),
     }
 }
 
@@ -461,5 +447,56 @@ mod tests {
         // dp at 2x density.
         assert_eq!(Point::dp(10.0, 5.0).to_app(100, 40, 2.0, 320), (20.0, 10.0));
         assert_eq!(Point::app(3.0, 4.0).to_app(100, 40, 2.0, 320), (3.0, 4.0));
+    }
+
+    #[test]
+    fn gestures_become_steps_in_order() {
+        let steps = std::cell::RefCell::new(Vec::new());
+        let record = |s: Step| {
+            steps.borrow_mut().push(s);
+            Ok(())
+        };
+        let at = Point::dp(5.0, 6.0);
+        perform_with(
+            &Gesture::Tap {
+                at,
+                hold: Duration::from_millis(1),
+            },
+            record,
+        )
+        .unwrap();
+        perform_with(
+            &Gesture::Key {
+                code: kc::A,
+                modifiers: vec![kc::CTRL_LEFT],
+            },
+            record,
+        )
+        .unwrap();
+        let touch = |down| Step::Touch(vec![Contact { id: 0, at, down }]);
+        let key = |code, down| Step::Key { code, down };
+        assert_eq!(
+            steps.into_inner(),
+            vec![
+                touch(true),
+                touch(false),
+                key(kc::CTRL_LEFT, true),
+                key(kc::A, true),
+                key(kc::A, false),
+                key(kc::CTRL_LEFT, false),
+            ]
+        );
+        // The first error ends the gesture.
+        let tried = std::cell::Cell::new(0);
+        let failing = |_: Step| {
+            tried.set(tried.get() + 1);
+            Err(io::Error::other("the window is gone"))
+        };
+        let tap = Gesture::Tap {
+            at,
+            hold: Duration::from_millis(1),
+        };
+        assert!(perform_with(&tap, failing).is_err());
+        assert_eq!(tried.get(), 1);
     }
 }
