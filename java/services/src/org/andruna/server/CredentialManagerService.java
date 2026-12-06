@@ -54,7 +54,6 @@ public final class CredentialManagerService extends UnsupportedICredentialManage
     private final AtomicLong mNextRequest = new AtomicLong(1);
 
     public CredentialManagerService(Control control) {
-        super(Permissions.Enforcer.INSTANCE);
         mControl = control;
         mCoverage = new Coverage(NAME, getClass(), ICredentialManager.Stub.class);
     }

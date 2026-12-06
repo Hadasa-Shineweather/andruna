@@ -212,7 +212,7 @@ pub fn b64url_decode(s: &str) -> Option<Vec<u8>> {
 }
 
 fn hex_decode(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     (0..s.len())
@@ -289,7 +289,7 @@ pub fn links_allow(json: &str, package: &str, signers: &[String]) -> bool {
             && t["sha256_cert_fingerprints"].as_array().is_some_and(|fps| {
                 fps.iter().filter_map(Value::as_str).any(|fp| {
                     let fp = fp.replace(':', "").to_ascii_lowercase();
-                    signers.iter().any(|s| *s == fp)
+                    signers.contains(&fp)
                 })
             })
     })
