@@ -62,6 +62,7 @@ public static class ServiceMessages
         SysdErrorCode.MixedPackages => strings.Get("SysdErrorMixedPackages"),
         SysdErrorCode.MixedSigners => strings.Get("SysdErrorMixedSigners"),
         SysdErrorCode.MissingBase => strings.Get("SysdErrorMissingBase"),
+        SysdErrorCode.MissingSplits => strings.Get("SysdErrorMissingSplits"),
         SysdErrorCode.NotPermitted => strings.Get("SysdErrorNotPermitted"),
         SysdErrorCode.NoDialogHost => strings.Get("SysdErrorNoDialogHost"),
         SysdErrorCode.UnknownDialog => strings.Get("SysdErrorUnknownDialog"),

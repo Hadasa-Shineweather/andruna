@@ -469,6 +469,7 @@ public class InstallViewModelTests
     [InlineData(SysdErrorCode.MixedPackages, "SysdErrorMixedPackages")]
     [InlineData(SysdErrorCode.MixedSigners, "SysdErrorMixedSigners")]
     [InlineData(SysdErrorCode.MissingBase, "SysdErrorMissingBase")]
+    [InlineData(SysdErrorCode.MissingSplits, "SysdErrorMissingSplits")]
     public async Task Refusals_AreExplained(SysdErrorCode code, string message)
     {
         await using var sysd = TestServices.PackageSysd([], (id, req) => req.Kind == SysdWire.Kind.InspectPackage

@@ -627,6 +627,9 @@ pub enum ErrorCode {
     MixedSigners,
     /// The files given are splits only: the base APK is missing.
     MissingBase,
+    /// The base APK cannot run without splits the files given lack: only
+    /// part of the app was given.
+    MissingSplits,
     /// No manager took the dialog in time (none runs, or it cannot be
     /// started).
     NoDialogHost,
@@ -672,6 +675,7 @@ impl ErrorCode {
             Self::MixedPackages => 20,
             Self::MixedSigners => 21,
             Self::MissingBase => 22,
+            Self::MissingSplits => 25,
             Self::NoDialogHost => 48,
             Self::UnknownDialog => 49,
             Self::InvalidChoice => 50,
@@ -707,6 +711,7 @@ impl ErrorCode {
             20 => Self::MixedPackages,
             21 => Self::MixedSigners,
             22 => Self::MissingBase,
+            25 => Self::MissingSplits,
             48 => Self::NoDialogHost,
             49 => Self::UnknownDialog,
             50 => Self::InvalidChoice,

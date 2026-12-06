@@ -31,6 +31,7 @@ pub fn error_code(c: Code) -> ErrorCode {
         Code::MixedPackages => ErrorCode::MixedPackages,
         Code::MixedSigners => ErrorCode::MixedSigners,
         Code::MissingBase => ErrorCode::MissingBase,
+        Code::MissingSplits => ErrorCode::MissingSplits,
         Code::SdkTooNew => ErrorCode::SdkTooNew,
         Code::IncompatibleAbi => ErrorCode::IncompatibleAbi,
         Code::Downgrade => ErrorCode::Downgrade,

@@ -226,6 +226,7 @@ public enum SysdErrorCode : ushort
     MixedPackages = 20,
     MixedSigners = 21,
     MissingBase = 22,
+    MissingSplits = 25,
     NotPermitted = 32,
     NoDialogHost = 48,
     UnknownDialog = 49,
@@ -241,7 +242,7 @@ public static class SysdErrorCodes
 
     /// <summary>True for the codes this client knows.</summary>
     public static bool IsKnown(this SysdErrorCode code) =>
-        code is >= SysdErrorCode.UnsupportedVersion and <= SysdErrorCode.UnknownInstall or SysdErrorCode.NotPermitted
+        code is >= SysdErrorCode.UnsupportedVersion and <= SysdErrorCode.MissingSplits or SysdErrorCode.NotPermitted
             or >= SysdErrorCode.NoDialogHost and <= SysdErrorCode.DialogTimedOut;
 }
 

@@ -753,6 +753,9 @@
   <data name="SysdErrorMissingBase" xml:space="preserve">
     <value>The main part of the app (the base APK) is missing. Add it to the other files and try again.</value>
   </data>
+  <data name="SysdErrorMissingSplits" xml:space="preserve">
+    <value>This is only part of the app. Install the full .apks or .xapk file.</value>
+  </data>
   <data name="SysdErrorInstallFailed" xml:space="preserve">
     <value>The app couldn't be saved on this PC. Check that there is free disk space and try again.</value>
   </data>
