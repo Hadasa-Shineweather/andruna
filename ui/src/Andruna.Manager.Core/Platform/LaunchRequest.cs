@@ -15,8 +15,8 @@ namespace Andruna.Manager.Core.Platform;
 public sealed record LaunchRequest(string Page, string? Package = null, string? InstallFile = null, bool Background = false)
 {
     /// <summary>
-    /// From the crash dialog's "Report a problem": the crash to report; the
-    /// diagnostics page then opens the report for <see cref="Package"/>.
+    /// From the crash dialog's "Send report" (ADR 0161): the crash to report;
+    /// the diagnostics page then opens the sending flow for <see cref="Package"/>.
     /// </summary>
     public string? CrashSummary { get; init; }
 
@@ -25,9 +25,6 @@ public sealed record LaunchRequest(string Page, string? Package = null, string? 
 
     /// <summary>What the runtime said about the crash (untranslated), for a report sent from the app.</summary>
     public string? CrashReason { get; init; }
-
-    /// <summary>From the crash dialog's "Send report": open the sending flow instead of the GitHub link.</summary>
-    public bool SendReport { get; init; }
 
     /// <summary>The app whose location to choose by hand, from a window's location indicator.</summary>
     public string? ChooseLocation { get; init; }

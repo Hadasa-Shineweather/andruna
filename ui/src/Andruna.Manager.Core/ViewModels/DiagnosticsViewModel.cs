@@ -20,12 +20,6 @@ public sealed record DiagnosticsApp(string Package, string Label)
 /// <summary>One row of the missing-function list.</summary>
 public sealed record MissingFunctionRow(string Area, string Name, string CallsText);
 
-/// <summary>
-/// A report ready to share: the redacted summary that goes into the .zip,
-/// and the issue link with the body it carries.
-/// </summary>
-public sealed record ReportDraft(IssueKind Kind, string Summary, string IssueBody, Uri IssueUrl);
-
 /// <summary>A crash sysd still remembers, for the list on the page.</summary>
 public sealed record CrashRow(string Package, string Title, string Explanation, string TimeText);
 
@@ -33,8 +27,8 @@ public sealed record CrashRow(string Package, string Title, string Explanation, 
 /// Diagnostics (M-3): the state of the Andruna service, the app crashes sysd
 /// remembers, the missing functions each app called most (03-components.md,
 /// "missing function counters"), the end of the service logs, and a problem
-/// report (a .zip of the logs and this information) the user can attach to
-/// a bug report.
+/// report (a .zip of the logs and this information), saved when a report
+/// cannot be sent.
 /// </summary>
 public sealed class DiagnosticsViewModel : ObservableObject
 {
@@ -226,36 +220,8 @@ public sealed class DiagnosticsViewModel : ObservableObject
         }
     }
 
-    /// <summary>Where reports made for an issue are saved.</summary>
+    /// <summary>Where problem reports saved as the fallback of "Send report" go.</summary>
     public string ReportsDirectory => Path.Combine(_paths.Diagnostics, "reports");
-
-    /// <summary>
-    /// Builds what a report shares, with personal data removed
-    /// (<see cref="Redactor"/>): the summary for the .zip and the issue link.
-    /// <paramref name="package"/> and <paramref name="crashSummary"/> come
-    /// from the crash dialog.
-    /// </summary>
-    public async Task<ReportDraft> PrepareReportAsync(IssueKind kind, string? package = null, string? crashSummary = null)
-    {
-        var summary = kind == IssueKind.Bug ? await BuildSummaryAsync() : string.Empty;
-        var excerpt = string.Empty;
-        if (kind == IssueKind.Bug)
-        {
-            var log = AndrunaPaths.Tail(Path.Combine(_paths.Logs, LogFiles[0]), LogLines);
-            excerpt = Redact(LogExcerpt.Select(log, package));
-        }
-
-        var context = new IssueContext(
-            kind,
-            _appVersion,
-            Environment.OSVersion.Version.ToString(),
-            System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString(),
-            package,
-            crashSummary is null ? null : Redact(crashSummary),
-            excerpt);
-        var (url, body) = IssueLink.Build(context);
-        return new ReportDraft(kind, summary, body, url);
-    }
 
     /// <summary>Lines of each log a sent report carries at most (before the size cap).</summary>
     public const int SendLogLines = 400;
@@ -299,16 +265,32 @@ public sealed class DiagnosticsViewModel : ObservableObject
             ? new ReportClient(http, endpoint).SendAsync(payload, cancel)
             : throw new InvalidOperationException("No report endpoint is configured.");
 
-    /// <summary>The end of each log, each at most half of what a report carries.</summary>
+    /// <summary>
+    /// andruna-launch's own log (what Start menu shortcuts and notification
+    /// clicks asked for, and why a start failed before sysd saw it).
+    /// </summary>
+    public const string LaunchLogFile = "launch.log";
+
+    /// <summary>Lines and characters of the launcher's log a sent report carries at most.</summary>
+    public const int SendLaunchLogLines = 40;
+
+    public const int SendLaunchLogChars = 4_000;
+
+    /// <summary>
+    /// The end of each log: the launcher's (small), then the service's and
+    /// the app processes', each at most half of what is left.
+    /// </summary>
     private string SendLog()
     {
         var parts = new List<string>();
-        foreach (var name in LogFiles)
+        var share = ((ReportPayloadBuilder.MaxLog - SendLaunchLogChars) / 2) - 100;
+        foreach (var (name, lines, chars) in LogFiles.Select(n => (n, SendLogLines, share))
+            .Append((LaunchLogFile, SendLaunchLogLines, SendLaunchLogChars - 100)))
         {
-            var lines = AndrunaPaths.Tail(Path.Combine(_paths.Logs, name), SendLogLines);
-            if (lines.Count > 0)
+            var tail = AndrunaPaths.Tail(Path.Combine(_paths.Logs, name), lines);
+            if (tail.Count > 0)
             {
-                var text = ReportPayloadBuilder.KeepNewest(string.Join("\n", lines), (ReportPayloadBuilder.MaxLog / 2) - 100);
+                var text = ReportPayloadBuilder.KeepNewest(string.Join("\n", tail), chars);
                 parts.Add($"== {name} ==\n{text}");
             }
         }
@@ -321,8 +303,8 @@ public sealed class DiagnosticsViewModel : ObservableObject
 
     /// <summary>
     /// Writes the problem report: the summary and the logs, as a .zip, with
-    /// personal data removed. <paramref name="summary"/> is one made by
-    /// <see cref="PrepareReportAsync"/>; without it one is made here.
+    /// personal data removed; the fallback when a report cannot be sent.
+    /// <paramref name="summary"/> is made here when it is not given.
     /// </summary>
     public async Task SaveReportAsync(string zipPath, string? summary = null)
     {

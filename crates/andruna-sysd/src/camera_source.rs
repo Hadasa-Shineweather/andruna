@@ -20,6 +20,11 @@
 //! path. A file larger than 32 MiB, one that is not an image, and one
 //! inside Andruna's data folder (the apps' own files) are refused, as if
 //! the user cancelled.
+//!
+//! The question and the picker belong to the app process that opened the
+//! camera: when it ends (the user closed its window), sysd withdraws them
+//! ([`crate::dialogs::Dialogs::withdraw`]) and the manager closes them, so
+//! a later start of the app does not find them.
 
 use std::fs;
 use std::io;

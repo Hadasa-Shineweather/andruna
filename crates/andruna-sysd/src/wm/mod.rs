@@ -1044,6 +1044,20 @@ impl WindowManager {
         )
     }
 
+    /// Sets the dim behind a surface added with
+    /// [`WindowManager::add_child_surface`] (`FLAG_DIM_BEHIND`; 0: none).
+    pub fn dim_child_surface(
+        self: &Arc<Self>,
+        window: WindowId,
+        sid: SurfaceId,
+        amount: f32,
+    ) -> io::Result<()> {
+        if !self.is_child(window, sid) {
+            return Err(io::Error::other("not a child surface of the window"));
+        }
+        self.compositor()?.set_surface_dim(window, sid, amount)
+    }
+
     /// Removes a surface added with [`WindowManager::add_child_surface`].
     pub fn remove_child_surface(
         self: &Arc<Self>,

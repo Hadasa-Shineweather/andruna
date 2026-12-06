@@ -27,6 +27,17 @@ What it checks, with `tests/reset-app/reset.apk`:
    system server reports what it dropped (`package_reset` with the
    app's notification, alarm, job and shortcut).
 
+7. Reporting, in Hebrew (ADR 0161): sysd, started with `--test-dialogs`,
+   queues a crash dialog for a manager running with `--background` (no
+   main window); its "Send report" opens the main window with the report
+   flow. The description is typed, the review's "Save report to file"
+   saves the `.zip` under `diagnosticseports`, and Send posts the crash
+   to a report worker the script plays on the loopback address
+   (`ANDRUNA_REPORT_ENDPOINT`). Then "Report a problem" with the worker
+   failing (HTTP 500): the manager stays up and "Save report to file" in
+   the error saves the report. `ANDRUNA_MANAGER_NO_SHELL=1` keeps File
+   Explorer closed. `-ReportOnly` runs only these steps.
+
 A failed check ends the script with an error and the end of `sysd.log`.
 
 ## Running it

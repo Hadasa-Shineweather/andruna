@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- webview_dialog.apk: DialogActivity, a dialog with a WebView, a view
+     over it and an image, dimming the activity below it. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.webview.dialog">
+    <application android:label="WebView dialog test" android:hasCode="true">
+        <activity android:name="org.andruna.webview.DialogActivity" android:exported="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|density"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

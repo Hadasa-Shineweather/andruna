@@ -11,6 +11,11 @@
 //! - `minSdkVersion` above the platform's API level is refused.
 //! - A set has exactly one base APK; every split has the base's package
 //!   name, version code and signers, and a unique split name.
+//! - A base APK that cannot run without splits (`isSplitRequired`, the
+//!   `com.android.vending.splits.required` meta-data, or
+//!   `requiredSplitTypes`) is refused without them, as is a set whose
+//!   splits do not provide every required split type
+//!   (`INSTALL_FAILED_MISSING_SPLIT`).
 //!
 //! ABI policy (ADR 0028, proposed): Andruna runs 64-bit code only. On x64
 //! PCs `x86_64` is preferred and `arm64-v8a` is accepted (translated, phase
@@ -268,6 +273,7 @@ pub fn assemble(apks: Vec<ParsedApk>, supported: &[String]) -> Result<ApkSet> {
         }
         splits.push(a);
     }
+    missing_splits(&base, &splits)?;
     if base.manifest.min_sdk > crate::PLATFORM_SDK {
         return Err(Error::new(
             Code::SdkTooNew,
@@ -310,6 +316,43 @@ pub fn assemble(apks: Vec<ParsedApk>, supported: &[String]) -> Result<ApkSet> {
     });
     splits.sort_by(|a, b| a.manifest.split.cmp(&b.manifest.split));
     Ok(ApkSet { base, splits, abi })
+}
+
+/// Refuses a set that lacks splits its APKs require, as Android's installer
+/// does: a base that requires splits needs at least one, and the split
+/// types the base and the splits require must all be provided by the
+/// splits given (before splits for other ABIs are dropped).
+pub fn missing_splits(base: &ParsedApk, splits: &[ParsedApk]) -> Result<()> {
+    let required: BTreeSet<&str> = std::iter::once(base)
+        .chain(splits)
+        .flat_map(|a| a.manifest.required_split_types.iter().map(String::as_str))
+        .collect();
+    let provided: BTreeSet<&str> = splits
+        .iter()
+        .flat_map(|a| a.manifest.split_types.iter().map(String::as_str))
+        .collect();
+    let needs_splits = base.manifest.split_required || !required.is_empty();
+    if needs_splits && splits.is_empty() {
+        return Err(Error::new(
+            Code::MissingSplits,
+            format!(
+                "`{}` requires splits and none were given; install the full APK set",
+                base.manifest.package
+            ),
+        ));
+    }
+    let missing: Vec<&str> = required.difference(&provided).copied().collect();
+    if !missing.is_empty() {
+        return Err(Error::new(
+            Code::MissingSplits,
+            format!(
+                "`{}` requires split types {} that no split given provides",
+                base.manifest.package,
+                missing.join(", ")
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Labels of the application, by locale tag (`""` default, `he`,

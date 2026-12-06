@@ -132,12 +132,11 @@ public partial class RightToLeftTests
     }
 
     [Theory]
-    [InlineData("DiagnosticsPage.xaml.cs")]
     [InlineData("DiagnosticsPage.Send.cs")]
     [InlineData("AppPage.xaml.cs")]
     public void DialogParagraphs_UseTheUiDirection(string file)
     {
-        // "Report a problem", "Suggest a feature", "Send report" and the app page's
+        // "Send report" and the app page's
         // confirmations: every text block is a Ui.Paragraph (UseFlowDirection), and
         // every dialog is laid out in the UI's direction.
         var code = File.ReadAllText(Path.Combine(ManagerDir, "Pages", file));

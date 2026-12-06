@@ -27,7 +27,15 @@ pub mod attr {
     pub const ROUND_ICON: u32 = 0x0101_052c;
     pub const VERSION_CODE_MAJOR: u32 = 0x0101_0576;
     pub const THEME: u32 = 0x0101_0000;
+    pub const VALUE: u32 = 0x0101_0024;
+    pub const IS_SPLIT_REQUIRED: u32 = 0x0101_0591;
+    pub const REQUIRED_SPLIT_TYPES: u32 = 0x0101_064e;
+    pub const SPLIT_TYPES: u32 = 0x0101_064f;
 }
+
+/// The `<application>` meta-data with which an app bundle's base APK says
+/// it cannot run without its splits.
+pub const META_SPLITS_REQUIRED: &str = "com.android.vending.splits.required";
 
 pub const ACTION_MAIN: &str = "android.intent.action.MAIN";
 pub const CATEGORY_LAUNCHER: &str = "android.intent.category.LAUNCHER";
@@ -96,6 +104,18 @@ pub struct Manifest {
     pub version_name: Option<String>,
     /// The split name for a split APK; `None` for a base APK.
     pub split: Option<String>,
+    /// The APK cannot run without splits: `<application
+    /// android:isSplitRequired="true">` or the meta-data
+    /// [`META_SPLITS_REQUIRED`] set to true.
+    #[serde(default)]
+    pub split_required: bool,
+    /// `<manifest android:requiredSplitTypes>`: split types the set must
+    /// provide (comma-separated in the manifest).
+    #[serde(default)]
+    pub required_split_types: Vec<String>,
+    /// `<manifest android:splitTypes>`: the types this split provides.
+    #[serde(default)]
+    pub split_types: Vec<String>,
     pub min_sdk: u32,
     pub target_sdk: u32,
     pub max_sdk: Option<u32>,
@@ -157,6 +177,20 @@ fn bool_attr(e: &Element, id: u32, name: &str) -> Option<bool> {
         },
         _ => None,
     }
+}
+
+/// A comma-separated list attribute, its items trimmed, empty ones
+/// dropped.
+fn list_attr(e: &Element, id: u32, name: &str) -> Vec<String> {
+    str_attr(e, id, name)
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn str_attr(e: &Element, id: u32, name: &str) -> Option<String> {
@@ -247,6 +281,9 @@ pub fn from_element(root: &Element) -> Result<Manifest> {
         version_code: (major << 32) | code,
         version_name: str_attr(root, attr::VERSION_NAME, "versionName"),
         split,
+        split_required: false,
+        required_split_types: list_attr(root, attr::REQUIRED_SPLIT_TYPES, "requiredSplitTypes"),
+        split_types: list_attr(root, attr::SPLIT_TYPES, "splitTypes"),
         min_sdk: 1,
         target_sdk: 0,
         max_sdk: None,
@@ -286,6 +323,12 @@ pub fn from_element(root: &Element) -> Result<Manifest> {
                 m.has_code = bool_attr(c, attr::HAS_CODE, "hasCode").unwrap_or(true);
                 m.extract_native_libs =
                     bool_attr(c, attr::EXTRACT_NATIVE_LIBS, "extractNativeLibs").unwrap_or(true);
+                m.split_required = bool_attr(c, attr::IS_SPLIT_REQUIRED, "isSplitRequired")
+                    .unwrap_or(false)
+                    || c.children_named("meta-data").any(|d| {
+                        str_attr(d, attr::NAME, "name").as_deref() == Some(META_SPLITS_REQUIRED)
+                            && bool_attr(d, attr::VALUE, "value") == Some(true)
+                    });
                 for l in c.children_named("uses-library") {
                     if let Some(name) = str_attr(l, attr::NAME, "name")
                         && !m.uses_libraries.contains(&name)

@@ -77,6 +77,9 @@
 //! @andruna surface-layout <package> <surface> <left> <top> <width> <height>
 //!                                                     that window's new frame
 //! @andruna surface-remove <package> <surface>         that window is gone or hidden
+//! @andruna surface-dim <package> <surface> <per mille>
+//!                                                     that window dims what is below it
+//!                                                     (FLAG_DIM_BEHIND, dimAmount x 1000; 0: no dim)
 //! @andruna child-input <token> <package>              an InputChannel for another window of the package
 //! @andruna child-input-bind <package> <id> <surface> <left> <top> <width> <height> <flags hex>
 //!                                                     that window's frame, surface and input flags
@@ -355,6 +358,13 @@ pub enum Request {
     },
     /// Removes such a surface.
     SurfaceRemove { package: String, surface: u64 },
+    /// Such a surface's window dims what is below it (`FLAG_DIM_BEHIND`),
+    /// by `per_mille` / 1000 (`dimAmount`); 0: it does not.
+    SurfaceDim {
+        package: String,
+        surface: u64,
+        per_mille: u16,
+    },
     /// An InputChannel for another window of `package` (ADR 0108),
     /// answered with [`SystemServer::child_input_reply`].
     ChildInput { token: u64, package: String },
@@ -575,6 +585,11 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             };
             Reply::Window(Request::Caption { package, color })
         }
+        "surface-dim" => Reply::Window(Request::SurfaceDim {
+            package: w.next()?.to_string(),
+            surface: w.next()?.parse().ok()?,
+            per_mille: w.next()?.parse().ok().filter(|v| *v <= 1000)?,
+        }),
         "surface-remove" => Reply::Window(Request::SurfaceRemove {
             package: w.next()?.to_string(),
             surface: w.next()?.parse().ok()?,
@@ -1880,7 +1895,18 @@ mod tests {
                 surface: 7,
             }))
         );
+        assert_eq!(
+            parse_reply("@andruna surface-dim com.example.app 7 600"),
+            Some(Reply::Window(Request::SurfaceDim {
+                package: "com.example.app".into(),
+                surface: 7,
+                per_mille: 600,
+            }))
+        );
         for bad in [
+            // More than full dim, and no amount.
+            "@andruna surface-dim com.example.app 7 1001",
+            "@andruna surface-dim com.example.app 7",
             // At or below the main surface.
             "@andruna surface 3 com.example.app 0 opaque 0 0 10 10",
             // No opacity.

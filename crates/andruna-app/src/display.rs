@@ -9,9 +9,17 @@
 //! `DisplayEventReceiver::Event` records one way and the receiver's
 //! requests the other (`andruna_compositor::display_event`).
 //!
-//! The result is the descriptor, or a negative errno: `-ENODEV` when the
-//! process has no window channel (no display to pace to), `-EIO` when the
-//! compositor did not answer.
+//! The result is the descriptor, or a negative errno: `-EIO` when the
+//! compositor did not answer or no connection could be made.
+//!
+//! A process without a window channel (started for background work: a
+//! broadcast, a service, a job) has no display to pace to, but on Android
+//! Choreographer always has a vsync source, and app code calls
+//! `Choreographer.getInstance()` early (for example androidx's
+//! `InitializationProvider` during `bindApplication`). Such a process
+//! serves its connections itself, from a timer at the primary display's
+//! refresh rate, or 60 Hz when that is unknown
+//! (`DisplayEventServer::start_timer`; ADR 0087, amendment of 2026-12-06).
 //!
 //! The window channel is either sysd's compositor's or, with sysd's
 //! `window_owner` setting at `app` (ADR 0172), the one to the compositor
@@ -23,10 +31,10 @@
 //! for vsyncs (`andruna-app --window-host --check-display-events`).
 
 use std::os::windows::io::OwnedHandle;
-use std::sync::Once;
+use std::sync::{Once, OnceLock};
 use std::time::{Duration, Instant};
 
-use andruna_compositor::display_event::{Event, Request};
+use andruna_compositor::display_event::{DisplayEventServer, Event, Request};
 use andruna_lx::errno::Errno;
 use andruna_seqpacket::{Send as How, SeqPacket};
 
@@ -34,10 +42,37 @@ use andruna_seqpacket::{Send as How, SeqPacket};
 const OPEN_WAIT: Duration = Duration::from_secs(5);
 
 /// A display event connection's handle, from the process's window
-/// channel.
+/// channel, or from this process's own timer source without one.
 fn open_handle() -> Result<OwnedHandle, Errno> {
-    let c = crate::compositor_connection().ok_or(Errno::ENODEV)?;
-    c.open_display_events(OPEN_WAIT).ok_or(Errno::EIO)
+    match crate::compositor_connection() {
+        Some(c) => c.open_display_events(OPEN_WAIT).ok_or(Errno::EIO),
+        None => open_local(),
+    }
+}
+
+/// The timer-fed display event server of a process without a window
+/// channel, with its period; started with the first connection.
+fn local_server() -> Option<&'static (DisplayEventServer, i64)> {
+    static SERVER: OnceLock<Option<(DisplayEventServer, i64)>> = OnceLock::new();
+    SERVER
+        .get_or_init(|| {
+            let period = andruna_compositor::vsync::primary_period_ns();
+            DisplayEventServer::start_timer(period)
+                .ok()
+                .map(|s| (s, period))
+        })
+        .as_ref()
+}
+
+/// A connection to [`local_server`]: the app's end.
+fn open_local() -> Result<OwnedHandle, Errno> {
+    let (server, period) = local_server().ok_or(Errno::EIO)?;
+    // The server keeps its end (and the connection) until the app closes
+    // the other.
+    let (_conn, app) = server
+        .connect(None, Some(*period))
+        .map_err(|_| Errno::EIO)?;
+    Ok(app.into_handle())
 }
 
 /// Opens a display event connection; the descriptor or `-errno`.
@@ -61,8 +96,9 @@ pub struct Checked {
     pub period_ns: i64,
 }
 
-/// Opens a display event connection on the process's window channel as
-/// the guest's `DisplayEventReceiver` does, and asks for `frames` vsyncs
+/// Opens a display event connection on the process's window channel (or
+/// its own timer source without one) as the guest's
+/// `DisplayEventReceiver` does, and asks for `frames` vsyncs
 /// one after the other, as Choreographer does while it draws. An error
 /// when no connection opens or a vsync does not come within `wait`.
 pub fn check(frames: u32, wait: Duration) -> Result<Checked, String> {
@@ -133,9 +169,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn without_a_window_channel_there_is_no_display() {
-        // No `--compositor` in the test process.
-        assert_eq!(open(), -Errno::ENODEV.0);
+    fn without_a_window_channel_vsync_comes_from_a_timer() {
+        // No `--compositor` in the test process: the connection is this
+        // process's own, at the primary display's rate (or 60 Hz).
+        let seen = check(5, Duration::from_secs(2)).expect("vsyncs without a window");
+        assert_eq!(seen.vsyncs, 5);
+        assert_eq!(
+            seen.period_ns,
+            andruna_compositor::vsync::primary_period_ns()
+        );
         register();
         register();
     }

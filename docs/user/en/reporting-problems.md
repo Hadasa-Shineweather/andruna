@@ -5,12 +5,13 @@
 Before you report, check [What works and what does not yet](status.md):
 some things are expected not to work in this version.
 
-## Sending from the app
+## Reporting from the app
 
 You do not need a GitHub account.
 
-1. On the **Diagnostics** page choose **Send report**. In a crash dialog,
-   **Send report** prepares a report about the app that stopped.
+1. On the **Diagnostics** page choose **Report a problem** (or **Suggest
+   a feature**). In a crash dialog, **Send report** starts the same report
+   about the app that stopped.
 2. Choose whether it is a problem or a suggestion, and the app if it is
    about one, and describe what happened. For a crash the description is
    optional; a problem or a suggestion needs at least 10 characters.
@@ -25,39 +26,16 @@ You do not need a GitHub account.
    issue, and Andruna shows you its number with a link. If the same crash
    was already reported, your report is added to that issue.
 
-If sending fails (no connection, too many reports from your network in
-the last hour, or your network's filter blocks the report service),
-Andruna says what happened and offers the manual way below.
-
-The button appears only in versions where the report service is set up.
-
-## The manual way, through GitHub
-
-1. Open Andruna and go to **Diagnostics**, then choose **Report a
-   problem**. From a crash dialog, **Report a problem** does the same for
-   the app that stopped.
-2. Andruna shows you exactly what will be shared: the text of the new
-   issue (Andruna and Windows versions, processor, the app and the crash
-   when there is one, and a short excerpt of the log) and the summary of
-   the problem report. Your user name, your PC's name, e-mail addresses
-   and the folders of your user profile are replaced in both.
-3. Choose **Save report and open GitHub**. Andruna saves the problem report
-   (`.zip`) and shows it in File Explorer, then opens a new issue on
-   GitHub in your browser with that text filled in.
-4. Andruna does not attach the `.zip` by itself, and the browser cannot
-   do it for you. Drag the `.zip` from File Explorer into the issue's text
-   box (the issue starts with a "Problem report" section that asks for
-   it): it has the full logs the maintainer needs. Then describe what you
-   did and what happened, and submit. You need a GitHub account to
-   submit; Andruna never signs in or sends anything itself.
-
-To suggest a feature, choose **Suggest a feature** on the Diagnostics
-page: it opens a new feature request with your versions filled in.
+On the same screen, **Save report to file** saves the problem report
+(below) and shows it in File Explorer, whether you send or not. If
+sending fails (no connection, too many reports from your network in the
+last hour, or your network's filter blocks the report service), Andruna
+says what happened and offers **Save report to file** again.
 
 ## The problem report
 
-**Save problem report** on the Diagnostics page saves the same `.zip`
-wherever you choose. It contains:
+**Save report to file** saves a `.zip` in the `diagnostics\reports`
+folder of Andruna's data (`%LOCALAPPDATA%\Andruna`). It contains:
 
 - `summary.txt`: the date, the versions of Andruna and Windows, the
   processor architecture, the state of the service, the recent app crashes
@@ -71,7 +49,7 @@ of your installed apps and the text apps write to their log, which can
 include anything an app chose to print. Open the `.zip` and look before
 you send it if you are unsure. Issues on GitHub are public.
 
-Nothing is sent automatically. The file stays on your PC until you attach
+Nothing is sent automatically. The file stays on your PC until you send
 it yourself, and a report from the app is sent only when you choose
 **Send**.
 
@@ -98,13 +76,11 @@ ui/src/Andruna.Manager/Pages/DiagnosticsPage.Send.cs, services/report-worker
 (deduplication, rate limits, labels);
 ui/README.md "Diagnostics" and "Crash dialog";
 ui/src/Andruna.Manager.Core/Diagnostics/IssueReport.cs (Redactor: profile
-paths, e-mail addresses, SIDs, user and machine names; IssueLink: title,
-body, labels bug or enhancement, at most 8000 characters; LogExcerpt: the
-last 30 warnings, errors and lines naming the app);
+paths, e-mail addresses, SIDs, user and machine names);
 ui/src/Andruna.Manager.Core/ViewModels/DiagnosticsViewModel.cs
-PrepareReportAsync, SaveReportAsync (logs redacted line by line);
-ui/src/Andruna.Manager/Pages/DiagnosticsPage.xaml.cs ReportAsync (preview
-dialog, report saved under %LOCALAPPDATA%\Andruna\diagnostics\reports and
-shown in Explorer, browser opened at the issue link). Issue forms:
+SaveReportAsync (logs redacted line by line);
+ui/src/Andruna.Manager/Pages/DiagnosticsPage.xaml.cs SaveReportFileAsync
+(report saved under %LOCALAPPDATA%\Andruna\diagnostics\reports and shown
+in Explorer). Issue forms:
 .github/ISSUE_TEMPLATE. Symbol archive: installer/README.md "Symbol
 archive", docs/plan/phase4/symbols.md (ADR 0063). -->

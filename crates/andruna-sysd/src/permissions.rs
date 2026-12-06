@@ -101,6 +101,7 @@ fn ask(
                 RequestError::NoHost => "no manager took the dialog",
                 RequestError::TimedOut => "not answered in time",
                 RequestError::Stopped => "sysd is stopping",
+                RequestError::Withdrawn => "the app process ended",
             };
             warn!(
                 "permission_not_asked",

@@ -106,6 +106,15 @@ Measured on this machine (`crates/andruna-webview/tests/appcontainer.rs`):
   WebView in a dialog or popup is not cut (quality debt). Joining the z
   model fully needs the WebView's pixels in the composition tree, which a
   DirectComposition visual of another process cannot give.
+- **Placement (amended 2026-12-06).** A view's frame comes from
+  `View.getLocationInWindow`, in the pixels of the app's window, which
+  since ADR 0163 starts below the title bar. The `Occluders` message also
+  carries the app's area (its rectangle in client pixels, empty before the
+  first layout) and its scale; the host places each WebView window by it
+  and cuts it to it, so a WebView never covers the title bar, its caption
+  buttons and drag area, or the bottom bar. Until the area arrives a view
+  in a task window stays hidden. Before this, a WebView at the top of its
+  activity covered the whole title bar.
 - **Text input.** Keys typed into WebView2's own window go to it
   directly. Keys and IME text that reach the focused WebView through
   Android's input path (the task window holds the keyboard focus) go to

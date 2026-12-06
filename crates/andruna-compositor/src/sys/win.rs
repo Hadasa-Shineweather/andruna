@@ -21,8 +21,8 @@ use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromPoint, MonitorFromWindow, ScreenToClient, ValidateRect,
+    ClientToScreen, GetMonitorInfoW, GetWindowRgnBox, HMONITOR, MONITOR_DEFAULTTONEAREST,
+    MONITORINFO, MonitorFromPoint, MonitorFromWindow, ScreenToClient, ValidateRect,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
@@ -1102,4 +1102,40 @@ pub fn nc_hit_test(h: Hwnd, x: i32, y: i32) -> isize {
     let l = (((y as u16 as u32) << 16) | x as u16 as u32) as i32 as isize;
     // SAFETY: no pointers; the window's thread handles the message.
     unsafe { SendMessageW(h.raw(), WM_NCHITTEST, None, Some(LPARAM(l))).0 }
+}
+
+/// The screen rectangles of the visible child windows of `h` (direct
+/// children, such as an app's WebView windows), each cut to its window
+/// region when it has one (tests: what covers the task window).
+pub fn shown_child_rects(h: Hwnd) -> Vec<Rect> {
+    let mut out = Vec::new();
+    // SAFETY: window queries with handles Windows returned and out
+    // pointers to initialized locals.
+    unsafe {
+        let mut c = GetWindow(h.raw(), GW_CHILD).unwrap_or_default();
+        while !c.is_invalid() {
+            if IsWindowVisible(c).as_bool() {
+                let mut r = RECT::default();
+                if GetWindowRect(c, &mut r).is_ok() {
+                    let mut rect = Rect::new(r.left, r.top, r.right, r.bottom);
+                    let mut b = RECT::default();
+                    // SIMPLEREGION (2) or COMPLEXREGION (3): the region's
+                    // bounding box, in window coordinates.
+                    if GetWindowRgnBox(c, &mut b).0 >= 2 {
+                        rect = Rect::new(
+                            rect.left.max(r.left + b.left),
+                            rect.top.max(r.top + b.top),
+                            rect.right.min(r.left + b.right),
+                            rect.bottom.min(r.top + b.bottom),
+                        );
+                    }
+                    if rect.left < rect.right && rect.top < rect.bottom {
+                        out.push(rect);
+                    }
+                }
+            }
+            c = GetWindow(c, GW_HWNDNEXT).unwrap_or_default();
+        }
+    }
+    out
 }
