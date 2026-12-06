@@ -66,25 +66,37 @@ pub(crate) fn occluders() -> Vec<[i32; 4]> {
     OCCLUDERS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// Where the app's area starts in the task window's client area and its
-/// scale (app pixels to client pixels): views give their frames in app
-/// pixels, their host windows are placed in client pixels.
-static CONTENT: Mutex<([i32; 2], f32)> = Mutex::new(([0, 0], 1.0));
+/// Where the app's area is in the task window (the compositor's content
+/// area, ADR 0163): views give their frames in app pixels, their host
+/// windows are placed in client pixels and kept inside the area.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContentArea {
+    /// Left, top, right, bottom in the task window's client pixels: below
+    /// the title bar, above the bottom bar, inside a letterbox.
+    pub rect: [i32; 4],
+    /// App pixels to client pixels.
+    pub scale: f32,
+}
 
-/// Sets where the app's area is in the task window (below the title bar,
-/// inside a letterbox; ADR 0163) and the occluder rectangles, and places
-/// the views again.
-pub fn set_task_layout(origin: [i32; 2], scale: f32, rects: Vec<[i32; 4]>) {
+/// The app's area, once the compositor sent it.
+static CONTENT: Mutex<Option<ContentArea>> = Mutex::new(None);
+
+/// Sets where the app's area is in the task window (`area`: left, top,
+/// right, bottom; empty while the window is not laid out) and the
+/// occluder rectangles, and places the views again.
+pub fn set_task_layout(area: [i32; 4], scale: f32, rects: Vec<[i32; 4]>) {
     let scale = if scale.is_finite() && scale > 0.0 {
         scale
     } else {
         1.0
     };
-    *CONTENT.lock().unwrap_or_else(|e| e.into_inner()) = (origin, scale);
+    let known = area[2] > area[0] && area[3] > area[1];
+    *CONTENT.lock().unwrap_or_else(|e| e.into_inner()) =
+        known.then_some(ContentArea { rect: area, scale });
     set_occluders(rects);
 }
 
-pub(crate) fn content() -> ([i32; 2], f32) {
+pub(crate) fn content() -> Option<ContentArea> {
     *CONTENT.lock().unwrap_or_else(|e| e.into_inner())
 }
 

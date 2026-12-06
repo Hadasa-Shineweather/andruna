@@ -851,7 +851,7 @@ struct Win {
     adopted: bool,
     /// The starting window this hidden window replaces, until it shows.
     starting: Option<Hwnd>,
-    occluders_sent: Option<(Vec<[i32; 4]>, [i32; 2], f32)>,
+    occluders_sent: Option<(Vec<[i32; 4]>, [i32; 4], f32)>,
     /// The dim layer below the topmost surface that dims, made when one
     /// first does.
     dim: Option<crate::sys::gfx::DimVisual>,
@@ -1567,18 +1567,28 @@ fn occluders(w: &Win) -> Vec<[i32; 4]> {
         .collect()
 }
 
-/// Sends the window's app its occluders when they changed (`force`:
-/// always), if it has WebView windows.
+/// Sends the window's app, if it has WebView windows, its occluders and
+/// its area (where its WebView windows go and which they must not leave,
+/// so they never cover the title bar or the bottom bar; ADR 0163) when
+/// they changed (`force`: always).
 fn send_occluders(w: &mut Win, force: bool) {
     if !w.adopted {
         return;
     }
     let rects = occluders(w);
-    // Where the app's area starts in the client area and its scale: the
-    // app's WebView windows are placed in client pixels.
-    let origin = w.layout.map_or([0, 0], |l| [l.content.left, l.content.top]);
+    // The app's area in the client area and its scale: the app's WebView
+    // windows are placed in client pixels and cut to the area. Empty
+    // before the first layout (the app keeps its WebView windows hidden).
+    let area = w.layout.map_or([0, 0, 0, 0], |l| {
+        [
+            l.content.left,
+            l.content.top,
+            l.content.right,
+            l.content.bottom,
+        ]
+    });
     let scale = w.layout.map_or(1.0, |l| l.scale);
-    let now = (rects, origin, scale);
+    let now = (rects, area, scale);
     if !force && w.occluders_sent.as_ref() == Some(&now) {
         return;
     }
@@ -1588,7 +1598,7 @@ fn send_occluders(w: &mut Win, force: bool) {
         && p.send_surface(SurfaceMessage::Occluders {
             count: now.0.len() as u8,
             rects: wire,
-            origin,
+            area,
             scale,
         })
         .is_ok()

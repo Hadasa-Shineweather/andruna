@@ -22,7 +22,7 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 use andruna_webview::proto::{Bounds, Command, Settings};
-use andruna_webview::{Config, Host, Parent, configure};
+use andruna_webview::{Config, Host, Parent, configure, set_task_layout};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{GA_PARENT, GetAncestor, GetDesktopWindow};
 
@@ -144,6 +144,11 @@ fn main() {
         }
         _ => Parent::None,
     };
+    // No compositor tells the probe where an app's area is: the whole
+    // window is (a view in a task window stays hidden until it is known).
+    if !matches!(parent, Parent::None) {
+        set_task_layout([0, 0, 16384, 16384], 1.0, Vec::new());
+    }
     configure(Config {
         user_data: args[1].clone().into(),
         parent,

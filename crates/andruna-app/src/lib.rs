@@ -892,7 +892,7 @@ pub fn configure_webview(data_dir: &Path) {
     // The task's surfaces above the main one clip the WebView windows.
     if let Some(c) = COMPOSITOR.get() {
         c.set_occluder_handler(Box::new(|o| {
-            andruna_webview::set_task_layout(o.origin, o.scale, o.rects)
+            andruna_webview::set_task_layout(o.area, o.scale, o.rects)
         }));
     }
     andruna_webview::configure(andruna_webview::Config {

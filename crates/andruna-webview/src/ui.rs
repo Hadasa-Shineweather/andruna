@@ -48,7 +48,7 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
-use crate::host::{Parent, Shared};
+use crate::host::{ContentArea, Parent, Shared};
 use crate::proto::{self, Bounds, Command, Settings};
 use crate::url;
 
@@ -810,27 +810,48 @@ pub(crate) fn window_region(
 }
 
 /// A view's frame (app pixels) in the task window's client pixels: moved
-/// by the app area's `origin` and scaled by `scale`, with its visible part
-/// and holes scaled.
-pub(crate) fn to_client(b: &Bounds, origin: [i32; 2], scale: f32) -> Bounds {
-    let s = |v: i32| (v as f32 * scale).round() as i32;
-    let r = |a: [i32; 4]| [s(a[0]), s(a[1]), s(a[2]), s(a[3])];
+/// by the app area's origin and scaled by its scale, with its visible part
+/// and holes scaled, and its visible part cut to the area (ADR 0163), so
+/// the view's window never covers the title bar, its caption buttons and
+/// drag area, or the bottom bar. Without an area: `b` as it is for a
+/// top-level window (`in_task_window` false), hidden for a view in a task
+/// window until the compositor sends the area.
+pub(crate) fn to_client(b: &Bounds, area: Option<ContentArea>, in_task_window: bool) -> Bounds {
+    let Some(a) = area else {
+        return Bounds {
+            visible: b.visible && !in_task_window,
+            ..b.clone()
+        };
+    };
+    let s = |v: i32| (v as f32 * a.scale).round() as i32;
+    let r = |q: [i32; 4]| [s(q[0]), s(q[1]), s(q[2]), s(q[3])];
+    let (x, y) = (a.rect[0] + s(b.x), a.rect[1] + s(b.y));
+    let (width, height) = (s(b.width.max(0)), s(b.height.max(0)));
+    let shown = b.clip.map_or([0, 0, width, height], r);
+    let clip = [
+        shown[0].max(a.rect[0] - x),
+        shown[1].max(a.rect[1] - y),
+        shown[2].min(a.rect[2] - x),
+        shown[3].min(a.rect[3] - y),
+    ];
+    let empty = clip[0] >= clip[2] || clip[1] >= clip[3];
     Bounds {
-        x: origin[0] + s(b.x),
-        y: origin[1] + s(b.y),
-        width: s(b.width),
-        height: s(b.height),
-        visible: b.visible,
-        clip: b.clip.map(r),
+        x,
+        y,
+        width,
+        height,
+        visible: b.visible && !empty,
+        clip: (clip != [0, 0, width, height] && !empty).then_some(clip),
         main: b.main,
         holes: b.holes.iter().copied().map(r).collect(),
     }
 }
 
-/// Moves and shows or hides a host window and its controller.
+/// Moves and shows or hides a host window and its controller; `b` is the
+/// view's frame in app pixels.
 fn place(hwnd: HWND, controller: Option<&ICoreWebView2Controller>, b: &Bounds) {
-    let (origin, scale) = crate::host::content();
-    let b = &to_client(b, origin, scale);
+    let in_task_window = crate::host::config().is_some_and(|c| !matches!(c.parent, Parent::None));
+    let b = &to_client(b, crate::host::content(), in_task_window);
     let (w, h) = (b.width.max(0), b.height.max(0));
     let show = b.visible && w > 0 && h > 0;
     // SAFETY: Win32 calls on this thread's own window; the region is
@@ -2228,14 +2249,61 @@ mod tests {
             main: false,
             holes: vec![[402, 0, 450, 48]],
         };
-        let c = to_client(&b, [0, 48], 1.0);
+        let area = |rect, scale| Some(ContentArea { rect, scale });
+        let c = to_client(&b, area([0, 48, 618, 1300], 1.0), true);
         assert_eq!((c.x, c.y, c.width, c.height), (84, 515, 450, 300));
         assert_eq!(c.clip, b.clip);
         assert_eq!(c.holes, b.holes);
         // A letterboxed window: offset and scaled.
-        let c = to_client(&b, [100, 48], 0.5);
+        let c = to_client(&b, area([100, 48, 400, 648], 0.5), true);
         assert_eq!((c.x, c.y, c.width, c.height), (142, 282, 225, 150));
+        assert_eq!(c.clip, Some([0, 5, 225, 150]));
         assert_eq!(c.holes, vec![[201, 0, 225, 24]]);
+    }
+
+    #[test]
+    fn views_are_cut_to_the_app_area_and_wait_for_it() {
+        // A WebView that fills the app's window from its top (y 0), in a
+        // task window whose app area starts below a 48 px title bar and
+        // ends above a 72 px bottom bar.
+        let area = Some(ContentArea {
+            rect: [0, 48, 618, 1300],
+            scale: 1.0,
+        });
+        let b = Bounds {
+            x: 0,
+            y: 0,
+            width: 618,
+            height: 1252,
+            visible: true,
+            clip: None,
+            main: true,
+            holes: Vec::new(),
+        };
+        let c = to_client(&b, area, true);
+        assert_eq!((c.x, c.y, c.width, c.height), (0, 48, 618, 1252));
+        assert!(c.visible);
+        assert_eq!(c.clip, None);
+        // A frame larger than the app's window is cut at its edges, so
+        // the title bar and the bottom bar stay uncovered.
+        let tall = Bounds {
+            y: -10,
+            height: 1400,
+            ..b.clone()
+        };
+        let c = to_client(&tall, area, true);
+        assert_eq!(c.y, 38);
+        assert_eq!(c.clip, Some([0, 10, 618, 1262]));
+        // Wholly outside: hidden.
+        let below = Bounds {
+            y: 2000,
+            ..b.clone()
+        };
+        assert!(!to_client(&below, area, true).visible);
+        // Before the compositor said where the app's area is, a view in a
+        // task window stays hidden; a top-level view is placed as given.
+        assert!(!to_client(&b, None, true).visible);
+        assert_eq!(to_client(&b, None, false), b);
     }
 
     #[test]

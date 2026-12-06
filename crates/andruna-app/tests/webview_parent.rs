@@ -58,7 +58,10 @@ fn a_webview_is_created_as_a_child_of_the_window_the_app_owns() {
     // Occluders reach the app though nothing was adopted: a surface above
     // the main one is reported.
     let (tx, occluders) = mpsc::channel();
+    // As andruna-app wires it: the app's area and the occluders reach the
+    // WebView host (its views stay hidden until the area is known).
     connection.set_occluder_handler(Box::new(move |o| {
+        andruna_webview::set_task_layout(o.area, o.scale, o.rects.clone());
         let _ = tx.send(o.rects);
     }));
     host.compositor()
