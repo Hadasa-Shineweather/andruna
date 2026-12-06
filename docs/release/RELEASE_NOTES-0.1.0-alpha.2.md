@@ -1,16 +1,17 @@
-# Andruna 0.1.0-alpha.2: release notes (draft)
+# Andruna 0.1.0-alpha.2: release notes
 
-Not released yet. This draft collects the changes of the next version as
-they are merged.
+Released on 2026-12-06. Contents are from main at `9cb77b6`; the installer
+numbers are from the signed release candidate built from that commit (see
+the [checklist](preview-checklist.md)).
 
 ## What's new
 
-- **Send a report without a GitHub account.** **Send report**
-  (Diagnostics, and the crash dialog) shows exactly what will be sent,
-  with personal data and network addresses replaced and the log optional,
-  and after you choose **Send** files it as a public issue on GitHub. The
-  manual way (save the report and open GitHub) stays. The button appears
-  only when the report service is configured
+- **Send a report without a GitHub account.** **Report a problem**
+  (Diagnostics, and **Send report** in the crash dialog) shows exactly
+  what will be sent, with personal data and network addresses replaced
+  and the log optional, and after you choose **Send** files it as a
+  public issue on GitHub. The same dialog can always save the report to a
+  file instead. The old way, which opened GitHub in the browser, is gone
   ([ADR 0161](../decisions/0161-reports-sent-from-the-app.md)).
 
 - **A window appears as soon as you click.** Opening an app from the Start
@@ -96,6 +97,16 @@ they are merged.
 
 ## Fixed
 
+- **Text in Hebrew reads right to left.** Dialogs and pages of the
+  Andruna app that mix Hebrew with English words (report a problem,
+  suggest a feature and others) now read right to left in Hebrew, and the
+  installer's terms page in Hebrew is right-aligned. Page titles no longer
+  break inside a word in a narrow window.
+- An app could close when Windows' graphics shader compiler failed on one
+  of its drawings, because Andruna gave Windows wrong limits for the app's
+  thread stacks, so the compiler's own error handling could not run.
+- The Andruna app could close when **Send report** was chosen in a crash
+  dialog while its main window was not open, and the report was lost.
 - A web page inside an app could stay blank because a helper process of
   Microsoft Edge WebView2 stalled when it started.
 - Removing Andruna now also removes the Windows sandbox profiles of its
