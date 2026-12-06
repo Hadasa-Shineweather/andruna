@@ -20,6 +20,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use andruna_sysd::checkin::{self, Request, Response};
 use andruna_sysd::identity::DeviceIdentity;
 
+mod common;
+
+/// The guard: once a test has its private root, the user's real data
+/// cannot be resolved in this process.
+#[test]
+fn a_test_cannot_reach_the_users_data() {
+    let root = common::private_root("guard");
+    assert!(root.starts_with(std::env::temp_dir()), "{}", root.display());
+    let err = andruna_sysd::Layout::for_current_user().unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A random-looking 64-bit value from the clock and the process.
 fn random() -> u64 {
     let t = SystemTime::now()
@@ -59,10 +72,11 @@ fn google_issues_an_android_id_to_andrunas_identity() {
         .as_millis() as u64;
     // A locally administered Wi-Fi address, as microG makes one.
     let mac = format!("{:012x}", (random() & 0xfcff_ffff_ffff) | 0x0200_0000_0000);
-    // The installation's own serial, as sysd gives it to the framework
-    // (created once if this user has none yet).
-    let layout = andruna_sysd::Layout::for_current_user().unwrap();
-    let serial = andruna_sysd::serial::get_or_create(&layout.root).unwrap();
+    // A serial made the way sysd makes an installation's, in a private
+    // root: the test never touches the user's Andruna data.
+    let root = common::private_root("checkin");
+    let serial = andruna_sysd::serial::get_or_create(&root).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
     let req = Request {
         identity: &id,
         gms_version: gms.version_code,

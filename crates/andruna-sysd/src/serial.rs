@@ -125,6 +125,12 @@ mod tests {
     }
 
     #[test]
+    fn unit_tests_cannot_reach_the_users_data() {
+        let err = crate::Layout::for_current_user().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
     fn format() {
         assert!(valid("0123456789ABCDEF"));
         for bad in [
