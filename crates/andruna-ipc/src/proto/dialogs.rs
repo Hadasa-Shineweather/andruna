@@ -27,6 +27,10 @@
 //! and [`choice::DISMISSED`]. The manager shows the Windows file dialog
 //! outside the app's container; sysd grants the app the chosen files
 //! (ADR 0074).
+//!
+//! A camera source question (type 4, ADR 0175) asks whether an app that
+//! opens one of the PC's cameras gets the camera or an image file the
+//! user chooses; sysd shows a file picker after "Choose an image".
 
 use super::location::WindowsLocation;
 use super::{DecodeError, Reader, Writer};
@@ -35,6 +39,7 @@ mod dialog_type {
     pub const PERMISSION: u16 = 1;
     pub const CRASH: u16 = 2;
     pub const FILE_PICKER: u16 = 3;
+    pub const CAMERA_SOURCE: u16 = 4;
 }
 
 /// The user's choice in a dialog, by dialog type. 0 is always "closed
@@ -60,6 +65,10 @@ pub mod choice {
     /// File picker: the user chose files or a folder; only through
     /// `FinishPicker`, which carries the paths.
     pub const PICKED: u16 = 1;
+    /// Camera source: "Use the camera" (ADR 0175).
+    pub const CAMERA_USE: u16 = 1;
+    /// Camera source: "Choose an image"; sysd then shows a file picker.
+    pub const CAMERA_CHOOSE_IMAGE: u16 = 2;
 }
 
 /// What a file picker asks for (Android's Storage Access Framework
@@ -157,6 +166,16 @@ pub struct CrashDialog {
     pub reason: String,
 }
 
+/// The question when an app opens one of the PC's cameras while the user
+/// allows an image in place of a camera (type 4, ADR 0175): "<App> wants
+/// to use the camera." Answered with [`choice::CAMERA_USE`],
+/// [`choice::CAMERA_CHOOSE_IMAGE`] or [`choice::DISMISSED`] (Cancel).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CameraSourceDialog {
+    /// The name of the camera the app opened, as Windows names it.
+    pub camera: String,
+}
+
 /// What a dialog asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DialogBody {
@@ -166,6 +185,8 @@ pub enum DialogBody {
     Crash(CrashDialog),
     /// Type 3.
     FilePicker(FilePickerDialog),
+    /// Type 4.
+    CameraSource(CameraSourceDialog),
     /// A type this version does not know; its body was skipped.
     Unknown(u16),
 }
@@ -181,6 +202,10 @@ impl DialogBody {
             Self::Crash(_) => c <= choice::CRASH_REPORT,
             // PICKED comes with paths (`FinishPicker`).
             Self::FilePicker(_) => c == choice::DISMISSED || c == choice::PICKED,
+            Self::CameraSource(_) => matches!(
+                c,
+                choice::DISMISSED | choice::CAMERA_USE | choice::CAMERA_CHOOSE_IMAGE
+            ),
             Self::Unknown(_) => c == choice::DISMISSED,
         }
     }
@@ -225,6 +250,10 @@ pub(super) fn write_body(w: &mut Writer, b: &DialogBody) {
             body.str(&f.initial_dir);
             dialog_type::FILE_PICKER
         }
+        DialogBody::CameraSource(c) => {
+            body.str(&c.camera);
+            dialog_type::CAMERA_SOURCE
+        }
         // Never produced by a server; written with an empty body.
         DialogBody::Unknown(t) => *t,
     };
@@ -257,6 +286,9 @@ pub(super) fn read_body(r: &mut Reader<'_>) -> Result<DialogBody, DecodeError> {
             suggested_name: b.str()?,
             initial_dir: b.str()?,
         }),
+        dialog_type::CAMERA_SOURCE => {
+            DialogBody::CameraSource(CameraSourceDialog { camera: b.str()? })
+        }
         t => {
             b.0 = &[];
             DialogBody::Unknown(t)
@@ -480,6 +512,22 @@ mod tests {
         assert!(!crash.accepts(4));
         assert!(DialogBody::Unknown(9).accepts(choice::DISMISSED));
         assert!(!DialogBody::Unknown(9).accepts(1));
+        let source = DialogBody::CameraSource(CameraSourceDialog {
+            camera: "Integrated Camera".into(),
+        });
+        for c in [
+            choice::DISMISSED,
+            choice::CAMERA_USE,
+            choice::CAMERA_CHOOSE_IMAGE,
+        ] {
+            assert!(source.accepts(c), "{c}");
+        }
+        assert!(!source.accepts(3));
+        let mut w = Writer(Vec::new());
+        write_body(&mut w, &source);
+        let mut r = Reader(&w.0);
+        assert_eq!(read_body(&mut r).unwrap(), source);
+        r.end().unwrap();
     }
 
     #[test]

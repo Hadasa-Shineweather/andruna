@@ -28,8 +28,8 @@ mod install;
 mod location;
 
 pub use dialogs::{
-    CrashDialog, Dialog, DialogBody, FilePickerDialog, PermissionDialog, PickedDocument,
-    PickerMode, choice,
+    CameraSourceDialog, CrashDialog, Dialog, DialogBody, FilePickerDialog, PermissionDialog,
+    PickedDocument, PickerMode, choice,
 };
 pub use events::{
     Event, EventKind, MAX_MISSING_FUNCTIONS, MAX_WAIT_MS, MissingFunction, Notification,

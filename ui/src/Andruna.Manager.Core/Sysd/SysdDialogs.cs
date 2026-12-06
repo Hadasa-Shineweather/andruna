@@ -26,6 +26,12 @@ public static class DialogChoice
 
     /// <summary>File picker: the user chose paths (only through FinishPicker, 0x0024, which carries them).</summary>
     public const ushort Picked = 1;
+
+    /// <summary>Camera source (ADR 0175): "Use the camera".</summary>
+    public const ushort CameraUse = 1;
+
+    /// <summary>Camera source: "Choose an image" (sysd then queues a file picker).</summary>
+    public const ushort CameraChooseImage = 2;
 }
 
 /// <summary>What a file picker asks for (Android's Storage Access Framework intents).</summary>
@@ -96,6 +102,13 @@ public abstract record DialogBody
 
         public override int GetHashCode() => SuggestedName.GetHashCode(StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// The question when an app opens one of the PC's cameras while the user
+    /// allows an image in place of a camera (type 4, ADR 0175): the camera, or an
+    /// image file the user chooses. Cancel is <see cref="DialogChoice.Dismissed"/>.
+    /// </summary>
+    public sealed record CameraSource(string Camera) : DialogBody;
 
     /// <summary>A type this version does not know; it is answered <see cref="DialogChoice.Dismissed"/>.</summary>
     public sealed record Unknown(ushort Type) : DialogBody;

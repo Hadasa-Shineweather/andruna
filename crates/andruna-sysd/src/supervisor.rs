@@ -458,9 +458,10 @@ impl Supervisor {
         let (stdin_r, stdin_w) =
             std::io::pipe().map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?;
         let server = Arc::new(
-            SystemServer::new(
+            SystemServer::with_image_camera(
                 std::fs::File::from(std::os::windows::io::OwnedHandle::from(stdin_w)),
                 self.missing_sink(),
+                crate::camera_source::image_in_place(&self.layout.root.join("system")),
             )
             .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?,
         );
@@ -1759,6 +1760,14 @@ impl Supervisor {
                     .is_some_and(|s| s.may_use(&name, crate::permissions::CAMERA))
             }))
         };
+        // An image in place of a camera, when the user allows it (ADR 0175).
+        let camera_images = camera.is_some().then(|| {
+            Arc::new(crate::camera_source::UserImages::new(
+                pkg.name.clone(),
+                layout.root.clone(),
+                self.dialogs.clone(),
+            )) as Arc<dyn andruna_media::camera_remote::ImageSource>
+        });
         let ctx = StartContext {
             layout: &layout,
             config: &self.config,
@@ -1771,6 +1780,7 @@ impl Supervisor {
             icon: presentation.icon.as_deref(),
             capture,
             camera,
+            camera_images,
             package_job: self.package_jobs(),
         };
         // Counted before the process exists, so its exit (which may come

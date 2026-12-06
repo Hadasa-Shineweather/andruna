@@ -645,7 +645,7 @@ fn dialog_kind(b: &andruna_ipc::DialogBody) -> &'static str {
         andruna_ipc::DialogBody::Permission(_) => "permission",
         andruna_ipc::DialogBody::Crash(_) => "crash",
         andruna_ipc::DialogBody::FilePicker(_) => "file_picker",
-
+        andruna_ipc::DialogBody::CameraSource(_) => "camera_source",
         andruna_ipc::DialogBody::Unknown(_) => "unknown",
     }
 }

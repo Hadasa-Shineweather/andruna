@@ -35,6 +35,7 @@ pub mod documents;
 pub mod drive;
 
 pub mod cacerts;
+pub mod camera_source;
 pub mod events;
 pub mod features;
 pub mod framework;

@@ -171,6 +171,30 @@
   <data name="SettingsAppTitleBarDescription" xml:space="preserve">
     <value>שורת הכותרת של חלון כל אפליקציה מקבלת את צבע האפליקציה. כשהאפשרות כבויה: סגנון Windows. חלונות פתוחים משתנים מיד</value>
   </data>
+  <data name="SettingsCameraHeader" xml:space="preserve">
+    <value>מצלמה</value>
+  </data>
+  <data name="SettingsImageInPlaceTitle" xml:space="preserve">
+    <value>אפשר בחירת תמונה מהמחשב במקום צילום במצלמה</value>
+  </data>
+  <data name="SettingsImageInPlaceDescription" xml:space="preserve">
+    <value>אפליקציות שמצלמות, למשל צ'ק או מסמך, יכולות לקבל קובץ תמונה שתבחרו במקום צילום מהמצלמה. חלק מהאפליקציות בודקות שמשתמשים במצלמה חיה, והן ימשיכו לסרב.</value>
+  </data>
+  <data name="CameraSourceWindowTitle" xml:space="preserve">
+    <value>מצלמה</value>
+  </data>
+  <data name="CameraSourceAsk" xml:space="preserve">
+    <value>{0} רוצה להשתמש במצלמה.</value>
+  </data>
+  <data name="CameraSourceUseCamera" xml:space="preserve">
+    <value>השתמש במצלמה</value>
+  </data>
+  <data name="CameraSourceChooseImage" xml:space="preserve">
+    <value>בחר תמונה</value>
+  </data>
+  <data name="CameraSourceCancel" xml:space="preserve">
+    <value>ביטול</value>
+  </data>
   <data name="AppSectionGpu" xml:space="preserve">
     <value>מעבד גרפי</value>
   </data>

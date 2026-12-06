@@ -416,6 +416,26 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   limits the rate, and set it up as DirectShow's path does.
   (`aosp/guest/jni/camera_legacy.cpp`, `aosp/guest/jni/camera_common.cpp`,
   `crates/andruna-media/src/camera.rs`)
+- **An image in place of a camera: shortcuts** - (ADR 0175) sysd keeps the
+  answer to "Use the camera / Choose an image / Cancel" while a stream of
+  that camera is open and for 5 s after the last one closed, because the
+  guest closes and reopens the camera when the app changes the preview or
+  picture size and the camera channel has no "the app released the
+  camera" message. An app that closes the camera and opens it again
+  within 5 s is not asked again. Proper: the guest's camera objects send
+  an explicit release (`Camera.release`, `CameraDevice.close`) on the
+  channel, and the answer ends there. The camera features are read when
+  the system server starts, so turning the setting on gives a PC without
+  a camera `android.hardware.camera` only after Andruna restarts (the
+  camera list follows the setting at each app start). Proper: the system
+  server re-reads the features when the setting changes. Cancel fails the
+  open with `ECANCELED`, which the legacy camera reports as "Fail to
+  connect to camera service" and Camera2 as `ERROR_CAMERA_DISCONNECTED`;
+  apps that start `ACTION_IMAGE_CAPTURE` still get no camera app (none is
+  installed). Proper: a capture activity that offers the same choice.
+  (`crates/andruna-media/src/camera_remote.rs`,
+  `crates/andruna-sysd/src/camera_source.rs`,
+  `crates/andruna-sysd/src/features.rs`)
 - **Bluetooth gaps** - on the PC's radio (ADR 0135) these are not done:
   classic discovery (`startDiscovery` false), RFCOMM and L2CAP sockets
   (`createRfcommSocketToServiceRecord` has no socket manager), pairing
