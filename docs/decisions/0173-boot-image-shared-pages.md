@@ -134,3 +134,15 @@ slower (medians of five runs: Notally 780 to 1405 ms, 2048 647 to 1323,
 Editor 2467 to 4910; before and after not interleaved): the non-moving
 space took the `.vdex` files' place, so the patch read every offset from
 the image file, one read per method. The layout above is the fix.
+
+## Measured (2026-12-06)
+Branch `land/boot-image` at `f6a88cae`, before and after interleaved on
+the same staged outputs with only libart swapped
+([memory baseline](../plan/memory-baseline.md#the-fix-vdex-files-below-the-image-base)):
+
+- Boot image private pages: Notally 15.60 to 5.98 MiB, 2048 15.46 to
+  5.82, Editor 15.58 to 5.96, system server 14.4 to 4.4. About 9.6 MiB
+  less per app, short of the 2.5 MiB estimate: the core images'
+  ArtMethods pages are still mostly private (not broken down).
+- Time to first frame, medians of five runs: Notally 865 to 884 ms, 2048
+  675 to 656, Editor 1551 to 1570, within the run-to-run spread.

@@ -21,8 +21,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (`andruna-boot-image-fixup-v1`, ART patch 0007) and keys the view file
   on libart's size and time, not on a checksum of the ART build. A `.vdex`
   file that lx cannot place where the view has it (its pages taken by an
-  earlier mapping) makes ART read the code item offsets from the image
-  file, one read per method. Proper: libart at a fixed address (ADR 0171)
+  earlier mapping, or a written one) makes ART read the code item offsets
+  from the image file (its ArtMethods section, once per image) and write
+  every `data_`. lx knows that an unmapped copy-on-write run was never
+  written only from Windows still reporting its pages as copy-on-write,
+  and only for runs it did not re-protect. Proper: libart at a fixed address (ADR 0171)
   and the nterp entry point in the view; the ART build's checksum in the
   view file's name. (crates/andruna-sysd/src/apps/artfix.rs,
   patches/art/0007-boot-image-fixup-writes-only-changes.patch,
