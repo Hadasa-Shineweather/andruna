@@ -164,6 +164,8 @@ struct Channel {
     to_app: Option<PipeWriter>,
     reports: mpsc::Receiver<FromApp>,
     session: Session,
+    /// What the app says about its display event connection.
+    display_events: mpsc::Receiver<String>,
 }
 
 impl Channel {
@@ -386,6 +388,7 @@ fn start_app(pkg: &Pkg) -> (ContainedProcess, Channel) {
         to_app: Some(to_app_w),
         reports,
         session: Session::new(),
+        display_events,
     };
     (process, ch)
 }
@@ -433,7 +436,8 @@ fn an_app_process_owns_and_draws_its_task_window() {
     // Display events (vsync) come from the app's own compositor, inside
     // the AppContainer: a connection opens on the window channel and
     // every requested vsync arrives, as Choreographer needs to start.
-    let line = display_events
+    let line = ch
+        .display_events
         .recv_timeout(Duration::from_secs(90))
         .expect("the app said nothing about display events");
     assert!(
