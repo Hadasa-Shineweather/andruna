@@ -445,6 +445,10 @@ public sealed class AppPageViewModel : ObservableObject
             }
 
             _installer = r.Value;
+            // The page shows the new state now, not after the report (which
+            // can wait for the network up to its timeout).
+            _changingInstaller = false;
+            RaiseInstaller();
             if (_services.InstallerReports is { } reports && r.Value!.Applies != before.Applies)
             {
                 var payload = Diagnostics.InstallerReportPayload.Build(

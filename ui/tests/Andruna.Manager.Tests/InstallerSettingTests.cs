@@ -99,6 +99,48 @@ public sealed class InstallerSettingTests : IDisposable
         Assert.Equal(2, http.Requests.Count);
     }
 
+    /// <summary>A worker that answers only when the test lets it.</summary>
+    private sealed class HeldHandler : HttpMessageHandler
+    {
+        public TaskCompletionSource Received { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Received.TrySetResult();
+            await Release.Task.WaitAsync(cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.Created) { Content = new StringContent("""{"ok":true}""") };
+        }
+    }
+
+    [Fact]
+    public async Task TheNewStateShows_WhileTheReportIsStillSending()
+    {
+        var asked = new List<InstallerChoice>();
+        var http = new HeldHandler();
+        await using var sysd = Sysd(listed: false, asked);
+        var services = TestServices.AppPage(new AndrunaPaths(_dir)) with
+        {
+            InstallerReports = new InstallerReportQueue(Path.Combine(_dir, "installer-reports.jsonl"), new ReportClient(new HttpClient(http), Endpoint)),
+        };
+        var vm = new AppPageViewModel(Package, new ServiceConnection(sysd.Client(), new FakeHost(true)), Strings, services);
+        await vm.LoadAsync();
+        var changed = new List<string?>();
+        vm.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+
+        var set = vm.SetInstalledFromPlayAsync(true);
+        await http.Received.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(set.IsCompleted);
+        Assert.True(vm.IsInstalledFromPlay);
+        Assert.True(vm.CanChangeInstallerSource);
+        Assert.Contains(nameof(AppPageViewModel.IsInstalledFromPlay), changed);
+
+        http.Release.SetResult();
+        await set;
+        Assert.True(vm.IsInstalledFromPlay);
+    }
+
     [Fact]
     public async Task AnAppOnTheList_ShowsTheListLine_AndTheUserCanTurnItOff()
     {
