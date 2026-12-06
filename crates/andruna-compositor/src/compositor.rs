@@ -845,7 +845,12 @@ struct State {
     gfx: Gfx,
     wins: HashMap<isize, Win>,
     ids: HashMap<WindowId, isize>,
+    /// The next window id.
     next_id: u64,
+    /// The next surface id: its own count, so the first surface of a
+    /// compositor is 1 whatever windows it opened before (an app's own
+    /// window names its main surface 1 to the window service, ADR 0172).
+    next_surface: u64,
     events: Sender<Event>,
     traits: DeviceTraits,
     layout_kcm: Option<isize>,
@@ -946,6 +951,7 @@ fn run(rx: Receiver<Cmd>, events: Sender<Event>, ready: Sender<io::Result<(u32, 
             wins: HashMap::new(),
             ids: HashMap::new(),
             next_id: 1,
+            next_surface: 1,
             events,
             traits: device_traits(),
             layout_kcm: None,
@@ -1447,8 +1453,8 @@ fn new_surface(
 ) -> io::Result<SurfaceId> {
     let v = s.gfx.create_surface(opaque)?;
     v.set_position(rect.left, rect.top)?;
-    let id = SurfaceId(s.next_id);
-    s.next_id += 1;
+    let id = SurfaceId(s.next_surface);
+    s.next_surface += 1;
     let size = (rect.width().max(1) as u32, rect.height().max(1) as u32);
     v.set_size(size)?;
     w.surfaces.push(Surf {

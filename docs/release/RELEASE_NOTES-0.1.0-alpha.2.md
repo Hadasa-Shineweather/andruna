@@ -85,6 +85,10 @@ they are merged.
   that draw their screen stopped right at start because they got no
   display refresh timing. They now get it from the app's own window
   ([ADR 0172](../decisions/0172-app-owned-window.md)).
+- With the same setting, apps that draw their screen also closed right
+  after start, because their window's drawing area never reached them, and
+  Andruna's log reported the app's own window as an extra window. Apps now
+  draw into their window, and the log no longer names it.
 
 ## Good to know
 
