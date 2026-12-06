@@ -306,6 +306,37 @@ fn reports_a_package_that_is_not_installed() {
     let out = env.launch("com.example.missing");
     assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
     assert!(stderr(&out).contains("not installed"), "{}", stderr(&out));
+
+    // The launcher's own log says what was asked and why it failed; sysd's
+    // log has the request as it arrived.
+    let launch = fs::read_to_string(env.root.join("logs").join("launch.log")).unwrap();
+    let lines: Vec<&str> = launch.lines().collect();
+    assert!(
+        lines[0].contains("event=launch package=com.example.missing action=start"),
+        "{launch}"
+    );
+    assert!(
+        lines.iter().any(|l| l.contains("event=sysd_started pid=")),
+        "{launch}"
+    );
+    let failed = lines.last().unwrap();
+    assert!(failed.contains("level=error"), "{launch}");
+    assert!(
+        failed.contains(
+            "event=launch_failed error=not_installed exit=3 package=com.example.missing detail="
+        ),
+        "{launch}"
+    );
+    let sysd = fs::read_to_string(env.root.join("logs").join("sysd.log")).unwrap();
+    let request = sysd
+        .lines()
+        .find(|l| l.contains("event=start_request"))
+        .unwrap_or_else(|| panic!("no start_request:\n{sysd}"));
+    assert!(request.contains("level=info"), "{request}");
+    assert!(request.contains("package=com.example.missing"), "{request}");
+    assert!(request.contains("source=StartPackage"), "{request}");
+    assert!(request.contains("background=false"), "{request}");
+    assert!(!request.contains("client_pid=\"\""), "{request}");
 }
 
 #[test]

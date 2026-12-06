@@ -197,6 +197,50 @@ fn counts_as_activity(package: &str) -> bool {
     package != framework::SYSTEM_PACKAGE
 }
 
+/// Where a start request came from: `source` names it (the pipe request,
+/// `pending_intent`, `system_server:<reason>`, `api` for sysd's own
+/// callers), `client_pid` is the pipe client's process when known.
+#[derive(Clone, Copy, Debug)]
+pub struct StartOrigin<'a> {
+    pub source: &'a str,
+    pub client_pid: Option<u32>,
+}
+
+impl<'a> StartOrigin<'a> {
+    pub fn new(source: &'a str) -> Self {
+        Self {
+            source,
+            client_pid: None,
+        }
+    }
+
+    pub fn client(source: &'a str, pid: Option<u32>) -> Self {
+        Self {
+            source,
+            client_pid: pid,
+        }
+    }
+}
+
+/// Logs a start request as it arrives, before anything can refuse it: a
+/// start that never reaches an app still leaves its trace.
+fn log_start_request(
+    package: &str,
+    activity: Option<&str>,
+    origin: &StartOrigin<'_>,
+    background: bool,
+) {
+    let client = origin.client_pid.map(|p| p.to_string()).unwrap_or_default();
+    info!(
+        "start_request",
+        package = package,
+        activity = activity.unwrap_or(""),
+        source = origin.source,
+        client_pid = client,
+        background = background
+    );
+}
+
 impl Supervisor {
     /// A supervisor that starts `host_exe` with the ART root next to it
     /// (`art\`), packages from the [`RecordStore`] of `layout`.
@@ -540,7 +584,11 @@ impl Supervisor {
                 .name("pending-start".into())
                 .spawn(move || {
                     if let Some(sup) = me.upgrade()
-                        && let Err(e) = sup.start_activity(&package, &activity)
+                        && let Err(e) = sup.start_from(
+                            &package,
+                            Some(&activity),
+                            &StartOrigin::new("pending_intent"),
+                        )
                     {
                         warn!(
                             "pending_intent_start_failed",
@@ -561,7 +609,7 @@ impl Supervisor {
                     let Some(sup) = me.upgrade() else { return };
                     match r {
                         framework::ProcessRequest::Start { package, reason } => {
-                            if let Err(e) = sup.start_background(&package) {
+                            if let Err(e) = sup.start_background(&package, &reason) {
                                 warn!(
                                     "background_start_failed",
                                     package = package,
@@ -1364,26 +1412,52 @@ impl Supervisor {
         package: &str,
         activity: &str,
     ) -> Result<(u32, bool), Failure> {
-        if !is_valid_activity_name(activity) {
-            return Err(Failure::new(
-                ErrorCode::InvalidPackageName,
-                format!("`{activity}` is not a valid activity name"),
-            ));
-        }
-        self.start_with(package, Some(activity), false)
+        self.start_from(package, Some(activity), &StartOrigin::new("api"))
     }
 
     /// Starts `package`, or focuses it when it already runs. Returns the
     /// host's process id and whether it was already running.
     pub fn start(self: &Arc<Self>, package: &str) -> Result<(u32, bool), Failure> {
-        self.start_with(package, None, false)
+        self.start_from(package, None, &StartOrigin::new("api"))
+    }
+
+    /// Starts `package` (or its `activity`) with a window for a request
+    /// from `origin`, which the log names; as [`Supervisor::start`] and
+    /// [`Supervisor::start_activity`].
+    pub fn start_from(
+        self: &Arc<Self>,
+        package: &str,
+        activity: Option<&str>,
+        origin: &StartOrigin<'_>,
+    ) -> Result<(u32, bool), Failure> {
+        log_start_request(package, activity, origin, false);
+        if let Some(a) = activity
+            && !is_valid_activity_name(a)
+        {
+            return Err(Failure::new(
+                ErrorCode::InvalidPackageName,
+                format!("`{a}` is not a valid activity name"),
+            ));
+        }
+        self.start_with(package, activity, false)
     }
 
     /// Starts `package`'s process without a task window, for background
     /// work the system server has for it (a broadcast to a manifest
     /// receiver, a service, a job). Nothing happens when it already runs.
-    /// Only framework apps have such work.
-    pub fn start_background(self: &Arc<Self>, package: &str) -> Result<(u32, bool), Failure> {
+    /// Only framework apps have such work. `reason` is the system server's
+    /// (`broadcast`, `service`, `job`), for the log.
+    pub fn start_background(
+        self: &Arc<Self>,
+        package: &str,
+        reason: &str,
+    ) -> Result<(u32, bool), Failure> {
+        log_start_request(
+            package,
+            None,
+            &StartOrigin::new(&format!("system_server:{reason}")),
+            true,
+        );
         self.start_with(package, None, true)
     }
 

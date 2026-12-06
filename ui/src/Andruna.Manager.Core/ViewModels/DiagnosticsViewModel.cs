@@ -265,16 +265,32 @@ public sealed class DiagnosticsViewModel : ObservableObject
             ? new ReportClient(http, endpoint).SendAsync(payload, cancel)
             : throw new InvalidOperationException("No report endpoint is configured.");
 
-    /// <summary>The end of each log, each at most half of what a report carries.</summary>
+    /// <summary>
+    /// andruna-launch's own log (what Start menu shortcuts and notification
+    /// clicks asked for, and why a start failed before sysd saw it).
+    /// </summary>
+    public const string LaunchLogFile = "launch.log";
+
+    /// <summary>Lines and characters of the launcher's log a sent report carries at most.</summary>
+    public const int SendLaunchLogLines = 40;
+
+    public const int SendLaunchLogChars = 4_000;
+
+    /// <summary>
+    /// The end of each log: the launcher's (small), then the service's and
+    /// the app processes', each at most half of what is left.
+    /// </summary>
     private string SendLog()
     {
         var parts = new List<string>();
-        foreach (var name in LogFiles)
+        var share = ((ReportPayloadBuilder.MaxLog - SendLaunchLogChars) / 2) - 100;
+        foreach (var (name, lines, chars) in LogFiles.Select(n => (n, SendLogLines, share))
+            .Append((LaunchLogFile, SendLaunchLogLines, SendLaunchLogChars - 100)))
         {
-            var lines = AndrunaPaths.Tail(Path.Combine(_paths.Logs, name), SendLogLines);
-            if (lines.Count > 0)
+            var tail = AndrunaPaths.Tail(Path.Combine(_paths.Logs, name), lines);
+            if (tail.Count > 0)
             {
-                var text = ReportPayloadBuilder.KeepNewest(string.Join("\n", lines), (ReportPayloadBuilder.MaxLog / 2) - 100);
+                var text = ReportPayloadBuilder.KeepNewest(string.Join("\n", tail), chars);
                 parts.Add($"== {name} ==\n{text}");
             }
         }

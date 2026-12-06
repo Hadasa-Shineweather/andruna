@@ -1072,6 +1072,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   handler tests in a local Workers runtime with a fake GitHub.
   (services/report-worker, p4-report-send, ADR 0161)
 
+- **The launcher's log writer** - andruna-launch writes `launch.log`
+  with a small logfmt writer of its own (64 KB, one rotated file), a
+  second copy of sysd's format and timestamp code, because the launcher
+  does not link sysd. Proper: one shared logging module (in a small
+  crate both use). (crates/andruna-launch/src/log.rs, fix/triage-small)
+
 ## Tests and CI
 
 - **Background driver pictures and idleness** - a minimized window's

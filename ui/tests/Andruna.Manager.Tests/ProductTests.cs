@@ -841,6 +841,36 @@ public sealed class DiagnosticsViewModelTests : IDisposable
         Assert.Contains("CrashReasonAccessViolation", text, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A start that never reached an app (issue 3) shows only in the
+    /// launcher's log: both a sent and a saved report carry it.
+    /// </summary>
+    [Fact]
+    public async Task Reports_CarryTheLaunchersLog()
+    {
+        var paths = new AndrunaPaths(_dir);
+        Directory.CreateDirectory(paths.Logs);
+        File.WriteAllLines(Path.Combine(paths.Logs, "sysd.log"), ["ts=1 level=info event=listening"]);
+        File.WriteAllLines(Path.Combine(paths.Logs, DiagnosticsViewModel.LaunchLogFile), [
+            .. Enumerable.Range(1, 100).Select(i => $"ts={i} level=info event=launch package=com.example.old"),
+            "ts=101 level=error event=launch_failed package=com.example.app error=sysd_timeout",
+        ]);
+        await using var sysd = FakeSysd.Running("com.example.app");
+        var vm = new DiagnosticsViewModel(new ServiceConnection(sysd.Client(), new FakeHost(true)), sysd.Client, paths, Strings, "en-US", "0.1.0");
+        await vm.LoadAsync();
+
+        var sent = vm.BuildSendPayload(SendKind.Problem, "com.example.app", "it never opens").Log;
+        Assert.Contains("== launch.log ==", sent, StringComparison.Ordinal);
+        Assert.Contains("event=launch_failed package=com.example.app error=sysd_timeout", sent, StringComparison.Ordinal);
+        Assert.Contains("== sysd.log ==", sent, StringComparison.Ordinal);
+        Assert.DoesNotContain("ts=1 level=info event=launch ", sent, StringComparison.Ordinal);
+
+        var zip = Path.Combine(_dir, "report.zip");
+        await vm.SaveReportAsync(zip);
+        using var archive = ZipFile.OpenRead(zip);
+        Assert.Contains("logs/launch.log", archive.Entries.Select(e => e.FullName));
+    }
+
     [Fact]
     public async Task SavedReport_IsRedacted()
     {

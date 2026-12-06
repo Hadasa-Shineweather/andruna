@@ -242,6 +242,13 @@ fn broadcasts_and_services_start_another_apps_process() {
         )),
         "no background start of {TARGET}"
     );
+    assert!(
+        log.contains(&format!(
+            "level=info pid={} event=start_request package={TARGET} activity=\"\" source=system_server:broadcast client_pid=\"\" background=true",
+            std::process::id()
+        )),
+        "no start request of {TARGET}"
+    );
     assert_eq!(
         log.lines()
             .filter(|l| l.contains("event=host_started") && l.contains(&format!("package={TARGET}")))
