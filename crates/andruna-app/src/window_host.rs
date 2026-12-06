@@ -341,6 +341,10 @@ impl WindowHost {
                     main.0, MAIN_SURFACE.0
                 )));
             }
+            // The app's WebViews are created as child windows of this
+            // window, never adopted (task T9): they are clipped by the
+            // surfaces above the main one all the same.
+            compositor.clip_child_windows(window)?;
             Ok((hwnd, connection, main))
         })();
         let (hwnd, connection, main) = match opened {
@@ -588,13 +592,14 @@ fn forward(
 }
 
 /// Runs the window channel: waits for sysd's [`ToApp::Spec`], opens the
-/// window, hands the guest's end of its surface channel to `opened`, then
-/// applies sysd's messages and sends the window's reports until sysd
-/// closes the channel (the window closes with it).
+/// window, hands the guest's end of its surface channel and the window's
+/// handle (the parent of the app's WebViews) to `opened`, then applies
+/// sysd's messages and sends the window's reports until sysd closes the
+/// channel (the window closes with it).
 pub fn serve<R: Read, W: Write + Send + 'static>(
     mut from_sysd: R,
     to_sysd: W,
-    opened: impl FnOnce(Connection),
+    opened: impl FnOnce(Connection, isize),
 ) -> io::Result<()> {
     let spec = match w::recv_to_app(&mut from_sysd)? {
         Some(ToApp::Spec(s)) => s,
@@ -615,7 +620,7 @@ pub fn serve<R: Read, W: Write + Send + 'static>(
         }
     };
     let (host, connection) = WindowHost::open(&spec, send.clone())?;
-    opened(connection);
+    opened(connection, host.hwnd());
     while let Some(m) = w::recv_to_app(&mut from_sysd)? {
         match host.apply(m) {
             Ok(Some(reply)) => send(reply),

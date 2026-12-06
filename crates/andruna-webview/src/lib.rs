@@ -6,9 +6,12 @@
 //! directory (one profile per package) and the browser processes inherit
 //! the container's capabilities, so a page reaches the network only when
 //! the app holds `INTERNET` (ADR 0100). Each view is a WebView2 controller
-//! in a host window that sysd's compositor makes a child of the app's
-//! task window, where the view's frame puts it; WebView2 then handles
-//! input, focus, IME, scrolling and drawing itself.
+//! in a host window that is a child of the app's task window, where the
+//! view's frame puts it; WebView2 then handles input, focus, IME,
+//! scrolling and drawing itself. With sysd's task window (`window_owner =
+//! "sysd"`) sysd's compositor adopts the host window; with the app's own
+//! task window (`window_owner = "app"`, ADR 0172) the host window is
+//! created as its child ([`Parent`]).
 //!
 //! The Java side is `org.andruna.webkit` (a `WebViewFactoryProvider`); it
 //! talks to this crate through two natives of `HostBridge`, implemented
@@ -56,7 +59,7 @@ pub mod proto;
 mod ui;
 pub mod url;
 
-pub use host::{Adopter, Config, Host, configure, set_occluders};
+pub use host::{Adopter, Config, Host, Parent, configure, set_occluders};
 
 /// The browser version of the installed WebView2 runtime (Evergreen), for
 /// the default user agent; `None` without a runtime.

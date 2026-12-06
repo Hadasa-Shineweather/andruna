@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use andruna_webview::proto::{Bounds, Command, Settings};
-use andruna_webview::{Config, Host, configure, jni};
+use andruna_webview::{Config, Host, Parent, configure, jni};
 use serde_json::{Value, json};
 
 const LOCAL_PAGE: &str = r#"<!doctype html><html><head><meta charset="utf-8">
@@ -424,7 +424,7 @@ fn requests_are_offered_to_the_app_and_its_responses_served() {
     std::fs::create_dir_all(&root).unwrap();
     assert!(configure(Config {
         user_data: root.join("app_webview"),
-        adopter: None,
+        parent: Parent::None,
     }));
     let port443 = watch_443();
     let http = http_server();
