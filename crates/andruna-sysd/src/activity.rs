@@ -120,8 +120,10 @@ mod tests {
 
     #[test]
     fn idle_after_timeout_when_nothing_runs() {
-        let a = Activity::new(Duration::from_millis(50));
+        // The idle clock starts in `new`, so the test's clock must start
+        // before it, or a slow runner sees less than the timeout elapse.
         let t = Instant::now();
+        let a = Activity::new(Duration::from_millis(50));
         assert!(a.wait_idle());
         assert!(t.elapsed() >= Duration::from_millis(50));
     }
