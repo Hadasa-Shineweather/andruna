@@ -1724,7 +1724,7 @@ fn screenshot(h: Hwnd) -> io::Result<Image> {
 /// moment in the capture host (a cloaked window that is never seen) at
 /// the window's restored size, composed there and taken back (ADR 0164).
 fn screenshot_minimized(w: WindowId) -> io::Result<Image> {
-    let (host, size) = with_state(|s| -> io::Result<(Hwnd, Size)> {
+    let (host, size, caption) = with_state(|s| -> io::Result<(Hwnd, Size, Option<Caption>)> {
         let h = *s
             .ids
             .get(&w)
@@ -1754,7 +1754,7 @@ fn screenshot_minimized(w: WindowId) -> io::Result<Image> {
             .ok_or_else(|| io::Error::other("no such window"))?;
         win.tree.show_in(Some(target))?;
         s.gfx.commit()?;
-        Ok((host, size))
+        Ok((host, size, win.caption.clone()))
     })
     .unwrap_or_else(|| Err(io::Error::other("compositor busy")))?;
     // Two compositions: the first applies the commit, the second draws.
@@ -1773,7 +1773,11 @@ fn screenshot_minimized(w: WindowId) -> io::Result<Image> {
     if let Some(Err(e)) = back {
         return Err(e);
     }
-    shot
+    let mut shot = shot?;
+    if let Some(c) = caption {
+        c.fill_buttons_area(&mut shot);
+    }
+    Ok(shot)
 }
 
 /// Applies one driver step to a window (ADR 0164): the same trackers and

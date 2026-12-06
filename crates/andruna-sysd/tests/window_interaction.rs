@@ -13,24 +13,33 @@
 //!    app gets `onConfigurationChanged` (it declares the size changes), lays
 //!    out at the new size, draws, and the compositor's next screenshot has
 //!    the new size with the app's background at its new edge.
-//! 2. Mouse: a click (`SendInput`) in the middle of the target reaches the
-//!    target's `onTouchEvent` at its middle (tool type mouse) and its
-//!    `onClick`. Touch: a synthetic touch screen's tap (finger).
+//! 2. Mouse: a click in the middle of the target reaches the target's
+//!    `onTouchEvent` at its middle (tool type mouse) and its `onClick`.
+//!    Touch: a tap (finger). Both come from the background driver
+//!    (ADR 0164), which never touches the desktop; with
+//!    `ANDRUNA_TEST_DESKTOP_INPUT=1` they are real input instead
+//!    (`SendInput`, a synthetic touch screen).
 //! 3. Keyboard: keys posted to the task window type "hi" (US layout), then
 //!    "שלום" with the window's thread on the Hebrew layout; a committed
 //!    character without a key (WM_CHAR) arrives as text; an IME
-//!    composition, when an IME is installed.
+//!    composition, when an IME is installed. With `window_owner = "app"`
+//!    (`ANDRUNA_WINDOW_OWNER=app`) the app's window drops posted key and
+//!    character messages by design (ADR 0172, task T10), so the keys and
+//!    the committed characters come from the background driver instead.
 //! 4. Paste: text put on the Windows clipboard, Ctrl+V in the EditText.
 //!
-//! Screenshots of each step go into the test's root. Mouse, touch and the
-//! clipboard need an interactive desktop where the task window can take the
-//! foreground; without one those steps report themselves skipped.
+//! Screenshots of each step go into the test's root. The clipboard needs
+//! an interactive desktop where the task window can take the foreground;
+//! without one that step reports itself skipped.
 //! Needs what tests/window_activity.rs needs.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use andruna_compositor::android::keycode;
+use andruna_compositor::compositor::WindowId;
+use andruna_compositor::drive::{Gesture, Point};
 use andruna_compositor::geom::Rect;
 use andruna_compositor::sys::gfx::Image;
 use andruna_compositor::sys::{ime, inject, win};
@@ -58,12 +67,27 @@ const WM_INPUTLANGCHANGE: u32 = 0x51;
 /// in the process (the compositor's thread included), then
 /// `WM_INPUTLANGCHANGE` to the task window, on which the compositor gives
 /// the input services the layout's key character map.
-fn switch_layout(hwnd: win::Hwnd, hkl: isize) {
+///
+/// With `window_owner = "app"` the compositor's thread is the app's, in
+/// another process, which keeps the user's layout: only the user's own
+/// switch changes it. There the test gives the input services the
+/// layout's key character map itself, as sysd does when the focused app
+/// reports a layout from Windows' list (ADR 0172).
+fn switch_layout(typist: &Typist, inputd: Option<&InputServices>, hkl: isize) {
     assert!(
         ime::activate_for_process(hkl),
         "layout {hkl:#x} not activated"
     );
-    inject::post(hwnd, WM_INPUTLANGCHANGE, 0, hkl).unwrap();
+    inject::post(typist.hwnd, WM_INPUTLANGCHANGE, 0, hkl).unwrap();
+    if typist.driven {
+        use andruna_compositor::input::kcm::{self, Mods};
+        let kcm = kcm::generate(|scan, mods: Mods| ime::key_output(hkl, scan, mods));
+        inputd
+            .expect("andruna_inputd")
+            .set_layout(&kcm)
+            .expect("the layout's key character map");
+    }
+    // The input services load the new map on their own thread.
     std::thread::sleep(Duration::from_millis(500));
 }
 
@@ -251,13 +275,91 @@ fn text_of(l: &str) -> Option<String> {
     String::from_utf8(bytes?).ok()
 }
 
-/// Posts a key (down and up) to the task window, as the keyboard stack
-/// would after translation: the compositor turns the scan code into the
-/// Android key code and the active layout's character map gives the
-/// character.
-fn key(hwnd: win::Hwnd, vk: usize, scan: u16) {
-    inject::post(hwnd, WM_KEYDOWN, vk, inject::key_lparam(scan, true)).unwrap();
-    inject::post(hwnd, WM_KEYUP, vk, inject::key_lparam(scan, false)).unwrap();
+/// How the test types into the task window.
+///
+/// Posted (sysd's own task windows): a key goes to the window as the
+/// keyboard stack would deliver it after translation: the compositor
+/// turns the scan code into the Android key code and the active layout's
+/// character map gives the character; a committed character is a
+/// `WM_CHAR`.
+///
+/// Driven (`window_owner = "app"`): the app's window procedure drops
+/// posted key and character messages (the input guard, ADR 0172), so the
+/// key goes through the background driver (ADR 0164) as its Android key
+/// code, from the keyboard device with its scan code and the same
+/// character map, and a committed character as committed text.
+struct Typist {
+    supervisor: Arc<Supervisor>,
+    window: WindowId,
+    hwnd: win::Hwnd,
+    driven: bool,
+}
+
+impl Typist {
+    fn new(r: &Running) -> Typist {
+        let driven = r.supervisor.windows().window_owner() == andruna_sysd::wm::WindowOwner::App;
+        Typist {
+            supervisor: r.supervisor.clone(),
+            window: r.window,
+            hwnd: r.hwnd,
+            driven,
+        }
+    }
+
+    fn drive(&self, g: Gesture) {
+        self.supervisor
+            .windows()
+            .drive(self.window, &g)
+            .expect("the driver's input");
+    }
+
+    /// A key (down and up): its Windows virtual key and scan code, and its
+    /// Android key code; `ctrl` held around it.
+    fn key(&self, vk: usize, scan: u16, code: i32, ctrl: bool) {
+        if self.driven {
+            let modifiers = if ctrl {
+                vec![keycode::CTRL_LEFT]
+            } else {
+                vec![]
+            };
+            self.drive(Gesture::Key { code, modifiers });
+            return;
+        }
+        let ctrl_key = |down: bool| {
+            let m = if down { WM_KEYDOWN } else { WM_KEYUP };
+            inject::post(self.hwnd, m, 0x11, inject::key_lparam(0x1D, down)).unwrap();
+        };
+        if ctrl {
+            ctrl_key(true);
+        }
+        inject::post(self.hwnd, WM_KEYDOWN, vk, inject::key_lparam(scan, true)).unwrap();
+        inject::post(self.hwnd, WM_KEYUP, vk, inject::key_lparam(scan, false)).unwrap();
+        if ctrl {
+            ctrl_key(false);
+        }
+    }
+
+    /// A character committed without a key (as the emoji panel or an IME
+    /// commits it).
+    fn commit(&self, c: char) {
+        if self.driven {
+            self.drive(Gesture::Text(c.to_string()));
+        } else {
+            inject::post(self.hwnd, WM_CHAR, c as usize, 1).unwrap();
+        }
+    }
+
+    /// Android's window focus for the task window: what Windows' keyboard
+    /// focus gives it (`WM_SETFOCUS`, the message Windows sends a window
+    /// that gains it), or the driver's focus.
+    fn focus(&self) {
+        if self.driven {
+            self.drive(Gesture::Focus(true));
+        } else {
+            const WM_SETFOCUS: u32 = 0x0007;
+            inject::post(self.hwnd, WM_SETFOCUS, 0, 0).unwrap();
+        }
+    }
 }
 
 fn shot(
@@ -451,6 +553,8 @@ fn mouse_touch_keyboard_and_paste_reach_the_activity() {
         return;
     };
     let (supervisor, window, hwnd, root) = (r.supervisor.clone(), r.window, r.hwnd, r.root.clone());
+    let typist = Typist::new(&r);
+    let inputd = r._inputd.clone();
     let reports = &mut r.reports;
     // Where the target is on the screen.
     let target = reports_target(reports);
@@ -471,23 +575,20 @@ fn mouse_touch_keyboard_and_paste_reach_the_activity() {
     // (ViewRootImpl drops other events of a window without focus). On a
     // desktop where this process may take the foreground the window gets it
     // as a user's click would give it; otherwise (a shared desktop, CI) the
-    // test posts WM_SETFOCUS, the message Windows sends a window that gains
-    // the keyboard focus, so the compositor tells the app, and touches no
-    // other window. Real pointer input (SendInput, a synthetic touch
-    // screen) needs the window under the pointer: it runs when the window
-    // is in the foreground, or with ANDRUNA_TEST_DESKTOP_INPUT=1, which
-    // makes the window top-most first.
-    const WM_SETFOCUS: u32 = 0x0007;
+    // test gives it Android's focus (`Typist::focus`) and touches no other
+    // window. Real pointer input (SendInput, a synthetic touch screen)
+    // moves the user's pointer: it runs only with
+    // ANDRUNA_TEST_DESKTOP_INPUT=1, which makes the window top-most first;
+    // otherwise the background driver clicks and taps.
     let foreground = supervisor.windows().focus_package(PACKAGE) == Some(true);
-    let desktop_input =
-        foreground || std::env::var("ANDRUNA_TEST_DESKTOP_INPUT").as_deref() == Ok("1");
+    let desktop_input = std::env::var("ANDRUNA_TEST_DESKTOP_INPUT").as_deref() == Ok("1");
     // Until the activity reports it: a focus message that arrives while the
     // window is still being set up can be followed by its initial
     // unfocused state, as a user's later click would not be.
     let end = Instant::now() + Duration::from_secs(10);
     loop {
         if !foreground {
-            inject::post(hwnd, WM_SETFOCUS, 0, 0).unwrap();
+            typist.focus();
         }
         if reports
             .try_wait(Duration::from_secs(1), |l| {
@@ -504,7 +605,7 @@ fn mouse_touch_keyboard_and_paste_reach_the_activity() {
         if foreground {
             "the task window is in the foreground"
         } else {
-            "WM_SETFOCUS posted (no foreground)"
+            "Android's focus given by the test (no foreground)"
         }
     );
     if desktop_input && !foreground {
@@ -519,9 +620,9 @@ fn mouse_touch_keyboard_and_paste_reach_the_activity() {
     // app's key character map follows.
     let us = ime::load_layout("00000409").expect("the US layout");
     let users = ime::current_layout();
-    switch_layout(hwnd, us);
-    key(hwnd, 0x48, 0x23); // H
-    key(hwnd, 0x49, 0x17); // I
+    switch_layout(&typist, inputd.as_deref(), us);
+    typist.key(0x48, 0x23, keycode::H, false);
+    typist.key(0x49, 0x17, keycode::I, false);
     reports.wait("text hi", Duration::from_secs(10), |l| {
         (text_of(l)? == "hi").then_some(())
     });
@@ -531,44 +632,71 @@ fn mouse_touch_keyboard_and_paste_reach_the_activity() {
     match ime::load_layout("0000040D") {
         None => eprintln!("keyboard: no Hebrew layout on this machine; skipped"),
         Some(hkl) => {
-            switch_layout(hwnd, hkl);
-            for (vk, scan) in [(0x41, 0x1E), (0x4B, 0x25), (0x55, 0x16), (0x4F, 0x18)] {
-                key(hwnd, vk, scan); // A K U O: ש ל ו ם
+            switch_layout(&typist, inputd.as_deref(), hkl);
+            for (vk, scan, code) in [
+                (0x41, 0x1E, keycode::A),
+                (0x4B, 0x25, keycode::K),
+                (0x55, 0x16, keycode::U),
+                (0x4F, 0x18, keycode::O),
+            ] {
+                typist.key(vk, scan, code, false); // A K U O: ש ל ו ם
             }
             let got = reports.wait("Hebrew text", Duration::from_secs(10), |l| {
                 text_of(l).filter(|t| t.chars().count() >= 6)
             });
             assert_eq!(got, "hiשלום", "Hebrew layout typing");
             println!("keyboard: \"שלום\" typed with the Hebrew layout");
-            switch_layout(hwnd, us);
+            switch_layout(&typist, inputd.as_deref(), us);
         }
     }
-    // A character without a key (as the emoji panel or an IME commits it).
-    let before = reports_text(reports);
-    inject::post(hwnd, WM_CHAR, 0x05D0, 1).unwrap(); // א
-    let want = format!("{before}א");
-    reports.wait("committed character", Duration::from_secs(10), |l| {
-        (text_of(l)? == want).then_some(())
-    });
-    println!("keyboard: a committed character (WM_CHAR) arrived as text");
-    // Keys and committed characters interleaved without pauses: they take
-    // two paths (the window's channel, the editor's input connection) and
-    // still arrive in the order they were typed.
-    let before = reports_text(reports);
-    for _ in 0..3 {
-        key(hwnd, 0x58, 0x2D); // X: x
-        inject::post(hwnd, WM_CHAR, 0x05D1, 1).unwrap(); // ב
-        key(hwnd, 0x59, 0x15); // Y: y
+    // Committed text of an app that owns its window goes through sysd's
+    // IME broker, which forwards it only while that window is Windows'
+    // foreground window, and then gives the input services the layout the
+    // app's window reported (the map follows the window that types,
+    // ADR 0172).
+    if typist.driven && win::foreground_and_cursor().0 != hwnd.0 {
+        eprintln!(
+            "keyboard: committed text of an app-owned window needs it in the foreground; skipped"
+        );
+    } else {
+        // A character without a key (as the emoji panel or an IME commits
+        // it).
+        let before = reports_text(reports);
+        typist.commit('\u{05D0}'); // א
+        let want = format!("{before}א");
+        reports.wait("committed character", Duration::from_secs(10), |l| {
+            (text_of(l)? == want).then_some(())
+        });
+        println!("keyboard: a committed character arrived as text");
+        // Keys and committed characters interleaved without pauses: they
+        // take two paths (the window's channel, the editor's input
+        // connection) and still arrive in the order they were typed.
+        // Driven, the keys are spaces: the same character in every layout
+        // the app's window may report.
+        let (a, b) = if typist.driven {
+            (
+                (0x20, 0x39, keycode::SPACE, ' '),
+                (0x20, 0x39, keycode::SPACE, ' '),
+            )
+        } else {
+            ((0x58, 0x2D, keycode::X, 'x'), (0x59, 0x15, keycode::Y, 'y'))
+        };
+        let before = reports_text(reports);
+        for _ in 0..3 {
+            typist.key(a.0, a.1, a.2, false);
+            typist.commit('\u{05D1}'); // ב
+            typist.key(b.0, b.1, b.2, false);
+        }
+        let want = format!("{before}{}", format!("{}ב{}", a.3, b.3).repeat(3));
+        let got = reports.wait("interleaved typing", Duration::from_secs(10), |l| {
+            text_of(l).filter(|t| t.chars().count() >= want.chars().count())
+        });
+        assert_eq!(
+            got, want,
+            "keys and committed characters in the typed order"
+        );
+        println!("keyboard: keys and committed characters arrived in the typed order");
     }
-    let want = format!("{before}xבyxבyxבy");
-    let got = reports.wait("interleaved typing", Duration::from_secs(10), |l| {
-        text_of(l).filter(|t| t.chars().count() >= want.chars().count())
-    });
-    assert_eq!(
-        got, want,
-        "keys and committed characters in the typed order"
-    );
-    println!("keyboard: keys and committed characters arrived in the typed order");
     eprintln!(
         "keyboard: IME composition needs an IME (for example Japanese) installed and active; not driven by this test"
     );
@@ -577,73 +705,90 @@ fn mouse_touch_keyboard_and_paste_reach_the_activity() {
     ime::activate_for_process(users);
 
     // --- 3. Mouse and touch ---------------------------------------------------
-    if !desktop_input {
-        eprintln!(
-            "mouse and touch: real pointer input needs the task window under the pointer (foreground, or ANDRUNA_TEST_DESKTOP_INPUT=1); skipped"
-        );
-    } else {
-        reports.skip_all();
-        let (tx, ty) = (target.2 / 2, target.3 / 2);
+    // The background driver's click and tap, in the app's pixels; real
+    // pointer input with ANDRUNA_TEST_DESKTOP_INPUT=1 only.
+    reports.skip_all();
+    let (tx, ty) = (target.2 / 2, target.3 / 2);
+    let clicked = if desktop_input {
         let (cx, cy) = screen_of(target.0 + tx, target.1 + ty);
-        match inject::mouse_click(cx, cy) {
-            Err(e) => eprintln!("mouse: SendInput refused ({e}); skipped"),
-            Ok(()) => {
-                let down = reports.wait("mouse down in the target", Duration::from_secs(10), |l| {
-                    nums(l, "touch ").filter(|v| v[0] == 0)
-                });
-                assert!(
-                    (down[1] - tx).abs() <= 2 && (down[2] - ty).abs() <= 2,
-                    "mouse down at {:?} in the target, want ({tx}, {ty})",
-                    &down[1..3]
-                );
-                assert_eq!(down[3], TOOL_MOUSE, "tool type");
-                reports.wait("onClick (mouse)", Duration::from_secs(10), |l| {
-                    (l == "click").then_some(())
-                });
-                println!(
-                    "mouse: down at ({}, {}) in the target, onClick",
-                    down[1], down[2]
-                );
-            }
+        inject::mouse_click(cx, cy).map_err(|e| format!("SendInput refused ({e})"))
+    } else {
+        typist.drive(Gesture::Click {
+            at: Point::app((target.0 + tx) as f32, (target.1 + ty) as f32),
+            secondary: false,
+        });
+        Ok(())
+    };
+    match clicked {
+        Err(e) => eprintln!("mouse: {e}; skipped"),
+        Ok(()) => {
+            let down = reports.wait("mouse down in the target", Duration::from_secs(10), |l| {
+                nums(l, "touch ").filter(|v| v[0] == 0)
+            });
+            assert!(
+                (down[1] - tx).abs() <= 2 && (down[2] - ty).abs() <= 2,
+                "mouse down at {:?} in the target, want ({tx}, {ty})",
+                &down[1..3]
+            );
+            assert_eq!(down[3], TOOL_MOUSE, "tool type");
+            reports.wait("onClick (mouse)", Duration::from_secs(10), |l| {
+                (l == "click").then_some(())
+            });
+            println!(
+                "mouse: down at ({}, {}) in the target, onClick",
+                down[1], down[2]
+            );
         }
+    }
+    let (px, py) = (target.2 / 4, target.3 / 4);
+    // The synthetic touch screen stays until the tap is reported.
+    let mut _screen = None;
+    let tapped = if desktop_input {
+        let (sx, sy) = screen_of(target.0 + px, target.1 + py);
         match inject::Touch::new(1) {
-            Err(e) => eprintln!("touch: no synthetic touch screen ({e}); skipped"),
+            Err(e) => Err(format!("no synthetic touch screen ({e})")),
             Ok(t) => {
-                let (px, py) = (target.2 / 4, target.3 / 4);
-                let (sx, sy) = screen_of(target.0 + px, target.1 + py);
                 let r = t
                     .frame(&[(1, sx, sy, inject::Phase::Down)])
-                    .and_then(|_| t.frame(&[(1, sx, sy, inject::Phase::Up)]));
-                match r {
-                    Err(e) => eprintln!("touch: injection refused ({e}); skipped"),
-                    Ok(()) => {
-                        let down = reports.wait(
-                            "touch down in the target",
-                            Duration::from_secs(10),
-                            |l| nums(l, "touch ").filter(|v| v[0] == 0),
-                        );
-                        assert!(
-                            (down[1] - px).abs() <= 2 && (down[2] - py).abs() <= 2,
-                            "touch down at {:?}, want ({px}, {py})",
-                            &down[1..3]
-                        );
-                        assert_eq!(down[3], TOOL_FINGER, "tool type");
-                        reports.wait("onClick (touch)", Duration::from_secs(10), |l| {
-                            (l == "click").then_some(())
-                        });
-                        println!(
-                            "touch: down at ({}, {}) in the target, onClick",
-                            down[1], down[2]
-                        );
-                    }
-                }
+                    .and_then(|_| t.frame(&[(1, sx, sy, inject::Phase::Up)]))
+                    .map_err(|e| format!("injection refused ({e})"));
+                _screen = Some(t);
+                r
             }
+        }
+    } else {
+        typist.drive(Gesture::Tap {
+            at: Point::app((target.0 + px) as f32, (target.1 + py) as f32),
+            hold: Duration::ZERO,
+        });
+        Ok(())
+    };
+    match tapped {
+        Err(e) => eprintln!("touch: {e}; skipped"),
+        Ok(()) => {
+            let down = reports.wait("touch down in the target", Duration::from_secs(10), |l| {
+                nums(l, "touch ").filter(|v| v[0] == 0)
+            });
+            assert!(
+                (down[1] - px).abs() <= 2 && (down[2] - py).abs() <= 2,
+                "touch down at {:?}, want ({px}, {py})",
+                &down[1..3]
+            );
+            assert_eq!(down[3], TOOL_FINGER, "tool type");
+            reports.wait("onClick (touch)", Duration::from_secs(10), |l| {
+                (l == "click").then_some(())
+            });
+            println!(
+                "touch: down at ({}, {}) in the target, onClick",
+                down[1], down[2]
+            );
         }
     }
 
     // --- 4. Paste -----------------------------------------------------------------
     // sysd gives the clipboard to the app whose window is in the foreground
-    // only (ADR 0073); a posted WM_SETFOCUS rightly does not count.
+    // only (ADR 0073); Android's focus given by the test rightly does not
+    // count.
     if supervisor.focused_package().as_deref() != Some(PACKAGE) {
         eprintln!(
             "paste: the clipboard is the foreground app's only and the task window is not in the foreground; skipped"
@@ -656,13 +801,7 @@ fn mouse_touch_keyboard_and_paste_reach_the_activity() {
         powershell(&format!("Set-Clipboard -Value '{clip}'"));
         let before = reports_text(reports);
         reports.skip_all();
-        let ctrl = |down: bool| {
-            let m = if down { WM_KEYDOWN } else { WM_KEYUP };
-            inject::post(hwnd, m, 0x11, inject::key_lparam(0x1D, down)).unwrap();
-        };
-        ctrl(true);
-        key(hwnd, 0x56, 0x2F); // V
-        ctrl(false);
+        typist.key(0x56, 0x2F, keycode::V, true); // Ctrl+V
         let want = format!("{before}{clip}");
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             reports.wait("pasted text", Duration::from_secs(10), |l| {
