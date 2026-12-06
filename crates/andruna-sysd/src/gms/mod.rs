@@ -86,10 +86,13 @@ pub struct Identity {
     pub signers: Vec<String>,
 }
 
+/// Looks up an installed package by name ([`Hooks::identity`]).
+pub type IdentityLookup = Box<dyn Fn(&str) -> Option<Identity> + Send + Sync>;
+
 /// What the service needs from the rest of sysd.
 pub struct Hooks {
     /// The installed package of this name, if any.
-    pub identity: Box<dyn Fn(&str) -> Option<Identity> + Send + Sync>,
+    pub identity: IdentityLookup,
     /// A package's data directory (the guest tree mounted as `/`).
     pub data_dir: Box<dyn Fn(&str) -> PathBuf + Send + Sync>,
     /// Stops a package's process and waits for it to end.
@@ -618,7 +621,7 @@ impl GoogleServices {
                 if !google(&account) {
                     return not_google();
                 }
-                if !auth && !(role == Role::App && caller.package == package) {
+                if !(auth || (role == Role::App && caller.package == package)) {
                     return error(
                         ErrorCode::Denied,
                         "an app reads only the tokens issued for it",
@@ -644,7 +647,7 @@ impl GoogleServices {
                 if !google(&account) {
                     return not_google();
                 }
-                if !auth && !(role == Role::App && caller.package == package) {
+                if !(auth || (role == Role::App && caller.package == package)) {
                     return error(
                         ErrorCode::Denied,
                         "an app keeps only the tokens issued for it",
