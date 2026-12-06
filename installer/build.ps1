@@ -43,7 +43,12 @@ Builds the Andruna installer (ADR 0017).
    ANDRUNA_HWUI_DIR_X64 / ANDRUNA_HWUI_DIR_ARM64 or out\guest\<arch>\hwui\out.
    The framework's boot image extension is written at install, like the
    boot image. A missing piece fails the build; -NoFramework builds an
-   installer whose runtime refuses framework apps, as before.
+   installer whose runtime refuses framework apps, as before. The WebView
+   provider (ADR 0116, 0144), andruna-webkit.jar, comes with the framework
+   from -WebkitJar, ANDRUNA_WEBKIT_JAR or out\webkit\andruna-webkit.jar
+   (python java/webkit/build.py); a missing one fails the build too, and
+   -NoWebView builds an installer whose apps get no WebView (creating one
+   fails as on a device without a WebView package).
 3. Publishes Andruna.Manager self-contained for each architecture and stages
    the Rust executables next to it.
 4. Signs every .exe and .dll in the staged files that has no signature yet
@@ -72,6 +77,7 @@ SHA-256.
 .EXAMPLE
 pwsh installer\build.ps1
 pwsh installer\build.ps1 -Arch x64 -Unsigned
+pwsh installer\build.ps1 -Arch x64 -Unsigned -NoWebView
 #>
 [CmdletBinding()]
 param(
@@ -94,6 +100,8 @@ param(
     [string] $SystemRootArm64,
     [switch] $NoFramework,
     [string] $ServicesJar,
+    [switch] $NoWebView,
+    [string] $WebkitJar,
     [string] $HwuiDirX64,
     [string] $HwuiDirArm64,
     [string] $SymbolsDir
@@ -536,6 +544,18 @@ function Resolve-ServicesJar {
     $p
 }
 
+# The WebView provider (ADR 0116, 0144). Without it every app that shows a
+# WebView fails (MissingWebViewPackageException), so a missing one fails
+# the build unless -NoWebView says so.
+function Resolve-WebkitJar {
+    $p = if ($WebkitJar) { $WebkitJar } elseif ($env:ANDRUNA_WEBKIT_JAR) { $env:ANDRUNA_WEBKIT_JAR } else { Join-Path $Repo 'out\webkit\andruna-webkit.jar' }
+    $p = [IO.Path]::GetFullPath($p)
+    if (-not (Test-Path $p)) {
+        throw "No andruna-webkit.jar at $p. Build it with python java/webkit/build.py (after cargo xtask fetch-guest --stage framework-java), point -WebkitJar or ANDRUNA_WEBKIT_JAR at one, or pass -NoWebView for an installer whose apps get no WebView."
+    }
+    $p
+}
+
 function Get-HwuiProblem([string] $Dir, [string] $A) {
     foreach ($l in $HwuiRequired) {
         $p = Join-Path $Dir $l
@@ -643,6 +663,7 @@ if (-not $NoRuntime) {
             }
         }
         $servicesJar = Resolve-ServicesJar
+        $webkitJarPath = if ($NoWebView) { $null } else { Resolve-WebkitJar }
         $hwuiDirs = @{}
         foreach ($a in $Arch) { $hwuiDirs[$a] = Resolve-HwuiDir $a }
     }
@@ -742,13 +763,16 @@ foreach ($a in $Arch) {
             # services and the graphics libraries are added here.
             Copy-Item $servicesJar (Join-Path $stage 'art\framework')
             Write-Host "  andruna-services.jar: $servicesJar"
-            # The WebView provider (ADR 0116): without it apps get no WebView.
-            $webkitJar = if ($env:ANDRUNA_WEBKIT_JAR) { $env:ANDRUNA_WEBKIT_JAR } else { Join-Path $Repo 'out\webkit\andruna-webkit.jar' }
-            if (Test-Path $webkitJar) {
-                Copy-Item $webkitJar (Join-Path $stage 'art\framework')
-                Write-Host "  andruna-webkit.jar: $webkitJar"
-            } else {
-                Write-Warning "No andruna-webkit.jar at $webkitJar (python java/webkit/build.py): apps get no WebView."
+            # The WebView provider (ADR 0116, 0144), checked before the build.
+            $stagedWebkit = Join-Path $stage 'art\framework\andruna-webkit.jar'
+            if ($webkitJarPath) {
+                Copy-Item $webkitJarPath (Join-Path $stage 'art\framework')
+                Write-Host "  andruna-webkit.jar: $webkitJarPath"
+            }
+            else {
+                # -NoWebView: one the ART root carries does not ship either.
+                if (Test-Path $stagedWebkit) { Remove-Item $stagedWebkit }
+                Write-Host "  andruna-webkit.jar: none (-NoWebView), apps get no WebView"
             }
             Copy-Graphics $hwuiDirs[$a] $stage $symDir $llvmMingw
             Write-Host "  framework ($a): $(Format-MiB (Get-DirSize (Join-Path $stage 'art\framework'))) of jars staged"
