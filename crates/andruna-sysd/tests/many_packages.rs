@@ -33,11 +33,12 @@ const PACKAGE: &str = "org.andruna.headless";
 
 /// Fewer packages than this would not show the bug reliably: their lines
 /// might fit the pipe's buffer.
-const MIN_PACKAGES: usize = 25;
+const MIN_PACKAGES: usize = 30;
 
 /// The default buffer of an anonymous pipe on Windows is 4 KiB; the lines
-/// sysd sends about the installed packages must be well above it.
-const MIN_PACKAGE_BYTES: usize = 3 * 4096;
+/// sysd sends about the installed packages must be well above it (a lower
+/// bound: the granted permissions are not counted).
+const MIN_PACKAGE_BYTES: usize = 6 * 1024;
 
 /// How long the start (the system server's start included) may take.
 const START_TIMEOUT: Duration = Duration::from_secs(180);
@@ -208,10 +209,7 @@ fn an_app_starts_with_many_packages_installed() {
         let r = sup
             .start(PACKAGE)
             .map_err(|e| e.message)
-            .and_then(|(pid, _)| {
-                sup.wait_resumed(PACKAGE, START_TIMEOUT)
-                    .map(|r| (pid, r))
-            });
+            .and_then(|(pid, _)| sup.wait_resumed(PACKAGE, START_TIMEOUT).map(|r| (pid, r)));
         let _ = tx.send(r);
     });
     let (pid, resumed) = match rx.recv_timeout(START_TIMEOUT) {

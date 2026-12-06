@@ -14,7 +14,8 @@
 #   runner's compositor clock does not tick.
 # window: x64 on WARP: the window test APK installed and started through
 #   sysd draws its Activity into its task window; the screenshot is checked
-#   against tests/window-activity/reference (docs/plan/phase3/window-surfaces.md).
+#   against tests/window-activity/reference (docs/plan/phase3/window-surfaces.md);
+#   then an app starts with every test APK installed (tests/many_packages.rs).
 
 name: framework
 
@@ -304,6 +305,22 @@ jobs:
             Where-Object FullName -like "*webview*" | Copy-Item -Destination out/webview-activity
           if ($code -ne 0) { throw "webview activity test failed" }
 
+      # The system server's first start with every test APK installed: its
+      # control lines about them are larger than the control pipe's buffer.
+      - name: Many packages
+        timeout-minutes: 15
+        run: |
+          New-Item -ItemType Directory -Force out/many-packages | Out-Null
+          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
+          $env:ANDRUNA_REQUIRE_GUEST = "1"
+          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
+          cargo test -p andruna-sysd --release --test many_packages -- --nocapture *>&1 |
+            ForEach-Object { "$_" } | Tee-Object out/many-packages/test.txt
+          $code = $LASTEXITCODE
+          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
+            Where-Object FullName -like "*many-packages*" | Copy-Item -Destination out/many-packages
+          if ($code -ne 0) { throw "many packages test failed" }
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -315,3 +332,9 @@ jobs:
         with:
           name: webview-activity-x64
           path: out/webview-activity
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: many-packages-x64
+          path: out/many-packages
