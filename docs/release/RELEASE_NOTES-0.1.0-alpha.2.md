@@ -72,11 +72,6 @@ they are merged.
 - **Installing an app shows what it is doing.** The install dialog names
   each step and how far it is, and **Cancel** stops the install and
   removes what it wrote.
-- **Less memory for each app.** Android's runtime prepares its built-in
-  code once for all apps, when Andruna starts, instead of once in every
-  app, so the apps share that memory instead of each keeping its own copy
-  of it
-  ([ADR 0173](../decisions/0173-boot-image-shared-pages.md)).
 - **Set an app as installed from Google Play.** Some apps refuse to start
   unless Google Play installed them. On an app's page, **Set as installed
   from Google Play** tells that app that Google Play installed it. It
