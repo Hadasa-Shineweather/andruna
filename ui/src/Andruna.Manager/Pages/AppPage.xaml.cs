@@ -61,7 +61,7 @@ public sealed partial class AppPage : Page
         var dialog = new ContentDialog
         {
             Title = Loc.Format("AppClearDataConfirmTitle", Vm.Title),
-            Content = new TextBlock { Text = Loc.Get("AppClearDataConfirmMessage"), TextWrapping = TextWrapping.Wrap },
+            Content = Ui.Paragraph(Loc.Get("AppClearDataConfirmMessage")),
             PrimaryButtonText = Loc.Get("AppClearData"),
             CloseButtonText = Loc.Get("DialogCancel"),
             DefaultButton = ContentDialogButton.Close,
@@ -101,7 +101,7 @@ public sealed partial class AppPage : Page
     {
         var keep = new CheckBox { Content = Loc.Get("AppUninstallKeepData"), IsChecked = false };
         var body = new StackPanel { Spacing = 12 };
-        body.Children.Add(new TextBlock { Text = Loc.Get("AppUninstallConfirmMessage"), TextWrapping = TextWrapping.Wrap });
+        body.Children.Add(Ui.Paragraph(Loc.Get("AppUninstallConfirmMessage")));
         body.Children.Add(keep);
         var dialog = new ContentDialog
         {

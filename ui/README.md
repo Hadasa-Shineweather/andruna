@@ -115,7 +115,10 @@ eports` (problems only), show it in Explorer and open the
   same "Send report" button. `ANDRUNA_MANAGER_DEBUG_SEND_REVIEW`
   (a description) and `ANDRUNA_MANAGER_DEBUG_SEND_CRASH`
   (`<hex exit code>|<reason>`) open the review screen directly, for
-  screenshots (Debug only).
+  screenshots (Debug only). `ANDRUNA_MANAGER_DEBUG_REPORT` (`bug` or
+  `feature`) opens "Report a problem" or "Suggest a feature", and
+  `ANDRUNA_MANAGER_DEBUG_WIDTH` sets the window's width (at least 640), for
+  the same purpose.
 - **Settings** (M-5, M-6): language (Windows, Hebrew, English), theme
   (Windows, light, dark), app windows (the default window size, phone
   portrait unless changed, and "Remember last size per app", ADR 0109;
@@ -154,6 +157,28 @@ eports` (problems only), show it in Explorer and open the
 
 Package and version strings inside Hebrew text are isolated as left to
 right (U+2066 ... U+2069) so they read correctly.
+
+## Text direction
+
+Every text element takes its paragraph direction from the UI language, not
+from its first letter: the implicit TextBlock, TextBox and RichTextBlock
+styles and the named text styles in `App.xaml` set
+`TextReadingOrder="UseFlowDirection"`, dialogs and windows get
+`App.FlowDirection`, and paragraphs built in code use `Ui.Paragraph`. So a
+Hebrew sentence that starts with "Andruna" stays right to left. In the
+Hebrew strings every Latin word is isolated as left to right (U+2066 ...
+U+2069), every placeholder in both languages as its own direction (U+2068
+... U+2069), and a string whose first strong character would be Latin
+starts with U+200F, for the places that do not set the direction (window
+titles, notifications). Values that are left to right by nature (package
+names, paths, logs, the report preview) set `FlowDirection="LeftToRight"`
+where they stand alone; an app's label keeps its own direction
+(`DetectFromContent`). `RightToLeftTests` checks all of this.
+
+Page headers use `HeaderPanel` (`Core/Layout/HeaderLayout.cs`): the title
+and its commands share a line when they fit; otherwise the title keeps its
+line at its natural width and the commands wrap below it, mirrored in
+Hebrew. A title never breaks inside a word.
 
 ## Strings
 

@@ -67,7 +67,7 @@
     <value>The Andruna service didn't respond as expected</value>
   </data>
   <data name="ServiceFaultedMessage" xml:space="preserve">
-    <value>The service and this app may be from different versions. Reinstalling Andruna usually fixes this. Details: {0}</value>
+    <value>The service and this app may be from different versions. Reinstalling Andruna usually fixes this. Details: &#x2068;{0}&#x2069;</value>
   </data>
   <data name="RetryButton" xml:space="preserve">
     <value>Try again</value>
@@ -76,7 +76,7 @@
     <value>Installing apps isn't available yet</value>
   </data>
   <data name="InstallUnavailableMessage" xml:space="preserve">
-    <value>This version of Andruna can't install apps yet. Nothing was installed and "{0}" wasn't changed.</value>
+    <value>This version of Andruna can't install apps yet. Nothing was installed and "&#x2068;{0}&#x2069;" wasn't changed.</value>
   </data>
   <data name="InstallPickerFileTypes" xml:space="preserve">
     <value>Android app packages</value>
@@ -85,7 +85,7 @@
     <value>Close</value>
   </data>
   <data name="PackageVersionFormat" xml:space="preserve">
-    <value>Version {0}</value>
+    <value>Version &#x2068;{0}&#x2069;</value>
   </data>
   <data name="AppVersionUnknown" xml:space="preserve">
     <value>Version unknown</value>
@@ -94,7 +94,7 @@
     <value>App not found</value>
   </data>
   <data name="AppNotFoundMessage" xml:space="preserve">
-    <value>No installed app has the package name {0}. It may have been uninstalled.</value>
+    <value>No installed app has the package name &#x2068;{0}&#x2069;. It may have been uninstalled.</value>
   </data>
   <data name="AppSectionPermissions" xml:space="preserve">
     <value>Permissions</value>
@@ -184,7 +184,7 @@
     <value>Camera</value>
   </data>
   <data name="CameraSourceAsk" xml:space="preserve">
-    <value>{0} wants to use the camera.</value>
+    <value>&#x2068;{0}&#x2069; wants to use the camera.</value>
   </data>
   <data name="CameraSourceUseCamera" xml:space="preserve">
     <value>Use the camera</value>
@@ -268,13 +268,13 @@
     <value>Andruna runs Android apps on Windows 11.</value>
   </data>
   <data name="AboutVersionFormat" xml:space="preserve">
-    <value>Version {0} ({1})</value>
+    <value>Version &#x2068;{0}&#x2069; (&#x2068;{1}&#x2069;)</value>
   </data>
   <data name="AboutServiceChecking" xml:space="preserve">
     <value>Checking the Andruna service...</value>
   </data>
   <data name="AboutServiceRunningFormat" xml:space="preserve">
-    <value>Andruna service version {0} is running</value>
+    <value>Andruna service version &#x2068;{0}&#x2069; is running</value>
   </data>
   <data name="AboutNoticesButton" xml:space="preserve">
     <value>Third-party notices</value>
@@ -325,10 +325,10 @@
     <value>Something went wrong inside the service. The details are in the Andruna log.</value>
   </data>
   <data name="SysdErrorOther" xml:space="preserve">
-    <value>The service reported an error this version of the app doesn't know (code {0}).</value>
+    <value>The service reported an error this version of the app doesn't know (code &#x2068;{0}&#x2069;).</value>
   </data>
   <data name="AboutServiceStatusFormat" xml:space="preserve">
-    <value>Up for {0}, app processes running: {1}, process ID {2}</value>
+    <value>Up for &#x2068;{0}&#x2069;, app processes running: &#x2068;{1}&#x2069;, process ID &#x2068;{2}&#x2069;</value>
   </data>
   <data name="NoticesTitle" xml:space="preserve">
     <value>Third-party notices</value>
@@ -343,13 +343,13 @@
     <value>The notices file is missing</value>
   </data>
   <data name="NoticesMissingMessage" xml:space="preserve">
-    <value>The file {0} was not found in the Andruna folder. Reinstalling Andruna restores it.</value>
+    <value>The file &#x2068;{0}&#x2069; was not found in the Andruna folder. Reinstalling Andruna restores it.</value>
   </data>
   <data name="NoticesReadFailedTitle" xml:space="preserve">
     <value>The notices file could not be read</value>
   </data>
   <data name="NoticesReadFailedMessage" xml:space="preserve">
-    <value>Windows reported: {0}</value>
+    <value>Windows reported: &#x2068;{0}&#x2069;</value>
   </data>
   <data name="NavDiagnostics" xml:space="preserve">
     <value>Diagnostics</value>
@@ -373,25 +373,25 @@
     <value>List view</value>
   </data>
   <data name="LibraryOpenApp" xml:space="preserve">
-    <value>Open {0}</value>
+    <value>Open &#x2068;{0}&#x2069;</value>
   </data>
   <data name="InstallDialogTitle" xml:space="preserve">
     <value>Install an app</value>
   </data>
   <data name="InstallInspecting" xml:space="preserve">
-    <value>Checking {0}...</value>
+    <value>Checking &#x2068;{0}&#x2069;...</value>
   </data>
   <data name="InstallInstalling" xml:space="preserve">
-    <value>Installing {0}</value>
+    <value>Installing &#x2068;{0}&#x2069;</value>
   </data>
   <data name="InstallVersionNew" xml:space="preserve">
-    <value>Version {0} ({1})</value>
+    <value>Version &#x2068;{0}&#x2069; (&#x2068;{1}&#x2069;)</value>
   </data>
   <data name="InstallVersionUpdate" xml:space="preserve">
-    <value>Update to version {0} ({1}). Installed now: {2}</value>
+    <value>Update to version &#x2068;{0}&#x2069; (&#x2068;{1}&#x2069;). Installed now: &#x2068;{2}&#x2069;</value>
   </data>
   <data name="InstallSigner" xml:space="preserve">
-    <value>Developer certificate (SHA-256): {0}. Signature scheme v{1}.</value>
+    <value>Developer certificate (SHA-256): &#x2068;{0}&#x2069;. Signature scheme v&#x2068;{1}&#x2069;.</value>
   </data>
   <data name="InstallActionInstall" xml:space="preserve">
     <value>Install</value>
@@ -409,10 +409,10 @@
     <value>Open</value>
   </data>
   <data name="InstallDoneInstalled" xml:space="preserve">
-    <value>{0} is installed. You'll find it in Start under All apps.</value>
+    <value>&#x2068;{0}&#x2069; is installed. You'll find it in Start under All apps.</value>
   </data>
   <data name="InstallDoneUpdated" xml:space="preserve">
-    <value>{0} is updated.</value>
+    <value>&#x2068;{0}&#x2069; is updated.</value>
   </data>
   <data name="InstallCompileUnavailable" xml:space="preserve">
     <value>It may start more slowly at first, because it couldn't be prepared in advance on this PC.</value>
@@ -442,7 +442,7 @@
     <value>Finishing the install</value>
   </data>
   <data name="InstallStepPercent" xml:space="preserve">
-    <value>{0}: {1}%</value>
+    <value>&#x2068;{0}&#x2069;: &#x2068;{1}&#x2069;%</value>
   </data>
   <data name="InstallCancelling" xml:space="preserve">
     <value>Cancelling the install...</value>
@@ -517,7 +517,7 @@
     <value>Other permission</value>
   </data>
   <data name="AppVersionFormat" xml:space="preserve">
-    <value>Version {0}</value>
+    <value>Version &#x2068;{0}&#x2069;</value>
   </data>
   <data name="AppOpenButton" xml:space="preserve">
     <value>Open</value>
@@ -529,25 +529,25 @@
     <value>Ready to pin</value>
   </data>
   <data name="AppPinMessage" xml:space="preserve">
-    <value>{0} is in Start under All apps. Windows lets only you pin apps: open Start, find {0} in All apps, right-click it and choose Pin to Start.</value>
+    <value>&#x2068;{0}&#x2069; is in Start under All apps. Windows lets only you pin apps: open Start, find &#x2068;{0}&#x2069; in All apps, right-click it and choose Pin to Start.</value>
   </data>
   <data name="AppPinFailedTitle" xml:space="preserve">
     <value>The shortcut couldn't be created</value>
   </data>
   <data name="AppPinFailedMessage" xml:space="preserve">
-    <value>Windows reported: {0}</value>
+    <value>Windows reported: &#x2068;{0}&#x2069;</value>
   </data>
   <data name="AppOpenFailedTitle" xml:space="preserve">
     <value>The app couldn't be opened</value>
   </data>
   <data name="AppOpenFailedMessage" xml:space="preserve">
-    <value>Andruna couldn't open {0} ({1}). Reinstalling Andruna may fix this.</value>
+    <value>Andruna couldn't open &#x2068;{0}&#x2069; (&#x2068;{1}&#x2069;). Reinstalling Andruna may fix this.</value>
   </data>
   <data name="AppUninstalledTitle" xml:space="preserve">
     <value>Uninstalled</value>
   </data>
   <data name="AppUninstalledMessage" xml:space="preserve">
-    <value>{0} was removed from this PC.</value>
+    <value>&#x2068;{0}&#x2069; was removed from this PC.</value>
   </data>
   <data name="AppUninstallUnavailableTitle" xml:space="preserve">
     <value>Uninstalling isn't available yet</value>
@@ -559,7 +559,7 @@
     <value>The app wasn't uninstalled</value>
   </data>
   <data name="AppUninstallConfirmTitle" xml:space="preserve">
-    <value>Uninstall {0}?</value>
+    <value>Uninstall &#x2068;{0}&#x2069;?</value>
   </data>
   <data name="AppUninstallConfirmMessage" xml:space="preserve">
     <value>The app and its Start menu shortcut will be removed from this PC.</value>
@@ -646,7 +646,7 @@
     <value>No app has crashed since the service started.</value>
   </data>
   <data name="DiagNoMissing" xml:space="preserve">
-    <value>{0} hasn't called any missing function so far.</value>
+    <value>&#x2068;{0}&#x2069; hasn't called any missing function so far.</value>
   </data>
   <data name="DiagLogsHeader" xml:space="preserve">
     <value>Logs</value>
@@ -670,7 +670,7 @@
     <value>Problem report saved</value>
   </data>
   <data name="DiagReportSavedMessage" xml:space="preserve">
-    <value>Saved to {0}. Attach this file when you report the problem. It contains the logs, the crashes and the missing functions, and no app data.</value>
+    <value>Saved to &#x2068;{0}&#x2069;. Attach this file when you report the problem. It contains the logs, the crashes and the missing functions, and no app data.</value>
   </data>
   <data name="DiagReportFailedTitle" xml:space="preserve">
     <value>The problem report couldn't be saved</value>
@@ -720,7 +720,7 @@ Andruna doesn't attach the file by itself: after the GitHub page opens, drag the
     <value>Report saved</value>
   </data>
   <data name="ReportOpenedMessage" xml:space="preserve">
-    <value>Saved to {0}. Drag it onto the issue in your browser to attach it.</value>
+    <value>Saved to &#x2068;{0}&#x2069;. Drag it onto the issue in your browser to attach it.</value>
   </data>
   <data name="DiagRefresh" xml:space="preserve">
     <value>Refresh</value>
@@ -729,10 +729,10 @@ Andruna doesn't attach the file by itself: after the GitHub page opens, drag the
     <value>Andruna</value>
   </data>
   <data name="CrashTitle" xml:space="preserve">
-    <value>{0} stopped working</value>
+    <value>&#x2068;{0}&#x2069; stopped working</value>
   </data>
   <data name="CrashReasonApp" xml:space="preserve">
-    <value>The app stopped because of an error inside it: {0}</value>
+    <value>The app stopped because of an error inside it: &#x2068;{0}&#x2069;</value>
   </data>
   <data name="CrashReasonAccessViolation" xml:space="preserve">
     <value>The app stopped because its native code accessed memory it may not use. This is often a bug in the app, or something Andruna doesn't support yet.</value>
@@ -750,7 +750,7 @@ Andruna doesn't attach the file by itself: after the GitHub page opens, drag the
     <value>The app ran out of memory. Closing other apps may help.</value>
   </data>
   <data name="CrashReasonExitCode" xml:space="preserve">
-    <value>The app's process ended unexpectedly (code {0}).</value>
+    <value>The app's process ended unexpectedly (code &#x2068;{0}&#x2069;).</value>
   </data>
   <data name="CrashReopen" xml:space="preserve">
     <value>Open again</value>
@@ -819,58 +819,58 @@ Andruna doesn't attach the file by itself: after the GitHub page opens, drag the
     <value>Only this time</value>
   </data>
   <data name="PermissionAskCalendar" xml:space="preserve">
-    <value>Allow {0} to access your calendar?</value>
+    <value>Allow &#x2068;{0}&#x2069; to access your calendar?</value>
   </data>
   <data name="PermissionAskCallLog" xml:space="preserve">
-    <value>Allow {0} to access your call log?</value>
+    <value>Allow &#x2068;{0}&#x2069; to access your call log?</value>
   </data>
   <data name="PermissionAskCamera" xml:space="preserve">
-    <value>Allow {0} to take pictures and record video?</value>
+    <value>Allow &#x2068;{0}&#x2069; to take pictures and record video?</value>
   </data>
   <data name="PermissionAskContacts" xml:space="preserve">
-    <value>Allow {0} to access your contacts?</value>
+    <value>Allow &#x2068;{0}&#x2069; to access your contacts?</value>
   </data>
   <data name="PermissionAskLocation" xml:space="preserve">
-    <value>Allow {0} to access this computer's location?</value>
+    <value>Allow &#x2068;{0}&#x2069; to access this computer's location?</value>
   </data>
   <data name="PermissionAskMicrophone" xml:space="preserve">
-    <value>Allow {0} to record audio?</value>
+    <value>Allow &#x2068;{0}&#x2069; to record audio?</value>
   </data>
   <data name="PermissionAskNearbyDevices" xml:space="preserve">
-    <value>Allow {0} to find, connect to and locate nearby devices?</value>
+    <value>Allow &#x2068;{0}&#x2069; to find, connect to and locate nearby devices?</value>
   </data>
   <data name="PermissionAskNotifications" xml:space="preserve">
-    <value>Allow {0} to send you notifications?</value>
+    <value>Allow &#x2068;{0}&#x2069; to send you notifications?</value>
   </data>
   <data name="PermissionAskPhone" xml:space="preserve">
-    <value>Allow {0} to make and manage phone calls?</value>
+    <value>Allow &#x2068;{0}&#x2069; to make and manage phone calls?</value>
   </data>
   <data name="PermissionAskMusic" xml:space="preserve">
-    <value>Allow {0} to access music and audio on this computer?</value>
+    <value>Allow &#x2068;{0}&#x2069; to access music and audio on this computer?</value>
   </data>
   <data name="PermissionAskPhotos" xml:space="preserve">
-    <value>Allow {0} to access photos and videos on this computer?</value>
+    <value>Allow &#x2068;{0}&#x2069; to access photos and videos on this computer?</value>
   </data>
   <data name="PermissionAskSensors" xml:space="preserve">
-    <value>Allow {0} to access sensor data about your vital signs?</value>
+    <value>Allow &#x2068;{0}&#x2069; to access sensor data about your vital signs?</value>
   </data>
   <data name="PermissionAskActivity" xml:space="preserve">
-    <value>Allow {0} to access your physical activity?</value>
+    <value>Allow &#x2068;{0}&#x2069; to access your physical activity?</value>
   </data>
   <data name="PermissionAskSms" xml:space="preserve">
-    <value>Allow {0} to send and view SMS messages?</value>
+    <value>Allow &#x2068;{0}&#x2069; to send and view SMS messages?</value>
   </data>
   <data name="PermissionAskStorage" xml:space="preserve">
-    <value>Allow {0} to access photos, media and files on this computer?</value>
+    <value>Allow &#x2068;{0}&#x2069; to access photos, media and files on this computer?</value>
   </data>
   <data name="PermissionAskAllFiles" xml:space="preserve">
-    <value>Allow {0} to manage all its files?</value>
+    <value>Allow &#x2068;{0}&#x2069; to manage all its files?</value>
   </data>
   <data name="PermissionAllFilesDetail" xml:space="preserve">
-    <value>Andruna keeps shared folders for {0}, such as Download, Pictures and Documents. Other apps and Windows do not see them. With this access, {0} can read, change and delete every file in those folders.</value>
+    <value>Andruna keeps shared folders for &#x2068;{0}&#x2069;, such as Download, Pictures and Documents. Other apps and Windows do not see them. With this access, &#x2068;{0}&#x2069; can read, change and delete every file in those folders.</value>
   </data>
   <data name="PermissionAskOther" xml:space="preserve">
-    <value>Allow {0} to use these permissions?</value>
+    <value>Allow &#x2068;{0}&#x2069; to use these permissions?</value>
   </data>
   <data name="SysdErrorNoDialogHost" xml:space="preserve">
     <value>No window could be shown for the request.</value>
@@ -885,19 +885,19 @@ Andruna doesn't attach the file by itself: after the GitHub page opens, drag the
     <value>The request was not answered in time.</value>
   </data>
   <data name="PickerTitleOpen" xml:space="preserve">
-    <value>{0} wants to open a file</value>
+    <value>&#x2068;{0}&#x2069; wants to open a file</value>
     <comment>File picker title (ACTION_OPEN_DOCUMENT); {0} is the app label</comment>
   </data>
   <data name="PickerTitleOpenMany" xml:space="preserve">
-    <value>{0} wants to open files</value>
+    <value>&#x2068;{0}&#x2069; wants to open files</value>
     <comment>File picker title when the app accepts several files</comment>
   </data>
   <data name="PickerTitleCreate" xml:space="preserve">
-    <value>{0} wants to save a file</value>
+    <value>&#x2068;{0}&#x2069; wants to save a file</value>
     <comment>File picker title (ACTION_CREATE_DOCUMENT)</comment>
   </data>
   <data name="PickerTitleTree" xml:space="preserve">
-    <value>{0} wants access to a folder</value>
+    <value>&#x2068;{0}&#x2069; wants access to a folder</value>
     <comment>Folder picker title (ACTION_OPEN_DOCUMENT_TREE)</comment>
   </data>
   <data name="PickerButtonOpen" xml:space="preserve">
@@ -941,7 +941,7 @@ Andruna doesn't attach the file by itself: after the GitHub page opens, drag the
     <comment>File type filter</comment>
   </data>
   <data name="AppClearDataConfirmTitle" xml:space="preserve">
-    <value>Clear the data of {0}?</value>
+    <value>Clear the data of &#x2068;{0}&#x2069;?</value>
   </data>
   <data name="AppClearDataConfirmMessage" xml:space="preserve">
     <value>The app will be closed, and its files, settings, accounts and saved keys will be deleted from this PC. It will start as if it were newly installed. This can't be undone.</value>
@@ -950,13 +950,13 @@ Andruna doesn't attach the file by itself: after the GitHub page opens, drag the
     <value>Cache cleared</value>
   </data>
   <data name="AppCacheClearedMessage" xml:space="preserve">
-    <value>{1} of temporary files of {0} were deleted.</value>
+    <value>&#x2068;{1}&#x2069; of temporary files of &#x2068;{0}&#x2069; were deleted.</value>
   </data>
   <data name="AppDataClearedTitle" xml:space="preserve">
     <value>Data cleared</value>
   </data>
   <data name="AppDataClearedMessage" xml:space="preserve">
-    <value>The data of {0} was deleted ({1}). The app will start as if newly installed.</value>
+    <value>The data of &#x2068;{0}&#x2069; was deleted (&#x2068;{1}&#x2069;). The app will start as if newly installed.</value>
   </data>
   <data name="AppClearCacheFailedTitle" xml:space="preserve">
     <value>The cache wasn't cleared</value>
@@ -1010,7 +1010,7 @@ Andruna doesn't attach the file by itself: after the GitHub page opens, drag the
     <value>Choose location...</value>
   </data>
   <data name="PermissionChosenLocation" xml:space="preserve">
-    <value>The app gets this location: {0}</value>
+    <value>The app gets this location: &#x2068;{0}&#x2069;</value>
   </data>
   <data name="LocationPickerTitle" xml:space="preserve">
     <value>Choose a location</value>
@@ -1025,7 +1025,7 @@ Andruna doesn't attach the file by itself: after the GitHub page opens, drag the
     <value>No city found</value>
   </data>
   <data name="LocationPickerForThisApp" xml:space="preserve">
-    <value>For {0} only</value>
+    <value>For &#x2068;{0}&#x2069; only</value>
   </data>
   <data name="LocationPickerForAllApps" xml:space="preserve">
     <value>For all apps</value>
@@ -1040,22 +1040,22 @@ Andruna doesn't attach the file by itself: after the GitHub page opens, drag the
     <value>Click the map where you are.</value>
   </data>
   <data name="LocationPickerMapPoint" xml:space="preserve">
-    <value>Point on the map ({0}, {1})</value>
+    <value>Point on the map (&#x2068;{0}&#x2069;, &#x2068;{1}&#x2069;)</value>
   </data>
   <data name="LocationPickerMapUnavailable" xml:space="preserve">
-    <value>The map cannot be shown: {0}</value>
+    <value>The map cannot be shown: &#x2068;{0}&#x2069;</value>
   </data>
   <data name="LocationPickerAccuracy" xml:space="preserve">
-    <value>{0}, within about {1}</value>
+    <value>&#x2068;{0}&#x2069;, within about &#x2068;{1}&#x2069;</value>
   </data>
   <data name="LocationPickerUse" xml:space="preserve">
     <value>Use this location</value>
   </data>
   <data name="LocationMeters" xml:space="preserve">
-    <value>{0} m</value>
+    <value>&#x2068;{0}&#x2069; m</value>
   </data>
   <data name="LocationKilometers" xml:space="preserve">
-    <value>{0} km</value>
+    <value>&#x2068;{0}&#x2069; km</value>
   </data>
   <data name="AppSectionLocation" xml:space="preserve">
     <value>Location</value>
@@ -1064,7 +1064,7 @@ Andruna doesn't attach the file by itself: after the GitHub page opens, drag the
     <value>Apps get this PC's position from Windows. When Windows has none, you can choose a location for this app or for all apps; apps can see that it was set by hand.</value>
   </data>
   <data name="AppLocationWindows" xml:space="preserve">
-    <value>Windows: {0}</value>
+    <value>Windows: &#x2068;{0}&#x2069;</value>
   </data>
   <data name="LocationStateAvailable" xml:space="preserve">
     <value>a position is available</value>
@@ -1082,10 +1082,10 @@ Andruna doesn't attach the file by itself: after the GitHub page opens, drag the
     <value>checking...</value>
   </data>
   <data name="AppLocationForApp" xml:space="preserve">
-    <value>For this app: {0}</value>
+    <value>For this app: &#x2068;{0}&#x2069;</value>
   </data>
   <data name="AppLocationForAll" xml:space="preserve">
-    <value>For all apps: {0}</value>
+    <value>For all apps: &#x2068;{0}&#x2069;</value>
   </data>
   <data name="AppLocationNone" xml:space="preserve">
     <value>not chosen</value>
@@ -1148,10 +1148,10 @@ Andruna doesn't attach the file by itself: after the GitHub page opens, drag the
     <value>What would you like Andruna to do, and for which app or task?</value>
   </data>
   <data name="SendDescriptionOptional" xml:space="preserve">
-    <value>Optional. Write in English or Hebrew, up to 2,000 characters. Don't write personal details: the report is public. (A description of {0} characters or more helps.)</value>
+    <value>Optional. Write in English or Hebrew, up to 2,000 characters. Don't write personal details: the report is public. (A description of &#x2068;{0}&#x2069; characters or more helps.)</value>
   </data>
   <data name="SendDescriptionRequired" xml:space="preserve">
-    <value>Required, at least {0} characters. Write in English or Hebrew, up to 2,000 characters. Don't write personal details: the report is public.</value>
+    <value>Required, at least &#x2068;{0}&#x2069; characters. Write in English or Hebrew, up to 2,000 characters. Don't write personal details: the report is public.</value>
   </data>
   <data name="SendNext" xml:space="preserve">
     <value>Next</value>
@@ -1196,10 +1196,10 @@ Andruna doesn't attach the file by itself: after the GitHub page opens, drag the
     <value>Thank you. The same crash was already reported; your report was added to it.</value>
   </data>
   <data name="SendDoneLink" xml:space="preserve">
-    <value>Issue #{0}</value>
+    <value>Issue #&#x2068;{0}&#x2069;</value>
   </data>
   <data name="SendDoneDuplicateLink" xml:space="preserve">
-    <value>Issue #{0}</value>
+    <value>Issue #&#x2068;{0}&#x2069;</value>
   </data>
   <data name="SendFailedTitle" xml:space="preserve">
     <value>The report wasn't sent</value>
@@ -1220,7 +1220,7 @@ Andruna doesn't attach the file by itself: after the GitHub page opens, drag the
     <value>The report service refused this version of Andruna. Report through GitHub instead.</value>
   </data>
   <data name="SendFailedInvalid" xml:space="preserve">
-    <value>The report service refused the report ({0}). Report through GitHub instead.</value>
+    <value>The report service refused the report (&#x2068;{0}&#x2069;). Report through GitHub instead.</value>
   </data>
   <data name="SendFailedServer" xml:space="preserve">
     <value>The report service has a problem right now. Try again later, or report through GitHub.</value>

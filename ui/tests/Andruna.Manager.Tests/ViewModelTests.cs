@@ -425,7 +425,7 @@ public sealed class SettingsTests : IDisposable
     {
         var vm = CreateVm(new SettingsStore(Path.Combine(_dir, "m.json")), new ManagerSettings());
 
-        Assert.Equal("AboutVersionFormat:0.1.0|x64", vm.VersionText);
+        Assert.Equal("AboutVersionFormat:\u200E0.1.0\u200E|x64", vm.VersionText);
         await vm.LoadServiceInfoAsync();
         Assert.Equal("ServiceNotInstalledTitle", vm.ServiceText);
         Assert.Equal("ServiceNotInstalledMessage", vm.ServiceDetail);
@@ -447,7 +447,7 @@ public sealed class SettingsTests : IDisposable
 
         await vm.LoadServiceInfoAsync();
 
-        Assert.Equal("AboutServiceRunningFormat:0.1.0", vm.ServiceText);
+        Assert.Equal("AboutServiceRunningFormat:\u200E0.1.0\u200E", vm.ServiceText);
         Assert.Equal("AboutServiceStatusFormat:25:01:01|2|4321", vm.ServiceDetail);
         Assert.True(vm.HasServiceDetail);
     }
@@ -482,7 +482,7 @@ public sealed class SettingsTests : IDisposable
         }
 
         // Running, then sysd stops: the probe shows it stopped and does not start it.
-        await Eventually("AboutServiceRunningFormat:0.1.0");
+        await Eventually("AboutServiceRunningFormat:\u200E0.1.0\u200E");
         await first.DisposeAsync();
         await Eventually("ServiceNotRunningTitle");
         // The title and the detail are set one after the other; wait for both.
@@ -501,7 +501,7 @@ public sealed class SettingsTests : IDisposable
         await Eventually("ServiceErrorTitle");
         Assert.Equal("SysdErrorInternal", vm.ServiceDetail);
         second.Handler = (id, req) => FakeSysd.Answer(id, req, []);
-        await Eventually("AboutServiceRunningFormat:0.1.0");
+        await Eventually("AboutServiceRunningFormat:\u200E0.1.0\u200E");
         Assert.Equal("AboutServiceStatusFormat:0:01:01|0|4321", vm.ServiceDetail);
 
         // Leaving the page ends the watch; no request follows.

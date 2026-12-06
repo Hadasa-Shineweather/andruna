@@ -184,6 +184,30 @@ public class Screenshots
                     ["ANDRUNA_MANAGER_DEBUG_SEND_CRASH"] = "C0000005|",
                 });
 
+                // The narrowest window: page titles keep their line, the commands wrap below them.
+                foreach (var (name, args) in new (string, string[])[]
+                         {
+                             ("narrow-diagnostics", ["--diagnostics", "com.example.notes"]),
+                             ("narrow-library", ["--page", "library"]),
+                             ("narrow-app", ["--app", "com.example.notes"]),
+                             ("narrow-settings", ["--page", "settings"]),
+                         })
+                {
+                    Run(args, settings, root, "ANDRUNA_MANAGER_SNAPSHOT", Path.Combine(output, $"{name}-{suffix}.png"), new Dictionary<string, string>
+                    {
+                        ["ANDRUNA_MANAGER_DEBUG_WIDTH"] = "640",
+                        ["ANDRUNA_REPORT_ENDPOINT"] = "https://reports.invalid/",
+                        ["ANDRUNA_REPORT_KEY"] = "screenshots",
+                    });
+                }
+
+                // "Report a problem" and "Suggest a feature": the text above what is shared.
+                foreach (var kind in new[] { "bug", "feature" })
+                {
+                    Run(["--diagnostics", "com.example.notes"], settings, root, "ANDRUNA_MANAGER_SNAPSHOT", Path.Combine(output, $"report-{kind}-{suffix}.png"),
+                        new Dictionary<string, string> { ["ANDRUNA_MANAGER_DEBUG_REPORT"] = kind });
+                }
+
                 Volatile.Write(ref nextDialog, new DialogBody.Crash(8812, 0xC0000005, string.Empty));
                 Run(["--background"], settings, root, "ANDRUNA_MANAGER_SNAPSHOT_CRASH", Path.Combine(output, $"crash-{suffix}.png"));
 

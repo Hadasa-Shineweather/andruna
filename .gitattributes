@@ -9,6 +9,7 @@
 *.ps1 text eol=crlf
 # The installer's terms page reads these into a Windows edit control.
 installer/lang/*.txt text eol=crlf
+installer/lang/*.rtf text eol=crlf
 
 # Binary test fixtures.
 *.apk binary

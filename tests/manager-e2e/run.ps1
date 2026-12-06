@@ -89,8 +89,23 @@ function Invoke-El($e) {
 function Texts($root) {
     $root.FindAll($TS::Descendants, (Cond $A::ControlTypeProperty $CT::Text)) | ForEach-Object { $_.Current.Name }
 }
+# The bidi controls (marks U+200E and U+200F, isolates U+2066..U+2069) that
+# keep names and numbers in their own direction. Built from code points: the
+# script is read as ANSI by Windows PowerShell, so it stays ASCII.
+$Bidi = "[$([char]0x200E)$([char]0x200F)$([char]0x2066)-$([char]0x2069)]"
 function Wait-Text($root, [string]$pattern, [int]$timeoutS = 30) {
-    Wait-Until { Texts $root | Where-Object { $_ -match $pattern } | Select-Object -First 1 } "text /$pattern/" $timeoutS
+    # Matched without the bidi controls.
+    try {
+        Wait-Until { Texts $root | Where-Object { ($_ -replace $Bidi, '') -match $pattern } | Select-Object -First 1 } "text /$pattern/" $timeoutS
+    } catch {
+        # What was shown instead, with the code points of non-ASCII characters, for the log.
+        Write-Host 'texts shown:'
+        Texts $root | ForEach-Object {
+            $shown = -join ($_.ToCharArray() | ForEach-Object { if ([int]$_ -gt 126) { '<U+{0:X4}>' -f [int]$_ } else { $_ } })
+            Write-Host "  $shown"
+        }
+        throw
+    }
 }
 function Scroll($root, [double]$percent) {
     $sv = $root.FindAll($TS::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | Where-Object {

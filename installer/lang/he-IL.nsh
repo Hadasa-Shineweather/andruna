@@ -1,6 +1,8 @@
 ; Hebrew installer strings. Keep the keys in step with en-US.nsh.
+; A string that starts with a Latin word (Andruna) starts with U+200F, the
+; right-to-left mark, so Windows lays it out right to left.
 LangString FinishRun ${LANG_HEBREW} "פתיחת Andruna"
-LangString NeedsWindows11 ${LANG_HEBREW} "Andruna דורשת Windows 11. עדכנו את Windows והפעילו שוב את תוכנית ההתקנה."
+LangString NeedsWindows11 ${LANG_HEBREW} "${U+200F}Andruna דורשת Windows 11. עדכנו את Windows והפעילו שוב את תוכנית ההתקנה."
 LangString NoBuildForThisPC ${LANG_HEBREW} "תוכנית ההתקנה הזו לא כוללת את Andruna למעבד של המחשב הזה. הורידו את תוכנית ההתקנה המתאימה למחשב שלכם מאתר Andruna."
 LangString PackageFileType ${LANG_HEBREW} "חבילת אפליקציית Android"
 LangString InstallVerb ${LANG_HEBREW} "התקנה עם Andruna"
@@ -11,5 +13,5 @@ LangString TermsTitle ${LANG_HEBREW} "תנאי שימוש"
 ; The window title of the terms page (NSIS says "License Agreement" by default).
 LangString ^LicenseSubCaption ${LANG_HEBREW} ": תנאי שימוש"
 LangString TermsSubtitle ${LANG_HEBREW} "כדאי לקרוא מה Andruna שולחת לפני שמתקינים אותה."
-LangString TermsTop ${LANG_HEBREW} "Andruna שולחת סוג אחד של דיווח באופן אוטומטי:"
+LangString TermsTop ${LANG_HEBREW} "${U+200F}Andruna שולחת סוג אחד של דיווח באופן אוטומטי:"
 LangString TermsBottom ${LANG_HEBREW} "אם אתם מסכימים לתנאים, בחרו 'אני מסכים' כדי להתקין את Andruna. אפשר לקרוא אותם שוב באפליקציה Andruna, בהגדרות, תחת 'אודות'."

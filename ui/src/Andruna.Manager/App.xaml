@@ -9,6 +9,46 @@
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
 
+            <!--
+                Text takes its paragraph direction from the UI language (the
+                element's FlowDirection), not from its first letter: a Hebrew
+                sentence that starts with "Andruna" or an app's name is still
+                laid out right to left. Values that are left to right by nature
+                (package names, paths, versions, logs) set
+                FlowDirection="LeftToRight" where they are shown alone, and are
+                isolated (U+2066/U+2068 ... U+2069) inside sentences. Text
+                whose language is the app's, not the UI's (an app's label),
+                sets TextReadingOrder="DetectFromContent".
+                The implicit styles reach every TextBlock, TextBox and
+                RichTextBlock without a style of its own, also inside control
+                templates (dialog titles, info bars, tooltips, buttons); the
+                named text styles the app uses get the same setter.
+            -->
+            <Style TargetType="TextBlock">
+                <Setter Property="TextReadingOrder" Value="UseFlowDirection" />
+            </Style>
+            <Style TargetType="RichTextBlock">
+                <Setter Property="TextReadingOrder" Value="UseFlowDirection" />
+            </Style>
+            <Style TargetType="TextBox" BasedOn="{StaticResource DefaultTextBoxStyle}">
+                <Setter Property="TextReadingOrder" Value="UseFlowDirection" />
+            </Style>
+            <Style x:Key="CaptionTextBlockStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+                <Setter Property="TextReadingOrder" Value="UseFlowDirection" />
+            </Style>
+            <Style x:Key="BodyTextBlockStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyTextBlockStyle}">
+                <Setter Property="TextReadingOrder" Value="UseFlowDirection" />
+            </Style>
+            <Style x:Key="BodyStrongTextBlockStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
+                <Setter Property="TextReadingOrder" Value="UseFlowDirection" />
+            </Style>
+            <Style x:Key="SubtitleTextBlockStyle" TargetType="TextBlock" BasedOn="{StaticResource SubtitleTextBlockStyle}">
+                <Setter Property="TextReadingOrder" Value="UseFlowDirection" />
+            </Style>
+            <Style x:Key="TitleTextBlockStyle" TargetType="TextBlock" BasedOn="{StaticResource TitleTextBlockStyle}">
+                <Setter Property="TextReadingOrder" Value="UseFlowDirection" />
+            </Style>
+
             <!-- A settings-style card, as in Windows 11 Settings. -->
             <Style x:Key="CardStyle" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />

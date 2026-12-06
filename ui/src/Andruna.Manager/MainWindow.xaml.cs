@@ -34,7 +34,15 @@ public sealed partial class MainWindow : Window
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Andruna.ico"));
 
         var scale = NativeWindow.GetScale(this);
-        AppWindow.Resize(new SizeInt32((int)(1080 * scale), (int)(720 * scale)));
+        var width = 1080;
+#if DEBUG
+        // Screenshots of a narrow window (tests/Andruna.Manager.Tests/Screenshots.cs).
+        if (int.TryParse(Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_DEBUG_WIDTH"), out var w) && w >= 640)
+        {
+            width = w;
+        }
+#endif
+        AppWindow.Resize(new SizeInt32((int)(width * scale), (int)(720 * scale)));
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
             presenter.PreferredMinimumWidth = (int)(640 * scale);

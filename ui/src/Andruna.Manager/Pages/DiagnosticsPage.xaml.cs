@@ -60,6 +60,7 @@ public sealed partial class DiagnosticsPage : Page
         await LoadAsync(e.Parameter as string);
 #if DEBUG
         await DebugReviewAsync();
+        await DebugReportAsync();
 #endif
     }
 
@@ -112,23 +113,14 @@ public sealed partial class DiagnosticsPage : Page
         }
 
         var body = new StackPanel { Spacing = 12, MaxWidth = 640 };
-        body.Children.Add(new TextBlock
-        {
-            Text = Loc.Get(kind == IssueKind.Bug ? "ReportPreviewBugIntro" : "ReportPreviewFeatureIntro"),
-            TextWrapping = TextWrapping.Wrap,
-        });
+        body.Children.Add(Ui.Paragraph(Loc.Get(kind == IssueKind.Bug ? "ReportPreviewBugIntro" : "ReportPreviewFeatureIntro")));
         body.Children.Add(PreviewBox(Loc.Get("ReportPreviewIssueHeader"), draft.IssueBody));
         if (kind == IssueKind.Bug)
         {
             body.Children.Add(PreviewBox(Loc.Get("ReportPreviewSummaryHeader"), draft.Summary));
         }
 
-        body.Children.Add(new TextBlock
-        {
-            Text = Loc.Get("ReportPreviewPrivacy"),
-            TextWrapping = TextWrapping.Wrap,
-            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
-        });
+        body.Children.Add(Ui.Paragraph(Loc.Get("ReportPreviewPrivacy"), "CaptionTextBlockStyle"));
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -166,10 +158,31 @@ public sealed partial class DiagnosticsPage : Page
         Process.Start(new ProcessStartInfo(draft.IssueUrl.AbsoluteUri) { UseShellExecute = true });
     }
 
+#if DEBUG
+    /// <summary>
+    /// Debug builds only, for screenshots: ANDRUNA_MANAGER_DEBUG_REPORT
+    /// (<c>bug</c> or <c>feature</c>) opens "Report a problem" or "Suggest a
+    /// feature" for the selected app, as its button does.
+    /// </summary>
+    private async Task DebugReportAsync()
+    {
+        var kind = Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_DEBUG_REPORT") switch
+        {
+            "bug" => IssueKind.Bug,
+            "feature" => IssueKind.Feature,
+            _ => (IssueKind?)null,
+        };
+        if (kind is { } k)
+        {
+            await ReportAsync(k, k == IssueKind.Bug ? Vm.SelectedApp?.Package : null, null);
+        }
+    }
+#endif
+
     private static StackPanel PreviewBox(string header, string text)
     {
         var panel = new StackPanel { Spacing = 4 };
-        panel.Children.Add(new TextBlock { Text = header, Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
+        panel.Children.Add(Ui.Paragraph(header, "BodyStrongTextBlockStyle"));
         // AcceptsReturn before Text: without it a TextBox keeps only the first line.
         panel.Children.Add(new TextBox
         {

@@ -77,12 +77,20 @@ public static partial class Redactor
     [GeneratedRegex(@"(?i)(\b(?:b?ssid|wifi_name|wlan_name|network_name)\s*[=:]\s*)(""[^""\n]*""|'[^'\n]*'|[^\s,;]+)")]
     private static partial Regex Ssid();
 
+    [GeneratedRegex("[‎‏⁦-⁩]")]
+    private static partial Regex BidiControls();
+
     public static string Redact(string text, RedactionContext context)
     {
         if (string.IsNullOrEmpty(text))
         {
             return text;
         }
+
+        // Reports are plain text (a .zip, an issue): the bidi controls the UI
+        // strings carry (isolates U+2066..U+2069, marks U+200E and U+200F, the
+        // non-breaking hyphen of versions) only lay out the window's text.
+        text = BidiControls().Replace(text, string.Empty).Replace('‑', '-');
 
         // Longest first, so a nested profile path is replaced whole.
         foreach (var path in context.ProfilePaths.Where(p => p.Length > 3).OrderByDescending(p => p.Length))
