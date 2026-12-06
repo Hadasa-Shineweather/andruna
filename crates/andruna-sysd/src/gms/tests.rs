@@ -112,12 +112,7 @@ fn value(r: Result<account::Response, ErrorCode>) -> Option<Vec<u8>> {
     }
 }
 
-fn set_token(
-    g: &GoogleServices,
-    c: &Caller,
-    package: &str,
-    token: &str,
-) -> Result<(), ErrorCode> {
+fn set_token(g: &GoogleServices, c: &Caller, package: &str, token: &str) -> Result<(), ErrorCode> {
     call(
         g,
         c,
@@ -175,7 +170,10 @@ fn the_master_token_is_stored_encrypted_and_read_back_by_microg_only() {
             },
         )
     };
-    assert_eq!(value(get(&caller(MICROG_PACKAGE))), Some(MASTER.as_bytes().to_vec()));
+    assert_eq!(
+        value(get(&caller(MICROG_PACKAGE))),
+        Some(MASTER.as_bytes().to_vec())
+    );
     // No app reads it, nor the user data.
     assert_eq!(get(&caller(APP_A)), Err(ErrorCode::Denied));
     let user_data = call(
@@ -237,7 +235,11 @@ fn a_package_is_the_authenticator_by_name_and_certificate() {
     assert_eq!(r, Err(ErrorCode::Denied));
     // An unknown package, and the system server's name with another uid.
     assert_eq!(
-        call(&f.google, &caller("com.example.missing"), account::Request::List),
+        call(
+            &f.google,
+            &caller("com.example.missing"),
+            account::Request::List
+        ),
         Err(ErrorCode::Denied)
     );
     let fake_system = Caller {
@@ -284,7 +286,13 @@ fn an_app_reads_only_the_tokens_issued_for_it() {
     let (a, b) = (caller(APP_A), caller(APP_B));
     set_token(&f.google, &a, APP_A, "ya29.MADE-UP-FOR-ALPHA").unwrap();
     // The authenticator keeps one for B (a token it issued for B).
-    set_token(&f.google, &caller(MICROG_PACKAGE), APP_B, "ya29.MADE-UP-FOR-BETA").unwrap();
+    set_token(
+        &f.google,
+        &caller(MICROG_PACKAGE),
+        APP_B,
+        "ya29.MADE-UP-FOR-BETA",
+    )
+    .unwrap();
     assert_eq!(
         value(token(&f.google, &a, APP_A)),
         Some(b"ya29.MADE-UP-FOR-ALPHA".to_vec())
@@ -369,7 +377,10 @@ fn signing_out_removes_the_account_tokens_and_check_in_state() {
         call(&f.google, &caller(MICROG_PACKAGE), account::Request::List),
         Ok(account::Response::Accounts(vec![]))
     );
-    assert_eq!(token(&f.google, &caller(APP_A), APP_A), Err(ErrorCode::NotFound));
+    assert_eq!(
+        token(&f.google, &caller(APP_A), APP_A),
+        Err(ErrorCode::NotFound)
+    );
     // Signing out again is harmless.
     assert!(f.google.sign_out().is_ok());
     let _ = std::fs::remove_dir_all(&f.dir);
@@ -438,7 +449,8 @@ fn a_cancelled_sign_in_leaves_tier_0() {
     assert_eq!(f.google.state().outcome, SignInOutcome::Cancelled);
     // The page reports an error.
     f.google.begin_sign_in();
-    f.google.sign_in_closed(Some("the page could not load".into()));
+    f.google
+        .sign_in_closed(Some("the page could not load".into()));
     let s = f.google.state();
     assert_eq!(s.outcome, SignInOutcome::Failed);
     assert_eq!(s.message, "the page could not load");

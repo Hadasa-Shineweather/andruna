@@ -421,10 +421,7 @@ impl Context {
         }
         match f(self.supervisor.google()) {
             Ok(s) => Response::GoogleAccount(s),
-            Err(e) => Response::error(
-                ErrorCode::Internal,
-                format!("sign-out did not finish: {e}"),
-            ),
+            Err(e) => Response::error(ErrorCode::Internal, format!("sign-out did not finish: {e}")),
         }
     }
 

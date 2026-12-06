@@ -24,9 +24,9 @@ use std::io::{self, Read, Write};
 
 mod dialogs;
 mod events;
+pub mod google;
 mod install;
 mod location;
-pub mod google;
 
 pub use dialogs::{
     CameraSourceDialog, CrashDialog, Dialog, DialogBody, FilePickerDialog, PermissionDialog,
@@ -36,9 +36,9 @@ pub use events::{
     Event, EventKind, MAX_MISSING_FUNCTIONS, MAX_WAIT_MS, MissingFunction, Notification,
     is_valid_activity_name,
 };
+pub use google::{GoogleAccountState, SignInOutcome, SignInState};
 pub use install::{InstallProgress, InstallStage};
 pub use location::{MAX_ACCURACY_M, ManualLocation, ROUGH_ACCURACY_M, WindowsLocation};
-pub use google::{GoogleAccountState, SignInOutcome, SignInState};
 
 /// The protocol version this crate speaks.
 pub const PROTOCOL_VERSION: u16 = 1;

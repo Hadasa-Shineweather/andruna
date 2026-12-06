@@ -74,11 +74,7 @@ impl Client {
         }
     }
 
-    fn account(
-        &mut self,
-        from: &str,
-        r: account::Request,
-    ) -> Result<account::Response, ErrorCode> {
+    fn account(&mut self, from: &str, r: account::Request) -> Result<account::Response, ErrorCode> {
         match self.call(Call::Account {
             caller: caller(from),
             request: r.encode(),

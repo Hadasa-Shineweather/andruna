@@ -214,8 +214,7 @@ impl GoogleServices {
     /// Whether microG is to be enabled: tier 1, or a sign-in runs.
     pub fn microg_enabled(&self) -> bool {
         self.tier() == tiers::MICROG
-            || self.state.lock().unwrap_or_else(|e| e.into_inner()).sign_in
-                == SignInState::Running
+            || self.state.lock().unwrap_or_else(|e| e.into_inner()).sign_in == SignInState::Running
     }
 
     fn google_account(&self) -> Option<Account> {
@@ -336,8 +335,8 @@ impl GoogleServices {
 
     /// Closes a running sign-in: it ends as cancelled.
     pub fn cancel_sign_in(&self) -> GoogleAccountState {
-        let running = self.state.lock().unwrap_or_else(|e| e.into_inner()).sign_in
-            == SignInState::Running;
+        let running =
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).sign_in == SignInState::Running;
         if running {
             if let Some(d) = &*self.driver.lock().unwrap_or_else(|e| e.into_inner()) {
                 d.cancel();
@@ -352,8 +351,8 @@ impl GoogleServices {
     /// failed; without, and without an account, the user cancelled. An
     /// account added meanwhile already ended it as signed in.
     pub fn sign_in_closed(&self, error: Option<String>) {
-        let running = self.state.lock().unwrap_or_else(|e| e.into_inner()).sign_in
-            == SignInState::Running;
+        let running =
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).sign_in == SignInState::Running;
         if !running {
             return;
         }
@@ -457,12 +456,20 @@ impl GoogleServices {
     pub fn call(&self, caller: &Caller, request: &Secret) -> Reply {
         let req = match account::Request::decode(request.expose()) {
             Ok(r) => r,
-            Err(e) => return error(ErrorCode::Invalid, format!("malformed account request: {e}")),
+            Err(e) => {
+                return error(
+                    ErrorCode::Invalid,
+                    format!("malformed account request: {e}"),
+                );
+            }
         };
         let Some(role) = self.role(caller) else {
             return error(
                 ErrorCode::Denied,
-                format!("{} is not an installed package with that uid", caller.package),
+                format!(
+                    "{} is not an installed package with that uid",
+                    caller.package
+                ),
             );
         };
         let auth = role == Role::Authenticator;

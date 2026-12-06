@@ -126,7 +126,10 @@ impl AccountStore {
             }
         };
         let plain = crate::sys::dpapi_unprotect(&blob, ENTROPY).map(Secret::new);
-        match plain.map_err(|e| e.to_string()).and_then(|p| decode(p.expose())) {
+        match plain
+            .map_err(|e| e.to_string())
+            .and_then(|p| decode(p.expose()))
+        {
             Ok(a) => a,
             Err(reason) => {
                 let ms = std::time::SystemTime::now()
@@ -259,10 +262,8 @@ mod tests {
     use super::*;
 
     fn dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "andruna-accounts-{name}-{}",
-            std::process::id()
-        ));
+        let d =
+            std::env::temp_dir().join(format!("andruna-accounts-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
     }
@@ -293,7 +294,11 @@ mod tests {
         let s = AccountStore::new(&d);
         sample(&s);
         let raw = std::fs::read(s.path()).unwrap();
-        let plains: [&[u8]; 3] = [TOKEN.as_bytes(), b"ya29.MADE-UP-SCOPED", b"user@example.org"];
+        let plains: [&[u8]; 3] = [
+            TOKEN.as_bytes(),
+            b"ya29.MADE-UP-SCOPED",
+            b"user@example.org",
+        ];
         for plain in plains {
             assert!(
                 !raw.windows(plain.len()).any(|w| w == plain),
@@ -305,8 +310,8 @@ mod tests {
         let (pw, tok) = again
             .with(|a| {
                 let e = &a[&Account::new("user@example.org", "com.google")];
-                let tok = e.tokens[&("com.example.a".to_string(), "oauth2:email".to_string())]
-                    .clone();
+                let tok =
+                    e.tokens[&("com.example.a".to_string(), "oauth2:email".to_string())].clone();
                 ((e.password.clone(), tok), false)
             })
             .unwrap();
@@ -335,7 +340,11 @@ mod tests {
         let aside = std::fs::read_dir(&d)
             .unwrap()
             .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with("accounts-unreadable-"))
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("accounts-unreadable-")
+            })
             .count();
         assert_eq!(aside, 1);
         let _ = std::fs::remove_dir_all(&d);
@@ -344,7 +353,10 @@ mod tests {
     #[test]
     fn decoding_refuses_damaged_plain_text() {
         let mut a = BTreeMap::new();
-        a.insert(Account::new("n@example.org", "com.google"), Entry::default());
+        a.insert(
+            Account::new("n@example.org", "com.google"),
+            Entry::default(),
+        );
         let good = encode(&a);
         assert_eq!(decode(good.expose()).unwrap(), a);
         assert!(decode(&good.expose()[..good.len() - 1]).is_err());

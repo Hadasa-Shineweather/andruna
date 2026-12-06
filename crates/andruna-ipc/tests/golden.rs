@@ -354,7 +354,11 @@ fn hex(bytes: &[u8]) -> String {
 fn google_requests() -> Vec<(&'static str, u32, Request)> {
     vec![
         ("request.get_google_account", 30, Request::GetGoogleAccount),
-        ("request.begin_google_sign_in", 31, Request::BeginGoogleSignIn),
+        (
+            "request.begin_google_sign_in",
+            31,
+            Request::BeginGoogleSignIn,
+        ),
         (
             "request.cancel_google_sign_in",
             32,
