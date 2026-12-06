@@ -121,8 +121,10 @@ fn the_app_sees_google_play_as_its_installer_when_the_setting_is_on() {
         framework_missing("servicemanager or andruna-elf is not built");
         return;
     };
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("andruna-sysd-installer-source-{}", std::process::id()));
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "andruna-sysd-installer-source-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let _ = andruna_sysd::log::init(&root, "sysd");
