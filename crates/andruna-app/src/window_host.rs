@@ -871,7 +871,10 @@ mod tests {
         while main.is_open() && std::time::Instant::now() < end {
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(!main.is_open(), "the closed window's surface stays attached");
+        assert!(
+            !main.is_open(),
+            "the closed window's surface stays attached"
+        );
         drop(connection);
         drop(host);
     }
