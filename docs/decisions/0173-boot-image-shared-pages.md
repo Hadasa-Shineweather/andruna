@@ -103,38 +103,34 @@ stay private, as on Android outside zygote's preload.
 
 ## Implementation (2026-12-06)
 - sysd (`crates/andruna-sysd/src/apps/artfix.rs`, `bootimage.rs`) places
-  each image's `.vdex` file in the view after the images and writes each
-  ArtMethod's final `data_`. lx places a `.vdex` file of the view there
-  when ART maps it without an address. This happens only when libart
-  has ART patch 0007, found by its text `andruna-boot-image-fixup-v1`.
+  each image's `.vdex` file in the view below the image base and writes
+  each ArtMethod's final `data_`. lx places a `.vdex` file of the view
+  there when ART maps it without an address. This happens only when
+  libart has ART patch 0007, found by its text
+  `andruna-boot-image-fixup-v1`.
+- Not after the images: ART reserves the address range right after the
+  boot image for its non-moving space (64 MiB, the extra part of the boot
+  image reservation) before it opens the `.vdex` files it keeps.
+- ART opens each boot image `.vdex` twice: once to validate the oat file
+  (`BootImageLayout`, unmapped right after) and once for the image space
+  it keeps. Both mappings are `rw-p`. lx marks an unmapped copy-on-write
+  run of the view pristine again when Windows still reports every page as
+  copy-on-write (never written), so the second mapping gets the place the
+  first one left.
 - ART patch 0007 keeps the memory-shared flag of boot image methods (so
   the hotness counters are not written either) and writes `data_` only
   when it changes. When a dex file is not where the view expects it, it
-  reads the code item offset from the image file.
+  reads the code item offsets from the image file, its ArtMethods section
+  once per image.
 - libart has no fixed address (ADR 0171 is not in place). On arm64 the
   oat file's nterp trampoline stays. On x86_64, which runs without nterp,
   the view holds the oat file's quick-to-interpreter bridge trampoline.
-- To measure: `boot-image-writes` on a started app (target: about 2.5
-  MiB), and the start time over 15 runs (not measured yet).
 
-## Measured (2026-12-06): not effective yet
-Branch `land/boot-image` with its farm outputs, against main's outputs
-([memory baseline](../plan/memory-baseline.md#fix-3-measured-2026-12-06)):
-
-- Boot image private pages per process are unchanged: Notally 15.60 to
-  15.65 MiB, 2048 15.46 to 15.46, Editor 15.58 to 15.66, system server
-  14.4 to 14.4. `ArtMethod.data_` is still written on 3,357 pages.
-- Cause: ART opens each boot image `.vdex` twice, first to validate the
-  oat file (`BootImageLayout`), then for the image space it keeps, while
-  the first mapping is still open. lx places the first mapping in the
-  view; the one ART keeps goes elsewhere, so the patch falls back to the
-  image file's offsets and writes every `data_`. lx also keeps the pages
-  of an unmapped `rw-p` `.vdex` marked not pristine.
-- Time to first frame is slower (medians of five runs): Notally 780 to
-  1405 ms, 2048 647 to 1323, Editor 2467 to 4910, consistent with one
-  `pread` of the image file per method in the fallback (not profiled).
-- To be fixed before this can merge: the mapping ART keeps must get the
-  view's place (for example, place the second mapping of a `.vdex` file
-  and leave the validation one elsewhere, or have the validation in the
-  ART patch not map the `.vdex` at all), and the fallback must not read
-  the file once per method.
+## First measurement (2026-12-06): not effective
+With the `.vdex` files after the images, boot image private pages did not
+change (Notally 15.60 to 15.65 MiB, 2048 15.46 to 15.46, Editor 15.58 to
+15.66, system server 14.4 to 14.4) and the time to first frame was
+slower (medians of five runs: Notally 780 to 1405 ms, 2048 647 to 1323,
+Editor 2467 to 4910; before and after not interleaved): the non-moving
+space took the `.vdex` files' place, so the patch read every offset from
+the image file, one read per method. The layout above is the fix.

@@ -381,15 +381,15 @@ No change: `ArtMethod.data_` is still the majority on 3,357 pages
 (`boot_image_fixed` for all ten images), but the `.vdex` files ART keeps
 are not at their place in the view:
 
-- ART opens every boot image `.vdex` twice. The first time is the
-  validation in `BootImageLayout` (`ValidateOatFile`); lx places those
-  mappings in the view. While they are still mapped, ART opens them again
-  for the image spaces it keeps, and those go elsewhere (a diagnostic
-  print in `place_of` showed all ten `.vdex` files placed in the first
-  pass and refused in the second with `unmapped=false`). The guest maps
-  then show the `.vdex` files outside the view and the non-moving space
-  where the view placed them.
-- After an `rw-p` `.vdex` mapping is unmapped, lx keeps its pages marked
+- ART reserves the 64 MiB after the boot image for its non-moving space
+  (`0x6ae40000` to `0x6ee40000`, an anonymous `MAP_FIXED` mapping) before
+  it opens the `.vdex` files it keeps, and the view had placed the
+  `.vdex` files exactly there. A diagnostic print in lx showed each
+  `.vdex` placed and unmapped once (the validation in `BootImageLayout`),
+  then the reservation, then the second open refused. The guest maps
+  show the `.vdex` files outside the view and the non-moving space where
+  the view had placed them.
+- After an `rw-p` `.vdex` mapping is unmapped, lx kept its pages marked
   not pristine, so a later mapping could not be placed there either.
 
 ART patch 0007 then finds every `data_` outside the dex files, reads the
@@ -407,6 +407,14 @@ each, the three apps in one sweep), ms:
 The start-up is about 0.6 to 2.4 s slower, consistent with one `pread`
 of the image file per boot image method in the patch's fallback; it was
 not profiled. The before and after runs were not interleaved.
+
+The fix (same branch): the `.vdex` files go below the image base, lx
+marks an unmapped copy-on-write run pristine again when Windows still
+reports all its pages as copy-on-write, and the patch reads each image's
+ArtMethods section once. A first local check (2048, the earlier libart,
+one run): the ten `.vdex` files at their place (`0x5c810000` to
+`0x5fff4000`), boot image private pages 15.46 to 5.82 MiB for the app
+and 14.41 to 4.37 MiB for the system server.
 
 ## Comparison with Android
 
