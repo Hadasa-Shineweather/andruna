@@ -633,6 +633,26 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **WebView user agent version** - the default user agent carries the
   installed WebView2's version, queried once per process. Proper: follow
   runtime updates (NewBrowserVersionAvailable). (p6-webview2, ADR 0117)
+- **App-owned window: WebView2's browser started by the app process** -
+  with `window_owner = "app"` the WebView host window is a child of the
+  app's own task window (task T9), but the WebView2 environment is still
+  created by the app process itself, so WebView2's browser and renderer
+  processes inherit the app's job, and that job cannot carry UI limits
+  (WebView2's renderer does not start under any `JOB_OBJECT_UILIMIT_*`
+  flag, task T10). Proper: start WebView2's browser from a helper process
+  in the same AppContainer, in a job without UI limits, with the app's
+  own process in a job with them; the host window stays the app's (the
+  controller is created in it by window handle, which works across
+  processes of one container and one integrity level), so only
+  `ensure_environment` in `crates/andruna-webview/src/ui.rs` and the
+  environment's process change. (aow/t9-webview, ADR 0172)
+- **App-owned window: the real-mouse WebView test uses the probe's
+  window** - `tests/app_window.rs` checks the click in a plain top-level
+  window that `andruna-webview-probe` opens in the package's container,
+  not in andruna-compositor's task window in andruna-app with a guest
+  (that needs a staged guest and the farm's stages). Proper: the same
+  click in an app's WebView activity with `window_owner = "app"` in the
+  app sweep (task T11). (aow/t9-webview, ADR 0172)
 - **Task description label and icon not on the Windows window** -
   `Activity.setTaskDescription` is kept by the activity task service per
   package; its colors reach the title bar (ADR 0166), but its label and

@@ -5,7 +5,7 @@
 //! into a queue the Java bridge thread reads ([`Host::next_event`]). The
 //! UI thread never waits for the Java side, so a slow or blocked app
 //! thread cannot stall the WebView2 thread (whose windows are children of
-//! sysd's task window and share its input queue).
+//! the task window and share its input queue).
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -21,14 +21,30 @@ use crate::proto::Command;
 /// `AdoptChild`); true when it is a child of the task window now.
 pub type Adopter = Box<dyn Fn(isize) -> bool + Send + Sync>;
 
+/// Where the views' host windows go.
+pub enum Parent {
+    /// They stay top-level windows of this process (tests, a process
+    /// without a window).
+    None,
+    /// sysd owns the task window (`window_owner = "sysd"`, ADR 0055): each
+    /// host window starts as a hidden popup and another process makes it a
+    /// child of the task window (sysd's compositor, over the window
+    /// channel).
+    Adopted(Adopter),
+    /// The app process owns its task window (`window_owner = "app"`, ADR
+    /// 0172): each host window is created as a child of this window, the
+    /// handle of a window on the same desktop at the integrity level of
+    /// this process. Nothing is adopted and no other process takes part.
+    Window(isize),
+}
+
 /// The process's WebView configuration, set by andruna-app at start.
 pub struct Config {
     /// WebView2's user data folder: the app's own data directory
     /// (`app_webview`), so each package has its own profile.
     pub user_data: PathBuf,
-    /// Parents host windows into the task window; `None`: host windows
-    /// stay top-level (tests).
-    pub adopter: Option<Adopter>,
+    /// Where host windows go.
+    pub parent: Parent,
 }
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
