@@ -66,9 +66,22 @@ fn reports(log: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Starts the app and returns what it reported about its installer.
+/// Starts the app in a new process and returns what it reported about its
+/// installer. The activity finishes but its process stays, so a process
+/// left from the previous run is stopped first.
 fn run(supervisor: &Arc<Supervisor>, log: &Path) -> String {
     let before = reports(log).len();
+    if supervisor.host_pid(PACKAGE).is_some() {
+        supervisor.stop(PACKAGE).expect("stop");
+        let t = Instant::now();
+        while supervisor.host_pid(PACKAGE).is_some() {
+            assert!(
+                t.elapsed() < Duration::from_secs(10),
+                "{PACKAGE} did not stop"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
     supervisor.start(PACKAGE).expect("start");
     let end = Instant::now() + Duration::from_secs(180);
     loop {
