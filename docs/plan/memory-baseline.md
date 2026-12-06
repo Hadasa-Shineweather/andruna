@@ -327,16 +327,35 @@ Where it comes from (Editor, private MiB; the other processes within
   writes and which stays private by design, was not split out. The
   read-only part becomes shared once the guest libraries are linked with
   `-z max-page-size=65536` (`aosp/cmake/toolchain-android-elf.cmake`,
-  from this change); the farm run on the branch builds them. Not yet
-  measured with those libraries.
+  from this change); measured below.
 - Compiled app code: ART maps the odex without execute and then makes it
   executable; that was a copy, now it stays a view (fix 4). Notally's 8.1
   MiB is gone; Editor's 0.6 MiB too.
 - Apps' own native libraries (4 KiB or 16 KiB alignment) get the same
   treatment as the farm's 4 KiB libraries: their code is shared.
 
-Remaining arithmetic for Editor: 115 MiB private, 102 beyond the app;
-fixes 2, 3 and 5 are still open.
+### With the guest libraries linked for 64 KiB pages (2026-12-06)
+
+Farm runs 47337077981 and 47582251244 (branch at `f9f74a4f`, which also
+includes fix 5 from main); one run, same setup. Every `PT_LOAD` segment
+of the farm's libraries is 64 KiB aligned, so each is a view.
+
+| Process | Private WS | ELF libraries, private |
+| --- | ---: | ---: |
+| Editor 1.98 | 87.3 | 3.4 |
+| Notally 6.2 | 81.6 | 3.4 |
+| System server (no window) | 39.7 | 3.4 |
+
+- ELF libraries: 15.6 MiB private per process with 4 KiB libraries,
+  3.4 MiB with 64 KiB ones: read-only data is shared now. What stays
+  private is RELRO pages relocation wrote (1.3 MiB, copy-on-write pages
+  of the view), `.data` and `.bss` (2.0 MiB) and code under 0.1 MiB.
+- The rest of the drop from the 4 KiB numbers above is fix 5 (host
+  private memory, from main): about 16 MiB per process (Editor 65.6 to
+  49.8 MiB of host private, system server 28.7 to 12.0). The two are
+  not separated in the totals, only in the categories.
+- Against main before fixes 1, 4 and 5 (148.9, 151.4 and 100.7 MiB):
+  Editor 61.6 MiB less, Notally 69.8, system server 61.0.
 
 ## Comparison with Android
 

@@ -48,7 +48,9 @@ executable, because its section had no execute access.
 - Measured (window, 40 s after start, farm libraries at 4 KiB
   alignment): private working set of Editor from 148.9 to 115.3 MiB,
   Notally from 151.4 to 111.9 MiB (its odex), the system server from
-  100.7 to 68.2 MiB (docs/plan/memory-baseline.md).
+  100.7 to 68.2 MiB (docs/plan/memory-baseline.md). With the libraries
+  linked for 64 KiB pages, guest libraries cost 3.4 MiB private per
+  process instead of 15.6 (RELRO written by relocation, data, `.bss`).
 - A write to a private mapping, after `mprotect`, stays in the process
   (tests: `mem::file::tests::private_writes_stay_in_their_process`,
   `image::tests::a_library_in_two_processes`).
