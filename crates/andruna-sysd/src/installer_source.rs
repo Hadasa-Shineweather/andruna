@@ -250,7 +250,7 @@ mod tests {
         );
         assert!(listed(&json, "a.b", &[cert.to_uppercase()]));
         assert!(!listed(&json, "a.b", &["cd".repeat(32)]));
-        assert!(!listed(&json, "a.c", &[cert.clone()]));
+        assert!(!listed(&json, "a.c", std::slice::from_ref(&cert)));
         assert!(!listed("not json", "a.b", &[cert]));
         let shipped = crate::framework::INSTALLER_ALLOWLIST;
         assert!(serde_json::from_str::<serde_json::Value>(shipped).is_ok());
