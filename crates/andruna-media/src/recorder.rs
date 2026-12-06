@@ -202,13 +202,12 @@ impl Encoder {
             attrs
                 .SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)
                 .map_err(fail)?;
-            let writer = MFCreateSinkWriterFromURL(PCWSTR::null(), &bytes, &attrs)
-                .map_err(fail)?;
+            let writer = MFCreateSinkWriterFromURL(PCWSTR::null(), &bytes, &attrs).map_err(fail)?;
             let out = match codec {
                 Codec::Aac => {
-                    let t = new_type(&MFMediaType_Audio, &MFAudioFormat_AAC)
+                    let t = new_type(&MFMediaType_Audio, &MFAudioFormat_AAC).map_err(fail)?;
+                    t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)
                         .map_err(fail)?;
-                    t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16).map_err(fail)?;
                     t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, p.rate)
                         .map_err(fail)?;
                     t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, p.channels)
@@ -222,8 +221,7 @@ impl Encoder {
                     t
                 }
                 Codec::AmrNb => {
-                    let t = new_type(&MFMediaType_Audio, &MFAudioFormat_AMR_NB)
-                        .map_err(fail)?;
+                    let t = new_type(&MFMediaType_Audio, &MFAudioFormat_AMR_NB).map_err(fail)?;
                     t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, p.rate)
                         .map_err(fail)?;
                     t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 1).map_err(fail)?;
@@ -231,9 +229,9 @@ impl Encoder {
                 }
             };
             let index = writer.AddStream(&out).map_err(fail)?;
-            let inp = new_type(&MFMediaType_Audio, &MFAudioFormat_PCM)
+            let inp = new_type(&MFMediaType_Audio, &MFAudioFormat_PCM).map_err(fail)?;
+            inp.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)
                 .map_err(fail)?;
-            inp.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16).map_err(fail)?;
             inp.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, p.rate)
                 .map_err(fail)?;
             inp.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, p.channels)
@@ -781,7 +779,10 @@ mod tests {
     fn android_pairs_map_to_containers() {
         use super::audio_encoder as e;
         use super::output_format as o;
-        assert_eq!(choose(o::MPEG_4, e::AAC), Ok((Container::Mpeg4, Codec::Aac)));
+        assert_eq!(
+            choose(o::MPEG_4, e::AAC),
+            Ok((Container::Mpeg4, Codec::Aac))
+        );
         assert_eq!(
             choose(o::DEFAULT, e::DEFAULT),
             Ok((Container::ThreeGpp, Codec::AmrNb))
