@@ -12,7 +12,7 @@ use andruna_ipc::{
 
 use crate::activity::Activity;
 use crate::dialogs::{ReportError, RequestError};
-use crate::supervisor::Supervisor;
+use crate::supervisor::{StartOrigin, Supervisor};
 use crate::{Layout, diagnostics, info, pkg, warn};
 
 /// Most client connections served at once.
@@ -58,7 +58,11 @@ impl Context {
                     version: env!("CARGO_PKG_VERSION").to_string(),
                 })
             }
-            Request::StartPackage { package } => match self.supervisor.start(&package) {
+            Request::StartPackage { package } => match self.supervisor.start_from(
+                &package,
+                None,
+                &StartOrigin::client("StartPackage", peer_pid),
+            ) {
                 Ok((pid, already_running)) => Response::Started {
                     pid,
                     already_running,
@@ -304,11 +308,11 @@ impl Context {
                         }),
                     );
                 }
-                let r = if activity.is_empty() {
-                    self.supervisor.start(&package)
-                } else {
-                    self.supervisor.start_activity(&package, &activity)
-                };
+                let r = self.supervisor.start_from(
+                    &package,
+                    Some(activity.as_str()).filter(|a| !a.is_empty()),
+                    &StartOrigin::client("StartWithWindow", peer_pid),
+                );
                 // An offer no window took (the app ran already, or opens
                 // no window) is withdrawn.
                 wm.offer_starting_window(&package, None);
@@ -378,7 +382,11 @@ impl Context {
                 crate::installer_source::handle(self, &package, Some(choice))
             }
             Request::StartActivity { package, activity } => {
-                match self.supervisor.start_activity(&package, &activity) {
+                match self.supervisor.start_from(
+                    &package,
+                    Some(&activity),
+                    &StartOrigin::client("StartActivity", peer_pid),
+                ) {
                     Ok((pid, already_running)) => Response::Started {
                         pid,
                         already_running,
@@ -500,6 +508,9 @@ impl Context {
                 "the dialog was shown but not answered in time",
             ),
             Err(RequestError::Stopped) => Response::error(ErrorCode::Internal, "sysd is stopping"),
+            Err(RequestError::Withdrawn) => {
+                Response::error(ErrorCode::Internal, "the app process ended")
+            }
         }
     }
 

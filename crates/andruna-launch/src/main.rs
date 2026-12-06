@@ -14,10 +14,14 @@
 //!
 //! Exit codes: 0 started or focused, 1 bad command line, 2 sysd could not
 //! be reached or started, 3 sysd refused the request.
+//!
+//! Each run leaves a few lines in `logs\launch.log` ([`log`]): what was
+//! asked and how it ended, with the error.
 
 #![windows_subsystem = "windows"]
 
 mod l10n;
+mod log;
 mod starting;
 mod sys;
 
@@ -216,6 +220,11 @@ fn connect(args: &Args, endpoint: &Endpoint) -> Result<Client, Failure> {
     let event = sys::InheritableEvent::new()
         .map_err(|e| Failure::new("sysd_start_failed", 2).arg("detail", e.to_string()))?;
     let mut child = spawn_sysd(args, &event)?;
+    log::event(
+        log::Level::Info,
+        "sysd_started",
+        &[("pid", &child.id().to_string())],
+    );
     let start = Instant::now();
     match sys::wait_event_or_exit(&event, &child, STARTUP_TIMEOUT) {
         sys::Wait::Signaled => {}
@@ -262,6 +271,11 @@ fn start_package(args: &Args, handoff: Option<&Handoff>) -> Result<(), Failure> 
         let mut client = connect(args, &endpoint)?;
         if cancelled() {
             // The user closed the starting window while sysd started.
+            log::event(
+                log::Level::Info,
+                "launch_cancelled",
+                &[("package", &args.package)],
+            );
             return Ok(());
         }
         sys::allow_foreground(client.server_pid());
@@ -302,8 +316,19 @@ fn start_package(args: &Args, handoff: Option<&Handoff>) -> Result<(), Failure> 
     };
     match resp {
         Response::Started {
-            already_running, ..
+            pid,
+            already_running,
         } => {
+            log::event(
+                log::Level::Info,
+                "started",
+                &[
+                    ("package", &args.package),
+                    ("pid", &pid.to_string()),
+                    ("already_running", &already_running.to_string()),
+                    ("starting_window", &with_window.to_string()),
+                ],
+            );
             ensure_manager(args, &endpoint);
             if with_window && !already_running {
                 wait_task_window(args, &mut client);
@@ -496,6 +521,7 @@ fn uninstall_package(args: &Args) -> Result<(), Failure> {
 
 fn main() {
     sys::make_std_handles_private();
+    let started = Instant::now();
     let quiet = std::env::args().any(|a| a == "--quiet");
     let result = parse_args().and_then(|args| {
         if !andruna_ipc::is_valid_package_name(&args.package) {
@@ -508,6 +534,24 @@ fn main() {
                 .arg("package", args.package.clone())
                 .arg("activity", a.clone()));
         }
+        if let Some(root) = starting::data_root(args.root.as_deref()) {
+            log::init(&root);
+        }
+        let mut fields = vec![
+            ("package", args.package.clone()),
+            (
+                "action",
+                if args.uninstall { "uninstall" } else { "start" }.to_string(),
+            ),
+        ];
+        if let Some(a) = &args.activity {
+            fields.push(("activity", a.clone()));
+        }
+        if args.instance != DEFAULT_INSTANCE {
+            fields.push(("instance", args.instance.clone()));
+        }
+        let fields: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        log::event(log::Level::Info, "launch", &fields);
         if args.uninstall {
             return uninstall_package(&args);
         }
@@ -532,6 +576,19 @@ fn main() {
             None => start_package(&args, None),
         }
     });
+    match &result {
+        Ok(()) => log::event(
+            log::Level::Info,
+            "launch_done",
+            &[("ms", &started.elapsed().as_millis().to_string())],
+        ),
+        Err(f) => {
+            let exit = f.exit.to_string();
+            let mut fields = vec![("error", f.key), ("exit", exit.as_str())];
+            fields.extend(f.args.iter().map(|(k, v)| (*k, v.as_str())));
+            log::event(log::Level::Error, "launch_failed", &fields);
+        }
+    }
     if let Err(f) = result {
         report(&f, quiet);
         std::process::exit(f.exit);

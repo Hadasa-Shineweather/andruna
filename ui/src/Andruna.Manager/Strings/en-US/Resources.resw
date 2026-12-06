@@ -663,14 +663,11 @@
   <data name="DiagOpenLogs" xml:space="preserve">
     <value>Open logs folder</value>
   </data>
-  <data name="DiagSaveReport" xml:space="preserve">
-    <value>Save problem report</value>
-  </data>
   <data name="DiagReportSavedTitle" xml:space="preserve">
     <value>Problem report saved</value>
   </data>
   <data name="DiagReportSavedMessage" xml:space="preserve">
-    <value>Saved to &#x2068;{0}&#x2069;. Attach this file when you report the problem. It contains the logs, the crashes and the missing functions, and no app data.</value>
+    <value>Saved to &#x2068;{0}&#x2069; and shown in File Explorer. It holds the logs, the crashes and the missing functions, and no app data.</value>
   </data>
   <data name="DiagReportFailedTitle" xml:space="preserve">
     <value>The problem report couldn't be saved</value>
@@ -678,52 +675,14 @@
   <data name="DiagReportFileName" xml:space="preserve">
     <value>Andruna problem report</value>
   </data>
-  <data name="DiagReportFileType" xml:space="preserve">
-    <value>Compressed folder</value>
-  </data>
-  <data name="ReportProblemButton" xml:space="preserve">
-    <value>Report a problem</value>
-  </data>
-  <data name="SuggestFeatureButton" xml:space="preserve">
-    <value>Suggest a feature</value>
-  </data>
-  <data name="ReportProblemTitle" xml:space="preserve">
-    <value>Report a problem</value>
-  </data>
-  <data name="SuggestFeatureTitle" xml:space="preserve">
-    <value>Suggest a feature</value>
-  </data>
-  <data name="ReportPreviewBugIntro" xml:space="preserve">
-    <value>Andruna will save a problem report (.zip) on this PC and show it in File Explorer, then open a new issue on GitHub in your browser with the text below filled in. Nothing is sent until you submit the issue yourself.
-
-Andruna doesn't attach the file by itself: after the GitHub page opens, drag the .zip file from File Explorer into the text box, then submit.</value>
-  </data>
-  <data name="ReportPreviewFeatureIntro" xml:space="preserve">
-    <value>Andruna will open a new issue on GitHub in your browser with the text below filled in. Nothing is sent until you submit it yourself.</value>
-  </data>
-  <data name="ReportPreviewIssueHeader" xml:space="preserve">
-    <value>Text of the issue</value>
-  </data>
-  <data name="ReportPreviewSummaryHeader" xml:space="preserve">
-    <value>Summary in the report file (the report also holds Andruna's logs)</value>
-  </data>
-  <data name="ReportPreviewPrivacy" xml:space="preserve">
-    <value>Your user name, your PC's name, e-mail addresses and the folders of your user profile are replaced in this text and in the report file. App data is never included. Issues on GitHub are public.</value>
-  </data>
-  <data name="ReportPreviewContinueBug" xml:space="preserve">
-    <value>Save report and open GitHub</value>
-  </data>
-  <data name="ReportPreviewContinueFeature" xml:space="preserve">
-    <value>Open GitHub</value>
-  </data>
-  <data name="ReportOpenedTitle" xml:space="preserve">
-    <value>Report saved</value>
-  </data>
-  <data name="ReportOpenedMessage" xml:space="preserve">
-    <value>Saved to &#x2068;{0}&#x2069;. Drag it onto the issue in your browser to attach it.</value>
-  </data>
   <data name="DiagRefresh" xml:space="preserve">
     <value>Refresh</value>
+  </data>
+  <data name="MicrophoneInUseTitle" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069; is using the microphone</value>
+  </data>
+  <data name="MicrophoneInUseText" xml:space="preserve">
+    <value>The app is recording audio. This notice goes away when it stops.</value>
   </data>
   <data name="CrashWindowTitle" xml:space="preserve">
     <value>Andruna</value>
@@ -755,14 +714,11 @@ Andruna doesn't attach the file by itself: after the GitHub page opens, drag the
   <data name="CrashReopen" xml:space="preserve">
     <value>Open again</value>
   </data>
-  <data name="CrashReportButton" xml:space="preserve">
-    <value>Report a problem</value>
-  </data>
   <data name="CrashClose" xml:space="preserve">
     <value>Close</value>
   </data>
   <data name="CrashHint" xml:space="preserve">
-    <value>If it happens again, a problem report with the logs helps fix it. Your app data isn't included.</value>
+    <value>Send a report so it can be fixed: you see exactly what is sent before it goes. Your app data isn't included.</value>
   </data>
   <data name="SysdErrorInvalidPackage" xml:space="preserve">
     <value>The file isn't a valid Android app, or it's damaged. Download it again.</value>
@@ -796,6 +752,9 @@ Andruna doesn't attach the file by itself: after the GitHub page opens, drag the
   </data>
   <data name="SysdErrorMissingBase" xml:space="preserve">
     <value>The main part of the app (the base APK) is missing. Add it to the other files and try again.</value>
+  </data>
+  <data name="SysdErrorMissingSplits" xml:space="preserve">
+    <value>This is only part of the app. Install the full .apks or .xapk file.</value>
   </data>
   <data name="SysdErrorInstallFailed" xml:space="preserve">
     <value>The app couldn't be saved on this PC. Check that there is free disk space and try again.</value>
@@ -1205,27 +1164,39 @@ Andruna doesn't attach the file by itself: after the GitHub page opens, drag the
     <value>The report wasn't sent</value>
   </data>
   <data name="SendFailedBlocked" xml:space="preserve">
-    <value>The connection was blocked by your network's filter. Ask your filter provider to allow the report service, or report through GitHub.</value>
+    <value>The connection was blocked by your network's filter. Ask your filter provider to allow the report service, or save the report to a file.</value>
   </data>
   <data name="SendFailedTooMany" xml:space="preserve">
-    <value>Too many reports were sent from this network in the last hour. Try again later, or report through GitHub.</value>
+    <value>Too many reports were sent from this network in the last hour. Try again later, or save the report to a file.</value>
   </data>
   <data name="SendFailedTimeout" xml:space="preserve">
-    <value>The report service didn't answer in time. Check your internet connection and try again, or report through GitHub.</value>
+    <value>The report service didn't answer in time. Check your internet connection and try again, or save the report to a file.</value>
   </data>
   <data name="SendFailedNetwork" xml:space="preserve">
-    <value>There's no connection to the report service. Check your internet connection and try again, or report through GitHub.</value>
+    <value>There's no connection to the report service. Check your internet connection and try again, or save the report to a file.</value>
   </data>
   <data name="SendFailedRefused" xml:space="preserve">
-    <value>The report service refused this version of Andruna. Report through GitHub instead.</value>
+    <value>The report service refused this version of Andruna. Save the report to a file instead.</value>
   </data>
   <data name="SendFailedInvalid" xml:space="preserve">
-    <value>The report service refused the report (&#x2068;{0}&#x2069;). Report through GitHub instead.</value>
+    <value>The report service refused the report (&#x2068;{0}&#x2069;). Save the report to a file instead.</value>
   </data>
   <data name="SendFailedServer" xml:space="preserve">
-    <value>The report service has a problem right now. Try again later, or report through GitHub.</value>
+    <value>The report service has a problem right now. Try again later, or save the report to a file.</value>
   </data>
   <data name="SendFallbackButton" xml:space="preserve">
-    <value>Report through GitHub</value>
+    <value>Save report to file</value>
+  </data>
+  <data name="SendErrorTitle" xml:space="preserve">
+    <value>The report couldn't be sent</value>
+  </data>
+  <data name="SendErrorMessage" xml:space="preserve">
+    <value>Something went wrong while preparing it: &#x2068;{0}&#x2069;. You can save the report to a file instead.</value>
+  </data>
+  <data name="ReportProblemButton" xml:space="preserve">
+    <value>Report a problem</value>
+  </data>
+  <data name="SuggestFeatureButton" xml:space="preserve">
+    <value>Suggest a feature</value>
   </data>
 </root>

@@ -11,6 +11,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Asks for Choreographer while the application is bound, as
+             androidx's InitializationProvider does. -->
+        <provider android:name=".StartupProvider"
+            android:authorities="org.andruna.bgtarget.startup"
+            android:exported="false" />
         <receiver android:name=".PingReceiver" android:exported="true" />
         <service android:name=".EchoService" android:exported="true" />
         <service android:name=".PrivateService" android:exported="false" />

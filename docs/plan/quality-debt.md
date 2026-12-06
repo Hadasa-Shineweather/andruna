@@ -393,6 +393,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   stops loopback or the microphone (measured, ADR 0114). Proper: a
   package identity per app (ADR 0114, option 2), measured for whether
   the audio service then refuses both. (ADR 0114, ADR 0134)
+- **Microphone setting read from the consent store** - sysd reads
+  Windows' microphone privacy switches from the capability access
+  manager's registry values (ADR 0176), a layout Windows does not
+  document; if it changes, the check reads "no entry" and only the audio
+  engine's own refusal applies. The use notice is a Windows notification
+  shown by the management app (none when the manager does not run).
+  Proper: a supported API for the desktop-app consent when Windows offers
+  one, and a notice drawn by sysd itself. (`crates/andruna-media/src/privacy.rs`,
+  ADR 0176)
 - **Capture gaps** - not implemented on the brokered capture (ADR 0134):
   AudioRecord marker and periodic position events (the values are kept,
   no event is sent), a preferred input other than the default, the
@@ -402,13 +411,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Windows processes it (no unprocessed source, no echo cancellation of
   Andruna's own output). Each capture is a sysd stream plus one copy and
   a pipe hop per period. Proper: each as an app needs it. (ADR 0134)
-- **No MediaRecorder** - MediaRecorder's class initializes (its
-  `native_init`, which AudioRecord needs), but its other natives are not
-  registered: recording to a file needs encoders (AAC, AMR, Opus), so
-  `new MediaRecorder()` fails with `UnsatisfiedLinkError`. Proper:
-  MediaRecorder on the brokered capture and Media Foundation's encoders,
-  failing honestly (`prepare` throws `IOException`) for formats without
-  one. (aosp/guest/jni/media_player.cpp, ADR 0134)
+- **MediaRecorder: audio only, file in memory** - MediaRecorder records
+  AAC (MPEG-4, 3GPP, ADTS) and AMR-NB (3GPP, raw) from the default
+  microphone (ADR 0176). The file is built in host memory and written to
+  the app's descriptor at `stop`, so a crash loses the recording and a
+  long one holds its whole size in memory; `setNextOutputFile`, video
+  sources, AMR-WB, HE-AAC, Opus and Vorbis fail (IllegalStateException
+  or `prepare`'s IOException); rates and bit rates are rounded to what
+  Windows' AAC encoder takes; routing (`setPreferredDevice`) keeps the
+  default input. Proper: a byte stream over the app's descriptor, the
+  missing encoders in the process, video through the camera broker.
+  (`crates/andruna-media/src/recorder.rs`, `aosp/guest/jni/media_recorder.cpp`)
 - **Runtime permissions only for some groups** - `RUNTIME` lists the
   microphone, the camera, nearby devices and location; the other dangerous
   permissions an app requests are still granted at install, and the
@@ -563,15 +576,21 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   between resize and present. (p3-window-features, ADR 0088)
 
 - **More windows per task** - dialogs and popups draw in surfaces of
-  their own and get input channels of their own (ADR 0108), but
-  `FLAG_DIM_BEHIND` draws no dim layer, a task window resize does not
-  re-lay out them, a hidden and shown again window keeps its channel's
-  old placement until its next relayout, and pointer capture and drag
-  between windows are not handled. The window test's AlertDialog
+  their own and get input channels of their own (ADR 0108), and are laid
+  out again when the task window's frame changes, but a hidden and shown
+  again window keeps its channel's old placement until its next
+  relayout, and pointer capture and drag between windows are not
+  handled. `FLAG_DIM_BEHIND` draws one black dim layer at the topmost
+  dimming window's `dimAmount` over the whole app area; it is set at
+  `relayout` only (a `dimAmount` changed through `relayoutAsync` waits
+  for the next relayout), it does not fade in or out, and it does not dim
+  a WebView's window of the activity below (the WebView stays above all
+  composed content). The window test's AlertDialog
   shows its message clipped by its scroll view (the frame matches the
   size ViewRootImpl asked for; not investigated). Proper: per-window
-  InputChannels with hit testing and focus in the compositor, a dim
-  surface, relayout of further windows on resize. (p3-window-features)
+  InputChannels with hit testing and focus in the compositor, the dim in
+  the compositor's layer tree with the window animations.
+  (p3-window-features)
 - **Background processes** - sysd starts an app's process without a
   window for a broadcast to a manifest receiver (`start-process`, ADR
   0104 amendment); the system server stops it 30 s after its last
@@ -647,9 +666,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   surface and the host cuts them out of main-window WebViews, so a dialog,
   popup or SurfaceView over a WebView shows. Left: the cut is a surface's
   whole rectangle (a dialog's transparent shadow margin shows the window
-  background, not the page), at most 8 rectangles, and a WebView in a
-  dialog, popup or letterboxed (size-compatibility) window is neither cut
-  nor placed with the surface offset and content scale. Proper: the
+  background, not the page), at most 8 rectangles. A WebView in a dialog
+  or popup is placed at its window's offset in the task window (from the
+  activity's window, found through the view's context: without an
+  activity it keeps its own window's coordinates) and is not cut by the
+  task's other surfaces. Views of the WebView's own window drawn after it
+  and over it (a close button, an image) are cut out of its window by
+  their rectangles (at most 8; containers that draw nothing are looked
+  into, but a view with a transparent background still cuts its whole
+  rectangle; custom drawing order and elevation are not considered).
+  WebView windows are placed in client pixels from the app area's origin
+  and scale the compositor sends with the occluders (below the title bar,
+  inside a letterbox), but a letterboxed WebView's page is rasterized at
+  the app's density, not scaled with the window. Proper: the
   compositor places each adopted window from the surface it belongs to
   (offset, scale) and cuts it by the opaque part of what is above, or
   hosts the WebView2 visual in the composition tree once a cross-process
@@ -662,7 +691,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (requests are denied), HTTP authentication and SSL error callbacks
   (WebView2 shows its own), objects returned from JavaScript interface
   methods (null), `file://` links written in pages (blocked: app files
-  load from an https origin). Proper: implement each on the matching
+  load from an https origin), a translucent `setBackgroundColor` (shown
+  opaque: WebView2 takes only opaque or fully transparent base colors). Proper: implement each on the matching
   WebView2 API (PostWebMessage, CallDevToolsProtocolMethod for find and
   state, ClearBrowsingData). (p6-webview2, ADR 0117)
 - **WebView request interception** - `shouldInterceptRequest`,
@@ -836,6 +866,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `startPendingActivity`, and a denylist kept with Windows' own list of
   dangerous protocols. (java/services UriHandoff.java,
   crates/andruna-sysd/src/uri.rs, p6-view-intent-browser)
+
+- **Vsync of a process without a window** - an app process started for
+  background work serves its Choreographer from a timer at the primary
+  display's refresh rate read once at the first connection (60 Hz when
+  Windows reports none), not from the compositor clock; a rate change
+  later is not followed and the records carry display id 0. The guest's
+  `display_event_receiver.cpp` still says such a process has no
+  connection (comment only; left to avoid a framework stage rebuild).
+  Proper: the compositor clock (DWM) when the session has one, the timer
+  only without it, and the comment updated with the next framework
+  change. (crates/andruna-app/src/display.rs,
+  crates/andruna-compositor/src/vsync.rs, fix/triage-small, ADR 0087
+  amendment of 2026-12-06)
 
 ## Performance
 
@@ -1061,6 +1104,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   against a Workers runtime. Proper: a Durable Object or KV counter, and
   handler tests in a local Workers runtime with a fake GitHub.
   (services/report-worker, p4-report-send, ADR 0161)
+
+- **The launcher's log writer** - andruna-launch writes `launch.log`
+  with a small logfmt writer of its own (64 KB, one rotated file), a
+  second copy of sysd's format and timestamp code, because the launcher
+  does not link sysd. Proper: one shared logging module (in a small
+  crate both use). (crates/andruna-launch/src/log.rs, fix/triage-small)
 
 ## Tests and CI
 

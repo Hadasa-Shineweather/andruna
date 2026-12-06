@@ -47,8 +47,8 @@ internal sealed class CrashPresenter(DispatcherQueue dispatcher) : ICrashPresent
 
 /// <summary>
 /// The crash dialog (P-23): which app stopped, why in plain language, and
-/// what the user can do: open it again, report the problem (the diagnostics
-/// page with a problem report for that app), or close. From sysd's dialog
+/// what the user can do: open it again, send a report (the diagnostics
+/// page's sending flow for that crash), or close. From sysd's dialog
 /// queue it reports its first frame and the choice through its session.
 /// </summary>
 internal sealed class CrashWindow : Window
@@ -66,9 +66,7 @@ internal sealed class CrashWindow : Window
         }
 
         var scale = NativeWindow.GetScale(this);
-        // Wider with the fourth button (Send report).
-        var width = App.ReportEndpoint is null ? 520 : 640;
-        NativeWindow.CenterOverForeground(this, (int)(width * scale), (int)(300 * scale));
+        NativeWindow.CenterOverForeground(this, (int)(560 * scale), (int)(300 * scale));
         if (AppWindow.Presenter is OverlappedPresenter p)
         {
             p.IsMaximizable = false;
@@ -83,32 +81,21 @@ internal sealed class CrashWindow : Window
             App.Launcher.TryOpen(report.Package, null, out _);
             Close();
         };
-        var reportButton = new Button { Content = Loc.Get("CrashReportButton") };
-        reportButton.Click += (_, _) =>
+        // Send report (ADR 0161), the one way to report: the diagnostics page
+        // opens the sending flow for this crash (or, when sending is not
+        // possible, saves the report to a file).
+        var sendButton = new Button { Content = Loc.Get("SendReportButton") };
+        sendButton.Click += (_, _) =>
         {
             session?.Finish(DialogChoice.CrashReport);
-            // The diagnostics page opens the report for this crash.
-            App.Instance?.Show(new LaunchRequest("diagnostics", report.Package) { CrashSummary = $"{report.Title}\n{report.Reason}" });
+            App.Instance?.Show(new LaunchRequest("diagnostics", report.Package)
+            {
+                CrashSummary = $"{report.Title}\n{report.Reason}",
+                CrashExitCode = report.ExitCode,
+                CrashReason = report.Reason,
+            });
             Close();
         };
-        // Send report (ADR 0161): only when a report worker is configured.
-        Button? sendButton = null;
-        if (App.ReportEndpoint is not null)
-        {
-            sendButton = new Button { Content = Loc.Get("SendReportButton") };
-            sendButton.Click += (_, _) =>
-            {
-                session?.Finish(DialogChoice.CrashReport);
-                App.Instance?.Show(new LaunchRequest("diagnostics", report.Package)
-                {
-                    CrashSummary = $"{report.Title}\n{report.Reason}",
-                    CrashExitCode = report.ExitCode,
-                    CrashReason = report.Reason,
-                    SendReport = true,
-                });
-                Close();
-            };
-        }
 
         var close = new Button { Content = Loc.Get("CrashClose") };
         close.Click += (_, _) =>
@@ -169,13 +156,11 @@ internal sealed class CrashWindow : Window
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
         buttons.Children.Add(reopen);
-        if (sendButton is not null)
-        {
-            buttons.Children.Add(sendButton);
-        }
-
-        buttons.Children.Add(reportButton);
+        buttons.Children.Add(sendButton);
         buttons.Children.Add(close);
+        Pages.AutomationHelpers.SetId(reopen, "CrashReopen");
+        Pages.AutomationHelpers.SetId(sendButton, "CrashSend");
+        Pages.AutomationHelpers.SetId(close, "CrashClose");
         Grid.SetRow(buttons, 2);
         root.Children.Add(buttons);
 

@@ -322,6 +322,64 @@ fn splits_are_selected_and_checked() {
 }
 
 #[test]
+fn a_base_that_requires_splits_is_refused_without_them() {
+    let env = Env::new("required");
+    // isSplitRequired, or the app bundle's meta-data: the base alone is
+    // only part of the app.
+    for (i, meta) in [false, true].into_iter().enumerate() {
+        let mut base = ApkSpec::new(&format!("org.example.required{i}"));
+        if meta {
+            base.splits_required_meta = true;
+        } else {
+            base.is_split_required = true;
+        }
+        let parsed =
+            andruna_pkg::apk::parse_file(&env.apk(&format!("r{i}.apk"), &base, key())).unwrap();
+        assert!(parsed.manifest.split_required);
+        let alone = vec![env.apk(&format!("r{i}.apk"), &base, key())];
+        let e = env.store.install(&alone).unwrap_err();
+        assert_eq!(e.code, Code::MissingSplits, "{e}");
+        assert_eq!(e.code.as_str(), "missing_splits");
+        // With a split it installs.
+        let set = vec![
+            alone[0].clone(),
+            env.apk(
+                &format!("r{i}-he.apk"),
+                &ApkSpec::split_of(&base, "config.he"),
+                key(),
+            ),
+        ];
+        env.store.install(&set).unwrap();
+    }
+
+    // requiredSplitTypes: the splits given must provide every type.
+    let mut base = ApkSpec::new("org.example.types");
+    base.required_split_types = vec!["base__abi".into(), "base__density".into()];
+    let mut abi = ApkSpec::split_of(&base, "config.x86_64");
+    abi.split_types = vec!["base__abi".into()];
+    let mut density = ApkSpec::split_of(&base, "config.xxhdpi");
+    density.split_types = vec!["base__density".into()];
+    let parsed = andruna_pkg::apk::parse_file(&env.apk("t.apk", &base, key())).unwrap();
+    assert_eq!(
+        parsed.manifest.required_split_types,
+        ["base__abi", "base__density"]
+    );
+    let base_path = env.apk("t.apk", &base, key());
+    let abi_path = env.apk("t-abi.apk", &abi, key());
+    let density_path = env.apk("t-density.apk", &density, key());
+    for set in [
+        vec![base_path.clone()],
+        vec![base_path.clone(), abi_path.clone()],
+    ] {
+        let e = env.store.install(&set).unwrap_err();
+        assert_eq!(e.code, Code::MissingSplits, "{e}");
+    }
+    env.store
+        .install(&[base_path, abi_path, density_path])
+        .unwrap();
+}
+
+#[test]
 fn rejections_have_clear_codes() {
     let env = Env::new("reject");
     let mut arm32 = ApkSpec::new("org.example.arm32");

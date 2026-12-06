@@ -51,6 +51,11 @@ pub enum Code {
     MixedSigners,
     /// The files given are splits only: the app's base APK is missing.
     MissingBase,
+    /// The base APK says it cannot run without splits (`isSplitRequired`,
+    /// `requiredSplitTypes`, the `com.android.vending.splits.required`
+    /// meta-data) and the set lacks them: only part of the app was given
+    /// (Android's `INSTALL_FAILED_MISSING_SPLIT`).
+    MissingSplits,
     /// The package needs a newer Android API level than Andruna provides.
     SdkTooNew,
     /// The package contains native code only for CPU architectures this PC
@@ -89,6 +94,7 @@ impl Code {
             Self::MixedPackages => "mixed_packages",
             Self::MixedSigners => "mixed_signers",
             Self::MissingBase => "missing_base",
+            Self::MissingSplits => "missing_splits",
             Self::SdkTooNew => "sdk_too_new",
             Self::IncompatibleAbi => "incompatible_abi",
             Self::Downgrade => "downgrade",

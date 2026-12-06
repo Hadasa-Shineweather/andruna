@@ -71,6 +71,34 @@ public sealed class WindowSizeTests : IDisposable
         Assert.False(File.Exists(Store.SettingsFile + ".tmp"));
     }
 
+    /// <summary>
+    /// The file also holds settings the manager does not edit here (sysd's
+    /// <c>window_owner</c>, ADR 0172, and keys of later versions): saving a
+    /// window size keeps them, in order, and replaces only its own lines.
+    /// </summary>
+    [Fact]
+    public void Store_KeepsLinesItDoesNotKnow_InOrder()
+    {
+        WriteFile(Store.SettingsFile,
+            "# set by hand\r\nwindow_owner=app\r\ndefault=large\r\nfuture_key=1\r\napp.org.example.old=large\r\nremember=no\r\napp.org.example.gone=phone_portrait\r\nlast=yes\r\n");
+
+        Store.Save(Store.Load() with
+        {
+            Default = WindowSizePreset.TabletPortrait,
+            Apps = new Dictionary<string, WindowSizePreset> { ["org.example.new"] = WindowSizePreset.Large },
+        });
+
+        Assert.Equal(
+            "# set by hand\nwindow_owner=app\ndefault=tablet_portrait\nfuture_key=1\napp.org.example.new=large\nremember=no\nlast=yes\ntitlebar=app\n",
+            File.ReadAllText(Store.SettingsFile));
+
+        // A later change keeps them again.
+        Store.SetApp("org.example.new", null);
+        Assert.Equal(
+            "# set by hand\nwindow_owner=app\ndefault=tablet_portrait\nfuture_key=1\nremember=no\nlast=yes\ntitlebar=app\n",
+            File.ReadAllText(Store.SettingsFile));
+    }
+
     [Fact]
     public void Store_MissingOrDamagedFile_GivesTheDefaults()
     {

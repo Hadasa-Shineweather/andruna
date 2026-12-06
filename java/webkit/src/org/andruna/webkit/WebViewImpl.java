@@ -112,8 +112,11 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
     private boolean mPaused;
     private boolean mDestroyed;
     private boolean mWindowVisible = true;
+    /** setBackgroundColor's color (ARGB), or null: WebView2's white. */
+    private Integer mBackground;
 
     private final int[] mLocation = new int[2];
+    private final int[] mScratch = new int[2];
     private final Rect mVisible = new Rect();
     private String mLastBounds = "";
 
@@ -169,6 +172,9 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         put(s, "zoom", mSettings.zoomEnabled());
         put(s, "debugging", Provider.sDebugging);
         put(s, "multipleWindows", mSettings.supportMultipleWindows());
+        if (mBackground != null) {
+            put(s, "background", (long) mBackground & 0xFFFFFFFFL);
+        }
         return s;
     }
 
@@ -179,6 +185,11 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
     }
 
     private JSONObject boundsJson(int x, int y, int w, int h, boolean visible, Rect clip) {
+        return boundsJson(x, y, w, h, visible, clip, null);
+    }
+
+    private JSONObject boundsJson(int x, int y, int w, int h, boolean visible, Rect clip,
+            List<Rect> holes) {
         JSONObject b = new JSONObject();
         put(b, "x", x);
         put(b, "y", y);
@@ -190,6 +201,13 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
             JSONArray a = new JSONArray();
             a.put(clip.left).put(clip.top).put(clip.right).put(clip.bottom);
             put(b, "clip", a);
+        }
+        if (holes != null && !holes.isEmpty()) {
+            JSONArray a = new JSONArray();
+            for (Rect r : holes) {
+                a.put(new JSONArray().put(r.left).put(r.top).put(r.right).put(r.bottom));
+            }
+            put(b, "holes", a);
         }
         return b;
     }
@@ -203,6 +221,116 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
                         == android.view.WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
     }
 
+    /**
+     * The activity window's root view, whose window is the task window's
+     * main surface, or null when the view's context has no activity.
+     */
+    private View mainWindowRoot() {
+        Context c = mContext;
+        while (c instanceof android.content.ContextWrapper) {
+            if (c instanceof android.app.Activity) {
+                android.view.Window w = ((android.app.Activity) c).getWindow();
+                return w != null ? w.peekDecorView() : null;
+            }
+            c = ((android.content.ContextWrapper) c).getBaseContext();
+        }
+        return null;
+    }
+
+    /** Where a view's window is on the display (its frame's corner). */
+    private void windowOrigin(View root, int[] out) {
+        root.getLocationOnScreen(out);
+        root.getLocationInWindow(mScratch);
+        out[0] -= mScratch[0];
+        out[1] -= mScratch[1];
+    }
+
+    /**
+     * The view's place in the task window, where its host window goes: in
+     * the activity's window its location there; in another window (a
+     * dialog, a popup) its location in that window moved by that window's
+     * offset from the activity's window, as the compositor places the
+     * dialog's surface (ADR 0108). A view in a window whose activity is
+     * unknown keeps its location in its window.
+     */
+    private void locationInTask(int[] out) {
+        mWebView.getLocationInWindow(out);
+        if (inMainWindow()) {
+            return;
+        }
+        View main = mainWindowRoot();
+        View root = mWebView.getRootView();
+        if (main == null || main == root || !main.isAttachedToWindow()) {
+            return;
+        }
+        int[] own = new int[2];
+        int[] task = new int[2];
+        windowOrigin(root, own);
+        windowOrigin(main, task);
+        out[0] += own[0] - task[0];
+        out[1] += own[1] - task[1];
+    }
+
+    /** At most this many views drawn over the WebView are cut out. */
+    private static final int MAX_HOLES = 8;
+
+    /**
+     * The parts of the view that other views of its window draw over: the
+     * siblings after it and after each of its ancestors (drawn later, so
+     * above it), visible and overlapping it, relative to the view's frame.
+     * The host window shows the page everywhere else; a close button or an
+     * image on top of the WebView stays visible.
+     */
+    private List<Rect> coveringViews(int w, int h) {
+        List<Rect> holes = new java.util.ArrayList<>();
+        int[] own = new int[2];
+        mWebView.getLocationInWindow(own);
+        Rect self = new Rect(0, 0, w, h);
+        View child = mWebView;
+        android.view.ViewParent p = child.getParent();
+        while (p instanceof ViewGroup && holes.size() < MAX_HOLES) {
+            ViewGroup g = (ViewGroup) p;
+            int i = g.indexOfChild(child);
+            for (int j = i + 1; j < g.getChildCount() && holes.size() < MAX_HOLES; j++) {
+                addCovering(g.getChildAt(j), own, self, holes, 0);
+            }
+            child = g;
+            p = g.getParent();
+        }
+        return holes;
+    }
+
+    /**
+     * Adds {@code v}'s part over the WebView when it draws something
+     * itself (a background, an image, text); a container that draws
+     * nothing (a transparent layout over the page) is looked into
+     * instead, so it does not hide the page.
+     */
+    private void addCovering(View v, int[] own, Rect self, List<Rect> holes, int depth) {
+        if (holes.size() >= MAX_HOLES || v.getVisibility() != View.VISIBLE
+                || v.getWidth() <= 0 || v.getHeight() <= 0 || v.getAlpha() <= 0f) {
+            return;
+        }
+        int[] at = new int[2];
+        v.getLocationInWindow(at);
+        Rect r = new Rect(at[0] - own[0], at[1] - own[1],
+                at[0] - own[0] + v.getWidth(), at[1] - own[1] + v.getHeight());
+        if (!Rect.intersects(r, self)) {
+            return;
+        }
+        if (v.willNotDraw() && v instanceof ViewGroup) {
+            if (depth < 4) {
+                ViewGroup g = (ViewGroup) v;
+                for (int k = 0; k < g.getChildCount(); k++) {
+                    addCovering(g.getChildAt(k), own, self, holes, depth + 1);
+                }
+            }
+            return;
+        }
+        r.intersect(self);
+        holes.add(r);
+    }
+
     /** Sends the view's frame when it changed. */
     void updateBounds() {
         if (mDestroyed) return;
@@ -211,21 +339,23 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         boolean visible = mWebView.isAttachedToWindow() && mWebView.isShown() && mWindowVisible
                 && w > 0 && h > 0;
         Rect clip = null;
+        List<Rect> holes = null;
         if (visible) {
-            mWebView.getLocationInWindow(mLocation);
+            locationInTask(mLocation);
             if (!mWebView.getLocalVisibleRect(mVisible)) {
                 visible = false;
             } else if (mVisible.left != 0 || mVisible.top != 0 || mVisible.right != w
                     || mVisible.bottom != h) {
                 clip = new Rect(mVisible);
             }
+            holes = coveringViews(w, h);
         }
         String key = mLocation[0] + "," + mLocation[1] + "," + w + "," + h + "," + visible + ","
-                + clip;
+                + clip + "," + holes;
         if (key.equals(mLastBounds)) return;
         mLastBounds = key;
         JSONObject c = command("bounds");
-        put(c, "bounds", boundsJson(mLocation[0], mLocation[1], w, h, visible, clip));
+        put(c, "bounds", boundsJson(mLocation[0], mLocation[1], w, h, visible, clip, holes));
         send(c);
     }
 
@@ -1070,8 +1200,18 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         return false;
     }
 
+    /**
+     * The page's base color ({@code WebView.setBackgroundColor}), shown
+     * where the page draws nothing: a banner's transparent page shows the
+     * dialog below it. WebView2 takes only opaque or fully transparent
+     * colors: a translucent one is shown opaque.
+     */
     @Override
-    public void setBackgroundColor(int color) {}
+    public void setBackgroundColor(int color) {
+        if (mBackground != null && mBackground == color) return;
+        mBackground = color;
+        settingsChanged();
+    }
 
     @Override
     public void setLayerType(int layerType, Paint paint) {}

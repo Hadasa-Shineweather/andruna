@@ -13,6 +13,13 @@
 //! one subscriber is listening, and sends each tick as a [`VsyncEvent`] on
 //! the uptime clock. With no subscriber it sleeps on a condition variable:
 //! no wakeups when no app draws.
+//!
+//! A process without a window (an app started for background work) has
+//! no display to pace to, but Choreographer still needs a vsync source, as
+//! on a device. [`VsyncSource::start_timer`] gives it one: ticks on the
+//! uptime clock at a fixed period, the primary display's refresh period
+//! ([`primary_period_ns`]) or 60 Hz when that is unknown (ADR 0087,
+//! amendment of 2026-12-06).
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
@@ -65,13 +72,45 @@ pub struct VsyncSource {
     join: Option<std::thread::JoinHandle<()>>,
 }
 
+/// The refresh period of 60 Hz, for a timer source when the primary
+/// display's rate is unknown.
+pub const FALLBACK_PERIOD_NS: i64 = 16_666_667;
+
+/// The primary display's refresh period, or 60 Hz's when Windows does not
+/// report a rate.
+pub fn primary_period_ns() -> i64 {
+    period_of_hz(os::primary_refresh_hz())
+}
+
+/// The period of a refresh rate in Hz; 60 Hz's for none.
+pub fn period_of_hz(hz: Option<u32>) -> i64 {
+    match hz {
+        Some(hz) if hz > 1 => 1_000_000_000 / i64::from(hz),
+        _ => FALLBACK_PERIOD_NS,
+    }
+}
+
 impl VsyncSource {
+    /// A source on the compositor clock (DWM).
     pub fn start() -> std::io::Result<VsyncSource> {
+        Self::spawn(run)
+    }
+
+    /// A source ticking every `period_ns` on the uptime clock, for a
+    /// process without a window.
+    pub fn start_timer(period_ns: i64) -> std::io::Result<VsyncSource> {
+        let period = period_ns.max(1_000_000);
+        Self::spawn(move |s| run_timer(s, period))
+    }
+
+    fn spawn(
+        f: impl FnOnce(Arc<(Mutex<Shared>, Condvar)>) + std::marker::Send + 'static,
+    ) -> std::io::Result<VsyncSource> {
         let shared = Arc::new((Mutex::new(Shared::default()), Condvar::new()));
         let s = shared.clone();
         let join = std::thread::Builder::new()
             .name("vsync".into())
-            .spawn(move || run(s))?;
+            .spawn(move || f(s))?;
         Ok(VsyncSource {
             shared,
             join: Some(join),
@@ -120,19 +159,60 @@ pub fn too_soon(since_last: i64, period: i64) -> bool {
     since_last < period / 2
 }
 
+/// Waits until someone subscribes; false when the source stops.
+fn wait_for_subscribers(m: &Mutex<Shared>, cv: &Condvar) -> bool {
+    let mut g = m.lock().unwrap();
+    while g.subscribers.is_empty() && !g.stop {
+        g = cv.wait(g).unwrap();
+    }
+    !g.stop
+}
+
+/// The tick of a timer grid starting at `origin` with `period` that comes
+/// next after `now` and after tick `last`: (tick number, its time).
+pub fn next_timer_tick(origin: i64, period: i64, now: i64, last: u64) -> (u64, i64) {
+    let period = period.max(1);
+    let since = (now - origin).max(0);
+    let n = ((since / period) as u64 + 1).max(last + 1);
+    (n, origin + n as i64 * period)
+}
+
+fn run_timer(shared: Arc<(Mutex<Shared>, Condvar)>, period: i64) {
+    let (m, cv) = &*shared;
+    let origin = clock::uptime_ns();
+    let mut last = 0u64;
+    loop {
+        if !wait_for_subscribers(m, cv) {
+            return;
+        }
+        let (n, ts) = next_timer_tick(origin, period, clock::uptime_ns(), last);
+        let wait = ts - clock::uptime_ns();
+        if wait > 0 {
+            std::thread::sleep(Duration::from_nanos(wait as u64));
+        }
+        last = n;
+        let e = VsyncEvent {
+            frame_id: n,
+            timestamp_ns: ts,
+            expected_present_ns: ts + period,
+            period_ns: period,
+            displays: Vec::new(),
+        };
+        let mut g = m.lock().unwrap();
+        if g.stop {
+            return;
+        }
+        g.subscribers.retain(|s| s.send(e.clone()).is_ok());
+    }
+}
+
 fn run(shared: Arc<(Mutex<Shared>, Condvar)>) {
     let (m, cv) = &*shared;
     let mut last_ts = i64::MIN;
     let mut vsync_id = 0u64;
     loop {
-        {
-            let mut g = m.lock().unwrap();
-            while g.subscribers.is_empty() && !g.stop {
-                g = cv.wait(g).unwrap();
-            }
-            if g.stop {
-                return;
-            }
+        if !wait_for_subscribers(m, cv) {
+            return;
         }
         if !os::wait_for_compositor_clock(100) {
             continue;
@@ -213,7 +293,7 @@ pub fn measure(rx: &Receiver<VsyncEvent>, n: usize) -> Option<(Duration, Vec<Vsy
 
 #[cfg(test)]
 mod tests {
-    use super::extrapolate;
+    use super::*;
 
     #[test]
     fn ticks_without_new_frames_are_extrapolated() {
@@ -241,5 +321,42 @@ mod tests {
         assert!(!super::too_soon(80_000, p));
         assert!(!super::too_soon(p, p));
         assert!(!super::too_soon(3 * p, p));
+    }
+
+    #[test]
+    fn timer_ticks_follow_their_grid() {
+        let p = 16_666_667;
+        // The first tick after the origin, then the next one after the
+        // last even when the thread woke early.
+        assert_eq!(next_timer_tick(1000, p, 1000, 0), (1, 1000 + p));
+        assert_eq!(next_timer_tick(1000, p, 1000 + p - 5, 1), (2, 1000 + 2 * p));
+        // Missed ticks are skipped, not delivered late.
+        assert_eq!(
+            next_timer_tick(1000, p, 1000 + 5 * p + 3, 2),
+            (6, 1000 + 6 * p)
+        );
+    }
+
+    #[test]
+    fn timer_rate_is_the_displays_or_60_hz() {
+        assert_eq!(period_of_hz(Some(120)), 8_333_333);
+        assert_eq!(period_of_hz(Some(60)), 16_666_666);
+        assert_eq!(period_of_hz(None), FALLBACK_PERIOD_NS);
+        assert_eq!(period_of_hz(Some(1)), FALLBACK_PERIOD_NS);
+        let p = primary_period_ns();
+        assert!((2_000_000..=50_000_000).contains(&p), "{p}");
+    }
+
+    #[test]
+    fn a_timer_source_ticks_at_its_period() {
+        let src = VsyncSource::start_timer(10_000_000).unwrap();
+        let rx = src.subscribe();
+        let (mean, events) = measure(&rx, 10).expect("ticks");
+        assert!(events.windows(2).all(|w| w[1].frame_id > w[0].frame_id));
+        assert!(events.iter().all(|e| e.period_ns == 10_000_000));
+        // Timestamps are the grid's: exactly whole periods apart.
+        let span = events[9].timestamp_ns - events[0].timestamp_ns;
+        assert_eq!(span % 10_000_000, 0, "{span}");
+        assert!(mean >= Duration::from_millis(9), "{mean:?}");
     }
 }
