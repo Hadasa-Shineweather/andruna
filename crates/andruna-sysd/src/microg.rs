@@ -268,7 +268,11 @@ pub fn install_at_start(store: &Store, exe_dir: &Path, running: &dyn Fn(&str) ->
                 release = pin.version
             ),
             Outcome::Current { version_code } => {
-                info!("microg_current", package = package, version_code = version_code)
+                info!(
+                    "microg_current",
+                    package = package,
+                    version_code = version_code
+                )
             }
             Outcome::Missing => warn!("microg_missing", package = package, dir = dir.display()),
             Outcome::Refused(why) => warn!("microg_refused", package = package, reason = why),
@@ -288,7 +292,10 @@ mod tests {
     fn the_pin_is_complete() {
         let p = pin();
         assert!(is_hex(&p.signer, 64), "{}", p.signer);
-        assert!(p.release.starts_with("https://github.com/microg/GmsCore/releases/download/"));
+        assert!(
+            p.release
+                .starts_with("https://github.com/microg/GmsCore/releases/download/")
+        );
         assert!(p.release.ends_with(&format!("v{}/", p.version)));
         let names: Vec<&str> = p.packages.iter().map(|x| x.name.as_str()).collect();
         assert_eq!(names, [GMS, VENDING]);
@@ -301,8 +308,7 @@ mod tests {
 
     #[test]
     fn google_services_are_off_until_turned_on() {
-        let root =
-            std::env::temp_dir().join(format!("andruna-microg-tier-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("andruna-microg-tier-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         assert!(!enabled(&root), "no state: tier 0");
         set_enabled(&root, true).unwrap();
