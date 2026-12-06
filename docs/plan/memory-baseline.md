@@ -357,6 +357,57 @@ of the farm's libraries is 64 KiB aligned, so each is a view.
 - Against main before fixes 1, 4 and 5 (148.9, 151.4 and 100.7 MiB):
   Editor 61.6 MiB less, Notally 69.8, system server 61.0.
 
+## Fix 3: measured (2026-12-06)
+
+[ADR 0173](../decisions/0173-boot-image-shared-pages.md) option 2, branch
+`land/boot-image` (`a6d85f91`, farm run 47625412477). Window stage,
+`--survive 60`, framework boot image extension compiled
+(`stage-dev --boot-ext`), `boot-image-writes` 30 s after the app's host
+started, one run each. Before: the branch's andruna-sysd and andruna-app
+with main's farm outputs (`75f2ca0f`, libart without ART patch 0007, so
+sysd builds the view as on main). After: the branch's farm outputs.
+
+Boot image private pages, MiB:
+
+| Process | Before | After |
+| --- | ---: | ---: |
+| Notally 6.2 | 15.60 | 15.65 |
+| 2048 1.4.2 | 15.46 | 15.46 |
+| Editor 1.98 | 15.58 | 15.66 |
+| System server | 14.41 to 14.43 | 14.41 to 14.43 |
+
+No change: `ArtMethod.data_` is still the majority on 3,357 pages
+(747,799 changed words) in every app. sysd fixes the view up
+(`boot_image_fixed` for all ten images), but the `.vdex` files ART keeps
+are not at their place in the view:
+
+- ART opens every boot image `.vdex` twice. The first time is the
+  validation in `BootImageLayout` (`ValidateOatFile`); lx places those
+  mappings in the view. While they are still mapped, ART opens them again
+  for the image spaces it keeps, and those go elsewhere (a diagnostic
+  print in `place_of` showed all ten `.vdex` files placed in the first
+  pass and refused in the second with `unmapped=false`). The guest maps
+  then show the `.vdex` files outside the view and the non-moving space
+  where the view placed them.
+- After an `rw-p` `.vdex` mapping is unmapped, lx keeps its pages marked
+  not pristine, so a later mapping could not be placed there either.
+
+ART patch 0007 then finds every `data_` outside the dex files, reads the
+code item offset from the image file for each method and writes it.
+
+Time to first frame (app sweep, window stage, `--survive 5`, five runs
+each, the three apps in one sweep), ms:
+
+| App | Before (median, range) | After (median, range) |
+| --- | --- | --- |
+| Notally | 780 (601 to 4730) | 1405 (1305 to 1436) |
+| 2048 | 647 (626 to 1077) | 1323 (1222 to 3934) |
+| Editor | 2467 (1646 to 4899) | 4910 (3916 to 9033) |
+
+The start-up is about 0.6 to 2.4 s slower, consistent with one `pread`
+of the image file per boot image method in the patch's fallback; it was
+not profiled. The before and after runs were not interleaved.
+
 ## Comparison with Android
 
 Android does not publish a reference number for a simple app, and the

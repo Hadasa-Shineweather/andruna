@@ -116,3 +116,25 @@ stay private, as on Android outside zygote's preload.
   the view holds the oat file's quick-to-interpreter bridge trampoline.
 - To measure: `boot-image-writes` on a started app (target: about 2.5
   MiB), and the start time over 15 runs (not measured yet).
+
+## Measured (2026-12-06): not effective yet
+Branch `land/boot-image` with its farm outputs, against main's outputs
+([memory baseline](../plan/memory-baseline.md#fix-3-measured-2026-12-06)):
+
+- Boot image private pages per process are unchanged: Notally 15.60 to
+  15.65 MiB, 2048 15.46 to 15.46, Editor 15.58 to 15.66, system server
+  14.4 to 14.4. `ArtMethod.data_` is still written on 3,357 pages.
+- Cause: ART opens each boot image `.vdex` twice, first to validate the
+  oat file (`BootImageLayout`), then for the image space it keeps, while
+  the first mapping is still open. lx places the first mapping in the
+  view; the one ART keeps goes elsewhere, so the patch falls back to the
+  image file's offsets and writes every `data_`. lx also keeps the pages
+  of an unmapped `rw-p` `.vdex` marked not pristine.
+- Time to first frame is slower (medians of five runs): Notally 780 to
+  1405 ms, 2048 647 to 1323, Editor 2467 to 4910, consistent with one
+  `pread` of the image file per method in the fallback (not profiled).
+- To be fixed before this can merge: the mapping ART keeps must get the
+  view's place (for example, place the second mapping of a `.vdex` file
+  and leave the validation one elsewhere, or have the validation in the
+  ART patch not map the `.vdex` at all), and the fallback must not read
+  the file once per method.
