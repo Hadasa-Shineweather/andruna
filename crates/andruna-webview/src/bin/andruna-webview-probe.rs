@@ -1,23 +1,28 @@
 //! A test program for the host outside an app: loads one URL in one view
 //! and prints the host's events as JSON lines, for the AppContainer tests
-//! (`tests/appcontainer.rs`), which run it inside a package's container.
+//! (`tests/appcontainer.rs`, `tests/app_window.rs`), which run it inside a
+//! package's container.
 //!
 //! ```text
-//! andruna-webview-probe <user data folder> <adopt|top> <url> [linger ms]
+//! andruna-webview-probe <user data folder> <adopt|top|child> <url> [linger ms]
 //! ```
 //!
 //! With `adopt`, the view's window is offered for adoption: the probe
 //! prints `hwnd <value>` and waits (up to 20 s) until another process made
-//! it a child window, as sysd's compositor does. After the page finished
-//! it prints the document's title (`title <json>`), keeps the window
-//! for `linger` milliseconds (default 0) and exits with 0, or with 1 when
-//! the view could not be created.
+//! it a child window, as sysd's compositor does. With `child`, the probe
+//! opens a top-level window of its own first, as andruna-app does for the
+//! app's own task window (`window_owner = "app"`, ADR 0172), prints
+//! `parent <value>`, and the view's window is created as its child
+//! ([`Parent::Window`]). After the page finished it prints the document's
+//! title (`title <json>`), keeps the window for `linger` milliseconds
+//! (default 0; the host's events are still printed meanwhile) and exits
+//! with 0, or with 1 when the view could not be created.
 
 use std::io::Write;
 use std::time::{Duration, Instant};
 
 use andruna_webview::proto::{Bounds, Command, Settings};
-use andruna_webview::{Config, Host, configure};
+use andruna_webview::{Config, Host, Parent, configure};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{GA_PARENT, GetAncestor, GetDesktopWindow};
 
@@ -37,16 +42,111 @@ fn adopt(raw: isize) -> bool {
     false
 }
 
+/// The probe's own top-level window, standing in for the app's task window
+/// (andruna-compositor's window in andruna-app): on a thread of its own
+/// with a message loop, per-monitor DPI aware, with mouse input routed
+/// through pointer messages as andruna-compositor sets up its thread.
+mod own_window {
+    use std::sync::mpsc;
+
+    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Graphics::Gdi::CreateSolidBrush;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+    };
+    use windows::Win32::UI::Input::Pointer::EnableMouseInPointer;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::core::w;
+
+    /// The window's background, 0xBBGGRR (`#205090`).
+    const BACKGROUND: u32 = 0x90_5020;
+
+    extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        if m == WM_DESTROY {
+            // SAFETY: no pointers.
+            unsafe { PostQuitMessage(0) };
+            return LRESULT(0);
+        }
+        // SAFETY: forwarding the message as received.
+        unsafe { DefWindowProcW(h, m, wp, lp) }
+    }
+
+    /// Opens the window; its handle, or `None` when it could not be made.
+    pub fn open() -> Option<isize> {
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("own-window".into())
+            .spawn(move || {
+                // SAFETY: thread setup, class registration and window
+                // creation with static strings, then this thread's message
+                // loop.
+                unsafe {
+                    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+                    let _ = EnableMouseInPointer(true);
+                    let Ok(inst) = GetModuleHandleW(None) else {
+                        let _ = tx.send(None);
+                        return;
+                    };
+                    let wc = WNDCLASSW {
+                        lpfnWndProc: Some(wndproc),
+                        hInstance: inst.into(),
+                        lpszClassName: w!("AndrunaProbeOwnWindow"),
+                        hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                        hbrBackground: CreateSolidBrush(COLORREF(BACKGROUND)),
+                        ..Default::default()
+                    };
+                    RegisterClassW(&wc);
+                    let h = CreateWindowExW(
+                        WINDOW_EX_STYLE(0),
+                        w!("AndrunaProbeOwnWindow"),
+                        w!("Andruna app-owned window probe"),
+                        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_VISIBLE,
+                        100,
+                        100,
+                        640,
+                        480,
+                        None,
+                        None,
+                        Some(inst.into()),
+                        None,
+                    );
+                    let _ = tx.send(h.ok().map(|h| h.0 as isize));
+                    let mut msg = MSG::default();
+                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+            })
+            .ok()?;
+        rx.recv().ok().flatten()
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 4 {
-        eprintln!("usage: andruna-webview-probe <user data> <adopt|top> <url> [linger ms]");
+        eprintln!("usage: andruna-webview-probe <user data> <adopt|top|child> <url> [linger ms]");
         std::process::exit(2);
     }
     let linger = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(0u64);
+    let parent = match args[2].as_str() {
+        "adopt" => Parent::Adopted(Box::new(adopt)),
+        "child" => {
+            let Some(h) = own_window::open() else {
+                println!("exit: the probe's own window could not be opened");
+                std::process::exit(1);
+            };
+            println!("parent {h}");
+            let _ = std::io::stdout().flush();
+            Parent::Window(h)
+        }
+        _ => Parent::None,
+    };
     configure(Config {
         user_data: args[1].clone().into(),
-        adopter: (args[2] == "adopt").then(|| Box::new(adopt) as andruna_webview::Adopter),
+        parent,
     });
     let host = Host::get();
     host.send(
@@ -77,13 +177,16 @@ fn main() {
         },
         Vec::new(),
     );
+    let print = |e: &serde_json::Value| {
+        println!("{e}");
+        let _ = std::io::stdout().flush();
+    };
     let end = Instant::now() + Duration::from_secs(60);
     while Instant::now() < end {
         let Some(e) = host.next_event(Duration::from_millis(100)) else {
             continue;
         };
-        println!("{e}");
-        let _ = std::io::stdout().flush();
+        print(&e);
         match e["ev"].as_str() {
             Some("created") if e["ok"] != true => std::process::exit(1),
             Some("pageFinished") => {
@@ -99,7 +202,14 @@ fn main() {
             Some("evalResult") => {
                 println!("title {}", e["result"].as_str().unwrap_or(""));
                 let _ = std::io::stdout().flush();
-                std::thread::sleep(Duration::from_millis(linger));
+                // The window stays; what the page reports meanwhile (its
+                // console) is printed.
+                let until = Instant::now() + Duration::from_millis(linger);
+                while let Some(left) = until.checked_duration_since(Instant::now()) {
+                    if let Some(e) = host.next_event(left.min(Duration::from_millis(100))) {
+                        print(&e);
+                    }
+                }
                 std::process::exit(0);
             }
             _ => {}

@@ -277,7 +277,7 @@ estimated from the measured categories.
 | --- | --- | ---: | --- | --- |
 | 1 | Map ELF text and read-only segments as shared file views: place each object so that its segments' address and file offset agree modulo 64 KiB (or build guest libraries with 64 KiB `max-page-size`), map text read-execute from a section created with execute access, and never through a read-write copy | 40 to 45 | medium (linker and lx; libraries' alignment in the farm) | andruna-linker image.rs, lx mem/file.rs, farm build flags |
 | 2 | Graphics in the app process: find and cut the 38 MiB that comes with a window (driver staging and write-combined buffers, swap chain count and size, ANGLE caches; one D3D11 device per process) | 15 to 25 (uncertain) | medium to high; needs a D3D11 and ANGLE breakdown first | andruna-gles, ANGLE configuration, compositor |
-| 3 | Keep boot image `.art` pages clean: pre-initialise in a template process and share the written pages (the warm process of ADR 0035, a zygote-like snapshot), or find which writes can be avoided | 10 to 12 | high | sysd boot image, ART patches |
+| 3 | Keep boot image `.art` pages clean (design and measurements: [ADR 0173](../decisions/0173-boot-image-shared-pages.md); 13.1 of the 15.6 MiB is ART's start-up fixup of the boot ArtMethods) | 10 to 12 | high | sysd boot image, ART patches |
 | 4 | Executable views for compiled app code (odex) and JIT-free framework: open with execute access and map `PAGE_EXECUTE_WRITECOPY` from the start, instead of converting a view to copies | 1 to 8 (grows with the app) | low | lx mem/file.rs |
 | 5 | Broken down (see above): 24 MiB of the 28 was andruna-linker's `.symtab` symbols, kept twice. Done: one compact copy (measured 16.3 to 16.8). Open: not reading `.symtab` at load, a further 9 (maintainer's decision) | 16.3 to 16.8 done, 9 more possible | low | andruna-linker debug.rs, linker.rs, object.rs |
 
@@ -290,6 +290,72 @@ The 60 MB target is reachable, but only with fixes 1 to 3 all done; fix 5
 is the margin. Fixes 1 and 4 belong to the current performance work
 (phase 6) and are low-risk; fix 3 is architecture (warm processes, ADR
 0035) and needs a decision.
+
+## Fixes 1 and 4: measured (2026-12-04)
+
+[ADR 0171](../decisions/0171-shared-views-for-elf-segments.md), branch
+`p6-memory-shared-views`. Same setup as above (window stage, sample 40 to
+45 s after start, `mem-regions` with the guest maps), one run each, with
+the farm's guest libraries as they are (linked for 4 KiB pages). Before:
+main at `ea5c31a`; after: the branch's andruna-sysd, andruna-app and
+andruna-elf.
+
+| Process | Private WS before | After | Saved |
+| --- | ---: | ---: | ---: |
+| Editor 1.98 | 148.9 | 115.3 | 33.6 |
+| Notally 6.2 | 151.4 | 111.9 | 39.5 |
+| System server (no window) | 100.7 | 68.2 | 32.5 |
+
+Where it comes from (Editor, private MiB; the other processes within
+0.5 MiB except Notally's odex):
+
+| Part | Before | After |
+| --- | ---: | ---: |
+| ELF text (`r-x`) | 33.1 | 1.8 (copied heads of segments sharing a 64 KiB block) |
+| ELF read-only and RELRO (`r--`) | 12.8 | 12.1 |
+| ELF data and `.bss` | 2.2 | 2.0 |
+| App odex (Notally) | 8.1 | under 0.1 |
+| App odex (Editor) | 0.6 | under 0.1 |
+
+- Text is a view of the file in every process, shared (`r-x`, from a
+  section with execute access): 31 MiB per process.
+- Read-only data and RELRO stay private copies with 4 KiB libraries:
+  with lld's layout only one class of segments can agree with the file
+  modulo 64 KiB, and the linker aligns the code (6.3 MiB in libraries
+  opened by guest path, 5.8 MiB in those opened by Windows handle, which
+  lx names `[elf]`). How much of the 12.1 MiB is RELRO, which relocation
+  writes and which stays private by design, was not split out. The
+  read-only part becomes shared once the guest libraries are linked with
+  `-z max-page-size=65536` (`aosp/cmake/toolchain-android-elf.cmake`,
+  from this change); measured below.
+- Compiled app code: ART maps the odex without execute and then makes it
+  executable; that was a copy, now it stays a view (fix 4). Notally's 8.1
+  MiB is gone; Editor's 0.6 MiB too.
+- Apps' own native libraries (4 KiB or 16 KiB alignment) get the same
+  treatment as the farm's 4 KiB libraries: their code is shared.
+
+### With the guest libraries linked for 64 KiB pages (2026-12-06)
+
+Farm runs 47337077981 and 47582251244 (branch at `f9f74a4f`, which also
+includes fix 5 from main); one run, same setup. Every `PT_LOAD` segment
+of the farm's libraries is 64 KiB aligned, so each is a view.
+
+| Process | Private WS | ELF libraries, private |
+| --- | ---: | ---: |
+| Editor 1.98 | 87.3 | 3.4 |
+| Notally 6.2 | 81.6 | 3.4 |
+| System server (no window) | 39.7 | 3.4 |
+
+- ELF libraries: 15.6 MiB private per process with 4 KiB libraries,
+  3.4 MiB with 64 KiB ones: read-only data is shared now. What stays
+  private is RELRO pages relocation wrote (1.3 MiB, copy-on-write pages
+  of the view), `.data` and `.bss` (2.0 MiB) and code under 0.1 MiB.
+- The rest of the drop from the 4 KiB numbers above is fix 5 (host
+  private memory, from main): about 16 MiB per process (Editor 65.6 to
+  49.8 MiB of host private, system server 28.7 to 12.0). The two are
+  not separated in the totals, only in the categories.
+- Against main before fixes 1, 4 and 5 (148.9, 151.4 and 100.7 MiB):
+  Editor 61.6 MiB less, Notally 69.8, system server 61.0.
 
 ## Comparison with Android
 

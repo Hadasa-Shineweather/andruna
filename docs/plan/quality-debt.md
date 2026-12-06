@@ -9,23 +9,48 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
-- **App-owned window: no picture of a minimized window** - with
-  `window_owner = "app"`, the app's window host answers
-  `ToApp::CaptureMinimized` with `Captured { capture: None }`: it has no
-  section with the minimized tree yet, so a screenshot of a minimized
-  app-owned window has no picture. Proper: compose the tree in a cloaked
-  capture host in the app process and answer with a section (task T8).
-  (crates/andruna-app/src/window_host.rs, aow/t3-app-host, ADR 0172)
-- **App-owned windows: messages sysd does not handle yet** - with
-  `window_owner=app`, sysd's broker passes IME events and commits,
-  keyboard layout changes and the driver's replies (`Driven`, `Idle`,
-  `Captured`) on as `Effect::Other` and only logs them; the driver,
-  screenshots, InputChannels and child surfaces answer `Unsupported` for
-  such a window. Proper: T6 (IME through andruna_inputd with the focus and
-  uid checks, HKL checked against Windows' list), T8 (driver and
-  screenshots over the channel), T5 (InputChannels created in the app).
-  (crates/andruna-sysd/src/wm/broker.rs, wm/mod.rs, aow/t4-sysd-broker,
+- **UI limits on the package job** - with `window_owner = "app"` each
+  app process runs in a job of its package, but the job has no
+  `JOB_OBJECT_UILIMIT_*` at all (`UI_LIMITS = 0`, `CLIPBOARD_LIMITS_ON =
+  false`): WebView2's browser, renderer and GPU processes inherit the
+  app's job, and the renderer fails to launch under any UI limit
+  (`launchFailed`, exit code `0x12`, every one of `GLOBALATOMS`,
+  `SYSTEMPARAMETERS`, `DESKTOP`, `DISPLAYSETTINGS`, `EXITWINDOWS` alone,
+  CI run 47563877502). What they would close: a global atom table of the
+  app's own (`GLOBALATOMS`), depth behind the AppContainer for system
+  parameters, desktops and display settings, logging off and shutting
+  down (`EXITWINDOWS`), and with the clipboard limits a direct clipboard
+  that bypasses sysd's broker. The job still gives kill on close, the
+  watcher's process list and per-package accounting. Proper: WebView2's
+  browser in a helper process in the same AppContainer, in a job without
+  UI limits, and the app's own process in a job with them (together with
+  T9, andruna-queue#7). (crates/andruna-sysd/src/hardening/job.rs,
+  aow/t10-hardening, ADR 0172)
+
+- **App-owned window hardening** - the window watcher and the indicators
+  start once, with the first app-owned window's process, and are not
+  retried when they fail to start (the window then has no sysd
+  indicator, logged as `app_window_hardening_failed`). The posted input
+  guard accepts a key up without a source while the key is up, and a
+  character right after a real key down, whoever posted it. Proper:
+  retry the watcher; for the guard, a source check for every key
+  message once Windows reports one reliably for keys (measure on a
+  desktop first). (crates/andruna-sysd/src/hardening,
+  crates/andruna-compositor/src/sys/input_guard.rs, aow/t10-hardening,
   ADR 0172)
+
+- **App-owned windows: InputChannels** - with `window_owner=app` the app
+  creates the main and child InputChannels in its own compositor
+  (`andruna_app::window_input`), and sysd asks for them on the window
+  channel and takes the app's ends out of its process
+  (`andruna_sysd::wm::app_input`). The driver's replies go to their
+  requests (T8); IME events and keyboard layouts go to sysd's IME broker
+  (T6). Left: sysd opens the app process by its id for each channel
+  instead of keeping the handle the supervisor holds, and waits up to 5 s
+  for the app's answer on the window service's thread. Proper: the app
+  process's handle kept with the app-owned window when the supervisor
+  attaches it. (crates/andruna-sysd/src/wm/app_input.rs, wm/mod.rs,
+  aow/t5-input-channels, ADR 0172)
 - **App-owned windows: one window per app** - the broker keeps one
   checked window handle per task window; the dialogs and WebView hosts an
   app creates are not reported, so sysd's list of an app's windows (for
@@ -45,6 +70,24 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   is open, as sysd's compositor thread does for its own windows. Proper:
   a directory change notification on `system\` shared by both.
   (crates/andruna-sysd/src/wm/mod.rs, aow/t4-sysd-broker)
+
+- **App-owned window: the editor's uid is the last caller of startInput** -
+  sysd and andruna_inputd give IME text of an app-owned window only to
+  the input connection whose `startInputOrWindowGainedFocus` came from
+  the window's uid. andruna_inputd does not check that the caller's
+  window token is the focused window of the guest's window manager, so
+  a background process of the same uid could take the connection.
+  Proper: andruna_inputd accepts a connection only for the window the
+  window manager reports focused (the guest's focus lines). (aosp/guest/
+  input/inputd/inputd.cpp, crates/andruna-sysd/src/ime, aow/t6-ime, ADR
+  0172)
+- **App-owned window: one key character map for all apps** - sysd keeps
+  a single overlay in andruna_inputd and rewrites it for the layout of
+  the window that has the focus (on `KeyboardLayout`, on focus and on its
+  first IME text), as for its own task windows. A background app's key
+  events read with the focused window's map. Proper: a map per display
+  or per window in andruna_inputd. (crates/andruna-sysd/src/ime/broker.rs,
+  aow/t6-ime, ADR 0172)
 
 - **Windows Hello: which factor verified the user** - a prompt for a
   biometric only shows Windows Hello's dialog, which always offers the
@@ -172,9 +215,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Direct3D texture (ADR 0072) in the child surface's visual without a
   copy, with release fences, and color layers as solid visuals.
   (p5-surface-control, ADR 0121)
-- **Sensors** - the NDK sensor manager reports no sensors until phase 6
-  reads the PC's (the Java SensorManager is unchanged). (p5-native-libs,
-  ADR 0113)
+- **Sensors** (ADR 0167) - the guest natives talk to `sensorservice`
+  through a hand-written client (aosp/guest/jni/sensor_client.cpp)
+  instead of AOSP's libsensor; sensor ranges and resolutions are typical
+  PC values, not the device's (Windows' sensor API does not report them);
+  the system server polls process states every 500 ms to pause a
+  background app's sensors. Proper: build libsensor once its libpermission,
+  virtual device AIDL and aconfig dependencies are built; read ranges from
+  the sensor driver's properties (`Windows.Devices.Sensors` custom
+  properties or the HID descriptor); an activity manager callback on
+  process state changes. (p6-sensors)
 - **Redundant OES forwarders in libandruna_view.so** -
   aosp/guest/view/opengl_es1.cpp defines the OES_fixed_point,
   OES_single_precision and OES_blend_* names (hidden) for the framework's
@@ -583,6 +633,26 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **WebView user agent version** - the default user agent carries the
   installed WebView2's version, queried once per process. Proper: follow
   runtime updates (NewBrowserVersionAvailable). (p6-webview2, ADR 0117)
+- **App-owned window: WebView2's browser started by the app process** -
+  with `window_owner = "app"` the WebView host window is a child of the
+  app's own task window (task T9), but the WebView2 environment is still
+  created by the app process itself, so WebView2's browser and renderer
+  processes inherit the app's job, and that job cannot carry UI limits
+  (WebView2's renderer does not start under any `JOB_OBJECT_UILIMIT_*`
+  flag, task T10). Proper: start WebView2's browser from a helper process
+  in the same AppContainer, in a job without UI limits, with the app's
+  own process in a job with them; the host window stays the app's (the
+  controller is created in it by window handle, which works across
+  processes of one container and one integrity level), so only
+  `ensure_environment` in `crates/andruna-webview/src/ui.rs` and the
+  environment's process change. (aow/t9-webview, ADR 0172)
+- **App-owned window: the real-mouse WebView test uses the probe's
+  window** - `tests/app_window.rs` checks the click in a plain top-level
+  window that `andruna-webview-probe` opens in the package's container,
+  not in andruna-compositor's task window in andruna-app with a guest
+  (that needs a staged guest and the farm's stages). Proper: the same
+  click in an app's WebView activity with `window_owner = "app"` in the
+  app sweep (task T11). (aow/t9-webview, ADR 0172)
 - **Task description label and icon not on the Windows window** -
   `Activity.setTaskDescription` is kept by the activity task service per
   package; its colors reach the title bar (ADR 0166), but its label and
@@ -853,15 +923,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **System services of a PC** (ADR 0139) - `media_metrics` stays null
   (its AIDL is not in the pinned framework sources); downloads fail at
   once instead of downloading through sysd; no printing through Windows;
-  Windows' assistive technology is not bridged to accessibility; no
-  sensors from Windows; `ACTION_BATTERY_CHANGED` is current when read but
+  Windows' assistive technology is not bridged to accessibility;
+  `ACTION_BATTERY_CHANGED` is current when read but
   not sent on changes; a change of an app's own locales reaches a process
   of the app without a running activity only at its next activity or
   process; an activity that handles `locale` gets the new resources but
   its `onConfigurationChanged` was not seen to run in the services test
   (the change was sent as an activity configuration change; the cause in
   the client is not found yet). Proper: a download service in sysd,
-  Windows print and sensor bridges, the battery broadcast on sysd's power
+  Windows print bridge, the battery broadcast on sysd's power
   line, the process configuration sent to every process of the package,
   the handled locale change reaching `onConfigurationChanged` (then
   check `changed=true` in `system_services.rs` again).

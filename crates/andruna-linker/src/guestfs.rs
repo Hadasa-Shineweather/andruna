@@ -15,6 +15,44 @@ pub fn exists(path: &str) -> bool {
     andruna_lx::fs::fstatat(AT_FDCWD, path.as_bytes(), 0).is_ok()
 }
 
+/// The guest path of the Windows file `path`: the path through the mount
+/// whose Windows directory holds it, when that guest path leads back to
+/// `path` (no longer mount hides it). `None` otherwise.
+///
+/// Objects found on Windows search paths are opened by this path, so that
+/// lx maps their segments from the file (shared views, named in
+/// `/proc/self/maps`) instead of copying them.
+pub fn guest_path_of(path: &std::path::Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    let abs = std::path::absolute(path).ok()?;
+    let s = abs.to_string_lossy().replace('/', "\\");
+    let verbatim = if s.starts_with(r"\\?\") {
+        s
+    } else if let Some(unc) = s.strip_prefix(r"\\") {
+        format!(r"\\?\UNC\{unc}")
+    } else {
+        format!(r"\\?\{s}")
+    };
+    let w: Vec<u16> = std::ffi::OsStr::new(&verbatim).encode_wide().collect();
+    let mounts = andruna_lx::fs::mount::MOUNTS.read().ok()?;
+    let linux = mounts.unresolve(&w)?;
+    let lp = andruna_lx::fs::path::normalize(b"/", &linux).ok()?;
+    let back = mounts.resolve(&lp).ok()?;
+    let back = back.strip_suffix(&[0]).unwrap_or(&back);
+    let fold = |c: u16| {
+        if (u16::from(b'A')..=u16::from(b'Z')).contains(&c) {
+            c + 32
+        } else {
+            c
+        }
+    };
+    let same = back.len() == w.len() && back.iter().zip(&w).all(|(a, b)| fold(*a) == fold(*b));
+    if !same {
+        return None;
+    }
+    String::from_utf8(linux).ok()
+}
+
 /// A file opened through lx; segments can be file-mapped by lx when it
 /// supports it, otherwise they are read with `pread`.
 pub struct GuestFile {
@@ -25,6 +63,28 @@ impl GuestFile {
     pub fn open(path: &str) -> Result<Self> {
         let fd = andruna_lx::fs::openat(AT_FDCWD, path.as_bytes(), O_RDONLY | O_CLOEXEC, 0)
             .map_err(|e| Error::new(format!("cannot open \"{path}\": errno {}", e.0)))?;
+        Ok(Self { fd })
+    }
+
+    /// The Windows file `path` as an lx descriptor (no guest path leads to
+    /// it, for example a library on a Windows search path outside every
+    /// mount), so that lx can map its segments as views of the file.
+    pub fn from_host(path: &std::path::Path) -> Result<Self> {
+        use std::os::windows::io::IntoRawHandle;
+        let f = std::fs::File::open(path)
+            .map_err(|e| Error::new(format!("cannot open \"{}\": {e}", path.display())))?;
+        let h = windows::Win32::Foundation::HANDLE(f.into_raw_handle());
+        // SAFETY: `h` is the handle of the file just opened, released by
+        // `into_raw_handle`; the lx file owns and closes it from here.
+        let ops = unsafe { andruna_lx::fs::file::RegularFile::from_raw_handle(h) };
+        let file = std::sync::Arc::new(andruna_lx::fd::OpenFile::new(Box::new(ops), O_RDONLY));
+        let fd = andruna_lx::fd::FDS.insert(file, true, 0).map_err(|e| {
+            Error::new(format!(
+                "no descriptor for \"{}\": errno {}",
+                path.display(),
+                e.0
+            ))
+        })?;
         Ok(Self { fd })
     }
 

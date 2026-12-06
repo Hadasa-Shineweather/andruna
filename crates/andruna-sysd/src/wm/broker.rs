@@ -130,8 +130,8 @@ pub enum Effect {
     },
     /// The window broke the protocol: its channel ends.
     CutOff,
-    /// A message other tasks handle (IME, keyboard layout, driver
-    /// replies), passed on as it came.
+    /// A message other tasks handle (IME and keyboard layout: sysd's IME
+    /// broker, [`crate::ime`]; driver replies), passed on as it came.
     Other(FromApp),
 }
 
@@ -481,6 +481,20 @@ impl Broker {
             self.windows.remove(&window);
         }
         out
+    }
+
+    /// Cuts `window` off after a check outside the broker found a
+    /// violation (the IME broker, [`crate::ime`]): later messages are
+    /// refused.
+    pub fn cut_off(&mut self, window: WindowId) {
+        if let Some(w) = self.windows.get_mut(&window) {
+            w.cut_off = true;
+        }
+    }
+
+    /// Whether `window` was cut off.
+    pub fn is_cut_off(&self, window: WindowId) -> bool {
+        self.windows.get(&window).is_some_and(|w| w.cut_off)
     }
 
     /// Placements that waited for [`PLACEMENT_INTERVAL`] and may be saved

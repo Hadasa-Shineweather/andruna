@@ -15,7 +15,9 @@
  *                 onStartInputResult calls; getImeTrackerService (null);
  *                 then the IME text the
  *                 compositor sends arrives on the connection as
- *                 setComposingText / commitText / finishComposingText
+ *                 setComposingText / commitText / finishComposingText;
+ *                 the getTextBeforeCursor that follows an acknowledged
+ *                 commit gets its future completed
  *
  * Output (stdout): IDS ..., DEVICE ..., RANGE ..., KCM ..., POINTER_ICON,
  * CLIENT lines, IME_TRACKER, IME_READY, then one IC line per input connection call.
@@ -92,6 +94,23 @@ protected:
             cursor = data.readInt32();
         } else if (code == TRANSACTION_finishComposingText) {
             name = "finishComposingText";
+        } else if (code == TRANSACTION_getTextBeforeCursor) {
+            // andruna_inputd's probe after a commit: (length, flags,
+            // AndroidFuture). This thread ran every call before it, so the
+            // future completes, as RemoteInputConnectionImpl completes it
+            // with the text.
+            name = "getTextBeforeCursor";
+            data.readInt32();  // length
+            data.readInt32();  // flags
+            if (data.readInt32() != 0) {
+                data.readBool();  // not completed yet
+                sp<IBinder> future = data.readStrongBinder();
+                if (future != nullptr) {
+                    Parcel done, none;
+                    future->transact(IBinder::FIRST_CALL_TRANSACTION, done, &none,
+                                     IBinder::FLAG_ONEWAY);
+                }
+            }
         } else {
             name = "code" + std::to_string(code);
         }

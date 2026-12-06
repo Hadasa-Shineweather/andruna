@@ -321,7 +321,7 @@ pub fn mmap(
     let a = if let Some(r) = crate::image::mmap(addr, len, prot, flags, fd, offset) {
         r?
     } else if flags & MAP_ANONYMOUS == 0 {
-        map_file(addr, len, prot, flags, fd, offset)?
+        map_file(None, addr, len, prot, flags, fd, offset)?
     } else if matches!(flags & MAP_TYPE, MAP_SHARED | MAP_SHARED_VALIDATE) {
         if !(offset as u64).is_multiple_of(PAGE_SIZE as u64) {
             return Err(Errno::EINVAL);
@@ -330,6 +330,12 @@ pub fn mmap(
     } else {
         lock(&SPACE).mmap(addr, len, prot, flags, fd, offset)?
     };
+    name_mapping(a, len, flags, fd);
+    Ok(a)
+}
+
+/// Records the path of the file a new mapping shows, for `maps`.
+fn name_mapping(a: usize, len: usize, flags: u32, fd: i32) {
     if let Some(l) = page_round_up(len) {
         clear_names(&mut lock(&NAMES), a, a + l);
         if flags & MAP_ANONYMOUS == 0
@@ -339,12 +345,49 @@ pub fn mmap(
             lock(&NAMES).insert(a, (a + l, p));
         }
     }
+}
+
+/// `munmap(gap, addr - gap)` followed by the fixed file mapping
+/// `mmap(addr, len, prot, flags, fd, offset)` (`MAP_FIXED` required), as
+/// one step: no other thread can map anything in the gap in between.
+///
+/// An ELF loader leaves the pages between the 64 KiB block start `gap`
+/// and a segment at `addr` unmapped this way, so that the segment can be
+/// a view of the file whose hidden pages are the gap ([`file`]); with the
+/// pages still mapped (for example a `PROT_NONE` reservation) the segment
+/// would be a copy.
+pub fn mmap_fixed_after_gap(
+    gap: usize,
+    addr: usize,
+    len: usize,
+    prot: u32,
+    flags: u32,
+    fd: i32,
+    offset: i64,
+) -> SysResult<usize> {
+    if gap > addr
+        || !is_page_aligned(gap)
+        || flags & MAP_ANONYMOUS != 0
+        || flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != MAP_FIXED
+    {
+        return Err(Errno::EINVAL);
+    }
+    if gap == addr || crate::image::touches(gap, addr.saturating_add(len)) {
+        if gap < addr {
+            munmap(gap, addr - gap)?;
+        }
+        return mmap(addr, len, prot, flags, fd, offset);
+    }
+    clear_names(&mut lock(&NAMES), gap, addr);
+    let a = map_file(Some(gap), addr, len, prot, flags, fd, offset)?;
+    name_mapping(a, len, flags, fd);
     Ok(a)
 }
 
 /// A file mapping: a section view of the file where Windows allows it,
-/// a copy otherwise ([`file`]).
+/// a copy otherwise ([`file`]). `gap`: see [`mmap_fixed_after_gap`].
 fn map_file(
+    gap: Option<usize>,
     addr: usize,
     len: usize,
     prot: u32,
@@ -365,6 +408,11 @@ fn map_file(
         .ops()
         .device_mmap(&file, addr, len, prot, flags, offset)
     {
+        if r.is_ok()
+            && let Some(g) = gap
+        {
+            lock(&SPACE).munmap(g, addr - g)?;
+        }
         return r;
     }
     use crate::linux::fcntl::{O_RDONLY, O_RDWR};
@@ -380,7 +428,7 @@ fn map_file(
     if let Some(s) = file.downcast::<crate::shm::Shm>() {
         s.check_map(prot, shared)?;
     }
-    file::map(file, addr, len, prot, flags, offset as u64, shared)
+    file::map(file, gap, addr, len, prot, flags, offset as u64, shared)
 }
 
 /// A shared anonymous mapping: a view of a new shared memory object
@@ -400,7 +448,7 @@ fn map_shared_anonymous(addr: usize, len: usize, prot: u32, flags: u32) -> SysRe
         Box::new(shm),
         crate::linux::fcntl::O_RDWR,
     ));
-    file::map(file, addr, len, prot, flags & !MAP_ANONYMOUS, 0, true)
+    file::map(file, None, addr, len, prot, flags & !MAP_ANONYMOUS, 0, true)
 }
 
 /// Anonymous memory outside the boot image region, for the parts of a

@@ -18,9 +18,12 @@
 //!   into a PC that has a built-in one. Not autofocus or flash: Andruna
 //!   does not control either.
 //!
+//! - Sensors (ADR 0167), each only when Windows reports it:
+//!   `android.hardware.sensor.accelerometer`, `.gyroscope`, `.compass`
+//!   (a magnetometer), `.light`, `.stepcounter` and `.hinge_angle`.
+//!
 //! Not declared, though the PC may have the hardware: a gamepad
-//! (controllers do not reach apps yet); a compass (PCs have none to speak
-//! of).
+//! (controllers do not reach apps yet).
 
 /// What sysd measured.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -32,6 +35,8 @@ pub struct Hardware {
     pub camera_back: bool,
     pub camera_front: bool,
     pub camera_external: bool,
+    /// The Android sensor types present, bit `1 << type` each.
+    pub sensor_types: u64,
 }
 
 /// This PC's hardware.
@@ -40,6 +45,9 @@ pub fn detect() -> Hardware {
         touch_points: touch_points(),
         microphone: andruna_media::devices::default_device(true).is_some(),
         gnss: crate::location::gnss_present(),
+        sensor_types: andruna_sensors::host::present()
+            .iter()
+            .fold(0, |m, p| m | 1u64 << p.info.kind),
         ..cameras(&andruna_media::camera::panels())
     }
 }
@@ -100,6 +108,22 @@ pub fn names(h: &Hardware) -> Vec<&'static str> {
     if h.camera_external {
         v.push("android.hardware.camera.external");
     }
+    use andruna_sensors::event as e;
+    for (kind, name) in [
+        (
+            e::TYPE_ACCELEROMETER,
+            "android.hardware.sensor.accelerometer",
+        ),
+        (e::TYPE_GYROSCOPE, "android.hardware.sensor.gyroscope"),
+        (e::TYPE_MAGNETIC_FIELD, "android.hardware.sensor.compass"),
+        (e::TYPE_LIGHT, "android.hardware.sensor.light"),
+        (e::TYPE_STEP_COUNTER, "android.hardware.sensor.stepcounter"),
+        (e::TYPE_HINGE_ANGLE, "android.hardware.sensor.hinge_angle"),
+    ] {
+        if h.sensor_types & (1u64 << kind) != 0 {
+            v.push(name);
+        }
+    }
     v
 }
 
@@ -141,6 +165,20 @@ mod tests {
         assert!(two.contains(&"android.hardware.touchscreen.multitouch.distinct"));
         assert!(!two.contains(&"android.hardware.touchscreen.multitouch.jazzhand"));
         assert!(!n.iter().any(|f| f.starts_with("android.hardware.camera")));
+        assert!(!n.iter().any(|f| f.starts_with("android.hardware.sensor")));
+    }
+
+    #[test]
+    fn sensors_give_their_features_only_when_present() {
+        use andruna_sensors::event as e;
+        let n = names(&Hardware {
+            sensor_types: 1 << e::TYPE_ACCELEROMETER | 1 << e::TYPE_LIGHT,
+            ..Hardware::default()
+        });
+        assert!(n.contains(&"android.hardware.sensor.accelerometer"));
+        assert!(n.contains(&"android.hardware.sensor.light"));
+        assert!(!n.contains(&"android.hardware.sensor.gyroscope"));
+        assert!(!n.contains(&"android.hardware.sensor.compass"));
     }
 
     #[test]

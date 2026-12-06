@@ -12,27 +12,89 @@
 //! The result is the descriptor, or a negative errno: `-ENODEV` when the
 //! process has no window channel (no display to pace to), `-EIO` when the
 //! compositor did not answer.
+//!
+//! The window channel is either sysd's compositor's or, with sysd's
+//! `window_owner` setting at `app` (ADR 0172), the one to the compositor
+//! this process runs for its own window ([`crate::window_host`]). In the
+//! second case the compositor thread of this process serves the
+//! connection: it creates the channel's pipe pair here (under the
+//! AppContainer's own pipe names, `andruna_seqpacket`) and feeds it from
+//! its vsync source. [`check`] opens a connection the same way and waits
+//! for vsyncs (`andruna-app --window-host --check-display-events`).
 
+use std::os::windows::io::OwnedHandle;
 use std::sync::Once;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use andruna_compositor::display_event::{Event, Request};
 use andruna_lx::errno::Errno;
+use andruna_seqpacket::{Send as How, SeqPacket};
 
 /// How long opening a connection waits for the compositor's answer.
 const OPEN_WAIT: Duration = Duration::from_secs(5);
 
+/// A display event connection's handle, from the process's window
+/// channel.
+fn open_handle() -> Result<OwnedHandle, Errno> {
+    let c = crate::compositor_connection().ok_or(Errno::ENODEV)?;
+    c.open_display_events(OPEN_WAIT).ok_or(Errno::EIO)
+}
+
 /// Opens a display event connection; the descriptor or `-errno`.
 fn open() -> i32 {
-    let Some(c) = crate::compositor_connection() else {
-        return -Errno::ENODEV.0;
-    };
-    let Some(h) = c.open_display_events(OPEN_WAIT) else {
-        return -Errno::EIO.0;
+    let h = match open_handle() {
+        Ok(h) => h,
+        Err(e) => return -e.0,
     };
     match andruna_lx::hostsock::adopt_handle(h, true, 0) {
         Ok(fd) => fd,
         Err(e) => -e.0,
     }
+}
+
+/// What [`check`] saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Checked {
+    /// Vsync records received, one per request.
+    pub vsyncs: u32,
+    /// The display's refresh period the last one carried.
+    pub period_ns: i64,
+}
+
+/// Opens a display event connection on the process's window channel as
+/// the guest's `DisplayEventReceiver` does, and asks for `frames` vsyncs
+/// one after the other, as Choreographer does while it draws. An error
+/// when no connection opens or a vsync does not come within `wait`.
+pub fn check(frames: u32, wait: Duration) -> Result<Checked, String> {
+    let h = open_handle().map_err(|e| format!("no display event connection (errno {})", e.0))?;
+    let pipe = SeqPacket::from_handle(h).map_err(|e| format!("not a display event pipe: {e}"))?;
+    let mut seen = Checked {
+        vsyncs: 0,
+        period_ns: 0,
+    };
+    while seen.vsyncs < frames {
+        pipe.send(&Request::Next.encode(), How::Block)
+            .map_err(|e| format!("request not sent: {e}"))?;
+        let end = Instant::now() + wait;
+        loop {
+            let left = end
+                .checked_duration_since(Instant::now())
+                .ok_or_else(|| format!("no vsync after {} in {wait:?}", seen.vsyncs))?;
+            let m = pipe
+                .recv(Some(left))
+                .map_err(|e| format!("no vsync after {}: {e}", seen.vsyncs))?;
+            match Event::decode(&m) {
+                Some(Event::Vsync(_, v)) => {
+                    seen.vsyncs += 1;
+                    seen.period_ns = v.frame_interval;
+                    break;
+                }
+                Some(Event::ModeChange(..)) => {}
+                None => return Err(format!("not a display event record: {} bytes", m.len())),
+            }
+        }
+    }
+    Ok(seen)
 }
 
 macro_rules! guest_fn {

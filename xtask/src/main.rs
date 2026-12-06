@@ -6,6 +6,7 @@ mod aosp_build;
 mod app_scripts;
 mod app_sweep;
 mod app_views;
+mod boot_image_writes;
 mod build_cmd;
 mod clean_profiles;
 mod compat_scan;
@@ -43,6 +44,15 @@ Commands:
         by andruna-app with ANDRUNA_MEMORY_MAPS set), the guest mapping and
         a category (boot image, Java heap, .so text, scudo, stacks...).
         Writes <csv> and <csv>.summary.csv (default: prints both).
+  boot-image-writes --pid <pid> [--art-root <dir>] [--out <file>] [--pages <csv>]
+        Which ART structures a process wrote in the shared boot image view:
+        reads every private (copy-on-write) page of the .art images, compares
+        it with the file and attributes each changed word to its image
+        section and, in the objects and ArtMethods sections, to the object
+        field (lock word, class status, static fields, String hash...).
+        --art-root defaults to out/guest/x64/art-root; --pages writes one
+        line per private page with a hash of its contents, to compare
+        processes.
   app-sweep [--app <package>]... [--stage install|start|resume|window|interact]
             [--arch x64|arm64] [--out <dir>] [--cache <dir>] [--runtime <dir>]
             [--bin-dir <dir>] [--art-root <dir>] [--survive <s>] [--timeout <s>]
@@ -534,6 +544,28 @@ fn run(args: &[String]) -> Result<()> {
             };
             opts.finish()?;
             mem_regions::run(&o)
+        }
+        "boot-image-writes" => {
+            let pid = required(opts.value("--pid")?, "--pid")?;
+            let o = boot_image_writes::Options {
+                pid: pid
+                    .parse()
+                    .map_err(|_| Error::msg(format!("`--pid` `{pid}` is not a process id")))?,
+                art_root: opts
+                    .value("--art-root")?
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| {
+                        util::repo_root()
+                            .join("out")
+                            .join("guest")
+                            .join("x64")
+                            .join("art-root")
+                    }),
+                out: opts.value("--out")?.map(PathBuf::from),
+                pages: opts.value("--pages")?.map(PathBuf::from),
+            };
+            opts.finish()?;
+            boot_image_writes::run(&o)
         }
         "app-sweep" => {
             let arch = match opts.value("--arch")? {

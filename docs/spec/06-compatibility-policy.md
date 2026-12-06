@@ -26,6 +26,18 @@ What must stay the same is what the user and the application actually do.
 5. **No app-specific code.** No package-name special cases in shipped code.
    Tests exercise production behavior.
 
+### An image chosen by the user in place of a camera
+
+Rules 1 to 3 have one decided exception. When the user turns on "Allow
+choosing an image from the PC instead of taking a photo" in the management
+app, which is off by default, Andruna offers one more back-facing camera
+named "Andruna image", and asks, when an app opens any camera, whether to
+use the camera or an image file the user chooses. The chosen image becomes
+the camera's frames and pictures. The app is not told that it comes from a
+file. Only the user chooses the image, through Windows' file picker, after
+the app holds the camera permission. While the setting is off, cameras are
+exactly the PC's.
+
 ## Desktop adaptations
 
 Adaptations to a desktop are in scope when they are documented, named as
@@ -64,6 +76,7 @@ as an ADR and listed here.
 | Hardware features follow the PC: touchscreen and multitouch levels by its touch points, else `faketouch` (the mouse, as Android on PCs); `microphone` with an input endpoint; `location.gps` only with a GNSS device; `android.hardware.type.pc` always; `camera.any`, `camera` and `camera.front` when the PC has a camera (`camera.external` for a plugged-in one beside a built-in one, ADR 0151); no gamepad feature until Andruna backs it; apps that require a missing feature install anyway | Proposed ([ADR 0138](../decisions/0138-hardware-features-of-the-pc.md)) |
 | The PC's cameras through sysd after the `CAMERA` check (a runtime permission, "only this time"): built-in cameras keep their panel and the first one is also offered as the facing no camera has; on a PC without a built-in camera the first plugged-in one is back and front; orientation 0; the legacy API with fixed focus, no flash, zoom or face detection, typical webcam optics | Proposed ([ADR 0151](../decisions/0151-the-pcs-cameras-brokered-by-sysd.md)) |
 | Camera2 lists the same cameras as LEGACY devices: Media Foundation's sizes and rates for PRIVATE, YUV_420_888 and JPEG streams, lens facing from the panel, automatic exposure and white balance that cannot be changed, fixed focus, no flash, zoom, face detection, manual control, RAW or reprocessing, a typical webcam's optics, timestamp source unknown | Proposed ([ADR 0156](../decisions/0156-camera2-on-the-pcs-cameras.md)) |
+| The user may choose an image file in place of a camera, when they turn this on | Decided by the maintainer, 2026-12-06 ([ADR 0175](../decisions/0175-an-image-chosen-in-place-of-a-camera.md)) |
 | An app's process state (`getMyMemoryState`) is ranked from its activities and services as Android ranks them; exit reasons are the exits the system server saw since it started, `REASON_CRASH` after a reported crash, else `REASON_UNKNOWN` | Proposed ([ADR 0142](../decisions/0142-process-state-and-exit-reasons.md)) |
 | The primary shared storage volume is mounted at `/sdcard` with Android's standard directories, in each app's own data (not shared with other apps or Windows until D-19); all files access is Android's: `MANAGE_EXTERNAL_STORAGE` is not granted at install, and the app op is `MODE_ALLOWED` only after the user allows it in sysd's dialog, opened by the app's settings intent and kept per package | Proposed ([ADR 0146](../decisions/0146-shared-storage-in-the-app-data.md)) |
 | The user may set any app as installed from Google Play; a curated list sets some apps for every user; changes are reported automatically as disclosed in the terms | Decided by the maintainer, 2026-12-05 ([ADR 0174](../decisions/0174-installer-of-record-set-by-the-user.md)) |

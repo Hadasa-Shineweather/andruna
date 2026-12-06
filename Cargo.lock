@@ -159,6 +159,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "andruna-sensors"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "andruna-seqpacket",
+ "windows",
+]
+
+[[package]]
 name = "andruna-seqpacket"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -177,6 +185,7 @@ dependencies = [
  "andruna-lx",
  "andruna-media",
  "andruna-pkg",
+ "andruna-sensors",
  "andruna-seqpacket",
  "png",
  "serde_json",

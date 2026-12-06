@@ -163,6 +163,49 @@ fn wide(s: &str) -> Vec<u16> {
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
+/// Whether this process runs in an AppContainer (read once). A token that
+/// cannot be read counts as not contained.
+fn in_app_container() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TokenIsAppContainer};
+    use windows::Win32::System::Threading::OpenProcessToken;
+    static CONTAINED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CONTAINED.get_or_init(|| {
+        let mut token = HANDLE::default();
+        // SAFETY: the pseudo handle of this process and a valid out
+        // pointer; the token is closed below.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
+            return false;
+        }
+        let mut is_ac = 0u32;
+        let mut len = 0u32;
+        // SAFETY: a live token handle and a 4-byte buffer for the 4-byte
+        // `TokenIsAppContainer` value.
+        let r = unsafe {
+            GetTokenInformation(
+                token,
+                TokenIsAppContainer,
+                Some(&mut is_ac as *mut u32 as *mut core::ffi::c_void),
+                4,
+                &mut len,
+            )
+        };
+        // SAFETY: the token handle opened above, closed once.
+        let _ = unsafe { CloseHandle(token) };
+        r.is_ok() && is_ac != 0
+    })
+}
+
+/// The name of a pair's pipe. A process in an AppContainer may only create
+/// pipes under `\\.\pipe\LOCAL\` (its own named object directory); any
+/// other name is refused with access denied, so an app process that runs
+/// its own window (ADR 0172) could not create its InputChannels and
+/// display event connections.
+fn pipe_name(contained: bool, pid: u32, n: u32, nonce: u64) -> String {
+    let local = if contained { r"LOCAL\" } else { "" };
+    format!(r"\\.\pipe\{local}andruna-seqpacket-{pid}-{n}-{nonce:016x}")
+}
+
 /// Whether `h` is an end of a message-mode pipe (a [`SeqPacket`] handle).
 pub fn is_seqpacket(h: RawHandle) -> bool {
     let mut flags = NAMED_PIPE_MODE(0);
@@ -180,16 +223,11 @@ impl SeqPacket {
         // SAFETY: no arguments.
         let pid = unsafe { GetCurrentProcessId() };
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let mut nonce = [0u8; 8];
-        let t = std::time::SystemTime::now()
+        let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos() as u64;
-        nonce.copy_from_slice(&t.to_le_bytes());
-        let name = wide(&format!(
-            r"\\.\pipe\andruna-seqpacket-{pid}-{n}-{:016x}",
-            u64::from_le_bytes(nonce)
-        ));
+        let name = wide(&pipe_name(in_app_container(), pid, n, nonce));
         // SAFETY: `name` is NUL-terminated; the handle is checked and owned.
         let server = unsafe {
             let h = CreateNamedPipeW(
@@ -511,6 +549,21 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::time::Instant;
+
+    #[test]
+    fn a_contained_process_names_its_pipes_under_local() {
+        assert_eq!(
+            pipe_name(false, 7, 1, 0xAB),
+            r"\\.\pipe\andruna-seqpacket-7-1-00000000000000ab"
+        );
+        assert_eq!(
+            pipe_name(true, 7, 1, 0xAB),
+            r"\\.\pipe\LOCAL\andruna-seqpacket-7-1-00000000000000ab"
+        );
+        // The test process is not in an AppContainer (the app-owned window
+        // test in andruna-app creates pairs in one).
+        assert!(!in_app_container());
+    }
 
     #[test]
     fn messages_keep_their_boundaries() {

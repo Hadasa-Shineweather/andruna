@@ -15,8 +15,9 @@ You can install Andruna, install Android apps into it and open them: each
 app runs in its own window on your desktop, isolated from your files and
 from other apps, with sound, web pages inside the app and native code. Many
 open-source apps work, and apps can use your PC's location, Bluetooth
-and camera after you allow it; apps that need Google services or sensors
-do not yet. This is an alpha: expect problems.
+and camera after you allow it, and the sensors your PC has (such as the
+accelerometer and the light sensor); apps that need Google services do
+not work yet. This is an alpha: expect problems.
 
 <!-- Installed product: docs/plan/phase4/e2e.md "The framework in the
 installer"; release candidate checks: docs/release/preview-checklist.md.
@@ -86,6 +87,7 @@ DirGo also in ADR 0140. -->
 | Video and media | `MediaPlayer`, `MediaCodec` and `MediaExtractor` decode audio and video with the decoders Windows has (H.264 and the common sound formats; HEVC and others when their Windows extension is installed), from files and from the internet; video plays in the app's window. |
 | PDF documents | Apps that show PDF documents in their own viewer (with Android's `PdfRenderer`: invoices, tickets, manuals, statements) show the pages inside the app, rendered on your PC as on a phone. |
 | Camera | Apps see your PC's cameras (front and back) after you allow the camera, through Android's older camera interface and the newer one (Camera2, CameraX): preview, analysing frames and taking pictures. Andruna asks with the same dialog as for the microphone. Pictures an app saves to the shared Pictures or DCIM folders are kept in that app's shared storage. Windows' camera privacy setting for desktop apps applies. |
+| Camera: an image from your PC | When you turn on **Allow choosing an image from the PC instead of taking a photo** (Settings, Camera; off by default), apps that take photos, for example of a cheque or a document, can get an image file you choose instead. Andruna asks when an app opens a camera ("Use the camera", "Choose an image"), and offers one more camera, "Andruna image", also on a PC without a camera. The app gets only the picture, never the file. Some apps check that a live camera is used and will still refuse. |
 | Shared storage | Each app has shared storage of its own, inside its data. An app that asks for access to all files gets it only after you allow it in Andruna's dialog. |
 | Microphone | Apps can record from your PC's microphone after you allow it: Andruna asks with an Android-style dialog ("While using the app", "Only this time", "Don't allow") the first time an app asks. |
 | Location | Apps can ask for your location: Andruna asks with the same kind of dialog, where you can also allow only an approximate location. The position comes from Windows' location service. When Windows has none, you can choose a location by hand, from an offline list of cities or on a map, for one app or for all apps. |
@@ -131,7 +133,8 @@ Problem reports: ui/README.md "Diagnostics", merge ca1182a. Idle stop:
 ADR 0132. Video and media: ADR 0150. PDF documents: ADR 0168
 (crates/andruna-sysd/tests/pdf_app.rs). Camera: ADR 0151; media store:
 ADR 0128 amendment; Camera2: ADR 0156
-(crates/andruna-sysd/tests/camera2_app.rs). Starting window: ADR 0165.
+(crates/andruna-sysd/tests/camera2_app.rs). An image in place of a
+camera: ADR 0175. Starting window: ADR 0165.
 App window below the title bar and its color: ADR 0163, 0166. Links: ADR
 0160. Language: ADR 0139 amendments of 2026-12-03 and 2026-12-04. Windows
 Hello: ADR 0169 (crates/andruna-sysd/tests/hello.rs). Sending a report:
@@ -147,7 +150,7 @@ amendment. Proxy and CA stores: ADR 0148. Installed from Google Play: ADR
 | Camera: gaps | Video recording, autofocus control, flash and zoom are not there yet; pictures carry no orientation information. | Phase 6 |
 | Links: gaps | A sign-in that opens the browser and should return to the app stays in the browser. Links from Windows do not open Android apps. | Later |
 | Windows Hello: gaps | Windows' dialog always offers the PIN, so an app that asks for a fingerprint or a face only may get a PIN. Apps that insist on a "strong" biometric are told this PC has none. | Later |
-| Sensors | Not available: apps see a device without them. | Phase 6 |
+| Sensors: gaps | Apps get only the sensors Windows reports on your PC (accelerometer, gyroscope, compass, light, orientation, hinge angle, step counter); most PCs have few or none. Sensors Android computes in software (gravity, linear acceleration) and the device posture are not offered. | Later |
 | Bluetooth: gaps | Classic Bluetooth connections (sockets), pairing from an app, advertising and acting as a Bluetooth LE device are not there yet; headphones and speakers work through Windows itself. | Later |
 | Location: gaps | No "Allow all the time": apps get positions only as Android's "while using the app". No address lookup (geocoder), geofences or satellite details. | Later |
 | Other permissions | The microphone, the camera, location, nearby devices and all files access are asked for; other permissions are granted when the app is installed. Revoking a permission in the Andruna app is not there yet. | Later |
@@ -162,8 +165,8 @@ amendment. Proxy and CA stores: ADR 0148. Installed from Google Play: ADR
 (microG deferred, maintainer decision 5fbf1f6). Camera: ADR 0151, 0156
 (no recording, autofocus, flash or zoom; no EXIF orientation). Links: ADR
 0160 (direction B not implemented). Windows Hello: ADR 0169
-"Consequences". Sensors:
-ADR 0125 (services answer as a device without the feature). Bluetooth:
+"Consequences". Sensors: ADR 0167 (only the sensors Windows reports;
+"Consequences"). Bluetooth:
 ADR 0135 "Not yet". Location: ADR 0136 "Consequences" (not done: precise
 switch, geocoder, geofences, GNSS status; background location never
 granted). Permissions: ADR 0134, 0135, 0136 (revoking comes later). Native gaps: native-libraries.md "Not

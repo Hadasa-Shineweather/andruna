@@ -135,6 +135,10 @@ pub struct Supervisor {
     startup: Startup,
     /// Windows' location and the manual locations (ADR 0136).
     location: Arc<crate::location::LocationService>,
+    /// Overrides whether app processes start in a job of their package
+    /// ([`Supervisor::set_package_jobs`]); `None`: the window owner setting
+    /// decides ([`WindowManager::package_jobs`]).
+    package_jobs: Mutex<Option<bool>>,
 }
 
 /// Where sysd's startup is ([`Supervisor::begin_startup`]).
@@ -266,7 +270,24 @@ impl Supervisor {
             proxy_wired: AtomicBool::new(false),
             startup: Startup::default(),
             location: Arc::new(crate::location::LocationService::windows(&layout_root)),
+            package_jobs: Mutex::new(None),
         })
+    }
+
+    /// Whether app processes start in a job of their package
+    /// ([`crate::hardening::job::launch`]): with `window_owner=app` (the
+    /// window settings file or `ANDRUNA_WINDOW_OWNER`), unless
+    /// [`Supervisor::set_package_jobs`] overrides it. Off on the default
+    /// `window_owner=sysd` path.
+    pub fn package_jobs(&self) -> bool {
+        let forced = *self.package_jobs.lock().unwrap_or_else(|e| e.into_inner());
+        forced.unwrap_or_else(|| self.windows.package_jobs())
+    }
+
+    /// Forces package jobs on or off for the processes started from now
+    /// on; `None` lets the window owner setting decide again.
+    pub fn set_package_jobs(&self, on: Option<bool>) {
+        *self.package_jobs.lock().unwrap_or_else(|e| e.into_inner()) = on;
     }
 
     /// Marks sysd's own startup as in progress: from now until
@@ -1772,6 +1793,7 @@ impl Supervisor {
             icon: presentation.icon.as_deref(),
             capture,
             camera,
+            package_job: self.package_jobs(),
         };
         // Counted before the process exists, so its exit (which may come
         // at any time) is never counted first. The system server is not
@@ -1867,6 +1889,10 @@ impl Supervisor {
         }
         // The app's window goes with it.
         self.windows.close_package(&r.package, Some(r.pid));
+        if !replaced {
+            // Its windows are no longer watched (app-owned windows).
+            self.windows.app_exited(&r.package);
+        }
         info!(
             "host_exited",
             package = r.package,
