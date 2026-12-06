@@ -89,6 +89,10 @@ they are merged.
   copied into each, and the symbol tables of those libraries are kept
   once in a compact form
   ([ADR 0171](../decisions/0171-shared-views-for-elf-segments.md)).
+  On top of that, Android's start-up work on its preloaded classes is now
+  done once by Andruna instead of in every app, which saves about 10 MiB
+  more per app and in the system server, measured on three apps
+  ([ADR 0173](../decisions/0173-boot-image-shared-pages.md)).
 
 ## Fixed
 

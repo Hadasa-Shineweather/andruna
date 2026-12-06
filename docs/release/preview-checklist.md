@@ -4,7 +4,8 @@ What must be true before Andruna 0.1.0-alpha.1 is published as the first
 public alpha (roadmap phase 4, with what phases 5 and 6 brought). Each row
 has its status on main as of 2026-12-03 (main at `9909fbd`, the alpha.1
 candidate's commit) and a footnote with the evidence; R1, R4, R5 and R11
-are updated for 0.1.0-alpha.2 (main at `93dd2c8`, 2026-12-06). The
+are updated for 0.1.0-alpha.2 (main at `9cb77b6`, 2026-12-06, the
+third alpha.2 candidate). The
 maintainer closes each phase and decides the release.
 
 Status words: **Done** (evidence on main), **Partial** (some of the
@@ -75,7 +76,30 @@ of the earlier summary (`2b48840`, `213432d`, `9f0040d`, `fe077da`,
   legacy Camera API and a media store that keeps an app's own items (ADR
   0151, ADR 0128 amendment); system server calls Waze makes (`9909fbd`).
 
-**The alpha.2 release candidate** (0.1.0-alpha.2, 2026-12-06) is built from
+**The third alpha.2 release candidate** (0.1.0-alpha.2, 2026-12-06) is
+built from main `9cb77b6` with the same guest stages as the second (farm
+run 47671025566; the farm run of `9cb77b6` reused every stage): signed,
+every binary checked (R1), its x64 payload tested with 56 apps installed
+before a fresh sysd starts an app, and the manager's end-to-end test
+with the Hebrew crash dialog's send step (R5). It fixes two crashes the
+maintainer met with the second candidate: an app crash in d3dcompiler
+because a guest thread's stack bounds were wrong, and the manager
+closing on "Send report"; it also has the single report flow (the
+report worker, or saving to a file). The second candidate is superseded.
+
+**The second alpha.2 release candidate** (superseded) is
+built from main `062f9d3` with the guest stages of its farm run
+(47671025566; CI 47671025393 and the Installer workflow 47671025528
+green): signed, every binary checked (R1), its x64 payload tested with a
+private root, with 45 apps installed at once before a fresh sysd starts
+an app (R5). It replaces the first candidate below, which is defective:
+with many packages installed no app opened, because sysd's control pipe
+to the system server deadlocked at its first start (fixed in `0134790`
+and `8c0f4ec`, tested by `crates/andruna-sysd/tests/many_packages.rs`).
+This main also has memory fix 3 (ADR 0173), the QA fixes and right to
+left text in the manager and the installer.
+
+**The first alpha.2 release candidate** (defective, see above) is built from
 main `93dd2c8` with the guest stages of its farm run (47636285879; CI
 47636285809 and the Installer workflow 47636285950 green, the Installer
 workflow's end-to-end jobs on x64 and ARM64 included): signed, every
@@ -132,11 +156,11 @@ issues removed for this main: the commit charge per app process (ADR
 
 | # | Item | Status | Evidence |
 | --- | --- | --- | --- |
-| R1 | Installer built from main at the release commit, both architectures, signed and timestamped; signer and timestamp verified | Done for alpha.2: the candidate from `93dd2c8`, 287.5 MiB, SHA-256 `5EE439296CFC8EC04AD91A09294608801480DD3CEE84A983FD7B96FA198A8705`; 505 files checked, none unsigned. Alpha.1: `9909fbd`, 263.8 MiB, SHA-256 `427F2B8F1CE2E6BC172F5C59DBF1AEDB3415CFDD66E609D460B2BB477EA1D7DF` | [^r1] |
+| R1 | Installer built from main at the release commit, both architectures, signed and timestamped; signer and timestamp verified | Done for alpha.2: the third candidate from `9cb77b6`, 287.9 MiB, SHA-256 `BAEEE54479AEC71B1A8E83F1773B97A9EA55A1FD70A7DA107CBC41830DBAAA3D`; 505 files checked, none unsigned. Superseded: the second candidate from `062f9d3` (SHA-256 `86B2175C...A9B05AAF`). The first candidate from `93dd2c8` (SHA-256 `5EE43929...FA198A8705`) is defective (no app opens with many packages installed). Alpha.1: `9909fbd`, 263.8 MiB, SHA-256 `427F2B8F1CE2E6BC172F5C59DBF1AEDB3415CFDD66E609D460B2BB477EA1D7DF` | [^r1] |
 | R2 | Signing certificate Windows trusts (today a self-signed certificate: SmartScreen warns) | Decision | [^r2] |
 | R3 | SHA-256 of the installer published with the release | Not done (the user docs ask users to compare it) | [^r3] |
-| R4 | Symbol archives of the release build kept (not published in the installer) | Written for the alpha.2 candidate (x64 150.4 MiB, ARM64 145.8 MiB; alpha.1: 125.3 and 121.7 MiB); to be kept with the release | [^r4] |
-| R5 | End-to-end test green on the release installer, x64 and ARM64 | Partial: alpha.2 on x64, the candidate's payload with a private root: 49 of 49 apps to their first frame and through typed input, 11 of 11 native apps open, 12 of 20 scripted apps usable (seven scripts expect English text or left-to-right positions, and apps now open in Hebrew on this PC), installed over the alpha.1 candidate's payload; the Installer workflow's end-to-end test (silent install, uninstall) on x64 and ARM64 for `93dd2c8`. ARM64 smoke-tested only. The NSIS installer itself was not run on this PC | [^r5] |
+| R4 | Symbol archives of the release build kept (not published in the installer) | Written for the third alpha.2 candidate (x64 150.8 MiB, ARM64 145.8 MiB; second and first candidate 150.4 and 145.8 MiB; alpha.1: 125.3 and 121.7 MiB); to be kept with the release | [^r4] |
+| R5 | End-to-end test green on the release installer, x64 and ARM64 | Partial: third alpha.2 candidate on x64, its payload with a private root: with 56 apps installed, a fresh sysd starts Notally, Diary and TIC-80 to onResume and their window in 1.3 to 2.1 s; 11 of 11 native apps open; the manager's end-to-end test with the Hebrew crash dialog's send step. Not run for it: the window sweep of all apps, typed input, the upgrade over alpha.1. Second candidate on x64, its payload with a private root: 45 of 45 apps that could be downloaded to their first frame (4 not downloaded), 11 of 11 native apps open, and with the 45 installed a fresh sysd starts Notally and Diary to onResume and their window in under 2 s; the manager's end-to-end test; the Installer workflow's end-to-end test on x64 and ARM64 for `062f9d3`. Not run for it: typed input and scripted use, the upgrade over alpha.1. First candidate, on x64, its payload with a private root: 49 of 49 apps to their first frame and through typed input, 11 of 11 native apps open, 12 of 20 scripted apps usable (seven scripts expect English text or left-to-right positions, and apps now open in Hebrew on this PC), installed over the alpha.1 candidate's payload; the Installer workflow's end-to-end test (silent install, uninstall) on x64 and ARM64 for `93dd2c8`. ARM64 smoke-tested only. The NSIS installer itself was not run on this PC | [^r5] |
 | R6 | Isolation stated honestly to users (04-security.md) | Done: user docs, Permissions and isolation, Privacy (network access and app keys) | [^r6] |
 | R7 | User docs in English and Hebrew, matching the product | Done for main at `f9d6be7` (location, Bluetooth, the map's OpenStreetMap connection in Privacy), without screenshots | [^r7] |
 | R8 | Screenshots in the user docs (01-product.md asks for them) | Not done | [^r8] |
@@ -151,7 +175,7 @@ issues removed for this main: the commit charge per app process (ADR
 
 ## Open questions for the maintainer
 
-1. Release the alpha.2 candidate built from `93dd2c8` (R1)?
+1. Release the third alpha.2 candidate built from `9cb77b6` (R1)?
 2. Signing certificate for the public installer (R2).
 3. Issue tracker (R13): public issues on the repository, with the bug and
    enhancement labels the forms use.
@@ -294,7 +318,48 @@ branch `p4-idle-stop`).
     `crates/andruna-sysd/tests/keystore_app.rs` end to end from two apps)
     and "The system server's service" (branch `p4-keystore-java`); ADR
     0091, 0092.
-[^r1]: Alpha.2 release candidate, 2026-12-06: main `93dd2c8` (the
+[^r1]: Third alpha.2 release candidate, 2026-12-06: main `9cb77b6`,
+    built in the same worktree as the second (the manager's informational
+    version reads `0.1.0-alpha.2+9cb77b6a...`). The guest stages and the
+    two jars are the second candidate's: `fetch-guest --dry-run` reports
+    every stage with the same inputs as `062f9d3`, and no Java source
+    changed. Rust built with `cargo xtask build --release` for x64 and
+    arm64 (4.1 min together), then `installeruild.ps1 -SkipRustBuild`
+    (signing included, 8.0 min), NSIS 3.11 from the repository's cache.
+    `C:\dev\andruna\out\Andruna-0.1.0-alpha.2-setup-arm64-x64.exe`,
+    301901640 bytes (287.9 MiB), SHA-256
+    BAEEE54479AEC71B1A8E83F1773B97A9EA55A1FD70A7DA107CBC41830DBAAA3D;
+    staged x64 507.9 MiB, arm64 497.3 MiB. Signatures: 505 files, 19
+    signed with the thumbprint and timestamped (DigiCert), 486 signed by
+    their vendor, 0 unsigned. The second candidate's installer and symbol
+    archives are kept in `out\` with `.superseded` added to their names.
+
+    Second alpha.2 release candidate (superseded), 2026-12-06: main `062f9d3`,
+    built in a worktree of origin/main (no further commits, so the manager's
+    informational version reads `0.1.0-alpha.2+062f9d35...`; the
+    installer's ProductVersion is 0.1.0-alpha.2).
+    Rust built with `cargo xtask build --release` for x64 (3.8 min) and
+    arm64 (3.1 min, `CARGO_BUILD_JOBS=4`), then `installer\build.ps1
+    -SkipRustBuild` (signing included, 7.1 min), NSIS 3.11 from the
+    repository's cache (`ANDRUNA_NSIS`; its download returned HTTP 418
+    that day), signing thumbprint
+    EBAE118B2C6434273890DE749EC457C34FE1A882. Guest stages from farm run
+    47671025566 with `cargo xtask fetch-guest --stage art --stage angle
+    --stage gles --stage input --stage hwui --stage framework-java
+    --stage framework --stage binder` for each architecture (all "same
+    inputs as HEAD"); `andruna-services.jar` and `andruna-webkit.jar`
+    built locally with `java/services/build.py` and `java/webkit/build.py`.
+    `C:\dev\andruna\out\Andruna-0.1.0-alpha.2-setup-arm64-x64.exe`,
+    301892208 bytes (287.9 MiB), SHA-256
+    86B2175C6D5289E9E8B3719F45E41F2C3CEB1BC87549EAA422D6487BA9B05AAF;
+    staged x64 507.9 MiB, arm64 497.3 MiB. Signatures
+    (`Get-AuthenticodeSignature` over the installer and every .exe and
+    .dll of both staged payloads): 505 files, 19 signed with the
+    thumbprint and timestamped (DigiCert), 486 signed by their vendor, 0
+    unsigned. The first candidate's installer and symbol archives are
+    kept in `out\` with `.defective` added to their names.
+
+    First alpha.2 release candidate (defective), 2026-12-06: main `93dd2c8` (the
     version commit `4ab534f` and a regenerated site changelog), built on
     branch `rc/alpha-2`, whose only further commit changes the release
     notes; the binaries' informational version therefore reads
@@ -350,12 +415,62 @@ branch `p4-idle-stop`).
 [^r3]: docs/spec/04-security.md "Supply chain and updates" (a SHA-256
     published with the release); docs/user/en/install.md step 2.
 [^r4]: installer/README.md "Symbol archive"; symbols.md (ADR 0063; CI
-    artifact `symbols`). Alpha.2 candidate:
-    `C:\dev\andruna\out\Andruna-0.1.0-alpha.2-symbols-x64.zip` (150.4 MiB)
-    and `-arm64.zip` (145.8 MiB), next to the installer.
+    artifact `symbols`). Third alpha.2 candidate:
+    `C:\dev\andruna\out\Andruna-0.1.0-alpha.2-symbols-x64.zip` (150.8 MiB,
+    SHA-256 B0529CBB...6D20E9F3) and `-arm64.zip`
+    (145.8 MiB, SHA-256 E1BE85DD...173F3A50). Second alpha.2 candidate (now `.superseded`):
+    `C:\dev\andruna\out\Andruna-0.1.0-alpha.2-symbols-x64.zip` (150.8 MiB,
+    SHA-256 B3E3FABA...63E5E3FA) and `-arm64.zip` (145.8 MiB, SHA-256
+    A5BECE49...49ABD3E), next to the installer; the first
+    candidate's archives carry `.defective`.
     Alpha.1 candidate: `out\symbols\Andruna-0.1.0-alpha.1-symbols-x64.zip`
     (125.3 MiB) and `-arm64.zip` (121.7 MiB) in the build worktree.
-[^r5]: Alpha.2 candidate from `93dd2c8`, x64, this PC (a loaded laptop),
+[^r5]: Third alpha.2 candidate from `9cb77b6`, x64, this PC,
+    2026-12-06: the installer's x64 stage copied to a scratch folder,
+    `andruna-sysd --prepare-runtime --root <private root>` (19.5 s), then
+    the 56 APKs of the app sweep's cache (the 45 window-sweep apps of the
+    second candidate's run and the 11 native apps; no download) installed
+    through a private sysd instance, all 56 without an error. Then, for
+    each of Notally, Diary (WebView) and TIC-80 (native), a new sysd on
+    that root and `StartPackage`: onResume and the window drawn after
+    1.8 and 2.1 s, 1.5 and 1.5 s, 1.3 and 1.3 s, each with the system
+    server's first start (ready in 892, 405 and 370 ms). The 56 apps were
+    then uninstalled through sysd. `app-sweep --native --stage window
+    --survive 10`: 11 of 11. `tests/manager-e2e/run.ps1` of `9cb77b6`
+    (the manager's Debug build, private instance and root, UI Automation
+    only, a local stand-in for the report worker): passed, the Hebrew
+    crash dialog's Send report and the failed send included. CI for
+    `9cb77b6` (CI and the Installer workflow) was still running when this
+    was written. Not run for this candidate: the window sweep of all
+    apps, `--stage use`, `tests/e2e/run.ps1` on this PC, the upgrade over
+    alpha.1, anything on an ARM64 PC.
+
+    Second alpha.2 candidate (superseded) from `062f9d3`, x64, this PC,
+    2026-12-06: the installer's x64 stage copied to a scratch folder
+    (installed size 744 MiB after `--prepare-runtime`), then `cargo xtask
+    app-sweep --runtime <folder> --stage window --survive 10
+    --keep-installed` with its private instance and data root: 45 of 45
+    downloaded apps reach their first frame and run 10 s (0.4 to 2.4 s to
+    onResume), Diary (WebView) and Open Camera included; Todo List, Loop
+    Habit Tracker, Clock and Noice were not tested, because no F-Droid
+    mirror served their files that day. Many packages: with those 45
+    apps still installed in the root, a new `andruna-sysd --instance
+    <private> --root <the same root>` from the payload, then
+    `StartPackage` over its pipe: Notally reached onResume in 1.8 s and
+    its window was drawn, the system server's first start included
+    (ready in 379 ms); the same again for Diary (1.9 s, 684 ms). The 45
+    apps were then uninstalled through that sysd. `--native --stage
+    window --survive 10`: 11 of 11. `tests/manager-e2e/run.ps1` (the
+    manager's Debug build of this commit with its private instance and
+    root, UI Automation only): passed. CI: the Installer workflow for
+    `062f9d3` (run 47671025528) runs `tests/e2e/run.ps1` on x64 and
+    ARM64, green. Not run on this PC for this candidate:
+    `tests/e2e/run.ps1` (it installs with the NSIS installer into the
+    user's own profile and data root, next to the maintainer's installed
+    product), `--stage use`, the upgrade over the alpha.1 payload, and
+    anything on an ARM64 PC.
+
+    First alpha.2 candidate (defective) from `93dd2c8`, x64, this PC (a loaded laptop),
     2026-12-06: the installer's x64 stage copied to a scratch folder,
     `andruna-sysd --prepare-runtime --root <private root>` (12.3 s;
     installed size 740.4 MiB), then `cargo xtask app-sweep --runtime
