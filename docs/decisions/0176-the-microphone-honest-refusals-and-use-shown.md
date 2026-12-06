@@ -38,6 +38,20 @@ Windows' audio engine happens to report them:
   microphone" while it is in use and removes it after. sysd logs
   `microphone_in_use` too.
 
+- **MediaRecorder records audio** on the same brokered capture, encoded
+  by Media Foundation's sink writer (`andruna_media::recorder`). Pairs:
+  `MPEG_4` or `THREE_GPP` with `AAC` (AAC-LC), `AAC_ADTS` with `AAC`,
+  `THREE_GPP`, `MPEG_4` or `DEFAULT` with `AMR_NB` or `DEFAULT`
+  (AMR-NB, where Windows has its encoder), `AMR_NB` with `AMR_NB` (raw
+  AMR). Other pairs fail in `prepare` with `IOException`, as on a device
+  without the encoder. Windows' AAC encoder takes 44.1 or 48 kHz, one
+  or two channels, 96 to 192 kbit/s: a requested rate of the 11.025 kHz
+  family becomes 44.1 kHz, any other 48 kHz, and the bit rate the next
+  one up (the defaults an app sees when it reads the file back).
+  `prepare` without `RECORD_AUDIO` or with Windows' setting off throws
+  `RuntimeException` (Android's "setAudioSource failed."), without a
+  microphone `IOException`.
+
 ## Consequences
 - An app on a PC whose microphone is off in Windows gets the same answer
   as on a phone with microphone access off; turning the setting back on
