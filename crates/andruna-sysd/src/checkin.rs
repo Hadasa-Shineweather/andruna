@@ -36,7 +36,7 @@ pub struct Request<'a> {
     /// them for a device without readable ones.
     pub logging_id: u64,
     pub mac: String,
-    /// The serial number (`unknown` when the app may not read it).
+    /// Andruna's device serial ([`crate::serial`]), as `Build.getSerial()` gives it.
     pub serial: String,
 }
 
@@ -96,10 +96,11 @@ impl Request<'_> {
         string(&mut b, BUILD_FINGERPRINT, &id.fingerprint);
         string(&mut b, BUILD_HARDWARE, &id.hardware);
         string(&mut b, BUILD_BRAND, &id.brand);
-        string(&mut b, BUILD_RADIO, "unknown");
-        string(&mut b, BUILD_BOOTLOADER, "unknown");
+        // No radio field: a PC has no cellular radio, so there is no
+        // baseband version to report (the field is optional).
+        string(&mut b, BUILD_BOOTLOADER, &id.bootloader);
         string(&mut b, BUILD_CLIENT_ID, "android-google");
-        varint_field(&mut b, BUILD_TIME, self.now_ms / 1000);
+        varint_field(&mut b, BUILD_TIME, id.build_time);
         varint_field(&mut b, BUILD_GMS_VERSION, self.gms_version);
         string(&mut b, BUILD_DEVICE, &id.device);
         varint_field(&mut b, BUILD_SDK, u64::from(id.sdk));
@@ -300,7 +301,7 @@ mod tests {
             now_ms: 1_800_000_000_000,
             logging_id: 42,
             mac: "020000000000".into(),
-            serial: "unknown".into(),
+            serial: "ABCDEFGH12345678".into(),
         };
         let wire = req.encode();
         let checkin = message(&wire, REQ_CHECKIN);
@@ -322,6 +323,26 @@ mod tests {
         );
         assert_eq!(text(&wire, REQ_LOCALE), "en_US");
         assert!(user_agent(&id).starts_with("Android-Checkin/2.0 (andruna "));
+        assert_eq!(text(&wire, REQ_SERIAL), "ABCDEFGH12345678");
+        assert_eq!(text(&build, BUILD_BOOTLOADER), id.bootloader);
+        assert_eq!(find(&build, BUILD_TIME), Value::Varint(id.build_time));
+        // No placeholder anywhere: no `unknown` and no empty text, no
+        // radio field (a PC has none), a build time.
+        for msg in [&wire, &checkin, &build] {
+            for (field, v) in fields(msg).unwrap() {
+                if let Value::Bytes(b) = v {
+                    assert!(!b.is_empty(), "field {field} empty");
+                    assert_ne!(b, b"unknown", "field {field}");
+                }
+            }
+        }
+        assert!(
+            fields(&build)
+                .unwrap()
+                .iter()
+                .all(|(f, _)| *f != BUILD_RADIO)
+        );
+        assert!(id.build_time > 0);
     }
 
     #[test]

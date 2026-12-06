@@ -32,6 +32,17 @@ fn random() -> u64 {
     x ^ (x >> 33)
 }
 
+/// The user's first language as Android writes a locale (`en_US`).
+fn locale() -> String {
+    let tags = andruna_sysd::locales::current();
+    let tag = tags.first().map_or("en-US", String::as_str);
+    let parts: Vec<&str> = tag.split('-').collect();
+    match parts.last() {
+        Some(r) if parts.len() > 1 && r.len() == 2 => format!("{}_{}", parts[0], r),
+        _ => parts[0].to_string(),
+    }
+}
+
 #[test]
 #[ignore = "contacts Google's check-in server; run by hand (issue 20 gate)"]
 fn google_issues_an_android_id_to_andrunas_identity() {
@@ -48,17 +59,25 @@ fn google_issues_an_android_id_to_andrunas_identity() {
         .as_millis() as u64;
     // A locally administered Wi-Fi address, as microG makes one.
     let mac = format!("{:012x}", (random() & 0xfcff_ffff_ffff) | 0x0200_0000_0000);
+    // The installation's own serial, as sysd gives it to the framework
+    // (created once if this user has none yet).
+    let layout = andruna_sysd::Layout::for_current_user().unwrap();
+    let serial = andruna_sysd::serial::get_or_create(&layout.root).unwrap();
     let req = Request {
         identity: &id,
         gms_version: gms.version_code,
-        locale: "en_US".into(),
+        locale: locale(),
         time_zone: "UTC".into(),
         now_ms,
         logging_id: random() >> 1,
         mac,
-        serial: "unknown".into(),
+        serial,
     };
     println!("identity: {id:#?}");
+    println!(
+        "serial {}, locale {}, time zone {}",
+        req.serial, req.locale, req.time_zone
+    );
 
     let dir = std::env::temp_dir().join(format!("andruna-checkin-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
