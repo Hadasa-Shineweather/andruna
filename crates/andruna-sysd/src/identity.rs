@@ -176,7 +176,8 @@ mod tests {
         assert_eq!(id.product, "andruna");
         assert_eq!(id.device, "andruna");
         assert!(
-            id.fingerprint.starts_with("andruna/andruna/andruna:17/ANDRUNA/"),
+            id.fingerprint
+                .starts_with("andruna/andruna/andruna:17/ANDRUNA/"),
             "{}",
             id.fingerprint
         );
@@ -189,7 +190,12 @@ mod tests {
 
     #[test]
     fn firmware_placeholders_read_as_unknown() {
-        for p in ["", "To Be Filled By O.E.M.", "System manufacturer", "Default string"] {
+        for p in [
+            "",
+            "To Be Filled By O.E.M.",
+            "System manufacturer",
+            "Default string",
+        ] {
             assert_eq!(clean(p), "unknown", "{p:?}");
         }
         assert_eq!(clean("Lenovo\u{0}"), "Lenovo");
