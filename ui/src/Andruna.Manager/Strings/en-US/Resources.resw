@@ -279,6 +279,12 @@
   <data name="AboutNoticesButton" xml:space="preserve">
     <value>Third-party notices</value>
   </data>
+  <data name="AboutTermsButton" xml:space="preserve">
+    <value>Terms</value>
+  </data>
+  <data name="TermsTitle" xml:space="preserve">
+    <value>Terms</value>
+  </data>
   <data name="ServiceUntrustedTitle" xml:space="preserve">
     <value>Andruna didn't connect to the service</value>
   </data>
@@ -1095,6 +1101,21 @@ Andruna doesn't attach the file by itself: after the GitHub page opens, drag the
   </data>
   <data name="AppLocationFailedTitle" xml:space="preserve">
     <value>The location was not saved</value>
+  </data>
+  <data name="AppSectionInstaller" xml:space="preserve">
+    <value>Install source</value>
+  </data>
+  <data name="AppInstallerFromPlay" xml:space="preserve">
+    <value>Set as installed from Google Play</value>
+  </data>
+  <data name="AppInstallerDescription" xml:space="preserve">
+    <value>Tells this app that Google Play installed it. Some apps need this to start. It cannot change checks made on Google's servers (Play Integrity, licence checks), so apps that rely on them, such as most banking and payment apps, will still refuse. Andruna sends an anonymous report when you change this setting (see the terms).</value>
+  </data>
+  <data name="AppInstallerListed" xml:space="preserve">
+    <value>Set for all users by Andruna's list</value>
+  </data>
+  <data name="AppInstallerFailedTitle" xml:space="preserve">
+    <value>The setting was not changed</value>
   </data>
   <data name="SendReportButton" xml:space="preserve">
     <value>Send report</value>

@@ -401,6 +401,17 @@ impl Supervisor {
     /// notifications, alarms, jobs, shortcuts, pending intents and
     /// receivers: its data was cleared, or it was uninstalled (`removed`).
     /// Without a system server there is nothing to forget.
+    /// Gives a running system server the user's installer choice for
+    /// `package` (ADR 0174); one started later reads every choice at its
+    /// start.
+    pub fn set_installer_source(&self, package: &str, choice: u8) {
+        if let Some(s) = self.system_server()
+            && let Err(e) = s.set_installer_source(package, choice)
+        {
+            warn!("installer_source_failed", package = package, error = e);
+        }
+    }
+
     pub fn reset_package_in_framework(&self, package: &str, removed: bool) {
         if let Some(s) = self.system_server()
             && let Err(e) = s.reset_package(package, removed)
@@ -468,6 +479,15 @@ impl Supervisor {
         // Every installed package, so that package queries (installed
         // packages, intent resolution) answer about all of them, as the
         // package manager does; the system server may read their code.
+        // The curated installer list first, then each package's signer
+        // digests, which its entries are bound to (ADR 0174).
+        if let Err(e) = server.send_installer_list() {
+            warn!("installer_list_failed", error = e);
+        }
+        let system = self.layout.root.join("system");
+        for (package, choice) in crate::installer_source::InstallerSources::new(&system).all() {
+            let _ = server.set_installer_source(&package, choice);
+        }
         for name in self.store.names() {
             if let Ok(Some(p)) = self.store.get(&name)
                 && let Some(uid) = p.uid
@@ -479,6 +499,7 @@ impl Supervisor {
                 let rationale = crate::permissions::rationale(&*self.store, &p.name);
                 let ops = crate::permissions::allowed_ops(&*self.store, &p.name);
                 let _ = server.announce(&p.name, uid, &p.permissions, &rationale, &ops);
+                let _ = server.announce_signers(&p.name, &self.store.signers(&p.name));
             }
         }
         // The launched activity's window attributes go to its task window;
@@ -1619,6 +1640,7 @@ impl Supervisor {
                 &crate::permissions::rationale(&*self.store, &pkg.name),
                 &crate::permissions::allowed_ops(&*self.store, &pkg.name),
             )
+            .and_then(|_| server.announce_signers(&pkg.name, &self.store.signers(&pkg.name)))
             .and_then(|_| server.launch(seq, &pkg.name, uid, activity, background))
             .map_err(|e| fail(format!("cannot reach the system server: {e}")))?;
         let fs = FrameworkStart {

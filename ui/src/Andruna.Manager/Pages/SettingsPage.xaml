@@ -172,8 +172,12 @@
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                         <TextBlock Text="{l:Str Key=AboutDescription}" Margin="0,6,0,0" TextWrapping="Wrap" />
                     </StackPanel>
-                    <Button Grid.Column="2" VerticalAlignment="Top" Content="{l:Str Key=AboutNoticesButton}"
-                            Click="OnNoticesClick" />
+                    <StackPanel Grid.Column="2" Spacing="8" VerticalAlignment="Top">
+                        <Button HorizontalAlignment="Stretch" Content="{l:Str Key=AboutNoticesButton}"
+                                Click="OnNoticesClick" />
+                        <Button HorizontalAlignment="Stretch" Content="{l:Str Key=AboutTermsButton}"
+                                Click="OnTermsClick" />
+                    </StackPanel>
                 </Grid>
             </Border>
         </StackPanel>

@@ -72,6 +72,15 @@ they are merged.
 - **Installing an app shows what it is doing.** The install dialog names
   each step and how far it is, and **Cancel** stops the install and
   removes what it wrote.
+- **Set an app as installed from Google Play.** Some apps refuse to start
+  unless Google Play installed them. On an app's page, **Set as installed
+  from Google Play** tells that app that Google Play installed it. It
+  cannot change checks made on Google's servers (Play Integrity, licence
+  checks), so apps that rely on them, such as most banking and payment
+  apps, will still refuse. A few apps may be set for everyone by a list
+  Andruna keeps, which you can turn off per app. Changing the setting
+  sends an anonymous report (see Privacy below,
+  [ADR 0174](../decisions/0174-installer-of-record-set-by-the-user.md)).
 
 ## Fixed
 
@@ -112,11 +121,12 @@ they are merged.
 ## Privacy
 
 - **Privacy.** No telemetry. Andruna makes no network connections of its
-  own, except two you start yourself: the map you may open to choose a
-  location by hand (its pictures come from OpenStreetMap), and a problem
-  report you review and choose to send, which becomes a public GitHub
-  issue. Problem reports are never sent automatically, not even after a
-  crash.
+  own, except three that follow something you do: the map you may open to
+  choose a location by hand (its pictures come from OpenStreetMap), a
+  problem report you review and choose to send, which becomes a public
+  GitHub issue, and the short report below when you change the "installed
+  from Google Play" setting. Problem reports are never sent automatically,
+  not even after a crash.
 - **The promise changed: one automatic report.** Until now Andruna
   promised that nothing is sent automatically. Now, when you turn the new
   **Set as installed from Google Play** setting on or off for an app, or

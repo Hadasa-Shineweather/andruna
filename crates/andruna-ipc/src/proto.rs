@@ -99,6 +99,10 @@ mod kind {
     pub const BEGIN_INSTALL: u16 = 0x0060;
     pub const WAIT_INSTALL: u16 = 0x0061;
     pub const CANCEL_INSTALL: u16 = 0x0062;
+    // 0x0070..=0x007F (responses 0x8070..=0x807F): the installer of record
+    // the user set (ADR 0174).
+    pub const GET_INSTALLER_SOURCE: u16 = 0x0070;
+    pub const SET_INSTALLER_SOURCE: u16 = 0x0071;
 
     pub const PONG: u16 = 0x8001;
     pub const STATUS_REPLY: u16 = 0x8002;
@@ -126,6 +130,7 @@ mod kind {
     pub const INSTALL_BEGUN: u16 = 0x8060;
     pub const INSTALL_PROGRESS: u16 = 0x8061;
     pub const INSTALL_CANCEL_NOTED: u16 = 0x8062;
+    pub const INSTALLER_SOURCE: u16 = 0x8070;
     pub const ERROR: u16 = 0x80FF;
 }
 
@@ -382,7 +387,21 @@ pub enum Request {
     /// From the process that began `install`: stop it and remove what it
     /// wrote; answered with [`Response::InstallCancelNoted`].
     CancelInstall { install: u64 },
+    /// The package's "installed from Google Play" setting (ADR 0174);
+    /// answered with [`Response::InstallerSource`].
+    GetInstallerSource { package: String },
+    /// Sets it: `choice` is [`INSTALLER_DEFAULT`] (the curated list
+    /// decides), [`INSTALLER_ON`] or [`INSTALLER_OFF`]; answered with
+    /// [`Response::InstallerSource`].
+    SetInstallerSource { package: String, choice: u8 },
 }
+
+/// [`Request::SetInstallerSource`]: no choice of the user, the list decides.
+pub const INSTALLER_DEFAULT: u8 = 0;
+/// [`Request::SetInstallerSource`]: set as installed from Google Play.
+pub const INSTALLER_ON: u8 = 1;
+/// [`Request::SetInstallerSource`]: turned off, also for an app on the list.
+pub const INSTALLER_OFF: u8 = 2;
 
 /// The state of a task window that replaces a starting window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -534,6 +553,18 @@ pub enum Response {
     /// package) or has ended.
     InstallCancelNoted {
         cancelling: bool,
+    },
+    /// The answer to [`Request::GetInstallerSource`] and
+    /// [`Request::SetInstallerSource`]: the user's choice, whether
+    /// Andruna's curated list names the package with its signing
+    /// certificate, the package's version code and the SHA-256 digests of
+    /// its signing certificates (lowercase hex, comma-separated), which the
+    /// manager's report uses.
+    InstallerSource {
+        choice: u8,
+        listed: bool,
+        version_code: u64,
+        signers: String,
     },
     Error {
         code: ErrorCode,
@@ -1071,6 +1102,17 @@ impl Request {
                 w.u64(*install);
                 w
             }
+            Self::GetInstallerSource { package } => {
+                let mut w = Writer::new(kind::GET_INSTALLER_SOURCE, id);
+                w.str(package);
+                w
+            }
+            Self::SetInstallerSource { package, choice } => {
+                let mut w = Writer::new(kind::SET_INSTALLER_SOURCE, id);
+                w.str(package);
+                w.u8(*choice);
+                w
+            }
         };
         w.0
     }
@@ -1157,6 +1199,11 @@ impl Request {
                 timeout_ms: r.u32()?,
             },
             kind::CANCEL_INSTALL => Self::CancelInstall { install: r.u64()? },
+            kind::GET_INSTALLER_SOURCE => Self::GetInstallerSource { package: r.str()? },
+            kind::SET_INSTALLER_SOURCE => Self::SetInstallerSource {
+                package: r.str()?,
+                choice: r.u8()?,
+            },
             k => return Err(DecodeError::UnknownKind(k)),
         };
         r.end()?;
@@ -1353,6 +1400,19 @@ impl Response {
                 w.u8(u8::from(*cancelling));
                 w
             }
+            Self::InstallerSource {
+                choice,
+                listed,
+                version_code,
+                signers,
+            } => {
+                let mut w = Writer::new(kind::INSTALLER_SOURCE, id);
+                w.u8(*choice);
+                w.u8(u8::from(*listed));
+                w.u64(*version_code);
+                w.str(signers);
+                w
+            }
             Self::Error { code, message } => {
                 let mut w = Writer::new(kind::ERROR, id);
                 w.u16(code.to_u16());
@@ -1493,6 +1553,12 @@ impl Response {
             kind::INSTALL_PROGRESS => Self::InstallProgress(install::read_progress(&mut r)?),
             kind::INSTALL_CANCEL_NOTED => Self::InstallCancelNoted {
                 cancelling: r.bool()?,
+            },
+            kind::INSTALLER_SOURCE => Self::InstallerSource {
+                choice: r.u8()?,
+                listed: r.bool()?,
+                version_code: r.u64()?,
+                signers: r.str()?,
             },
             kind::ERROR => Self::Error {
                 code: ErrorCode::from_u16(r.u16()?),

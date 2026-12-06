@@ -17,6 +17,8 @@
 //! bluetooth <absent|off|on> <le|-> <classic|->       the PC's Bluetooth radio (ADR 0135)
 //! features <name,...>                                 the PC's hardware features (ADR 0138)
 //! package <name> <uid> <permission,...|->             a package and its granted permissions
+//! installer-list <hex of installer-allowlist.json|->  Andruna's curated installer list (ADR 0174)
+//! package-signers <name> <sha256,...|->               a package's signing certificate digests
 //! launch <seq> <package> <uid> <activity|->           before the app's process starts
 //! broker <handle>                                     the broker channel's end (ADR 0073, ADR 0089)
 //! window <package> <pid> <surface> <left> <top> <width> <height> <density>
@@ -821,6 +823,35 @@ pub fn package_reset_line(package: &str, removed: bool) -> String {
     format!("package-reset {package} {how}\n")
 }
 
+/// Andruna's curated installer list (ADR 0174), shipped inside each
+/// release; the system server reads it from the `installer-list` line.
+pub const INSTALLER_ALLOWLIST: &str = include_str!("../../../installer-allowlist.json");
+
+/// The control line carrying the curated installer list: the JSON text in
+/// lowercase hex, so that it fits on one line whatever it holds.
+pub fn installer_list_line(json: &str) -> String {
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(json.len() * 2);
+    for b in json.as_bytes() {
+        let _ = write!(hex, "{b:02x}");
+    }
+    if hex.is_empty() {
+        hex.push('-');
+    }
+    format!("installer-list {hex}\n")
+}
+
+/// The control line with the SHA-256 digests of a package's signing
+/// certificates, which the curated list's entries are bound to.
+pub fn package_signers_line(package: &str, signers: &[String]) -> String {
+    let list = if signers.is_empty() {
+        "-".to_owned()
+    } else {
+        signers.join(",")
+    };
+    format!("package-signers {package} {list}\n")
+}
+
 /// Why the system server may start a process without a window
 /// (`start-process`).
 pub const BACKGROUND_REASONS: [&str; 3] = ["broadcast", "service", "job"];
@@ -1529,6 +1560,23 @@ impl SystemServer {
         self.send(&package_line(package, uid, granted, rationale, ops))
     }
 
+    /// Sends the curated installer list (ADR 0174).
+    pub fn send_installer_list(&self) -> io::Result<()> {
+        self.send(&installer_list_line(INSTALLER_ALLOWLIST))
+    }
+
+    /// Gives the system server the user's installer choice (ADR 0174).
+    pub fn set_installer_source(&self, package: &str, choice: u8) -> io::Result<()> {
+        let line = crate::installer_source::installer_source_line(package, choice);
+        self.send(&line)
+    }
+
+    /// Tells the system server the digests of `package`'s signing
+    /// certificates (ADR 0174).
+    pub fn announce_signers(&self, package: &str, signers: &[String]) -> io::Result<()> {
+        self.send(&package_signers_line(package, signers))
+    }
+
     /// Tells the services to forget `package`: its data was cleared, or it
     /// was removed (`removed`).
     pub fn reset_package(&self, package: &str, removed: bool) -> io::Result<()> {
@@ -2029,6 +2077,20 @@ mod tests {
             ),
             "package a.b 1 - - android:manage_external_storage\n"
         );
+        // The installer lines (ADR 0174).
+        assert_eq!(installer_list_line("{}"), "installer-list 7b7d\n");
+        assert_eq!(installer_list_line(""), "installer-list -\n");
+        let list = installer_list_line(INSTALLER_ALLOWLIST);
+        assert!(list.starts_with("installer-list 7b"));
+        assert_eq!(
+            package_signers_line("a.b", &["ab".repeat(32), "cd".repeat(32)]),
+            format!(
+                "package-signers a.b {},{}\n",
+                "ab".repeat(32),
+                "cd".repeat(32)
+            )
+        );
+        assert_eq!(package_signers_line("a.b", &[]), "package-signers a.b -\n");
         assert_eq!(
             package_reset_line("a.b", false),
             "package-reset a.b cleared\n"

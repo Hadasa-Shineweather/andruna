@@ -70,6 +70,8 @@ stays open.
 | BeginInstall | 0x0060 | `strs` APK paths | InstallBegun (0x8060): `u64` install handle. The install of InstallPackage, run in the background |
 | WaitInstall | 0x0061 | `u64` install, `u32` after (sequence number, 0 for none), `u32` timeout ms | InstallProgress (0x8061): `u32` seq, `u8` stage (0 waiting, 1 copying, 2 verifying, 3 native libraries, 4 compiling, 5 registering, 6 finished), `u64` done, `u64` total (0: no fraction), `bool` cancellable; when it has ended, Installed (0x8007) or the error InstallPackage gives (23 Cancelled after a cancel) |
 | CancelInstall | 0x0062 | `u64` install | InstallCancelNoted (0x8062): `bool` cancelling (false: it registers the package or has ended) |
+| GetInstallerSource | 0x0070 | `str` package | InstallerSource (0x8070): `u8` choice (0 the curated list decides, 1 on, 2 off), `bool` the curated list names the package with its signing certificate, `u64` version code, `str` signing certificate SHA-256 digests, comma-separated (ADR 0174) |
+| SetInstallerSource | 0x0071 | `str` package, `u8` choice | InstallerSource (0x8070), after the choice is kept and given to a running system server |
 | (any) | | | Error (0x80FF): `u16` code, `str` message |
 
 `strs` is a `u32` count followed by that many strings. A locale is a tag

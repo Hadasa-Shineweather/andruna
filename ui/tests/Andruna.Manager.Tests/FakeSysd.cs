@@ -396,6 +396,13 @@ internal static class TestWire
                 kind = SysdWire.Kind.InstallCancelNoted;
                 body.Add(c.Cancelling ? (byte)1 : (byte)0);
                 break;
+            case SysdResponse.InstallerSource { Value: var src }:
+                kind = SysdWire.Kind.InstallerSource;
+                body.Add((byte)src.Choice);
+                body.Add(src.Listed ? (byte)1 : (byte)0);
+                U64(src.VersionCode);
+                Str(src.Signers);
+                break;
             case SysdResponse.Error e:
                 kind = SysdWire.Kind.Error;
                 U16((ushort)e.Code);
@@ -560,6 +567,8 @@ internal static class TestWire
             SysdWire.Kind.InstallPackage or SysdWire.Kind.BeginInstall => new SysdRequest(kind) { Paths = Strs() },
             SysdWire.Kind.WaitInstall => new SysdRequest(kind) { InstallId = U64(), Sequence = U32(), TimeoutMs = U32() },
             SysdWire.Kind.CancelInstall => new SysdRequest(kind) { InstallId = U64() },
+            SysdWire.Kind.GetInstallerSource => new SysdRequest(kind, Str()),
+            SysdWire.Kind.SetInstallerSource => new SysdRequest(kind, Str()) { InstallerChoice = (InstallerChoice)payload[at++] },
             SysdWire.Kind.UninstallPackage => new SysdRequest(kind, Str()) { KeepData = payload[at++] == 1 },
             SysdWire.Kind.ClearPackageData => new SysdRequest(kind, Str()) { CacheOnly = payload[at++] == 1 },
             SysdWire.Kind.ListPackageInfo => new SysdRequest(kind) { Locale = Str() },

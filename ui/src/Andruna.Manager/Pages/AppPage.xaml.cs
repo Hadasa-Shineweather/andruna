@@ -45,6 +45,15 @@ public sealed partial class AppPage : Page
 
     private void OnResetWindowSizeClick(object sender, RoutedEventArgs e) => Vm.ResetWindowSize();
 
+    private async void OnInstallerToggled(object sender, RoutedEventArgs e)
+    {
+        // The binding sets IsOn too: only the user's change goes to sysd.
+        if (sender is ToggleSwitch t && t.IsOn != Vm.IsInstalledFromPlay)
+        {
+            await Vm.SetInstalledFromPlayAsync(t.IsOn);
+        }
+    }
+
     private async void OnClearCacheClick(object sender, RoutedEventArgs e) => await Vm.ClearAsync(cacheOnly: true);
 
     private async void OnClearDataClick(object sender, RoutedEventArgs e)

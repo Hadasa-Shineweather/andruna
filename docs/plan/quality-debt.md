@@ -858,6 +858,34 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Product
 
+- **Installer of record: no detection or suggestion dialog yet** (ADR
+  0174) - the setting, its storage, the curated list, the exact
+  framework values and the report on a manual change are done; the
+  detection (the app querying its own install source while the setting
+  is off, then `store_intent`, `text` or `exit` within about 10 s), the
+  suggestion dialog (once per versionCode, Try / Not now / Don't ask
+  again) and the `helped` measurement on the next launch are not. Every
+  report sent today has trigger `setting` and helped `unknown`. Proper:
+  the system server replies `installer-query <pkg>` from
+  `getInstallerPackageName` and `getInstallSourceInfo` when the caller is
+  the package itself and the setting is off; sysd records the time,
+  matches `market://details?id=` and Play store URLs in `startActivity`
+  and the process exit in `Supervisor::ended`, and publishes an event
+  the manager turns into the dialog and the `dialog` report; the `text`
+  signal needs framework code in the app process (Dialog, Activity and
+  Toast text). (java/services Control.java, crates/andruna-sysd,
+  ui/src/Andruna.Manager, installer-of-record/code)
+- **Installer of record: the guest test's APK is not committed yet** -
+  `tests/installer-app` (sources and build.py) and
+  `crates/andruna-sysd/tests/installer_source_app.rs` exist, but the
+  branch was written on a machine without the Android SDK, so
+  `installer.apk` was not built; the test skips without it (fails with
+  `ANDRUNA_REQUIRE_FRAMEWORK=1`), and no PR job compiles
+  `java/services` against the framework. Proper: build and commit the
+  APK (`python tests/installer-app/build.py`), compile the services
+  (`python java/services/build.py`) and run the test with the farm's
+  framework. (tests/installer-app, installer-of-record/code)
+
 - **Starting window** (ADR 0165) - the launcher reads ADR 0109's window
   settings by compiling sysd's `wm/settings.rs` as its own module
   (`#[path]` in `crates/andruna-launch/src/starting.rs`). Proper: move
