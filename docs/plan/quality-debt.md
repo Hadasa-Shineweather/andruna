@@ -9,6 +9,28 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
+- **Boot image fixup without libart at a fixed address** - sysd writes
+  the ArtMethods' final `data_` (code item pointers into the `.vdex` files
+  it places in the view) and, on x86_64, the oat file's
+  quick-to-interpreter bridge trampoline in place of the nterp
+  trampoline; the nterp entry point itself cannot be written ahead,
+  because libart has no fixed address (ADR 0171 not in place). On arm64
+  the oat file's nterp trampoline stays as the entry point, so the
+  nterp-to-nterp fast call is lost; its cost is not measured. sysd finds
+  that libart accepts a fixed-up view by a text in libart
+  (`andruna-boot-image-fixup-v1`, ART patch 0007) and keys the view file
+  on libart's size and time, not on a checksum of the ART build. A `.vdex`
+  file that lx cannot place where the view has it (its pages taken by an
+  earlier mapping, or a written one) makes ART read the code item offsets
+  from the image file (its ArtMethods section, once per image) and write
+  every `data_`. lx knows that an unmapped copy-on-write run was never
+  written only from Windows still reporting its pages as copy-on-write,
+  and only for runs it did not re-protect. Proper: libart at a fixed address (ADR 0171)
+  and the nterp entry point in the view; the ART build's checksum in the
+  view file's name. (crates/andruna-sysd/src/apps/artfix.rs,
+  patches/art/0007-boot-image-fixup-writes-only-changes.patch,
+  mem/boot-image-clean-pages, ADR 0173)
+
 - **UI limits on the package job** - with `window_owner = "app"` each
   app process runs in a job of its package, but the job has no
   `JOB_OBJECT_UILIMIT_*` at all (`UI_LIMITS = 0`, `CLIPBOARD_LIMITS_ON =

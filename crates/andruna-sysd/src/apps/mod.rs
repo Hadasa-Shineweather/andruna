@@ -24,6 +24,7 @@
 //! The supervisor ([`crate::supervisor`]) keeps one process per package
 //! and publishes crashes as events.
 
+mod artfix;
 pub mod bootimage;
 pub mod crash;
 pub mod store;

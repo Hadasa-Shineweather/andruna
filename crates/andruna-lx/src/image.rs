@@ -21,6 +21,11 @@
 //!   file before adopting, so a stale view is never used.
 //! - Any other file mapping in the region is filled from the file into
 //!   copy-on-write pages, as lx fills file mappings elsewhere.
+//! - A `.vdex` file of the view that the guest maps without a fixed
+//!   address goes where the view holds it, when those pages are free
+//!   ([ADR 0173](../../../docs/decisions/0173-boot-image-shared-pages.md)):
+//!   ART maps the boot class path `.vdex` files with no address, and the
+//!   view's ArtMethods point into their dex files at that place.
 //! - An anonymous mapping adopts pages that are known to be zero (outside
 //!   every extent and never writable); other pages are zeroed (at once, or
 //!   when an inaccessible mapping is first made accessible).
@@ -77,6 +82,11 @@ struct Run {
     state: State,
     /// The pages still hold the view's contents: never writable here.
     pristine: bool,
+    /// The pages are the view's, mapped copy-on-write when claimed and
+    /// neither re-protected nor written by lx since: a page Windows still
+    /// reports as copy-on-write was never written, so it holds the view's
+    /// contents again once unmapped.
+    cow: bool,
 }
 
 #[derive(Debug)]
@@ -89,6 +99,10 @@ struct Region {
 }
 
 static REGION: Mutex<Option<Region>> = Mutex::new(None);
+
+/// Files of the view that go to their place in it when the guest maps
+/// them without a fixed address.
+const VIEW_PLACED_SUFFIX: &[u8] = b".vdex";
 
 /// Statistics of the region, for diagnostics and tests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -150,6 +164,7 @@ pub fn adopt(base: usize, len: usize, mut extents: Vec<Extent>) -> SysResult<()>
             end,
             state: State::Unmapped,
             pristine: true,
+            cow: false,
         },
     );
     *g = Some(Region {
@@ -227,6 +242,11 @@ pub(crate) fn mmap(
     let mut g = lock(&REGION);
     let region = g.as_mut()?;
     let fixed = flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0;
+    let addr = if !fixed && flags & MAP_ANONYMOUS == 0 {
+        region.place_of(fd, offset, len).unwrap_or(addr)
+    } else {
+        addr
+    };
     if !fixed && addr == 0 {
         return None;
     }
@@ -390,7 +410,7 @@ impl Region {
         self.runs.range(s..e).map(|(k, r)| (*k, *r)).collect()
     }
 
-    fn set(&mut self, s: usize, e: usize, state: State, pristine: Option<bool>) {
+    fn set(&mut self, s: usize, e: usize, state: State, pristine: Option<bool>, cow: bool) {
         self.split_at(s);
         self.split_at(e);
         for (_, run) in self.runs.range_mut(s..e) {
@@ -398,6 +418,7 @@ impl Region {
             if let Some(p) = pristine {
                 run.pristine = p;
             }
+            run.cow = cow;
         }
         self.merge(s, e);
     }
@@ -412,7 +433,11 @@ impl Region {
             };
             if let Some(p) = prev {
                 let pr = self.runs[&p];
-                if pr.end == k && pr.state == cur.state && pr.pristine == cur.pristine {
+                if pr.end == k
+                    && pr.state == cur.state
+                    && pr.pristine == cur.pristine
+                    && pr.cow == cur.cow
+                {
                     self.runs.remove(&k);
                     self.runs.get_mut(&p).expect("run exists").end = cur.end;
                     continue;
@@ -472,6 +497,29 @@ impl Region {
         true
     }
 
+    /// Where the view holds `len` bytes at `offset` of the `.vdex` file open
+    /// as `fd`, when all of them are there in one run and those pages are
+    /// unmapped and untouched; `None` otherwise.
+    fn place_of(&self, fd: i32, offset: i64, len: usize) -> Option<usize> {
+        let size = page_round_up(len).filter(|l| *l > 0)?;
+        let off = u64::try_from(offset).ok()?;
+        let path = crate::fd::FDS.get(fd).ok()?.ops().path()?;
+        if !path.ends_with(VIEW_PLACED_SUFFIX) {
+            return None;
+        }
+        let x = self
+            .extents
+            .iter()
+            .find(|x| x.path == path && x.offset <= off && off < x.offset + x.len as u64)?;
+        let s = x.addr + usize::try_from(off - x.offset).ok()?;
+        let e = s.checked_add(size)?;
+        (e <= self.end
+            && self.all_unmapped(s, e)
+            && self.all_pristine(s, e)
+            && self.view_holds(&path, off, s, e))
+        .then_some(s)
+    }
+
     /// Maps `[s, e)` (inside the region, page-aligned) with `prot`.
     fn claim(&mut self, s: usize, e: usize, prot: u32, source: &Source) -> SysResult<()> {
         match *source {
@@ -482,14 +530,14 @@ impl Region {
                     // Pages that are never writable keep the view's (zero)
                     // contents.
                     let pristine = prot & PROT_WRITE == 0;
-                    self.set(s, e, mapped(prot, true, false), Some(pristine));
+                    self.set(s, e, mapped(prot, true, false), Some(pristine), true);
                 } else if prot & (PROT_READ | PROT_WRITE | PROT_EXEC) == 0 {
                     os::protect(s, e - s, PAGE_NOACCESS)?;
-                    self.set(s, e, mapped(prot, true, true), None);
+                    self.set(s, e, mapped(prot, true, true), None, false);
                 } else {
                     zero_fill(s, e)?;
                     os::protect(s, e - s, view_protection(prot))?;
-                    self.set(s, e, mapped(prot, true, false), Some(false));
+                    self.set(s, e, mapped(prot, true, false), Some(false), false);
                 }
                 Ok(())
             }
@@ -516,7 +564,7 @@ impl Region {
                 {
                     os::protect(s, e - s, view_protection(prot))?;
                     let pristine = prot & PROT_WRITE == 0;
-                    self.set(s, e, mapped(prot, false, false), Some(pristine));
+                    self.set(s, e, mapped(prot, false, false), Some(pristine), true);
                     lock(&STATS).adopted += e - s;
                     return Ok(());
                 }
@@ -540,7 +588,7 @@ impl Region {
                     unsafe { core::ptr::write_bytes((s + done) as *mut u8, 0, size - done) };
                 }
                 os::protect(s, e - s, view_protection(prot))?;
-                self.set(s, e, mapped(prot, false, false), Some(false));
+                self.set(s, e, mapped(prot, false, false), Some(false), false);
                 lock(&STATS).copied += size;
                 Ok(())
             }
@@ -548,11 +596,24 @@ impl Region {
     }
 
     fn unmap(&mut self, s: usize, e: usize) -> SysResult<()> {
+        let runs = self.runs_in(s, e);
+        // Before the pages become inaccessible: copy-on-write pages that
+        // were never written still hold the view's contents.
+        let clean: Vec<bool> = runs
+            .iter()
+            .map(|(k, run)| {
+                run.pristine
+                    || (run.cow
+                        && matches!(run.state, State::Mapped { .. })
+                        && never_written(*k, run.end))
+            })
+            .collect();
         os::protect(s, e - s, PAGE_NOACCESS)?;
-        for (k, run) in self.runs_in(s, e) {
+        for ((k, _), pristine) in runs.into_iter().zip(clean) {
             let r = self.runs.get_mut(&k).expect("run exists");
             r.state = State::Unmapped;
-            r.pristine = run.pristine;
+            r.pristine = pristine;
+            r.cow = false;
         }
         self.merge(s, e);
         Ok(())
@@ -576,6 +637,7 @@ impl Region {
             os::protect(k, run.end - k, view_protection(prot))?;
             let r = self.runs.get_mut(&k).expect("run exists");
             r.state = mapped(prot, anon, zero_pending && !accessible);
+            r.cow = false;
             if prot & PROT_WRITE != 0 || (zero_pending && accessible) {
                 r.pristine = false;
             }
@@ -615,10 +677,12 @@ impl Region {
             if prot & (PROT_READ | PROT_WRITE | PROT_EXEC) == 0 {
                 let r = self.runs.get_mut(&k).expect("run exists");
                 r.state = mapped(prot, true, true);
+                r.cow = false;
                 continue;
             }
             zero_fill(k, run.end)?;
             os::protect(k, run.end - k, view_protection(prot))?;
+            self.runs.get_mut(&k).expect("run exists").cow = false;
         }
         self.merge(s, e);
         Ok(())
@@ -631,6 +695,26 @@ fn mapped(prot: u32, anon: bool, zero_pending: bool) -> State {
         anon,
         zero_pending,
     }
+}
+
+/// Whether Windows reports every page of `[s, e)` as copy-on-write: a
+/// copy-on-write page that is written becomes read-write.
+fn never_written(s: usize, e: usize) -> bool {
+    let mut a = s;
+    while a < e {
+        let Some(r) = os::query(a) else {
+            return false;
+        };
+        if r.state != MEM_COMMIT
+            || r.kind != MEM_MAPPED
+            || !(r.protect == PAGE_WRITECOPY || r.protect == PAGE_EXECUTE_WRITECOPY)
+            || r.base + r.size <= a
+        {
+            return false;
+        }
+        a = r.base + r.size;
+    }
+    true
 }
 
 /// Zeroes `[s, e)` through copy-on-write (the shared view is unchanged).
@@ -730,6 +814,12 @@ mod tests {
             crate::fs::write(fd, crate::util::UserBuf::from_ref(&data)),
             Ok(data.len())
         );
+        let vdex = format!("{d}/f.vdex");
+        let vfd = crate::fs::openat(AT_FDCWD, vdex.as_bytes(), O_CREAT | O_RDWR, 0o644).unwrap();
+        assert_eq!(
+            crate::fs::write(vfd, crate::util::UserBuf::from_ref(&data)),
+            Ok(data.len())
+        );
         // The blob: the file's pages at AT, zeros elsewhere.
         let host_dir = std::env::temp_dir().join(format!("andruna-lx-test-{}", std::process::id()));
         let blob_path = host_dir.join("image").join("blob");
@@ -737,6 +827,8 @@ mod tests {
         blob[AT..AT + data.len()].copy_from_slice(&data);
         const AT2: usize = 0x1_0000;
         blob[AT2..AT2 + data.len()].copy_from_slice(&data);
+        const AT3: usize = 0x1_8000;
+        blob[AT3..AT3 + data.len()].copy_from_slice(&data);
         std::fs::write(&blob_path, &blob).unwrap();
         let blob_file = std::fs::File::open(&blob_path).unwrap();
         // SAFETY: test-only Windows calls on handles and memory this test
@@ -793,6 +885,12 @@ mod tests {
                     path: guest.as_bytes().to_vec(),
                     offset: 0,
                     addr: base + AT2,
+                    len: data.len(),
+                },
+                Extent {
+                    path: vdex.as_bytes().to_vec(),
+                    offset: 0,
+                    addr: base + AT3,
                     len: data.len(),
                 },
             ],
@@ -905,5 +1003,38 @@ mod tests {
             Err(Errno::ENOMEM)
         );
         assert_eq!(region(), Some((base, base + LEN)));
+        // A `.vdex` file of the view mapped without an address goes to its
+        // place in the view and adopts its pages.
+        let outside = |a: usize| a < base || a >= base + LEN;
+        let before = stats();
+        let at = crate::mem::mmap(0, data.len(), rw, MAP_PRIVATE, vfd, 0).unwrap();
+        assert_eq!(at, base + AT3);
+        assert_eq!(stats().adopted, before.adopted + data.len());
+        assert_eq!(read(base + AT3 + 11), data[11]);
+        // While it is there, a second mapping goes elsewhere.
+        let again = crate::mem::mmap(0, data.len(), PROT_READ, MAP_PRIVATE, vfd, 0).unwrap();
+        assert!(outside(again));
+        assert_eq!(read(again + 11), data[11]);
+        crate::mem::munmap(again, data.len()).unwrap();
+        crate::mem::munmap(at, data.len()).unwrap();
+        // A writable mapping that was never written leaves the view's pages
+        // as they were: the next mapping takes the place again.
+        let at = crate::mem::mmap(0, data.len(), rw, MAP_PRIVATE, vfd, 0).unwrap();
+        assert_eq!(at, base + AT3);
+        assert_eq!(read(at + 11), data[11]);
+        crate::mem::munmap(at, data.len()).unwrap();
+        let at = crate::mem::mmap(0, data.len(), rw, MAP_PRIVATE, vfd, 0).unwrap();
+        assert_eq!(at, base + AT3);
+        // A written one does not: the next mapping goes elsewhere.
+        write(at + 11, data[11].wrapping_add(1));
+        crate::mem::munmap(at, data.len()).unwrap();
+        let moved = crate::mem::mmap(0, data.len(), rw, MAP_PRIVATE, vfd, 0).unwrap();
+        assert!(outside(moved));
+        assert_eq!(read(moved + 11), data[11]);
+        crate::mem::munmap(moved, data.len()).unwrap();
+        // Another file of the view is not placed without an address.
+        let plain = crate::mem::mmap(0, data.len(), PROT_READ, MAP_PRIVATE, fd, 0).unwrap();
+        assert!(outside(plain));
+        crate::mem::munmap(plain, data.len()).unwrap();
     }
 }

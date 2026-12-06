@@ -100,3 +100,49 @@ stay private, as on Android outside zygote's preload.
   the nterp entry points move into the view as well.
 - To verify after the change: rerun `boot-image-writes` (target: under 3
   MiB private per app), and measure the start time over 15 runs.
+
+## Implementation (2026-12-06)
+- sysd (`crates/andruna-sysd/src/apps/artfix.rs`, `bootimage.rs`) places
+  each image's `.vdex` file in the view below the image base and writes
+  each ArtMethod's final `data_`. lx places a `.vdex` file of the view
+  there when ART maps it without an address. This happens only when
+  libart has ART patch 0007, found by its text
+  `andruna-boot-image-fixup-v1`.
+- Not after the images: ART reserves the address range right after the
+  boot image for its non-moving space (64 MiB, the extra part of the boot
+  image reservation) before it opens the `.vdex` files it keeps.
+- ART opens each boot image `.vdex` twice: once to validate the oat file
+  (`BootImageLayout`, unmapped right after) and once for the image space
+  it keeps. Both mappings are `rw-p`. lx marks an unmapped copy-on-write
+  run of the view pristine again when Windows still reports every page as
+  copy-on-write (never written), so the second mapping gets the place the
+  first one left.
+- ART patch 0007 keeps the memory-shared flag of boot image methods (so
+  the hotness counters are not written either) and writes `data_` only
+  when it changes. When a dex file is not where the view expects it, it
+  reads the code item offsets from the image file, its ArtMethods section
+  once per image.
+- libart has no fixed address (ADR 0171 is not in place). On arm64 the
+  oat file's nterp trampoline stays. On x86_64, which runs without nterp,
+  the view holds the oat file's quick-to-interpreter bridge trampoline.
+
+## First measurement (2026-12-06): not effective
+With the `.vdex` files after the images, boot image private pages did not
+change (Notally 15.60 to 15.65 MiB, 2048 15.46 to 15.46, Editor 15.58 to
+15.66, system server 14.4 to 14.4) and the time to first frame was
+slower (medians of five runs: Notally 780 to 1405 ms, 2048 647 to 1323,
+Editor 2467 to 4910; before and after not interleaved): the non-moving
+space took the `.vdex` files' place, so the patch read every offset from
+the image file, one read per method. The layout above is the fix.
+
+## Measured (2026-12-06)
+Branch `land/boot-image` at `f6a88cae`, before and after interleaved on
+the same staged outputs with only libart swapped
+([memory baseline](../plan/memory-baseline.md#the-fix-vdex-files-below-the-image-base)):
+
+- Boot image private pages: Notally 15.60 to 5.98 MiB, 2048 15.46 to
+  5.82, Editor 15.58 to 5.96, system server 14.4 to 4.4. About 9.6 MiB
+  less per app, short of the 2.5 MiB estimate: the core images'
+  ArtMethods pages are still mostly private (not broken down).
+- Time to first frame, medians of five runs: Notally 865 to 884 ms, 2048
+  675 to 656, Editor 1551 to 1570, within the run-to-run spread.

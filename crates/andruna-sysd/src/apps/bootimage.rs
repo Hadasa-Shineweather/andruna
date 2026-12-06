@@ -21,6 +21,13 @@
 //! primary image, inside what would otherwise be the tail of the view's
 //! last 64 KiB granule, so outside the view that mapping fails ("Out of
 //! memory") and every framework process runs without the extension.
+//!
+//! When libart accepts a fixed-up view (ART patch 0007, ADR 0173), the
+//! view also holds the images' `.vdex` files below the image base, where
+//! lx places them, and sysd writes the start-up values of the boot image's
+//! ArtMethods into the view once ([`super::artfix`]), so that the pages
+//! stay shared instead of becoming about 13 MiB of private copies in every
+//! process.
 
 use std::fs;
 use std::io;
@@ -31,6 +38,7 @@ use std::time::UNIX_EPOCH;
 use andruna_ipc::host::{BootImage as Wire, Extent as WireExtent};
 use windows::Win32::System::Memory::PAGE_EXECUTE_READ;
 
+use super::artfix;
 use super::win;
 
 const PAGE: u64 = 0x1000;
@@ -38,7 +46,10 @@ const GRANULARITY: u64 = 0x1_0000;
 /// ART's segment alignment for images on this build (`kElfSegmentAlignment`).
 const IMAGE_ALIGN: u64 = 0x4000;
 /// Version of the view file layout, part of its name.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
+/// Text that ART patch 0007 puts in libart: its start-up loop accepts a
+/// fixed-up view.
+const FIXUP_MARKER: &[u8] = b"andruna-boot-image-fixup-v1";
 
 /// The instruction set directory name of this build.
 pub const ISA: &str = if cfg!(target_arch = "x86_64") {
@@ -68,6 +79,9 @@ pub struct Layout {
     pub base: u64,
     pub size: u64,
     pub extents: Vec<Extent>,
+    /// libart, when it accepts a fixed-up view: the view then holds the
+    /// `.vdex` files and the start-up values of the ArtMethods.
+    pub libart: Option<PathBuf>,
 }
 
 fn u32_at(b: &[u8], off: usize) -> io::Result<u32> {
@@ -244,11 +258,73 @@ pub fn layout(art_root: &Path) -> io::Result<Option<Layout>> {
         }
     }
     let end = end.max(extents.iter().map(|e| e.addr + e.len).max().unwrap_or(end));
+    // The `.vdex` files below the image base, when libart accepts a
+    // fixed-up view. Not after the images: ART reserves the address range
+    // right after the boot image for its non-moving space (the boot image
+    // reservation's extra part), before it opens the `.vdex` files it
+    // keeps.
+    let libart = art_root.join("lib64").join("libart.so");
+    let libart = accepts_fixup(&libart).then_some(libart);
+    let mut start = base;
+    if libart.is_some() {
+        let vdexes: Vec<(String, PathBuf, u64)> = extents
+            .iter()
+            .filter(|e| e.rel.ends_with(".art"))
+            .filter_map(|art| {
+                let vdex = art.file.with_extension("vdex");
+                let len = fs::metadata(&vdex).map(|m| m.len()).unwrap_or(0);
+                (len > 0).then(|| (vdex_rel(&art.rel), vdex, round_up(len, PAGE)))
+            })
+            .collect();
+        let total: u64 = vdexes.iter().map(|v| v.2).sum();
+        start = base
+            .checked_sub(round_up(total, GRANULARITY))
+            .ok_or_else(|| bad("no room for the .vdex files below the image base"))?;
+        let mut at = start;
+        for (rel, file, len) in vdexes {
+            extents.push(Extent {
+                rel,
+                file,
+                offset: 0,
+                addr: at,
+                len,
+            });
+            at += len;
+        }
+        extents.sort_by_key(|e| e.addr);
+    }
     Ok(Some(Layout {
-        base,
-        size: round_up(end - base, GRANULARITY),
+        base: start,
+        size: round_up(end - start, GRANULARITY),
         extents,
+        libart,
     }))
+}
+
+/// Whether the libart at `path` has ART patch 0007 (its start-up loop
+/// accepts the values sysd writes into the view).
+fn accepts_fixup(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let n = FIXUP_MARKER.len();
+    let mut buf = vec![0u8; (1 << 20) + n];
+    let mut have = 0;
+    loop {
+        let got = match f.read(&mut buf[have..]) {
+            Ok(0) | Err(_) => return false,
+            Ok(k) => k,
+        };
+        have += got;
+        if buf[..have].windows(n).any(|w| w == FIXUP_MARKER) {
+            return true;
+        }
+        // Keep the tail, in case the text spans two reads.
+        let keep = have.min(n - 1);
+        buf.copy_within(have - keep..have, 0);
+        have = keep;
+    }
 }
 
 /// FNV-1a over the inputs that decide the view file's contents.
@@ -263,16 +339,24 @@ fn fingerprint(l: &Layout) -> io::Result<u64> {
     feed(&FORMAT.to_le_bytes());
     feed(&l.base.to_le_bytes());
     feed(&l.size.to_le_bytes());
-    for e in &l.extents {
-        let m = fs::metadata(&e.file)?;
+    // The fixed-up values depend on the ART build (ADR 0173).
+    let art_build = l
+        .libart
+        .iter()
+        .map(|p| (String::from("lib64/libart.so"), p));
+    let files = l.extents.iter().map(|e| (e.rel.clone(), &e.file));
+    for (rel, file) in art_build.chain(files) {
+        let m = fs::metadata(file)?;
         let t = m
             .modified()?
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        feed(e.rel.as_bytes());
+        feed(rel.as_bytes());
         feed(&m.len().to_le_bytes());
         feed(&t.to_le_bytes());
+    }
+    for e in &l.extents {
         for v in [e.offset, e.addr, e.len] {
             feed(&v.to_le_bytes());
         }
@@ -298,7 +382,12 @@ pub fn build_view_file(l: &Layout, dir: &Path) -> io::Result<PathBuf> {
             .unwrap_or(0)
     ));
     {
-        let mut out = fs::File::create(&tmp)?;
+        let mut out = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp)?;
         out.set_len(l.size)?;
         let mut buf = Vec::new();
         for e in &l.extents {
@@ -308,6 +397,19 @@ pub fn build_view_file(l: &Layout, dir: &Path) -> io::Result<PathBuf> {
             f.take(e.len).read_to_end(&mut buf)?;
             out.seek(SeekFrom::Start(e.addr - l.base))?;
             out.write_all(&buf)?;
+        }
+        if l.libart.is_some() {
+            for r in fix_view(l, &mut out)? {
+                match r {
+                    Ok((rel, f)) => crate::info!(
+                        "boot_image_fixed",
+                        image = rel,
+                        code_items = f.code_items,
+                        entry_points = f.entry_points
+                    ),
+                    Err(e) => crate::warn!("boot_image_not_fixed", reason = e),
+                }
+            }
         }
         out.sync_all()?;
     }
@@ -323,6 +425,78 @@ pub fn build_view_file(l: &Layout, dir: &Path) -> io::Result<PathBuf> {
             Err(e)
         }
     }
+}
+
+/// Reads `len` bytes of the view file at `addr` (fewer at its end).
+fn read_view(out: &mut fs::File, base: u64, addr: u64, len: usize) -> io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let off = addr
+        .checked_sub(base)
+        .ok_or_else(|| bad("outside the view"))?;
+    out.seek(SeekFrom::Start(off))?;
+    let mut b = Vec::with_capacity(len);
+    out.by_ref().take(len as u64).read_to_end(&mut b)?;
+    Ok(b)
+}
+
+/// Writes the start-up values of the boot image's ArtMethods into the view
+/// file `out` ([`artfix`]); an image whose structures do not check out is
+/// left as it is (ART then fixes it up itself, as before). Returns, per
+/// `.art` extent, what was written or why nothing was.
+fn fix_view(l: &Layout, out: &mut fs::File) -> io::Result<Vec<FixResult>> {
+    use std::io::{Seek, SeekFrom, Write};
+    let arts: Vec<&Extent> = l
+        .extents
+        .iter()
+        .filter(|e| e.rel.ends_with(".art"))
+        .collect();
+    let mut images = Vec::new();
+    for art in &arts {
+        let bytes = read_view(out, l.base, art.addr, art.len as usize)?;
+        let vdex = vdex_rel(&art.rel);
+        let dex = match l.extents.iter().find(|e| e.rel == vdex) {
+            Some(v) => {
+                let mut read =
+                    |off: u64, len: usize| read_view(&mut *out, l.base, v.addr + off, len);
+                artfix::vdex_dex_files(v.addr, &mut read)?
+            }
+            None => None,
+        };
+        images.push(artfix::Image { bytes, dex });
+    }
+    // The trampolines of the primary boot image's oat file.
+    let trampolines = match images
+        .first()
+        .and_then(|i| artfix::image_addresses(&i.bytes))
+    {
+        Some((_, oat_data_begin)) => {
+            let h = read_view(out, l.base, oat_data_begin, artfix::OAT_HEADER_LEN)?;
+            artfix::oat_trampolines(oat_data_begin, &h)
+        }
+        None => None,
+    };
+    let results = artfix::fix(&mut images, trampolines);
+    let mut report = Vec::new();
+    for ((art, image), r) in arts.iter().zip(&images).zip(results) {
+        if r.is_ok() {
+            out.seek(SeekFrom::Start(art.addr - l.base))?;
+            out.write_all(&image.bytes)?;
+        }
+        report.push(
+            r.map(|f| (art.rel.clone(), f))
+                .map_err(|e| format!("{}: {e}", art.rel)),
+        );
+    }
+    Ok(report)
+}
+
+/// What [`fix_view`] did to one image: the image and what it wrote, or
+/// why it wrote nothing.
+type FixResult = Result<(String, artfix::Fixed), String>;
+
+/// The `.vdex` file beside an `.art` image (`rel` ends with `.art`).
+fn vdex_rel(rel: &str) -> String {
+    format!("{}.vdex", rel.strip_suffix(".art").unwrap_or(rel))
 }
 
 /// The boot image section sysd holds while it runs.
@@ -561,6 +735,91 @@ mod tests {
         )
         .unwrap();
         assert_eq!(layout(&root).unwrap().unwrap(), primary);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// With a libart that accepts it (ART patch 0007), the view holds the
+    /// `.vdex` file below the image base and the ArtMethods' start-up values;
+    /// without, the view is the files as they are.
+    #[test]
+    fn view_with_the_start_up_fixup() {
+        use super::artfix::tests::{ImageSpec, image, method, vdex};
+        let root = std::env::temp_dir().join(format!("andruna-sysd-bi-fix-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("javalib").join(ISA);
+        fs::create_dir_all(&dir).unwrap();
+        let (nterp, bridge, compiled) = (0x6001_1080u64, 0x6001_1040u64, 0x6001_2000u64);
+        let mut art = image(&ImageSpec {
+            begin: 0x6000_0000,
+            size: 0x5000,
+            methods: vec![(0x1, 0x10, nterp), (0x1, 0x20, compiled)],
+            declaring: None,
+            dex_caches: 2,
+            class_dex_cache: 0x6000_0000 + super::artfix::tests::CACHE0 + 0x10,
+            class_flags: 0,
+        });
+        // oat_file_begin, oat_data_begin, oat_file_end.
+        for (o, v) in [(32, 0x6001_0000u32), (36, 0x6001_1000), (44, 0x6001_8000)] {
+            art[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        fs::write(dir.join("boot.art"), &art).unwrap();
+        let mut oat = elf_with_segments(&[(0, 0, 0x1000), (0x1000, 0x1000, 0x2000)], 0x3000);
+        oat[0x1000..0x1008].copy_from_slice(b"oat\n275\0");
+        oat[0x1000 + 60..0x1000 + 64].copy_from_slice(&0x40u32.to_le_bytes());
+        oat[0x1000 + 64..0x1000 + 68].copy_from_slice(&0x80u32.to_le_bytes());
+        fs::write(dir.join("boot.oat"), &oat).unwrap();
+        let v = vdex(&[0x90, 0x400], false);
+        fs::write(dir.join("boot.vdex"), &v).unwrap();
+        let cache = root.join("cache");
+
+        // libart without the patch: no `.vdex` in the view, no fixup.
+        let lib = root.join("lib64");
+        fs::create_dir_all(&lib).unwrap();
+        fs::write(lib.join("libart.so"), b"\x7fELF libart").unwrap();
+        let plain = layout(&root).unwrap().unwrap();
+        assert_eq!(plain.libart, None);
+        assert!(plain.extents.iter().all(|e| !e.rel.ends_with(".vdex")));
+        let blob = fs::read(build_view_file(&plain, &cache).unwrap()).unwrap();
+        assert_eq!(method(&blob, 0), (0x10, nterp));
+
+        // With the patch's text, across the end of the first read.
+        let mut so = vec![0u8; (1 << 20) + 10];
+        so.extend_from_slice(FIXUP_MARKER);
+        so.extend_from_slice(&[0u8; 64]);
+        fs::write(lib.join("libart.so"), &so).unwrap();
+        let l = layout(&root).unwrap().unwrap();
+        assert_eq!(l.libart, Some(lib.join("libart.so")));
+        // The `.vdex` file below the image base, which starts the view.
+        let x = l.extents.first().unwrap();
+        assert_eq!(
+            (x.rel.as_str(), x.addr, x.len),
+            (
+                format!("javalib/{ISA}/boot.vdex").as_str(),
+                0x5fff_0000,
+                0x1000
+            )
+        );
+        assert_eq!(l.base, 0x5fff_0000);
+        assert_eq!(l.size, 0x3_0000);
+        let path = build_view_file(&l, &cache).unwrap();
+        let blob = fs::read(&path).unwrap();
+        let image_blob = &blob[0x1_0000..];
+        // The second dex file's data starts after the first (0x100 + 0x90).
+        let entry = if artfix::NTERP { nterp } else { bridge };
+        assert_eq!(method(image_blob, 0), (0x5fff_0190 + 0x10, entry));
+        assert_eq!(method(image_blob, 1), (0x5fff_0190 + 0x20, compiled));
+        // The `.vdex` file is in the view as it is.
+        assert_eq!(&blob[..v.len()], &v[..]);
+        // A new view file for the fixed-up layout.
+        assert_ne!(build_view_file(&plain, &cache).unwrap(), path);
+        let b = BootImage::open(&root, &cache).unwrap().unwrap();
+        assert!(
+            b.describe()
+                .extents
+                .iter()
+                .any(|e| e.path == format!("javalib/{ISA}/boot.vdex") && e.addr == 0x5fff_0000)
+        );
+        drop(b);
         let _ = fs::remove_dir_all(&root);
     }
 }
