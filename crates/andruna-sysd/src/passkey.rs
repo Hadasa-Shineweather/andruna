@@ -391,10 +391,7 @@ pub fn parse_create(json: &str) -> Result<CreateRequest, &'static str> {
         rp_id,
         user_id,
         user_name: user["name"].as_str().unwrap_or_default().to_string(),
-        user_display_name: user["displayName"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string(),
+        user_display_name: user["displayName"].as_str().unwrap_or_default().to_string(),
         challenge,
         algorithms,
         timeout_ms: timeout(&v["timeout"]),
@@ -441,7 +438,10 @@ pub fn public_key(auth_data: &[u8]) -> Option<(i64, Option<Vec<u8>>)> {
     if flags & 0x40 == 0 {
         return None;
     }
-    let len = usize::from(u16::from_be_bytes([*auth_data.get(53)?, *auth_data.get(54)?]));
+    let len = usize::from(u16::from_be_bytes([
+        *auth_data.get(53)?,
+        *auth_data.get(54)?,
+    ]));
     let key = auth_data.get(55 + len..)?;
     let map = cose_map(key)?;
     let int = |k: i64| match map.iter().find(|(key, _)| *key == k) {
@@ -814,7 +814,12 @@ mod tests {
 
     #[test]
     fn relying_party_ids_are_domain_names() {
-        for ok in ["example.com", "login.bank.co.il", "passkeys.andruna.invalid", "a-1.b2.io"] {
+        for ok in [
+            "example.com",
+            "login.bank.co.il",
+            "passkeys.andruna.invalid",
+            "a-1.b2.io",
+        ] {
             assert!(valid_rp_id(ok), "{ok}");
         }
         for bad in [
@@ -837,7 +842,10 @@ mod tests {
         let signer = "00".repeat(31) + "ff";
         assert_eq!(
             origin(&signer).unwrap(),
-            format!("android:apk-key-hash:{}", b64url(&hex_decode(&signer).unwrap()))
+            format!(
+                "android:apk-key-hash:{}",
+                b64url(&hex_decode(&signer).unwrap())
+            )
         );
         assert_eq!(origin("abc"), None);
         assert_eq!(origin(&"00".repeat(20)), None);
@@ -868,14 +876,23 @@ mod tests {
 
     #[test]
     fn client_data_is_androids() {
-        let c = client_data(true, &[1, 2, 3], "android:apk-key-hash:AQ", "com.example.bank");
+        let c = client_data(
+            true,
+            &[1, 2, 3],
+            "android:apk-key-hash:AQ",
+            "com.example.bank",
+        );
         assert_eq!(
             String::from_utf8(c).unwrap(),
             "{\"type\":\"webauthn.create\",\"challenge\":\"AQID\",\
              \"origin\":\"android:apk-key-hash:AQ\",\"androidPackageName\":\"com.example.bank\"}"
         );
         let g = client_data(false, &[1], "o", "p");
-        assert!(String::from_utf8(g).unwrap().starts_with("{\"type\":\"webauthn.get\""));
+        assert!(
+            String::from_utf8(g)
+                .unwrap()
+                .starts_with("{\"type\":\"webauthn.get\"")
+        );
     }
 
     #[test]

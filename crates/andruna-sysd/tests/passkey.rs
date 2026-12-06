@@ -13,7 +13,7 @@ use std::time::Duration;
 use andruna_ipc::broker::{Caller, Reply, passkey as err};
 use andruna_sysd::hello::Cancel;
 use andruna_sysd::passkey::{
-    AssetLinks, Assertion, Authenticator, CreateRequest, GetRequest, PasskeyService, Registration,
+    Assertion, AssetLinks, Authenticator, CreateRequest, GetRequest, PasskeyService, Registration,
     b64url,
 };
 use serde_json::Value;
@@ -238,9 +238,12 @@ fn a_linked_app_registers_and_signs_in_with_its_own_origin() {
         format!("android:apk-key-hash:{}", b64url(&digest))
     );
 
-    let get = ok(f
-        .service
-        .call(&c, 2, false, &get_json(RP, r#"{"type":"public-key","id":"BwcH"}"#)));
+    let get = ok(f.service.call(
+        &c,
+        2,
+        false,
+        &get_json(RP, r#"{"type":"public-key","id":"BwcH"}"#),
+    ));
     assert_eq!(get["response"]["userHandle"], b64url(b"user-1"));
     assert_eq!(get["response"]["signature"], b64url(&[5; 71]));
     let client: Value = serde_json::from_slice(&f.seen.lock().unwrap().client_data[1]).unwrap();
@@ -255,7 +258,10 @@ fn relying_parties_that_do_not_name_the_app_are_refused_before_windows() {
     let f = fixture(false);
     // Another package with the same certificate: not in the links.
     assert_eq!(
-        error(f.service.call(&caller("org.andruna.other"), 1, true, &create_json(RP))),
+        error(
+            f.service
+                .call(&caller("org.andruna.other"), 1, true, &create_json(RP))
+        ),
         err::SECURITY
     );
     // Not a domain name.
@@ -268,7 +274,10 @@ fn relying_parties_that_do_not_name_the_app_are_refused_before_windows() {
     }
     // A package without a signing certificate.
     assert_eq!(
-        error(f.service.call(&caller("org.andruna.unsigned"), 1, true, &create_json(RP))),
+        error(
+            f.service
+                .call(&caller("org.andruna.unsigned"), 1, true, &create_json(RP))
+        ),
         err::SECURITY
     );
     assert!(f.seen.lock().unwrap().client_data.is_empty());
@@ -307,7 +316,10 @@ fn malformed_requests_and_windows_errors_reach_the_app_by_name() {
     // An app the relying party does not name, without a window either:
     // refused before Windows.
     assert_eq!(
-        error(f.service.call(&caller("org.andruna.nowindow"), 1, true, &create_json(RP))),
+        error(
+            f.service
+                .call(&caller("org.andruna.nowindow"), 1, true, &create_json(RP))
+        ),
         err::SECURITY
     );
 }

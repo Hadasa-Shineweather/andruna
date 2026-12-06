@@ -305,4 +305,3 @@ impl Authenticator for WindowsAuthenticator {
         Ok(out)
     }
 }
-
