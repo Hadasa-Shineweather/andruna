@@ -476,32 +476,6 @@ impl Supervisor {
             )
             .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?,
         );
-        // Every installed package, so that package queries (installed
-        // packages, intent resolution) answer about all of them, as the
-        // package manager does; the system server may read their code.
-        // The curated installer list first, then each package's signer
-        // digests, which its entries are bound to (ADR 0174).
-        if let Err(e) = server.send_installer_list() {
-            warn!("installer_list_failed", error = e);
-        }
-        let system = self.layout.root.join("system");
-        for (package, choice) in crate::installer_source::InstallerSources::new(&system).all() {
-            let _ = server.set_installer_source(&package, choice);
-        }
-        for name in self.store.names() {
-            if let Ok(Some(p)) = self.store.get(&name)
-                && let Some(uid) = p.uid
-            {
-                let code = self.layout.app_dir().join(&p.name);
-                if let Err(e) = crate::appcontainer::grant_system(&code) {
-                    warn!("grant_system_failed", dir = code.display(), error = e);
-                }
-                let rationale = crate::permissions::rationale(&*self.store, &p.name);
-                let ops = crate::permissions::allowed_ops(&*self.store, &p.name);
-                let _ = server.announce(&p.name, uid, &p.permissions, &rationale, &ops);
-                let _ = server.announce_signers(&p.name, &self.store.signers(&p.name));
-            }
-        }
         // The launched activity's window attributes go to its task window;
         // the system server gets the window's monitor and configuration
         // back before it launches the activity (ADR 0088).
@@ -626,6 +600,36 @@ impl Supervisor {
             false,
         )?;
         drop(stdin_r);
+        // Written only now that the system server runs and reads its control
+        // channel: with many packages these lines are larger than the pipe's
+        // buffer, and a write before the start blocked this thread, which
+        // holds `starting`, so that no app could start.
+        // Every installed package, so that package queries (installed
+        // packages, intent resolution) answer about all of them, as the
+        // package manager does; the system server may read their code.
+        // The curated installer list first, then each package's signer
+        // digests, which its entries are bound to (ADR 0174).
+        if let Err(e) = server.send_installer_list() {
+            warn!("installer_list_failed", error = e);
+        }
+        let system = self.layout.root.join("system");
+        for (package, choice) in crate::installer_source::InstallerSources::new(&system).all() {
+            let _ = server.set_installer_source(&package, choice);
+        }
+        for name in self.store.names() {
+            if let Ok(Some(p)) = self.store.get(&name)
+                && let Some(uid) = p.uid
+            {
+                let code = self.layout.app_dir().join(&p.name);
+                if let Err(e) = crate::appcontainer::grant_system(&code) {
+                    warn!("grant_system_failed", dir = code.display(), error = e);
+                }
+                let rationale = crate::permissions::rationale(&*self.store, &p.name);
+                let ops = crate::permissions::allowed_ops(&*self.store, &p.name);
+                let _ = server.announce(&p.name, uid, &p.permissions, &rationale, &ops);
+                let _ = server.announce_signers(&p.name, &self.store.signers(&p.name));
+            }
+        }
         if let Err(e) = self.connect_broker(&server) {
             // The services that need sysd (clipboard, documents) answer as
             // with an empty clipboard and no picker; the rest run.
