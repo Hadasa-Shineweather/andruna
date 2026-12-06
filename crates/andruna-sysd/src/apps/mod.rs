@@ -631,7 +631,9 @@ pub fn start_host(
                         ok
                     },
                     &andruna_media::camera_remote::MediaFoundation,
-                    images.as_deref().unwrap_or(&andruna_media::camera_remote::NoImages),
+                    images
+                        .as_deref()
+                        .unwrap_or(&andruna_media::camera_remote::NoImages),
                 )
             });
         if let Err(e) = served {

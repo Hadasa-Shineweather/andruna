@@ -58,12 +58,7 @@ fn events(log: &str) -> Vec<String> {
 /// manager would, waits for "done" and stops it; returns the run's events.
 /// With `image`, the user allows an image in place of a camera (ADR 0175)
 /// and chooses that file whenever asked.
-fn run(
-    sup: &Arc<Supervisor>,
-    log_file: &Path,
-    answer: u16,
-    image: Option<&Path>,
-) -> Vec<String> {
+fn run(sup: &Arc<Supervisor>, log_file: &Path, answer: u16, image: Option<&Path>) -> Vec<String> {
     let before = events(&std::fs::read_to_string(log_file).unwrap_or_default()).len();
     let (pid, _) = sup.start(PACKAGE).expect("start");
     let me = std::process::id();
@@ -310,11 +305,18 @@ fn image_run(sup: &Arc<Supervisor>, log_file: &Path, layout: &Layout, root: &Pat
     let (image_file, image) = common::camera_image::test_image(&outside);
     let seen = run(sup, log_file, choice::ALLOW_ONCE, Some(&image_file));
     assert_eq!(find(&seen, "result "), format!("result 9 {CAMERA}=granted"));
-    let (ids, id) = if pc { ("ids=0,1,2;", "2") } else { ("ids=0;", "0") };
+    let (ids, id) = if pc {
+        ("ids=0,1,2;", "2")
+    } else {
+        ("ids=0;", "0")
+    };
     assert_eq!(find(&seen, "ids="), ids);
     let c = find(&seen, &format!("camera id={id} "));
     for want in ["facing=1 ", "af=[0] ", "flash=false "] {
-        assert!(c.contains(want), "the image camera, back-facing: {want}: {c}");
+        assert!(
+            c.contains(want),
+            "the image camera, back-facing: {want}: {c}"
+        );
     }
     assert_eq!(find(&seen, "capture open "), "capture open opened");
     let yuv = find(&seen, "preview yuv=");

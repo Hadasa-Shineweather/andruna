@@ -182,7 +182,11 @@ impl UserImages {
                 Choice::Image(Arc::new(img))
             }
             Err(r) => {
-                warn!("camera_image_refused", package = self.package, reason = format!("{r:?}"));
+                warn!(
+                    "camera_image_refused",
+                    package = self.package,
+                    reason = format!("{r:?}")
+                );
                 Choice::Cancel
             }
         }
@@ -212,7 +216,11 @@ impl ImageSource for UserImages {
                 Choice::Cancel
             }
             Err(e) => {
-                warn!("camera_source_not_asked", package = self.package, error = format!("{e:?}"));
+                warn!(
+                    "camera_source_not_asked",
+                    package = self.package,
+                    error = format!("{e:?}")
+                );
                 Choice::Cancel
             }
         }
@@ -269,7 +277,9 @@ mod tests {
         assert!(!parse_image_in_place("image_in_place=no\n"));
         assert!(!parse_image_in_place("image_in_place=maybe\n"));
         assert!(parse_image_in_place("image_in_place=yes\n"));
-        assert!(parse_image_in_place("other=1\r\n image_in_place = yes \r\n"));
+        assert!(parse_image_in_place(
+            "other=1\r\n image_in_place = yes \r\n"
+        ));
         let d = temp("setting");
         assert!(!image_in_place(&d));
         fs::write(d.join(SETTINGS_FILE), "image_in_place=yes\n").unwrap();
@@ -301,7 +311,10 @@ mod tests {
         f.set_len(camera_image::MAX_FILE_BYTES + 1).unwrap();
         drop(f);
         assert_eq!(read_image(&big, &root), Err(Refused::TooLarge));
-        assert_eq!(read_image(&d.join("missing.png"), &root), Err(Refused::Unreadable));
+        assert_eq!(
+            read_image(&d.join("missing.png"), &root),
+            Err(Refused::Unreadable)
+        );
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -331,7 +344,11 @@ mod tests {
         assert!(matches!(images.pick(), Choice::Cancel));
         assert!(dialogs.is_empty());
 
-        fs::write(root.join("system").join(SETTINGS_FILE), "image_in_place=yes\n").unwrap();
+        fs::write(
+            root.join("system").join(SETTINGS_FILE),
+            "image_in_place=yes\n",
+        )
+        .unwrap();
         assert!(images.offers_image());
 
         // "Use the camera".
@@ -370,7 +387,8 @@ mod tests {
             assert_eq!(p.mode, PickerMode::Open);
             assert!(!p.multiple);
             assert!(p.patterns.iter().any(|x| x == "*.jpg"));
-            d.finish_picked(7, c.id, vec![file.display().to_string()]).unwrap();
+            d.finish_picked(7, c.id, vec![file.display().to_string()])
+                .unwrap();
         });
         let Choice::Image(img) = t.join().unwrap() else {
             panic!("an image");

@@ -286,9 +286,9 @@ pub(super) fn read_body(r: &mut Reader<'_>) -> Result<DialogBody, DecodeError> {
             suggested_name: b.str()?,
             initial_dir: b.str()?,
         }),
-        dialog_type::CAMERA_SOURCE => DialogBody::CameraSource(CameraSourceDialog {
-            camera: b.str()?,
-        }),
+        dialog_type::CAMERA_SOURCE => {
+            DialogBody::CameraSource(CameraSourceDialog { camera: b.str()? })
+        }
         t => {
             b.0 = &[];
             DialogBody::Unknown(t)
@@ -515,7 +515,11 @@ mod tests {
         let source = DialogBody::CameraSource(CameraSourceDialog {
             camera: "Integrated Camera".into(),
         });
-        for c in [choice::DISMISSED, choice::CAMERA_USE, choice::CAMERA_CHOOSE_IMAGE] {
+        for c in [
+            choice::DISMISSED,
+            choice::CAMERA_USE,
+            choice::CAMERA_CHOOSE_IMAGE,
+        ] {
             assert!(source.accepts(c), "{c}");
         }
         assert!(!source.accepts(3));

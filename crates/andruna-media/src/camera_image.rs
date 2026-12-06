@@ -74,7 +74,12 @@ impl Image {
     /// The pixel at (`x`, `y`) as (B, G, R, A).
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
         let i = ((y * self.width + x) * 4) as usize;
-        [self.bgra[i], self.bgra[i + 1], self.bgra[i + 2], self.bgra[i + 3]]
+        [
+            self.bgra[i],
+            self.bgra[i + 1],
+            self.bgra[i + 2],
+            self.bgra[i + 3],
+        ]
     }
 }
 

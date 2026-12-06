@@ -1080,7 +1080,10 @@ mod tests {
         // No PC camera: the image camera alone, id 0.
         assert_eq!(l(&[Panel::Image]), vec![(0, Back)]);
         // After the PC's cameras, which keep their ids.
-        assert_eq!(l(&[Panel::Front, Panel::Image]), vec![(0, Back), (0, Front), (1, Back)]);
+        assert_eq!(
+            l(&[Panel::Front, Panel::Image]),
+            vec![(0, Back), (0, Front), (1, Back)]
+        );
         assert_eq!(
             l(&[Panel::External, Panel::Front, Panel::Image]),
             vec![(1, Back), (1, Front), (0, External), (2, Back)]

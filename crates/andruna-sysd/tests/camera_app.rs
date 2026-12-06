@@ -60,12 +60,7 @@ fn events(log: &str) -> Vec<String> {
 /// manager would, waits for "done" and stops it; returns the run's events.
 /// With `image`, the user allows an image in place of a camera (ADR 0175)
 /// and chooses that file whenever asked.
-fn run(
-    sup: &Arc<Supervisor>,
-    log_file: &Path,
-    answer: u16,
-    image: Option<&Path>,
-) -> Vec<String> {
+fn run(sup: &Arc<Supervisor>, log_file: &Path, answer: u16, image: Option<&Path>) -> Vec<String> {
     let before = events(&std::fs::read_to_string(log_file).unwrap_or_default()).len();
     let (pid, _) = sup.start(PACKAGE).expect("start");
     let me = std::process::id();
@@ -347,8 +342,14 @@ fn camera_is_asked_for_and_captured_through_sysd() {
     let back = find(&seen, "back ");
     assert!(num(back, "frames") >= 2, "frames arrive: {back}");
     assert!(back.contains("increasing=true"), "{back}");
-    assert!(num(back, "diff") <= 24, "the preview shows the frames: {back}");
-    assert!(num(back, "lit") >= 50, "the preview shows the image: {back}");
+    assert!(
+        num(back, "diff") <= 24,
+        "the preview shows the frames: {back}"
+    );
+    assert!(
+        num(back, "lit") >= 50,
+        "the preview shows the image: {back}"
+    );
     assert!(back.contains("soi=true"), "a JPEG picture: {back}");
     let dir = andruna_sysd::appcontainer::data_dir(&layout, PACKAGE).join("sdcard/DCIM/Camera");
     let picture = common::camera_image::newest_file_of_size(&dir, num(back, "jpeg") as u64)

@@ -151,7 +151,10 @@ fn frame(handle: u64) -> (u32, u32, Vec<u8>) {
 
 fn close(handle: u64) {
     // SAFETY: a handle of this test.
-    assert_eq!(unsafe { andruna_media::camera_host::camera_close(handle) }, 0);
+    assert_eq!(
+        unsafe { andruna_media::camera_host::camera_close(handle) },
+        0
+    );
 }
 
 #[test]
@@ -162,7 +165,10 @@ fn an_image_takes_a_cameras_place_until_it_is_closed() {
     let answers = Arc::new(Answers {
         asked: AtomicU32::new(0),
         picked: AtomicU32::new(0),
-        next: Mutex::new(VecDeque::from([Choice::Cancel, Choice::Image(image.clone())])),
+        next: Mutex::new(VecDeque::from([
+            Choice::Cancel,
+            Choice::Image(image.clone()),
+        ])),
         image: image.clone(),
     });
     let pc = Arc::new(PcCamera {
@@ -219,7 +225,10 @@ fn an_image_takes_a_cameras_place_until_it_is_closed() {
     assert_eq!(answers.asked.load(Ordering::SeqCst), 0);
     let (w, hh, bytes) = frame(h);
     assert_eq!((w, hh), (640, 480));
-    assert!(bytes == letterbox_nv12(&image, 640, 480), "the image's frame");
+    assert!(
+        bytes == letterbox_nv12(&image, 640, 480),
+        "the image's frame"
+    );
     // Closed and opened again at another size (a new preview size): the
     // answer holds, the user is not asked again.
     close(h);
@@ -273,5 +282,9 @@ fn an_image_takes_a_cameras_place_until_it_is_closed() {
     let h = open(0, 320, 240).expect("opens again");
     assert_eq!(answers.asked.load(Ordering::SeqCst), 2);
     close(h);
-    assert_eq!(pc.opened.load(Ordering::SeqCst), 0, "the PC camera was not opened");
+    assert_eq!(
+        pc.opened.load(Ordering::SeqCst),
+        0,
+        "the PC camera was not opened"
+    );
 }
