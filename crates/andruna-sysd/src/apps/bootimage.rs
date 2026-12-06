@@ -334,7 +334,10 @@ fn fingerprint(l: &Layout) -> io::Result<u64> {
     feed(&l.base.to_le_bytes());
     feed(&l.size.to_le_bytes());
     // The fixed-up values depend on the ART build (ADR 0173).
-    let art_build = l.libart.iter().map(|p| (String::from("lib64/libart.so"), p));
+    let art_build = l
+        .libart
+        .iter()
+        .map(|p| (String::from("lib64/libart.so"), p));
     let files = l.extents.iter().map(|e| (e.rel.clone(), &e.file));
     for (rel, file) in art_build.chain(files) {
         let m = fs::metadata(file)?;
@@ -421,7 +424,9 @@ pub fn build_view_file(l: &Layout, dir: &Path) -> io::Result<PathBuf> {
 /// Reads `len` bytes of the view file at `addr` (fewer at its end).
 fn read_view(out: &mut fs::File, base: u64, addr: u64, len: usize) -> io::Result<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
-    let off = addr.checked_sub(base).ok_or_else(|| bad("outside the view"))?;
+    let off = addr
+        .checked_sub(base)
+        .ok_or_else(|| bad("outside the view"))?;
     out.seek(SeekFrom::Start(off))?;
     let mut b = Vec::with_capacity(len);
     out.by_ref().take(len as u64).read_to_end(&mut b)?;
@@ -454,7 +459,10 @@ fn fix_view(l: &Layout, out: &mut fs::File) -> io::Result<Vec<FixResult>> {
         images.push(artfix::Image { bytes, dex });
     }
     // The trampolines of the primary boot image's oat file.
-    let trampolines = match images.first().and_then(|i| artfix::image_addresses(&i.bytes)) {
+    let trampolines = match images
+        .first()
+        .and_then(|i| artfix::image_addresses(&i.bytes))
+    {
         Some((_, oat_data_begin)) => {
             let h = read_view(out, l.base, oat_data_begin, artfix::OAT_HEADER_LEN)?;
             artfix::oat_trampolines(oat_data_begin, &h)

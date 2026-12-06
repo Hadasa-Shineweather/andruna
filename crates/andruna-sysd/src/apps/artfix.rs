@@ -81,13 +81,11 @@ const ARRAY_LENGTH: u32 = 8;
 const ARRAY_DATA: u32 = 12;
 const CLASS_DEX_CACHE: u32 = 16;
 const CLASS_ACCESS_FLAGS: u32 = 56;
-/// `ImageHeader::kDexCaches`, the first image root.
-const ROOT_DEX_CACHES: u32 = 0;
 
-// ArtMethod, 64-bit, in `LengthPrefixedArray`s.
+// ArtMethod, 64-bit, in `LengthPrefixedArray`s; `declaring_class_` is the
+// first field.
 const METHOD_SIZE: usize = 32;
 const METHOD_ARRAY_DATA: usize = 8;
-const M_DECLARING_CLASS: usize = 0;
 const M_ACCESS_FLAGS: usize = 4;
 const M_DATA: usize = 16;
 const M_ENTRY_POINT: usize = 24;
@@ -268,10 +266,14 @@ fn parse(b: &[u8]) -> Result<Parsed, &'static str> {
         u32_at(b, usize::try_from(off).ok()?)
     };
     let roots = u32_at(b, H_IMAGE_ROOTS).ok_or("truncated header")?;
-    let caches = obj(roots.wrapping_add(ARRAY_DATA + 4 * ROOT_DEX_CACHES)).ok_or("no image roots")?;
-    let n = obj(caches.wrapping_add(ARRAY_LENGTH)).ok_or("no dex caches")?;
+    // `ImageHeader::kDexCaches` is the first image root.
+    let caches = obj(roots.wrapping_add(ARRAY_DATA));
+    let caches = caches.ok_or("no image roots")?;
+    let n = obj(caches.wrapping_add(ARRAY_LENGTH));
+    let n = n.ok_or("no dex caches")?;
+    let first = caches.wrapping_add(ARRAY_DATA);
     let dex_caches = (0..n)
-        .map(|i| obj(caches.wrapping_add(ARRAY_DATA).wrapping_add(i.wrapping_mul(4))))
+        .map(|i| obj(first.wrapping_add(i.wrapping_mul(4))))
         .collect::<Option<Vec<u32>>>()
         .ok_or("a dex cache is outside the image")?;
     let at = H_SECTIONS + 8 * SECTION_ART_METHODS;
@@ -341,11 +343,12 @@ pub fn fix(
         let mut writes = Vec::new();
         let mut bad = None;
         for &m in &p.methods {
-            let (Some(klass), Some(flags)) =
-                (u32_at(b, m + M_DECLARING_CLASS), u32_at(b, m + M_ACCESS_FLAGS))
-            else {
-                bad = Some("truncated ArtMethod");
-                break;
+            let (klass, flags) = match (u32_at(b, m), u32_at(b, m + M_ACCESS_FLAGS)) {
+                (Some(k), Some(f)) => (k, f),
+                _ => {
+                    bad = Some("truncated ArtMethod");
+                    break;
+                }
             };
             if klass == 0 {
                 // A runtime method.
@@ -372,8 +375,8 @@ pub fn fix(
             if data == 0 {
                 continue;
             }
-            let Some(&(ci, cj)) = read(klass, CLASS_DEX_CACHE).and_then(|c| caches.get(&c))
-            else {
+            let cache = read(klass, CLASS_DEX_CACHE);
+            let Some(&(ci, cj)) = cache.and_then(|c| caches.get(&c)) else {
                 continue;
             };
             let Some(dex) = images[ci].dex.as_ref().and_then(|d| d.get(cj)) else {
@@ -442,7 +445,8 @@ pub(crate) mod tests {
             if v41 && i > 0 {
                 put32(&mut d, DEX_HEADER_SIZE, DEX_HEADER_V41_LEN as u32);
                 let first = sizes[1];
-                put32(&mut d, DEX_CONTAINER_SIZE, first + sizes[2..].iter().sum::<u32>());
+                let container = first + sizes[2..].iter().sum::<u32>();
+                put32(&mut d, DEX_CONTAINER_SIZE, container);
                 put32(&mut d, DEX_HEADER_OFFSET, if i == 1 { 0 } else { first });
             } else {
                 put32(&mut d, DEX_HEADER_SIZE, DEX_HEADER_LEN as u32);
@@ -481,7 +485,9 @@ pub(crate) mod tests {
     #[test]
     fn dex_files_of_a_vdex() {
         let v = vdex(&[0x90, 0x75, 0x80], false);
-        let d = vdex_dex_files(0x7000_0000, &mut reader(&v)).unwrap().unwrap();
+        let d = vdex_dex_files(0x7000_0000, &mut reader(&v))
+            .unwrap()
+            .unwrap();
         assert_eq!(
             d,
             vec![
@@ -502,7 +508,9 @@ pub(crate) mod tests {
         );
         // Container dex files: the data starts at the container's first.
         let v = vdex(&[0x90, 0x80, 0x88], true);
-        let d = vdex_dex_files(0x7000_0000, &mut reader(&v)).unwrap().unwrap();
+        let d = vdex_dex_files(0x7000_0000, &mut reader(&v))
+            .unwrap()
+            .unwrap();
         assert_eq!(d[1], d[2]);
         assert_eq!(
             d[1],
